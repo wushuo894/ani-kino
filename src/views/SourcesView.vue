@@ -1,26 +1,28 @@
 <script setup lang="ts">
-import { onBeforeUnmount, reactive, ref } from 'vue'
+import { onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import {
   NButton,
-  NCard,
-  NForm,
-  NFormItem,
   NIcon,
   NInput,
-  NModal,
   NPopconfirm,
-  NSelect,
-  NSpace,
   NSwitch,
-  NTag,
   useMessage,
 } from 'naive-ui'
 import {
   AddOutline,
+  ArrowForwardOutline,
+  CheckmarkCircleOutline,
+  ChevronDownOutline,
+  CloseOutline,
   CreateOutline,
   FolderOpenOutline,
+  GlobeOutline,
+  KeyOutline,
+  PersonOutline,
   RefreshOutline,
+  ServerOutline,
   TrashOutline,
+  WifiOutline,
 } from '@vicons/ionicons5'
 import { App, type MediaSource, type ScanProgress } from '../mygo'
 
@@ -37,21 +39,27 @@ const message = useMessage()
 const showModal = ref(false)
 const saving = ref(false)
 const testing = ref(false)
+const authMode = ref<'password' | 'apikey'>('password')
+const showAdvanced = ref(false)
 const scanMap = reactive<Record<string, ScanProgress>>({})
 let pollTimer: ReturnType<typeof setInterval> | null = null
 
-const sourceTypeOptions = [
-  { label: '本地媒体目录', value: 'local' },
-  { label: 'Emby', value: 'emby' },
-  { label: 'Jellyfin', value: 'jellyfin' },
-  { label: 'Plex（Phase 4 接入）', value: 'plex' },
+const sourceTypeCards = [
+  { value: 'emby', label: 'Emby', badge: 'EM', color: '#52b54b', desc: '媒体服务器' },
+  { value: 'jellyfin', label: 'Jellyfin', badge: 'JF', color: '#aa5cc3', desc: '开源媒体库' },
+  { value: 'local', label: '本地目录', badge: '本', color: '#38bdf8', desc: '读取刮削文件' },
+  { value: 'plex', label: 'Plex', badge: 'PX', color: '#e5a00d', desc: '即将支持', disabled: true },
 ]
+
+function getTypeMeta(type: string) {
+  return sourceTypeCards.find((t) => t.value === type) ?? sourceTypeCards[2]
+}
 
 function emptyForm(): MediaSource {
   return {
     id: '',
     name: '',
-    type: 'local',
+    type: 'emby',
     url: '',
     username: '',
     password: '',
@@ -74,13 +82,25 @@ const form = ref<MediaSource>(emptyForm())
 
 function openCreate() {
   form.value = emptyForm()
+  authMode.value = 'password'
+  showAdvanced.value = false
   showModal.value = true
 }
 
 function openEdit(src: MediaSource) {
   form.value = { ...src, localPaths: [...(src.localPaths || [])] }
+  authMode.value = src.apiKey && !src.username ? 'apikey' : 'password'
+  showAdvanced.value = Boolean(src.proxyUrl || src.skipTlsVerify)
   showModal.value = true
 }
+
+function handleEscClose(e: KeyboardEvent) {
+  if (e.key === 'Escape' && showModal.value) {
+    showModal.value = false
+  }
+}
+
+onMounted(() => window.addEventListener('keydown', handleEscClose))
 
 async function addLocalDir() {
   try {
@@ -173,6 +193,7 @@ function startPoll(sourceId: string) {
 }
 
 onBeforeUnmount(() => {
+  window.removeEventListener('keydown', handleEscClose)
   if (pollTimer) clearInterval(pollTimer)
 })
 
@@ -181,127 +202,316 @@ defineExpose({ openCreate })
 
 <template>
   <div class="sources-page">
-    <div class="page-header">
-      <div>
-        <h2>播放源管理</h2>
-        <p>统一管理本地媒体目录与 Emby / Jellyfin / Plex 远端播放源</p>
-      </div>
-      <NButton type="primary" round @click="openCreate">
-        <template #icon>
-          <NIcon><AddOutline /></NIcon>
-        </template>
-        添加播放源
-      </NButton>
-    </div>
-
-    <div class="source-cards">
-      <NCard v-for="src in sources" :key="src.id" class="source-card" :bordered="false">
-        <div class="card-top">
-          <div class="card-title-row" @click="emit('open-source', src.id)">
-            <span class="card-name">{{ src.name }}</span>
-            <NTag size="small" :bordered="false" type="info">{{ src.type.toUpperCase() }}</NTag>
-            <NTag size="small" :bordered="false">{{ src.itemCount }} 部作品</NTag>
+    <div class="sources-container">
+      <div class="page-header">
+        <div>
+          <div class="header-title-row">
+            <h2>播放源管理</h2>
+            <span v-if="sources.length > 0" class="header-count">{{ sources.length }} 个已配置</span>
           </div>
-          <NSpace size="small">
-            <NButton
-              v-if="src.type === 'local'"
-              size="small"
-              secondary
-              :loading="scanMap[src.id]?.running || src.scanning"
-              @click="triggerScan(src.id)"
-            >
-              <template #icon>
-                <NIcon><RefreshOutline /></NIcon>
-              </template>
-              扫描
-            </NButton>
-            <NButton size="small" quaternary @click="openEdit(src)">
-              <template #icon>
-                <NIcon><CreateOutline /></NIcon>
-              </template>
-            </NButton>
-            <NPopconfirm @positive-click="handleDelete(src.id)">
-              <template #trigger>
-                <NButton size="small" quaternary type="error">
-                  <template #icon>
-                    <NIcon><TrashOutline /></NIcon>
-                  </template>
-                </NButton>
-              </template>
-              确定删除播放源「{{ src.name }}」及其本地索引？
-            </NPopconfirm>
-          </NSpace>
+          <p>统一管理 Emby / Jellyfin / Plex 远端媒体服务器与本地刮削目录</p>
         </div>
+        <NButton type="primary" round @click="openCreate">
+          <template #icon>
+            <NIcon><AddOutline /></NIcon>
+          </template>
+          添加播放源
+        </NButton>
+      </div>
 
-        <div v-if="src.type === 'local'" class="path-list">
-          <div v-for="p in src.localPaths" :key="p" class="path-chip">{{ p }}</div>
+      <!-- 空状态引导卡片 -->
+      <div v-if="sources.length === 0" class="empty-sources-card">
+        <div class="empty-icon-ring">
+          <NIcon :size="28"><ServerOutline /></NIcon>
         </div>
-        <div v-else class="path-chip">{{ src.url }}</div>
+        <h3>还没有配置播放源</h3>
+        <p>连接你的 Emby / Jellyfin 媒体服务器，或添加本地已刮削的番剧与电影目录，即可开始观影。</p>
+        <div class="empty-badges">
+          <span
+            v-for="t in sourceTypeCards.slice(0, 3)"
+            :key="t.value"
+            class="empty-type-pill"
+          >
+            <span class="mini-dot" :style="{ background: t.color }" />
+            {{ t.label }}
+          </span>
+        </div>
+        <NButton type="primary" size="large" round @click="openCreate">
+          <template #icon>
+            <NIcon><AddOutline /></NIcon>
+          </template>
+          添加第一个播放源
+        </NButton>
+      </div>
 
-        <div v-if="scanMap[src.id]?.message" class="scan-status">
-          {{ scanMap[src.id].message }}
-        </div>
-      </NCard>
+      <!-- 播放源卡片列表 -->
+      <div v-else class="source-cards">
+        <article v-for="src in sources" :key="src.id" class="source-card">
+          <div class="card-head">
+            <div class="card-identity" @click="emit('open-source', src.id)">
+              <div class="card-avatar-wrap">
+                <img
+                  v-if="src.avatarUrl"
+                  :src="src.avatarUrl"
+                  :alt="src.name"
+                  class="card-avatar-img"
+                />
+                <span
+                  v-else
+                  class="card-avatar-badge"
+                  :style="{ '--type-color': getTypeMeta(src.type).color }"
+                >
+                  {{ getTypeMeta(src.type).badge }}
+                </span>
+                <span class="card-status-dot" :class="{ online: src.online }" />
+              </div>
+
+              <div class="card-title-meta">
+                <div class="card-name-row">
+                  <span class="card-name">{{ src.name }}</span>
+                  <span class="card-type-chip" :style="{ '--type-color': getTypeMeta(src.type).color }">
+                    {{ getTypeMeta(src.type).label }}
+                  </span>
+                </div>
+                <div class="card-sub-meta">
+                  <span>{{ src.itemCount }} 部作品</span>
+                  <span v-if="src.username">· {{ src.username }}</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="card-actions">
+              <button
+                v-if="src.type === 'local'"
+                type="button"
+                class="card-scan-btn"
+                :disabled="scanMap[src.id]?.running || src.scanning"
+                @click="triggerScan(src.id)"
+              >
+                <NIcon :size="14" :class="{ 'spin-icon': scanMap[src.id]?.running || src.scanning }">
+                  <RefreshOutline />
+                </NIcon>
+                <span>{{ scanMap[src.id]?.running || src.scanning ? '扫描中' : '扫描' }}</span>
+              </button>
+
+              <button type="button" class="card-icon-btn" title="编辑播放源" @click="openEdit(src)">
+                <NIcon :size="15"><CreateOutline /></NIcon>
+              </button>
+
+              <NPopconfirm @positive-click="handleDelete(src.id)">
+                <template #trigger>
+                  <button type="button" class="card-icon-btn danger" title="删除播放源">
+                    <NIcon :size="15"><TrashOutline /></NIcon>
+                  </button>
+                </template>
+                确定删除播放源「{{ src.name }}」？
+              </NPopconfirm>
+            </div>
+          </div>
+
+          <div class="card-paths">
+            <template v-if="src.type === 'local'">
+              <div v-for="p in src.localPaths" :key="p" class="path-row" :title="p">
+                <NIcon :size="13" class="path-icon"><FolderOpenOutline /></NIcon>
+                <span class="path-text">{{ p }}</span>
+              </div>
+            </template>
+            <div v-else class="path-row" :title="src.url">
+              <NIcon :size="13" class="path-icon"><GlobeOutline /></NIcon>
+              <span class="path-text">{{ src.url }}</span>
+            </div>
+          </div>
+
+          <div v-if="scanMap[src.id]?.message" class="scan-status">
+            {{ scanMap[src.id].message }}
+          </div>
+
+          <div class="card-foot">
+            <span class="card-status-text">
+              {{ src.online ? '连接就绪' : '待连接' }}
+            </span>
+            <button type="button" class="card-enter-btn" @click="emit('open-source', src.id)">
+              <span>进入媒体库</span>
+              <NIcon :size="14"><ArrowForwardOutline /></NIcon>
+            </button>
+          </div>
+        </article>
+      </div>
     </div>
 
-    <NModal v-model:show="showModal" preset="card" :title="form.id ? '编辑播放源' : '添加播放源'" style="width: 540px">
-      <NForm label-placement="top">
-        <NFormItem label="播放源类型">
-          <NSelect v-model:value="form.type" :options="sourceTypeOptions" />
-        </NFormItem>
-        <NFormItem label="名称">
-          <NInput v-model:value="form.name" placeholder="例如：本地番剧库 / 家用 Emby" />
-        </NFormItem>
+    <!-- 无动画毛玻璃播放源配置弹窗 -->
+    <Teleport to="body">
+      <div v-if="showModal" class="src-modal-mask" @mousedown.self="showModal = false">
+        <div class="src-modal-panel" role="dialog" aria-modal="true">
+          <div class="src-modal-head">
+            <div>
+              <h3>{{ form.id ? '编辑播放源' : '添加播放源' }}</h3>
+              <p>{{ form.id ? '更新连接信息或本地媒体目录' : '选择播放源类型并填写连接信息' }}</p>
+            </div>
+            <button type="button" class="src-modal-close" aria-label="关闭" @click="showModal = false">
+              <NIcon :size="16"><CloseOutline /></NIcon>
+            </button>
+          </div>
 
-        <template v-if="form.type === 'local'">
-          <NFormItem label="本地刮削目录（仅入库含 tvshow.nfo / movie.nfo 的目录）">
-            <div class="dir-picker-box">
-              <div v-for="(dir, idx) in form.localPaths" :key="dir" class="picked-dir">
-                <span>{{ dir }}</span>
-                <NButton size="tiny" quaternary type="error" @click="removeLocalDir(idx)">移除</NButton>
+          <div class="src-modal-body">
+            <!-- 1. 播放源类型四宫格 -->
+            <div class="field-group">
+              <label class="field-label">播放源类型</label>
+              <div class="type-card-grid">
+                <button
+                  v-for="t in sourceTypeCards"
+                  :key="t.value"
+                  type="button"
+                  class="type-card"
+                  :class="{ active: form.type === t.value, disabled: t.disabled }"
+                  :disabled="t.disabled"
+                  @click="form.type = t.value"
+                >
+                  <span class="type-badge" :style="{ '--type-color': t.color }">{{ t.badge }}</span>
+                  <div class="type-meta">
+                    <span class="type-name">{{ t.label }}</span>
+                    <span class="type-desc">{{ t.desc }}</span>
+                  </div>
+                  <NIcon v-if="form.type === t.value" class="type-check" :size="15">
+                    <CheckmarkCircleOutline />
+                  </NIcon>
+                </button>
               </div>
-              <NButton dashed block @click="addLocalDir">
-                <template #icon>
-                  <NIcon><FolderOpenOutline /></NIcon>
-                </template>
-                选择本地目录
+            </div>
+
+            <!-- 2. 名称与基础信息 -->
+            <div class="field-row" :class="{ 'two-col': form.type !== 'local' }">
+              <div class="field-group">
+                <label class="field-label">显示名称</label>
+                <NInput
+                  v-model:value="form.name"
+                  placeholder="例如：家庭 Emby / 本地番剧"
+                />
+              </div>
+
+              <div v-if="form.type !== 'local'" class="field-group">
+                <label class="field-label">服务器地址</label>
+                <NInput
+                  v-model:value="form.url"
+                  placeholder="http://192.168.1.2:8096"
+                >
+                  <template #prefix>
+                    <NIcon :size="14" style="opacity: 0.55"><GlobeOutline /></NIcon>
+                  </template>
+                </NInput>
+              </div>
+            </div>
+
+            <!-- 3A. 本地目录选择 -->
+            <div v-if="form.type === 'local'" class="field-group">
+              <label class="field-label">刮削媒体目录</label>
+              <div class="dir-picker-box">
+                <div v-for="(dir, idx) in form.localPaths" :key="dir" class="picked-dir">
+                  <span class="picked-dir-path" :title="dir">{{ dir }}</span>
+                  <button type="button" class="picked-dir-del" @click="removeLocalDir(idx)">
+                    <NIcon :size="14"><CloseOutline /></NIcon>
+                  </button>
+                </div>
+                <button type="button" class="dir-add-btn" @click="addLocalDir">
+                  <NIcon :size="16"><FolderOpenOutline /></NIcon>
+                  <span>选择本地刮削目录（含 tvshow.nfo / movie.nfo）</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- 3B. Emby / Jellyfin 认证方式切换 -->
+            <template v-else>
+              <div class="field-group">
+                <div class="auth-head">
+                  <label class="field-label" style="margin: 0">认证方式</label>
+                  <div class="auth-segment">
+                    <button
+                      type="button"
+                      class="auth-seg-btn"
+                      :class="{ active: authMode === 'password' }"
+                      @click="authMode = 'password'"
+                    >
+                      <NIcon :size="13"><PersonOutline /></NIcon>
+                      账号密码
+                    </button>
+                    <button
+                      type="button"
+                      class="auth-seg-btn"
+                      :class="{ active: authMode === 'apikey' }"
+                      @click="authMode = 'apikey'"
+                    >
+                      <NIcon :size="13"><KeyOutline /></NIcon>
+                      API Key
+                    </button>
+                  </div>
+                </div>
+
+                <div v-if="authMode === 'password'" class="field-row two-col" style="margin-top: 8px">
+                  <NInput v-model:value="form.username" placeholder="用户名" />
+                  <NInput
+                    v-model:value="form.password"
+                    type="password"
+                    show-password-on="click"
+                    placeholder="密码"
+                  />
+                </div>
+
+                <div v-else style="margin-top: 8px">
+                  <NInput
+                    v-model:value="form.apiKey"
+                    type="password"
+                    show-password-on="click"
+                    placeholder="输入 Emby / Jellyfin 控制台生成的 API Key"
+                  />
+                </div>
+              </div>
+
+              <!-- 4. 高级网络选项（默认折叠） -->
+              <div class="advanced-box">
+                <button
+                  type="button"
+                  class="advanced-toggle"
+                  :class="{ open: showAdvanced }"
+                  @click="showAdvanced = !showAdvanced"
+                >
+                  <span>高级网络选项（代理 / 自签名证书）</span>
+                  <NIcon :size="14" class="adv-arrow"><ChevronDownOutline /></NIcon>
+                </button>
+
+                <div v-if="showAdvanced" class="advanced-body">
+                  <div class="field-group">
+                    <label class="field-label">HTTP / SOCKS5 代理（可选）</label>
+                    <NInput v-model:value="form.proxyUrl" placeholder="http://127.0.0.1:7890" />
+                  </div>
+                  <div class="tls-row">
+                    <div>
+                      <div class="tls-title">允许自签名 HTTPS 证书</div>
+                      <div class="tls-desc">内网自签或未受信任证书时开启</div>
+                    </div>
+                    <NSwitch v-model:value="form.skipTlsVerify" />
+                  </div>
+                </div>
+              </div>
+            </template>
+          </div>
+
+          <div class="src-modal-foot">
+            <NButton secondary round :loading="testing" @click="handleTestConnection">
+              <template #icon>
+                <NIcon><WifiOutline /></NIcon>
+              </template>
+              测试连接
+            </NButton>
+            <div class="foot-right">
+              <NButton quaternary round @click="showModal = false">取消</NButton>
+              <NButton type="primary" round :loading="saving" @click="handleSave">
+                {{ form.id ? '保存修改' : '添加播放源' }}
               </NButton>
             </div>
-          </NFormItem>
-        </template>
-
-        <template v-else>
-          <NFormItem label="服务器地址">
-            <NInput v-model:value="form.url" placeholder="https://emby.example.com:8920" />
-          </NFormItem>
-          <NFormItem label="用户名（账号登录时填写）">
-            <NInput v-model:value="form.username" placeholder="留空则使用下方 API Key 登录" />
-          </NFormItem>
-          <NFormItem label="密码（账号登录时填写）">
-            <NInput v-model:value="form.password" type="password" show-password-on="click" placeholder="与用户名配合使用" />
-          </NFormItem>
-          <NFormItem label="API Key（可选，优先于账号密码）">
-            <NInput v-model:value="form.apiKey" type="password" show-password-on="click" placeholder="Emby / Jellyfin 控制台生成的 API Key" />
-          </NFormItem>
-          <NFormItem label="HTTP / SOCKS5 代理（可选）">
-            <NInput v-model:value="form.proxyUrl" placeholder="http://127.0.0.1:7890" />
-          </NFormItem>
-          <NFormItem label="允许自签名 HTTPS 证书">
-            <NSwitch v-model:value="form.skipTlsVerify" />
-          </NFormItem>
-        </template>
-      </NForm>
-
-      <template #footer>
-        <NSpace justify="space-between">
-          <NButton secondary :loading="testing" @click="handleTestConnection">测试连接</NButton>
-          <NSpace>
-            <NButton @click="showModal = false">取消</NButton>
-            <NButton type="primary" :loading="saving" @click="handleSave">保存</NButton>
-          </NSpace>
-        </NSpace>
-      </template>
-    </NModal>
+          </div>
+        </div>
+      </div>
+    </Teleport>
   </div>
 </template>
 
@@ -309,7 +519,13 @@ defineExpose({ openCreate })
 .sources-page {
   height: 100%;
   overflow-y: auto;
-  padding: 76px 42px 48px;
+  overscroll-behavior-y: none;
+  padding: 78px 36px 56px;
+}
+
+.sources-container {
+  max-width: 960px;
+  margin: 0 auto;
 }
 
 .page-header {
@@ -320,71 +536,353 @@ defineExpose({ openCreate })
   margin-bottom: 24px;
 }
 
+.header-title-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
 .page-header h2 {
-  margin: 0 0 6px;
+  margin: 0;
   font-size: 22px;
   font-weight: 700;
+  color: var(--ink-primary);
+}
+
+.header-count {
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 600;
 }
 
 .page-header p {
-  margin: 0;
+  margin: 5px 0 0;
   font-size: 13px;
   color: var(--ink-muted);
 }
 
+.empty-sources-card {
+  margin-top: 28px;
+  padding: 48px 28px;
+  border-radius: 20px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  backdrop-filter: blur(20px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+}
+
+.empty-icon-ring {
+  width: 60px;
+  height: 60px;
+  border-radius: 18px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 16px;
+}
+
+.empty-sources-card h3 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--ink-primary);
+}
+
+.empty-sources-card p {
+  margin: 8px 0 18px;
+  max-width: 440px;
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--ink-muted);
+}
+
+.empty-badges {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-bottom: 22px;
+}
+
+.empty-type-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: var(--bg-nav-hover);
+  border: 1px solid var(--border-subtle);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-secondary);
+}
+
+.mini-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+}
+
 .source-cards {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(380px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(420px, 1fr));
   gap: 16px;
 }
 
 .source-card {
-  border-radius: 16px;
+  padding: 18px 20px 14px;
+  border-radius: 18px;
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
-  backdrop-filter: blur(18px);
+  backdrop-filter: blur(20px);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  transition: border-color 0.18s ease, transform 0.18s ease, box-shadow 0.18s ease;
 }
 
-.card-top {
+.source-card:hover {
+  border-color: var(--border-strong);
+  transform: translateY(-2px);
+  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.12);
+}
+
+.card-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
 }
 
-.card-title-row {
+.card-identity {
+  flex: 1;
+  min-width: 0;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 12px;
   cursor: pointer;
 }
 
-.card-name {
-  font-size: 15px;
-  font-weight: 700;
+.card-avatar-wrap {
+  position: relative;
+  width: 44px;
+  height: 44px;
+  flex-shrink: 0;
 }
 
-.path-list {
-  margin-top: 12px;
+.card-avatar-img,
+.card-avatar-badge {
+  width: 44px;
+  height: 44px;
+  border-radius: 13px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  object-fit: cover;
+}
+
+.card-avatar-badge {
+  font-size: 15px;
+  font-weight: 800;
+  color: #fff;
+  background: var(--type-color);
+}
+
+.card-status-dot {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 11px;
+  height: 11px;
+  border-radius: 999px;
+  background: var(--status-offline);
+  border: 2px solid var(--bg-canvas);
+}
+
+.card-status-dot.online {
+  background: var(--accent);
+}
+
+.card-title-meta {
+  flex: 1;
+  min-width: 0;
+}
+
+.card-name-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.card-name {
+  font-size: 15.5px;
+  font-weight: 700;
+  color: var(--ink-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.card-type-chip {
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--type-color);
+  background: color-mix(in srgb, var(--type-color) 14%, transparent);
+  flex-shrink: 0;
+}
+
+.card-sub-meta {
+  margin-top: 3px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.card-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.card-scan-btn {
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-nav-hover);
+  color: var(--ink-primary);
+  font-size: 12px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+}
+
+.card-scan-btn:hover:not(:disabled) {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.card-icon-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 999px;
+  border: none;
+  background: transparent;
+  color: var(--ink-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.card-icon-btn:hover {
+  background: var(--bg-nav-hover);
+  color: var(--ink-primary);
+}
+
+.card-icon-btn.danger:hover {
+  background: rgba(239, 68, 68, 0.14);
+  color: #ef4444;
+}
+
+.card-paths {
   display: flex;
   flex-direction: column;
   gap: 6px;
 }
 
-.path-chip {
-  margin-top: 8px;
-  padding: 6px 10px;
-  border-radius: 8px;
+.path-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 11px;
+  border-radius: 10px;
   background: var(--bg-nav-hover);
   font-size: 12px;
   color: var(--ink-secondary);
-  word-break: break-all;
+}
+
+.path-icon {
+  opacity: 0.65;
+  flex-shrink: 0;
+}
+
+.path-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .scan-status {
-  margin-top: 10px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--accent-soft);
   font-size: 12px;
   color: var(--accent);
+}
+
+.card-foot {
+  padding-top: 10px;
+  border-top: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.card-status-text {
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.card-enter-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: none;
+  background: transparent;
+  color: var(--accent);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+
+.card-enter-btn:hover {
+  background: var(--accent-soft);
+}
+
+.spin-icon {
+  animation: src-spin 0.85s linear infinite;
+}
+
+@keyframes src-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 .dir-picker-box {
@@ -399,9 +897,336 @@ defineExpose({ openCreate })
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 7px 10px;
-  border-radius: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
   background: var(--bg-nav-hover);
+  border: 1px solid var(--border-subtle);
   font-size: 12.5px;
+}
+
+.picked-dir-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink-primary);
+}
+
+.picked-dir-del {
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  border: none;
+  background: transparent;
+  color: var(--ink-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.picked-dir-del:hover {
+  background: rgba(239, 68, 68, 0.14);
+  color: #ef4444;
+}
+
+.dir-add-btn {
+  width: 100%;
+  height: 40px;
+  border-radius: 10px;
+  border: 1px dashed var(--border-strong);
+  background: transparent;
+  color: var(--ink-secondary);
+  font-size: 12.5px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  cursor: pointer;
+}
+
+.dir-add-btn:hover {
+  border-color: var(--accent-border);
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+/* 自定义无动画毛玻璃弹窗 */
+.src-modal-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 2000;
+  background: rgba(8, 11, 18, 0.56);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.src-modal-panel {
+  width: min(540px, 94vw);
+  max-height: 88vh;
+  display: flex;
+  flex-direction: column;
+  border-radius: 18px;
+  background: color-mix(in srgb, var(--bg-surface-strong) 92%, transparent);
+  backdrop-filter: blur(28px) saturate(165%);
+  -webkit-backdrop-filter: blur(28px) saturate(165%);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.36);
+  overflow: hidden;
+}
+
+.src-modal-head {
+  padding: 18px 22px 14px;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.src-modal-head h3 {
+  margin: 0;
+  font-size: 16.5px;
+  font-weight: 700;
+  color: var(--ink-primary);
+}
+
+.src-modal-head p {
+  margin: 3px 0 0;
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.src-modal-close {
+  width: 30px;
+  height: 30px;
+  border-radius: 999px;
+  border: none;
+  background: var(--bg-nav-hover);
+  color: var(--ink-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.src-modal-close:hover {
+  background: var(--border-subtle);
+  color: var(--ink-primary);
+}
+
+.src-modal-body {
+  padding: 18px 22px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.field-group {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.field-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink-secondary);
+}
+
+.field-row {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 12px;
+}
+
+.field-row.two-col {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.type-card-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.type-card {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+  text-align: left;
+  cursor: pointer;
+}
+
+.type-card:hover:not(:disabled) {
+  border-color: var(--border-strong);
+}
+
+.type-card.active {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+}
+
+.type-card.disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.type-badge {
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  font-weight: 800;
+  color: #fff;
+  background: var(--type-color);
+}
+
+.type-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.type-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.type-desc {
+  margin-top: 1px;
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+
+.type-check {
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.auth-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.auth-segment {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 999px;
+  background: var(--bg-nav-hover);
+  border: 1px solid var(--border-subtle);
+}
+
+.auth-seg-btn {
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: none;
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: 12px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+}
+
+.auth-seg-btn.active {
+  background: var(--bg-surface-strong);
+  color: var(--ink-primary);
+  font-weight: 600;
+}
+
+.advanced-box {
+  border-radius: 12px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  overflow: hidden;
+}
+
+.advanced-toggle {
+  width: 100%;
+  padding: 10px 13px;
+  border: none;
+  background: transparent;
+  color: var(--ink-secondary);
+  font-size: 12.5px;
+  font-weight: 500;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  cursor: pointer;
+}
+
+.advanced-toggle:hover {
+  color: var(--ink-primary);
+}
+
+.advanced-toggle.open .adv-arrow {
+  transform: rotate(180deg);
+}
+
+.advanced-body {
+  padding: 4px 13px 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.tls-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.tls-title {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink-primary);
+}
+
+.tls-desc {
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+
+.src-modal-foot {
+  padding: 14px 22px 16px;
+  border-top: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.foot-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 </style>

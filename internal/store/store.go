@@ -628,39 +628,58 @@ func (s *Store) ListContinueWatching(limit int) ([]model.ContinueWatchingItem, e
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 
-	out := make([]model.ContinueWatchingItem, 0)
+	type rawHistoryRow struct {
+		histID    string
+		itemID    string
+		epID      string
+		pos       float64
+		dur       float64
+		completed bool
+		updatedAt int64
+	}
+	rawList := make([]rawHistoryRow, 0)
 	for rows.Next() {
-		var histID, itemID, epID string
-		var pos, dur float64
+		var r rawHistoryRow
 		var completed int
-		var updatedAt int64
-		if err := rows.Scan(&histID, &itemID, &epID, &pos, &dur, &completed, &updatedAt); err != nil {
+		if err := rows.Scan(&r.histID, &r.itemID, &r.epID, &r.pos, &r.dur, &completed, &r.updatedAt); err != nil {
+			_ = rows.Close()
 			return nil, err
 		}
-		item, err := s.GetLocalItem(itemID)
+		r.completed = completed == 1
+		rawList = append(rawList, r)
+	}
+	rowsErr := rows.Err()
+	// 必须先关闭 rows 释放单连接池中的唯一连接，再执行后续 GetLocalItem / GetLocalEpisode 查询，避免死锁
+	_ = rows.Close()
+	if rowsErr != nil {
+		return nil, rowsErr
+	}
+
+	out := make([]model.ContinueWatchingItem, 0, len(rawList))
+	for _, r := range rawList {
+		item, err := s.GetLocalItem(r.itemID)
 		if err != nil || item == nil {
 			continue
 		}
 		entry := model.ContinueWatchingItem{
-			HistoryID:   histID,
+			HistoryID:   r.histID,
 			Item:        *item,
-			EpisodeID:   epID,
-			PositionSec: pos,
-			DurationSec: dur,
-			Completed:   completed == 1,
-			UpdatedAt:   updatedAt,
+			EpisodeID:   r.epID,
+			PositionSec: r.pos,
+			DurationSec: r.dur,
+			Completed:   r.completed,
+			UpdatedAt:   r.updatedAt,
 		}
-		if dur > 0 {
-			pct := int(pos * 100 / dur)
+		if r.dur > 0 {
+			pct := int(r.pos * 100 / r.dur)
 			if pct > 100 {
 				pct = 100
 			}
 			entry.ProgressPct = pct
 		}
-		if epID != "" {
-			if ep, err := s.GetLocalEpisode(epID); err == nil && ep != nil {
+		if r.epID != "" {
+			if ep, err := s.GetLocalEpisode(r.epID); err == nil && ep != nil {
 				entry.Season = ep.Season
 				entry.Episode = ep.Episode
 				entry.EpisodeTitle = ep.EpisodeTitle
@@ -668,7 +687,7 @@ func (s *Store) ListContinueWatching(limit int) ([]model.ContinueWatchingItem, e
 		}
 		out = append(out, entry)
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
 // DeleteWatchHistory 删除单条观看记录。

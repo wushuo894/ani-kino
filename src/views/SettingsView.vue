@@ -45,8 +45,26 @@ const emit = defineEmits<{
 const message = useMessage()
 const { themeMode, setThemeMode } = useTheme()
 
+const DEFAULT_SETTINGS: AppSettings = {
+  theme: 'system',
+  qualityPreset: 'anime4k',
+  libmpvPath: '',
+  audioNormalize: true,
+  audioPassthrough: false,
+  maxVolume: 150,
+  demuxerCacheMb: 256,
+  preferAudioLang: 'jpn,ja,jp',
+  preferSubtitleLang: 'zho,chi,chs,sc,zh',
+  autoPlayNext: true,
+  skipIntroEnabled: true,
+  danmakuEnabled: true,
+  danmakuOpacity: 80,
+  danmakuFontSize: 38,
+  downloadProxy: '',
+}
+
 const activeGroup = ref<SettingGroup>('appearance')
-const settings = ref<AppSettings | null>(null)
+const settings = ref<AppSettings>({ ...DEFAULT_SETTINGS })
 const status = ref<PlayerRuntimeStatus | null>(null)
 const cacheStats = ref<ImageCacheStats>({ fileCount: 0, totalSize: 0 })
 const saving = ref(false)
@@ -126,15 +144,23 @@ function selectTheme(next: ThemeMode) {
 }
 
 async function loadAll() {
-  const [cfg, st, cs] = await Promise.all([
+  const [cfgRes, stRes, csRes] = await Promise.allSettled([
     App.getSettings(),
     App.getPlayerStatus(),
     App.getImageCacheStats(),
   ])
-  settings.value = cfg
-  status.value = st
-  cacheStats.value = cs
-  emit('status-updated', st)
+  if (cfgRes.status === 'fulfilled' && cfgRes.value) {
+    settings.value = { ...DEFAULT_SETTINGS, ...cfgRes.value }
+  } else if (cfgRes.status === 'rejected') {
+    message.error(cfgRes.reason?.message || '读取设置失败，已展示默认配置')
+  }
+  if (stRes.status === 'fulfilled' && stRes.value) {
+    status.value = stRes.value
+    emit('status-updated', stRes.value)
+  }
+  if (csRes.status === 'fulfilled' && csRes.value) {
+    cacheStats.value = csRes.value
+  }
 }
 
 async function handleSave() {
