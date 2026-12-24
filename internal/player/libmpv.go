@@ -2,6 +2,7 @@ package player
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
@@ -24,51 +26,63 @@ const (
 )
 
 type mpvEvent struct {
-	EventID        int32
-	Error          int32
-	ReplyUserdata  uint64
-	Data           uintptr
+	EventID       int32
+	Error         int32
+	ReplyUserdata uint64
+	Data          uintptr
 }
 
 type libmpvAPI struct {
-	handle             uintptr
-	libPath            string
-	clientAPIVersion   func() uint64
-	create             func() uintptr
-	initialize         func(ctx uintptr) int32
-	setOptionString    func(ctx uintptr, name, data string) int32
-	commandString      func(ctx uintptr, args string) int32
-	getPropertyString  func(ctx uintptr, name string) uintptr
-	free               func(data uintptr)
-	waitEvent          func(ctx uintptr, timeout float64) *mpvEvent
-	terminateDestroy   func(ctx uintptr)
+	handle            uintptr
+	libPath           string
+	clientAPIVersion  func() uint64
+	create            func() uintptr
+	initialize        func(ctx uintptr) int32
+	setOptionString   func(ctx uintptr, name, data string) int32
+	setPropertyString func(ctx uintptr, name, data string) int32
+	commandString     func(ctx uintptr, args string) int32
+	getPropertyString func(ctx uintptr, name string) uintptr
+	free              func(data uintptr)
+	waitEvent         func(ctx uintptr, timeout float64) *mpvEvent
+	terminateDestroy  func(ctx uintptr)
 }
 
-// PlayRequest 描述一次独立原生窗口播放请求。
+// PlayRequest 描述一次单窗口同进程内嵌播放请求。
 type PlayRequest struct {
 	Title          string
+	SourceID       string
+	ItemID         string
+	EpisodeID      string
 	TargetURL      string // 本地文件路径或直链 URL
 	Subtitles      []string
 	DanmakuASSPath string // 转换后的 ASS 弹幕文件（可选）
 	StartSec       float64
 	PresetID       string
 	Settings       model.AppSettings
+	WindowHandle   uintptr // 主窗口原生句柄（macOS NSWindow* / Windows HWND）
 	OnProgress     func(posSec, durSec float64)
 	OnFinished     func(posSec, durSec float64, naturalEnd bool)
 }
 
-// Manager 封装 libmpv 动态库发现、加载、4 档超分应用与独立原生播放窗口控制。
+// Manager 封装同进程 libmpv 动态库加载、单窗口原生视频层嵌入与实时播放控制。
 type Manager struct {
 	runtimeDir string
 	shaderDir  string
 	fontDir    string
 
-	mu            sync.Mutex
-	api           *libmpvAPI
-	activeCtx     uintptr
-	playing       bool
-	currentTitle  string
-	currentPreset string
+	mu               sync.Mutex
+	ctxMu            sync.RWMutex // 保护 activeCtx 并发读写与销毁，杜绝悬空指针崩溃
+	api              *libmpvAPI
+	activeCtx        uintptr
+	activeSurface    *embeddedSurface
+	activeDone       chan struct{}
+	stoppedManually  bool
+	playing          bool
+	currentTitle     string
+	currentPreset    string
+	currentSourceID  string
+	currentItemID    string
+	currentEpisodeID string
 
 	downloading   bool
 	downloadStage string
@@ -95,9 +109,13 @@ func (m *Manager) Status(customPath string) model.PlayerRuntimeStatus {
 	libPath := m.discoverLibmpv(customPath)
 	version := ""
 	ready := libPath != ""
-	if ready && m.api != nil && m.api.libPath == libPath && m.api.clientAPIVersion != nil {
-		v := m.api.clientAPIVersion()
-		version = fmt.Sprintf("%d.%d", v>>16, v&0xffff)
+	if ready {
+		if m.api != nil && m.api.libPath == libPath && m.api.clientAPIVersion != nil {
+			v := m.api.clientAPIVersion()
+			version = fmt.Sprintf("libmpv %d.%d", v>>16, v&0xffff)
+		} else {
+			version = "libmpv 内嵌内核"
+		}
 	}
 	shaderCount := CountInstalledShaders(m.shaderDir)
 
@@ -118,7 +136,7 @@ func (m *Manager) Status(customPath string) model.PlayerRuntimeStatus {
 	}
 }
 
-// DownloadAssets 触发异步下载 Anime4K 超分着色器包与思源黑体兜底字体。
+// DownloadAssets 一键下载应用内置同进程 libmpv 动态库、Anime4K 超分着色器包与思源黑体兜底字体。
 func (m *Manager) DownloadAssets(proxyURL string) error {
 	m.mu.Lock()
 	if m.downloading {
@@ -140,34 +158,53 @@ func (m *Manager) DownloadAssets(proxyURL string) error {
 			m.cancelDL = nil
 			m.mu.Unlock()
 		}()
-		_, err := DownloadShaders(ctx, m.shaderDir, proxyURL, func(stage string, pct int) {
-			m.mu.Lock()
-			m.downloadStage = stage
-			m.downloadPct = pct * 80 / 100
-			m.mu.Unlock()
-		})
-		if err == nil {
-			_ = DownloadFallbackFont(ctx, m.fontDir, proxyURL, func(stage string, pct int) {
+
+		if m.discoverLibmpv("") == "" {
+			if err := DownloadMPVRuntime(ctx, m.runtimeDir, proxyURL, func(stage string, pct int) {
 				m.mu.Lock()
 				m.downloadStage = stage
 				m.downloadPct = pct
 				m.mu.Unlock()
+			}); err != nil {
+				m.mu.Lock()
+				m.downloadErr = err.Error()
+				m.mu.Unlock()
+				return
+			}
+		}
+
+		if CountInstalledShaders(m.shaderDir) == 0 {
+			if _, err := DownloadShaders(ctx, m.shaderDir, proxyURL, func(stage string, pct int) {
+				m.mu.Lock()
+				m.downloadStage = stage
+				m.downloadPct = 65 + pct*20/100
+				m.mu.Unlock()
+			}); err != nil {
+				m.mu.Lock()
+				m.downloadErr = err.Error()
+				m.mu.Unlock()
+				return
+			}
+		}
+
+		if !HasFallbackFont(m.fontDir) {
+			_ = DownloadFallbackFont(ctx, m.fontDir, proxyURL, func(stage string, pct int) {
+				m.mu.Lock()
+				m.downloadStage = stage
+				m.downloadPct = 85 + pct*15/100
+				m.mu.Unlock()
 			})
-			m.mu.Lock()
-			m.downloadStage = "着色器与兜底字体已就绪"
-			m.downloadPct = 100
-			m.mu.Unlock()
 		}
-		if err != nil {
-			m.mu.Lock()
-			m.downloadErr = err.Error()
-			m.mu.Unlock()
-		}
+
+		m.mu.Lock()
+		m.downloadStage = "libmpv 内核、超分着色器与兜底字体已全部就绪"
+		m.downloadPct = 100
+		m.mu.Unlock()
 	}()
 	return nil
 }
 
-// CancelDownload 取消正在进行的着色器/内核下载。
+// CancelDownload 取消正在进行的下载任务。
 func (m *Manager) CancelDownload() {
 	m.mu.Lock()
 	cancel := m.cancelDL
@@ -177,14 +214,43 @@ func (m *Manager) CancelDownload() {
 	}
 }
 
-// Play 启动独立原生 libmpv 窗口播放指定媒体。
+// ClearDownloadedAssets 删除应用内置下载的 libmpv 动态库、超分着色器与兜底字体。
+func (m *Manager) ClearDownloadedAssets() error {
+	m.CancelDownload()
+	m.Stop()
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.downloading {
+		return errors.New("正在下载中，请稍候再试")
+	}
+
+	for _, name := range []string{"libmpv", "mpv.app", "mpv", "mpv.exe", "mpv.tar.gz", "build-details.md", "anikino.lua"} {
+		_ = os.RemoveAll(filepath.Join(m.runtimeDir, name))
+	}
+	if entries, err := os.ReadDir(m.shaderDir); err == nil {
+		for _, e := range entries {
+			if !e.IsDir() {
+				_ = os.Remove(filepath.Join(m.shaderDir, e.Name()))
+			}
+		}
+	}
+	_ = os.Remove(filepath.Join(m.fontDir, notoFontFileName))
+
+	m.downloadStage = ""
+	m.downloadPct = 0
+	m.downloadErr = ""
+	return nil
+}
+
+// Play 在主窗口底层原生视频视图中启动同进程 libmpv 渲染播放。
 func (m *Manager) Play(req PlayRequest) error {
 	api, err := m.ensureLoaded(req.Settings.LibmpvPath)
 	if err != nil {
 		return err
 	}
 
-	// 若当前已有播放窗口，先平滑关闭
+	// 若当前已有播放，先平滑停止并卸载旧渲染层
 	m.Stop()
 
 	ctx := api.create()
@@ -200,43 +266,71 @@ func (m *Manager) Play(req PlayRequest) error {
 		return fmt.Errorf("初始化 libmpv 失败（错误码 %d）", code)
 	}
 
-	// 挂载外挂字幕
+	// 将 libmpv Render API 挂载到 AniKino 主窗口的底层原生 OpenGL 视图（透明 WKWebView 正下方）
+	surface, err := attachEmbeddedSurface(req.WindowHandle, api.libPath, ctx)
+	if err != nil {
+		api.terminateDestroy(ctx)
+		return err
+	}
+
+	// 挂载外挂字幕与本地弹幕 ASS
 	for _, sub := range req.Subtitles {
 		if strings.TrimSpace(sub) != "" {
 			_ = api.commandString(ctx, fmt.Sprintf("sub-add %s", quoteMPV(sub)))
 		}
 	}
-	// 挂载动态 ASS 弹幕层（交由 libass 原生渲染，不影响主字幕轨）
 	if strings.TrimSpace(req.DanmakuASSPath) != "" {
 		_ = api.commandString(ctx, fmt.Sprintf("sub-add %s auto Danmaku", quoteMPV(req.DanmakuASSPath)))
 	}
 
-	// 加载目标媒体
 	if code := api.commandString(ctx, fmt.Sprintf("loadfile %s replace", quoteMPV(req.TargetURL))); code < 0 {
+		surface.Detach()
 		api.terminateDestroy(ctx)
 		return fmt.Errorf("加载视频失败（错误码 %d）", code)
 	}
 
+	doneCh := make(chan struct{})
+	m.ctxMu.Lock()
 	m.mu.Lock()
 	m.activeCtx = ctx
+	m.activeSurface = surface
+	m.activeDone = doneCh
+	m.stoppedManually = false
 	m.playing = true
 	m.currentTitle = req.Title
 	m.currentPreset = preset.ID
+	m.currentSourceID = req.SourceID
+	m.currentItemID = req.ItemID
+	m.currentEpisodeID = req.EpisodeID
 	m.mu.Unlock()
+	m.ctxMu.Unlock()
 
-	// 在后台事件循环等待播放结束并记录进度
-	go m.runEventLoop(api, ctx, req)
+	go m.runEventLoop(api, ctx, surface, doneCh, req)
 	return nil
 }
 
-// Stop 关闭当前正在运行的独立 libmpv 播放窗口。
+// Stop 停止当前播放并等待旧上下文与底层视图彻底卸载完成。
 func (m *Manager) Stop() {
+	m.ctxMu.RLock()
 	m.mu.Lock()
 	api := m.api
 	ctx := m.activeCtx
+	doneCh := m.activeDone
+	if ctx != 0 {
+		m.stoppedManually = true
+	}
 	m.mu.Unlock()
+
 	if api != nil && ctx != 0 {
 		_ = api.commandString(ctx, "quit")
+	}
+	m.ctxMu.RUnlock()
+
+	if doneCh != nil {
+		select {
+		case <-doneCh:
+		case <-time.After(2 * time.Second):
+		}
 	}
 }
 
@@ -245,19 +339,16 @@ func (m *Manager) applyOptions(api *libmpvAPI, ctx uintptr, req PlayRequest, pre
 		_ = api.setOptionString(ctx, k, v)
 	}
 
-	// 独立原生窗口 + 现代 GPU 渲染管线（支持 HDR / 杜比视界 / GLSL 超分）
-	setOpt("force-window", "yes")
-	setOpt("vo", "gpu-next")
+	// 同进程单窗口内嵌模式：由 libmpv Render API 直接渲染至主窗口底层 OpenGL 视图
+	setOpt("vo", "libmpv")
 	setOpt("hwdec", "auto-safe")
-	setOpt("osc", "yes")
-	setOpt("input-default-bindings", "yes")
-	setOpt("input-vo-keyboard", "yes")
 	setOpt("keep-open", "no")
-	setOpt("title", "AniKino - "+req.Title)
+	setOpt("osc", "no")
+	setOpt("osd-bar", "no")
+	setOpt("osd-level", "0")
 	setOpt("user-agent", model.UserAgent())
 
-	// HDR 与杜比视界核心色彩参数
-	setOpt("target-colorspace-hint", "yes")
+	// HDR 与画质色彩参数
 	setOpt("tone-mapping", "spline")
 	setOpt("hdr-compute-peak", "yes")
 	if preset.HDRMode == "hdr-vivid" {
@@ -269,7 +360,6 @@ func (m *Manager) applyOptions(api *libmpvAPI, ctx uintptr, req PlayRequest, pre
 		setOpt("deband", "no")
 	}
 
-	// 挂载超分 GLSL 着色器
 	shaders := ResolveShaderPaths(m.shaderDir, preset)
 	if len(shaders) > 0 {
 		sep := ":"
@@ -279,7 +369,6 @@ func (m *Manager) applyOptions(api *libmpvAPI, ctx uintptr, req PlayRequest, pre
 		setOpt("glsl-shaders", strings.Join(shaders, sep))
 	}
 
-	// 音频与缓冲标准配置
 	if req.Settings.AudioNormalize {
 		setOpt("audio-normalize-downmix", "yes")
 	}
@@ -299,17 +388,10 @@ func (m *Manager) applyOptions(api *libmpvAPI, ctx uintptr, req PlayRequest, pre
 	setOpt("cache", "yes")
 	setOpt("demuxer-max-bytes", fmt.Sprintf("%dMiB", cacheMB))
 
-	// 挂载内置 AniKino Lua 脚本（F1~F4 切预设、z/x 字幕偏移、章节跳过 OP/ED）
-	if scriptPath, err := EnsureLuaScript(m.runtimeDir, m.shaderDir, req.Settings.SkipIntroEnabled); err == nil {
-		setOpt("script", scriptPath)
-	}
-	// 挂载思源黑体兜底字体目录
 	if HasFallbackFont(m.fontDir) {
 		setOpt("sub-fonts-dir", m.fontDir)
 		setOpt("sub-font", "Noto Sans CJK SC")
 	}
-
-	// 音轨与字幕语言偏好 + 续播位置
 	if req.Settings.PreferAudioLang != "" {
 		setOpt("alang", req.Settings.PreferAudioLang)
 	}
@@ -322,25 +404,40 @@ func (m *Manager) applyOptions(api *libmpvAPI, ctx uintptr, req PlayRequest, pre
 	}
 }
 
-func (m *Manager) runEventLoop(api *libmpvAPI, ctx uintptr, req PlayRequest) {
+func (m *Manager) runEventLoop(api *libmpvAPI, ctx uintptr, surface *embeddedSurface, doneCh chan struct{}, req PlayRequest) {
 	var lastPos, lastDur float64
 	naturalEnd := false
 	defer func() {
-		api.terminateDestroy(ctx)
+		// 1. 先摘除活动状态并独占 ctxMu，确保所有正在执行的 GetPlaybackState / Command 已全部退出
+		m.ctxMu.Lock()
 		m.mu.Lock()
+		manual := m.stoppedManually
 		if m.activeCtx == ctx {
 			m.activeCtx = 0
+			m.activeSurface = nil
+			m.activeDone = nil
 			m.playing = false
 			m.currentTitle = ""
 		}
 		m.mu.Unlock()
+
+		// 2. 必须先释放 mpv_render_context 并卸载 GLView，再销毁 mpv_handle
+		surface.Detach()
+		api.terminateDestroy(ctx)
+		m.ctxMu.Unlock()
+
+		close(doneCh)
+
+		if manual {
+			naturalEnd = false
+		}
 		if req.OnFinished != nil {
 			req.OnFinished(lastPos, lastDur, naturalEnd)
 		}
 	}()
 
 	for {
-		ev := api.waitEvent(ctx, 2.0)
+		ev := api.waitEvent(ctx, 1.0)
 		if ev == nil {
 			continue
 		}
@@ -365,13 +462,185 @@ func (m *Manager) runEventLoop(api *libmpvAPI, ctx uintptr, req PlayRequest) {
 	}
 }
 
+// ---- 同进程实时状态读取与控制接口（供 Vue 自制播放页高频调用） ----
+
+// GetPlaybackState 直接通过同进程 libmpv 读取完整播放状态快照。
+func (m *Manager) GetPlaybackState() model.PlayerPlaybackState {
+	m.ctxMu.RLock()
+	defer m.ctxMu.RUnlock()
+
+	m.mu.Lock()
+	api := m.api
+	ctx := m.activeCtx
+	active := m.playing && api != nil && ctx != 0
+	st := model.PlayerPlaybackState{
+		Active:    active,
+		Title:     m.currentTitle,
+		PresetID:  m.currentPreset,
+		SourceID:  m.currentSourceID,
+		ItemID:    m.currentItemID,
+		EpisodeID: m.currentEpisodeID,
+		Volume:    100,
+		Speed:     1.0,
+		Tracks:    []model.PlayerTrack{},
+		Chapters:  []model.PlayerChapter{},
+	}
+	m.mu.Unlock()
+
+	if !active {
+		return st
+	}
+
+	st.Paused = readStringProp(api, ctx, "pause") == "yes"
+	st.Muted = readStringProp(api, ctx, "mute") == "yes"
+	st.PositionSec = readFloatProp(api, ctx, "time-pos")
+	st.DurationSec = readFloatProp(api, ctx, "duration")
+	st.CacheEndSec = readFloatProp(api, ctx, "demuxer-cache-time")
+	if v := readFloatProp(api, ctx, "volume"); v >= 0 {
+		st.Volume = int(v + 0.5)
+	}
+	if sp := readFloatProp(api, ctx, "speed"); sp > 0 {
+		st.Speed = sp
+	}
+	st.SubDelay = readFloatProp(api, ctx, "sub-delay")
+	st.VideoCodec = readStringProp(api, ctx, "video-codec")
+	st.HwdecCurrent = readStringProp(api, ctx, "hwdec-current")
+	st.VideoWidth = int(readFloatProp(api, ctx, "width"))
+	st.VideoHeight = int(readFloatProp(api, ctx, "height"))
+	st.FPS = readFloatProp(api, ctx, "container-fps")
+
+	if raw := readStringProp(api, ctx, "track-list"); raw != "" {
+		var rawTracks []struct {
+			ID       int    `json:"id"`
+			Type     string `json:"type"`
+			Title    string `json:"title"`
+			Lang     string `json:"lang"`
+			Codec    string `json:"codec"`
+			Selected bool   `json:"selected"`
+			External bool   `json:"external"`
+		}
+		if json.Unmarshal([]byte(raw), &rawTracks) == nil {
+			for _, t := range rawTracks {
+				if t.Type != "audio" && t.Type != "sub" {
+					continue
+				}
+				st.Tracks = append(st.Tracks, model.PlayerTrack{
+					ID:       t.ID,
+					Type:     t.Type,
+					Title:    t.Title,
+					Lang:     t.Lang,
+					Codec:    t.Codec,
+					Selected: t.Selected,
+					External: t.External,
+				})
+			}
+		}
+	}
+
+	if raw := readStringProp(api, ctx, "chapter-list"); raw != "" {
+		var rawChapters []struct {
+			Title string  `json:"title"`
+			Time  float64 `json:"time"`
+		}
+		if json.Unmarshal([]byte(raw), &rawChapters) == nil {
+			for _, ch := range rawChapters {
+				st.Chapters = append(st.Chapters, model.PlayerChapter{
+					Title: ch.Title,
+					Time:  ch.Time,
+				})
+			}
+		}
+	}
+
+	if chStr := readStringProp(api, ctx, "chapter"); chStr != "" {
+		if idx, err := strconv.Atoi(strings.TrimSpace(chStr)); err == nil && idx >= 0 && idx < len(st.Chapters) {
+			kind := detectChapterSkipKind(st.Chapters[idx].Title)
+			if kind == "op" && idx+1 < len(st.Chapters) {
+				st.SkipKind = "op"
+				st.SkipLabel = "跳过片头"
+				st.SkipTargetSec = st.Chapters[idx+1].Time
+			} else if kind == "ed" {
+				st.SkipKind = "ed"
+				st.SkipLabel = "跳过片尾"
+				if idx+1 < len(st.Chapters) {
+					st.SkipTargetSec = st.Chapters[idx+1].Time
+				} else if st.DurationSec > 2 {
+					st.SkipTargetSec = st.DurationSec - 0.5
+				}
+			}
+		}
+	}
+
+	return st
+}
+
+// Command 直接向同进程 libmpv 发送控制命令字符串。
+func (m *Manager) Command(cmd string) error {
+	m.ctxMu.RLock()
+	defer m.ctxMu.RUnlock()
+
+	m.mu.Lock()
+	api := m.api
+	ctx := m.activeCtx
+	m.mu.Unlock()
+	if api == nil || ctx == 0 {
+		return errors.New("当前没有活动中的播放器")
+	}
+	if code := api.commandString(ctx, cmd); code < 0 {
+		return fmt.Errorf("播放控制命令失败（错误码 %d）", code)
+	}
+	return nil
+}
+
+// SetProperty 直接设置同进程 libmpv 属性。
+func (m *Manager) SetProperty(name, value string) error {
+	m.ctxMu.RLock()
+	defer m.ctxMu.RUnlock()
+
+	m.mu.Lock()
+	api := m.api
+	ctx := m.activeCtx
+	m.mu.Unlock()
+	if api == nil || ctx == 0 {
+		return errors.New("当前没有活动中的播放器")
+	}
+	if code := api.setPropertyString(ctx, name, value); code < 0 {
+		return fmt.Errorf("设置属性 %s 失败（错误码 %d）", name, code)
+	}
+	return nil
+}
+
+// ApplyPresetLive 播放中实时热切换 4 档画质/超分预设。
+func (m *Manager) ApplyPresetLive(presetID string) error {
+	preset := ResolvePreset(presetID)
+	shaders := ResolveShaderPaths(m.shaderDir, preset)
+	sep := ":"
+	if runtime.GOOS == "windows" {
+		sep = ";"
+	}
+	_ = m.SetProperty("glsl-shaders", strings.Join(shaders, sep))
+	if preset.Deband {
+		_ = m.SetProperty("deband", "yes")
+	} else {
+		_ = m.SetProperty("deband", "no")
+	}
+	if preset.HDRMode == "hdr-vivid" {
+		_ = m.SetProperty("tone-mapping", "spline")
+		_ = m.SetProperty("tone-mapping-mode", "hybrid")
+	}
+	m.mu.Lock()
+	m.currentPreset = preset.ID
+	m.mu.Unlock()
+	return nil
+}
+
 func (m *Manager) ensureLoaded(customPath string) (*libmpvAPI, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	libPath := m.discoverLibmpv(customPath)
 	if libPath == "" {
-		return nil, errors.New("未检测到 libmpv 动态库：请在设置页配置路径或安装 mpv（macOS 可执行 brew install mpv）")
+		return nil, errors.New("尚未下载 libmpv 内核：请前往「设置 → 内核与画质」点击「一键下载内核与资源」")
 	}
 	if m.api != nil && m.api.libPath == libPath {
 		return m.api, nil
@@ -386,6 +655,7 @@ func (m *Manager) ensureLoaded(customPath string) (*libmpvAPI, error) {
 	purego.RegisterLibFunc(&api.create, h, "mpv_create")
 	purego.RegisterLibFunc(&api.initialize, h, "mpv_initialize")
 	purego.RegisterLibFunc(&api.setOptionString, h, "mpv_set_option_string")
+	purego.RegisterLibFunc(&api.setPropertyString, h, "mpv_set_property_string")
 	purego.RegisterLibFunc(&api.commandString, h, "mpv_command_string")
 	purego.RegisterLibFunc(&api.getPropertyString, h, "mpv_get_property_string")
 	purego.RegisterLibFunc(&api.free, h, "mpv_free")
@@ -396,36 +666,31 @@ func (m *Manager) ensureLoaded(customPath string) (*libmpvAPI, error) {
 }
 
 func (m *Manager) discoverLibmpv(customPath string) string {
-	candidates := make([]string, 0, 10)
+	candidates := make([]string, 0, 6)
 	if strings.TrimSpace(customPath) != "" {
 		candidates = append(candidates, strings.TrimSpace(customPath))
 	}
 
+	// 仅扫描应用自身 runtime/libmpv 目录中的同进程动态库
+	libDir := filepath.Join(m.runtimeDir, "libmpv")
 	switch runtime.GOOS {
 	case "darwin":
 		candidates = append(candidates,
-			filepath.Join(m.runtimeDir, "libmpv.2.dylib"),
+			filepath.Join(libDir, "libmpv.dylib"),
+			filepath.Join(libDir, "libmpv.2.dylib"),
 			filepath.Join(m.runtimeDir, "libmpv.dylib"),
-			"/opt/homebrew/lib/libmpv.2.dylib",
-			"/opt/homebrew/lib/libmpv.dylib",
-			"/usr/local/lib/libmpv.2.dylib",
-			"/usr/local/lib/libmpv.dylib",
-			"/Applications/IINA.app/Contents/Frameworks/libmpv.2.dylib",
-			"/Applications/IINA.app/Contents/Frameworks/libmpv.1.dylib",
+			filepath.Join(m.runtimeDir, "libmpv.2.dylib"),
 		)
 	case "windows":
 		candidates = append(candidates,
+			filepath.Join(libDir, "libmpv-2.dll"),
+			filepath.Join(libDir, "mpv-2.dll"),
 			filepath.Join(m.runtimeDir, "libmpv-2.dll"),
-			filepath.Join(m.runtimeDir, "mpv-2.dll"),
-			filepath.Join(m.runtimeDir, "libmpv.dll"),
 		)
 	default:
 		candidates = append(candidates,
-			filepath.Join(m.runtimeDir, "libmpv.so.2"),
-			filepath.Join(m.runtimeDir, "libmpv.so"),
-			"/usr/lib/x86_64-linux-gnu/libmpv.so.2",
-			"/usr/lib/libmpv.so.2",
-			"/usr/lib/libmpv.so",
+			filepath.Join(libDir, "libmpv.so.2"),
+			filepath.Join(libDir, "libmpv.so"),
 		)
 	}
 
@@ -437,13 +702,44 @@ func (m *Manager) discoverLibmpv(customPath string) string {
 	return ""
 }
 
-func readFloatProp(api *libmpvAPI, ctx uintptr, name string) float64 {
+func detectChapterSkipKind(title string) string {
+	low := strings.ToLower(strings.TrimSpace(title))
+	if low == "" {
+		return ""
+	}
+	for _, kw := range []string{"opening", "intro", "片头"} {
+		if strings.Contains(low, kw) {
+			return "op"
+		}
+	}
+	if low == "op" || (strings.HasPrefix(low, "op") && len(low) <= 4) {
+		return "op"
+	}
+	for _, kw := range []string{"ending", "outro", "片尾"} {
+		if strings.Contains(low, kw) {
+			return "ed"
+		}
+	}
+	if low == "ed" || (strings.HasPrefix(low, "ed") && len(low) <= 4) {
+		return "ed"
+	}
+	return ""
+}
+
+func readStringProp(api *libmpvAPI, ctx uintptr, name string) string {
 	ptr := api.getPropertyString(ctx, name)
 	if ptr == 0 {
-		return 0
+		return ""
 	}
 	defer api.free(ptr)
-	str := goStringFromPtr(ptr)
+	return goStringFromPtr(ptr)
+}
+
+func readFloatProp(api *libmpvAPI, ctx uintptr, name string) float64 {
+	str := readStringProp(api, ctx, name)
+	if str == "" {
+		return 0
+	}
 	v, _ := strconv.ParseFloat(strings.TrimSpace(str), 64)
 	return v
 }

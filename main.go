@@ -62,7 +62,8 @@ func main() {
 			Height:          820,
 			MinWidth:        920,
 			MinHeight:       620,
-			BackgroundColor: "light-dark(#f4f6fa, #0b0e14)",
+			Transparent:     true,
+			BackgroundColor: "transparent",
 		}
 		// 仅 macOS 启用沉浸式标题栏，红绿灯位置与 ani-rss-desktop 保持一致。
 		if runtime.GOOS == "darwin" {
@@ -70,6 +71,8 @@ func main() {
 			opts.TrafficLightPosition = &mygo.Point{X: 18, Y: 18}
 		}
 		window = mygo.NewWindow(opts)
+		app.SetMainWindow(window)
+		window.OnClosed(func() { go app.StopPlayback() })
 	})
 
 	err = mygo.App.Run()

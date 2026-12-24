@@ -1,14 +1,20 @@
 package player
 
 import (
+	"archive/tar"
 	"archive/zip"
+	"compress/gzip"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -16,10 +22,348 @@ import (
 )
 
 const (
+	mpvDarwinBuildAPI = "https://api.github.com/repos/media-kit/libmpv-darwin-build/releases/latest"
+	mpvGitReleaseAPI  = "https://api.github.com/repos/mpv-player/mpv/releases/tags/git-release"
 	anime4kReleaseURL = "https://github.com/bloc97/Anime4K/releases/download/v4.0.1/Anime4K_v4.0.zip"
 	notoFontURL       = "https://github.com/notofonts/noto-cjk/raw/main/Sans/OTF/SimplifiedChinese/NotoSansCJKsc-Medium.otf"
 	notoFontFileName  = "NotoSansCJKsc-Medium.otf"
 )
+
+// DownloadMPVRuntime 自动下载对应平台的同进程 libmpv 动态库并解压到 runtimeDir/libmpv。
+func DownloadMPVRuntime(ctx context.Context, runtimeDir, proxyURL string, onProgress func(stage string, pct int)) error {
+	libDir := filepath.Join(runtimeDir, "libmpv")
+	if err := os.MkdirAll(libDir, 0o700); err != nil {
+		return err
+	}
+	if onProgress != nil {
+		onProgress("正在获取 libmpv 动态库发布信息...", 3)
+	}
+
+	client := buildHTTPClient(proxyURL)
+	assetName, downloadURL, err := resolveMPVAssetURL(ctx, client)
+	if err != nil {
+		return err
+	}
+
+	if onProgress != nil {
+		onProgress("正在下载 "+assetName+"...", 8)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, downloadURL, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("User-Agent", model.UserAgent())
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("下载 libmpv 动态库失败：%w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("下载 libmpv 动态库返回异常状态码：%d", resp.StatusCode)
+	}
+
+	tmpFile := filepath.Join(libDir, ".libmpv-pkg.tmp")
+	out, err := os.Create(tmpFile)
+	if err != nil {
+		return err
+	}
+
+	total := resp.ContentLength
+	var downloaded int64
+	buf := make([]byte, 64*1024)
+	for {
+		n, readErr := resp.Body.Read(buf)
+		if n > 0 {
+			if _, writeErr := out.Write(buf[:n]); writeErr != nil {
+				_ = out.Close()
+				_ = os.Remove(tmpFile)
+				return writeErr
+			}
+			downloaded += int64(n)
+			if total > 0 && onProgress != nil {
+				pct := 8 + int(downloaded*48/total)
+				onProgress(fmt.Sprintf("正在下载 libmpv（%.1f / %.1f MB）...", float64(downloaded)/1048576, float64(total)/1048576), pct)
+			}
+		}
+		if readErr == io.EOF {
+			break
+		}
+		if readErr != nil {
+			_ = out.Close()
+			_ = os.Remove(tmpFile)
+			return readErr
+		}
+	}
+	_ = out.Close()
+	defer os.Remove(tmpFile)
+
+	if onProgress != nil {
+		onProgress("正在解压并配置 libmpv 动态库...", 58)
+	}
+	if strings.HasSuffix(strings.ToLower(assetName), ".tar.gz") {
+		if err := extractTarGzFlatDylibs(tmpFile, libDir); err != nil {
+			return err
+		}
+	} else {
+		if err := extractRuntimeZip(tmpFile, libDir); err != nil {
+			return err
+		}
+	}
+
+	// macOS 为所有 .dylib 补齐 @loader_path rpath 并 ad-hoc 重签名、清除隔离属性
+	if runtime.GOOS == "darwin" {
+		if entries, err := os.ReadDir(libDir); err == nil {
+			for _, e := range entries {
+				if !e.IsDir() && strings.HasSuffix(e.Name(), ".dylib") {
+					p := filepath.Join(libDir, e.Name())
+					_ = exec.Command("install_name_tool", "-add_rpath", "@loader_path", p).Run()
+					_ = exec.Command("codesign", "--force", "--sign", "-", p).Run()
+				}
+			}
+		}
+		_ = exec.Command("xattr", "-dr", "com.apple.quarantine", libDir).Run()
+	}
+
+	if onProgress != nil {
+		onProgress("libmpv 内核已就绪", 65)
+	}
+	return nil
+}
+
+func resolveMPVAssetURL(ctx context.Context, client *http.Client) (string, string, error) {
+	apiURL := mpvGitReleaseAPI
+	if runtime.GOOS == "darwin" {
+		apiURL = mpvDarwinBuildAPI
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiURL, nil)
+	if err != nil {
+		return "", "", err
+	}
+	req.Header.Set("User-Agent", model.UserAgent())
+	req.Header.Set("Accept", "application/vnd.github+json")
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", "", fmt.Errorf("查询 libmpv 发布信息失败：%w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", "", fmt.Errorf("查询 libmpv 发布信息返回异常状态码：%d", resp.StatusCode)
+	}
+
+	var release struct {
+		Assets []struct {
+			Name               string `json:"name"`
+			BrowserDownloadURL string `json:"browser_download_url"`
+		} `json:"assets"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&release); err != nil {
+		return "", "", fmt.Errorf("解析发布资产列表失败：%w", err)
+	}
+
+	switch runtime.GOOS {
+	case "darwin":
+		archTag := "amd64"
+		if runtime.GOARCH == "arm64" {
+			archTag = "arm64"
+		}
+		wantSuffix := fmt.Sprintf("_macos-%s-video-full.tar.gz", archTag)
+		for _, asset := range release.Assets {
+			if strings.HasPrefix(asset.Name, "libmpv-libs_") && strings.HasSuffix(asset.Name, wantSuffix) {
+				return asset.Name, asset.BrowserDownloadURL, nil
+			}
+		}
+	case "windows":
+		suffix := "-x86_64-w64-mingw32-gpl.zip"
+		if runtime.GOARCH == "arm64" {
+			suffix = "-aarch64-w64-mingw32-gpl.zip"
+		}
+		for _, asset := range release.Assets {
+			lower := strings.ToLower(asset.Name)
+			if strings.HasPrefix(lower, "libmpv-") && strings.HasSuffix(lower, suffix) {
+				return asset.Name, asset.BrowserDownloadURL, nil
+			}
+		}
+	default:
+		return "", "", errors.New("当前平台暂不支持自动下载预编译 libmpv，请在设置中手动指定路径")
+	}
+	return "", "", fmt.Errorf("未找到适配 %s/%s 的 libmpv 动态库包", runtime.GOOS, runtime.GOARCH)
+}
+
+func extractTarGzFlatDylibs(tarGzPath, targetDir string) error {
+	f, err := os.Open(tarGzPath)
+	if err != nil {
+		return fmt.Errorf("打开 libmpv 压缩包失败：%w", err)
+	}
+	defer f.Close()
+
+	gzr, err := gzip.NewReader(f)
+	if err != nil {
+		return fmt.Errorf("解析 gzip 失败：%w", err)
+	}
+	defer gzr.Close()
+
+	tr := tar.NewReader(gzr)
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return fmt.Errorf("读取 tar 内容失败：%w", err)
+		}
+		if hdr.Typeflag != tar.TypeReg && hdr.Typeflag != tar.TypeRegA {
+			continue
+		}
+		base := filepath.Base(hdr.Name)
+		if !strings.HasSuffix(base, ".dylib") {
+			continue
+		}
+		dest := filepath.Join(targetDir, base)
+		_ = os.Remove(dest)
+		out, err := os.OpenFile(dest, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+		if err != nil {
+			return err
+		}
+		_, copyErr := io.Copy(out, tr)
+		_ = out.Close()
+		if copyErr != nil {
+			return copyErr
+		}
+	}
+	return nil
+}
+
+func extractRuntimeZip(zipPath, targetDir string) error {
+	zr, err := zip.OpenReader(zipPath)
+	if err != nil {
+		return fmt.Errorf("打开内核压缩包失败：%w", err)
+	}
+	defer zr.Close()
+
+	cleanTarget := filepath.Clean(targetDir)
+	for _, f := range zr.File {
+		dest := filepath.Join(cleanTarget, f.Name)
+		if !strings.HasPrefix(filepath.Clean(dest), cleanTarget+string(filepath.Separator)) && filepath.Clean(dest) != cleanTarget {
+			continue
+		}
+
+		mode := f.Mode()
+		if f.FileInfo().IsDir() {
+			if err := os.MkdirAll(dest, 0o755); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+			return err
+		}
+
+		// 还原 macOS Frameworks 中的符号链接（.dylib 版本软链）
+		if mode&os.ModeSymlink != 0 {
+			rc, err := f.Open()
+			if err != nil {
+				return err
+			}
+			linkBytes, err := io.ReadAll(rc)
+			_ = rc.Close()
+			if err != nil {
+				return err
+			}
+			_ = os.Remove(dest)
+			if err := os.Symlink(string(linkBytes), dest); err != nil {
+				return err
+			}
+			continue
+		}
+
+		rc, err := f.Open()
+		if err != nil {
+			return err
+		}
+		_ = os.Remove(dest)
+		perm := mode.Perm()
+		if perm == 0 {
+			perm = 0o644
+		}
+		dst, err := os.OpenFile(dest, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, perm)
+		if err != nil {
+			_ = rc.Close()
+			return err
+		}
+		_, copyErr := io.Copy(dst, rc)
+		_ = dst.Close()
+		_ = rc.Close()
+		if copyErr != nil {
+			return copyErr
+		}
+	}
+	return nil
+}
+
+func extractTarGz(tarGzPath, targetDir string) error {
+	f, err := os.Open(tarGzPath)
+	if err != nil {
+		return fmt.Errorf("打开 tar.gz 内核包失败：%w", err)
+	}
+	defer f.Close()
+
+	gzr, err := gzip.NewReader(f)
+	if err != nil {
+		return fmt.Errorf("解析 gzip 失败：%w", err)
+	}
+	defer gzr.Close()
+
+	tr := tar.NewReader(gzr)
+	cleanTarget := filepath.Clean(targetDir)
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return fmt.Errorf("读取 tar 内容失败：%w", err)
+		}
+		dest := filepath.Join(cleanTarget, hdr.Name)
+		if !strings.HasPrefix(filepath.Clean(dest), cleanTarget+string(filepath.Separator)) && filepath.Clean(dest) != cleanTarget {
+			continue
+		}
+
+		switch hdr.Typeflag {
+		case tar.TypeDir:
+			if err := os.MkdirAll(dest, 0o755); err != nil {
+				return err
+			}
+		case tar.TypeSymlink:
+			if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+				return err
+			}
+			_ = os.Remove(dest)
+			if err := os.Symlink(hdr.Linkname, dest); err != nil {
+				return err
+			}
+		case tar.TypeReg, tar.TypeRegA:
+			if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+				return err
+			}
+			_ = os.Remove(dest)
+			perm := os.FileMode(hdr.Mode).Perm()
+			if perm == 0 {
+				perm = 0o644
+			}
+			out, err := os.OpenFile(dest, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, perm)
+			if err != nil {
+				return err
+			}
+			_, copyErr := io.Copy(out, tr)
+			_ = out.Close()
+			if copyErr != nil {
+				return copyErr
+			}
+		}
+	}
+	return nil
+}
 
 // HasFallbackFont 检查思源黑体兜底字体是否已安装。
 func HasFallbackFont(fontDir string) bool {

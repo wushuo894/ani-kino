@@ -74,6 +74,13 @@ body,
   -moz-osx-font-smoothing: grayscale;
 }
 
+/* 播放页模式：主窗口背景完全透明，透出底层无边框 mpv 视频画面 */
+html.player-transparent,
+html.player-transparent body,
+html.player-transparent #app {
+  background: transparent !important;
+}
+
 /* 输入控件与显式标记区域允许正常选中与复制 */
 input,
 textarea,

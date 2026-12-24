@@ -1,0 +1,1250 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { NDropdown, NIcon, NSlider, useMessage } from 'naive-ui'
+import {
+  ArrowBackOutline,
+  CheckmarkOutline,
+  CloseOutline,
+  ContractOutline,
+  ExpandOutline,
+  InformationCircleOutline,
+  ListOutline,
+  MusicalNotesOutline,
+  Pause,
+  Play,
+  PlaySkipBackOutline,
+  PlaySkipForwardOutline,
+  SparklesOutline,
+  SpeedometerOutline,
+  TextOutline,
+  VolumeHighOutline,
+  VolumeMuteOutline,
+} from '@vicons/ionicons5'
+import {
+  App as Backend,
+  type EpisodeItem,
+  type PlayerPlaybackState,
+  type PlayerPreset,
+} from '../mygo'
+
+const props = defineProps<{
+  immersiveWindow: boolean
+  sourceId: string
+  itemId: string
+  episodeId: string
+  title: string
+  episodes: EpisodeItem[]
+  presets: PlayerPreset[]
+  initialPresetId: string
+}>()
+
+const emit = defineEmits<{
+  close: []
+  'switch-episode': [episodeId: string]
+}>()
+
+const message = useMessage()
+
+const state = ref<PlayerPlaybackState>({
+  active: true,
+  paused: false,
+  muted: false,
+  fullscreen: false,
+  positionSec: 0,
+  durationSec: 0,
+  cacheEndSec: 0,
+  volume: 100,
+  speed: 1.0,
+  subDelay: 0,
+  presetId: props.initialPresetId || 'anime4k',
+  title: props.title,
+  sourceId: props.sourceId,
+  itemId: props.itemId,
+  episodeId: props.episodeId,
+  videoCodec: '',
+  hwdecCurrent: '',
+  videoWidth: 0,
+  videoHeight: 0,
+  fps: 0,
+  tracks: [],
+  chapters: [],
+  skipKind: '',
+  skipLabel: '',
+  skipTargetSec: 0,
+})
+
+const uiVisible = ref(true)
+const showStats = ref(false)
+const showEpisodeDrawer = ref(false)
+const hoveringControls = ref(false)
+const toastText = ref('')
+let toastTimer: ReturnType<typeof setTimeout> | null = null
+let hideTimer: ReturnType<typeof setTimeout> | null = null
+let pollTimer: ReturnType<typeof setInterval> | null = null
+let lastStageClick = 0
+
+// 进度条拖拽与悬停预览状态
+const seekBarRef = ref<HTMLElement | null>(null)
+const draggingSeek = ref(false)
+const dragPct = ref(0)
+const hoverSeek = ref(false)
+const hoverPct = ref(0)
+
+// 去重后的单集列表（按 season:episode 保留主版本用于选集抽屉与上下集切换）
+const uniqueEpisodes = computed<EpisodeItem[]>(() => {
+  const seen = new Set<string>()
+  const out: EpisodeItem[] = []
+  for (const ep of props.episodes) {
+    const k = `${ep.season}:${ep.episode}`
+    if (!seen.has(k)) {
+      seen.add(k)
+      out.push(ep)
+    }
+  }
+  return out
+})
+
+const currentEpisodeIndex = computed(() => {
+  const activeId = state.value.episodeId || props.episodeId
+  const exact = uniqueEpisodes.value.findIndex((e) => e.id === activeId)
+  if (exact >= 0) return exact
+  const matchedEp = props.episodes.find((e) => e.id === activeId)
+  if (!matchedEp) return -1
+  return uniqueEpisodes.value.findIndex(
+    (e) => e.season === matchedEp.season && e.episode === matchedEp.episode,
+  )
+})
+
+const prevEpisode = computed(() =>
+  currentEpisodeIndex.value > 0 ? uniqueEpisodes.value[currentEpisodeIndex.value - 1] : null,
+)
+const nextEpisode = computed(() =>
+  currentEpisodeIndex.value >= 0 && currentEpisodeIndex.value < uniqueEpisodes.value.length - 1
+    ? uniqueEpisodes.value[currentEpisodeIndex.value + 1]
+    : null,
+)
+
+const displayPositionSec = computed(() =>
+  draggingSeek.value ? dragPct.value * (state.value.durationSec || 0) : state.value.positionSec,
+)
+
+const progressPct = computed(() => {
+  if (draggingSeek.value) return dragPct.value * 100
+  if (state.value.durationSec <= 0) return 0
+  return Math.min(100, Math.max(0, (state.value.positionSec / state.value.durationSec) * 100))
+})
+
+const cachePct = computed(() => {
+  if (state.value.durationSec <= 0) return 0
+  return Math.min(100, Math.max(0, (state.value.cacheEndSec / state.value.durationSec) * 100))
+})
+
+const hoverPreviewLabel = computed(() => {
+  const dur = state.value.durationSec
+  if (dur <= 0) return '00:00'
+  const sec = hoverPct.value * dur
+  let text = formatClock(sec)
+  const chs = state.value.chapters || []
+  for (let i = chs.length - 1; i >= 0; i--) {
+    if (sec >= chs[i].time && chs[i].title) {
+      text += ` · ${chs[i].title}`
+      break
+    }
+  }
+  return text
+})
+
+const currentPresetName = computed(
+  () => props.presets.find((p) => p.id === state.value.presetId)?.name ?? 'Anime4K',
+)
+
+const presetOptions = computed(() =>
+  props.presets.map((p) => ({
+    label: `${p.name}${p.id === state.value.presetId ? ' ✓' : ''}`,
+    key: p.id,
+  })),
+)
+
+const speedOptions = computed(() =>
+  [0.5, 0.75, 1.0, 1.25, 1.5, 2.0].map((sp) => ({
+    label: `${sp}x${Math.abs(state.value.speed - sp) < 0.05 ? ' ✓' : ''}`,
+    key: String(sp),
+  })),
+)
+
+const audioTracks = computed(() => (state.value.tracks || []).filter((t) => t.type === 'audio'))
+const subTracks = computed(() => (state.value.tracks || []).filter((t) => t.type === 'sub'))
+
+const audioOptions = computed(() =>
+  audioTracks.value.length > 0
+    ? audioTracks.value.map((t) => ({
+        label: `${t.title || t.lang || '音轨 ' + t.id}${t.codec ? ' (' + t.codec.toUpperCase() + ')' : ''}${t.selected ? ' ✓' : ''}`,
+        key: String(t.id),
+      }))
+    : [{ label: '暂无可选音轨', key: 'none', disabled: true }],
+)
+
+const subOptions = computed(() => {
+  const anySelected = subTracks.value.some((t) => t.selected)
+  return [
+    { label: `关闭字幕${!anySelected ? ' ✓' : ''}`, key: '0' },
+    ...subTracks.value.map((t) => ({
+      label: `${t.title || t.lang || '字幕 ' + t.id}${t.external ? ' [外挂]' : ''}${t.selected ? ' ✓' : ''}`,
+      key: String(t.id),
+    })),
+  ]
+})
+
+function formatClock(sec: number): string {
+  const s = Math.max(0, Math.floor(sec || 0))
+  const h = Math.floor(s / 3600)
+  const m = Math.floor((s % 3600) / 60)
+  const r = s % 60
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return h > 0 ? `${h}:${pad(m)}:${pad(r)}` : `${pad(m)}:${pad(r)}`
+}
+
+function showToast(msg: string, ms = 1800) {
+  toastText.value = msg
+  if (toastTimer) clearTimeout(toastTimer)
+  toastTimer = setTimeout(() => {
+    toastText.value = ''
+  }, ms)
+}
+
+function wakeUI() {
+  uiVisible.value = true
+  if (hideTimer) clearTimeout(hideTimer)
+  hideTimer = setTimeout(() => {
+    if (!state.value.paused && !hoveringControls.value && !draggingSeek.value && !showEpisodeDrawer.value) {
+      uiVisible.value = false
+    }
+  }, 2400)
+}
+
+async function pollState() {
+  try {
+    const next = await Backend.getPlaybackState()
+    if (!next.active) {
+      emit('close')
+      return
+    }
+    state.value = next
+  } catch {
+    // 忽略单次轮询抖动
+  }
+}
+
+async function handleTogglePause() {
+  wakeUI()
+  await Backend.playerTogglePause().catch(() => {})
+  state.value.paused = !state.value.paused
+}
+
+async function handleSkipOpEd() {
+  if (!state.value.skipKind) return
+  const label = state.value.skipLabel || '跳过'
+  const target = state.value.skipTargetSec
+  if (target > 0) {
+    await Backend.playerSeek(target).catch(() => {})
+  } else if (state.value.durationSec > 2) {
+    await Backend.playerSeek(state.value.durationSec - 0.5).catch(() => {})
+  }
+  state.value.skipKind = ''
+  showToast(`已${label}`)
+}
+
+async function handleSelectPreset(presetId: string) {
+  await Backend.playerSetPreset(presetId).catch(() => {})
+  state.value.presetId = presetId
+  const name = props.presets.find((p) => p.id === presetId)?.name ?? presetId
+  showToast(`画质预设：${name}`)
+}
+
+async function handleSelectSpeed(key: string) {
+  const sp = Number(key)
+  if (!Number.isFinite(sp)) return
+  await Backend.playerSetSpeed(sp).catch(() => {})
+  state.value.speed = sp
+  showToast(`播放倍速：${sp}x`)
+}
+
+async function handleSelectAudio(key: string) {
+  const id = Number(key)
+  if (!Number.isFinite(id)) return
+  await Backend.playerSetAudioTrack(id).catch(() => {})
+  showToast('已切换音轨')
+}
+
+async function handleSelectSub(key: string) {
+  const id = Number(key)
+  if (!Number.isFinite(id)) return
+  await Backend.playerSetSubtitleTrack(id).catch(() => {})
+  showToast(id === 0 ? '已关闭字幕' : '已切换字幕')
+}
+
+async function handleVolumeChange(val: number) {
+  state.value.volume = val
+  await Backend.playerSetVolume(val).catch(() => {})
+}
+
+async function handleToggleMute() {
+  await Backend.playerToggleMute().catch(() => {})
+  state.value.muted = !state.value.muted
+  showToast(state.value.muted ? '已静音' : `音量 ${state.value.volume}%`)
+}
+
+async function handleToggleFullscreen() {
+  await Backend.playerToggleFullscreen().catch(() => {})
+}
+
+async function handleClose() {
+  await Backend.stopPlayback().catch(() => {})
+  emit('close')
+}
+
+function handleSwitchEpisode(ep: EpisodeItem) {
+  showEpisodeDrawer.value = false
+  emit('switch-episode', ep.id)
+}
+
+function calcSeekPct(clientX: number): number {
+  const el = seekBarRef.value
+  if (!el) return 0
+  const rect = el.getBoundingClientRect()
+  if (rect.width <= 0) return 0
+  return Math.min(1, Math.max(0, (clientX - rect.left) / rect.width))
+}
+
+function onSeekMouseDown(e: MouseEvent) {
+  draggingSeek.value = true
+  dragPct.value = calcSeekPct(e.clientX)
+  window.addEventListener('mousemove', onSeekDragMove)
+  window.addEventListener('mouseup', onSeekDragUp)
+}
+
+function onSeekDragMove(e: MouseEvent) {
+  if (!draggingSeek.value) return
+  dragPct.value = calcSeekPct(e.clientX)
+  hoverPct.value = dragPct.value
+}
+
+async function onSeekDragUp(e: MouseEvent) {
+  window.removeEventListener('mousemove', onSeekDragMove)
+  window.removeEventListener('mouseup', onSeekDragUp)
+  const pct = calcSeekPct(e.clientX)
+  draggingSeek.value = false
+  if (state.value.durationSec > 0) {
+    const targetSec = pct * state.value.durationSec
+    state.value.positionSec = targetSec
+    await Backend.playerSeek(targetSec).catch(() => {})
+  }
+}
+
+function onSeekHoverMove(e: MouseEvent) {
+  hoverSeek.value = true
+  hoverPct.value = calcSeekPct(e.clientX)
+}
+
+function onStageClick() {
+  if (showEpisodeDrawer.value) {
+    showEpisodeDrawer.value = false
+    return
+  }
+  const now = Date.now()
+  if (now - lastStageClick < 280) {
+    lastStageClick = 0
+    handleToggleFullscreen()
+  } else {
+    lastStageClick = now
+    handleTogglePause()
+  }
+}
+
+function handleKeydown(e: KeyboardEvent) {
+  if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return
+  switch (e.key) {
+    case ' ':
+      e.preventDefault()
+      handleTogglePause()
+      break
+    case 'ArrowLeft':
+      e.preventDefault()
+      wakeUI()
+      Backend.playerSeekRelative(-5).catch(() => {})
+      showToast('快退 5 秒', 1000)
+      break
+    case 'ArrowRight':
+      e.preventDefault()
+      wakeUI()
+      Backend.playerSeekRelative(5).catch(() => {})
+      showToast('快进 5 秒', 1000)
+      break
+    case 'ArrowUp':
+      e.preventDefault()
+      handleVolumeChange(Math.min(150, state.value.volume + 5))
+      showToast(`音量 ${Math.min(150, state.value.volume)}%`, 1000)
+      break
+    case 'ArrowDown':
+      e.preventDefault()
+      handleVolumeChange(Math.max(0, state.value.volume - 5))
+      showToast(`音量 ${Math.max(0, state.value.volume)}%`, 1000)
+      break
+    case 'f':
+    case 'F':
+      e.preventDefault()
+      handleToggleFullscreen()
+      break
+    case 'i':
+    case 'I':
+      e.preventDefault()
+      showStats.value = !showStats.value
+      break
+    case 'Tab':
+      if (state.value.skipKind) {
+        e.preventDefault()
+        handleSkipOpEd()
+      }
+      break
+    case 'z':
+    case 'Z':
+      e.preventDefault()
+      Backend.playerAddSubDelay(-0.1).catch(() => {})
+      showToast(`字幕延迟 ${(state.value.subDelay - 0.1).toFixed(1)}s`, 1200)
+      break
+    case 'x':
+    case 'X':
+      e.preventDefault()
+      Backend.playerAddSubDelay(0.1).catch(() => {})
+      showToast(`字幕延迟 ${(state.value.subDelay + 0.1).toFixed(1)}s`, 1200)
+      break
+    case 'F1':
+      e.preventDefault()
+      handleSelectPreset('original')
+      break
+    case 'F2':
+      e.preventDefault()
+      handleSelectPreset('enhance')
+      break
+    case 'F3':
+      e.preventDefault()
+      handleSelectPreset('anime4k')
+      break
+    case 'F4':
+      e.preventDefault()
+      handleSelectPreset('hdr')
+      break
+    case 'Escape':
+      e.preventDefault()
+      if (showEpisodeDrawer.value) {
+        showEpisodeDrawer.value = false
+      } else {
+        handleClose()
+      }
+      break
+  }
+}
+
+watch(
+  () => props.title,
+  (t) => {
+    if (t) state.value.title = t
+  },
+)
+
+onMounted(() => {
+  wakeUI()
+  window.addEventListener('keydown', handleKeydown)
+  pollTimer = setInterval(pollState, 500)
+  // 首次延迟 350ms 待视频流初始化后立即拉一次
+  setTimeout(() => {
+    pollState().catch(() => {
+      message.warning('正在连接播放内核...')
+    })
+  }, 350)
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', handleKeydown)
+  window.removeEventListener('mousemove', onSeekDragMove)
+  window.removeEventListener('mouseup', onSeekDragUp)
+  if (pollTimer) clearInterval(pollTimer)
+  if (hideTimer) clearTimeout(hideTimer)
+  if (toastTimer) clearTimeout(toastTimer)
+})
+</script>
+
+<template>
+  <div
+    class="player-overlay-stage"
+    :class="{
+      'hide-cursor': !uiVisible && !showEpisodeDrawer,
+      'video-ready': state.videoWidth > 0 || state.durationSec > 0,
+    }"
+    @mousemove="wakeUI"
+  >
+    <!-- 视频首帧未就绪前的深色防透底幕布，出画后瞬间切全透明 -->
+    <div v-if="!(state.videoWidth > 0 || state.durationSec > 0)" class="player-boot-mask">
+      <div class="boot-spinner" />
+      <span>正在加载视频流与渲染管线...</span>
+    </div>
+
+    <!-- 中央透明交互画布：直接透出底层无边框 mpv 4K HDR / Anime4K 视频画面 -->
+    <div class="video-hit-area" @click="onStageClick" />
+
+    <!-- 顶部毛玻璃渐隐控制栏 -->
+    <header
+      class="player-top-bar"
+      :class="{ visible: uiVisible || state.paused || showEpisodeDrawer, 'mac-safe': immersiveWindow }"
+      @mouseenter="hoveringControls = true"
+      @mouseleave="hoveringControls = false"
+    >
+      <div class="top-left">
+        <button type="button" class="top-glass-btn" @click="handleClose">
+          <NIcon :size="16"><ArrowBackOutline /></NIcon>
+          <span>返回</span>
+        </button>
+        <div class="player-title" :title="state.title || title">{{ state.title || title }}</div>
+      </div>
+
+      <div class="top-right">
+        <span class="preset-badge">{{ currentPresetName }}</span>
+        <button
+          type="button"
+          class="top-icon-btn"
+          :class="{ active: showStats }"
+          title="实时播放统计 (i)"
+          @click="showStats = !showStats"
+        >
+          <NIcon :size="16"><InformationCircleOutline /></NIcon>
+        </button>
+        <button
+          v-if="uniqueEpisodes.length > 1"
+          type="button"
+          class="top-glass-btn"
+          :class="{ active: showEpisodeDrawer }"
+          @click="showEpisodeDrawer = !showEpisodeDrawer"
+        >
+          <NIcon :size="16"><ListOutline /></NIcon>
+          <span>选集</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- 实时播放技术统计浮层 (i 键) -->
+    <aside v-if="showStats" class="stats-card">
+      <div class="stats-title">AniKino 实时渲染统计</div>
+      <div class="stats-row"><span>分辨率</span><span>{{ state.videoWidth || '-' }} × {{ state.videoHeight || '-' }}</span></div>
+      <div class="stats-row"><span>视频编码</span><span>{{ state.videoCodec || '-' }}</span></div>
+      <div class="stats-row"><span>硬件解码</span><span>{{ state.hwdecCurrent || 'auto-safe' }}</span></div>
+      <div class="stats-row"><span>帧率</span><span>{{ state.fps ? state.fps.toFixed(2) + ' fps' : '-' }}</span></div>
+      <div class="stats-row"><span>画质预设</span><span>{{ currentPresetName }}</span></div>
+      <div class="stats-row"><span>字幕延迟</span><span>{{ state.subDelay.toFixed(1) }}s</span></div>
+    </aside>
+
+    <!-- 顶部居中 Toast 提示胶囊 -->
+    <div v-if="toastText" class="player-toast">{{ toastText }}</div>
+
+    <!-- 右下角「跳过片头 / 跳过片尾」独立悬浮胶囊按钮 -->
+    <button
+      v-if="state.skipKind"
+      type="button"
+      class="skip-floating-btn"
+      :class="{ raised: uiVisible || state.paused }"
+      @click.stop="handleSkipOpEd"
+    >
+      <span>{{ state.skipLabel }}</span>
+      <span class="skip-arrow">→</span>
+    </button>
+
+    <!-- 底部毛玻璃现代影院控制栏 -->
+    <footer
+      class="player-bottom-bar"
+      :class="{ visible: uiVisible || state.paused || showEpisodeDrawer }"
+      @mouseenter="hoveringControls = true"
+      @mouseleave="hoveringControls = false"
+    >
+      <!-- 全宽可拖拽进度条 -->
+      <div
+        ref="seekBarRef"
+        class="seek-bar-wrap"
+        @mousedown="onSeekMouseDown"
+        @mousemove="onSeekHoverMove"
+        @mouseleave="hoverSeek = false"
+      >
+        <div
+          v-if="(hoverSeek || draggingSeek) && state.durationSec > 0"
+          class="seek-preview-tip"
+          :style="{ left: `${Math.min(94, Math.max(6, (draggingSeek ? dragPct : hoverPct) * 100))}%` }"
+        >
+          {{ hoverPreviewLabel }}
+        </div>
+
+        <div class="seek-track" :class="{ expanded: hoverSeek || draggingSeek }">
+          <div class="seek-cache" :style="{ width: `${cachePct}%` }" />
+          <div class="seek-fill" :style="{ width: `${progressPct}%` }" />
+          <span
+            v-for="(ch, idx) in state.chapters.slice(1)"
+            :key="idx"
+            class="seek-chapter-dot"
+            :style="{ left: state.durationSec > 0 ? `${(ch.time / state.durationSec) * 100}%` : '0%' }"
+            :title="ch.title"
+          />
+          <div class="seek-thumb" :style="{ left: `${progressPct}%` }" />
+        </div>
+      </div>
+
+      <!-- 控制按钮主行 -->
+      <div class="controls-row">
+        <div class="controls-left">
+          <button
+            v-if="prevEpisode"
+            type="button"
+            class="ctrl-icon-btn"
+            title="上一集"
+            @click="handleSwitchEpisode(prevEpisode)"
+          >
+            <NIcon :size="17"><PlaySkipBackOutline /></NIcon>
+          </button>
+
+          <button
+            type="button"
+            class="ctrl-play-btn"
+            :title="state.paused ? '播放 (Space)' : '暂停 (Space)'"
+            @click="handleTogglePause"
+          >
+            <NIcon :size="19">
+              <Play v-if="state.paused" />
+              <Pause v-else />
+            </NIcon>
+          </button>
+
+          <button
+            v-if="nextEpisode"
+            type="button"
+            class="ctrl-icon-btn"
+            title="下一集"
+            @click="handleSwitchEpisode(nextEpisode)"
+          >
+            <NIcon :size="17"><PlaySkipForwardOutline /></NIcon>
+          </button>
+
+          <div class="volume-group">
+            <button type="button" class="ctrl-icon-btn" title="静音" @click="handleToggleMute">
+              <NIcon :size="17">
+                <VolumeMuteOutline v-if="state.muted || state.volume === 0" />
+                <VolumeHighOutline v-else />
+              </NIcon>
+            </button>
+            <div class="volume-slider-box">
+              <NSlider
+                :value="state.muted ? 0 : state.volume"
+                :min="0"
+                :max="150"
+                :step="5"
+                :tooltip="false"
+                @update:value="handleVolumeChange"
+              />
+            </div>
+          </div>
+
+          <div class="time-display">
+            <span>{{ formatClock(displayPositionSec) }}</span>
+            <span class="time-sep">/</span>
+            <span class="time-total">{{ formatClock(state.durationSec) }}</span>
+          </div>
+        </div>
+
+        <div class="controls-right">
+          <NDropdown trigger="click" placement="top" :options="presetOptions" @select="handleSelectPreset">
+            <button type="button" class="ctrl-pill-btn accent">
+              <NIcon :size="14"><SparklesOutline /></NIcon>
+              <span>{{ currentPresetName }}</span>
+            </button>
+          </NDropdown>
+
+          <NDropdown trigger="click" placement="top" :options="speedOptions" @select="handleSelectSpeed">
+            <button type="button" class="ctrl-pill-btn">
+              <NIcon :size="14"><SpeedometerOutline /></NIcon>
+              <span>{{ state.speed }}x</span>
+            </button>
+          </NDropdown>
+
+          <NDropdown trigger="click" placement="top" :options="audioOptions" @select="handleSelectAudio">
+            <button type="button" class="ctrl-pill-btn">
+              <NIcon :size="14"><MusicalNotesOutline /></NIcon>
+              <span>音轨</span>
+            </button>
+          </NDropdown>
+
+          <NDropdown trigger="click" placement="top" :options="subOptions" @select="handleSelectSub">
+            <button type="button" class="ctrl-pill-btn">
+              <NIcon :size="14"><TextOutline /></NIcon>
+              <span>字幕</span>
+            </button>
+          </NDropdown>
+
+          <button
+            type="button"
+            class="ctrl-icon-btn"
+            :title="state.fullscreen ? '退出全屏 (f)' : '全屏 (f)'"
+            @click="handleToggleFullscreen"
+          >
+            <NIcon :size="17">
+              <ContractOutline v-if="state.fullscreen" />
+              <ExpandOutline v-else />
+            </NIcon>
+          </button>
+        </div>
+      </div>
+    </footer>
+
+    <!-- 右侧毛玻璃选集抽屉 -->
+    <aside v-if="showEpisodeDrawer" class="episode-drawer">
+      <div class="drawer-head">
+        <span>剧集列表（{{ uniqueEpisodes.length }} 集）</span>
+        <button type="button" class="ctrl-icon-btn" @click="showEpisodeDrawer = false">
+          <NIcon :size="16"><CloseOutline /></NIcon>
+        </button>
+      </div>
+      <div class="drawer-list">
+        <button
+          v-for="(ep, idx) in uniqueEpisodes"
+          :key="ep.id"
+          type="button"
+          class="drawer-ep-item"
+          :class="{ active: idx === currentEpisodeIndex }"
+          @click="handleSwitchEpisode(ep)"
+        >
+          <span class="drawer-ep-num">EP {{ ep.episode }}</span>
+          <span class="drawer-ep-title">{{ ep.episodeTitle }}</span>
+          <NIcon v-if="ep.played" :size="14" class="drawer-ep-done"><CheckmarkOutline /></NIcon>
+        </button>
+      </div>
+    </aside>
+  </div>
+</template>
+
+<style scoped>
+.player-overlay-stage {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  background: transparent;
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.player-overlay-stage.hide-cursor {
+  cursor: none;
+}
+
+.player-boot-mask {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  background: #0b0e14;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  color: rgba(226, 232, 240, 0.82);
+  font-size: 13px;
+  pointer-events: none;
+}
+
+.boot-spinner {
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  border: 2.5px solid rgba(255, 255, 255, 0.16);
+  border-top-color: #818cf8;
+  animation: boot-spin 0.8s linear infinite;
+}
+
+@keyframes boot-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.video-hit-area {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+}
+
+/* 顶部沉浸控制栏 */
+.player-top-bar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 10;
+  height: 76px;
+  padding: 12px 24px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  background: linear-gradient(180deg, rgba(10, 13, 20, 0.72) 0%, rgba(10, 13, 20, 0) 100%);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.22s ease;
+  --app-region: drag;
+}
+
+.player-top-bar.mac-safe {
+  padding-left: 92px;
+}
+
+.player-top-bar.visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.top-left,
+.top-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  --app-region: no-drag;
+}
+
+.top-glass-btn {
+  height: 34px;
+  padding: 0 13px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(15, 20, 30, 0.56);
+  backdrop-filter: blur(18px);
+  color: #f8fafc;
+  font-size: 12.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.top-glass-btn:hover,
+.top-glass-btn.active {
+  background: rgba(255, 255, 255, 0.18);
+  border-color: rgba(255, 255, 255, 0.3);
+}
+
+.top-icon-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(15, 20, 30, 0.56);
+  backdrop-filter: blur(18px);
+  color: #f8fafc;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.top-icon-btn:hover,
+.top-icon-btn.active {
+  background: rgba(129, 140, 248, 0.34);
+  border-color: rgba(129, 140, 248, 0.6);
+}
+
+.player-title {
+  font-size: 14.5px;
+  font-weight: 600;
+  color: #ffffff;
+  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.55);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.preset-badge {
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(129, 140, 248, 0.24);
+  border: 1px solid rgba(129, 140, 248, 0.45);
+  color: #e0e7ff;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+/* 实时统计浮层 */
+.stats-card {
+  position: absolute;
+  top: 76px;
+  left: 24px;
+  z-index: 12;
+  width: 240px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: rgba(12, 16, 24, 0.78);
+  backdrop-filter: blur(20px);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #e2e8f0;
+  font-size: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.stats-title {
+  font-weight: 700;
+  color: #ffffff;
+  margin-bottom: 2px;
+}
+
+.stats-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  color: rgba(226, 232, 240, 0.82);
+}
+
+/* 居中 Toast */
+.player-toast {
+  position: absolute;
+  top: 76px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 15;
+  padding: 7px 16px;
+  border-radius: 999px;
+  background: rgba(15, 20, 30, 0.82);
+  backdrop-filter: blur(18px);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 600;
+  pointer-events: none;
+}
+
+/* 右下角跳过片头/片尾悬浮按钮 */
+.skip-floating-btn {
+  position: absolute;
+  right: 28px;
+  bottom: 34px;
+  z-index: 16;
+  height: 40px;
+  padding: 0 18px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.32);
+  background: rgba(15, 20, 30, 0.78);
+  backdrop-filter: blur(20px);
+  color: #ffffff;
+  font-size: 13.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
+  transition: bottom 0.22s ease, background 0.15s ease, color 0.15s ease, transform 0.15s ease;
+}
+
+.skip-floating-btn.raised {
+  bottom: 118px;
+}
+
+.skip-floating-btn:hover {
+  background: #ffffff;
+  color: #0f172a;
+  transform: translateY(-1px);
+}
+
+.skip-arrow {
+  font-size: 15px;
+}
+
+/* 底部控制栏 */
+.player-bottom-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 10;
+  padding: 26px 26px 18px;
+  background: linear-gradient(180deg, rgba(10, 13, 20, 0) 0%, rgba(10, 13, 20, 0.82) 100%);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.22s ease;
+}
+
+.player-bottom-bar.visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.seek-bar-wrap {
+  position: relative;
+  padding: 10px 0 12px;
+  cursor: pointer;
+}
+
+.seek-preview-tip {
+  position: absolute;
+  bottom: 28px;
+  transform: translateX(-50%);
+  padding: 4px 10px;
+  border-radius: 8px;
+  background: rgba(15, 20, 30, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.seek-track {
+  position: relative;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.22);
+  transition: height 0.14s ease;
+}
+
+.seek-track.expanded {
+  height: 6px;
+}
+
+.seek-cache {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.34);
+}
+
+.seek-fill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  border-radius: 999px;
+  background: #818cf8;
+}
+
+.seek-chapter-dot {
+  position: absolute;
+  top: 50%;
+  width: 3px;
+  height: 8px;
+  border-radius: 999px;
+  transform: translate(-50%, -50%);
+  background: rgba(255, 255, 255, 0.78);
+}
+
+.seek-thumb {
+  position: absolute;
+  top: 50%;
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  background: #ffffff;
+  transform: translate(-50%, -50%) scale(0);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+  transition: transform 0.14s ease;
+}
+
+.seek-track.expanded .seek-thumb {
+  transform: translate(-50%, -50%) scale(1);
+}
+
+.controls-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.controls-left,
+.controls-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ctrl-play-btn {
+  width: 38px;
+  height: 38px;
+  border-radius: 999px;
+  border: none;
+  background: #ffffff;
+  color: #0f172a;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: transform 0.14s ease;
+}
+
+.ctrl-play-btn:hover {
+  transform: scale(1.06);
+}
+
+.ctrl-icon-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 999px;
+  border: none;
+  background: transparent;
+  color: rgba(248, 250, 252, 0.9);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 0.14s ease;
+}
+
+.ctrl-icon-btn:hover {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.volume-group {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.volume-slider-box {
+  width: 78px;
+  padding-right: 6px;
+}
+
+.time-display {
+  margin-left: 6px;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  color: #f1f5f9;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.time-sep,
+.time-total {
+  color: rgba(226, 232, 240, 0.65);
+}
+
+.ctrl-pill-btn {
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(15, 20, 30, 0.56);
+  backdrop-filter: blur(14px);
+  color: #f8fafc;
+  font-size: 12px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.ctrl-pill-btn:hover {
+  background: rgba(255, 255, 255, 0.18);
+  border-color: rgba(255, 255, 255, 0.3);
+}
+
+.ctrl-pill-btn.accent {
+  background: rgba(129, 140, 248, 0.26);
+  border-color: rgba(129, 140, 248, 0.5);
+  color: #e0e7ff;
+  font-weight: 600;
+}
+
+/* 右侧选集毛玻璃抽屉 */
+.episode-drawer {
+  position: absolute;
+  top: 72px;
+  right: 20px;
+  bottom: 108px;
+  z-index: 20;
+  width: 286px;
+  border-radius: 16px;
+  background: rgba(15, 20, 30, 0.84);
+  backdrop-filter: blur(24px);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.drawer-head {
+  padding: 12px 14px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13px;
+  font-weight: 700;
+  color: #ffffff;
+}
+
+.drawer-list {
+  flex: 1;
+  overflow-y: auto;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.drawer-ep-item {
+  width: 100%;
+  padding: 9px 10px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: rgba(241, 245, 249, 0.86);
+  font-size: 12.5px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.drawer-ep-item:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.drawer-ep-item.active {
+  background: rgba(129, 140, 248, 0.24);
+  border-color: rgba(129, 140, 248, 0.5);
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.drawer-ep-num {
+  font-size: 11px;
+  font-weight: 700;
+  color: #a5b4fc;
+  flex-shrink: 0;
+}
+
+.drawer-ep-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.drawer-ep-done {
+  color: #94a3b8;
+  flex-shrink: 0;
+}
+</style>

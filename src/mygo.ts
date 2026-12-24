@@ -166,6 +166,44 @@ export interface PlayDetail {
   lastPosition: number;
 }
 
+/** PlayerChapter 描述当前媒体的章节信息（用于进度条刻度与跳过片头/片尾）。 */
+export interface PlayerChapter {
+  title: string;
+  time: number;
+}
+
+/** PlayerPlaybackState 实时播放状态快照，供 Vue 自制播放页高频同步渲染。 */
+export interface PlayerPlaybackState {
+  active: boolean;
+  paused: boolean;
+  muted: boolean;
+  fullscreen: boolean;
+  positionSec: number;
+  durationSec: number;
+  cacheEndSec: number;
+  volume: number;
+  speed: number;
+  subDelay: number;
+  presetId: string;
+  title: string;
+  sourceId: string;
+  itemId: string;
+  episodeId: string;
+  videoCodec: string;
+  hwdecCurrent: string;
+  videoWidth: number;
+  videoHeight: number;
+  fps: number;
+  tracks: PlayerTrack[];
+  chapters: PlayerChapter[];
+  /** "" | "op" | "ed" */
+  skipKind: string;
+  /** "跳过片头" | "跳过片尾" */
+  skipLabel: string;
+  /** 跳转目标秒数（片尾无下一章时为 0） */
+  skipTargetSec: number;
+}
+
 /** PlayerPreset 画质与超分预设描述。 */
 export interface PlayerPreset {
   id: string;
@@ -191,6 +229,18 @@ export interface PlayerRuntimeStatus {
   playing: boolean;
   currentTitle: string;
   currentPreset: string;
+}
+
+/** PlayerTrack 描述播放器当前媒体的音轨或字幕轨。 */
+export interface PlayerTrack {
+  id: number;
+  /** audio | sub */
+  type: string;
+  title: string;
+  lang: string;
+  codec: string;
+  selected: boolean;
+  external: boolean;
 }
 
 /** ScanProgress 本地扫描进度快照。 */
@@ -225,6 +275,12 @@ export interface WatchHistoryItem {
   updatedAt: number;
 }
 
+/**
+ * Window is a native window hosting a web page, or the Content of package
+ * ui. Create windows with NewWindow once the application is ready.
+ */
+export interface Window {}
+
 // ---- Services ----
 
 /** App 是通过 MyGo 绑定暴露给 Vue 前端的本机服务。 */
@@ -233,6 +289,8 @@ export const App = {
   cancelPlayerDownload: bind<[], void>("App.CancelPlayerDownload", () => []),
   /** ClearImageCache 清空本地图片缓存。 */
   clearImageCache: bind<[], void>("App.ClearImageCache", () => []),
+  /** ClearPlayerAssets 删除已下载的内置播放内核、超分着色器与兜底字体。 */
+  clearPlayerAssets: bind<[], void>("App.ClearPlayerAssets", () => []),
   /** ClearWatchHistory 清空全部观看记录。 */
   clearWatchHistory: bind<[], void>("App.ClearWatchHistory", () => []),
   /** CopyText 写入系统剪贴板。 */
@@ -249,6 +307,8 @@ export const App = {
   getImageCacheStats: bind<[], ImageCacheStats>("App.GetImageCacheStats", () => []),
   /** GetPlayDetail 聚合指定作品的剧场详情页数据与单集列表（兼容本地与 Emby/Jellyfin）。 */
   getPlayDetail: bind<[string, string], PlayDetail>("App.GetPlayDetail", (sourceID: string, itemID: string) => [sourceID, itemID]),
+  /** GetPlaybackState 返回当前实时播放状态（进度、缓冲、音轨、字幕、章节、跳过片头/片尾信息）。 */
+  getPlaybackState: bind<[], PlayerPlaybackState>("App.GetPlaybackState", () => []),
   /** GetPlayerPresets 返回内置的 4 档画质/超分预设。 */
   getPlayerPresets: bind<[], PlayerPreset[]>("App.GetPlayerPresets", () => []),
   /** GetPlayerStatus 返回 libmpv 动态库、着色器与当前播放状态。 */
@@ -281,6 +341,28 @@ export const App = {
   pickLocalDirectory: bind<[], string>("App.PickLocalDirectory", () => []),
   /** PlayEpisode 调起独立原生 libmpv 窗口播放指定剧集（兼容本地与 Emby/Jellyfin）。 */
   playEpisode: bind<[string, string, string, string], void>("App.PlayEpisode", (sourceID: string, itemID: string, episodeID: string, presetID: string) => [sourceID, itemID, episodeID, presetID]),
+  /** PlayerAddSubDelay 微调字幕时间轴延迟（秒）。 */
+  playerAddSubDelay: bind<[number], void>("App.PlayerAddSubDelay", (delta: number) => [delta]),
+  /** PlayerSeek 跳转到指定绝对秒数。 */
+  playerSeek: bind<[number], void>("App.PlayerSeek", (sec: number) => [sec]),
+  /** PlayerSeekRelative 相对当前进度快进或快退指定秒数。 */
+  playerSeekRelative: bind<[number], void>("App.PlayerSeekRelative", (delta: number) => [delta]),
+  /** PlayerSetAudioTrack 切换指定音轨 ID。 */
+  playerSetAudioTrack: bind<[number], void>("App.PlayerSetAudioTrack", (trackID: number) => [trackID]),
+  /** PlayerSetPreset 播放中实时热切换 4 档画质/超分预设。 */
+  playerSetPreset: bind<[string], void>("App.PlayerSetPreset", (presetID: string) => [presetID]),
+  /** PlayerSetSpeed 设置播放倍速。 */
+  playerSetSpeed: bind<[number], void>("App.PlayerSetSpeed", (speed: number) => [speed]),
+  /** PlayerSetSubtitleTrack 切换指定字幕轨 ID（<= 0 时关闭字幕）。 */
+  playerSetSubtitleTrack: bind<[number], void>("App.PlayerSetSubtitleTrack", (trackID: number) => [trackID]),
+  /** PlayerSetVolume 设置音量（0 ~ 150）。 */
+  playerSetVolume: bind<[number], void>("App.PlayerSetVolume", (vol: number) => [vol]),
+  /** PlayerToggleFullscreen 切换主窗口全屏（底层内嵌视频视图自动跟随缩放）。 */
+  playerToggleFullscreen: bind<[], void>("App.PlayerToggleFullscreen", () => []),
+  /** PlayerToggleMute 切换静音。 */
+  playerToggleMute: bind<[], void>("App.PlayerToggleMute", () => []),
+  /** PlayerTogglePause 切换播放 / 暂停。 */
+  playerTogglePause: bind<[], void>("App.PlayerTogglePause", () => []),
   /** SaveSettings 保存全局应用与播放器设置。 */
   saveSettings: bind<[AppSettings], void>("App.SaveSettings", (cfg: AppSettings) => [cfg]),
   /** SaveSource 新增或更新播放源，返回保存后的实体。 */
@@ -289,11 +371,13 @@ export const App = {
   saveWatchProgress: bind<[WatchHistoryItem], void>("App.SaveWatchProgress", (item: WatchHistoryItem) => [item]),
   /** ScanLocalSource 异步扫描指定本地播放源目录并写入 SQLite。 */
   scanLocalSource: bind<[string], void>("App.ScanLocalSource", (sourceID: string) => [sourceID]),
+  /** SetMainWindow 注入主窗口实例，供单窗口同进程 libmpv 视频层嵌入。 */
+  setMainWindow: bind<[Window | null], void>("App.SetMainWindow", (w: Window | null) => [w]),
   /** SetPlayed 设置剧集/电影或单集为已看 / 未看（episodeID 为空表示操作整部作品，非空表示操作单集）。 */
   setPlayed: bind<[string, string, string, boolean], void>("App.SetPlayed", (sourceID: string, itemID: string, episodeID: string, played: boolean) => [sourceID, itemID, episodeID, played]),
   /** Shutdown 释放流服务、播放器与数据库连接。 */
   shutdown: bind<[], void>("App.Shutdown", () => []),
-  /** StopPlayback 关闭当前独立原生播放窗口。 */
+  /** StopPlayback 停止当前播放并卸载主窗口底层视频层。 */
   stopPlayback: bind<[], void>("App.StopPlayback", () => []),
   /** TestSourceConnection 测试播放源连通性与认证凭据。 */
   testSourceConnection: bind<[MediaSource], MediaSource>("App.TestSourceConnection", (src: MediaSource) => [src]),

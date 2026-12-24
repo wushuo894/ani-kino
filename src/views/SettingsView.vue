@@ -5,6 +5,7 @@ import {
   NIcon,
   NInput,
   NInputNumber,
+  NPopconfirm,
   NProgress,
   NSelect,
   NSpace,
@@ -69,6 +70,7 @@ const status = ref<PlayerRuntimeStatus | null>(null)
 const cacheStats = ref<ImageCacheStats>({ fileCount: 0, totalSize: 0 })
 const saving = ref(false)
 const clearingCache = ref(false)
+const clearingAssets = ref(false)
 let pollTimer: ReturnType<typeof setInterval> | null = null
 
 const navGroups: { id: SettingGroup; label: string; icon: any }[] = [
@@ -217,12 +219,27 @@ async function startDownloadAssets() {
         if (st.downloadError) {
           message.error(st.downloadError)
         } else {
-          message.success(`超分着色器与兜底字体已就绪（共 ${st.shaderCount} 个 GLSL）`)
+          message.success(`播放内核、超分着色器（${st.shaderCount} 个 GLSL）与兜底字体已就绪`)
         }
       }
     }, 500)
   } catch (err: any) {
     message.error(err?.message || '启动下载失败')
+  }
+}
+
+async function handleClearAssets() {
+  clearingAssets.value = true
+  try {
+    await App.clearPlayerAssets()
+    const st = await App.getPlayerStatus()
+    status.value = st
+    emit('status-updated', st)
+    message.success('已删除内置播放内核、超分着色器与兜底字体')
+  } catch (err: any) {
+    message.error(err?.message || '删除内核与资源失败')
+  } finally {
+    clearingAssets.value = false
   }
 }
 
@@ -303,9 +320,9 @@ onBeforeUnmount(() => {
             <div class="runtime-banner">
               <div class="runtime-badges">
                 <div class="status-pill-row">
-                  <span class="row-label">libmpv 动态库</span>
+                  <span class="row-label">独立播放内核</span>
                   <NTag :type="status?.libmpvReady ? 'success' : 'warning'" size="small" round :bordered="false">
-                    {{ status?.libmpvReady ? `已就绪${status.libmpvVersion ? ' v' + status.libmpvVersion : ''}` : '未检测到' }}
+                    {{ status?.libmpvReady ? `已就绪${status.libmpvVersion ? ' · ' + status.libmpvVersion : ''}` : '未下载' }}
                   </NTag>
                 </div>
                 <div class="status-pill-row">
@@ -319,20 +336,34 @@ onBeforeUnmount(() => {
                   </NTag>
                 </div>
                 <div class="runtime-path">
-                  {{ status?.libmpvPath || '未检测到系统 libmpv，可安装 mpv（macOS：brew install mpv）或在下方手动指定路径' }}
+                  {{ status?.libmpvPath || '仅使用应用内置独立播放内核，点击右侧按钮即可一键自动下载' }}
                 </div>
               </div>
 
               <div class="runtime-actions">
-                <NButton type="primary" secondary round :loading="status?.downloading" @click="startDownloadAssets">
+                <NButton type="primary" round :loading="status?.downloading" @click="startDownloadAssets">
                   <template #icon>
                     <NIcon><CloudDownloadOutline /></NIcon>
                   </template>
-                  下载着色器与字体
+                  {{ status?.libmpvReady && status?.shadersReady ? '补齐 / 检查资源' : '一键下载内核与资源' }}
                 </NButton>
                 <NButton v-if="status?.downloading" size="small" quaternary type="error" @click="App.cancelPlayerDownload()">
                   取消
                 </NButton>
+                <NPopconfirm
+                  v-else-if="status?.libmpvReady || status?.shadersReady || status?.fontReady"
+                  @positive-click="handleClearAssets"
+                >
+                  <template #trigger>
+                    <NButton size="small" quaternary type="error" round :loading="clearingAssets">
+                      <template #icon>
+                        <NIcon><TrashOutline /></NIcon>
+                      </template>
+                      删除
+                    </NButton>
+                  </template>
+                  确定删除已下载的独立播放内核、超分着色器与兜底字体？
+                </NPopconfirm>
               </div>
             </div>
 

@@ -238,3 +238,49 @@ type MediaShelf struct {
 	Collection string      `json:"collection"`
 	Items      []MediaItem `json:"items"`
 }
+
+// PlayerTrack 描述播放器当前媒体的音轨或字幕轨。
+type PlayerTrack struct {
+	ID       int    `json:"id"`
+	Type     string `json:"type"` // audio | sub
+	Title    string `json:"title"`
+	Lang     string `json:"lang"`
+	Codec    string `json:"codec"`
+	Selected bool   `json:"selected"`
+	External bool   `json:"external"`
+}
+
+// PlayerChapter 描述当前媒体的章节信息（用于进度条刻度与跳过片头/片尾）。
+type PlayerChapter struct {
+	Title string  `json:"title"`
+	Time  float64 `json:"time"`
+}
+
+// PlayerPlaybackState 实时播放状态快照，供 Vue 自制播放页高频同步渲染。
+type PlayerPlaybackState struct {
+	Active        bool            `json:"active"`
+	Paused        bool            `json:"paused"`
+	Muted         bool            `json:"muted"`
+	Fullscreen    bool            `json:"fullscreen"`
+	PositionSec   float64         `json:"positionSec"`
+	DurationSec   float64         `json:"durationSec"`
+	CacheEndSec   float64         `json:"cacheEndSec"`
+	Volume        int             `json:"volume"`
+	Speed         float64         `json:"speed"`
+	SubDelay      float64         `json:"subDelay"`
+	PresetID      string          `json:"presetId"`
+	Title         string          `json:"title"`
+	SourceID      string          `json:"sourceId"`
+	ItemID        string          `json:"itemId"`
+	EpisodeID     string          `json:"episodeId"`
+	VideoCodec    string          `json:"videoCodec"`
+	HwdecCurrent  string          `json:"hwdecCurrent"`
+	VideoWidth    int             `json:"videoWidth"`
+	VideoHeight   int             `json:"videoHeight"`
+	FPS           float64         `json:"fps"`
+	Tracks        []PlayerTrack   `json:"tracks"`
+	Chapters      []PlayerChapter `json:"chapters"`
+	SkipKind      string          `json:"skipKind"`      // "" | "op" | "ed"
+	SkipLabel     string          `json:"skipLabel"`     // "跳过片头" | "跳过片尾"
+	SkipTargetSec float64         `json:"skipTargetSec"` // 跳转目标秒数（片尾无下一章时为 0）
+}

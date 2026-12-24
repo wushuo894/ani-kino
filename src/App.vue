@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { dateZhCN, NConfigProvider, NDialogProvider, NMessageProvider, zhCN, type GlobalThemeOverrides } from 'naive-ui'
 import { isMyGo, runtime } from 'mygo-runtime'
 import TopNavBar, { type NavTab, type ShelfSubTab } from './components/TopNavBar.vue'
 import DetailView from './views/DetailView.vue'
 import HistoryView from './views/HistoryView.vue'
 import HomeView from './views/HomeView.vue'
+import PlayerView from './views/PlayerView.vue'
 import SettingsView from './views/SettingsView.vue'
 import SourcesView from './views/SourcesView.vue'
 import { useTheme, type ThemeMode } from './composables/useTheme'
@@ -14,6 +15,7 @@ import {
   App as Backend,
   type AppSettings,
   type ContinueWatchingItem,
+  type EpisodeItem,
   type MediaItem,
   type MediaShelf,
   type MediaSource,
@@ -67,6 +69,22 @@ const immersiveWindow = isMyGo() && runtime().platform === 'darwin'
 const activeTab = ref<NavTab>('home')
 const activeSourceId = ref('')
 const activeDetail = ref<{ sourceId: string; itemId: string; preview?: MediaItem } | null>(null)
+const activePlayer = ref<{
+  sourceId: string
+  itemId: string
+  episodeId: string
+  title: string
+  episodes: EpisodeItem[]
+  presetId: string
+} | null>(null)
+
+watch(
+  activePlayer,
+  (val) => {
+    document.documentElement.classList.toggle('player-transparent', !!val)
+  },
+  { immediate: true },
+)
 const activeShelf = ref<MediaShelf | null>(null)
 const shelfSubTab = ref<ShelfSubTab>('all')
 const shelfItems = ref<MediaItem[]>([])
@@ -388,8 +406,60 @@ function handleOpenAddSource() {
 async function handleQuickPlay(sourceId: string, itemId: string, episodeId: string) {
   try {
     await Backend.playEpisode(sourceId, itemId, episodeId, defaultPresetId.value)
+    const detail = await Backend.getPlayDetail(sourceId, itemId).catch(() => null)
+    const eps = detail?.episodes ?? []
+    const ep = eps.find((e) => e.id === episodeId) ?? eps.find((e) => e.id === detail?.lastEpisodeId) ?? eps[0]
+    const baseTitle = detail?.item.title || findPreviewItem(itemId)?.title || 'AniKino'
+    const fullTitle =
+      ep?.episodeTitle && ep.episodeTitle !== baseTitle ? `${baseTitle} · ${ep.episodeTitle}` : baseTitle
+    activePlayer.value = {
+      sourceId,
+      itemId,
+      episodeId: ep?.id || episodeId,
+      title: fullTitle,
+      episodes: eps,
+      presetId: defaultPresetId.value,
+    }
   } catch {
-    activeDetail.value = { sourceId, itemId }
+    activeDetail.value = { sourceId, itemId, preview: findPreviewItem(itemId) }
+  }
+}
+
+function handlePlayStarted(payload: {
+  sourceId: string
+  itemId: string
+  episodeId: string
+  title: string
+  episodes: EpisodeItem[]
+  presetId: string
+}) {
+  activePlayer.value = payload
+}
+
+async function handlePlayerSwitchEpisode(nextEpId: string) {
+  const cur = activePlayer.value
+  if (!cur) return
+  try {
+    await Backend.playEpisode(cur.sourceId, cur.itemId, nextEpId, cur.presetId)
+    const ep = cur.episodes.find((e) => e.id === nextEpId)
+    const baseTitle = cur.title.split(' · ')[0] || cur.title
+    const fullTitle = ep?.episodeTitle && ep.episodeTitle !== baseTitle ? `${baseTitle} · ${ep.episodeTitle}` : baseTitle
+    activePlayer.value = {
+      ...cur,
+      episodeId: nextEpId,
+      title: fullTitle,
+    }
+  } catch {
+    // 切换失败保持现状
+  }
+}
+
+function handlePlayerClosed() {
+  activePlayer.value = null
+  if (activeDetail.value && detailViewRef.value) {
+    detailViewRef.value.reload()
+  } else {
+    refreshItems()
   }
 }
 
@@ -413,8 +483,29 @@ onMounted(bootstrap)
       <NDialogProvider>
         <div
           class="app-shell"
-          :class="{ 'immersive-window': immersiveWindow, 'is-dark': isDark, 'is-light': !isDark }"
+          :class="{
+            'immersive-window': immersiveWindow,
+            'is-dark': isDark,
+            'is-light': !isDark,
+            'player-mode': !!activePlayer,
+          }"
         >
+          <!-- Vue 自制透明影院播放页（覆盖在无边框 mpv 视频窗口正上方） -->
+          <PlayerView
+            v-if="activePlayer"
+            :immersive-window="immersiveWindow"
+            :source-id="activePlayer.sourceId"
+            :item-id="activePlayer.itemId"
+            :episode-id="activePlayer.episodeId"
+            :title="activePlayer.title"
+            :episodes="activePlayer.episodes"
+            :presets="presets"
+            :initial-preset-id="activePlayer.presetId"
+            @close="handlePlayerClosed"
+            @switch-episode="handlePlayerSwitchEpisode"
+          />
+
+          <template v-else>
           <!-- 仅首页与详情页启用整窗剧照高斯模糊底图；海报墙/设置等页面采用与 ani-rss 一致的柔和光晕底图 -->
           <div
             v-if="ambientImageUrl && (activeDetail || activeTab === 'home')"
@@ -463,6 +554,7 @@ onMounted(bootstrap)
                 @back="handleGoBack"
                 @favorite-changed="refreshItems"
                 @filter-actor="handleFilterActor"
+                @play-started="handlePlayStarted"
               />
               <HistoryView
                 v-else-if="activeTab === 'history'"
@@ -510,6 +602,7 @@ onMounted(bootstrap)
               />
             </Transition>
           </main>
+          </template>
         </div>
       </NDialogProvider>
     </NMessageProvider>
@@ -524,6 +617,11 @@ onMounted(bootstrap)
   height: 100vh;
   overflow: hidden;
   background-color: var(--bg-canvas);
+}
+
+.app-shell.player-mode {
+  background-color: transparent !important;
+  background-image: none !important;
 }
 
 .app-shell.is-light {

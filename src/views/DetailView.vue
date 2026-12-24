@@ -37,6 +37,16 @@ const emit = defineEmits<{
   back: []
   'favorite-changed': []
   'filter-actor': [actorName: string]
+  'play-started': [
+    payload: {
+      sourceId: string
+      itemId: string
+      episodeId: string
+      title: string
+      episodes: EpisodeItem[]
+      presetId: string
+    },
+  ]
 }>()
 
 const message = useMessage()
@@ -309,9 +319,20 @@ async function handlePlayEpisode(ep: EpisodeItem) {
   launching.value = true
   try {
     await App.playEpisode(item.value.sourceId, item.value.id, ep.id, currentPresetId.value)
-    message.success(`已使用 libmpv（${currentPresetName.value}）打开播放窗口`)
+    const fullTitle =
+      ep.episodeTitle && ep.episodeTitle !== item.value.title
+        ? `${item.value.title} · ${ep.episodeTitle}`
+        : item.value.title
+    emit('play-started', {
+      sourceId: item.value.sourceId,
+      itemId: item.value.id,
+      episodeId: ep.id,
+      title: fullTitle,
+      episodes: detail.value?.episodes ?? [],
+      presetId: currentPresetId.value,
+    })
   } catch (err: any) {
-    message.error(err?.message || '启动 libmpv 播放窗口失败')
+    message.error(err?.message || '启动播放内核失败')
   } finally {
     launching.value = false
   }

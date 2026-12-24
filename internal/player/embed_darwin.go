@@ -1,0 +1,521 @@
+//go:build darwin
+
+package player
+
+import (
+	"fmt"
+	"runtime"
+	"sync"
+	"sync/atomic"
+	"unsafe"
+
+	"github.com/ebitengine/purego"
+	"github.com/ebitengine/purego/objc"
+)
+
+// macOS CoreGraphics / AppKit 基础结构体与常量。
+type nsPoint struct {
+	X float64
+	Y float64
+}
+
+type nsSize struct {
+	Width  float64
+	Height float64
+}
+
+type nsRect struct {
+	Origin nsPoint
+	Size   nsSize
+}
+
+const (
+	nsViewWidthSizable  uintptr = 1 << 1
+	nsViewHeightSizable uintptr = 1 << 4
+	nsWindowBelow       int64   = -1
+
+	nsOpenGLPFAOpenGLProfile uint32 = 99
+	nsOpenGLProfile32Core    uint32 = 0x3200
+	nsOpenGLPFADoubleBuffer  uint32 = 5
+	nsOpenGLPFAAccelerated   uint32 = 73
+	nsOpenGLPFAColorSize     uint32 = 8
+	nsOpenGLPFAAlphaSize     uint32 = 11
+
+	nsOpenGLCPSwapInterval int64  = 222
+	glFramebufferBinding   uint32 = 0x8CA6
+
+	mpvRenderParamInvalid          int32 = 0
+	mpvRenderParamAPIType          int32 = 1
+	mpvRenderParamOpenGLInitParams int32 = 2
+	mpvRenderParamOpenGLFBO        int32 = 3
+	mpvRenderParamFlipY            int32 = 4
+)
+
+type mpvRenderParam struct {
+	Type int32
+	_    int32 // 64 位对齐填充
+	Data unsafe.Pointer
+}
+
+type mpvOpenGLInitParams struct {
+	GetProcAddress    uintptr
+	GetProcAddressCtx unsafe.Pointer
+}
+
+type mpvOpenGLFBO struct {
+	FBO            int32
+	W              int32
+	H              int32
+	InternalFormat int32
+}
+
+var (
+	darwinInitOnce sync.Once
+	darwinInitErr  error
+
+	// 系统库句柄与符号
+	openGLHandle        uintptr
+	mainQueueAddr       uintptr
+	dispatchSyncF       func(queue uintptr, ctx unsafe.Pointer, work uintptr)
+	cglLockContext      func(ctx uintptr) int32
+	cglUnlockCtx        func(ctx uintptr) int32
+	cglSetCurrentCtx    func(ctx uintptr) int32
+	cglFlushDrawable    func(ctx uintptr) int32
+	glGetIntegerv       func(pname uint32, data *int32)
+
+	// Objective-C 类与选择器
+	videoGLViewClass objc.Class
+	selAlloc         objc.SEL
+	selRetain        objc.SEL
+	selRelease       objc.SEL
+	selSuperview     objc.SEL
+	selContentView   objc.SEL
+	selBounds        objc.SEL
+	selInitWithAttrs objc.SEL
+	selInitFramePF   objc.SEL
+	selSetAutoResize objc.SEL
+	selSetBestRes    objc.SEL
+	selSetWantsLayer objc.SEL
+	selAddSubviewPos objc.SEL
+	selRemoveSuper   objc.SEL
+	selOpenGLContext objc.SEL
+	selMakeCurrent   objc.SEL
+	selSetValues     objc.SEL
+	selCGLContextObj objc.SEL
+	selConvertBack   objc.SEL
+	selIsMainThread  objc.SEL
+
+	// 全局回调与活动视图表
+	glProcCallback   uintptr
+	mpvUpdateCbPtr   uintptr
+	mainSyncTramp    uintptr
+	mainTaskMu       sync.Mutex
+	mainTaskFn       func()
+	surfaceMu        sync.RWMutex
+	activeSurfaces   = map[uintptr]*embeddedSurface{}
+	viewToSurface    = map[objc.ID]*embeddedSurface{}
+	surfaceIDCounter atomic.Uintptr
+)
+
+type embeddedSurface struct {
+	id            uintptr
+	glView        objc.ID
+	cglCtx        uintptr
+	renderCtx     uintptr
+	setUpdateCbFn func(ctx uintptr, cb uintptr, cbCtx uintptr)
+	renderFn      func(ctx uintptr, params *mpvRenderParam) int32
+	freeFn        func(ctx uintptr)
+	backingW      atomic.Int32
+	backingH      atomic.Int32
+	renderCh      chan struct{}
+	stopCh        chan struct{}
+	loopDone      chan struct{}
+	tornDown      atomic.Bool
+}
+
+func initDarwinRuntime() error {
+	darwinInitOnce.Do(func() {
+		sysLib, err := purego.Dlopen("/usr/lib/libSystem.B.dylib", purego.RTLD_NOW|purego.RTLD_GLOBAL)
+		if err != nil {
+			darwinInitErr = fmt.Errorf("加载 libSystem 失败：%w", err)
+			return
+		}
+		mainQueueAddr, err = purego.Dlsym(sysLib, "_dispatch_main_q")
+		if err != nil {
+			darwinInitErr = fmt.Errorf("查找 _dispatch_main_q 失败：%w", err)
+			return
+		}
+		purego.RegisterLibFunc(&dispatchSyncF, sysLib, "dispatch_sync_f")
+
+		glLib, err := purego.Dlopen("/System/Library/Frameworks/OpenGL.framework/OpenGL", purego.RTLD_NOW|purego.RTLD_GLOBAL)
+		if err != nil {
+			darwinInitErr = fmt.Errorf("加载 OpenGL.framework 失败：%w", err)
+			return
+		}
+		openGLHandle = glLib
+		purego.RegisterLibFunc(&cglLockContext, glLib, "CGLLockContext")
+		purego.RegisterLibFunc(&cglUnlockCtx, glLib, "CGLUnlockContext")
+		purego.RegisterLibFunc(&cglSetCurrentCtx, glLib, "CGLSetCurrentContext")
+		purego.RegisterLibFunc(&cglFlushDrawable, glLib, "CGLFlushDrawable")
+		purego.RegisterLibFunc(&glGetIntegerv, glLib, "glGetIntegerv")
+
+		_, _ = purego.Dlopen("/System/Library/Frameworks/AppKit.framework/AppKit", purego.RTLD_NOW|purego.RTLD_GLOBAL)
+
+		selAlloc = objc.RegisterName("alloc")
+		selRetain = objc.RegisterName("retain")
+		selRelease = objc.RegisterName("release")
+		selSuperview = objc.RegisterName("superview")
+		selContentView = objc.RegisterName("contentView")
+		selBounds = objc.RegisterName("bounds")
+		selInitWithAttrs = objc.RegisterName("initWithAttributes:")
+		selInitFramePF = objc.RegisterName("initWithFrame:pixelFormat:")
+		selSetAutoResize = objc.RegisterName("setAutoresizingMask:")
+		selSetBestRes = objc.RegisterName("setWantsBestResolutionOpenGLSurface:")
+		selSetWantsLayer = objc.RegisterName("setWantsLayer:")
+		selAddSubviewPos = objc.RegisterName("addSubview:positioned:relativeTo:")
+		selRemoveSuper = objc.RegisterName("removeFromSuperview")
+		selOpenGLContext = objc.RegisterName("openGLContext")
+		selMakeCurrent = objc.RegisterName("makeCurrentContext")
+		selSetValues = objc.RegisterName("setValues:forParameter:")
+		selCGLContextObj = objc.RegisterName("CGLContextObj")
+		selConvertBack = objc.RegisterName("convertRectToBacking:")
+		selIsMainThread = objc.RegisterName("isMainThread")
+
+		glProcCallback = purego.NewCallback(func(_ uintptr, namePtr uintptr) uintptr {
+			name := goStringFromPtr(namePtr)
+			if name == "" || openGLHandle == 0 {
+				return 0
+			}
+			sym, err := purego.Dlsym(openGLHandle, name)
+			if err != nil {
+				return 0
+			}
+			return sym
+		})
+
+		mainSyncTramp = purego.NewCallback(func(_ uintptr) uintptr {
+			mainTaskMu.Lock()
+			fn := mainTaskFn
+			mainTaskFn = nil
+			mainTaskMu.Unlock()
+			if fn != nil {
+				fn()
+			}
+			return 0
+		})
+
+		// 非阻塞帧合并通知：直接唤醒后台独立渲染线程，绝不占用 AppKit 主线程！
+		mpvUpdateCbPtr = purego.NewCallback(func(surfID uintptr) uintptr {
+			surfaceMu.RLock()
+			s := activeSurfaces[surfID]
+			surfaceMu.RUnlock()
+			if s != nil {
+				s.signalRender()
+			}
+			return 0
+		})
+
+		superCls := objc.GetClass("NSOpenGLView")
+		if superCls == 0 {
+			darwinInitErr = fmt.Errorf("未找到 NSOpenGLView 类")
+			return
+		}
+		cls, err := objc.RegisterClass(
+			"AniKinoVideoGLView",
+			superCls,
+			nil,
+			nil,
+			[]objc.MethodDef{
+				{
+					Cmd: objc.RegisterName("isOpaque"),
+					Fn: func(self objc.ID, _ objc.SEL) bool {
+						return true
+					},
+				},
+				{
+					Cmd: objc.RegisterName("hitTest:"),
+					Fn: func(self objc.ID, _ objc.SEL, _ nsPoint) objc.ID {
+						// 鼠标事件全部穿透给上层透明 WKWebView（Vue 播放页）
+						return 0
+					},
+				},
+				{
+					Cmd: objc.RegisterName("reshape"),
+					Fn: func(self objc.ID, cmd objc.SEL) {
+						objc.SendSuper[uintptr](self, cmd)
+						surfaceMu.RLock()
+						s := viewToSurface[self]
+						surfaceMu.RUnlock()
+						if s != nil {
+							s.updateBackingSizeOnMain()
+							s.signalRender()
+						}
+					},
+				},
+				{
+					Cmd: objc.RegisterName("drawRect:"),
+					Fn: func(self objc.ID, _ objc.SEL, _ nsRect) {
+						surfaceMu.RLock()
+						s := viewToSurface[self]
+						surfaceMu.RUnlock()
+						if s != nil {
+							s.signalRender()
+						}
+					},
+				},
+			},
+		)
+		if err != nil {
+			cls = objc.GetClass("AniKinoVideoGLView")
+			if cls == 0 {
+				darwinInitErr = fmt.Errorf("注册 AniKinoVideoGLView 失败：%w", err)
+				return
+			}
+		}
+		videoGLViewClass = cls
+	})
+	return darwinInitErr
+}
+
+func runOnMainSync(fn func()) {
+	nsThread := objc.ID(objc.GetClass("NSThread"))
+	if objc.Send[bool](nsThread, selIsMainThread) {
+		fn()
+		return
+	}
+	mainTaskMu.Lock()
+	mainTaskFn = fn
+	mainTaskMu.Unlock()
+	dispatchSyncF(mainQueueAddr, nil, mainSyncTramp)
+}
+
+func attachEmbeddedSurface(windowHandle uintptr, libmpvPath string, mpvCtx uintptr) (*embeddedSurface, error) {
+	if windowHandle == 0 || mpvCtx == 0 {
+		return nil, fmt.Errorf("无效的窗口或 libmpv 句柄")
+	}
+	if err := initDarwinRuntime(); err != nil {
+		return nil, err
+	}
+
+	lib, err := purego.Dlopen(libmpvPath, purego.RTLD_NOW|purego.RTLD_LOCAL)
+	if err != nil {
+		return nil, fmt.Errorf("加载 libmpv render API 失败：%w", err)
+	}
+
+	var createFn func(res *uintptr, mpv uintptr, params *mpvRenderParam) int32
+	var setUpdateCbFn func(ctx uintptr, cb uintptr, cbCtx uintptr)
+	var renderFn func(ctx uintptr, params *mpvRenderParam) int32
+	var freeFn func(ctx uintptr)
+
+	purego.RegisterLibFunc(&createFn, lib, "mpv_render_context_create")
+	purego.RegisterLibFunc(&setUpdateCbFn, lib, "mpv_render_context_set_update_callback")
+	purego.RegisterLibFunc(&renderFn, lib, "mpv_render_context_render")
+	purego.RegisterLibFunc(&freeFn, lib, "mpv_render_context_free")
+
+	var surface *embeddedSurface
+	var setupErr error
+
+	runOnMainSync(func() {
+		win := objc.ID(windowHandle)
+		content := objc.Send[objc.ID](win, selContentView)
+		if content == 0 {
+			setupErr = fmt.Errorf("无法获取主窗口 contentView")
+			return
+		}
+		bounds := objc.Send[nsRect](content, selBounds)
+
+		attrs := []uint32{
+			nsOpenGLPFAOpenGLProfile, nsOpenGLProfile32Core,
+			nsOpenGLPFADoubleBuffer,
+			nsOpenGLPFAAccelerated,
+			nsOpenGLPFAColorSize, 24,
+			nsOpenGLPFAAlphaSize, 8,
+			0,
+		}
+		pfCls := objc.ID(objc.GetClass("NSOpenGLPixelFormat"))
+		pf := objc.Send[objc.ID](objc.Send[objc.ID](pfCls, selAlloc), selInitWithAttrs, &attrs[0])
+		if pf == 0 {
+			setupErr = fmt.Errorf("创建 NSOpenGLPixelFormat 失败")
+			return
+		}
+
+		glView := objc.Send[objc.ID](
+			objc.Send[objc.ID](objc.ID(videoGLViewClass), selAlloc),
+			selInitFramePF,
+			bounds,
+			pf,
+		)
+		objc.Send[uintptr](pf, selRelease)
+		if glView == 0 {
+			setupErr = fmt.Errorf("创建 AniKinoVideoGLView 失败")
+			return
+		}
+
+		objc.Send[uintptr](glView, selSetAutoResize, nsViewWidthSizable|nsViewHeightSizable)
+		objc.Send[uintptr](glView, selSetBestRes, true)
+		objc.Send[uintptr](glView, selSetWantsLayer, true)
+
+		// 挂载到 contentView 最底层（透明 WKWebView 正下方）
+		objc.Send[uintptr](content, selAddSubviewPos, glView, nsWindowBelow, objc.ID(0))
+
+		glCtx := objc.Send[objc.ID](glView, selOpenGLContext)
+		objc.Send[uintptr](glCtx, selMakeCurrent)
+		swapInt := int32(1)
+		objc.Send[uintptr](glCtx, selSetValues, &swapInt, nsOpenGLCPSwapInterval)
+		cgl := objc.Send[uintptr](glCtx, selCGLContextObj)
+
+		apiTypeBytes := []byte("opengl\x00")
+		glInit := mpvOpenGLInitParams{
+			GetProcAddress:    glProcCallback,
+			GetProcAddressCtx: nil,
+		}
+		params := []mpvRenderParam{
+			{Type: mpvRenderParamAPIType, Data: unsafe.Pointer(&apiTypeBytes[0])},
+			{Type: mpvRenderParamOpenGLInitParams, Data: unsafe.Pointer(&glInit)},
+			{Type: mpvRenderParamInvalid, Data: nil},
+		}
+
+		var rctx uintptr
+		if rc := createFn(&rctx, mpvCtx, &params[0]); rc < 0 || rctx == 0 {
+			objc.Send[uintptr](glView, selRemoveSuper)
+			objc.Send[uintptr](glView, selRelease)
+			setupErr = fmt.Errorf("创建 libmpv OpenGL 渲染上下文失败（错误码 %d）", rc)
+			return
+		}
+		// 解绑主线程的 GL 上下文，交由专属后台渲染线程接管
+		cglSetCurrentCtx(0)
+
+		id := surfaceIDCounter.Add(1)
+		s := &embeddedSurface{
+			id:            id,
+			glView:        glView,
+			cglCtx:        cgl,
+			renderCtx:     rctx,
+			setUpdateCbFn: setUpdateCbFn,
+			renderFn:      renderFn,
+			freeFn:        freeFn,
+			renderCh:      make(chan struct{}, 1),
+			stopCh:        make(chan struct{}),
+			loopDone:      make(chan struct{}),
+		}
+		s.updateBackingSizeOnMain()
+
+		// 显式 retain 防止窗口关闭时被 superview 提前释放
+		objc.Send[objc.ID](glView, selRetain)
+		surfaceMu.Lock()
+		activeSurfaces[id] = s
+		viewToSurface[glView] = s
+		surfaceMu.Unlock()
+
+		go s.renderLoop()
+		setUpdateCbFn(rctx, mpvUpdateCbPtr, id)
+		surface = s
+	})
+
+	if setupErr != nil {
+		return nil, setupErr
+	}
+	return surface, nil
+}
+
+func (s *embeddedSurface) updateBackingSizeOnMain() {
+	if s == nil || s.glView == 0 {
+		return
+	}
+	bounds := objc.Send[nsRect](s.glView, selBounds)
+	backing := objc.Send[nsRect](s.glView, selConvertBack, bounds)
+	s.backingW.Store(int32(backing.Size.Width))
+	s.backingH.Store(int32(backing.Size.Height))
+}
+
+func (s *embeddedSurface) signalRender() {
+	if s == nil || s.tornDown.Load() {
+		return
+	}
+	select {
+	case s.renderCh <- struct{}{}:
+	default:
+		// 已有待渲染帧信号时自动合并，避免堆积
+	}
+}
+
+// renderLoop 在独立锁定 OS 线程执行全部 OpenGL 渲染与 VSync 交换，完全不阻塞 macOS 主线程与 Vue UI 交互。
+func (s *embeddedSurface) renderLoop() {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	defer close(s.loopDone)
+
+	for {
+		select {
+		case <-s.stopCh:
+			cglSetCurrentCtx(0)
+			return
+		case <-s.renderCh:
+			if s.tornDown.Load() || s.renderCtx == 0 || s.cglCtx == 0 {
+				continue
+			}
+			w := s.backingW.Load()
+			h := s.backingH.Load()
+			if w <= 0 || h <= 0 {
+				continue
+			}
+
+			cglLockContext(s.cglCtx)
+			cglSetCurrentCtx(s.cglCtx)
+
+			var fboID int32
+			glGetIntegerv(glFramebufferBinding, &fboID)
+			fbo := mpvOpenGLFBO{FBO: fboID, W: w, H: h, InternalFormat: 0}
+			flipY := int32(1)
+			params := []mpvRenderParam{
+				{Type: mpvRenderParamOpenGLFBO, Data: unsafe.Pointer(&fbo)},
+				{Type: mpvRenderParamFlipY, Data: unsafe.Pointer(&flipY)},
+				{Type: mpvRenderParamInvalid, Data: nil},
+			}
+			s.renderFn(s.renderCtx, &params[0])
+			cglFlushDrawable(s.cglCtx)
+			cglUnlockCtx(s.cglCtx)
+		}
+	}
+}
+
+func (s *embeddedSurface) Detach() {
+	if s == nil || !s.tornDown.CompareAndSwap(false, true) {
+		return
+	}
+	surfaceMu.Lock()
+	delete(activeSurfaces, s.id)
+	delete(viewToSurface, s.glView)
+	surfaceMu.Unlock()
+
+	if s.renderCtx != 0 && s.setUpdateCbFn != nil {
+		s.setUpdateCbFn(s.renderCtx, 0, 0)
+	}
+
+	// 先停止后台渲染线程并等待其完全退出，再释放 renderCtx 与 GLView
+	close(s.stopCh)
+	<-s.loopDone
+
+	runOnMainSync(func() {
+		if s.renderCtx != 0 && s.freeFn != nil {
+			if s.cglCtx != 0 {
+				cglLockContext(s.cglCtx)
+				cglSetCurrentCtx(s.cglCtx)
+				s.freeFn(s.renderCtx)
+				cglSetCurrentCtx(0)
+				cglUnlockCtx(s.cglCtx)
+			} else {
+				s.freeFn(s.renderCtx)
+			}
+			s.renderCtx = 0
+		}
+		if s.glView != 0 {
+			if objc.Send[objc.ID](s.glView, selSuperview) != 0 {
+				objc.Send[uintptr](s.glView, selRemoveSuper)
+			}
+			objc.Send[uintptr](s.glView, selRelease)
+			objc.Send[uintptr](s.glView, selRelease)
+			s.glView = 0
+		}
+	})
+}

@@ -33,10 +33,30 @@ type App struct {
 	player *player.Manager
 	emby   *emby.Client
 
+	winMu   sync.RWMutex
+	mainWin *mygo.Window
+
 	scanMu       sync.Mutex
 	scanProgress map[string]model.ScanProgress
 	countMu      sync.RWMutex
 	remoteCounts map[string]int
+}
+
+// SetMainWindow 注入主窗口实例，供单窗口同进程 libmpv 视频层嵌入。
+func (a *App) SetMainWindow(w *mygo.Window) {
+	a.winMu.Lock()
+	a.mainWin = w
+	a.winMu.Unlock()
+}
+
+func (a *App) mainWindowHandle() uintptr {
+	a.winMu.RLock()
+	w := a.mainWin
+	a.winMu.RUnlock()
+	if w == nil || w.IsDestroyed() {
+		return 0
+	}
+	return w.NativeHandle()
 }
 
 func newApp() (*App, error) {
@@ -677,6 +697,11 @@ func (a *App) CancelPlayerDownload() {
 	a.player.CancelDownload()
 }
 
+// ClearPlayerAssets 删除已下载的内置播放内核、超分着色器与兜底字体。
+func (a *App) ClearPlayerAssets() error {
+	return a.player.ClearDownloadedAssets()
+}
+
 // PickLibmpvFile 手动选择本地 libmpv 动态库文件。
 func (a *App) PickLibmpvFile() (string, error) {
 	entries, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
@@ -762,12 +787,16 @@ func (a *App) PlayEpisode(sourceID, itemID, episodeID, presetID string) error {
 	allEpisodes := detail.Episodes
 	return a.player.Play(player.PlayRequest{
 		Title:          title,
+		SourceID:       item.SourceID,
+		ItemID:         item.ID,
+		EpisodeID:      ep.ID,
 		TargetURL:      target,
 		Subtitles:      subs,
 		DanmakuASSPath: danmakuASS,
 		StartSec:       startSec,
 		PresetID:       presetID,
 		Settings:       cfg,
+		WindowHandle:   a.mainWindowHandle(),
 		OnFinished: func(posSec, durSec float64, naturalEnd bool) {
 			if posSec > 0 {
 				completed := naturalEnd || (durSec > 0 && posSec/durSec >= 0.9)
@@ -806,9 +835,94 @@ func findNextEpisodeInSlice(eps []model.EpisodeItem, currentEpID string) *model.
 	return nil
 }
 
-// StopPlayback 关闭当前独立原生播放窗口。
+// StopPlayback 停止当前播放并卸载主窗口底层视频层。
 func (a *App) StopPlayback() {
 	a.player.Stop()
+}
+
+// GetPlaybackState 返回当前实时播放状态（进度、缓冲、音轨、字幕、章节、跳过片头/片尾信息）。
+func (a *App) GetPlaybackState() model.PlayerPlaybackState {
+	st := a.player.GetPlaybackState()
+	a.winMu.RLock()
+	w := a.mainWin
+	a.winMu.RUnlock()
+	if w != nil && !w.IsDestroyed() {
+		st.Fullscreen = w.IsFullScreen()
+	}
+	return st
+}
+
+// PlayerTogglePause 切换播放 / 暂停。
+func (a *App) PlayerTogglePause() error {
+	return a.player.Command("cycle pause")
+}
+
+// PlayerSeek 跳转到指定绝对秒数。
+func (a *App) PlayerSeek(sec float64) error {
+	if sec < 0 {
+		sec = 0
+	}
+	return a.player.SetProperty("time-pos", fmt.Sprintf("%.2f", sec))
+}
+
+// PlayerSeekRelative 相对当前进度快进或快退指定秒数。
+func (a *App) PlayerSeekRelative(delta float64) error {
+	return a.player.Command(fmt.Sprintf("seek %.2f relative", delta))
+}
+
+// PlayerSetVolume 设置音量（0 ~ 150）。
+func (a *App) PlayerSetVolume(vol int) error {
+	if vol < 0 {
+		vol = 0
+	}
+	return a.player.SetProperty("volume", fmt.Sprintf("%d", vol))
+}
+
+// PlayerToggleMute 切换静音。
+func (a *App) PlayerToggleMute() error {
+	return a.player.Command("cycle mute")
+}
+
+// PlayerSetSpeed 设置播放倍速。
+func (a *App) PlayerSetSpeed(speed float64) error {
+	if speed <= 0 {
+		speed = 1.0
+	}
+	return a.player.SetProperty("speed", fmt.Sprintf("%.2f", speed))
+}
+
+// PlayerSetAudioTrack 切换指定音轨 ID。
+func (a *App) PlayerSetAudioTrack(trackID int) error {
+	return a.player.SetProperty("aid", fmt.Sprintf("%d", trackID))
+}
+
+// PlayerSetSubtitleTrack 切换指定字幕轨 ID（<= 0 时关闭字幕）。
+func (a *App) PlayerSetSubtitleTrack(trackID int) error {
+	if trackID <= 0 {
+		return a.player.SetProperty("sid", "no")
+	}
+	return a.player.SetProperty("sid", fmt.Sprintf("%d", trackID))
+}
+
+// PlayerAddSubDelay 微调字幕时间轴延迟（秒）。
+func (a *App) PlayerAddSubDelay(delta float64) error {
+	return a.player.Command(fmt.Sprintf("add sub-delay %.2f", delta))
+}
+
+// PlayerSetPreset 播放中实时热切换 4 档画质/超分预设。
+func (a *App) PlayerSetPreset(presetID string) error {
+	return a.player.ApplyPresetLive(presetID)
+}
+
+// PlayerToggleFullscreen 切换主窗口全屏（底层内嵌视频视图自动跟随缩放）。
+func (a *App) PlayerToggleFullscreen() error {
+	a.winMu.RLock()
+	w := a.mainWin
+	a.winMu.RUnlock()
+	if w != nil && !w.IsDestroyed() {
+		w.ToggleFullScreen()
+	}
+	return nil
 }
 
 // OpenExternalURL 使用系统协议唤起外部播放器或打开链接。
