@@ -20,9 +20,10 @@ import (
 )
 
 const (
-	mpvEventNone     = 0
-	mpvEventShutdown = 1
-	mpvEventEndFile  = 7
+	mpvEventNone       = 0
+	mpvEventShutdown   = 1
+	mpvEventEndFile    = 7
+	mpvEventFileLoaded = 8
 )
 
 type mpvEvent struct {
@@ -273,16 +274,6 @@ func (m *Manager) Play(req PlayRequest) error {
 		return err
 	}
 
-	// 挂载外挂字幕与本地弹幕 ASS
-	for _, sub := range req.Subtitles {
-		if strings.TrimSpace(sub) != "" {
-			_ = api.commandString(ctx, fmt.Sprintf("sub-add %s", quoteMPV(sub)))
-		}
-	}
-	if strings.TrimSpace(req.DanmakuASSPath) != "" {
-		_ = api.commandString(ctx, fmt.Sprintf("sub-add %s auto Danmaku", quoteMPV(req.DanmakuASSPath)))
-	}
-
 	if code := api.commandString(ctx, fmt.Sprintf("loadfile %s replace", quoteMPV(req.TargetURL))); code < 0 {
 		surface.Detach()
 		api.terminateDestroy(ctx)
@@ -307,6 +298,26 @@ func (m *Manager) Play(req PlayRequest) error {
 
 	go m.runEventLoop(api, ctx, surface, doneCh, req)
 	return nil
+}
+
+// BeginWindowTransition 通知底层视频视图进入全屏/缩放过渡动画，短暂挂起 OpenGL 重绘以消除主线程争锁卡顿。
+func (m *Manager) BeginWindowTransition(maxDur time.Duration) {
+	m.mu.Lock()
+	surface := m.activeSurface
+	m.mu.Unlock()
+	if surface != nil {
+		surface.BeginTransition(maxDur)
+	}
+}
+
+// EndWindowTransition 通知底层视频视图过渡动画已结束，立即恢复高清渲染。
+func (m *Manager) EndWindowTransition() {
+	m.mu.Lock()
+	surface := m.activeSurface
+	m.mu.Unlock()
+	if surface != nil {
+		surface.EndTransition()
+	}
 }
 
 // Stop 停止当前播放并等待旧上下文与底层视图彻底卸载完成。
@@ -397,6 +408,8 @@ func (m *Manager) applyOptions(api *libmpvAPI, ctx uintptr, req PlayRequest, pre
 	}
 	if req.Settings.PreferSubtitleLang != "" {
 		setOpt("slang", req.Settings.PreferSubtitleLang)
+	} else {
+		setOpt("sid", "no")
 	}
 	setOpt("sub-auto", "fuzzy")
 	if req.StartSec > 5 {
@@ -449,6 +462,21 @@ func (m *Manager) runEventLoop(api *libmpvAPI, ctx uintptr, surface *embeddedSur
 		}
 		if req.OnProgress != nil && lastPos > 0 {
 			req.OnProgress(lastPos, lastDur)
+		}
+		if ev.EventID == mpvEventFileLoaded {
+			// 在文件加载完成后挂载外挂字幕与弹幕，避免被 loadfile replace 清空
+			for _, sub := range req.Subtitles {
+				if strings.TrimSpace(sub) != "" {
+					_ = api.commandString(ctx, fmt.Sprintf("sub-add %s auto", quoteMPV(sub)))
+				}
+			}
+			if strings.TrimSpace(req.DanmakuASSPath) != "" {
+				_ = api.commandString(ctx, fmt.Sprintf("sub-add %s auto Danmaku", quoteMPV(req.DanmakuASSPath)))
+			}
+			// 若未关闭字幕但 slang 未命中（常见于未标语言代码或仅靠标题区分的字幕），按标题关键词兜底或自动选中第一条字幕
+			if req.Settings.PreferSubtitleLang != "" {
+				ensureSubtitleSelected(api, ctx, req.Settings.PreferSubtitleLang)
+			}
 		}
 		if ev.EventID == mpvEventEndFile {
 			if lastDur > 0 && lastPos/lastDur >= 0.92 {
@@ -763,4 +791,84 @@ func quoteMPV(s string) string {
 	escaped := strings.ReplaceAll(s, `\`, `\\`)
 	escaped = strings.ReplaceAll(escaped, `"`, `\"`)
 	return `"` + escaped + `"`
+}
+
+// ensureSubtitleSelected 当 mpv 按 slang 未自动选中字幕时，先按轨道标题/语言关键词兜底匹配，仍未命中则自动选择第一条可用字幕（跳过弹幕轨）。
+func ensureSubtitleSelected(api *libmpvAPI, ctx uintptr, preferLang string) {
+	raw := readStringProp(api, ctx, "track-list")
+	if raw == "" {
+		return
+	}
+	var tracks []struct {
+		ID       int    `json:"id"`
+		Type     string `json:"type"`
+		Title    string `json:"title"`
+		Lang     string `json:"lang"`
+		Selected bool   `json:"selected"`
+	}
+	if err := json.Unmarshal([]byte(raw), &tracks); err != nil {
+		return
+	}
+
+	var candidates []struct {
+		id    int
+		title string
+		lang  string
+	}
+	for _, t := range tracks {
+		if t.Type != "sub" {
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(t.Title), "Danmaku") {
+			continue
+		}
+		if t.Selected {
+			// mpv 已成功选中一条非弹幕字幕，保持现状
+			return
+		}
+		candidates = append(candidates, struct {
+			id    int
+			title string
+			lang  string
+		}{
+			id:    t.ID,
+			title: strings.ToLower(t.Title),
+			lang:  strings.ToLower(t.Lang),
+		})
+	}
+	if len(candidates) == 0 {
+		return
+	}
+
+	// 根据首选语言构造标题兜底关键词（兼容国内番剧常见的「简日/简体/繁日/中文/CHS/CHT」等命名）
+	pref := strings.ToLower(preferLang)
+	var keywords []string
+	switch {
+	case strings.Contains(pref, "cht") || strings.Contains(pref, "zh-hant"):
+		keywords = []string{"繁", "cht", "tc", "hant", "big5", "中", "zh", "chi", "zho"}
+	case strings.Contains(pref, "chs") || strings.Contains(pref, "zh") || strings.Contains(pref, "chi"):
+		keywords = []string{"简", "chs", "sc", "hans", "gb", "双语", "中", "zh", "chi", "zho"}
+	case strings.Contains(pref, "jpn") || strings.Contains(pref, "ja"):
+		keywords = []string{"日", "jpn", "jp", "ja"}
+	case strings.Contains(pref, "eng") || strings.Contains(pref, "en"):
+		keywords = []string{"英", "eng", "en"}
+	}
+
+	chosenID := 0
+	for _, kw := range keywords {
+		for _, c := range candidates {
+			if strings.Contains(c.title, kw) || strings.Contains(c.lang, kw) {
+				chosenID = c.id
+				break
+			}
+		}
+		if chosenID > 0 {
+			break
+		}
+	}
+	if chosenID == 0 {
+		// 仍未命中时，兜底选中第一条可用字幕
+		chosenID = candidates[0].id
+	}
+	_ = api.setPropertyString(ctx, "sid", strconv.Itoa(chosenID))
 }

@@ -7,10 +7,8 @@ import {
   NInputNumber,
   NPopconfirm,
   NProgress,
-  NSelect,
   NSpace,
   NSwitch,
-  NTag,
   useMessage,
 } from 'naive-ui'
 import {
@@ -95,48 +93,56 @@ const shortcuts = [
   { keys: '↑ / ↓', desc: '调节音量大小' },
 ]
 
-const audioLangOptions = [
-  { label: '日语 (jpn)', value: 'jpn' },
-  { label: '日语 (ja)', value: 'ja' },
-  { label: '中文 (zho)', value: 'zho' },
-  { label: '中文 (chi)', value: 'chi' },
-  { label: '英语 (eng)', value: 'eng' },
-  { label: '韩语 (kor)', value: 'kor' },
+interface LangPreset {
+  id: string
+  label: string
+  codes: string
+  match: string[]
+}
+
+const audioLangPresets: LangPreset[] = [
+  { id: 'ja', label: '日语', codes: 'jpn,ja,jp', match: ['jpn', 'ja', 'jp'] },
+  { id: 'zh', label: '中文', codes: 'zho,chi,zh,cmn', match: ['zho', 'chi', 'zh', 'cmn', 'chs', 'cht'] },
+  { id: 'en', label: '英语', codes: 'eng,en', match: ['eng', 'en'] },
+  { id: 'ko', label: '韩语', codes: 'kor,ko', match: ['kor', 'ko'] },
+  { id: 'auto', label: '默认', codes: '', match: [] },
 ]
 
-const subLangOptions = [
-  { label: '简体中文 (chs)', value: 'chs' },
-  { label: '简体中文 (sc)', value: 'sc' },
-  { label: '繁体中文 (cht)', value: 'cht' },
-  { label: '繁体中文 (tc)', value: 'tc' },
-  { label: '中文通用 (zho)', value: 'zho' },
-  { label: '中文通用 (chi)', value: 'chi' },
-  { label: '中文 (zh)', value: 'zh' },
-  { label: '日语 (jpn)', value: 'jpn' },
-  { label: '英语 (eng)', value: 'eng' },
+const subLangPresets: LangPreset[] = [
+  { id: 'chs', label: '简中', codes: 'chs,sc,zh-hans,zho,chi,zh', match: ['chs', 'sc', 'zh-hans', 'zho', 'chi', 'zh'] },
+  { id: 'cht', label: '繁中', codes: 'cht,tc,zh-hant,zho,chi,zh', match: ['cht', 'tc', 'zh-hant'] },
+  { id: 'ja', label: '日语', codes: 'jpn,ja,jp', match: ['jpn', 'ja', 'jp'] },
+  { id: 'en', label: '英语', codes: 'eng,en', match: ['eng', 'en'] },
+  { id: 'off', label: '关闭', codes: '', match: [] },
 ]
 
-const audioLangList = computed<string[]>({
-  get: () =>
-    (settings.value?.preferAudioLang || '')
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean),
-  set: (vals) => {
-    if (settings.value) settings.value.preferAudioLang = vals.join(',')
-  },
-})
+function detectLangPreset(raw: string, presets: LangPreset[], emptyId: string): string {
+  const first = (raw || '')
+    .split(',')
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean)[0]
+  if (!first) return emptyId
+  for (const p of presets) {
+    if (p.match.includes(first)) return p.id
+  }
+  return presets[0].id
+}
 
-const subLangList = computed<string[]>({
-  get: () =>
-    (settings.value?.preferSubtitleLang || '')
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean),
-  set: (vals) => {
-    if (settings.value) settings.value.preferSubtitleLang = vals.join(',')
-  },
-})
+const activeAudioLang = computed(() =>
+  detectLangPreset(settings.value?.preferAudioLang || '', audioLangPresets, 'auto'),
+)
+
+const activeSubLang = computed(() =>
+  detectLangPreset(settings.value?.preferSubtitleLang || '', subLangPresets, 'off'),
+)
+
+function selectAudioLang(preset: LangPreset) {
+  settings.value.preferAudioLang = preset.codes
+}
+
+function selectSubLang(preset: LangPreset) {
+  settings.value.preferSubtitleLang = preset.codes
+}
 
 function selectTheme(next: ThemeMode) {
   setThemeMode(next)
@@ -312,58 +318,104 @@ onBeforeUnmount(() => {
         <section v-else-if="activeGroup === 'engine'" class="setting-pane">
           <div class="pane-head">
             <h2>内核与画质</h2>
-            <p>管理 libmpv 独立播放内核、Anime4K 超分着色器与默认 4 档画质预设</p>
+            <p>管理内置播放引擎、Anime4K 超分着色器与默认 4 档画质预设</p>
           </div>
 
           <!-- 运行时状态卡 -->
           <div class="group-box">
-            <div class="runtime-banner">
-              <div class="runtime-badges">
-                <div class="status-pill-row">
-                  <span class="row-label">独立播放内核</span>
-                  <NTag :type="status?.libmpvReady ? 'success' : 'warning'" size="small" round :bordered="false">
-                    {{ status?.libmpvReady ? `已就绪${status.libmpvVersion ? ' · ' + status.libmpvVersion : ''}` : '未下载' }}
-                  </NTag>
+            <div class="runtime-panel">
+              <div class="runtime-header">
+                <div class="runtime-title-wrap">
+                  <span
+                    class="runtime-status-dot"
+                    :class="status?.libmpvReady && status?.shadersReady && status?.fontReady ? 'ready' : 'pending'"
+                  />
+                  <div>
+                    <div class="runtime-heading">内置播放引擎与资源</div>
+                    <div class="runtime-sub" :title="status?.libmpvPath || ''">
+                      {{ status?.libmpvPath || '尚未下载内置播放内核，点击右侧按钮一键自动部署' }}
+                    </div>
+                  </div>
                 </div>
-                <div class="status-pill-row">
-                  <span class="row-label">超分着色器</span>
-                  <NTag :type="status?.shadersReady ? 'success' : 'default'" size="small" round :bordered="false">
-                    {{ status?.shadersReady ? `${status.shaderCount} 个 GLSL` : '未安装' }}
-                  </NTag>
-                  <span class="row-label" style="margin-left: 8px">思源黑体兜底</span>
-                  <NTag :type="status?.fontReady ? 'success' : 'default'" size="small" round :bordered="false">
-                    {{ status?.fontReady ? '已就绪' : '未下载' }}
-                  </NTag>
-                </div>
-                <div class="runtime-path">
-                  {{ status?.libmpvPath || '仅使用应用内置独立播放内核，点击右侧按钮即可一键自动下载' }}
+
+                <div class="runtime-actions">
+                  <button
+                    type="button"
+                    class="runtime-btn primary"
+                    :disabled="status?.downloading"
+                    @click="startDownloadAssets"
+                  >
+                    <NIcon :size="15"><CloudDownloadOutline /></NIcon>
+                    <span>
+                      {{
+                        status?.downloading
+                          ? '下载中...'
+                          : status?.libmpvReady && status?.shadersReady
+                            ? '检查 / 补齐'
+                            : '一键下载'
+                      }}
+                    </span>
+                  </button>
+
+                  <button
+                    v-if="status?.downloading"
+                    type="button"
+                    class="runtime-btn danger"
+                    @click="App.cancelPlayerDownload()"
+                  >
+                    取消
+                  </button>
+
+                  <NPopconfirm
+                    v-else-if="status?.libmpvReady || status?.shadersReady || status?.fontReady"
+                    @positive-click="handleClearAssets"
+                  >
+                    <template #trigger>
+                      <button
+                        type="button"
+                        class="runtime-btn danger"
+                        :disabled="clearingAssets"
+                        title="删除已下载的内核与资源"
+                      >
+                        <NIcon :size="14"><TrashOutline /></NIcon>
+                        <span>删除</span>
+                      </button>
+                    </template>
+                    确定删除已下载的内置播放内核、超分着色器与兜底字体？
+                  </NPopconfirm>
                 </div>
               </div>
 
-              <div class="runtime-actions">
-                <NButton type="primary" round :loading="status?.downloading" @click="startDownloadAssets">
-                  <template #icon>
-                    <NIcon><CloudDownloadOutline /></NIcon>
-                  </template>
-                  {{ status?.libmpvReady && status?.shadersReady ? '补齐 / 检查资源' : '一键下载内核与资源' }}
-                </NButton>
-                <NButton v-if="status?.downloading" size="small" quaternary type="error" @click="App.cancelPlayerDownload()">
-                  取消
-                </NButton>
-                <NPopconfirm
-                  v-else-if="status?.libmpvReady || status?.shadersReady || status?.fontReady"
-                  @positive-click="handleClearAssets"
-                >
-                  <template #trigger>
-                    <NButton size="small" quaternary type="error" round :loading="clearingAssets">
-                      <template #icon>
-                        <NIcon><TrashOutline /></NIcon>
-                      </template>
-                      删除
-                    </NButton>
-                  </template>
-                  确定删除已下载的独立播放内核、超分着色器与兜底字体？
-                </NPopconfirm>
+              <div class="runtime-metrics">
+                <div class="metric-tile" :class="{ ready: status?.libmpvReady }">
+                  <div class="metric-label">
+                    <span class="metric-dot" />
+                    <span>播放内核</span>
+                  </div>
+                  <div class="metric-val">
+                    {{ status?.libmpvReady ? status.libmpvVersion || '已就绪' : '未下载' }}
+                  </div>
+                </div>
+
+                <div class="metric-tile" :class="{ ready: status?.shadersReady }">
+                  <div class="metric-label">
+                    <span class="metric-dot" />
+                    <span>超分着色器</span>
+                  </div>
+                  <div class="metric-val">
+                    {{ status?.shadersReady ? `${status.shaderCount} 个 GLSL` : '未安装' }}
+                  </div>
+                </div>
+
+                <div class="metric-tile" :class="{ ready: status?.fontReady }">
+                  <div class="metric-label">
+                    <span class="metric-dot" />
+                    <span>字幕兜底字体</span>
+                  </div>
+                  <div class="metric-val">
+                    {{ status?.fontReady ? '思源黑体' : '未下载' }}
+                  </div>
+                </div>
               </div>
             </div>
 
@@ -374,11 +426,11 @@ onBeforeUnmount(() => {
 
             <div class="setting-row">
               <div class="row-text">
-                <div class="row-title">自定义 libmpv 动态库路径</div>
-                <div class="row-sub">留空则自动探测系统标准路径与运行目录</div>
+                <div class="row-title">自定义动态库路径</div>
+                <div class="row-sub">留空则自动使用应用内置下载的播放内核</div>
               </div>
               <div class="row-control wide">
-                <NInput v-model:value="settings.libmpvPath" size="small" placeholder="自动探测" />
+                <NInput v-model:value="settings.libmpvPath" size="small" placeholder="使用内置内核" />
                 <NButton size="small" secondary @click="pickLibmpv">浏览</NButton>
               </div>
             </div>
@@ -386,7 +438,7 @@ onBeforeUnmount(() => {
             <div class="setting-row">
               <div class="row-text">
                 <div class="row-title">资源下载代理</div>
-                <div class="row-sub">下载 GitHub 着色器包与思源黑体时使用（可选）</div>
+                <div class="row-sub">下载内核、超分着色器与字体时使用（可选）</div>
               </div>
               <div class="row-control wide">
                 <NInput v-model:value="settings.downloadProxy" size="small" placeholder="http://127.0.0.1:7890" />
@@ -481,35 +533,39 @@ onBeforeUnmount(() => {
             <div class="setting-row">
               <div class="row-text">
                 <div class="row-title">首选音轨语言</div>
-                <div class="row-sub">按选择顺序优先匹配，支持直接输入自定义语言代码</div>
+                <div class="row-sub">开播时自动优先匹配对应语种音轨</div>
               </div>
-              <NSelect
-                v-model:value="audioLangList"
-                multiple
-                filterable
-                tag
-                size="small"
-                placeholder="选择或输入音轨语言"
-                :options="audioLangOptions"
-                style="width: 280px"
-              />
+              <div class="lang-segment" role="radiogroup" aria-label="首选音轨语言">
+                <button
+                  v-for="p in audioLangPresets"
+                  :key="p.id"
+                  type="button"
+                  class="lang-seg-btn"
+                  :class="{ active: activeAudioLang === p.id }"
+                  @click="selectAudioLang(p)"
+                >
+                  {{ p.label }}
+                </button>
+              </div>
             </div>
 
             <div class="setting-row">
               <div class="row-text">
                 <div class="row-title">首选字幕语言</div>
-                <div class="row-sub">按选择顺序优先匹配，支持直接输入自定义语言代码</div>
+                <div class="row-sub">自动匹配内封与外挂字幕轨道，繁简均自动兼容</div>
               </div>
-              <NSelect
-                v-model:value="subLangList"
-                multiple
-                filterable
-                tag
-                size="small"
-                placeholder="选择或输入字幕语言"
-                :options="subLangOptions"
-                style="width: 280px"
-              />
+              <div class="lang-segment" role="radiogroup" aria-label="首选字幕语言">
+                <button
+                  v-for="p in subLangPresets"
+                  :key="p.id"
+                  type="button"
+                  class="lang-seg-btn"
+                  :class="{ active: activeSubLang === p.id }"
+                  @click="selectSubLang(p)"
+                >
+                  {{ p.label }}
+                </button>
+              </div>
             </div>
 
             <div class="setting-row">
@@ -780,47 +836,153 @@ onBeforeUnmount(() => {
   overflow: hidden;
 }
 
-.runtime-banner {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 16px;
+.runtime-panel {
   padding: 16px 18px;
   border-bottom: 1px solid var(--border-subtle);
-}
-
-.runtime-badges {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  min-width: 0;
+  gap: 14px;
 }
 
-.status-pill-row {
+.runtime-header {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
+  justify-content: space-between;
+  gap: 16px;
 }
 
-.row-label {
-  font-size: 12.5px;
+.runtime-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+
+.runtime-status-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.runtime-status-dot.ready {
+  background: var(--accent);
+  box-shadow: 0 0 0 4px var(--accent-soft);
+}
+
+.runtime-status-dot.pending {
+  background: #f59e0b;
+  box-shadow: 0 0 0 4px rgba(245, 158, 11, 0.16);
+}
+
+.runtime-heading {
+  font-size: 14px;
   font-weight: 600;
-  color: var(--ink-secondary);
+  color: var(--ink-primary);
 }
 
-.runtime-path {
-  font-size: 12px;
+.runtime-sub {
+  margin-top: 2px;
+  font-size: 11.5px;
   color: var(--ink-muted);
-  word-break: break-all;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 440px;
 }
 
 .runtime-actions {
   display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 6px;
+  align-items: center;
+  gap: 8px;
   flex-shrink: 0;
+}
+
+.runtime-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 13px;
+  border-radius: 9px;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  border: 1px solid transparent;
+  transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease, opacity 0.16s ease;
+}
+
+.runtime-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.runtime-btn.primary {
+  background: var(--accent);
+  color: #ffffff;
+}
+
+.runtime-btn.primary:hover:not(:disabled) {
+  opacity: 0.9;
+}
+
+.runtime-btn.danger {
+  background: rgba(239, 68, 68, 0.08);
+  border-color: rgba(239, 68, 68, 0.22);
+  color: #f87171;
+}
+
+.runtime-btn.danger:hover:not(:disabled) {
+  background: rgba(239, 68, 68, 0.16);
+  border-color: rgba(239, 68, 68, 0.36);
+}
+
+.runtime-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.metric-tile {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--bg-nav-hover);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.metric-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--ink-muted);
+}
+
+.metric-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--ink-muted);
+  opacity: 0.55;
+}
+
+.metric-tile.ready .metric-dot {
+  background: var(--accent);
+  opacity: 1;
+}
+
+.metric-val {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .dl-bar {
@@ -873,6 +1035,43 @@ onBeforeUnmount(() => {
   gap: 8px;
   width: 280px;
   flex-shrink: 0;
+}
+
+.lang-segment {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px;
+  gap: 2px;
+  border-radius: 10px;
+  background: var(--bg-nav-hover);
+  border: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+}
+
+.lang-seg-btn {
+  min-width: 46px;
+  height: 28px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink-secondary);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.16s ease, color 0.16s ease;
+}
+
+.lang-seg-btn:hover:not(.active) {
+  color: var(--ink-primary);
+  background: rgba(128, 128, 148, 0.12);
+}
+
+.lang-seg-btn.active {
+  background: var(--accent);
+  color: #ffffff;
+  font-weight: 600;
+  box-shadow: 0 2px 8px rgba(79, 70, 229, 0.35);
 }
 
 .keycap {

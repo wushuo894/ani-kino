@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"sync"
 	"sync/atomic"
+	"time"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
@@ -125,12 +126,14 @@ type embeddedSurface struct {
 	setUpdateCbFn func(ctx uintptr, cb uintptr, cbCtx uintptr)
 	renderFn      func(ctx uintptr, params *mpvRenderParam) int32
 	freeFn        func(ctx uintptr)
-	backingW      atomic.Int32
-	backingH      atomic.Int32
-	renderCh      chan struct{}
-	stopCh        chan struct{}
-	loopDone      chan struct{}
-	tornDown      atomic.Bool
+	backingW       atomic.Int32
+	backingH       atomic.Int32
+	inLiveResize   atomic.Bool
+	suspendUntilMs atomic.Int64
+	renderCh       chan struct{}
+	stopCh         chan struct{}
+	loopDone       chan struct{}
+	tornDown       atomic.Bool
 }
 
 func initDarwinRuntime() error {
@@ -240,6 +243,32 @@ func initDarwinRuntime() error {
 					},
 				},
 				{
+					Cmd: objc.RegisterName("viewWillStartLiveResize"),
+					Fn: func(self objc.ID, cmd objc.SEL) {
+						objc.SendSuper[uintptr](self, cmd)
+						surfaceMu.RLock()
+						s := viewToSurface[self]
+						surfaceMu.RUnlock()
+						if s != nil {
+							s.inLiveResize.Store(true)
+						}
+					},
+				},
+				{
+					Cmd: objc.RegisterName("viewDidEndLiveResize"),
+					Fn: func(self objc.ID, cmd objc.SEL) {
+						objc.SendSuper[uintptr](self, cmd)
+						surfaceMu.RLock()
+						s := viewToSurface[self]
+						surfaceMu.RUnlock()
+						if s != nil {
+							s.inLiveResize.Store(false)
+							s.updateBackingSizeOnMain()
+							s.signalRender()
+						}
+					},
+				},
+				{
 					Cmd: objc.RegisterName("reshape"),
 					Fn: func(self objc.ID, cmd objc.SEL) {
 						objc.SendSuper[uintptr](self, cmd)
@@ -248,7 +277,10 @@ func initDarwinRuntime() error {
 						surfaceMu.RUnlock()
 						if s != nil {
 							s.updateBackingSizeOnMain()
-							s.signalRender()
+							// 全屏动画或拖动缩放期间不触发重绘，避免与 AppKit 主线程争抢 CGLLockContext 导致掉帧卡顿
+							if !s.isSuspended() {
+								s.signalRender()
+							}
 						}
 					},
 				},
@@ -258,7 +290,7 @@ func initDarwinRuntime() error {
 						surfaceMu.RLock()
 						s := viewToSurface[self]
 						surfaceMu.RUnlock()
-						if s != nil {
+						if s != nil && !s.isSuspended() {
 							s.signalRender()
 						}
 					},
@@ -360,7 +392,8 @@ func attachEmbeddedSurface(windowHandle uintptr, libmpvPath string, mpvCtx uintp
 
 		glCtx := objc.Send[objc.ID](glView, selOpenGLContext)
 		objc.Send[uintptr](glCtx, selMakeCurrent)
-		swapInt := int32(1)
+		// 关闭阻塞式 VSync 等待：mpv 已有精确帧时钟，避免 cglFlushDrawable 持锁阻塞 AppKit 全屏/缩放动画
+		swapInt := int32(0)
 		objc.Send[uintptr](glCtx, selSetValues, &swapInt, nsOpenGLCPSwapInterval)
 		cgl := objc.Send[uintptr](glCtx, selCGLContextObj)
 
@@ -428,8 +461,44 @@ func (s *embeddedSurface) updateBackingSizeOnMain() {
 	s.backingH.Store(int32(backing.Size.Height))
 }
 
-func (s *embeddedSurface) signalRender() {
+func (s *embeddedSurface) isSuspended() bool {
+	if s == nil {
+		return true
+	}
+	if s.inLiveResize.Load() {
+		return true
+	}
+	until := s.suspendUntilMs.Load()
+	return until > 0 && time.Now().UnixMilli() < until
+}
+
+// BeginTransition 在全屏/缩小过渡动画期间暂停后台 OpenGL 渲染，防止与 AppKit 抢锁卡顿，并在 maxDur 后兜底自动恢复。
+func (s *embeddedSurface) BeginTransition(maxDur time.Duration) {
 	if s == nil || s.tornDown.Load() {
+		return
+	}
+	until := time.Now().Add(maxDur).UnixMilli()
+	s.suspendUntilMs.Store(until)
+	go func(expected int64) {
+		time.Sleep(maxDur + 30*time.Millisecond)
+		if s.suspendUntilMs.CompareAndSwap(expected, 0) {
+			s.signalRender()
+		}
+	}(until)
+}
+
+// EndTransition 全屏过渡动画结束瞬间立即恢复高清帧渲染。
+func (s *embeddedSurface) EndTransition() {
+	if s == nil || s.tornDown.Load() {
+		return
+	}
+	s.suspendUntilMs.Store(0)
+	s.inLiveResize.Store(false)
+	s.signalRender()
+}
+
+func (s *embeddedSurface) signalRender() {
+	if s == nil || s.tornDown.Load() || s.isSuspended() {
 		return
 	}
 	select {
@@ -439,7 +508,7 @@ func (s *embeddedSurface) signalRender() {
 	}
 }
 
-// renderLoop 在独立锁定 OS 线程执行全部 OpenGL 渲染与 VSync 交换，完全不阻塞 macOS 主线程与 Vue UI 交互。
+// renderLoop 在独立锁定 OS 线程执行全部 OpenGL 渲染与交换，完全不阻塞 macOS 主线程与 Vue UI 交互。
 func (s *embeddedSurface) renderLoop() {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
@@ -451,7 +520,7 @@ func (s *embeddedSurface) renderLoop() {
 			cglSetCurrentCtx(0)
 			return
 		case <-s.renderCh:
-			if s.tornDown.Load() || s.renderCtx == 0 || s.cglCtx == 0 {
+			if s.tornDown.Load() || s.isSuspended() || s.renderCtx == 0 || s.cglCtx == 0 {
 				continue
 			}
 			w := s.backingW.Load()

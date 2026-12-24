@@ -1,6 +1,7 @@
 package main
 
 import (
+	_ "embed"
 	"log"
 	"os"
 	"runtime"
@@ -8,6 +9,9 @@ import (
 	"github.com/egoist/mygo"
 	_ "github.com/egoist/mygo/locales/zh-Hans"
 )
+
+//go:embed resources/icon.png
+var appIconPNG []byte
 
 func main() {
 	// 支持 `go tool mygo generate` 自动生成前端 src/mygo.ts 强类型绑定。
@@ -71,6 +75,9 @@ func main() {
 			opts.TrafficLightPosition = &mygo.Point{X: 18, Y: 18}
 		}
 		window = mygo.NewWindow(opts)
+		if runtime.GOOS != "darwin" && len(appIconPNG) > 0 {
+			_ = window.SetIcon(appIconPNG)
+		}
 		app.SetMainWindow(window)
 		window.OnClosed(func() { go app.StopPlayback() })
 	})

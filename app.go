@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -33,8 +34,9 @@ type App struct {
 	player *player.Manager
 	emby   *emby.Client
 
-	winMu   sync.RWMutex
-	mainWin *mygo.Window
+	winMu        sync.RWMutex
+	mainWin      *mygo.Window
+	isFullscreen atomic.Bool
 
 	scanMu       sync.Mutex
 	scanProgress map[string]model.ScanProgress
@@ -42,11 +44,25 @@ type App struct {
 	remoteCounts map[string]int
 }
 
-// SetMainWindow 注入主窗口实例，供单窗口同进程 libmpv 视频层嵌入。
+// SetMainWindow 注入主窗口实例，供单窗口同进程 libmpv 视频层嵌入，并监听全屏状态避免轮询抢占主线程。
 func (a *App) SetMainWindow(w *mygo.Window) {
 	a.winMu.Lock()
 	a.mainWin = w
 	a.winMu.Unlock()
+	if w != nil {
+		w.OnEnterFullScreen(func() {
+			a.isFullscreen.Store(true)
+			if a.player != nil {
+				a.player.EndWindowTransition()
+			}
+		})
+		w.OnLeaveFullScreen(func() {
+			a.isFullscreen.Store(false)
+			if a.player != nil {
+				a.player.EndWindowTransition()
+			}
+		})
+	}
 }
 
 func (a *App) mainWindowHandle() uintptr {
@@ -896,12 +912,7 @@ func (a *App) StopPlayback() {
 // GetPlaybackState 返回当前实时播放状态（进度、缓冲、音轨、字幕、章节、跳过片头/片尾信息）。
 func (a *App) GetPlaybackState() model.PlayerPlaybackState {
 	st := a.player.GetPlaybackState()
-	a.winMu.RLock()
-	w := a.mainWin
-	a.winMu.RUnlock()
-	if w != nil && !w.IsDestroyed() {
-		st.Fullscreen = w.IsFullScreen()
-	}
+	st.Fullscreen = a.isFullscreen.Load()
 	return st
 }
 
@@ -967,13 +978,16 @@ func (a *App) PlayerSetPreset(presetID string) error {
 	return a.player.ApplyPresetLive(presetID)
 }
 
-// PlayerToggleFullscreen 切换主窗口全屏（底层内嵌视频视图自动跟随缩放）。
+// PlayerToggleFullscreen 切换主窗口全屏（先暂停 OpenGL 重绘避免争锁，再异步触发系统全屏动画）。
 func (a *App) PlayerToggleFullscreen() error {
 	a.winMu.RLock()
 	w := a.mainWin
 	a.winMu.RUnlock()
 	if w != nil && !w.IsDestroyed() {
-		w.ToggleFullScreen()
+		if a.player != nil {
+			a.player.BeginWindowTransition(700 * time.Millisecond)
+		}
+		go w.ToggleFullScreen()
 	}
 	return nil
 }

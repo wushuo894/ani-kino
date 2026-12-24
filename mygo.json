@@ -2,6 +2,10 @@
   "name": "AniKino",
   "identifier": "io.github.wushuo894.ani-kino",
   "version": "0.1.0",
+  "icon": "resources/icon.png",
+  "macos": {
+    "icon": "resources/AppIcon.icon"
+  },
   "devUrl": "http://127.0.0.1:5174",
   "devCommand": "pnpm --config.verify-deps-before-run=false run dev:web",
   "buildCommand": "pnpm --config.verify-deps-before-run=false run build:web",

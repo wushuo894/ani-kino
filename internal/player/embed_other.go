@@ -2,7 +2,10 @@
 
 package player
 
-import "errors"
+import (
+	"errors"
+	"time"
+)
 
 type embeddedSurface struct{}
 
@@ -10,4 +13,6 @@ func attachEmbeddedSurface(windowHandle uintptr, libmpvPath string, mpvCtx uintp
 	return nil, errors.New("当前平台暂未实现原生子视图嵌入")
 }
 
-func (s *embeddedSurface) Detach() {}
+func (s *embeddedSurface) BeginTransition(maxDur time.Duration) {}
+func (s *embeddedSurface) EndTransition()                       {}
+func (s *embeddedSurface) Detach()                              {}

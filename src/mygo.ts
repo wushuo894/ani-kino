@@ -367,7 +367,7 @@ export const App = {
   playerSetSubtitleTrack: bind<[number], void>("App.PlayerSetSubtitleTrack", (trackID: number) => [trackID]),
   /** PlayerSetVolume 设置音量（0 ~ 150）。 */
   playerSetVolume: bind<[number], void>("App.PlayerSetVolume", (vol: number) => [vol]),
-  /** PlayerToggleFullscreen 切换主窗口全屏（底层内嵌视频视图自动跟随缩放）。 */
+  /** PlayerToggleFullscreen 切换主窗口全屏（先暂停 OpenGL 重绘避免争锁，再异步触发系统全屏动画）。 */
   playerToggleFullscreen: bind<[], void>("App.PlayerToggleFullscreen", () => []),
   /** PlayerToggleMute 切换静音。 */
   playerToggleMute: bind<[], void>("App.PlayerToggleMute", () => []),
@@ -381,7 +381,7 @@ export const App = {
   saveWatchProgress: bind<[WatchHistoryItem], void>("App.SaveWatchProgress", (item: WatchHistoryItem) => [item]),
   /** ScanLocalSource 异步扫描指定本地播放源目录并写入 SQLite。 */
   scanLocalSource: bind<[string], void>("App.ScanLocalSource", (sourceID: string) => [sourceID]),
-  /** SetMainWindow 注入主窗口实例，供单窗口同进程 libmpv 视频层嵌入。 */
+  /** SetMainWindow 注入主窗口实例，供单窗口同进程 libmpv 视频层嵌入，并监听全屏状态避免轮询抢占主线程。 */
   setMainWindow: bind<[Window | null], void>("App.SetMainWindow", (w: Window | null) => [w]),
   /** SetPlayed 设置剧集/电影或单集为已看 / 未看（episodeID 为空表示操作整部作品，非空表示操作单集）。 */
   setPlayed: bind<[string, string, string, boolean], void>("App.SetPlayed", (sourceID: string, itemID: string, episodeID: string, played: boolean) => [sourceID, itemID, episodeID, played]),

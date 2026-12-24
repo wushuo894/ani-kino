@@ -295,6 +295,7 @@ async function handleToggleMute() {
 }
 
 async function handleToggleFullscreen() {
+  state.value.fullscreen = !state.value.fullscreen
   await Backend.playerToggleFullscreen().catch(() => {})
 }
 
