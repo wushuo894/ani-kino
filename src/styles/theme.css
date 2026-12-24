@@ -1,0 +1,116 @@
+:root {
+  --desktop-titlebar-height: 0px;
+  --sidebar-width: 232px;
+  --sidebar-collapsed-width: 88px;
+
+  --bg-canvas: #f3f5f9;
+  --bg-surface: rgba(255, 255, 255, 0.72);
+  --bg-surface-strong: rgba(255, 255, 255, 0.9);
+  --bg-sidebar: rgba(248, 250, 253, 0.68);
+  --bg-glass-pill: rgba(255, 255, 255, 0.62);
+  --bg-nav-hover: rgba(15, 23, 42, 0.05);
+  --bg-nav-active: linear-gradient(135deg, rgba(99, 102, 241, 0.14), rgba(56, 189, 248, 0.10));
+
+  --ink-primary: #141923;
+  --ink-secondary: #4b5563;
+  --ink-muted: #7c8596;
+
+  --border-subtle: rgba(15, 23, 42, 0.08);
+  --border-strong: rgba(15, 23, 42, 0.16);
+
+  --accent: #4f46e5;
+  --accent-soft: rgba(79, 70, 229, 0.14);
+  --accent-border: rgba(79, 70, 229, 0.34);
+  --status-online: #10b981;
+  --status-offline: #94a3b8;
+
+  color-scheme: light;
+  font-family: Inter, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif;
+}
+
+:root[data-appearance="dark"] {
+  --bg-canvas: #0b0e14;
+  --bg-surface: rgba(19, 24, 35, 0.66);
+  --bg-surface-strong: rgba(24, 30, 44, 0.92);
+  --bg-sidebar: rgba(12, 16, 24, 0.62);
+  --bg-glass-pill: rgba(18, 23, 34, 0.58);
+  --bg-nav-hover: rgba(255, 255, 255, 0.055);
+  --bg-nav-active: linear-gradient(135deg, rgba(129, 140, 248, 0.22), rgba(56, 189, 248, 0.12));
+
+  --ink-primary: #eef2f9;
+  --ink-secondary: #b4bece;
+  --ink-muted: #7e889b;
+
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.16);
+
+  --accent: #818cf8;
+  --accent-soft: rgba(129, 140, 248, 0.18);
+  --accent-border: rgba(129, 140, 248, 0.38);
+  --status-online: #34d399;
+  --status-offline: #64748b;
+
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
+  background: var(--bg-canvas);
+  color: var(--ink-primary);
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* 输入控件与显式标记区域允许正常选中与复制 */
+input,
+textarea,
+[contenteditable="true"],
+.selectable-text {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+img {
+  -webkit-user-drag: none;
+  user-drag: none;
+}
+
+/* 与 ani-rss-desktop 一致的 macOS 沉浸式标题栏与红绿灯安全区变量 */
+.immersive-window {
+  --desktop-titlebar-height: var(--mygo-titlebar-height, 44px);
+}
+
+.window-titlebar {
+  --app-region: drag;
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: min(26px, var(--desktop-titlebar-height));
+  z-index: 200;
+  pointer-events: auto;
+}
+
+/* 全站隐藏滚动条，保持沉浸式影院画布整洁 */
+* {
+  scrollbar-width: none;
+}
+
+*::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}

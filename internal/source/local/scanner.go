@@ -1,0 +1,643 @@
+package local
+
+import (
+	"crypto/sha1"
+	"encoding/hex"
+	"encoding/xml"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/wushuo894/ani-kino/internal/model"
+)
+
+var (
+	videoExts = map[string]bool{
+		".mkv": true, ".mp4": true, ".webm": true, ".mov": true,
+		".avi": true, ".ts": true, ".m2ts": true, ".flv": true, ".m4v": true,
+	}
+	subExts = map[string]bool{
+		".ass": true, ".ssa": true, ".srt": true, ".sup": true, ".vtt": true,
+	}
+	imageExts = []string{".jpg", ".jpeg", ".png", ".webp"}
+	reSxxExx  = regexp.MustCompile(`(?i)S(\d{1,2})\s*E(\d{1,3}(?:\.\d+)?)`)
+	reSeason  = regexp.MustCompile(`(?i)(?:season|specials|s)\s*(\d{1,2})`)
+)
+
+// tvshowNFO 兼容 Kodi / Emby / ani-rss 写入的剧集主 NFO。
+type tvshowNFO struct {
+	Title         string   `xml:"title"`
+	OriginalTitle string   `xml:"originaltitle"`
+	Plot          string   `xml:"plot"`
+	Rating        string   `xml:"rating"`
+	Ratings       []struct {
+		Value string `xml:"value"`
+	} `xml:"ratings>rating"`
+	Year        string   `xml:"year"`
+	Premiered   string   `xml:"premiered"`
+	ReleaseDate string   `xml:"releasedate"`
+	Runtime     string   `xml:"runtime"`
+	Genres      []string `xml:"genre"`
+	Set         struct {
+		Name string `xml:"name"`
+	} `xml:"set"`
+	Actors []struct {
+		Name  string `xml:"name"`
+		Role  string `xml:"role"`
+		Thumb string `xml:"thumb"`
+		Type  string `xml:"type"`
+	} `xml:"actor"`
+}
+
+// episodeNFO 单集 NFO。
+type episodeNFO struct {
+	Title   string `xml:"title"`
+	Plot    string `xml:"plot"`
+	Season  string `xml:"season"`
+	Episode string `xml:"episode"`
+	Aired   string `xml:"aired"`
+	Runtime string `xml:"runtime"`
+}
+
+// seasonNFO 季 NFO。
+type seasonNFO struct {
+	Title        string `xml:"title"`
+	SeasonNumber string `xml:"seasonnumber"`
+}
+
+// ScanResult 保存一次本地目录扫描的完整产出。
+type ScanResult struct {
+	Items    []model.MediaItem
+	Episodes map[string][]model.EpisodeItem
+	Scanned  int
+}
+
+// ScanDirs 扫描本地播放源配置的所有根目录。
+// 遵循约定：不做按目录划分分类；无 .nfo 的未刮削目录/文件直接跳过。
+func ScanDirs(sourceID string, rootDirs []string, onProgress func(scanned, items, episodes int, msg string)) (*ScanResult, error) {
+	res := &ScanResult{
+		Items:    make([]model.MediaItem, 0),
+		Episodes: make(map[string][]model.EpisodeItem),
+	}
+	visitedMediaDirs := map[string]bool{}
+	totalEps := 0
+
+	for _, root := range rootDirs {
+		root = strings.TrimSpace(root)
+		if root == "" {
+			continue
+		}
+		info, err := os.Stat(root)
+		if err != nil || !info.IsDir() {
+			continue
+		}
+
+		_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return nil
+			}
+			if !d.IsDir() {
+				return nil
+			}
+			name := d.Name()
+			if strings.HasPrefix(name, ".") || name == "@eaDir" || name == "#recycle" {
+				return filepath.SkipDir
+			}
+			res.Scanned++
+
+			// 1. 优先识别番剧 / 剧集目录（包含 tvshow.nfo）
+			tvNFOPath := filepath.Join(path, "tvshow.nfo")
+			if fileExists(tvNFOPath) && !visitedMediaDirs[path] {
+				visitedMediaDirs[path] = true
+				item, eps := parseSeriesDir(sourceID, path, tvNFOPath)
+				if item != nil && len(eps) > 0 {
+					res.Items = append(res.Items, *item)
+					res.Episodes[item.ID] = eps
+					totalEps += len(eps)
+					if onProgress != nil {
+						onProgress(res.Scanned, len(res.Items), totalEps, "正在扫描："+item.Title)
+					}
+				}
+				return filepath.SkipDir
+			}
+
+			// 2. 识别电影 / 剧场版目录（包含 movie.nfo 或与视频同名的 .nfo）
+			if !visitedMediaDirs[path] {
+				item, eps := parseMovieDir(sourceID, path)
+				if item != nil && len(eps) > 0 {
+					visitedMediaDirs[path] = true
+					res.Items = append(res.Items, *item)
+					res.Episodes[item.ID] = eps
+					totalEps += len(eps)
+					if onProgress != nil {
+						onProgress(res.Scanned, len(res.Items), totalEps, "正在扫描："+item.Title)
+					}
+					return filepath.SkipDir
+				}
+			}
+			return nil
+		})
+	}
+
+	return res, nil
+}
+
+func parseSeriesDir(sourceID, dirPath, nfoPath string) (*model.MediaItem, []model.EpisodeItem) {
+	var meta tvshowNFO
+	if err := readXMLFile(nfoPath, &meta); err != nil {
+		return nil, nil
+	}
+
+	title := strings.TrimSpace(meta.Title)
+	if title == "" {
+		title = filepath.Base(dirPath)
+	}
+
+	itemID := hashID(sourceID, dirPath)
+	item := &model.MediaItem{
+		ID:            itemID,
+		SourceID:      sourceID,
+		SourceType:    model.SourceLocal,
+		MediaType:     model.MediaSeries,
+		Title:         title,
+		OriginalTitle: strings.TrimSpace(meta.OriginalTitle),
+		Plot:          strings.TrimSpace(meta.Plot),
+		Rating:        parseRating(meta),
+		Year:          parseInt(meta.Year),
+		Premiered:     firstNonEmpty(strings.TrimSpace(meta.Premiered), strings.TrimSpace(meta.ReleaseDate)),
+		Runtime:       parsePositiveInt(meta.Runtime),
+		Genres:        cleanSlice(meta.Genres),
+		Collection:    strings.TrimSpace(meta.Set.Name),
+		Actors:        parseActors(meta),
+		DirPath:       dirPath,
+		PosterPath:    findArtwork(dirPath, []string{"poster", "folder", "cover"}),
+		BackdropPath:  findArtwork(dirPath, []string{"fanart", "backdrop", "background"}),
+		LogoPath:      findArtwork(dirPath, []string{"clearlogo", "logo"}),
+		UpdatedAt:     time.Now().UnixMilli(),
+	}
+	if item.Year == 0 && len(item.Premiered) >= 4 {
+		item.Year = parseInt(item.Premiered[:4])
+	}
+
+	// 收集当前目录与子目录（如 Season 01 / Specials）中的视频文件
+	seasonTitles := map[int]string{}
+	eps := make([]model.EpisodeItem, 0)
+	_ = filepath.WalkDir(dirPath, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			if p != dirPath && (strings.HasPrefix(d.Name(), ".") || d.Name() == "@eaDir") {
+				return filepath.SkipDir
+			}
+			snfo := filepath.Join(p, "season.nfo")
+			if fileExists(snfo) {
+				var sm seasonNFO
+				if readXMLFile(snfo, &sm) == nil {
+					if sn := parseInt(sm.SeasonNumber); sn >= 0 && strings.TrimSpace(sm.Title) != "" {
+						seasonTitles[sn] = strings.TrimSpace(sm.Title)
+					}
+				}
+			}
+			return nil
+		}
+		ext := strings.ToLower(filepath.Ext(d.Name()))
+		if !videoExts[ext] {
+			return nil
+		}
+		info, statErr := d.Info()
+		if statErr != nil {
+			return nil
+		}
+		ep := buildEpisode(itemID, dirPath, p, info, seasonTitles)
+		eps = append(eps, ep)
+		return nil
+	})
+
+	sort.Slice(eps, func(i, j int) bool {
+		if eps[i].Season != eps[j].Season {
+			return eps[i].Season < eps[j].Season
+		}
+		if eps[i].Episode != eps[j].Episode {
+			return eps[i].Episode < eps[j].Episode
+		}
+		return eps[i].FileName < eps[j].FileName
+	})
+
+	item.EpisodeCount = len(eps)
+	item.TotalEpisodes = len(eps)
+	return item, eps
+}
+
+func parseMovieDir(sourceID, dirPath string) (*model.MediaItem, []model.EpisodeItem) {
+	entries, err := os.ReadDir(dirPath)
+	if err != nil {
+		return nil, nil
+	}
+
+	videos := make([]os.DirEntry, 0)
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		if videoExts[strings.ToLower(filepath.Ext(entry.Name()))] {
+			videos = append(videos, entry)
+		}
+	}
+	if len(videos) == 0 {
+		return nil, nil
+	}
+
+	// 查找 movie.nfo 或与首个视频同名的 .nfo（无 NFO 则跳过）
+	nfoPath := filepath.Join(dirPath, "movie.nfo")
+	if !fileExists(nfoPath) {
+		base := strings.TrimSuffix(videos[0].Name(), filepath.Ext(videos[0].Name()))
+		candidate := filepath.Join(dirPath, base+".nfo")
+		if fileExists(candidate) {
+			nfoPath = candidate
+		} else {
+			return nil, nil
+		}
+	}
+
+	var meta tvshowNFO
+	if err := readXMLFile(nfoPath, &meta); err != nil {
+		return nil, nil
+	}
+
+	title := strings.TrimSpace(meta.Title)
+	if title == "" {
+		title = filepath.Base(dirPath)
+	}
+	itemID := hashID(sourceID, dirPath)
+	item := &model.MediaItem{
+		ID:            itemID,
+		SourceID:      sourceID,
+		SourceType:    model.SourceLocal,
+		MediaType:     model.MediaMovie,
+		Title:         title,
+		OriginalTitle: strings.TrimSpace(meta.OriginalTitle),
+		Plot:          strings.TrimSpace(meta.Plot),
+		Rating:        parseRating(meta),
+		Year:          parseInt(meta.Year),
+		Premiered:     firstNonEmpty(strings.TrimSpace(meta.Premiered), strings.TrimSpace(meta.ReleaseDate)),
+		Runtime:       parsePositiveInt(meta.Runtime),
+		Genres:        cleanSlice(meta.Genres),
+		Collection:    strings.TrimSpace(meta.Set.Name),
+		Actors:        parseActors(meta),
+		DirPath:       dirPath,
+		PosterPath:    findArtwork(dirPath, []string{"poster", "folder", "cover"}),
+		BackdropPath:  findArtwork(dirPath, []string{"fanart", "backdrop", "background"}),
+		LogoPath:      findArtwork(dirPath, []string{"clearlogo", "logo"}),
+		UpdatedAt:     time.Now().UnixMilli(),
+	}
+	if item.Year == 0 && len(item.Premiered) >= 4 {
+		item.Year = parseInt(item.Premiered[:4])
+	}
+
+	eps := make([]model.EpisodeItem, 0, len(videos))
+	for idx, v := range videos {
+		info, statErr := v.Info()
+		if statErr != nil {
+			continue
+		}
+		vPath := filepath.Join(dirPath, v.Name())
+		ext := strings.ToLower(filepath.Ext(v.Name()))
+		base := strings.TrimSuffix(v.Name(), filepath.Ext(v.Name()))
+		eps = append(eps, model.EpisodeItem{
+			ID:           hashID(itemID, vPath),
+			ItemID:       itemID,
+			Season:       1,
+			SeasonTitle:  "正片",
+			Episode:      float64(idx + 1),
+			EpisodeTitle: title,
+			Overview:     item.Plot,
+			Aired:        item.Premiered,
+			Runtime:      formatRuntime(item.Runtime),
+			FilePath:     vPath,
+			FileName:     v.Name(),
+			ExtName:      strings.ToUpper(strings.TrimPrefix(ext, ".")),
+			FileSize:     info.Size(),
+			ThumbPath:    findThumb(dirPath, base),
+			VersionLabel: detectVersionLabel(v.Name()),
+			DanmakuPath:  findDanmakuXML(dirPath, base),
+			Subtitles:    findSidecarSubtitles(dirPath, base),
+			LastModify:   info.ModTime().UnixMilli(),
+		})
+	}
+	item.EpisodeCount = len(eps)
+	item.TotalEpisodes = len(eps)
+	return item, eps
+}
+
+func buildEpisode(itemID, seriesDir, videoPath string, info fs.FileInfo, seasonTitles map[int]string) model.EpisodeItem {
+	dir := filepath.Dir(videoPath)
+	fileName := info.Name()
+	ext := strings.ToLower(filepath.Ext(fileName))
+	base := strings.TrimSuffix(fileName, filepath.Ext(fileName))
+
+	season := 1
+	episode := 1.0
+	if m := reSxxExx.FindStringSubmatch(base); len(m) == 3 {
+		season = parseInt(m[1])
+		if v, err := strconv.ParseFloat(m[2], 64); err == nil {
+			episode = v
+		}
+	} else if dir != seriesDir {
+		if m := reSeason.FindStringSubmatch(filepath.Base(dir)); len(m) == 2 {
+			season = parseInt(m[1])
+		}
+	}
+
+	epTitle := base
+	overview := ""
+	aired := ""
+	runtimeStr := ""
+
+	epNFOPath := filepath.Join(dir, base+".nfo")
+	if fileExists(epNFOPath) {
+		var em episodeNFO
+		if readXMLFile(epNFOPath, &em) == nil {
+			if t := strings.TrimSpace(em.Title); t != "" {
+				epTitle = t
+			}
+			overview = strings.TrimSpace(em.Plot)
+			aired = strings.TrimSpace(em.Aired)
+			if sVal := strings.TrimSpace(em.Season); sVal != "" {
+				if parsed, err := strconv.Atoi(sVal); err == nil {
+					season = parsed
+				}
+			}
+			if eVal := strings.TrimSpace(em.Episode); eVal != "" {
+				if parsed, err := strconv.ParseFloat(eVal, 64); err == nil {
+					episode = parsed
+				}
+			}
+			if rt := parsePositiveInt(em.Runtime); rt > 0 {
+				runtimeStr = formatRuntime(rt)
+			}
+		}
+	}
+
+	seasonTitle := seasonTitles[season]
+	if seasonTitle == "" {
+		if season == 0 {
+			seasonTitle = "特别篇"
+		} else {
+			seasonTitle = "第 " + strconv.Itoa(season) + " 季"
+		}
+	}
+
+	return model.EpisodeItem{
+		ID:           hashID(itemID, videoPath),
+		ItemID:       itemID,
+		Season:       season,
+		SeasonTitle:  seasonTitle,
+		Episode:      episode,
+		EpisodeTitle: epTitle,
+		Overview:     overview,
+		Aired:        aired,
+		Runtime:      runtimeStr,
+		FilePath:     videoPath,
+		FileName:     fileName,
+		ExtName:      strings.ToUpper(strings.TrimPrefix(ext, ".")),
+		FileSize:     info.Size(),
+		ThumbPath:    findThumb(dir, base),
+		VersionLabel: detectVersionLabel(fileName),
+		DanmakuPath:  findDanmakuXML(dir, base),
+		Subtitles:    findSidecarSubtitles(dir, base),
+		LastModify:   info.ModTime().UnixMilli(),
+	}
+}
+
+// findSidecarSubtitles 查找与视频文件同前缀的外挂字幕文件。
+func findSidecarSubtitles(dir, videoBase string) []model.SubtitleTrack {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return []model.SubtitleTrack{}
+	}
+	tracks := make([]model.SubtitleTrack, 0)
+	prefix := strings.ToLower(videoBase)
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		ext := strings.ToLower(filepath.Ext(name))
+		if !subExts[ext] {
+			continue
+		}
+		nameNoExt := strings.TrimSuffix(name, filepath.Ext(name))
+		lowerNoExt := strings.ToLower(nameNoExt)
+		if lowerNoExt != prefix && !strings.HasPrefix(lowerNoExt, prefix+".") && !strings.HasPrefix(lowerNoExt, prefix+"_") {
+			continue
+		}
+		suffix := strings.TrimLeft(nameNoExt[len(videoBase):], "._- ")
+		lang := detectSubLang(suffix)
+		title := suffix
+		if title == "" {
+			title = strings.ToUpper(strings.TrimPrefix(ext, ".")) + " 外挂字幕"
+		}
+		tracks = append(tracks, model.SubtitleTrack{
+			Title:    title,
+			Language: lang,
+			Format:   strings.TrimPrefix(ext, "."),
+			FilePath: filepath.Join(dir, name),
+		})
+	}
+	return tracks
+}
+
+func detectSubLang(tag string) string {
+	low := strings.ToLower(tag)
+	switch {
+	case strings.Contains(low, "chs") || strings.Contains(low, "sc") || strings.Contains(low, "zh-cn") || strings.Contains(low, "简体"):
+		return "zh-Hans"
+	case strings.Contains(low, "cht") || strings.Contains(low, "tc") || strings.Contains(low, "zh-tw") || strings.Contains(low, "繁体"):
+		return "zh-Hant"
+	case strings.Contains(low, "zh") || strings.Contains(low, "chi") || strings.Contains(low, "cn"):
+		return "zh"
+	case strings.Contains(low, "jpn") || strings.Contains(low, "ja") || strings.Contains(low, "jp"):
+		return "ja"
+	case strings.Contains(low, "eng") || strings.Contains(low, "en"):
+		return "en"
+	default:
+		return "und"
+	}
+}
+
+func findArtwork(dir string, names []string) string {
+	for _, name := range names {
+		for _, ext := range imageExts {
+			p := filepath.Join(dir, name+ext)
+			if fileExists(p) {
+				return p
+			}
+		}
+	}
+	return ""
+}
+
+func findThumb(dir, videoBase string) string {
+	candidates := []string{videoBase + "-thumb", videoBase}
+	for _, c := range candidates {
+		for _, ext := range imageExts {
+			p := filepath.Join(dir, c+ext)
+			if fileExists(p) {
+				return p
+			}
+		}
+	}
+	return ""
+}
+
+func readXMLFile(path string, target any) error {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	return xml.Unmarshal(raw, target)
+}
+
+func parseRating(meta tvshowNFO) float64 {
+	if v, err := strconv.ParseFloat(strings.TrimSpace(meta.Rating), 64); err == nil && v > 0 {
+		return v
+	}
+	for _, r := range meta.Ratings {
+		if v, err := strconv.ParseFloat(strings.TrimSpace(r.Value), 64); err == nil && v > 0 {
+			return v
+		}
+	}
+	return 0
+}
+
+func parseInt(s string) int {
+	v, _ := strconv.Atoi(strings.TrimSpace(s))
+	return v
+}
+
+func parsePositiveInt(s string) int {
+	s = strings.TrimSpace(s)
+	s = strings.TrimSuffix(strings.ToLower(s), "min")
+	s = strings.TrimSpace(s)
+	v, _ := strconv.Atoi(s)
+	if v < 0 {
+		return 0
+	}
+	return v
+}
+
+func formatRuntime(minutes int) string {
+	if minutes <= 0 {
+		return ""
+	}
+	return strconv.Itoa(minutes) + " 分钟"
+}
+
+func cleanSlice(in []string) []string {
+	out := make([]string, 0, len(in))
+	seen := map[string]bool{}
+	for _, s := range in {
+		s = strings.TrimSpace(s)
+		if s != "" && !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func fileExists(p string) bool {
+	info, err := os.Stat(p)
+	return err == nil && !info.IsDir()
+}
+
+func hashID(parts ...string) string {
+	h := sha1.New()
+	for _, p := range parts {
+		h.Write([]byte(p))
+		h.Write([]byte{0})
+	}
+	return hex.EncodeToString(h.Sum(nil))[:16]
+}
+
+func parseActors(meta tvshowNFO) []model.Actor {
+	if len(meta.Actors) == 0 {
+		return []model.Actor{}
+	}
+	out := make([]model.Actor, 0, len(meta.Actors))
+	seen := map[string]bool{}
+	for _, a := range meta.Actors {
+		name := strings.TrimSpace(a.Name)
+		if name == "" || seen[name] {
+			continue
+		}
+		seen[name] = true
+		out = append(out, model.Actor{
+			Name:  name,
+			Role:  strings.TrimSpace(a.Role),
+			Thumb: strings.TrimSpace(a.Thumb),
+			Type:  strings.TrimSpace(a.Type),
+		})
+		if len(out) >= 24 {
+			break
+		}
+	}
+	return out
+}
+
+// findDanmakuXML 查找与视频同名的本地 XML 弹幕文件。
+func findDanmakuXML(dir, videoBase string) string {
+	p := filepath.Join(dir, videoBase+".xml")
+	if fileExists(p) {
+		return p
+	}
+	return ""
+}
+
+// detectVersionLabel 从视频文件名中提取分辨率、HDR/杜比视界与编码版本标签。
+func detectVersionLabel(fileName string) string {
+	low := strings.ToLower(fileName)
+	tags := make([]string, 0, 4)
+	switch {
+	case strings.Contains(low, "2160p") || strings.Contains(low, "4k"):
+		tags = append(tags, "4K")
+	case strings.Contains(low, "1080p"):
+		tags = append(tags, "1080P")
+	case strings.Contains(low, "720p"):
+		tags = append(tags, "720P")
+	}
+	if strings.Contains(low, "dovi") || strings.Contains(low, "dolby") || strings.Contains(low, ".dv.") || strings.Contains(low, "[dv]") {
+		tags = append(tags, "杜比视界")
+	} else if strings.Contains(low, "hdr10+") {
+		tags = append(tags, "HDR10+")
+	} else if strings.Contains(low, "hdr") {
+		tags = append(tags, "HDR")
+	}
+	switch {
+	case strings.Contains(low, "av1"):
+		tags = append(tags, "AV1")
+	case strings.Contains(low, "hevc") || strings.Contains(low, "x265") || strings.Contains(low, "h265"):
+		tags = append(tags, "HEVC")
+	case strings.Contains(low, "10bit") || strings.Contains(low, "ma10p"):
+		tags = append(tags, "10bit")
+	}
+	if len(tags) == 0 {
+		return strings.ToUpper(strings.TrimPrefix(filepath.Ext(fileName), "."))
+	}
+	return strings.Join(tags, " · ")
+}

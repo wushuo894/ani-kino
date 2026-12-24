@@ -1,0 +1,1726 @@
+<script setup lang="ts">
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { NDropdown, NIcon, NModal, NSkeleton, NTag, useMessage } from 'naive-ui'
+import {
+  CheckmarkCircle,
+  CheckmarkCircleOutline,
+  CheckmarkOutline,
+  ChevronDownCircleOutline,
+  ChevronDownOutline,
+  CloseCircleOutline,
+  CopyOutline,
+  DocumentTextOutline,
+  GridOutline,
+  Heart,
+  HeartOutline,
+  ListOutline,
+  Play,
+  PlayOutline,
+  RefreshOutline,
+  SparklesOutline,
+  Star,
+} from '@vicons/ionicons5'
+import ContextMenu, { type ContextMenuItem } from '../components/ContextMenu.vue'
+import { App, type EpisodeItem, type MediaItem, type PlayDetail, type PlayerPreset } from '../mygo'
+import { applyMonetFromUrl } from '../composables/useMonetColor'
+import { EXTERNAL_PLAYERS, formatDateCN, formatFileSize } from '../utils/externalPlayer'
+
+const props = defineProps<{
+  sourceId: string
+  itemId: string
+  previewItem?: MediaItem
+  presets: PlayerPreset[]
+  defaultPresetId: string
+}>()
+
+const emit = defineEmits<{
+  back: []
+  'favorite-changed': []
+  'filter-actor': [actorName: string]
+}>()
+
+const message = useMessage()
+const loading = ref(true)
+const detail = ref<PlayDetail | null>(null)
+const selectedEpisodeId = ref('')
+const activeSeason = ref<number>(1)
+const viewMode = ref<'row' | 'grid'>('row')
+const showPlotModal = ref(false)
+const mediaInfoExpanded = ref(false)
+const currentPresetId = ref(props.defaultPresetId || 'anime4k')
+const launching = ref(false)
+const episodesListRef = ref<HTMLElement | null>(null)
+
+// 单集卡片右键菜单状态
+const epMenuShow = ref(false)
+const epMenuX = ref(0)
+const epMenuY = ref(0)
+const epMenuTarget = ref<EpisodeItem | null>(null)
+
+function formatClock(sec: number): string {
+  const s = Math.max(0, Math.floor(sec))
+  const h = Math.floor(s / 3600)
+  const m = Math.floor((s % 3600) / 60)
+  const r = s % 60
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return h > 0 ? `${h}:${pad(m)}:${pad(r)}` : `${pad(m)}:${pad(r)}`
+}
+
+function scrollSelectedEpisodeIntoView() {
+  nextTick(() => {
+    const container = episodesListRef.value
+    if (!container || !selectedEpisodeId.value) return
+    const target = container.querySelector<HTMLElement>('.ep-card.selected')
+    if (target) {
+      target.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' })
+    }
+  })
+}
+
+let loadSeq = 0
+
+async function loadDetail() {
+  const seq = ++loadSeq
+  loading.value = true
+  mediaInfoExpanded.value = false
+  try {
+    const res = await App.getPlayDetail(props.sourceId, props.itemId)
+    if (seq !== loadSeq) return
+    detail.value = res
+    const preferred =
+      res.episodes.find((ep) => ep.id === res.lastEpisodeId) ??
+      res.episodes.find((ep) => ep.season > 0) ??
+      res.episodes[0] ??
+      null
+    selectedEpisodeId.value = preferred?.id ?? ''
+    activeSeason.value = preferred?.season ?? 1
+    scrollSelectedEpisodeIntoView()
+  } catch (err: any) {
+    message.error(err?.message || '加载剧场详情失败')
+  } finally {
+    if (seq === loadSeq) loading.value = false
+  }
+}
+
+watch(() => [props.sourceId, props.itemId], loadDetail)
+watch(
+  () => props.defaultPresetId,
+  (val) => {
+    if (val) currentPresetId.value = val
+  },
+)
+onMounted(loadDetail)
+defineExpose({ reload: loadDetail })
+
+const item = computed(() => detail.value?.item ?? props.previewItem ?? null)
+
+watch(
+  item,
+  (val) => {
+    if (val) applyMonetFromUrl(val.backdropUrl || val.posterUrl)
+  },
+  { immediate: true },
+)
+const episodes = computed(() => detail.value?.episodes ?? [])
+
+// 按 (season, episode) 聚合多版本文件，避免同一集在剧集墙重复出现多张卡片
+interface EpisodeGroup {
+  key: string
+  primary: EpisodeItem
+  versions: EpisodeItem[]
+}
+
+const episodeGroups = computed<EpisodeGroup[]>(() => {
+  const map = new Map<string, EpisodeGroup>()
+  for (const ep of episodes.value) {
+    const key = `${ep.season}:${ep.episode}`
+    const existing = map.get(key)
+    if (existing) {
+      existing.versions.push(ep)
+    } else {
+      map.set(key, { key, primary: ep, versions: [ep] })
+    }
+  }
+  return Array.from(map.values())
+})
+
+interface SeasonOption {
+  season: number
+  title: string
+  count: number
+}
+
+// 按季分组：正片各季升序，特别篇（Season 0）排在最后
+const seasons = computed<SeasonOption[]>(() => {
+  const map = new Map<number, SeasonOption>()
+  for (const grp of episodeGroups.value) {
+    const s = grp.primary.season
+    const existing = map.get(s)
+    if (existing) {
+      existing.count++
+    } else {
+      map.set(s, {
+        season: s,
+        title: grp.primary.seasonTitle || (s === 0 ? '特别篇' : `第 ${s} 季`),
+        count: 1,
+      })
+    }
+  }
+  return Array.from(map.values()).sort((a, b) => {
+    if (a.season === 0) return 1
+    if (b.season === 0) return -1
+    return a.season - b.season
+  })
+})
+
+const currentSeasonOption = computed(
+  () => seasons.value.find((s) => s.season === activeSeason.value) ?? seasons.value[0] ?? null,
+)
+
+const seasonDropdownOptions = computed(() =>
+  seasons.value.map((s) => ({
+    label: `${s.title}（${s.count} 集）${s.season === activeSeason.value ? ' ✓' : ''}`,
+    key: s.season,
+  })),
+)
+
+const visibleEpisodeGroups = computed(() => {
+  if (seasons.value.length <= 1) return episodeGroups.value
+  return episodeGroups.value.filter((g) => g.primary.season === activeSeason.value)
+})
+
+function getEpisodeProgressPct(ep: EpisodeItem): number {
+  if (ep.played) return 100
+  if (ep.positionSec <= 5 || ep.durationSec <= 0) return 0
+  return Math.min(99, Math.max(1, Math.round((ep.positionSec / ep.durationSec) * 100)))
+}
+
+function getEpisodeStatus(ep: EpisodeItem): 'played' | 'watching' | 'unwatched' {
+  if (ep.played) return 'played'
+  if (ep.positionSec > 5) return 'watching'
+  return 'unwatched'
+}
+
+function formatEpisodeStatusText(ep: EpisodeItem): string {
+  const st = getEpisodeStatus(ep)
+  if (st === 'played') return '已看'
+  if (st === 'watching') {
+    if (ep.durationSec > 0) {
+      const pct = getEpisodeProgressPct(ep)
+      return `看到 ${formatClock(ep.positionSec)} / ${formatClock(ep.durationSec)} · ${pct}%`
+    }
+    return `看到 ${formatClock(ep.positionSec)}`
+  }
+  return '未看'
+}
+
+const visiblePlayedCount = computed(
+  () => visibleEpisodeGroups.value.filter((g) => g.primary.played).length,
+)
+
+const totalPlayedCount = computed(
+  () => episodeGroups.value.filter((g) => g.primary.played).length,
+)
+
+function handleSelectSeason(seasonNum: number) {
+  activeSeason.value = seasonNum
+  const firstInSeason = episodeGroups.value.find((g) => g.primary.season === seasonNum)
+  if (firstInSeason) {
+    selectedEpisodeId.value = firstInSeason.primary.id
+  }
+}
+
+const selectedEpisode = computed<EpisodeItem | null>(
+  () => episodes.value.find((ep) => ep.id === selectedEpisodeId.value) ?? episodes.value[0] ?? null,
+)
+
+const selectedGroupVersions = computed<EpisodeItem[]>(() => {
+  if (!selectedEpisode.value) return []
+  const key = `${selectedEpisode.value.season}:${selectedEpisode.value.episode}`
+  return episodeGroups.value.find((g) => g.key === key)?.versions ?? [selectedEpisode.value]
+})
+
+const displayEpisodeTotal = computed(() => {
+  if (!item.value) return 0
+  return Math.max(item.value.totalEpisodes || 0, episodeGroups.value.length)
+})
+
+const metaSummary = computed(() => {
+  if (!item.value) return ''
+  const parts: string[] = []
+  if (item.value.premiered) parts.push(formatDateCN(item.value.premiered))
+  else if (item.value.year) parts.push(`${item.value.year}年`)
+  if (item.value.runtime > 0) parts.push(`${item.value.runtime}分钟`)
+  if (item.value.mediaType !== 'movie' && displayEpisodeTotal.value > 0) {
+    parts.push(`${displayEpisodeTotal.value}集`)
+  }
+  return parts.join(' · ')
+})
+
+const presetOptions = computed(() =>
+  props.presets.map((p) => ({
+    label: `${p.name}${p.id === currentPresetId.value ? ' ✓' : ''}`,
+    key: p.id,
+  })),
+)
+
+const currentPresetName = computed(
+  () => props.presets.find((p) => p.id === currentPresetId.value)?.name ?? '动漫超分',
+)
+
+const plotParagraphs = computed(() =>
+  (item.value?.plot || '')
+    .split(/\n+/)
+    .map((s) => s.trim())
+    .filter(Boolean),
+)
+
+const selectedResumeSec = computed(() => {
+  const ep = selectedEpisode.value
+  if (!ep) return 0
+  if (ep.positionSec > 5 && !ep.played) return ep.positionSec
+  if (detail.value?.lastEpisodeId === ep.id && detail.value.lastPosition > 5 && !ep.played) {
+    return detail.value.lastPosition
+  }
+  return 0
+})
+
+const playButtonLabel = computed(() => {
+  if (!item.value || !selectedEpisode.value) return '暂无可播放内容'
+  const resume = selectedResumeSec.value
+  if (item.value.mediaType === 'movie') {
+    return resume > 5 ? `继续播放（${formatClock(resume)}）` : '播放'
+  }
+  return resume > 5
+    ? `继续播放 · 第 ${selectedEpisode.value.episode} 集（${formatClock(resume)}）`
+    : `播放 · 第 ${selectedEpisode.value.episode} 集`
+})
+
+async function handlePlayEpisode(ep: EpisodeItem) {
+  if (!item.value || launching.value) return
+  selectedEpisodeId.value = ep.id
+  launching.value = true
+  try {
+    await App.playEpisode(item.value.sourceId, item.value.id, ep.id, currentPresetId.value)
+    message.success(`已使用 libmpv（${currentPresetName.value}）打开播放窗口`)
+  } catch (err: any) {
+    message.error(err?.message || '启动 libmpv 播放窗口失败')
+  } finally {
+    launching.value = false
+  }
+}
+
+async function handlePlaySelected() {
+  if (!selectedEpisode.value) return
+  await handlePlayEpisode(selectedEpisode.value)
+}
+
+async function handleToggleFavorite() {
+  if (!item.value) return
+  try {
+    const fav = await App.toggleFavorite(item.value.sourceId, item.value.id)
+    item.value.favorite = fav
+    emit('favorite-changed')
+    message.success(fav ? '已加入收藏' : '已取消收藏')
+  } catch (err: any) {
+    message.error(err?.message || '切换收藏失败')
+  }
+}
+
+async function handleToggleItemPlayed() {
+  if (!item.value) return
+  const next = !item.value.played
+  try {
+    await App.setPlayed(item.value.sourceId, item.value.id, '', next)
+    item.value.played = next
+    if (detail.value) {
+      for (const ep of detail.value.episodes) {
+        ep.played = next
+        if (!next) ep.positionSec = 0
+      }
+    }
+    emit('favorite-changed')
+    message.success(next ? '已标记为已看' : '已标记为未看')
+  } catch (err: any) {
+    message.error(err?.message || '更新观看状态失败')
+  }
+}
+
+async function handleToggleEpisodePlayed(ep: EpisodeItem, played: boolean) {
+  if (!item.value) return
+  try {
+    await App.setPlayed(item.value.sourceId, item.value.id, ep.id, played)
+    if (detail.value) {
+      for (const e of detail.value.episodes) {
+        if (e.season === ep.season && e.episode === ep.episode) {
+          e.played = played
+          if (!played) e.positionSec = 0
+        }
+      }
+      detail.value.item.played = detail.value.episodes.length > 0 && detail.value.episodes.every((e) => e.played)
+    }
+    emit('favorite-changed')
+    message.success(played ? `第 ${ep.episode} 集已标记为已看` : `第 ${ep.episode} 集已标记为未看`)
+  } catch (err: any) {
+    message.error(err?.message || '更新单集观看状态失败')
+  }
+}
+
+const epMenuItems = computed<ContextMenuItem[]>(() => {
+  const ep = epMenuTarget.value
+  if (!ep) return []
+  return [
+    {
+      key: 'play',
+      label: getEpisodeStatus(ep) === 'watching' ? `继续播放（${formatClock(ep.positionSec)}）` : '立即播放此集',
+      icon: PlayOutline,
+    },
+    { key: 'd1', type: 'divider' },
+    {
+      key: 'toggle-played',
+      label: ep.played ? '标记为未看' : '标记为已看',
+      icon: ep.played ? CloseCircleOutline : CheckmarkCircleOutline,
+      iconColor: ep.played ? undefined : '#818cf8',
+    },
+    { key: 'd2', type: 'divider' },
+    { key: 'copy-title', label: '复制集标题', icon: CopyOutline },
+    ...(ep.filePath ? [{ key: 'copy-path', label: '复制文件路径', icon: DocumentTextOutline }] : []),
+  ]
+})
+
+const epMenuTitle = computed(() => {
+  const ep = epMenuTarget.value
+  if (!ep) return ''
+  return `EP ${ep.episode} · ${ep.episodeTitle}`
+})
+
+const epMenuSubtitle = computed(() => {
+  const ep = epMenuTarget.value
+  return ep ? formatEpisodeStatusText(ep) : ''
+})
+
+function openEpisodeMenu(e: MouseEvent, ep: EpisodeItem) {
+  epMenuShow.value = false
+  epMenuTarget.value = ep
+  nextTick(() => {
+    epMenuX.value = e.clientX
+    epMenuY.value = e.clientY
+    epMenuShow.value = true
+  })
+}
+
+function handleEpisodeMenuSelect(key: string) {
+  epMenuShow.value = false
+  const ep = epMenuTarget.value
+  if (!ep) return
+  if (key === 'play') handlePlayEpisode(ep)
+  else if (key === 'toggle-played') handleToggleEpisodePlayed(ep, !ep.played)
+  else if (key === 'copy-title') handleCopy(ep.episodeTitle, '集标题')
+  else if (key === 'copy-path') handleCopy(ep.filePath, '文件路径')
+}
+
+function handleCopy(text: string, label: string) {
+  if (!text) return
+  App.copyText(text)
+  message.success(`已复制${label}`)
+}
+
+async function openExternal(playerUrl: string) {
+  try {
+    await App.openExternalURL(playerUrl)
+  } catch (err: any) {
+    message.error(err?.message || '唤起外部播放器失败')
+  }
+}
+</script>
+
+<template>
+  <div class="detail-page">
+    <!-- 1:1 骨架屏（仅在无预览数据时展示，有首页预热剧照时首帧直接呈现无闪烁） -->
+    <div v-if="loading && !item" class="detail-skeleton">
+      <div class="sk-hero">
+        <div class="sk-left">
+          <NSkeleton height="78px" width="220px" :sharp="false" />
+          <div class="sk-btns">
+            <NSkeleton circle size="medium" />
+            <NSkeleton circle size="medium" />
+            <NSkeleton circle size="medium" />
+          </div>
+          <NSkeleton height="46px" width="260px" :sharp="false" />
+        </div>
+        <div class="sk-right">
+          <NSkeleton text :repeat="3" />
+        </div>
+      </div>
+    </div>
+
+    <template v-else-if="item">
+      <!-- 全屏固定剧照背景（与 ani-rss PlayDetailView 一致，不随页面滚动而滚走） -->
+      <div v-if="item.backdropUrl || item.posterUrl" class="cinema-fixed-bg" aria-hidden="true">
+        <img
+          class="cinema-backdrop"
+          :src="item.backdropUrl || item.posterUrl"
+          :alt="item.title"
+        />
+        <div class="cinema-scrim" />
+      </div>
+
+      <!-- 上方留白区：首屏清晰呈现固定背景剧照主体 -->
+      <div class="cinema-top-spacer" aria-hidden="true" />
+
+      <!-- 随页面一起滚动上升的连续内容幕布：从 Hero 信息区顶部开始渐进毛玻璃模糊 + 暗度渐变，与下方剧集/演职员零接缝 -->
+      <div class="cinema-scroll-sheet">
+        <div class="sheet-blur-veil" aria-hidden="true" />
+
+        <!-- 底部双栏 Hero 内容区 -->
+        <section class="cinema-hero">
+          <div class="hero-bottom-grid">
+          <!-- 左下栏：居中 ClearLogo + 3 工具按钮 + 全宽主播放按钮 -->
+          <div class="hero-left-col">
+            <div class="logo-box">
+              <img v-if="item.logoUrl" class="clear-logo" :src="item.logoUrl" :alt="item.title" />
+              <h1 v-else class="fallback-title">{{ item.title }}</h1>
+            </div>
+
+            <div class="tool-row">
+              <button
+                type="button"
+                class="tool-circle"
+                :class="{ active: item.played }"
+                :title="item.played ? '标记为未看' : '标记为已看'"
+                @click="handleToggleItemPlayed"
+              >
+                <NIcon :size="18">
+                  <CheckmarkCircle v-if="item.played" color="#818cf8" />
+                  <CheckmarkCircleOutline v-else />
+                </NIcon>
+              </button>
+
+              <button
+                type="button"
+                class="tool-circle"
+                :class="{ active: item.favorite }"
+                :title="item.favorite ? '取消收藏' : '加入收藏'"
+                @click="handleToggleFavorite"
+              >
+                <NIcon :size="18">
+                  <Heart v-if="item.favorite" color="#fb7185" />
+                  <HeartOutline v-else />
+                </NIcon>
+              </button>
+
+              <NDropdown
+                trigger="click"
+                :options="presetOptions"
+                @select="(key: string) => (currentPresetId = key)"
+              >
+                <button type="button" class="tool-circle" :title="`画质预设：${currentPresetName}`">
+                  <NIcon :size="18"><SparklesOutline /></NIcon>
+                </button>
+              </NDropdown>
+
+              <button
+                type="button"
+                class="tool-circle"
+                :class="{ loading }"
+                :disabled="loading"
+                :title="loading ? '正在刷新...' : '刷新详情'"
+                @click="loadDetail"
+              >
+                <NIcon :size="18" :class="{ 'spin-icon': loading }"><RefreshOutline /></NIcon>
+              </button>
+            </div>
+
+            <button
+              type="button"
+              class="primary-play-btn"
+              :disabled="!selectedEpisode || launching"
+              @click="handlePlaySelected"
+            >
+              <NIcon :size="18"><Play /></NIcon>
+              <span>{{ playButtonLabel }}</span>
+            </button>
+            <div class="preset-hint">当前画质预设：{{ currentPresetName }}（libmpv）</div>
+          </div>
+
+          <!-- 右下栏：季标/类型 + 「标题」简介（点击弹窗）+ 评分与元信息 -->
+          <div class="hero-right-col">
+            <div class="genre-line">
+              <span v-if="selectedEpisode?.seasonTitle" class="season-pill">
+                {{ selectedEpisode.seasonTitle }}
+              </span>
+              <span v-if="item.genres.length" class="genre-text">
+                {{ item.genres.join(' · ') }}
+              </span>
+            </div>
+
+            <p class="plot-preview" title="点击查看完整剧情简介" @click="showPlotModal = true">
+              <span class="plot-title-prefix">「{{ item.title }}」</span>
+              {{ item.plot || '暂无剧情简介' }}
+            </p>
+
+            <div class="rating-meta-line">
+              <span v-if="item.rating > 0" class="score-chip">
+                <NIcon :size="14" color="#fbbf24"><Star /></NIcon>
+                {{ item.rating.toFixed(1) }}
+              </span>
+              <span v-if="metaSummary" class="meta-text">{{ metaSummary }}</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 剧集墙区域（电影页面不显示剧集列表，仅保留下方媒体信息与演职员） -->
+      <section class="episodes-section">
+        <template v-if="item.mediaType !== 'movie'">
+          <div class="episodes-head">
+            <div class="episodes-head-left">
+              <h3>剧集</h3>
+              <NDropdown
+                v-if="seasons.length > 1"
+                trigger="click"
+                placement="bottom-start"
+                :options="seasonDropdownOptions"
+                @select="(key: number) => handleSelectSeason(key)"
+              >
+                <button type="button" class="season-dropdown-btn">
+                  <span>{{ currentSeasonOption?.title }}</span>
+                  <NIcon :size="13"><ChevronDownOutline /></NIcon>
+                </button>
+              </NDropdown>
+              <span class="ep-total-text">
+                {{
+                  seasons.length > 1
+                    ? `本季已看 ${visiblePlayedCount} / ${visibleEpisodeGroups.length} 集 · 总计 ${totalPlayedCount} / ${episodeGroups.length} 集`
+                    : `已看 ${totalPlayedCount} / ${episodeGroups.length} 集`
+                }}
+              </span>
+            </div>
+            <div class="view-toggle">
+              <button
+                type="button"
+                class="toggle-btn"
+                :class="{ active: viewMode === 'row' }"
+                title="横向滚动"
+                @click="viewMode = 'row'"
+              >
+                <NIcon :size="15"><ListOutline /></NIcon>
+              </button>
+              <button
+                type="button"
+                class="toggle-btn"
+                :class="{ active: viewMode === 'grid' }"
+                title="网格平铺"
+                @click="viewMode = 'grid'"
+              >
+                <NIcon :size="15"><GridOutline /></NIcon>
+              </button>
+            </div>
+          </div>
+
+          <div ref="episodesListRef" class="episodes-list" :class="viewMode">
+            <article
+              v-for="grp in visibleEpisodeGroups"
+              :key="grp.key"
+              class="ep-card"
+              :class="{
+                selected: grp.versions.some((v) => v.id === selectedEpisode?.id),
+                'is-played': grp.primary.played,
+                'is-watching': getEpisodeStatus(grp.primary) === 'watching',
+              }"
+              @click="selectedEpisodeId = grp.primary.id"
+              @dblclick="handlePlayEpisode(grp.primary)"
+              @contextmenu.prevent="openEpisodeMenu($event, grp.primary)"
+            >
+              <div class="ep-thumb">
+                <img
+                  v-if="grp.primary.thumbUrl || item.backdropUrl || item.posterUrl"
+                  :src="grp.primary.thumbUrl || item.backdropUrl || item.posterUrl"
+                  :alt="grp.primary.episodeTitle"
+                  loading="lazy"
+                />
+                <button
+                  type="button"
+                  class="ep-played-toggle"
+                  :class="getEpisodeStatus(grp.primary)"
+                  :title="grp.primary.played ? '已看（点击标记为未看）' : '点击标记为已看'"
+                  @click.stop="handleToggleEpisodePlayed(grp.primary, !grp.primary.played)"
+                >
+                  <NIcon v-if="grp.primary.played" :size="11"><CheckmarkOutline /></NIcon>
+                  <span v-else-if="getEpisodeStatus(grp.primary) === 'watching'">
+                    {{ getEpisodeProgressPct(grp.primary) > 0 ? `${getEpisodeProgressPct(grp.primary)}%` : formatClock(grp.primary.positionSec) }}
+                  </span>
+                  <span v-else class="ep-unwatched-dot" />
+                </button>
+                <span class="ep-num-tag">EP {{ grp.primary.episode }}</span>
+                <span v-if="grp.versions.length > 1" class="ep-sub-tag">
+                  {{ grp.versions.length }} 版本
+                </span>
+                <span v-else-if="grp.primary.subtitles.length" class="ep-sub-tag">
+                  {{ grp.primary.subtitles.length }} 字幕
+                </span>
+                <div
+                  v-if="getEpisodeStatus(grp.primary) === 'watching' && grp.primary.durationSec > 0"
+                  class="ep-progress-track"
+                >
+                  <div
+                    class="ep-progress-fill"
+                    :style="{ width: `${getEpisodeProgressPct(grp.primary)}%` }"
+                  />
+                </div>
+              </div>
+              <div class="ep-body">
+                <div class="ep-title" :title="grp.primary.episodeTitle">{{ grp.primary.episodeTitle }}</div>
+                <p
+                  v-if="grp.primary.overview"
+                  class="ep-overview"
+                  :title="grp.primary.overview"
+                >
+                  {{ grp.primary.overview }}
+                </p>
+                <div class="ep-status-row">
+                  <span class="ep-status-pill" :class="getEpisodeStatus(grp.primary)">
+                    {{ formatEpisodeStatusText(grp.primary) }}
+                  </span>
+                </div>
+                <div class="ep-meta">
+                  <span v-if="grp.primary.aired">{{ grp.primary.aired }}</span>
+                  <span v-if="grp.primary.versionLabel">{{ grp.primary.versionLabel }}</span>
+                  <span v-if="grp.primary.fileSize">{{ formatFileSize(grp.primary.fileSize) }}</span>
+                </div>
+              </div>
+            </article>
+          </div>
+        </template>
+
+        <!-- 演职员 / 声优表 -->
+        <div v-if="item.actors && item.actors.length > 0" class="actors-section">
+          <div class="episodes-head">
+            <h3>演职员 / 声优</h3>
+          </div>
+          <div class="actors-row">
+            <div
+              v-for="actor in item.actors"
+              :key="actor.name"
+              class="actor-card"
+              @click="emit('filter-actor', actor.name)"
+            >
+              <div class="actor-avatar">
+                <img v-if="actor.thumb" :src="actor.thumb" :alt="actor.name" loading="lazy" />
+                <span v-else>{{ actor.name.slice(0, 1) }}</span>
+              </div>
+              <div class="actor-name" :title="actor.name">{{ actor.name }}</div>
+              <div v-if="actor.role" class="actor-role" :title="actor.role">{{ actor.role }}</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 媒体信息折叠开关（位于页面最底部，默认折叠，居中展示） -->
+        <div v-if="selectedEpisode" class="media-info-wrap">
+          <div class="media-info-toggle-row">
+            <button
+              type="button"
+              class="media-info-toggle"
+              :class="{ expanded: mediaInfoExpanded }"
+              @click="mediaInfoExpanded = !mediaInfoExpanded"
+            >
+              <NIcon class="media-toggle-icon" :size="18"><ChevronDownCircleOutline /></NIcon>
+              <span>{{ mediaInfoExpanded ? '收起媒体信息' : '展开媒体信息' }}</span>
+            </button>
+          </div>
+
+          <!-- 展开后的轻毛玻璃「媒体信息」区 + 多版本切换 + 外部播放器栏 -->
+          <div v-if="mediaInfoExpanded" class="media-info-card">
+            <div class="media-info-head">
+              <div>
+                <div class="media-info-title">
+                  {{
+                    item.mediaType === 'movie'
+                      ? `媒体信息 · ${item.title}`
+                      : `媒体信息 · 第 ${selectedEpisode.episode} 集（${selectedEpisode.episodeTitle}）`
+                  }}
+                </div>
+                <div class="media-info-path selectable-text">{{ selectedEpisode.filePath }}</div>
+              </div>
+              <div class="media-info-actions">
+                <button
+                  type="button"
+                  class="ghost-btn"
+                  @click="handleCopy(selectedEpisode.filePath, '本地路径')"
+                >
+                  <NIcon :size="14"><CopyOutline /></NIcon>
+                  复制路径
+                </button>
+                <button
+                  type="button"
+                  class="ghost-btn"
+                  @click="handleCopy(selectedEpisode.streamUrl, '播放链接')"
+                >
+                  <NIcon :size="14"><CopyOutline /></NIcon>
+                  复制直链
+                </button>
+              </div>
+            </div>
+
+            <!-- 多版本切换条（同集存在多个视频文件时展示） -->
+            <div v-if="selectedGroupVersions.length > 1" class="version-bar">
+              <span class="external-label">版本切换：</span>
+              <button
+                v-for="ver in selectedGroupVersions"
+                :key="ver.id"
+                type="button"
+                class="ext-pill"
+                :class="{ active: ver.id === selectedEpisode.id }"
+                @click="selectedEpisodeId = ver.id"
+              >
+                {{ ver.versionLabel || ver.extName }} · {{ formatFileSize(ver.fileSize) }}
+              </button>
+            </div>
+
+            <div class="media-info-tags">
+              <NTag v-if="selectedEpisode.versionLabel" size="small" type="primary" :bordered="false">
+                {{ selectedEpisode.versionLabel }}
+              </NTag>
+              <NTag v-if="selectedEpisode.extName" size="small" :bordered="false">
+                容器：{{ selectedEpisode.extName }}
+              </NTag>
+              <NTag v-if="selectedEpisode.fileSize" size="small" :bordered="false">
+                大小：{{ formatFileSize(selectedEpisode.fileSize) }}
+              </NTag>
+              <NTag v-if="selectedEpisode.runtime" size="small" :bordered="false">
+                时长：{{ selectedEpisode.runtime }}
+              </NTag>
+              <NTag v-if="selectedEpisode.danmakuPath" size="small" type="success" :bordered="false">
+                已匹配本地 XML 弹幕
+              </NTag>
+              <NTag
+                v-for="sub in selectedEpisode.subtitles"
+                :key="sub.filePath"
+                size="small"
+                type="info"
+                :bordered="false"
+              >
+                外挂字幕：{{ sub.title }} ({{ sub.format.toUpperCase() }})
+              </NTag>
+            </div>
+
+            <div class="external-bar">
+              <span class="external-label">外部播放器：</span>
+              <button
+                v-for="p in EXTERNAL_PLAYERS"
+                :key="p.id"
+                type="button"
+                class="ext-pill"
+                @click="openExternal(p.buildUrl(selectedEpisode.streamUrl, selectedEpisode.episodeTitle))"
+              >
+                {{ p.name }}
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+      </div>
+
+      <!-- 剧情简介弹窗 -->
+      <NModal v-model:show="showPlotModal" preset="card" :title="item.title" style="width: min(620px, 90vw)">
+        <div class="plot-modal-body">
+          <img
+            v-if="item.posterUrl"
+            class="plot-modal-poster"
+            :src="item.posterUrl"
+            :alt="item.title"
+          />
+          <div class="plot-modal-text selectable-text">
+            <p v-for="(para, idx) in plotParagraphs" :key="idx">{{ para }}</p>
+            <p v-if="plotParagraphs.length === 0">暂无剧情简介</p>
+          </div>
+        </div>
+      </NModal>
+
+      <!-- 单集毛玻璃右键菜单 -->
+      <ContextMenu
+        v-model:show="epMenuShow"
+        :x="epMenuX"
+        :y="epMenuY"
+        :title="epMenuTitle"
+        :subtitle="epMenuSubtitle"
+        :items="epMenuItems"
+        @select="handleEpisodeMenuSelect"
+      />
+    </template>
+  </div>
+</template>
+
+<style scoped>
+.detail-page {
+  /* 详情单页固定全屏剧照为深色剧场氛围，确保浅色/深色模式下前景文字与卡片均清晰高对比 */
+  --ink-primary: #f1f5f9;
+  --ink-secondary: #cbd5e1;
+  --ink-muted: #94a3b8;
+  --bg-surface: rgba(15, 20, 30, 0.56);
+  --border-subtle: rgba(255, 255, 255, 0.1);
+  --border-strong: rgba(255, 255, 255, 0.2);
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior-y: none;
+  scrollbar-width: none;
+}
+
+.detail-page::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+.detail-topbar {
+  position: fixed;
+  top: 0;
+  left: var(--active-sidebar-width);
+  right: 0;
+  z-index: 35;
+  padding: calc(14px + var(--desktop-titlebar-height) * 0.2) 32px 0;
+  pointer-events: none;
+  transition: left 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.back-pill {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 15px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(15, 23, 42, 0.5);
+  backdrop-filter: blur(14px);
+  color: #f8fafc;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.18s ease;
+}
+
+.back-pill:hover {
+  background: rgba(15, 23, 42, 0.72);
+}
+
+.detail-skeleton {
+  padding: 120px 42px 36px;
+}
+
+.sk-hero {
+  display: grid;
+  grid-template-columns: 280px 1fr;
+  gap: 36px;
+  align-items: end;
+}
+
+.sk-left {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+}
+
+.sk-btns {
+  display: flex;
+  gap: 12px;
+}
+
+.cinema-fixed-bg {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.cinema-top-spacer {
+  position: relative;
+  z-index: 1;
+  height: clamp(240px, 48vh, 480px);
+  pointer-events: none;
+}
+
+.cinema-scroll-sheet {
+  position: relative;
+  z-index: 2;
+  min-height: 52vh;
+}
+
+.sheet-blur-veil {
+  position: absolute;
+  top: -64px;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 0;
+  pointer-events: none;
+  backdrop-filter: blur(18px) saturate(145%);
+  -webkit-backdrop-filter: blur(18px) saturate(145%);
+  background: linear-gradient(
+    180deg,
+    rgba(11, 14, 20, 0) 0px,
+    rgba(11, 14, 20, 0.18) 120px,
+    rgba(11, 14, 20, 0.44) 260px,
+    rgba(11, 14, 20, 0.58) 380px,
+    rgba(11, 14, 20, 0.64) 100%
+  );
+  mask-image: linear-gradient(
+    180deg,
+    transparent 0px,
+    rgba(0, 0, 0, 0.35) 100px,
+    rgba(0, 0, 0, 0.82) 220px,
+    #000 320px,
+    #000 100%
+  );
+  -webkit-mask-image: linear-gradient(
+    180deg,
+    transparent 0px,
+    rgba(0, 0, 0, 0.35) 100px,
+    rgba(0, 0, 0, 0.82) 220px,
+    #000 320px,
+    #000 100%
+  );
+}
+
+.cinema-hero {
+  position: relative;
+  z-index: 2;
+  padding-top: 28px;
+}
+
+.cinema-backdrop {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 20%;
+}
+
+.cinema-scrim {
+  position: absolute;
+  inset: 0;
+  /* 固定层仅保留顶部顶栏防刺眼微暗，主渐进模糊遮罩由随滚动上升的 sheet-blur-veil 承担 */
+  background: linear-gradient(
+    180deg,
+    rgba(11, 14, 20, 0.22) 0%,
+    rgba(11, 14, 20, 0.02) 24%,
+    rgba(11, 14, 20, 0.04) 100%
+  );
+}
+
+.hero-bottom-grid {
+  position: relative;
+  z-index: 3;
+  width: 100%;
+  padding: 0 42px 38px;
+  display: grid;
+  grid-template-columns: 276px minmax(0, 1fr);
+  gap: 36px;
+  align-items: end;
+}
+
+.hero-left-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+}
+
+.logo-box {
+  width: 100%;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  min-height: 64px;
+}
+
+.clear-logo {
+  max-width: 256px;
+  max-height: 92px;
+  object-fit: contain;
+  filter: drop-shadow(0 6px 20px rgba(0, 0, 0, 0.55));
+}
+
+.fallback-title {
+  margin: 0;
+  text-align: center;
+  font-size: 24px;
+  font-weight: 800;
+  color: #ffffff;
+  text-shadow: 0 4px 18px rgba(0, 0, 0, 0.55);
+}
+
+.tool-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+}
+
+.tool-circle {
+  width: 42px;
+  height: 42px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(12px);
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: all 0.18s ease;
+}
+
+.tool-circle:hover {
+  background: rgba(255, 255, 255, 0.24);
+  transform: translateY(-1px);
+}
+
+.tool-circle.loading {
+  background: rgba(255, 255, 255, 0.2);
+}
+
+.spin-icon {
+  animation: detail-spin 0.85s linear infinite;
+}
+
+@keyframes detail-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.primary-play-btn {
+  width: 100%;
+  height: 46px;
+  border-radius: 13px;
+  border: none;
+  background: #ffffff;
+  color: #0f172a;
+  font-size: 14.5px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  cursor: pointer;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.32);
+  transition: all 0.18s ease;
+}
+
+.primary-play-btn:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow: 0 16px 36px rgba(0, 0, 0, 0.4);
+}
+
+.primary-play-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.preset-hint {
+  font-size: 11.5px;
+  color: rgba(226, 232, 240, 0.78);
+}
+
+.hero-right-col {
+  color: #f8fafc;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.genre-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 13px;
+}
+
+.season-pill {
+  padding: 2px 9px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.26);
+  background: rgba(15, 23, 42, 0.45);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.genre-text {
+  color: rgba(241, 245, 249, 0.9);
+}
+
+.plot-preview {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.72;
+  color: rgba(241, 245, 249, 0.92);
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  cursor: pointer;
+}
+
+.plot-title-prefix {
+  font-weight: 700;
+  color: #ffffff;
+}
+
+.rating-meta-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 14px;
+  font-size: 13px;
+  color: rgba(226, 232, 240, 0.86);
+}
+
+.score-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 700;
+  color: #fbbf24;
+}
+
+.episodes-section {
+  position: relative;
+  z-index: 2;
+  padding: 18px 42px 52px;
+}
+
+.episodes-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 14px;
+}
+
+.episodes-head-left {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.season-dropdown-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(15, 20, 30, 0.56);
+  backdrop-filter: blur(12px);
+  color: #f8fafc;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.16s ease;
+}
+
+.season-dropdown-btn:hover {
+  background: rgba(15, 20, 30, 0.76);
+  border-color: rgba(255, 255, 255, 0.3);
+}
+
+.episodes-head h3 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 700;
+}
+
+.ep-total-text {
+  font-size: 12.5px;
+  color: var(--ink-muted);
+}
+
+.view-toggle {
+  display: inline-flex;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 9px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+}
+
+.toggle-btn {
+  width: 28px;
+  height: 26px;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  color: var(--ink-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.toggle-btn.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.episodes-list.row {
+  display: flex;
+  gap: 14px;
+  overflow-x: auto;
+  padding-bottom: 8px;
+}
+
+.episodes-list.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 16px;
+}
+
+.ep-card {
+  flex: 0 0 228px;
+  border-radius: 13px;
+  overflow: hidden;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  cursor: pointer;
+  transition: all 0.18s ease;
+}
+
+.ep-card:hover {
+  border-color: var(--border-strong);
+  transform: translateY(-2px);
+}
+
+.ep-card.selected {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.ep-thumb {
+  position: relative;
+  aspect-ratio: 16 / 9;
+  background: rgba(15, 23, 42, 0.5);
+  overflow: hidden;
+}
+
+.ep-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.ep-num-tag,
+.ep-sub-tag {
+  position: absolute;
+  bottom: 7px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #fff;
+  background: rgba(15, 23, 42, 0.72);
+  backdrop-filter: blur(8px);
+}
+
+.ep-num-tag {
+  left: 7px;
+}
+
+.ep-sub-tag {
+  right: 7px;
+  color: #93c5fd;
+}
+
+.ep-played-toggle {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 999px;
+  border: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: transform 0.16s ease, opacity 0.16s ease, background 0.16s ease;
+}
+
+.ep-played-toggle:hover {
+  transform: scale(1.08);
+}
+
+.ep-played-toggle.played {
+  width: 22px;
+  padding: 0;
+  background: rgba(255, 255, 255, 0.94);
+  color: #111827;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+}
+
+.ep-played-toggle.watching {
+  background: rgba(79, 70, 229, 0.9);
+  color: #ffffff;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+}
+
+.ep-played-toggle.unwatched {
+  width: 22px;
+  padding: 0;
+  background: rgba(15, 23, 42, 0.56);
+  backdrop-filter: blur(8px);
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  opacity: 0.72;
+}
+
+.ep-card:hover .ep-played-toggle.unwatched {
+  opacity: 1;
+}
+
+.ep-unwatched-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.82);
+}
+
+.ep-card.is-played .ep-thumb img {
+  filter: brightness(0.8) saturate(0.84);
+  transition: filter 0.2s ease;
+}
+
+.ep-card.is-played:hover .ep-thumb img,
+.ep-card.is-played.selected .ep-thumb img {
+  filter: brightness(1) saturate(1);
+}
+
+.ep-progress-track {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 4px;
+  background: rgba(15, 23, 42, 0.65);
+}
+
+.ep-progress-fill {
+  height: 100%;
+  background: var(--accent);
+}
+
+.ep-status-row {
+  margin-top: 5px;
+  display: flex;
+  align-items: center;
+}
+
+.ep-status-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.ep-status-pill.played {
+  background: rgba(255, 255, 255, 0.14);
+  color: #e2e8f0;
+}
+
+.ep-status-pill.watching {
+  background: rgba(129, 140, 248, 0.22);
+  color: #c7d2fe;
+}
+
+.ep-status-pill.unwatched {
+  background: rgba(148, 163, 184, 0.14);
+  color: var(--ink-muted);
+}
+
+.ep-body {
+  padding: 10px 12px 12px;
+}
+
+.ep-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ep-overview {
+  margin: 5px 0 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--ink-secondary);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.ep-meta {
+  margin-top: 4px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--ink-muted);
+}
+
+.media-info-wrap {
+  margin-top: 22px;
+}
+
+.media-info-toggle-row {
+  display: flex;
+  justify-content: center;
+}
+
+.media-info-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 2px;
+  border: none;
+  background: transparent;
+  color: var(--ink-secondary);
+  font-size: 13.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: color 0.18s ease;
+}
+
+.media-info-toggle:hover {
+  color: var(--ink-primary);
+}
+
+.media-toggle-icon {
+  opacity: 0.78;
+  transition: transform 0.22s ease, opacity 0.18s ease;
+}
+
+.media-info-toggle:hover .media-toggle-icon {
+  opacity: 1;
+}
+
+.media-info-toggle.expanded .media-toggle-icon {
+  transform: rotate(180deg);
+}
+
+.media-info-card {
+  margin-top: 10px;
+  padding: 18px 20px;
+  border-radius: 15px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  backdrop-filter: blur(18px);
+}
+
+.media-info-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.media-info-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.media-info-path {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--ink-muted);
+  word-break: break-all;
+}
+
+.media-info-actions {
+  display: flex;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.ghost-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: transparent;
+  color: var(--ink-secondary);
+  font-size: 12px;
+  cursor: pointer;
+  transition: all 0.16s ease;
+}
+
+.ghost-btn:hover {
+  color: var(--ink-primary);
+  border-color: var(--border-strong);
+  background: var(--bg-nav-hover);
+}
+
+.media-info-tags {
+  margin-top: 12px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.external-bar {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.external-label {
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.ext-pill {
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: transparent;
+  color: var(--ink-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.16s ease;
+}
+
+.ext-pill:hover,
+.ext-pill.active {
+  color: var(--ink-primary);
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+}
+
+.version-bar {
+  margin-top: 12px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.actors-section {
+  margin-top: 28px;
+}
+
+.actors-row {
+  display: flex;
+  gap: 14px;
+  overflow-x: auto;
+  padding-bottom: 6px;
+}
+
+.actor-card {
+  flex: 0 0 96px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  cursor: pointer;
+  transition: transform 0.16s ease;
+}
+
+.actor-card:hover {
+  transform: translateY(-2px);
+}
+
+.actor-avatar {
+  width: 68px;
+  height: 68px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--ink-muted);
+}
+
+.actor-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.actor-name {
+  margin-top: 8px;
+  width: 100%;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.actor-role {
+  margin-top: 2px;
+  width: 100%;
+  font-size: 11px;
+  color: var(--ink-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.plot-modal-body {
+  display: flex;
+  gap: 18px;
+  max-height: 60vh;
+}
+
+.plot-modal-poster {
+  width: 132px;
+  height: 196px;
+  border-radius: 10px;
+  object-fit: cover;
+  flex-shrink: 0;
+}
+
+.plot-modal-text {
+  overflow-y: auto;
+  font-size: 14px;
+  line-height: 1.8;
+  color: var(--ink-secondary);
+}
+
+.plot-modal-text p {
+  margin: 0 0 10px;
+}
+</style>

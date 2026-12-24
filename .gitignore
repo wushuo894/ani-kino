@@ -1,0 +1,14 @@
+# 依赖与构建产物
+node_modules/
+dist/
+build/
+.mygo/
+
+# 系统与编辑器
+.DS_Store
+.idea/
+.vscode/
+*.log
+*.db
+*.db-shm
+*.db-wal

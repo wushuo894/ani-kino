@@ -1,0 +1,240 @@
+package model
+
+// SourceType 播放源类型。
+const (
+	SourceLocal    = "local"
+	SourceEmby     = "emby"
+	SourceJellyfin = "jellyfin"
+	SourcePlex     = "plex"
+)
+
+// MediaType 媒体类型。
+const (
+	MediaSeries = "series"
+	MediaMovie  = "movie"
+)
+
+// MediaSource 统一的播放源配置实体（Emby / Jellyfin / Plex / 本地目录）。
+type MediaSource struct {
+	ID            string   `json:"id"`
+	Name          string   `json:"name"`
+	Type          string   `json:"type"`
+	URL           string   `json:"url"`
+	Username      string   `json:"username"`
+	Password      string   `json:"password,omitempty"`
+	APIKey        string   `json:"apiKey,omitempty"`
+	Token         string   `json:"token,omitempty"`
+	UserID        string   `json:"userId,omitempty"`
+	AvatarTag     string   `json:"avatarTag,omitempty"`
+	AvatarURL     string   `json:"avatarUrl,omitempty"`
+	SkipTLSVerify bool     `json:"skipTlsVerify"`
+	ProxyURL      string   `json:"proxyUrl"`
+	LocalPaths    []string `json:"localPaths"`
+	SortOrder     int      `json:"sortOrder"`
+	Online        bool     `json:"online"`
+	Scanning      bool     `json:"scanning"`
+	ItemCount     int      `json:"itemCount"`
+	CreatedAt     int64    `json:"createdAt"`
+	UpdatedAt     int64    `json:"updatedAt"`
+}
+
+// Actor 演职员 / 声优信息。
+type Actor struct {
+	Name  string `json:"name"`
+	Role  string `json:"role"`
+	Thumb string `json:"thumb"`
+	Type  string `json:"type"`
+}
+
+// MediaItem 媒体库主条目（番剧或电影）。
+type MediaItem struct {
+	ID            string   `json:"id"`
+	SourceID      string   `json:"sourceId"`
+	SourceType    string   `json:"sourceType"`
+	MediaType     string   `json:"mediaType"`
+	Title         string   `json:"title"`
+	OriginalTitle string   `json:"originalTitle"`
+	Plot          string   `json:"plot"`
+	Rating        float64  `json:"rating"`
+	Year          int      `json:"year"`
+	Premiered     string   `json:"premiered"`
+	Runtime       int      `json:"runtime"`
+	Genres        []string `json:"genres"`
+	Collection    string   `json:"collection"`
+	Actors        []Actor  `json:"actors"`
+	DirPath       string   `json:"dirPath"`
+	PosterPath    string   `json:"posterPath"`
+	BackdropPath  string   `json:"backdropPath"`
+	LogoPath      string   `json:"logoPath"`
+	PosterURL     string   `json:"posterUrl"`
+	BackdropURL   string   `json:"backdropUrl"`
+	LogoURL       string   `json:"logoUrl"`
+	TotalEpisodes int      `json:"totalEpisodes"`
+	EpisodeCount  int      `json:"episodeCount"`
+	Favorite      bool     `json:"favorite"`
+	Played        bool     `json:"played"`
+	UpdatedAt     int64    `json:"updatedAt"`
+}
+
+// SubtitleTrack 字幕轨信息（外挂字幕）。
+type SubtitleTrack struct {
+	Title    string `json:"title"`
+	Language string `json:"language"`
+	Format   string `json:"format"`
+	FilePath string `json:"filePath"`
+	URL      string `json:"url"`
+}
+
+// EpisodeItem 单集（或电影正片）详情。
+type EpisodeItem struct {
+	ID           string          `json:"id"`
+	ItemID       string          `json:"itemId"`
+	Season       int             `json:"season"`
+	SeasonTitle  string          `json:"seasonTitle"`
+	Episode      float64         `json:"episode"`
+	EpisodeTitle string          `json:"episodeTitle"`
+	Overview     string          `json:"overview"`
+	Aired        string          `json:"aired"`
+	Runtime      string          `json:"runtime"`
+	FilePath     string          `json:"filePath"`
+	FileName     string          `json:"fileName"`
+	ExtName      string          `json:"extName"`
+	FileSize     int64           `json:"fileSize"`
+	ThumbPath    string          `json:"thumbPath"`
+	ThumbURL     string          `json:"thumbUrl"`
+	StreamURL    string          `json:"streamUrl"`
+	VersionLabel string          `json:"versionLabel"`
+	DanmakuPath  string          `json:"danmakuPath"`
+	Subtitles    []SubtitleTrack `json:"subtitles"`
+	Played       bool            `json:"played"`
+	PositionSec  float64         `json:"positionSec"`
+	DurationSec  float64         `json:"durationSec"`
+	LastModify   int64           `json:"lastModify"`
+}
+
+// ContinueWatchingItem 首页继续观看与观看历史列表项。
+type ContinueWatchingItem struct {
+	HistoryID     string    `json:"historyId"`
+	Item          MediaItem `json:"item"`
+	EpisodeID     string    `json:"episodeId"`
+	Season        int       `json:"season"`
+	Episode       float64   `json:"episode"`
+	EpisodeTitle  string    `json:"episodeTitle"`
+	PositionSec   float64   `json:"positionSec"`
+	DurationSec   float64   `json:"durationSec"`
+	ProgressPct   int       `json:"progressPct"`
+	Completed     bool      `json:"completed"`
+	UpdatedAt     int64     `json:"updatedAt"`
+}
+
+// PlayDetail 剧场详情页完整聚合数据结构（与 ani-rss 详情页布局对齐）。
+type PlayDetail struct {
+	Item          MediaItem     `json:"item"`
+	Episodes      []EpisodeItem `json:"episodes"`
+	LastEpisodeID string        `json:"lastEpisodeId"`
+	LastPosition  float64       `json:"lastPosition"`
+}
+
+// WatchHistoryItem 观看历史记录。
+type WatchHistoryItem struct {
+	ID          string  `json:"id"`
+	SourceID    string  `json:"sourceId"`
+	ItemID      string  `json:"itemId"`
+	EpisodeID   string  `json:"episodeId"`
+	PositionSec float64 `json:"positionSec"`
+	DurationSec float64 `json:"durationSec"`
+	Completed   bool    `json:"completed"`
+	UpdatedAt   int64   `json:"updatedAt"`
+}
+
+// AppSettings 全局应用与播放器设置。
+type AppSettings struct {
+	Theme              string `json:"theme"`              // system | dark | light
+	QualityPreset      string `json:"qualityPreset"`      // original | enhance | anime4k | hdr
+	LibmpvPath         string `json:"libmpvPath"`         // 自定义或自动下载的 libmpv 路径
+	AudioNormalize     bool   `json:"audioNormalize"`     // 多声道混音标准化
+	AudioPassthrough   bool   `json:"audioPassthrough"`   // 源码直通（TrueHD/DTS/AC3）
+	MaxVolume          int    `json:"maxVolume"`          // 最大音量上限（默认 150）
+	DemuxerCacheMB     int    `json:"demuxerCacheMb"`     // 高码率缓冲（MB）
+	PreferAudioLang    string `json:"preferAudioLang"`    // 首选音轨语言（默认 jpn,ja）
+	PreferSubtitleLang string `json:"preferSubtitleLang"` // 首选字幕语言（默认 zho,chi,chs,sc）
+	AutoPlayNext       bool   `json:"autoPlayNext"`       // 播完自动连播下一集
+	SkipIntroEnabled   bool   `json:"skipIntroEnabled"`   // 自动/提示跳过 OP/ED
+	DanmakuEnabled     bool   `json:"danmakuEnabled"`     // 是否启用 ASS 弹幕叠加
+	DanmakuOpacity     int    `json:"danmakuOpacity"`     // 弹幕不透明度（20-100）
+	DanmakuFontSize    int    `json:"danmakuFontSize"`    // 弹幕字号（24-60）
+	DownloadProxy      string `json:"downloadProxy"`      // 内核与着色器下载代理
+}
+
+// DefaultSettings 返回默认应用设置。
+func DefaultSettings() AppSettings {
+	return AppSettings{
+		Theme:              "system",
+		QualityPreset:      "anime4k",
+		AudioNormalize:     true,
+		AudioPassthrough:   false,
+		MaxVolume:          150,
+		DemuxerCacheMB:     256,
+		PreferAudioLang:    "jpn,ja,jp",
+		PreferSubtitleLang: "zho,chi,chs,sc,zh",
+		AutoPlayNext:       true,
+		SkipIntroEnabled:   true,
+		DanmakuEnabled:     true,
+		DanmakuOpacity:     80,
+		DanmakuFontSize:    38,
+	}
+}
+
+// PlayerPreset 画质与超分预设描述。
+type PlayerPreset struct {
+	ID          string   `json:"id"`
+	Name        string   `json:"name"`
+	Description string   `json:"description"`
+	Shaders     []string `json:"shaders"`
+	Deband      bool     `json:"deband"`
+	HDRMode     string   `json:"hdrMode"`
+}
+
+// PlayerRuntimeStatus 播放器内核与下载状态快照。
+type PlayerRuntimeStatus struct {
+	LibmpvReady      bool   `json:"libmpvReady"`
+	LibmpvPath       string `json:"libmpvPath"`
+	LibmpvVersion    string `json:"libmpvVersion"`
+	ShadersReady     bool   `json:"shadersReady"`
+	ShaderCount      int    `json:"shaderCount"`
+	FontReady        bool   `json:"fontReady"`
+	Downloading      bool   `json:"downloading"`
+	DownloadStage    string `json:"downloadStage"`
+	DownloadProgress int    `json:"downloadProgress"`
+	DownloadError    string `json:"downloadError"`
+	Playing          bool   `json:"playing"`
+	CurrentTitle     string `json:"currentTitle"`
+	CurrentPreset    string `json:"currentPreset"`
+}
+
+// ScanProgress 本地扫描进度快照。
+type ScanProgress struct {
+	SourceID  string `json:"sourceId"`
+	Running   bool   `json:"running"`
+	Scanned   int    `json:"scanned"`
+	Items     int    `json:"items"`
+	Episodes  int    `json:"episodes"`
+	Message   string `json:"message"`
+	LastError string `json:"lastError"`
+}
+
+// ImageCacheStats 远端图片本地磁盘缓存统计。
+type ImageCacheStats struct {
+	FileCount int   `json:"fileCount"`
+	TotalSize int64 `json:"totalSize"`
+}
+
+// MediaShelf 首页按媒体库（电影 / 番剧 / 动画电影 / 电视剧等）分组的横向海报货架。
+type MediaShelf struct {
+	ID         string      `json:"id"`
+	SourceID   string      `json:"sourceId"`
+	Title      string      `json:"title"`
+	CoverURL   string      `json:"coverUrl"`
+	Collection string      `json:"collection"`
+	Items      []MediaItem `json:"items"`
+}

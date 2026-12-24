@@ -1,0 +1,1962 @@
+<script setup lang="ts">
+import { computed, nextTick, ref, watch } from 'vue'
+import { NButton, NDropdown, NIcon, NPopover, NProgress, NSelect, NTag, useMessage } from 'naive-ui'
+import {
+  AddOutline,
+  ArrowDownOutline,
+  ArrowUpOutline,
+  CheckmarkCircleOutline,
+  CheckmarkOutline,
+  ChevronBackOutline,
+  ChevronForwardOutline,
+  CloseCircleOutline,
+  CopyOutline,
+  FunnelOutline,
+  GridOutline,
+  Heart,
+  HeartOutline,
+  InformationCircleOutline,
+  PlayOutline,
+  ReorderThreeOutline,
+  ShuffleOutline,
+  Star,
+} from '@vicons/ionicons5'
+import ContextMenu, { type ContextMenuItem } from '../components/ContextMenu.vue'
+import HorizontalShelf from '../components/HorizontalShelf.vue'
+import type { ShelfSubTab } from '../components/TopNavBar.vue'
+import { App, type ContinueWatchingItem, type MediaItem, type MediaShelf } from '../mygo'
+import { applyMonetFromUrl } from '../composables/useMonetColor'
+import { matchMediaItem } from '../utils/search'
+
+const props = defineProps<{
+  items: MediaItem[]
+  continueWatching: ContinueWatchingItem[]
+  shelves: MediaShelf[]
+  isDark: boolean
+  loading: boolean
+  title: string
+  keyword: string
+  mode: 'home' | 'library' | 'favorites'
+  shelfSubTab?: ShelfSubTab
+  actorFilter?: string
+}>()
+
+const emit = defineEmits<{
+  'open-detail': [sourceId: string, itemId: string]
+  'open-shelf': [shelf: MediaShelf]
+  'quick-play': [sourceId: string, itemId: string, episodeId: string]
+  'add-source': []
+  'clear-actor': []
+  'switch-tab': [tab: 'library' | 'favorites']
+  refresh: []
+}>()
+
+const message = useMessage()
+const pageScrollRef = ref<HTMLElement | null>(null)
+const activeSlide = ref(0)
+
+// 封面右键上下文菜单状态
+const ctxMenuShow = ref(false)
+const ctxMenuX = ref(0)
+const ctxMenuY = ref(0)
+const ctxMenuTarget = ref<{ item: MediaItem; episodeId?: string } | null>(null)
+
+const ctxMenuItems = computed<ContextMenuItem[]>(() => {
+  const target = ctxMenuTarget.value
+  if (!target) return []
+  const it = target.item
+  return [
+    { key: 'play', label: target.episodeId ? '继续播放' : '立即播放', icon: PlayOutline },
+    { key: 'detail', label: '查看详情', icon: InformationCircleOutline },
+    { key: 'd1', type: 'divider' },
+    {
+      key: 'toggle-played',
+      label: it.played ? '标记为未看' : '标记为已看',
+      icon: it.played ? CloseCircleOutline : CheckmarkCircleOutline,
+      iconColor: it.played ? undefined : '#818cf8',
+    },
+    {
+      key: 'toggle-favorite',
+      label: it.favorite ? '取消收藏' : '加入收藏',
+      icon: it.favorite ? Heart : HeartOutline,
+      iconColor: it.favorite ? '#fb7185' : undefined,
+    },
+    { key: 'd2', type: 'divider' },
+    { key: 'copy-title', label: '复制标题', icon: CopyOutline },
+  ]
+})
+
+const ctxMenuSubtitle = computed(() => {
+  const it = ctxMenuTarget.value?.item
+  if (!it) return ''
+  const parts: string[] = []
+  if (it.year) parts.push(`${it.year}`)
+  if (it.mediaType === 'series' && it.episodeCount > 0) parts.push(`${it.episodeCount} 集`)
+  if (it.played) parts.push('已看')
+  return parts.join(' · ')
+})
+
+function openCoverMenu(e: MouseEvent, item: MediaItem, episodeId?: string) {
+  ctxMenuShow.value = false
+  ctxMenuTarget.value = { item, episodeId }
+  nextTick(() => {
+    ctxMenuX.value = e.clientX
+    ctxMenuY.value = e.clientY
+    ctxMenuShow.value = true
+  })
+}
+
+async function handleCoverMenuSelect(key: string) {
+  ctxMenuShow.value = false
+  const target = ctxMenuTarget.value
+  if (!target) return
+  const it = target.item
+  if (key === 'play') {
+    emit('quick-play', it.sourceId, it.id, target.episodeId || '')
+  } else if (key === 'detail') {
+    emit('open-detail', it.sourceId, it.id)
+  } else if (key === 'toggle-played') {
+    const next = !it.played
+    try {
+      await App.setPlayed(it.sourceId, it.id, '', next)
+      it.played = next
+      message.success(next ? `「${it.title}」已标记为已看` : `「${it.title}」已标记为未看`)
+      emit('refresh')
+    } catch (err: any) {
+      message.error(err?.message || '更新观看状态失败')
+    }
+  } else if (key === 'toggle-favorite') {
+    try {
+      const fav = await App.toggleFavorite(it.sourceId, it.id)
+      it.favorite = fav
+      message.success(fav ? `已收藏「${it.title}」` : `已取消收藏「${it.title}」`)
+      emit('refresh')
+    } catch (err: any) {
+      message.error(err?.message || '切换收藏失败')
+    }
+  } else if (key === 'copy-title') {
+    App.copyText(it.title)
+    message.success('已复制标题')
+  }
+}
+
+// 切换视图（首页 / 二级媒体库 / 收藏）或媒体库子视角时，自动重置滚动条到顶部
+watch(
+  () => [props.mode, props.title, props.shelfSubTab],
+  () => {
+    pageScrollRef.value?.scrollTo({ top: 0 })
+  },
+)
+const selectedGenre = ref<string | null>(null)
+const selectedYear = ref<number | null>(null)
+const selectedMediaType = ref<string | null>(null)
+const sortBy = ref<'updated' | 'rating' | 'year' | 'title'>('updated')
+const sortAsc = ref(false)
+const denseGrid = ref(true)
+const groupByCollection = ref(false)
+
+const sortDropdownOptions = [
+  { label: '加入日期', key: 'updated' },
+  { label: '首播年份', key: 'year' },
+  { label: '社区评分', key: 'rating' },
+  { label: '标题名称', key: 'title' },
+]
+
+const currentSortLabel = computed(
+  () => sortDropdownOptions.find((o) => o.key === sortBy.value)?.label ?? '加入日期',
+)
+
+function pickRandomItem() {
+  const list = filteredItems.value
+  if (list.length === 0) return
+  const picked = list[Math.floor(Math.random() * list.length)]
+  emit('open-detail', picked.sourceId, picked.id)
+}
+
+const genreOptions = computed(() => {
+  const set = new Set<string>()
+  for (const it of props.items) {
+    for (const g of it.genres || []) set.add(g)
+  }
+  return Array.from(set).sort().map((g) => ({ label: g, value: g }))
+})
+
+const yearOptions = computed(() => {
+  const set = new Set<number>()
+  for (const it of props.items) {
+    if (it.year > 0) set.add(it.year)
+  }
+  return Array.from(set)
+    .sort((a, b) => b - a)
+    .map((y) => ({ label: `${y} 年`, value: y }))
+})
+
+const sortOptions = [
+  { label: '最近入库', value: 'updated' },
+  { label: '评分最高', value: 'rating' },
+  { label: '年份最新', value: 'year' },
+  { label: '标题排序', value: 'title' },
+]
+
+const mediaTypeCards = computed(() => {
+  const series = props.items.filter((i) => i.mediaType === 'series')
+  const movies = props.items.filter((i) => i.mediaType === 'movie')
+  const collections = new Set(props.items.map((i) => i.collection).filter(Boolean)).size
+  const favs = props.items.filter((i) => i.favorite)
+  return [
+    {
+      id: 'series',
+      title: '番剧 / 剧集',
+      sub: 'ANIME & SERIES',
+      count: series.length,
+      gradient: 'linear-gradient(135deg, rgba(79, 70, 229, 0.72) 0%, rgba(37, 99, 235, 0.52) 100%)',
+      action: () => {
+        selectedMediaType.value = 'series'
+        groupByCollection.value = false
+        emit('switch-tab', 'library')
+      },
+    },
+    {
+      id: 'movie',
+      title: '电影 / 剧场版',
+      sub: 'MOVIES',
+      count: movies.length,
+      gradient: 'linear-gradient(135deg, rgba(190, 24, 93, 0.72) 0%, rgba(234, 88, 12, 0.52) 100%)',
+      action: () => {
+        selectedMediaType.value = 'movie'
+        groupByCollection.value = false
+        emit('switch-tab', 'library')
+      },
+    },
+    {
+      id: 'collection',
+      title: '系列合集',
+      sub: 'BOXSETS',
+      count: collections,
+      gradient: 'linear-gradient(135deg, rgba(2, 132, 199, 0.72) 0%, rgba(5, 150, 105, 0.52) 100%)',
+      action: () => {
+        selectedMediaType.value = null
+        groupByCollection.value = true
+        emit('switch-tab', 'library')
+      },
+    },
+    {
+      id: 'favorites',
+      title: '我的收藏',
+      sub: 'FAVORITES',
+      count: favs.length,
+      gradient: 'linear-gradient(135deg, rgba(109, 40, 217, 0.72) 0%, rgba(190, 24, 93, 0.52) 100%)',
+      action: () => emit('switch-tab', 'favorites'),
+    },
+  ]
+})
+
+const filteredItems = computed(() => {
+  let list = props.items
+  if (props.mode === 'favorites' || (props.mode === 'library' && props.shelfSubTab === 'favorites')) {
+    list = list.filter((it) => it.favorite)
+  }
+  if (props.mode === 'library' && props.shelfSubTab === 'continue') {
+    const cwSet = new Set(props.continueWatching.map((c) => c.item.id))
+    list = list.filter((it) => cwSet.has(it.id))
+  }
+  if (props.actorFilter) {
+    const target = props.actorFilter
+    list = list.filter((it) => (it.actors || []).some((a) => a.name === target))
+  }
+  if (selectedMediaType.value) {
+    list = list.filter((it) => it.mediaType === selectedMediaType.value)
+  }
+  if (selectedGenre.value) {
+    list = list.filter((it) => (it.genres || []).includes(selectedGenre.value!))
+  }
+  if (selectedYear.value) {
+    list = list.filter((it) => it.year === selectedYear.value)
+  }
+  if (props.keyword.trim()) {
+    list = list.filter((it) => matchMediaItem(it, props.keyword))
+  }
+
+  const dir = sortAsc.value ? 1 : -1
+  return [...list].sort((a, b) => {
+    if (sortBy.value === 'rating') return ((a.rating || 0) - (b.rating || 0)) * dir
+    if (sortBy.value === 'year') return ((a.year || 0) - (b.year || 0)) * dir
+    if (sortBy.value === 'title') return a.title.localeCompare(b.title, 'zh-CN') * (sortAsc.value ? 1 : -1)
+    return ((a.updatedAt || 0) - (b.updatedAt || 0)) * dir
+  })
+})
+
+const effectiveGroupByCollection = computed(
+  () => groupByCollection.value || (props.mode === 'library' && props.shelfSubTab === 'collections'),
+)
+
+const collectionGroups = computed(() => {
+  const map = new Map<string, MediaItem[]>()
+  for (const it of filteredItems.value) {
+    const key = it.collection || '独立作品'
+    if (!map.has(key)) map.set(key, [])
+    map.get(key)!.push(it)
+  }
+  return Array.from(map.entries()).sort((a, b) => {
+    if (a[0] === '独立作品') return 1
+    if (b[0] === '独立作品') return -1
+    return b[1].length - a[1].length
+  })
+})
+
+const heroCandidates = computed(() => {
+  const withBackdrop = filteredItems.value.filter((it) => it.backdropUrl || it.posterUrl)
+  return withBackdrop.slice(0, 8)
+})
+
+const currentHero = computed(() => heroCandidates.value[activeSlide.value] ?? null)
+
+watch(
+  currentHero,
+  (hero) => {
+    applyMonetFromUrl(hero?.backdropUrl || hero?.posterUrl)
+  },
+  { immediate: true },
+)
+
+watch(heroCandidates, (list) => {
+  if (activeSlide.value >= list.length) activeSlide.value = 0
+})
+
+function stepHero(delta: number) {
+  const len = heroCandidates.value.length
+  if (len <= 1) return
+  activeSlide.value = (activeSlide.value + delta + len) % len
+}
+</script>
+
+<template>
+  <div ref="pageScrollRef" class="home-page">
+    <!-- 演职员反查提示条 -->
+    <div v-if="actorFilter" class="actor-filter-bar">
+      <span>正在筛选演职员 / 声优相关作品：</span>
+      <NTag type="info" round closable @close="emit('clear-actor')">{{ actorFilter }}</NTag>
+    </div>
+
+    <!-- 空状态 -->
+    <section v-if="!loading && filteredItems.length === 0" class="empty-stage">
+      <div class="empty-card">
+        <div class="empty-kicker">ANIKINO CINEMA</div>
+        <h2>{{ mode === 'favorites' ? '还没有收藏的作品' : '开启你的沉浸式影院' }}</h2>
+        <p>
+          {{
+            mode === 'favorites'
+              ? '在任意作品详情页点击收藏按钮，即可将喜爱的番剧与电影加入此处。'
+              : keyword || selectedGenre || selectedYear || actorFilter
+                ? '没有符合当前搜索或筛选条件的作品，试试清除筛选条件。'
+                : '添加本地刮削目录（支持 tvshow.nfo / movie.nfo 与外挂字幕）或接入 Emby / Jellyfin / Plex 播放源，立即构建剧场海报墙。'
+          }}
+        </p>
+        <NButton v-if="mode !== 'favorites' && !keyword && !actorFilter" type="primary" size="large" round @click="emit('add-source')">
+          <template #icon>
+            <NIcon><AddOutline /></NIcon>
+          </template>
+          添加播放源
+        </NButton>
+      </div>
+    </section>
+
+    <template v-else>
+      <!-- 首页专属：全屏 100vh 移轴景深 Hero Banner（延伸至继续观看背后，彻底零交界线） -->
+      <section
+        v-if="mode === 'home' && currentHero && !keyword && !actorFilter"
+        class="hero-stage"
+        :class="isDark ? 'is-dark' : 'is-light'"
+      >
+        <img
+          class="hero-backdrop"
+          :src="currentHero.backdropUrl || currentHero.posterUrl"
+          :alt="currentHero.title"
+        />
+        <div class="hero-scrim" />
+
+        <button v-if="heroCandidates.length > 1" type="button" class="hero-arrow left" @click="stepHero(-1)">
+          <NIcon :size="20"><ChevronBackOutline /></NIcon>
+        </button>
+        <button v-if="heroCandidates.length > 1" type="button" class="hero-arrow right" @click="stepHero(1)">
+          <NIcon :size="20"><ChevronForwardOutline /></NIcon>
+        </button>
+
+        <div class="hero-content">
+          <img v-if="currentHero.logoUrl" class="hero-logo" :src="currentHero.logoUrl" :alt="currentHero.title" />
+          <h1 v-else class="hero-title">{{ currentHero.title }}</h1>
+
+          <div class="hero-meta">
+            <span v-if="currentHero.year">{{ currentHero.year }}</span>
+            <span v-if="currentHero.rating > 0" class="hero-rating">
+              <NIcon :size="14" color="#f59e0b"><Star /></NIcon>
+              {{ currentHero.rating.toFixed(1) }}
+            </span>
+            <span v-if="currentHero.genres.length">{{ currentHero.genres.slice(0, 3).join(' · ') }}</span>
+            <span v-if="currentHero.episodeCount > 0">{{ currentHero.episodeCount }} 集</span>
+          </div>
+
+          <p v-if="currentHero.plot" class="hero-plot">{{ currentHero.plot }}</p>
+
+          <div class="hero-actions">
+            <button type="button" class="hero-play-btn" @click="emit('open-detail', currentHero.sourceId, currentHero.id)">
+              <NIcon :size="18"><PlayOutline /></NIcon>
+              进入剧场详情
+            </button>
+          </div>
+        </div>
+
+        <!-- 轮播横条指示器：居中位于 Hero 最底部 -->
+        <div v-if="heroCandidates.length > 1" class="hero-dots-center">
+          <button
+            v-for="(item, idx) in heroCandidates"
+            :key="item.id"
+            type="button"
+            class="hero-dot"
+            :class="{ active: idx === activeSlide }"
+            @click="activeSlide = idx"
+          />
+        </div>
+      </section>
+
+      <!-- 首屏第一行：紧贴 Hero 下方的「继续观看」一列 16:9 横图卡片 -->
+      <section
+        v-if="mode === 'home' && continueWatching.length > 0 && !keyword && !actorFilter"
+        class="shelf-section continue-first-shelf"
+      >
+        <div class="section-head">
+          <h3>继续观看</h3>
+        </div>
+        <HorizontalShelf :item-count="continueWatching.length">
+          <article
+            v-for="cw in continueWatching"
+            :key="cw.historyId"
+            class="continue-card"
+            @click="emit('open-detail', cw.item.sourceId, cw.item.id)"
+            @contextmenu.prevent="openCoverMenu($event, cw.item, cw.episodeId)"
+          >
+            <div class="continue-thumb">
+              <img
+                v-if="cw.item.backdropUrl || cw.item.posterUrl"
+                :src="cw.item.backdropUrl || cw.item.posterUrl"
+                :alt="cw.item.title"
+                loading="lazy"
+              />
+              <span v-if="cw.completed" class="cw-done-badge" title="已看完">
+                <NIcon :size="11"><CheckmarkOutline /></NIcon>
+              </span>
+              <button
+                v-if="cw.episodeId"
+                type="button"
+                class="continue-play-btn"
+                title="继续播放"
+                @click.stop="emit('quick-play', cw.item.sourceId, cw.item.id, cw.episodeId)"
+              >
+                <NIcon :size="15"><PlayOutline /></NIcon>
+              </button>
+              <div v-if="cw.progressPct > 0 && !cw.completed" class="continue-bar">
+                <NProgress type="line" :percentage="cw.progressPct" :show-indicator="false" :height="3" />
+              </div>
+            </div>
+            <div class="continue-info">
+              <div class="cw-title" :title="cw.item.title">{{ cw.item.title }}</div>
+            </div>
+          </article>
+        </HorizontalShelf>
+      </section>
+
+      <!-- 首页第二行：「我的媒体」真实媒体库横向封面卡片 -->
+      <section v-if="mode === 'home' && shelves.length > 0 && !keyword && !actorFilter" class="shelf-section">
+        <div class="section-head">
+          <h3>我的媒体</h3>
+        </div>
+        <HorizontalShelf :item-count="shelves.length">
+          <article
+            v-for="sh in shelves"
+            :key="sh.id"
+            class="view-cover-card"
+            @click="emit('open-shelf', sh)"
+          >
+            <div class="view-cover-thumb">
+              <img v-if="sh.coverUrl" :src="sh.coverUrl" :alt="sh.title" loading="lazy" />
+              <div v-else class="view-cover-fallback">{{ sh.title }}</div>
+            </div>
+            <div class="view-cover-title">{{ sh.title }}</div>
+          </article>
+        </HorizontalShelf>
+      </section>
+
+      <!-- 首页下方：按每个媒体库分排的 Full-Bleed 横向竖版海报行（电影 > / 番剧 > / 动画电影 >） -->
+      <template v-if="mode === 'home' && shelves.length > 0 && !keyword && !actorFilter">
+        <section v-for="sh in shelves" :key="'row-' + sh.id" class="shelf-section poster-shelf-section">
+          <div class="section-head clickable" @click="emit('open-shelf', sh)">
+            <h3>
+              {{ sh.title }}
+              <NIcon :size="14" class="head-chevron"><ChevronForwardOutline /></NIcon>
+            </h3>
+          </div>
+          <HorizontalShelf :item-count="sh.items.length">
+            <article
+              v-for="item in sh.items"
+              :key="item.id"
+              class="shelf-poster-card"
+              @click="emit('open-detail', item.sourceId, item.id)"
+              @contextmenu.prevent="openCoverMenu($event, item)"
+            >
+              <div class="shelf-poster-frame">
+                <img
+                  v-if="item.posterUrl || item.backdropUrl"
+                  :src="item.posterUrl || item.backdropUrl"
+                  :alt="item.title"
+                  loading="lazy"
+                />
+                <div v-else class="poster-fallback">{{ item.title.slice(0, 2) }}</div>
+
+                <span v-if="item.played" class="poster-played-badge" title="已看">
+                  <NIcon :size="11"><CheckmarkOutline /></NIcon>
+                </span>
+                <span v-else-if="item.mediaType === 'series' && item.episodeCount > 0" class="poster-circle-badge">
+                  {{ item.episodeCount }}
+                </span>
+              </div>
+              <div class="shelf-poster-info">
+                <div class="shelf-poster-title" :title="item.title">{{ item.title }}</div>
+                <div class="shelf-poster-year">{{ item.year || '' }}</div>
+              </div>
+            </article>
+          </HorizontalShelf>
+        </section>
+      </template>
+
+      <!-- 二级媒体库次级工具栏（左排序胶囊 + 右密度/筛选/随机/总数，完全对齐参考图） -->
+      <section v-if="mode === 'library'" class="lib-toolbar">
+        <div class="lib-toolbar-left">
+          <div class="sort-capsule">
+            <NDropdown
+              trigger="click"
+              :options="sortDropdownOptions"
+              @select="(k: any) => (sortBy = k)"
+            >
+              <button type="button" class="sort-trigger">
+                <NIcon :size="14"><ReorderThreeOutline /></NIcon>
+                <span>{{ currentSortLabel }}</span>
+              </button>
+            </NDropdown>
+            <button
+              type="button"
+              class="sort-dir-btn"
+              :title="sortAsc ? '升序' : '降序'"
+              @click="sortAsc = !sortAsc"
+            >
+              <NIcon :size="13">
+                <ArrowUpOutline v-if="sortAsc" />
+                <ArrowDownOutline v-else />
+              </NIcon>
+            </button>
+          </div>
+        </div>
+
+        <div class="lib-toolbar-right">
+          <button
+            type="button"
+            class="lib-icon-btn"
+            :class="{ active: denseGrid }"
+            title="切换海报网格密度"
+            @click="denseGrid = !denseGrid"
+          >
+            <NIcon :size="15"><GridOutline /></NIcon>
+          </button>
+
+          <NPopover trigger="click" placement="bottom-end">
+            <template #trigger>
+              <button
+                type="button"
+                class="lib-icon-btn"
+                :class="{ active: !!selectedGenre || !!selectedYear }"
+                title="按类型与年份筛选"
+              >
+                <NIcon :size="15"><FunnelOutline /></NIcon>
+              </button>
+            </template>
+            <div class="filter-popover">
+              <div class="filter-pop-row">
+                <span>类型</span>
+                <NSelect
+                  v-model:value="selectedGenre"
+                  size="small"
+                  clearable
+                  placeholder="全部类型"
+                  :options="genreOptions"
+                  style="width: 150px"
+                />
+              </div>
+              <div class="filter-pop-row">
+                <span>年份</span>
+                <NSelect
+                  v-model:value="selectedYear"
+                  size="small"
+                  clearable
+                  placeholder="全部年份"
+                  :options="yearOptions"
+                  style="width: 150px"
+                />
+              </div>
+              <NButton
+                v-if="selectedGenre || selectedYear"
+                size="tiny"
+                quaternary
+                block
+                @click="selectedGenre = null; selectedYear = null"
+              >
+                重置筛选
+              </NButton>
+            </div>
+          </NPopover>
+
+          <button
+            type="button"
+            class="lib-icon-btn"
+            title="随机一部"
+            @click="pickRandomItem"
+          >
+            <NIcon :size="15"><ShuffleOutline /></NIcon>
+          </button>
+
+          <span v-if="loading" class="lib-loading-badge">
+            <span class="lib-loading-dot" />
+            {{ filteredItems.length > 0 ? '刷新中' : '加载中' }}
+          </span>
+          <span v-else class="lib-count-text">{{ filteredItems.length }} 项目</span>
+        </div>
+      </section>
+
+      <!-- 二级媒体库顶部极细加载流光条 -->
+      <div v-if="mode === 'library' && loading" class="lib-progress-bar" aria-hidden="true">
+        <div class="lib-progress-runner" />
+      </div>
+
+      <!-- 类型子视角：快捷类型胶囊筛选条 -->
+      <section v-if="mode === 'library' && shelfSubTab === 'genres'" class="genre-chips-bar">
+        <button
+          type="button"
+          class="genre-chip"
+          :class="{ active: !selectedGenre }"
+          @click="selectedGenre = null"
+        >
+          全部类型
+        </button>
+        <button
+          v-for="g in genreOptions"
+          :key="g.value"
+          type="button"
+          class="genre-chip"
+          :class="{ active: selectedGenre === g.value }"
+          @click="selectedGenre = selectedGenre === g.value ? null : g.value"
+        >
+          {{ g.label }}
+        </button>
+      </section>
+
+      <!-- 合集分组视图 -->
+      <template v-if="mode === 'library' && effectiveGroupByCollection">
+        <section v-for="[groupName, groupItems] in collectionGroups" :key="groupName" class="library-section">
+          <div class="section-head">
+            <h3>{{ groupName }}</h3>
+            <span class="section-count">{{ groupItems.length }} 项目</span>
+          </div>
+          <div class="poster-grid" :class="{ dense: denseGrid }">
+            <article
+              v-for="item in groupItems"
+              :key="item.id"
+              class="poster-card"
+              @click="emit('open-detail', item.sourceId, item.id)"
+              @contextmenu.prevent="openCoverMenu($event, item)"
+            >
+              <div class="poster-frame">
+                <img v-if="item.posterUrl || item.backdropUrl" :src="item.posterUrl || item.backdropUrl" :alt="item.title" loading="lazy" />
+                <div v-else class="poster-fallback">{{ item.title.slice(0, 2) }}</div>
+                <span v-if="item.played" class="poster-played-badge" title="已看">
+                  <NIcon :size="11"><CheckmarkOutline /></NIcon>
+                </span>
+                <span v-else-if="item.mediaType === 'series' && item.episodeCount > 0" class="poster-circle-badge">
+                  {{ item.episodeCount }}
+                </span>
+              </div>
+              <div class="poster-info">
+                <div class="poster-title-2line" :title="item.title">{{ item.title }}</div>
+                <div class="poster-sub">{{ item.year || '' }}</div>
+              </div>
+            </article>
+          </div>
+        </section>
+      </template>
+
+      <!-- 标准海报墙（二级媒体库 / 收藏 / 搜索结果，或无货架时兜底） -->
+      <section
+        v-else-if="mode !== 'home' || shelves.length === 0 || keyword || actorFilter"
+        class="library-section"
+        :class="{ 'top-safe': mode !== 'library' && !actorFilter }"
+      >
+        <div v-if="mode !== 'library'" class="section-head">
+          <h3>{{ mode === 'favorites' ? '我的收藏' : '全部作品' }}</h3>
+          <span class="section-count">{{ filteredItems.length }} 项目</span>
+        </div>
+
+        <div v-if="loading && filteredItems.length === 0" class="poster-grid" :class="{ dense: mode === 'library' && denseGrid }">
+          <div
+            v-for="n in 24"
+            :key="n"
+            class="poster-card poster-sk-card"
+            :style="{ animationDelay: `${(n % 8) * 45}ms` }"
+          >
+            <div class="poster-frame poster-sk-frame" />
+            <div class="poster-info">
+              <div class="poster-sk-line title" />
+              <div class="poster-sk-line sub" />
+            </div>
+          </div>
+        </div>
+
+        <div v-else class="poster-grid poster-grid-ready" :class="{ dense: mode === 'library' && denseGrid }">
+          <article
+            v-for="item in filteredItems"
+            :key="item.id"
+            class="poster-card"
+            @click="emit('open-detail', item.sourceId, item.id)"
+            @contextmenu.prevent="openCoverMenu($event, item)"
+          >
+            <div class="poster-frame">
+              <img
+                v-if="item.posterUrl || item.backdropUrl"
+                :src="item.posterUrl || item.backdropUrl"
+                :alt="item.title"
+                loading="lazy"
+              />
+              <div v-else class="poster-fallback">{{ item.title.slice(0, 2) }}</div>
+
+              <span v-if="item.played" class="poster-played-badge" title="已看">
+                <NIcon :size="11"><CheckmarkOutline /></NIcon>
+              </span>
+              <span v-else-if="item.mediaType === 'series' && item.episodeCount > 0" class="poster-circle-badge">
+                {{ item.episodeCount }}
+              </span>
+            </div>
+
+            <div class="poster-info">
+              <div class="poster-title-2line" :title="item.title">{{ item.title }}</div>
+              <div class="poster-sub">{{ item.year || '' }}</div>
+            </div>
+          </article>
+        </div>
+      </section>
+    </template>
+
+    <!-- 封面毛玻璃右键菜单 -->
+    <ContextMenu
+      v-model:show="ctxMenuShow"
+      :x="ctxMenuX"
+      :y="ctxMenuY"
+      :title="ctxMenuTarget?.item.title"
+      :subtitle="ctxMenuSubtitle"
+      :items="ctxMenuItems"
+      @select="handleCoverMenuSelect"
+    />
+  </div>
+</template>
+
+<style scoped>
+.home-page {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior-y: none;
+  scrollbar-width: none;
+}
+
+.home-page::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+.floating-topbar {
+  position: fixed;
+  top: 0;
+  left: var(--active-sidebar-width);
+  right: 0;
+  z-index: 35;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: calc(14px + var(--desktop-titlebar-height) * 0.2) 32px 14px;
+  background: linear-gradient(180deg, rgba(11, 14, 20, 0.42) 0%, transparent 100%);
+  pointer-events: none;
+  transition: left 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.floating-topbar > * {
+  pointer-events: auto;
+}
+
+.topbar-title {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.search-capsule {
+  width: min(296px, 42vw);
+  height: 36px;
+  padding: 0 10px 0 13px;
+  border-radius: 999px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: color-mix(in srgb, var(--bg-canvas) 36%, rgba(15, 23, 42, 0.24));
+  backdrop-filter: blur(22px) saturate(160%);
+  -webkit-backdrop-filter: blur(22px) saturate(160%);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.14);
+  transition: width 0.24s cubic-bezier(0.22, 1, 0.36, 1), background 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.search-capsule:hover {
+  background: color-mix(in srgb, var(--bg-canvas) 44%, rgba(15, 23, 42, 0.3));
+  border-color: rgba(255, 255, 255, 0.28);
+}
+
+.search-capsule.focused {
+  width: min(368px, 48vw);
+  background: color-mix(in srgb, var(--bg-canvas) 76%, rgba(15, 23, 42, 0.22));
+  border-color: rgba(var(--monet-rgb), 0.65);
+  box-shadow: 0 0 0 3px rgba(var(--monet-rgb), 0.18), 0 10px 28px rgba(0, 0, 0, 0.2);
+}
+
+.search-icon {
+  color: rgba(255, 255, 255, 0.78);
+  flex-shrink: 0;
+  transition: color 0.18s ease;
+}
+
+.search-capsule.focused .search-icon {
+  color: var(--accent);
+}
+
+.search-native-input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: #f8fafc;
+  font-size: 13px;
+  font-family: inherit;
+}
+
+.search-native-input::placeholder {
+  color: rgba(241, 245, 249, 0.68);
+}
+
+.search-capsule.focused .search-native-input {
+  color: var(--ink-primary);
+}
+
+.search-capsule.focused .search-native-input::placeholder {
+  color: var(--ink-muted);
+}
+
+.search-clear-btn {
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  border: none;
+  background: rgba(148, 163, 184, 0.26);
+  color: var(--ink-primary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.search-clear-btn:hover {
+  background: rgba(148, 163, 184, 0.42);
+}
+
+.search-kbd {
+  padding: 2px 6px;
+  border-radius: 6px;
+  font-size: 10.5px;
+  font-family: inherit;
+  font-weight: 600;
+  color: rgba(241, 245, 249, 0.72);
+  background: rgba(255, 255, 255, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  flex-shrink: 0;
+  user-select: none;
+}
+
+.search-capsule.focused .search-kbd {
+  color: var(--ink-muted);
+  background: var(--bg-nav-hover);
+  border-color: var(--border-subtle);
+}
+
+.circle-action {
+  width: 34px;
+  height: 34px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-glass-pill);
+  backdrop-filter: blur(14px);
+  color: var(--ink-primary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.actor-filter-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 72px 36px 12px;
+  font-size: 13px;
+  color: var(--ink-secondary);
+}
+
+.filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 72px 36px 10px;
+}
+
+.empty-stage {
+  min-height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 36px;
+}
+
+.empty-card {
+  max-width: 480px;
+  text-align: center;
+  padding: 40px 34px;
+  border-radius: 22px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  backdrop-filter: blur(20px);
+}
+
+.empty-kicker {
+  font-size: 11px;
+  letter-spacing: 0.24em;
+  color: var(--accent);
+  font-weight: 700;
+  margin-bottom: 10px;
+}
+
+.empty-card h2 {
+  margin: 0 0 12px;
+  font-size: 22px;
+  font-weight: 700;
+}
+
+.empty-card p {
+  margin: 0 0 24px;
+  font-size: 13.5px;
+  line-height: 1.7;
+  color: var(--ink-secondary);
+}
+
+.hero-stage {
+  position: relative;
+  /* 直接铺满整屏 100vh，延伸到下方「继续观看」背后，彻底消除截断边界 */
+  height: 100vh;
+  min-height: 620px;
+  max-height: 980px;
+  overflow: hidden;
+  display: flex;
+  align-items: flex-end;
+}
+
+.hero-backdrop {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 20%;
+  /* 长达半屏的超平缓羽化，与底层同构图模糊背景自然融为一体 */
+  -webkit-mask-image: linear-gradient(
+    180deg,
+    #000 0%,
+    #000 38%,
+    rgba(0, 0, 0, 0.82) 54%,
+    rgba(0, 0, 0, 0.46) 70%,
+    rgba(0, 0, 0, 0.14) 86%,
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    180deg,
+    #000 0%,
+    #000 38%,
+    rgba(0, 0, 0, 0.82) 54%,
+    rgba(0, 0, 0, 0.46) 70%,
+    rgba(0, 0, 0, 0.14) 86%,
+    transparent 100%
+  );
+}
+
+/* 深色模式：柔和深炭雾化；浅色模式：彻底去掉黑色暗角，改用柔和亮白雾化 */
+.hero-scrim {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  transition: background 0.4s ease;
+}
+
+.hero-stage.is-dark .hero-scrim {
+  background:
+    linear-gradient(
+      180deg,
+      rgba(10, 13, 19, 0.2) 0%,
+      transparent 34%,
+      rgba(10, 13, 19, 0.28) 66%,
+      transparent 100%
+    ),
+    radial-gradient(
+      ellipse 68% 60% at 18% 64%,
+      rgba(10, 13, 19, 0.48) 0%,
+      rgba(10, 13, 19, 0.16) 54%,
+      transparent 82%
+    );
+}
+
+.hero-stage.is-light .hero-scrim {
+  background:
+    linear-gradient(
+      180deg,
+      rgba(255, 255, 255, 0.12) 0%,
+      transparent 32%,
+      rgba(250, 252, 255, 0.46) 66%,
+      transparent 100%
+    ),
+    radial-gradient(
+      ellipse 66% 58% at 18% 64%,
+      rgba(250, 252, 255, 0.62) 0%,
+      rgba(250, 252, 255, 0.24) 52%,
+      transparent 80%
+    );
+}
+
+.hero-arrow {
+  position: absolute;
+  top: 40%;
+  transform: translateY(-50%);
+  z-index: 6;
+  width: 38px;
+  height: 38px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(15, 23, 42, 0.36);
+  backdrop-filter: blur(12px);
+  color: #fff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.2s ease, background 0.2s ease;
+}
+
+.hero-stage:hover .hero-arrow {
+  opacity: 0.9;
+}
+
+.hero-arrow:hover {
+  background: rgba(15, 23, 42, 0.65);
+}
+
+.hero-arrow.left { left: 20px; }
+.hero-arrow.right { right: 20px; }
+
+.hero-content {
+  position: relative;
+  z-index: 3;
+  width: 100%;
+  /* 预留底部空间给浮在雾化区上的「继续观看」行与轮播横条 */
+  padding: 0 42px 262px;
+  max-width: 780px;
+  color: #f8fafc;
+}
+
+.hero-stage.is-light .hero-content {
+  color: #1e293b;
+}
+
+.hero-logo {
+  max-width: 320px;
+  max-height: 92px;
+  object-fit: contain;
+  margin-bottom: 14px;
+  filter: drop-shadow(0 6px 18px rgba(0, 0, 0, 0.28));
+}
+
+.hero-title {
+  margin: 0 0 12px;
+  font-size: 32px;
+  font-weight: 800;
+  text-shadow: 0 4px 20px rgba(0, 0, 0, 0.45);
+}
+
+.hero-stage.is-light .hero-title {
+  color: #0f172a;
+  text-shadow: 0 2px 14px rgba(255, 255, 255, 0.7);
+}
+
+.hero-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  font-size: 13px;
+  color: rgba(241, 245, 249, 0.9);
+  margin-bottom: 10px;
+}
+
+.hero-stage.is-light .hero-meta {
+  color: #334155;
+  font-weight: 500;
+}
+
+.hero-rating {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 600;
+}
+
+.hero-plot {
+  margin: 0 0 18px;
+  font-size: 13.5px;
+  line-height: 1.65;
+  color: rgba(226, 232, 240, 0.88);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.hero-stage.is-light .hero-plot {
+  color: #334155;
+}
+
+.hero-play-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 22px;
+  border-radius: 12px;
+  border: none;
+  background: #ffffff;
+  color: #0f172a;
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
+}
+
+.hero-stage.is-light .hero-play-btn {
+  background: rgba(15, 23, 42, 0.86);
+  color: #ffffff;
+  box-shadow: 0 8px 22px rgba(15, 23, 42, 0.16);
+}
+
+.hero-dots-center {
+  position: absolute;
+  left: 50%;
+  bottom: 224px;
+  transform: translateX(-50%);
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.hero-dot {
+  width: 14px;
+  height: 3px;
+  border-radius: 999px;
+  border: none;
+  padding: 0;
+  background: rgba(255, 255, 255, 0.36);
+  cursor: pointer;
+  transition: all 0.22s ease;
+}
+
+.hero-dot.active {
+  width: 24px;
+  background: #ffffff;
+}
+
+.hero-stage.is-light .hero-dot {
+  background: rgba(15, 23, 42, 0.22);
+}
+
+.hero-stage.is-light .hero-dot.active {
+  background: rgba(15, 23, 42, 0.78);
+}
+
+.shelf-section,
+.library-section {
+  position: relative;
+  z-index: 5;
+  padding: 18px 42px 26px;
+}
+
+.library-section.top-safe {
+  padding-top: 76px;
+}
+
+.hero-overlap-shelf {
+  margin-top: -66px;
+}
+
+.section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  margin-bottom: 14px;
+}
+
+.section-head h3 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 700;
+}
+
+.section-count {
+  font-size: 12.5px;
+  color: var(--ink-muted);
+}
+
+.media-cat-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  gap: 14px;
+}
+
+.media-cat-card {
+  position: relative;
+  height: 106px;
+  border-radius: 16px;
+  padding: 16px 18px;
+  color: #ffffff;
+  cursor: pointer;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  backdrop-filter: blur(18px);
+  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.26);
+  transition: transform 0.2s ease, box-shadow 0.2s ease;
+}
+
+.media-cat-card:hover {
+  transform: translateY(-3px);
+  box-shadow: 0 16px 34px rgba(0, 0, 0, 0.28);
+}
+
+.cat-title {
+  font-size: 17px;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+}
+
+.cat-sub {
+  font-size: 10px;
+  letter-spacing: 0.18em;
+  opacity: 0.8;
+  margin-top: 2px;
+}
+
+.cat-count {
+  position: absolute;
+  top: 12px;
+  right: 16px;
+  font-size: 26px;
+  font-weight: 800;
+  opacity: 0.26;
+}
+
+.continue-first-shelf {
+  /* 直接浮在 100vh 清晰剧照最底部的雾化区之上，与剧照彻底无缝 */
+  margin-top: -210px;
+  padding-top: 8px;
+  padding-bottom: 18px;
+}
+
+.continue-row-wrap {
+  position: relative;
+  /* Full-bleed：左右突破父级 42px 内边距直达窗口边缘 */
+  margin: 0 -42px;
+}
+
+.continue-row-wrap.fade-right .continue-row {
+  -webkit-mask-image: linear-gradient(90deg, #000 0%, #000 calc(100% - 76px), transparent 100%);
+  mask-image: linear-gradient(90deg, #000 0%, #000 calc(100% - 76px), transparent 100%);
+}
+
+.continue-row-wrap.fade-left.fade-right .continue-row {
+  -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 56px, #000 calc(100% - 76px), transparent 100%);
+  mask-image: linear-gradient(90deg, transparent 0%, #000 56px, #000 calc(100% - 76px), transparent 100%);
+}
+
+.continue-row-wrap.fade-left:not(.fade-right) .continue-row {
+  -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 56px, #000 100%);
+  mask-image: linear-gradient(90deg, transparent 0%, #000 56px, #000 100%);
+}
+
+.continue-edge-blur {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 68px;
+  pointer-events: none;
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 100%);
+  mask-image: linear-gradient(90deg, transparent 0%, #000 100%);
+}
+
+.continue-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  overflow-x: auto;
+  padding: 0 42px 4px;
+  scrollbar-width: none;
+}
+
+.continue-row::-webkit-scrollbar {
+  display: none;
+}
+
+.poster-shelf-section {
+  padding-top: 8px;
+  padding-bottom: 18px;
+}
+
+.section-head.clickable {
+  cursor: pointer;
+}
+
+.section-head h3 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.head-chevron {
+  opacity: 0.6;
+  transition: transform 0.16s ease, opacity 0.16s ease;
+}
+
+.section-head.clickable:hover .head-chevron {
+  opacity: 1;
+  transform: translateX(3px);
+}
+
+/* 「我的媒体」真实媒体库横图卡片 */
+.view-cover-card {
+  flex: 0 0 218px;
+  width: 218px;
+  max-width: 218px;
+  min-width: 0;
+  cursor: pointer;
+  transition: transform 0.18s ease;
+}
+
+.view-cover-card:hover {
+  transform: translateY(-3px);
+}
+
+.view-cover-thumb {
+  width: 218px;
+  height: 123px;
+  border-radius: 10px;
+  overflow: hidden;
+  background: linear-gradient(135deg, rgba(99, 102, 241, 0.32), rgba(15, 23, 42, 0.72));
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.22);
+}
+
+.view-cover-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.view-cover-fallback {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 18px;
+  font-weight: 800;
+  color: #ffffff;
+}
+
+.view-cover-title {
+  margin-top: 7px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 首页横向 2:3 竖版海报卡（锁死尺寸 + 右上角白色圆形集数气泡） */
+.shelf-poster-card {
+  flex: 0 0 148px;
+  width: 148px;
+  max-width: 148px;
+  min-width: 0;
+  cursor: pointer;
+  transition: transform 0.18s ease;
+}
+
+.shelf-poster-card:hover {
+  transform: translateY(-4px);
+}
+
+.shelf-poster-frame {
+  position: relative;
+  width: 148px;
+  height: 222px;
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--bg-surface);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.22);
+}
+
+.shelf-poster-frame img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  transition: transform 0.3s ease;
+}
+
+.shelf-poster-card:hover .shelf-poster-frame img {
+  transform: scale(1.04);
+}
+
+.poster-circle-badge {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.94);
+  color: #0f172a;
+  font-size: 11px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);
+}
+
+.shelf-poster-info {
+  padding: 8px 2px 0;
+}
+
+.shelf-poster-title {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.shelf-poster-year {
+  margin-top: 2px;
+  font-size: 11.5px;
+  color: var(--ink-muted);
+}
+
+.continue-card {
+  flex: 0 0 218px;
+  width: 218px;
+  max-width: 218px;
+  min-width: 0;
+  cursor: pointer;
+  transition: transform 0.18s ease;
+}
+
+.continue-card:hover {
+  transform: translateY(-3px);
+}
+
+.continue-thumb {
+  position: relative;
+  width: 218px;
+  height: 123px;
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--bg-surface);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.22);
+}
+
+.continue-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  transition: transform 0.28s ease;
+}
+
+.continue-card:hover .continue-thumb img {
+  transform: scale(1.04);
+}
+
+.cw-done-badge {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.92);
+  color: #0f172a;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
+}
+
+.continue-play-btn {
+  position: absolute;
+  right: 8px;
+  bottom: 10px;
+  width: 32px;
+  height: 32px;
+  border-radius: 999px;
+  border: none;
+  background: rgba(255, 255, 255, 0.92);
+  color: #0f172a;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.35);
+  transition: opacity 0.18s ease, transform 0.18s ease;
+}
+
+.continue-card:hover .continue-play-btn {
+  opacity: 1;
+}
+
+.continue-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+}
+
+.continue-info {
+  padding: 7px 2px 0;
+}
+
+.cw-title {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lib-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 66px 32px 10px;
+}
+
+.lib-toolbar-left,
+.lib-toolbar-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.sort-capsule {
+  display: inline-flex;
+  align-items: center;
+  height: 30px;
+  border-radius: 999px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  padding: 0 4px 0 10px;
+}
+
+.sort-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: none;
+  background: transparent;
+  color: var(--ink-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.sort-dir-btn {
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  border: none;
+  background: transparent;
+  color: var(--ink-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.sort-dir-btn:hover {
+  color: var(--ink-primary);
+}
+
+.lib-icon-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  border: none;
+  background: transparent;
+  color: var(--ink-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: all 0.16s ease;
+}
+
+.lib-icon-btn:hover,
+.lib-icon-btn.active {
+  color: var(--ink-primary);
+  background: var(--bg-nav-hover);
+}
+
+.lib-count-text {
+  margin-left: 6px;
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.lib-loading-badge {
+  margin-left: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--accent);
+}
+
+.lib-loading-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--accent);
+  animation: pulse-dot 1.1s ease-in-out infinite;
+}
+
+.lib-progress-bar {
+  position: relative;
+  height: 2px;
+  margin: 0 32px 6px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--border-subtle);
+}
+
+.lib-progress-runner {
+  position: absolute;
+  inset: 0;
+  width: 36%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, transparent, var(--accent), transparent);
+  animation: progress-slide 1.25s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.poster-sk-card {
+  pointer-events: none;
+  animation: sk-fade-in 0.24s ease both;
+}
+
+.poster-sk-frame {
+  position: relative;
+  aspect-ratio: 2 / 3;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  box-shadow: none;
+  overflow: hidden;
+}
+
+.poster-sk-frame::after,
+.poster-sk-line::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    color-mix(in srgb, var(--ink-primary) 7%, transparent) 50%,
+    transparent 100%
+  );
+  animation: sk-shimmer 1.5s ease-in-out infinite;
+}
+
+.poster-sk-line {
+  position: relative;
+  border-radius: 6px;
+  background: var(--bg-surface);
+  overflow: hidden;
+}
+
+.poster-sk-line.title {
+  height: 13px;
+  width: 78%;
+}
+
+.poster-sk-line.sub {
+  margin-top: 6px;
+  height: 11px;
+  width: 36%;
+}
+
+.poster-grid-ready {
+  animation: sk-fade-in 0.2s ease;
+}
+
+@keyframes sk-shimmer {
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+@keyframes sk-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes pulse-dot {
+  0%,
+  100% {
+    opacity: 0.35;
+    transform: scale(0.85);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.15);
+  }
+}
+
+@keyframes progress-slide {
+  0% {
+    transform: translateX(-120%);
+  }
+  100% {
+    transform: translateX(320%);
+  }
+}
+
+.filter-popover {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 4px 2px;
+}
+
+.filter-pop-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12.5px;
+}
+
+.genre-chips-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 4px 32px 10px;
+}
+
+.genre-chip {
+  padding: 4px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--ink-secondary);
+  font-size: 12px;
+  cursor: pointer;
+  transition: all 0.16s ease;
+}
+
+.genre-chip.active {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.poster-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(154px, 1fr));
+  gap: 20px 16px;
+}
+
+.poster-grid.dense {
+  grid-template-columns: repeat(auto-fill, minmax(124px, 1fr));
+  gap: 18px 14px;
+}
+
+.poster-title-2line {
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.38;
+  color: var(--ink-primary);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.poster-card {
+  cursor: pointer;
+  transition: transform 0.2s ease;
+}
+
+.poster-card:hover {
+  transform: translateY(-4px);
+}
+
+.poster-frame {
+  position: relative;
+  aspect-ratio: 2 / 3;
+  border-radius: 13px;
+  overflow: hidden;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.16);
+}
+
+.poster-frame img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.poster-fallback {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 28px;
+  font-weight: 800;
+  color: var(--ink-muted);
+}
+
+.poster-score,
+.poster-ep-badge {
+  position: absolute;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #fff;
+  background: rgba(15, 23, 42, 0.72);
+  backdrop-filter: blur(8px);
+}
+
+.poster-score {
+  top: 8px;
+  left: 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.poster-ep-badge {
+  bottom: 8px;
+  right: 8px;
+}
+
+.poster-played-badge {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  width: 21px;
+  height: 21px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.94);
+  color: #111827;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+}
+
+.poster-info {
+  padding: 9px 2px 0;
+}
+
+.poster-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.poster-sub {
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--ink-muted);
+  display: flex;
+  gap: 5px;
+}
+</style>

@@ -1,0 +1,858 @@
+package emby
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/wushuo894/ani-kino/internal/model"
+)
+
+// ImageURLRewriter 将远端图片 URL 包装为本地磁盘缓存代理 URL。
+type ImageURLRewriter func(sourceID, rawURL string) string
+
+// Client 同时适配 Emby 与 Jellyfin REST API。
+type Client struct {
+	rewriteImg ImageURLRewriter
+}
+
+// NewClient 创建 Emby / Jellyfin 适配器客户端。
+func NewClient(rewriteImg ImageURLRewriter) *Client {
+	return &Client{rewriteImg: rewriteImg}
+}
+
+// BuildHTTPClient 构造支持自签名 HTTPS 放行与 HTTP/SOCKS5 代理的客户端。
+func BuildHTTPClient(src model.MediaSource) *http.Client {
+	tr := &http.Transport{
+		Proxy: http.ProxyFromEnvironment,
+		TLSClientConfig: &tls.Config{
+			InsecureSkipVerify: src.SkipTLSVerify, //nolint:gosec // 用户显式勾选允许内网自签名证书
+		},
+	}
+	if strings.TrimSpace(src.ProxyURL) != "" {
+		if parsed, err := url.Parse(strings.TrimSpace(src.ProxyURL)); err == nil {
+			tr.Proxy = http.ProxyURL(parsed)
+		}
+	}
+	return &http.Client{
+		Transport: tr,
+		Timeout:   20 * time.Second,
+	}
+}
+
+// Authenticate 执行登录或校验 API Key，补齐 Token 与 UserID。
+func (c *Client) Authenticate(ctx context.Context, src *model.MediaSource) error {
+	base := normalizeBaseURL(src.URL)
+	if base == "" {
+		return errors.New("服务器地址不能为空")
+	}
+	src.URL = base
+	httpClient := BuildHTTPClient(*src)
+
+	// 1. 若提供了用户名与密码且尚无 Token，走 AuthenticateByName 登录
+	if src.Token == "" && src.APIKey == "" && src.Username != "" {
+		payload := map[string]string{
+			"Username": src.Username,
+			"Pw":       src.Password,
+		}
+		body, _ := json.Marshal(payload)
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/Users/AuthenticateByName", bytes.NewReader(body))
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("User-Agent", model.UserAgent())
+		req.Header.Set("X-Emby-Authorization", authHeader(src.Type, ""))
+
+		resp, err := httpClient.Do(req)
+		if err != nil {
+			return fmt.Errorf("连接服务器失败：%w", err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode >= 400 {
+			msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+			return fmt.Errorf("登录失败（HTTP %d）：%s", resp.StatusCode, strings.TrimSpace(string(msg)))
+		}
+		var authResp struct {
+			AccessToken string `json:"AccessToken"`
+			User        struct {
+				ID              string `json:"Id"`
+				PrimaryImageTag string `json:"PrimaryImageTag"`
+			} `json:"User"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&authResp); err != nil {
+			return fmt.Errorf("解析登录响应失败：%w", err)
+		}
+		if authResp.AccessToken == "" {
+			return errors.New("服务器未返回有效 AccessToken")
+		}
+		src.Token = authResp.AccessToken
+		if authResp.User.ID != "" {
+			src.UserID = authResp.User.ID
+		}
+		src.AvatarTag = authResp.User.PrimaryImageTag
+		return nil
+	}
+
+	token := effectiveToken(*src)
+	if token == "" {
+		return errors.New("请提供用户名/密码或 API Key")
+	}
+
+	// 2. 校验服务器可达并补齐 UserID 与用户头像 Tag
+	if src.UserID == "" {
+		var users []struct {
+			ID              string `json:"Id"`
+			Name            string `json:"Name"`
+			PrimaryImageTag string `json:"PrimaryImageTag"`
+		}
+		if err := c.getJSON(ctx, httpClient, *src, "/Users", &users); err != nil {
+			return fmt.Errorf("校验服务器凭据失败：%w", err)
+		}
+		if len(users) == 0 {
+			return errors.New("未查询到可用用户")
+		}
+		picked := users[0]
+		if src.Username != "" {
+			for _, u := range users {
+				if strings.EqualFold(u.Name, src.Username) {
+					picked = u
+					break
+				}
+			}
+		}
+		src.UserID = picked.ID
+		src.AvatarTag = picked.PrimaryImageTag
+		return nil
+	}
+
+	var userInfo struct {
+		PrimaryImageTag string `json:"PrimaryImageTag"`
+	}
+	if err := c.getJSON(ctx, httpClient, *src, "/Users/"+url.PathEscape(src.UserID), &userInfo); err == nil {
+		src.AvatarTag = userInfo.PrimaryImageTag
+		return nil
+	}
+	var sysInfo map[string]any
+	return c.getJSON(ctx, httpClient, *src, "/System/Info/Public", &sysInfo)
+}
+
+// BuildAvatarURL 构造经本地磁盘缓存代理的 Emby / Jellyfin 用户头像 URL。
+func (c *Client) BuildAvatarURL(src model.MediaSource) string {
+	base := normalizeBaseURL(src.URL)
+	token := effectiveToken(src)
+	if base == "" || src.UserID == "" || token == "" {
+		return ""
+	}
+	raw := fmt.Sprintf("%s/Users/%s/Images/Primary?maxWidth=96&quality=90&api_key=%s",
+		base, url.PathEscape(src.UserID), url.QueryEscape(token))
+	if src.AvatarTag != "" {
+		raw += "&tag=" + url.QueryEscape(src.AvatarTag)
+	}
+	return c.wrapImage(src, raw)
+}
+
+// CountItems 极速查询 Emby / Jellyfin 中电影与剧集的总作品数（Limit=0 仅取 TotalRecordCount）。
+func (c *Client) CountItems(ctx context.Context, src model.MediaSource) (int, error) {
+	if err := c.ensureReady(ctx, &src); err != nil {
+		return 0, err
+	}
+	httpClient := BuildHTTPClient(src)
+	reqPath := fmt.Sprintf(
+		"/Users/%s/Items?IncludeItemTypes=Series,Movie&Recursive=true&Limit=0",
+		url.PathEscape(src.UserID),
+	)
+	var resp struct {
+		TotalRecordCount int `json:"TotalRecordCount"`
+	}
+	if err := c.getJSON(ctx, httpClient, src, reqPath, &resp); err != nil {
+		return 0, err
+	}
+	return resp.TotalRecordCount, nil
+}
+
+// ListItems 拉取 Emby / Jellyfin 中的剧集与电影条目。
+func (c *Client) ListItems(ctx context.Context, src model.MediaSource) ([]model.MediaItem, error) {
+	if err := c.ensureReady(ctx, &src); err != nil {
+		return nil, err
+	}
+	httpClient := BuildHTTPClient(src)
+	path := fmt.Sprintf(
+		"/Users/%s/Items?IncludeItemTypes=Series,Movie&Recursive=true&Fields=Overview,Genres,ProductionYear,PremiereDate,RunTimeTicks,CommunityRating,People,OriginalTitle,RecursiveItemCount,UserData&SortBy=DateLastContentAdded,DateCreated,SortName&SortOrder=Descending&Limit=200",
+		url.PathEscape(src.UserID),
+	)
+
+	var resp struct {
+		Items []embyItem `json:"Items"`
+	}
+	if err := c.getJSON(ctx, httpClient, src, path, &resp); err != nil {
+		return nil, err
+	}
+
+	out := make([]model.MediaItem, 0, len(resp.Items))
+	for _, it := range resp.Items {
+		out = append(out, c.convertMediaItem(src, it))
+	}
+	return out, nil
+}
+
+// ListResume 拉取 Emby / Jellyfin 的「继续观看」与「接下来观看（NextUp）」列表。
+func (c *Client) ListResume(ctx context.Context, src model.MediaSource, limit int) ([]model.ContinueWatchingItem, error) {
+	if err := c.ensureReady(ctx, &src); err != nil {
+		return nil, err
+	}
+	if limit <= 0 {
+		limit = 20
+	}
+	httpClient := BuildHTTPClient(src)
+	token := url.QueryEscape(effectiveToken(src))
+
+	var resumeResp struct {
+		Items []embyItem `json:"Items"`
+	}
+	resumePath := fmt.Sprintf(
+		"/Users/%s/Items/Resume?Recursive=true&Fields=Overview,ProductionYear,RunTimeTicks,UserData,ImageTags,BackdropImageTags&MediaTypes=Video&Limit=%d",
+		url.PathEscape(src.UserID), limit,
+	)
+	_ = c.getJSON(ctx, httpClient, src, resumePath, &resumeResp)
+
+	var nextUpResp struct {
+		Items []embyItem `json:"Items"`
+	}
+	nextUpPath := fmt.Sprintf(
+		"/Shows/NextUp?UserId=%s&Fields=Overview,ProductionYear,RunTimeTicks,UserData,ImageTags,BackdropImageTags&Limit=%d",
+		url.PathEscape(src.UserID), limit,
+	)
+	_ = c.getJSON(ctx, httpClient, src, nextUpPath, &nextUpResp)
+
+	combined := append(resumeResp.Items, nextUpResp.Items...)
+	out := make([]model.ContinueWatchingItem, 0, len(combined))
+	seen := map[string]bool{}
+
+	for _, it := range combined {
+		// 剧集单集归属到 SeriesId，电影归属到自身 ID
+		targetItemID := it.ID
+		title := it.Name
+		mediaType := model.MediaMovie
+		if strings.EqualFold(it.Type, "Episode") && it.SeriesID != "" {
+			targetItemID = it.SeriesID
+			if it.SeriesName != "" {
+				title = it.SeriesName
+			}
+			mediaType = model.MediaSeries
+		}
+		if seen[targetItemID] {
+			continue
+		}
+		seen[targetItemID] = true
+
+		// 优先使用 16:9 横图（单集图 / 剧集 Backdrop / 剧集主图）
+		thumbURL := ""
+		if len(it.ParentBackdropImageTags) > 0 && it.ParentBackdropItemID != "" {
+			thumbURL = c.wrapImage(src, fmt.Sprintf("%s/Items/%s/Images/Backdrop/0?maxWidth=520&quality=90&tag=%s&api_key=%s",
+				src.URL, url.PathEscape(it.ParentBackdropItemID), url.QueryEscape(it.ParentBackdropImageTags[0]), token))
+		} else if len(it.BackdropImageTags) > 0 {
+			thumbURL = c.wrapImage(src, fmt.Sprintf("%s/Items/%s/Images/Backdrop/0?maxWidth=520&quality=90&tag=%s&api_key=%s",
+				src.URL, url.PathEscape(it.ID), url.QueryEscape(it.BackdropImageTags[0]), token))
+		} else if tag := it.ImageTags["Primary"]; tag != "" {
+			thumbURL = c.wrapImage(src, fmt.Sprintf("%s/Items/%s/Images/Primary?maxWidth=520&quality=90&tag=%s&api_key=%s",
+				src.URL, url.PathEscape(it.ID), url.QueryEscape(tag), token))
+		} else if it.SeriesID != "" && it.SeriesPrimaryImageTag != "" {
+			thumbURL = c.wrapImage(src, fmt.Sprintf("%s/Items/%s/Images/Primary?maxWidth=520&quality=90&tag=%s&api_key=%s",
+				src.URL, url.PathEscape(it.SeriesID), url.QueryEscape(it.SeriesPrimaryImageTag), token))
+		}
+
+		durSec := float64(it.RunTimeTicks) / 10_000_000.0
+		posSec := float64(it.UserData.PlaybackPositionTicks) / 10_000_000.0
+		pct := 0
+		if durSec > 0 && posSec > 0 {
+			pct = int(posSec * 100 / durSec)
+			if pct > 100 {
+				pct = 100
+			}
+		} else if it.UserData.Played {
+			pct = 100
+		}
+
+		out = append(out, model.ContinueWatchingItem{
+			HistoryID: src.ID + ":" + targetItemID,
+			Item: model.MediaItem{
+				ID:          targetItemID,
+				SourceID:    src.ID,
+				SourceType:  src.Type,
+				MediaType:   mediaType,
+				Title:       title,
+				BackdropURL: thumbURL,
+				PosterURL:   thumbURL,
+			},
+			EpisodeID:    it.ID,
+			Season:       it.ParentIndexNumber,
+			Episode:      float64(it.IndexNumber),
+			EpisodeTitle: it.Name,
+			PositionSec:  posSec,
+			DurationSec:  durSec,
+			ProgressPct:  pct,
+			Completed:    it.UserData.Played,
+			UpdatedAt:    time.Now().UnixMilli(),
+		})
+		if len(out) >= limit {
+			break
+		}
+	}
+	return out, nil
+}
+
+// ListShelves 拉取 Emby / Jellyfin 的真实媒体库（Views）及其下最新条目，用于首页按库分排展示。
+func (c *Client) ListShelves(ctx context.Context, src model.MediaSource, perShelfLimit int) ([]model.MediaShelf, error) {
+	if err := c.ensureReady(ctx, &src); err != nil {
+		return nil, err
+	}
+	if perShelfLimit <= 0 {
+		perShelfLimit = 24
+	}
+	httpClient := BuildHTTPClient(src)
+	token := url.QueryEscape(effectiveToken(src))
+
+	var viewsResp struct {
+		Items []struct {
+			ID             string            `json:"Id"`
+			Name           string            `json:"Name"`
+			CollectionType string            `json:"CollectionType"`
+			ImageTags      map[string]string `json:"ImageTags"`
+		} `json:"Items"`
+	}
+	viewsPath := fmt.Sprintf("/Users/%s/Views", url.PathEscape(src.UserID))
+	if err := c.getJSON(ctx, httpClient, src, viewsPath, &viewsResp); err != nil {
+		return nil, err
+	}
+
+	shelves := make([]model.MediaShelf, 0, len(viewsResp.Items))
+	for _, v := range viewsResp.Items {
+		// 跳过音乐、相册、书籍、直播等非影视库
+		ct := strings.ToLower(v.CollectionType)
+		if ct == "music" || ct == "photos" || ct == "books" || ct == "livetv" || ct == "playlists" {
+			continue
+		}
+
+		coverURL := ""
+		if tag := v.ImageTags["Primary"]; tag != "" {
+			coverURL = c.wrapImage(src, fmt.Sprintf("%s/Items/%s/Images/Primary?maxWidth=560&quality=90&tag=%s&api_key=%s",
+				src.URL, url.PathEscape(v.ID), url.QueryEscape(tag), token))
+		}
+
+		// 优先使用 Emby / Jellyfin 官方 /Items/Latest?GroupItems=true，按「最新一集更新/入库时间」自动把追更番剧顶到最前
+		latestPath := fmt.Sprintf(
+			"/Users/%s/Items/Latest?ParentId=%s&GroupItems=true&IncludeItemTypes=Series,Movie&Fields=Overview,Genres,ProductionYear,PremiereDate,RunTimeTicks,CommunityRating,People,OriginalTitle,RecursiveItemCount,UserData&Limit=%d",
+			url.PathEscape(src.UserID), url.QueryEscape(v.ID), perShelfLimit,
+		)
+		var latestItems []embyItem
+		if err := c.getJSON(ctx, httpClient, src, latestPath, &latestItems); err != nil || len(latestItems) == 0 {
+			fallbackPath := fmt.Sprintf(
+				"/Users/%s/Items?ParentId=%s&IncludeItemTypes=Series,Movie&Recursive=true&Fields=Overview,Genres,ProductionYear,PremiereDate,RunTimeTicks,CommunityRating,People,OriginalTitle,RecursiveItemCount,UserData&SortBy=DateLastContentAdded,DateCreated,SortName&SortOrder=Descending&Limit=%d",
+				url.PathEscape(src.UserID), url.QueryEscape(v.ID), perShelfLimit,
+			)
+			var itemsResp struct {
+				Items []embyItem `json:"Items"`
+			}
+			if err := c.getJSON(ctx, httpClient, src, fallbackPath, &itemsResp); err != nil || len(itemsResp.Items) == 0 {
+				continue
+			}
+			latestItems = itemsResp.Items
+		}
+
+		converted := make([]model.MediaItem, 0, len(latestItems))
+		for _, it := range latestItems {
+			converted = append(converted, c.convertMediaItem(src, it))
+		}
+
+		shelves = append(shelves, model.MediaShelf{
+			ID:         v.ID,
+			SourceID:   src.ID,
+			Title:      v.Name,
+			CoverURL:   coverURL,
+			Collection: v.CollectionType,
+			Items:      converted,
+		})
+	}
+	return shelves, nil
+}
+
+// ListShelfItems 按指定媒体库 ParentId 拉取该库下的作品列表。
+func (c *Client) ListShelfItems(ctx context.Context, src model.MediaSource, parentID string) ([]model.MediaItem, error) {
+	if err := c.ensureReady(ctx, &src); err != nil {
+		return nil, err
+	}
+	httpClient := BuildHTTPClient(src)
+	reqPath := fmt.Sprintf(
+		"/Users/%s/Items?ParentId=%s&IncludeItemTypes=Series,Movie&Recursive=true&Fields=Overview,Genres,ProductionYear,PremiereDate,RunTimeTicks,CommunityRating,People,OriginalTitle,RecursiveItemCount,UserData&SortBy=DateCreated,SortName&SortOrder=Descending&Limit=500",
+		url.PathEscape(src.UserID), url.QueryEscape(parentID),
+	)
+	var resp struct {
+		Items []embyItem `json:"Items"`
+	}
+	if err := c.getJSON(ctx, httpClient, src, reqPath, &resp); err != nil {
+		return nil, err
+	}
+	out := make([]model.MediaItem, 0, len(resp.Items))
+	for _, it := range resp.Items {
+		out = append(out, c.convertMediaItem(src, it))
+	}
+	return out, nil
+}
+
+// GetPlayDetail 拉取单个 Emby / Jellyfin 作品的剧场详情与多版本单集列表。
+func (c *Client) GetPlayDetail(ctx context.Context, src model.MediaSource, itemID string) (*model.PlayDetail, error) {
+	if err := c.ensureReady(ctx, &src); err != nil {
+		return nil, err
+	}
+	httpClient := BuildHTTPClient(src)
+
+	var rawItem embyItem
+	itemPath := fmt.Sprintf(
+		"/Users/%s/Items/%s?Fields=Overview,Genres,ProductionYear,PremiereDate,RunTimeTicks,CommunityRating,People,MediaSources,OriginalTitle,RecursiveItemCount,UserData",
+		url.PathEscape(src.UserID),
+		url.PathEscape(itemID),
+	)
+	if err := c.getJSON(ctx, httpClient, src, itemPath, &rawItem); err != nil {
+		return nil, err
+	}
+
+	item := c.convertMediaItem(src, rawItem)
+	eps := make([]model.EpisodeItem, 0)
+
+	if strings.EqualFold(rawItem.Type, "Series") {
+		epPath := fmt.Sprintf(
+			"/Shows/%s/Episodes?UserId=%s&Fields=Overview,PremiereDate,RunTimeTicks,MediaSources,Path,UserData",
+			url.PathEscape(itemID),
+			url.QueryEscape(src.UserID),
+		)
+		var epResp struct {
+			Items []embyItem `json:"Items"`
+		}
+		if err := c.getJSON(ctx, httpClient, src, epPath, &epResp); err != nil {
+			return nil, err
+		}
+		for _, ep := range epResp.Items {
+			eps = append(eps, c.expandEpisodeVersions(src, item.ID, ep)...)
+		}
+	} else {
+		eps = append(eps, c.expandEpisodeVersions(src, item.ID, rawItem)...)
+	}
+
+	item.EpisodeCount = len(eps)
+	if item.TotalEpisodes < len(eps) {
+		item.TotalEpisodes = len(eps)
+	}
+
+	lastEpID, lastPos := pickResumeEpisode(eps)
+	return &model.PlayDetail{
+		Item:          item,
+		Episodes:      eps,
+		LastEpisodeID: lastEpID,
+		LastPosition:  lastPos,
+	}, nil
+}
+
+// SetPlayed 在 Emby / Jellyfin 服务端标记作品或单集为已看 / 未看。
+func (c *Client) SetPlayed(ctx context.Context, src model.MediaSource, targetItemID string, played bool) error {
+	if err := c.ensureReady(ctx, &src); err != nil {
+		return err
+	}
+	// 多版本单集 ID 格式为 "<embyItemID>::<mediaSourceID>"，还原真实 Emby ItemId
+	realID := strings.SplitN(targetItemID, "::", 2)[0]
+	if realID == "" {
+		return errors.New("无效的条目 ID")
+	}
+	method := http.MethodPost
+	if !played {
+		method = http.MethodDelete
+	}
+	reqPath := fmt.Sprintf("/Users/%s/PlayedItems/%s", url.PathEscape(src.UserID), url.PathEscape(realID))
+	return c.doRequest(ctx, BuildHTTPClient(src), src, method, reqPath)
+}
+
+// SetFavorite 在 Emby / Jellyfin 服务端标记作品收藏 / 取消收藏。
+func (c *Client) SetFavorite(ctx context.Context, src model.MediaSource, targetItemID string, favorite bool) error {
+	if err := c.ensureReady(ctx, &src); err != nil {
+		return err
+	}
+	method := http.MethodPost
+	if !favorite {
+		method = http.MethodDelete
+	}
+	reqPath := fmt.Sprintf("/Users/%s/FavoriteItems/%s", url.PathEscape(src.UserID), url.PathEscape(targetItemID))
+	return c.doRequest(ctx, BuildHTTPClient(src), src, method, reqPath)
+}
+
+// pickResumeEpisode 从单集列表中推导最合理的续播目标：
+// 1. 优先选看到一半且未看完的集；2. 其次选最后一个已看集之后的下一集未看集；3. 否则留空回落第一集。
+func pickResumeEpisode(eps []model.EpisodeItem) (string, float64) {
+	// 1. 存在未看完的播放进度（> 5 秒）
+	for i := len(eps) - 1; i >= 0; i-- {
+		if !eps[i].Played && eps[i].PositionSec > 5 {
+			return eps[i].ID, eps[i].PositionSec
+		}
+	}
+	// 2. 找到最后一个已看集（排除 Season 0 特别篇干扰），定位其后的第一集未看集
+	lastPlayedIdx := -1
+	for i, ep := range eps {
+		if ep.Season > 0 && ep.Played {
+			lastPlayedIdx = i
+		}
+	}
+	if lastPlayedIdx >= 0 {
+		for j := lastPlayedIdx + 1; j < len(eps); j++ {
+			if !eps[j].Played && (eps[j].Season != eps[lastPlayedIdx].Season || eps[j].Episode != eps[lastPlayedIdx].Episode) {
+				return eps[j].ID, eps[j].PositionSec
+			}
+		}
+		// 若已全部看完，定位到最后一集
+		return eps[lastPlayedIdx].ID, 0
+	}
+	return "", 0
+}
+
+func (c *Client) ensureReady(ctx context.Context, src *model.MediaSource) error {
+	if src.UserID == "" || effectiveToken(*src) == "" {
+		return c.Authenticate(ctx, src)
+	}
+	src.URL = normalizeBaseURL(src.URL)
+	return nil
+}
+
+func (c *Client) getJSON(ctx context.Context, httpClient *http.Client, src model.MediaSource, reqPath string, out any) error {
+	fullURL := normalizeBaseURL(src.URL) + reqPath
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fullURL, nil)
+	if err != nil {
+		return err
+	}
+	token := effectiveToken(src)
+	req.Header.Set("User-Agent", model.UserAgent())
+	req.Header.Set("X-Emby-Token", token)
+	req.Header.Set("X-Emby-Authorization", authHeader(src.Type, token))
+
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return fmt.Errorf("请求失败（HTTP %d）：%s", resp.StatusCode, strings.TrimSpace(string(msg)))
+	}
+	return json.NewDecoder(resp.Body).Decode(out)
+}
+
+func (c *Client) doRequest(ctx context.Context, httpClient *http.Client, src model.MediaSource, method, reqPath string) error {
+	fullURL := normalizeBaseURL(src.URL) + reqPath
+	req, err := http.NewRequestWithContext(ctx, method, fullURL, nil)
+	if err != nil {
+		return err
+	}
+	token := effectiveToken(src)
+	req.Header.Set("User-Agent", model.UserAgent())
+	req.Header.Set("X-Emby-Token", token)
+	req.Header.Set("X-Emby-Authorization", authHeader(src.Type, token))
+
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return fmt.Errorf("操作失败（HTTP %d）：%s", resp.StatusCode, strings.TrimSpace(string(msg)))
+	}
+	return nil
+}
+
+func (c *Client) convertMediaItem(src model.MediaSource, it embyItem) model.MediaItem {
+	mediaType := model.MediaSeries
+	if strings.EqualFold(it.Type, "Movie") {
+		mediaType = model.MediaMovie
+	}
+	premiered := ""
+	if len(it.PremiereDate) >= 10 {
+		premiered = it.PremiereDate[:10]
+	}
+	runtimeMin := int(it.RunTimeTicks / 600_000_000)
+
+	actors := make([]model.Actor, 0, len(it.People))
+	for _, p := range it.People {
+		if p.Name == "" {
+			continue
+		}
+		thumb := ""
+		if p.PrimaryImageTag != "" && p.ID != "" {
+			thumb = c.wrapImage(src, fmt.Sprintf("%s/Items/%s/Images/Primary?maxWidth=180&tag=%s&api_key=%s",
+				src.URL, url.PathEscape(p.ID), url.QueryEscape(p.PrimaryImageTag), url.QueryEscape(effectiveToken(src))))
+		}
+		actors = append(actors, model.Actor{
+			Name:  p.Name,
+			Role:  p.Role,
+			Thumb: thumb,
+			Type:  p.Type,
+		})
+		if len(actors) >= 24 {
+			break
+		}
+	}
+
+	token := url.QueryEscape(effectiveToken(src))
+	posterURL := ""
+	if tag := it.ImageTags["Primary"]; tag != "" {
+		posterURL = c.wrapImage(src, fmt.Sprintf("%s/Items/%s/Images/Primary?maxWidth=420&quality=90&tag=%s&api_key=%s",
+			src.URL, url.PathEscape(it.ID), url.QueryEscape(tag), token))
+	}
+	backdropURL := ""
+	if len(it.BackdropImageTags) > 0 {
+		backdropURL = c.wrapImage(src, fmt.Sprintf("%s/Items/%s/Images/Backdrop/0?maxWidth=1440&quality=90&tag=%s&api_key=%s",
+			src.URL, url.PathEscape(it.ID), url.QueryEscape(it.BackdropImageTags[0]), token))
+	}
+	logoURL := ""
+	if tag := it.ImageTags["Logo"]; tag != "" {
+		logoURL = c.wrapImage(src, fmt.Sprintf("%s/Items/%s/Images/Logo?maxWidth=520&tag=%s&api_key=%s",
+			src.URL, url.PathEscape(it.ID), url.QueryEscape(tag), token))
+	}
+
+	return model.MediaItem{
+		ID:            it.ID,
+		SourceID:      src.ID,
+		SourceType:    src.Type,
+		MediaType:     mediaType,
+		Title:         it.Name,
+		OriginalTitle: it.OriginalTitle,
+		Plot:          it.Overview,
+		Rating:        it.CommunityRating,
+		Year:          it.ProductionYear,
+		Premiered:     premiered,
+		Runtime:       runtimeMin,
+		Genres:        nonNilStrings(it.Genres),
+		Actors:        actors,
+		PosterURL:     posterURL,
+		BackdropURL:   backdropURL,
+		LogoURL:       logoURL,
+		TotalEpisodes: it.RecursiveItemCount,
+		EpisodeCount:  it.RecursiveItemCount,
+		Favorite:      it.UserData.IsFavorite,
+		Played:        it.UserData.Played,
+		UpdatedAt:     time.Now().UnixMilli(),
+	}
+}
+
+func (c *Client) expandEpisodeVersions(src model.MediaSource, itemID string, ep embyItem) []model.EpisodeItem {
+	season := ep.ParentIndexNumber
+	if season <= 0 && !strings.EqualFold(ep.Type, "Movie") {
+		season = 1
+	}
+	epNum := float64(ep.IndexNumber)
+	if epNum <= 0 {
+		epNum = 1
+	}
+	aired := ""
+	if len(ep.PremiereDate) >= 10 {
+		aired = ep.PremiereDate[:10]
+	}
+	runtimeStr := ""
+	if mins := int(ep.RunTimeTicks / 600_000_000); mins > 0 {
+		runtimeStr = fmt.Sprintf("%d 分钟", mins)
+	}
+	token := url.QueryEscape(effectiveToken(src))
+	thumbURL := ""
+	if tag := ep.ImageTags["Primary"]; tag != "" {
+		thumbURL = c.wrapImage(src, fmt.Sprintf("%s/Items/%s/Images/Primary?maxWidth=480&quality=90&tag=%s&api_key=%s",
+			src.URL, url.PathEscape(ep.ID), url.QueryEscape(tag), token))
+	}
+	seasonTitle := ep.SeasonName
+	if seasonTitle == "" {
+		if strings.EqualFold(ep.Type, "Movie") {
+			seasonTitle = "正片"
+		} else {
+			seasonTitle = fmt.Sprintf("第 %d 季", season)
+		}
+	}
+
+	posSec := float64(ep.UserData.PlaybackPositionTicks) / 10_000_000.0
+	durSec := float64(ep.RunTimeTicks) / 10_000_000.0
+
+	if len(ep.MediaSources) == 0 {
+		streamURL := fmt.Sprintf("%s/Videos/%s/stream?static=true&api_key=%s", src.URL, url.PathEscape(ep.ID), token)
+		return []model.EpisodeItem{{
+			ID:           ep.ID,
+			ItemID:       itemID,
+			Season:       season,
+			SeasonTitle:  seasonTitle,
+			Episode:      epNum,
+			EpisodeTitle: ep.Name,
+			Overview:     ep.Overview,
+			Aired:        aired,
+			Runtime:      runtimeStr,
+			FilePath:     ep.Path,
+			FileName:     ep.Name,
+			ThumbURL:     thumbURL,
+			StreamURL:    streamURL,
+			Subtitles:    []model.SubtitleTrack{},
+			Played:       ep.UserData.Played,
+			PositionSec:  posSec,
+			DurationSec:  durSec,
+		}}
+	}
+
+	out := make([]model.EpisodeItem, 0, len(ep.MediaSources))
+	for idx, ms := range ep.MediaSources {
+		epID := ep.ID
+		if idx > 0 {
+			epID = ep.ID + "::" + ms.ID
+		}
+		streamURL := fmt.Sprintf("%s/Videos/%s/stream?static=true&MediaSourceId=%s&api_key=%s",
+			src.URL, url.PathEscape(ep.ID), url.QueryEscape(ms.ID), token)
+
+		subs := make([]model.SubtitleTrack, 0)
+		for _, st := range ms.MediaStreams {
+			if !strings.EqualFold(st.Type, "Subtitle") {
+				continue
+			}
+			title := st.DisplayTitle
+			if title == "" {
+				title = st.Language
+			}
+			subURL := ""
+			if st.IsExternal {
+				ext := st.Codec
+				if ext == "" {
+					ext = "srt"
+				}
+				subURL = fmt.Sprintf("%s/Videos/%s/%s/Subtitles/%d/Stream.%s?api_key=%s",
+					src.URL, url.PathEscape(ep.ID), url.PathEscape(ms.ID), st.Index, url.PathEscape(ext), token)
+			}
+			subs = append(subs, model.SubtitleTrack{
+				Title:    title,
+				Language: st.Language,
+				Format:   st.Codec,
+				URL:      subURL,
+			})
+		}
+
+		out = append(out, model.EpisodeItem{
+			ID:           epID,
+			ItemID:       itemID,
+			Season:       season,
+			SeasonTitle:  seasonTitle,
+			Episode:      epNum,
+			EpisodeTitle: ep.Name,
+			Overview:     ep.Overview,
+			Aired:        aired,
+			Runtime:      runtimeStr,
+			FilePath:     ms.Path,
+			FileName:     ms.Name,
+			ExtName:      strings.ToUpper(ms.Container),
+			FileSize:     ms.Size,
+			ThumbURL:     thumbURL,
+			StreamURL:    streamURL,
+			VersionLabel: ms.Name,
+			Subtitles:    subs,
+			Played:       ep.UserData.Played,
+			PositionSec:  posSec,
+			DurationSec:  durSec,
+		})
+	}
+	return out
+}
+
+func (c *Client) wrapImage(src model.MediaSource, rawURL string) string {
+	if c.rewriteImg != nil && rawURL != "" {
+		return c.rewriteImg(src.ID, rawURL)
+	}
+	return rawURL
+}
+
+func normalizeBaseURL(raw string) string {
+	return strings.TrimRight(strings.TrimSpace(raw), "/")
+}
+
+func effectiveToken(src model.MediaSource) string {
+	if src.Token != "" {
+		return src.Token
+	}
+	return src.APIKey
+}
+
+func authHeader(srcType, token string) string {
+	scheme := "MediaBrowser"
+	if srcType == model.SourceEmby {
+		scheme = "Emby"
+	}
+	base := fmt.Sprintf(`%s Client="%s", Device="%s", DeviceId="anikino-desktop", Version="%s"`,
+		scheme, model.AppName, model.PlatformLabel(), model.AppVersion)
+	if token != "" {
+		base += fmt.Sprintf(`, Token="%s"`, token)
+	}
+	return base
+}
+
+func nonNilStrings(in []string) []string {
+	if in == nil {
+		return []string{}
+	}
+	return in
+}
+
+type embyItem struct {
+	ID                      string            `json:"Id"`
+	Name                    string            `json:"Name"`
+	OriginalTitle           string            `json:"OriginalTitle"`
+	Type                    string            `json:"Type"`
+	SeriesID                string            `json:"SeriesId"`
+	SeriesName              string            `json:"SeriesName"`
+	SeriesPrimaryImageTag   string            `json:"SeriesPrimaryImageTag"`
+	ParentBackdropItemID    string            `json:"ParentBackdropItemId"`
+	ParentBackdropImageTags []string          `json:"ParentBackdropImageTags"`
+	Overview                string            `json:"Overview"`
+	ProductionYear          int               `json:"ProductionYear"`
+	PremiereDate            string            `json:"PremiereDate"`
+	RunTimeTicks            int64             `json:"RunTimeTicks"`
+	CommunityRating         float64           `json:"CommunityRating"`
+	Genres                  []string          `json:"Genres"`
+	ParentIndexNumber       int               `json:"ParentIndexNumber"`
+	IndexNumber             int               `json:"IndexNumber"`
+	SeasonName              string            `json:"SeasonName"`
+	Path                    string            `json:"Path"`
+	RecursiveItemCount      int               `json:"RecursiveItemCount"`
+	ImageTags               map[string]string `json:"ImageTags"`
+	BackdropImageTags       []string          `json:"BackdropImageTags"`
+	UserData                struct {
+		IsFavorite            bool  `json:"IsFavorite"`
+		Played                bool  `json:"Played"`
+		PlaybackPositionTicks int64 `json:"PlaybackPositionTicks"`
+	} `json:"UserData"`
+	People []struct {
+		ID              string `json:"Id"`
+		Name            string `json:"Name"`
+		Role            string `json:"Role"`
+		Type            string `json:"Type"`
+		PrimaryImageTag string `json:"PrimaryImageTag"`
+	} `json:"People"`
+	MediaSources []struct {
+		ID           string `json:"Id"`
+		Name         string `json:"Name"`
+		Path         string `json:"Path"`
+		Container    string `json:"Container"`
+		Size         int64  `json:"Size"`
+		MediaStreams []struct {
+			Index        int    `json:"Index"`
+			Type         string `json:"Type"`
+			Codec        string `json:"Codec"`
+			Language     string `json:"Language"`
+			DisplayTitle string `json:"DisplayTitle"`
+			IsExternal   bool   `json:"IsExternal"`
+		} `json:"MediaStreams"`
+	} `json:"MediaSources"`
+}

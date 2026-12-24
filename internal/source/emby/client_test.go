@@ -1,0 +1,83 @@
+package emby
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/wushuo894/ani-kino/internal/model"
+)
+
+func TestEmbyClient_AuthListAndDetail(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/Users/AuthenticateByName":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"AccessToken": "tok-123",
+				"User":        map[string]string{"Id": "u-1"},
+			})
+		case "/Users/u-1/Items":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"Items": []map[string]any{{
+					"Id":              "series-1",
+					"Name":            "葬送的芙莉莲",
+					"Type":            "Series",
+					"ProductionYear":  2023,
+					"CommunityRating": 9.3,
+					"ImageTags":       map[string]string{"Primary": "p1"},
+				}},
+			})
+		case "/Users/u-1/Items/series-1":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"Id":   "series-1",
+				"Name": "葬送的芙莉莲",
+				"Type": "Series",
+			})
+		case "/Shows/series-1/Episodes":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"Items": []map[string]any{{
+					"Id":                "ep-1",
+					"Name":              "冒险的终点",
+					"ParentIndexNumber": 1,
+					"IndexNumber":       1,
+					"MediaSources": []map[string]any{
+						{"Id": "ms-4k", "Name": "4K HDR", "Container": "mkv", "Size": 2048},
+						{"Id": "ms-1080", "Name": "1080P", "Container": "mkv", "Size": 1024},
+					},
+				}},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	client := NewClient(func(sourceID, rawURL string) string { return "cached://" + rawURL })
+	src := model.MediaSource{
+		ID:       "src-emby",
+		Name:     "Test Emby",
+		Type:     model.SourceEmby,
+		URL:      srv.URL,
+		Username: "admin",
+		Password: "secret",
+	}
+
+	if err := client.Authenticate(context.Background(), &src); err != nil {
+		t.Fatalf("Authenticate failed: %v", err)
+	}
+	if src.Token != "tok-123" || src.UserID != "u-1" {
+		t.Fatalf("unexpected auth result: %+v", src)
+	}
+
+	items, err := client.ListItems(context.Background(), src)
+	if err != nil || len(items) != 1 || items[0].Title != "葬送的芙莉莲" {
+		t.Fatalf("unexpected ListItems: err=%v items=%+v", err, items)
+	}
+
+	detail, err := client.GetPlayDetail(context.Background(), src, "series-1")
+	if err != nil || len(detail.Episodes) != 2 {
+		t.Fatalf("expected 2 multi-version episodes, got err=%v count=%d", err, len(detail.Episodes))
+	}
+}

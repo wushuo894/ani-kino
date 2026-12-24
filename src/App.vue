@@ -1,0 +1,495 @@
+<script setup lang="ts">
+import { computed, onMounted, ref } from 'vue'
+import { dateZhCN, NConfigProvider, NDialogProvider, NMessageProvider, zhCN, type GlobalThemeOverrides } from 'naive-ui'
+import { isMyGo, runtime } from 'mygo-runtime'
+import TopNavBar, { type NavTab, type ShelfSubTab } from './components/TopNavBar.vue'
+import DetailView from './views/DetailView.vue'
+import HistoryView from './views/HistoryView.vue'
+import HomeView from './views/HomeView.vue'
+import SettingsView from './views/SettingsView.vue'
+import SourcesView from './views/SourcesView.vue'
+import { useTheme, type ThemeMode } from './composables/useTheme'
+import { useMonetColor } from './composables/useMonetColor'
+import {
+  App as Backend,
+  type AppSettings,
+  type ContinueWatchingItem,
+  type MediaItem,
+  type MediaShelf,
+  type MediaSource,
+  type PlayerPreset,
+  type PlayerRuntimeStatus,
+} from './mygo'
+
+const { isDark, naiveTheme, setThemeMode } = useTheme()
+const { ambientImageUrl } = useMonetColor()
+
+// 统一覆盖 Naive UI 默认 Vue 亮绿色，改为与 AniKino 剧场一致的靛蓝主题色
+const naiveThemeOverrides = computed<GlobalThemeOverrides>(() =>
+  isDark.value
+    ? {
+        common: {
+          primaryColor: '#818cf8',
+          primaryColorHover: '#a5b4fc',
+          primaryColorPressed: '#6366f1',
+          primaryColorSuppl: '#818cf8',
+          borderRadius: '10px',
+          modalColor: '#161b26',
+          popoverColor: '#181e2c',
+        },
+        Switch: {
+          railColorActive: '#6366f1',
+        },
+        Progress: {
+          fillColor: '#818cf8',
+        },
+      }
+    : {
+        common: {
+          primaryColor: '#4f46e5',
+          primaryColorHover: '#6366f1',
+          primaryColorPressed: '#4338ca',
+          primaryColorSuppl: '#6366f1',
+          borderRadius: '10px',
+        },
+        Switch: {
+          railColorActive: '#4f46e5',
+        },
+        Progress: {
+          fillColor: '#4f46e5',
+        },
+      },
+)
+
+// 与 ani-rss-desktop 一致：仅 macOS 启用沉浸式红绿灯标题栏
+const immersiveWindow = isMyGo() && runtime().platform === 'darwin'
+
+const activeTab = ref<NavTab>('home')
+const activeSourceId = ref('')
+const activeDetail = ref<{ sourceId: string; itemId: string; preview?: MediaItem } | null>(null)
+const activeShelf = ref<MediaShelf | null>(null)
+const shelfSubTab = ref<ShelfSubTab>('all')
+const shelfItems = ref<MediaItem[]>([])
+const shelfCache = new Map<string, MediaItem[]>()
+const actorFilter = ref('')
+const searchKeyword = ref('')
+
+const homeViewKey = computed(() =>
+  activeShelf.value ? `shelf:${activeShelf.value.id}` : `tab:${activeTab.value}:${activeSourceId.value}`,
+)
+
+const sources = ref<MediaSource[]>([])
+const items = ref<MediaItem[]>([])
+const continueWatching = ref<ContinueWatchingItem[]>([])
+const homeShelves = ref<MediaShelf[]>([])
+const loadingItems = ref(false)
+const presets = ref<PlayerPreset[]>([])
+const playerStatus = ref<PlayerRuntimeStatus | null>(null)
+const defaultPresetId = ref('anime4k')
+const sourcesViewRef = ref<InstanceType<typeof SourcesView> | null>(null)
+const detailViewRef = ref<InstanceType<typeof DetailView> | null>(null)
+const detailRefreshing = ref(false)
+
+const isRefreshing = computed(() => loadingItems.value || detailRefreshing.value)
+
+async function handleTopRefresh() {
+  if (activeDetail.value && detailViewRef.value) {
+    detailRefreshing.value = true
+    try {
+      await detailViewRef.value.reload()
+    } finally {
+      detailRefreshing.value = false
+    }
+    return
+  }
+  if (activeShelf.value) {
+    await handleOpenShelf(activeShelf.value, true)
+    return
+  }
+  await refreshItems()
+}
+
+const currentTitle = computed(() => {
+  if (activeShelf.value) return activeShelf.value.title
+  if (activeSourceId.value) {
+    const src = sources.value.find((s) => s.id === activeSourceId.value)
+    return src ? src.name : '播放源'
+  }
+  if (activeTab.value === 'favorites') return '我的收藏'
+  if (activeTab.value === 'library') return '媒体库'
+  return 'AniKino 影院'
+})
+
+const canGoBack = computed(() => !!activeDetail.value || !!activeShelf.value)
+const backLabel = computed(() => {
+  if (activeDetail.value) return activeShelf.value ? `返回 ${activeShelf.value.title}` : '返回'
+  if (activeShelf.value) return '返回首页'
+  return '返回'
+})
+
+async function refreshSources() {
+  try {
+    sources.value = await Backend.listSources()
+  } catch {
+    sources.value = []
+  }
+}
+
+async function refreshItems() {
+  loadingItems.value = true
+  try {
+    const [list, cw, shelves] = await Promise.all([
+      Backend.listItems(activeSourceId.value),
+      Backend.listContinueWatching(activeSourceId.value, 24).catch(() => []),
+      Backend.listHomeShelves(activeSourceId.value).catch(() => []),
+    ])
+    items.value = list
+    continueWatching.value = cw
+    homeShelves.value = shelves
+  } catch {
+    items.value = []
+  } finally {
+    loadingItems.value = false
+  }
+}
+
+async function bootstrap() {
+  const [presetList, st, cfg] = await Promise.all([
+    Backend.getPlayerPresets().catch(() => []),
+    Backend.getPlayerStatus().catch(() => null),
+    Backend.getSettings().catch(() => null),
+  ])
+  presets.value = presetList
+  playerStatus.value = st
+  if (cfg?.qualityPreset) {
+    defaultPresetId.value = cfg.qualityPreset
+  }
+  if (cfg?.theme === 'system' || cfg?.theme === 'dark' || cfg?.theme === 'light') {
+    setThemeMode(cfg.theme as ThemeMode)
+  }
+  await refreshSources()
+  await refreshItems()
+}
+
+function handleSelectTab(tab: NavTab) {
+  activeDetail.value = null
+  activeShelf.value = null
+  shelfItems.value = []
+  shelfSubTab.value = 'all'
+  actorFilter.value = ''
+  activeTab.value = tab
+  if (tab === 'home' || tab === 'library' || tab === 'favorites' || tab === 'history') {
+    refreshItems()
+  }
+}
+
+function handleSelectSource(sourceId: string) {
+  activeDetail.value = null
+  activeShelf.value = null
+  shelfItems.value = []
+  shelfCache.clear()
+  shelfSubTab.value = 'all'
+  activeSourceId.value = sourceId
+  actorFilter.value = ''
+  if (activeTab.value === 'sources' || activeTab.value === 'settings') {
+    activeTab.value = 'home'
+  }
+  refreshItems()
+}
+
+function findPreviewItem(itemId: string): MediaItem | undefined {
+  const fromShelf = shelfItems.value.find((i) => i.id === itemId)
+  if (fromShelf) return fromShelf
+  const fromItems = items.value.find((i) => i.id === itemId)
+  if (fromItems) return fromItems
+  for (const sh of homeShelves.value) {
+    const found = sh.items.find((i) => i.id === itemId)
+    if (found) return found
+  }
+  return continueWatching.value.find((c) => c.item.id === itemId)?.item
+}
+
+function handleOpenDetail(sourceId: string, itemId: string) {
+  activeDetail.value = { sourceId, itemId, preview: findPreviewItem(itemId) }
+}
+
+async function handleOpenShelf(shelf: MediaShelf, forceRefresh = false) {
+  activeDetail.value = null
+  actorFilter.value = ''
+  activeShelf.value = shelf
+  shelfSubTab.value = 'all'
+  activeTab.value = 'library'
+
+  const cacheKey = `${shelf.sourceId}:${shelf.id}`
+  if (!forceRefresh && shelfCache.has(cacheKey)) {
+    shelfItems.value = shelfCache.get(cacheKey)!
+    loadingItems.value = false
+    return
+  }
+
+  // 首次进入该媒体库时直接展示骨架屏，等完整列表返回后一次性渲染，避免先渲染 24 条再重排闪烁两次
+  shelfItems.value = []
+  loadingItems.value = true
+  try {
+    const full = await Backend.listShelfItems(shelf.sourceId, shelf.id)
+    shelfCache.set(cacheKey, full)
+    if (activeShelf.value?.id === shelf.id) {
+      shelfItems.value = full
+    }
+  } catch {
+    if (activeShelf.value?.id === shelf.id) {
+      shelfItems.value = shelf.items || []
+    }
+  } finally {
+    if (activeShelf.value?.id === shelf.id) {
+      loadingItems.value = false
+    }
+  }
+}
+
+function handleGoBack() {
+  if (activeDetail.value) {
+    activeDetail.value = null
+    if (!activeShelf.value) {
+      refreshItems()
+    }
+    return
+  }
+  if (activeShelf.value) {
+    activeShelf.value = null
+    shelfItems.value = []
+    shelfSubTab.value = 'all'
+    activeTab.value = 'home'
+  }
+}
+
+function handleOpenAddSource() {
+  activeDetail.value = null
+  activeTab.value = 'sources'
+  setTimeout(() => {
+    sourcesViewRef.value?.openCreate()
+  }, 50)
+}
+
+async function handleQuickPlay(sourceId: string, itemId: string, episodeId: string) {
+  try {
+    await Backend.playEpisode(sourceId, itemId, episodeId, defaultPresetId.value)
+  } catch {
+    activeDetail.value = { sourceId, itemId }
+  }
+}
+
+function handleFilterActor(name: string) {
+  activeDetail.value = null
+  actorFilter.value = name
+  activeTab.value = 'library'
+  refreshItems()
+}
+
+function handleSettingsSaved(cfg: AppSettings) {
+  defaultPresetId.value = cfg.qualityPreset
+}
+
+onMounted(bootstrap)
+</script>
+
+<template>
+  <NConfigProvider :theme="naiveTheme" :theme-overrides="naiveThemeOverrides" :locale="zhCN" :date-locale="dateZhCN">
+    <NMessageProvider>
+      <NDialogProvider>
+        <div
+          class="app-shell"
+          :class="{ 'immersive-window': immersiveWindow, 'is-dark': isDark, 'is-light': !isDark }"
+        >
+          <!-- 仅首页与详情页启用整窗剧照高斯模糊底图；海报墙/设置等页面采用与 ani-rss 一致的柔和光晕底图 -->
+          <div
+            v-if="ambientImageUrl && (activeDetail || activeTab === 'home')"
+            class="ambient-blur-layer"
+            :class="isDark ? 'is-dark' : 'is-light'"
+            aria-hidden="true"
+          >
+            <img :src="ambientImageUrl" alt="" class="ambient-blur-img" />
+            <div class="ambient-blur-veil" />
+          </div>
+
+          <TopNavBar
+            :immersive-window="immersiveWindow"
+            :is-dark="isDark"
+            :active-tab="activeTab"
+            :active-source-id="activeSourceId"
+            :in-detail="!!activeDetail"
+            :shelf-title="activeShelf?.title"
+            :shelf-sub-tab="shelfSubTab"
+            :can-go-back="canGoBack"
+            :back-label="backLabel"
+            :sources="sources"
+            :search-keyword="searchKeyword"
+            :player-status="playerStatus"
+            :refreshing="isRefreshing"
+            @select-tab="handleSelectTab"
+            @select-source="handleSelectSource"
+            @update:shelf-sub-tab="(t) => (shelfSubTab = t)"
+            @add-source="handleOpenAddSource"
+            @update:search-keyword="(val) => (searchKeyword = val)"
+            @back-detail="handleGoBack"
+            @refresh="handleTopRefresh"
+          />
+
+          <main class="app-main">
+            <Transition name="page-fade" mode="out-in">
+              <DetailView
+                v-if="activeDetail"
+                ref="detailViewRef"
+                :key="'detail:' + activeDetail.sourceId + ':' + activeDetail.itemId"
+                :source-id="activeDetail.sourceId"
+                :item-id="activeDetail.itemId"
+                :preview-item="activeDetail.preview"
+                :presets="presets"
+                :default-preset-id="defaultPresetId"
+                @back="handleGoBack"
+                @favorite-changed="refreshItems"
+                @filter-actor="handleFilterActor"
+              />
+              <HistoryView
+                v-else-if="activeTab === 'history'"
+                key="tab:history"
+                :records="continueWatching"
+                @open-detail="handleOpenDetail"
+                @quick-play="handleQuickPlay"
+                @updated="refreshItems"
+              />
+              <SourcesView
+                v-else-if="activeTab === 'sources'"
+                ref="sourcesViewRef"
+                key="tab:sources"
+                :sources="sources"
+                @updated="refreshSources().then(refreshItems)"
+                @open-source="handleSelectSource"
+              />
+              <SettingsView
+                v-else-if="activeTab === 'settings'"
+                key="tab:settings"
+                :presets="presets"
+                @settings-saved="handleSettingsSaved"
+                @status-updated="(st) => (playerStatus = st)"
+              />
+              <HomeView
+                v-else
+                :key="homeViewKey"
+                :items="activeShelf ? shelfItems : items"
+                :continue-watching="continueWatching"
+                :shelves="homeShelves"
+                :is-dark="isDark"
+                :loading="loadingItems"
+                :title="currentTitle"
+                :keyword="searchKeyword"
+                :mode="activeTab === 'favorites' ? 'favorites' : activeTab === 'library' ? 'library' : 'home'"
+                :shelf-sub-tab="shelfSubTab"
+                :actor-filter="actorFilter"
+                @open-detail="handleOpenDetail"
+                @open-shelf="handleOpenShelf"
+                @quick-play="handleQuickPlay"
+                @add-source="handleOpenAddSource"
+                @clear-actor="actorFilter = ''"
+                @switch-tab="(tab) => (activeTab = tab)"
+                @refresh="activeShelf ? handleOpenShelf(activeShelf, true) : refreshItems()"
+              />
+            </Transition>
+          </main>
+        </div>
+      </NDialogProvider>
+    </NMessageProvider>
+  </NConfigProvider>
+</template>
+
+<style scoped>
+/* 与 ani-rss-ui 一致的柔和三色环境光晕底图，用于海报墙、收藏、记录与设置页 */
+.app-shell {
+  position: relative;
+  width: 100vw;
+  height: 100vh;
+  overflow: hidden;
+  background-color: var(--bg-canvas);
+}
+
+.app-shell.is-light {
+  background-image:
+    radial-gradient(640px circle at 12% 8%, color-mix(in srgb, var(--accent) 11%, transparent), transparent 62%),
+    radial-gradient(560px circle at 88% 12%, rgba(232, 104, 67, 0.07), transparent 60%),
+    radial-gradient(720px circle at 76% 92%, rgba(56, 189, 248, 0.06), transparent 66%);
+}
+
+.app-shell.is-dark {
+  background-image:
+    radial-gradient(700px circle at 16% 6%, color-mix(in srgb, var(--accent) 16%, transparent), transparent 62%),
+    radial-gradient(620px circle at 88% 14%, rgba(232, 104, 67, 0.1), transparent 58%),
+    radial-gradient(760px circle at 72% 94%, rgba(99, 102, 241, 0.09), transparent 64%);
+}
+
+.ambient-blur-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.ambient-blur-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 20%;
+  transform: scale(1.12);
+  transition: filter 0.45s ease, opacity 0.45s ease;
+}
+
+.ambient-blur-layer.is-light .ambient-blur-img {
+  filter: blur(48px) saturate(138%) brightness(1.18);
+  opacity: 0.92;
+}
+
+.ambient-blur-layer.is-dark .ambient-blur-img {
+  filter: blur(48px) saturate(132%) brightness(0.58);
+  opacity: 0.88;
+}
+
+/* 浅色模式清透明亮柔白罩，深色模式沉静深炭罩 */
+.ambient-blur-veil {
+  position: absolute;
+  inset: 0;
+  transition: background 0.45s ease;
+}
+
+.ambient-blur-layer.is-light .ambient-blur-veil {
+  background: rgba(250, 252, 255, 0.56);
+}
+
+.ambient-blur-layer.is-dark .ambient-blur-veil {
+  background: rgba(10, 13, 19, 0.64);
+}
+
+.app-main {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+
+/* 页面平滑淡入微缩放转场，消除首页与详情页切换时的跳变闪烁 */
+.page-fade-enter-active,
+.page-fade-leave-active {
+  transition: opacity 0.2s cubic-bezier(0.22, 1, 0.36, 1), transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.page-fade-enter-from {
+  opacity: 0;
+  transform: scale(0.992);
+}
+
+.page-fade-leave-to {
+  opacity: 0;
+  transform: scale(1.006);
+}
+</style>
