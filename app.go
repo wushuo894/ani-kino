@@ -819,15 +819,17 @@ func (a *App) PlayEpisode(sourceID, itemID, episodeID, presetID string) error {
 		title = fmt.Sprintf("%s · %s", item.Title, ep.EpisodeTitle)
 	}
 
-	// 若存在本地 XML 弹幕且已开启弹幕功能，转换为 ASS 交给 libass 原生渲染
+	// 若存在本地 XML 弹幕且已开启弹幕功能，转换为 ASS 交给 libass 副字幕轨渲染
 	danmakuASS := ""
+	danmakuCount := 0
+	dmDir := filepath.Join(a.paths.CacheDir, "danmaku")
 	if cfg.DanmakuEnabled && ep.DanmakuPath != "" {
-		dmDir := filepath.Join(a.paths.CacheDir, "danmaku")
-		if assPath, _, dmErr := danmaku.ConvertXMLToASSFile(ep.DanmakuPath, dmDir, danmaku.Options{
+		if assPath, cnt, dmErr := danmaku.ConvertXMLToASSFile(ep.DanmakuPath, dmDir, danmaku.Options{
 			FontSize: cfg.DanmakuFontSize,
 			Opacity:  cfg.DanmakuOpacity,
 		}); dmErr == nil {
 			danmakuASS = assPath
+			danmakuCount = cnt
 		}
 	}
 
@@ -864,6 +866,7 @@ func (a *App) PlayEpisode(sourceID, itemID, episodeID, presetID string) error {
 		TargetURL:      target,
 		Subtitles:      subs,
 		DanmakuASSPath: danmakuASS,
+		DanmakuCount:   danmakuCount,
 		StartSec:       startSec,
 		PresetID:       presetID,
 		Settings:       cfg,
@@ -886,6 +889,33 @@ func (a *App) PlayEpisode(sourceID, itemID, episodeID, presetID string) error {
 	if playErr == nil {
 		// 开播成功即记录一条本机观看记录，避免用户中途直接关闭程序时遗漏记录
 		_ = a.store.UpsertWatchHistory(makeHistorySnapshot(startSec, ep.DurationSec, false))
+
+		// 若无本地弹幕且已开启在线弹幕 API，在后台异步拉取并动态挂载到副字幕轨，绝不阻塞首帧出画
+		if cfg.DanmakuEnabled && danmakuASS == "" && cfg.DanmakuAPIEnabled && strings.TrimSpace(cfg.DanmakuAPIURL) != "" {
+			query := danmaku.FetchQuery{
+				Title:        item.Title,
+				Season:       ep.Season,
+				Episode:      ep.Episode,
+				EpisodeTitle: ep.EpisodeTitle,
+				FileName:     filepath.Base(ep.FilePath),
+				MediaType:    item.MediaType,
+			}
+			epIDCopy := ep.ID
+			apiURL := cfg.DanmakuAPIURL
+			apiKey := cfg.DanmakuAPIKey
+			dmOpts := danmaku.Options{
+				FontSize: cfg.DanmakuFontSize,
+				Opacity:  cfg.DanmakuOpacity,
+			}
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+				defer cancel()
+				cli := danmaku.NewClient(apiURL, apiKey)
+				if assPath, cnt, err := cli.FetchToASSFile(ctx, query, dmDir, dmOpts); err == nil && assPath != "" {
+					_ = a.player.AttachDanmakuASSForEpisode(epIDCopy, assPath, cnt, true)
+				}
+			}()
+		}
 	}
 	return playErr
 }
@@ -973,7 +1003,35 @@ func (a *App) PlayerAddSubDelay(delta float64) error {
 	return a.player.Command(fmt.Sprintf("add sub-delay %.2f", delta))
 }
 
-// PlayerSetPreset 播放中实时热切换 4 档画质/超分预设。
+// PlayerToggleDanmaku 实时开关当前播放的弹幕显示。
+func (a *App) PlayerToggleDanmaku() (bool, error) {
+	return a.player.ToggleDanmaku()
+}
+
+// TestDanmakuAPI 检测在线弹幕 API 地址与密钥的连通性。
+func (a *App) TestDanmakuAPI(apiURL, apiKey string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return danmaku.NewClient(apiURL, apiKey).TestConnection(ctx)
+}
+
+// PlayerSetVideoOptions 播放中实时热切换独立画质与解码开关，并同步保存为全局默认设置。
+func (a *App) PlayerSetVideoOptions(opts model.VideoQualityOptions) error {
+	if err := a.player.ApplyVideoOptionsLive(opts); err != nil {
+		return err
+	}
+	if cfg, err := a.store.GetSettings(); err == nil {
+		cfg.Anime4KMode = opts.Anime4KMode
+		cfg.Deband = opts.Deband
+		cfg.HDRToneMapping = opts.HDRToneMapping
+		cfg.HighQualityScale = opts.HighQualityScale
+		cfg.HardwareDecode = opts.HardwareDecode
+		_ = a.store.SaveSettings(cfg)
+	}
+	return nil
+}
+
+// PlayerSetPreset 播放中实时热切换 4 档画质/超分预设（保留兼容）。
 func (a *App) PlayerSetPreset(presetID string) error {
 	return a.player.ApplyPresetLive(presetID)
 }

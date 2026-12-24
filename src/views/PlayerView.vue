@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { NDropdown, NIcon, NSlider, useMessage } from 'naive-ui'
+import { NDropdown, NIcon, NPopover, NSlider, NSwitch, useMessage } from 'naive-ui'
 import {
   ArrowBackOutline,
+  ChatbubbleEllipsesOutline,
   CheckmarkOutline,
   CloseOutline,
   ContractOutline,
@@ -57,6 +58,14 @@ const state = ref<PlayerPlaybackState>({
   speed: 1.0,
   subDelay: 0,
   presetId: props.initialPresetId || 'anime4k',
+  anime4kMode: 'fast',
+  deband: true,
+  hdrToneMapping: true,
+  highQualityScale: true,
+  hardwareDecode: true,
+  danmakuLoaded: false,
+  danmakuVisible: false,
+  danmakuCount: 0,
   title: props.title,
   sourceId: props.sourceId,
   itemId: props.itemId,
@@ -75,6 +84,7 @@ const state = ref<PlayerPlaybackState>({
 
 const uiVisible = ref(true)
 const showStats = ref(false)
+const showQualityPanel = ref(false)
 const showEpisodeDrawer = ref(false)
 const hoveringControls = ref(false)
 const toastText = ref('')
@@ -154,16 +164,18 @@ const hoverPreviewLabel = computed(() => {
   return text
 })
 
-const currentPresetName = computed(
-  () => props.presets.find((p) => p.id === state.value.presetId)?.name ?? 'Anime4K',
-)
+const anime4kOptions = [
+  { id: 'off', label: '关闭' },
+  { id: 'fast', label: '轻量' },
+  { id: 'hq', label: '高清' },
+]
 
-const presetOptions = computed(() =>
-  props.presets.map((p) => ({
-    label: `${p.name}${p.id === state.value.presetId ? ' ✓' : ''}`,
-    key: p.id,
-  })),
-)
+const qualitySummaryLabel = computed(() => {
+  if (state.value.anime4kMode === 'hq') return 'Anime4K 高清'
+  if (state.value.anime4kMode === 'fast') return 'Anime4K 轻量'
+  if (state.value.hdrToneMapping || state.value.deband || state.value.highQualityScale) return '画质增强'
+  return '原画'
+})
 
 const speedOptions = computed(() =>
   [0.5, 0.75, 1.0, 1.25, 1.5, 2.0].map((sp) => ({
@@ -254,11 +266,30 @@ async function handleSkipOpEd() {
   showToast(`已${label}`)
 }
 
-async function handleSelectPreset(presetId: string) {
-  await Backend.playerSetPreset(presetId).catch(() => {})
-  state.value.presetId = presetId
-  const name = props.presets.find((p) => p.id === presetId)?.name ?? presetId
-  showToast(`画质预设：${name}`)
+async function applyVideoOptionPatch(
+  patch: Partial<{
+    anime4kMode: string
+    deband: boolean
+    hdrToneMapping: boolean
+    highQualityScale: boolean
+    hardwareDecode: boolean
+  }>,
+  toastMsg: string,
+) {
+  const next = {
+    anime4kMode: patch.anime4kMode ?? state.value.anime4kMode ?? 'off',
+    deband: patch.deband ?? state.value.deband,
+    hdrToneMapping: patch.hdrToneMapping ?? state.value.hdrToneMapping,
+    highQualityScale: patch.highQualityScale ?? state.value.highQualityScale,
+    hardwareDecode: patch.hardwareDecode ?? state.value.hardwareDecode,
+  }
+  state.value.anime4kMode = next.anime4kMode
+  state.value.deband = next.deband
+  state.value.hdrToneMapping = next.hdrToneMapping
+  state.value.highQualityScale = next.highQualityScale
+  state.value.hardwareDecode = next.hardwareDecode
+  await Backend.playerSetVideoOptions(next).catch(() => {})
+  showToast(toastMsg, 1200)
 }
 
 async function handleSelectSpeed(key: string) {
@@ -274,6 +305,25 @@ async function handleSelectAudio(key: string) {
   if (!Number.isFinite(id)) return
   await Backend.playerSetAudioTrack(id).catch(() => {})
   showToast('已切换音轨')
+}
+
+async function handleToggleDanmaku() {
+  if (!state.value.danmakuLoaded) {
+    showToast('当前视频暂无可用弹幕', 1400)
+    return
+  }
+  try {
+    const visible = await Backend.playerToggleDanmaku()
+    state.value.danmakuVisible = visible
+    showToast(
+      visible
+        ? `已开启弹幕${state.value.danmakuCount > 0 ? `（${state.value.danmakuCount} 条）` : ''}`
+        : '已关闭弹幕',
+      1200,
+    )
+  } catch {
+    showToast('切换弹幕失败', 1200)
+  }
 }
 
 async function handleSelectSub(key: string) {
@@ -401,6 +451,11 @@ function handleKeydown(e: KeyboardEvent) {
       e.preventDefault()
       showStats.value = !showStats.value
       break
+    case 'd':
+    case 'D':
+      e.preventDefault()
+      handleToggleDanmaku()
+      break
     case 'Tab':
       if (state.value.skipKind) {
         e.preventDefault()
@@ -419,25 +474,11 @@ function handleKeydown(e: KeyboardEvent) {
       Backend.playerAddSubDelay(0.1).catch(() => {})
       showToast(`字幕延迟 ${(state.value.subDelay + 0.1).toFixed(1)}s`, 1200)
       break
-    case 'F1':
-      e.preventDefault()
-      handleSelectPreset('original')
-      break
-    case 'F2':
-      e.preventDefault()
-      handleSelectPreset('enhance')
-      break
-    case 'F3':
-      e.preventDefault()
-      handleSelectPreset('anime4k')
-      break
-    case 'F4':
-      e.preventDefault()
-      handleSelectPreset('hdr')
-      break
     case 'Escape':
       e.preventDefault()
-      if (showEpisodeDrawer.value) {
+      if (showQualityPanel.value) {
+        showQualityPanel.value = false
+      } else if (showEpisodeDrawer.value) {
         showEpisodeDrawer.value = false
       } else {
         handleClose()
@@ -509,7 +550,7 @@ onBeforeUnmount(() => {
       </div>
 
       <div class="top-right">
-        <span class="preset-badge">{{ currentPresetName }}</span>
+        <span class="preset-badge">{{ qualitySummaryLabel }}</span>
         <button
           type="button"
           class="top-icon-btn"
@@ -539,7 +580,7 @@ onBeforeUnmount(() => {
       <div class="stats-row"><span>视频编码</span><span>{{ state.videoCodec || '-' }}</span></div>
       <div class="stats-row"><span>硬件解码</span><span>{{ state.hwdecCurrent || 'auto-safe' }}</span></div>
       <div class="stats-row"><span>帧率</span><span>{{ state.fps ? state.fps.toFixed(2) + ' fps' : '-' }}</span></div>
-      <div class="stats-row"><span>画质预设</span><span>{{ currentPresetName }}</span></div>
+      <div class="stats-row"><span>画质模式</span><span>{{ qualitySummaryLabel }}</span></div>
       <div class="stats-row"><span>字幕延迟</span><span>{{ state.subDelay.toFixed(1) }}s</span></div>
     </aside>
 
@@ -561,7 +602,7 @@ onBeforeUnmount(() => {
     <!-- 底部毛玻璃现代影院控制栏 -->
     <footer
       class="player-bottom-bar"
-      :class="{ visible: uiVisible || state.paused || showEpisodeDrawer }"
+      :class="{ visible: uiVisible || state.paused || showEpisodeDrawer || showQualityPanel }"
       @mouseenter="hoveringControls = true"
       @mouseleave="hoveringControls = false"
     >
@@ -657,12 +698,76 @@ onBeforeUnmount(() => {
         </div>
 
         <div class="controls-right">
-          <NDropdown trigger="click" placement="top" :options="presetOptions" @select="handleSelectPreset">
-            <button type="button" class="ctrl-pill-btn accent">
-              <NIcon :size="14"><SparklesOutline /></NIcon>
-              <span>{{ currentPresetName }}</span>
-            </button>
-          </NDropdown>
+          <NPopover
+            v-model:show="showQualityPanel"
+            trigger="click"
+            placement="top-end"
+            raw
+            :show-arrow="false"
+          >
+            <template #trigger>
+              <button type="button" class="ctrl-pill-btn accent">
+                <NIcon :size="14"><SparklesOutline /></NIcon>
+                <span>{{ qualitySummaryLabel }}</span>
+              </button>
+            </template>
+
+            <div class="quality-popover">
+              <div class="qp-head">画质与解码</div>
+
+              <div class="qp-row col">
+                <span class="qp-label">Anime4K 超分</span>
+                <div class="qp-segment">
+                  <button
+                    v-for="opt in anime4kOptions"
+                    :key="opt.id"
+                    type="button"
+                    class="qp-seg-btn"
+                    :class="{ active: (state.anime4kMode || 'off') === opt.id }"
+                    @click="applyVideoOptionPatch({ anime4kMode: opt.id }, `Anime4K 超分：${opt.label}`)"
+                  >
+                    {{ opt.label }}
+                  </button>
+                </div>
+              </div>
+
+              <div class="qp-row">
+                <span class="qp-label">去色带（Deband）</span>
+                <NSwitch
+                  size="small"
+                  :value="state.deband"
+                  @update:value="(v: boolean) => applyVideoOptionPatch({ deband: v }, v ? '已开启去色带' : '已关闭去色带')"
+                />
+              </div>
+
+              <div class="qp-row">
+                <span class="qp-label">HDR 动态色调映射</span>
+                <NSwitch
+                  size="small"
+                  :value="state.hdrToneMapping"
+                  @update:value="(v: boolean) => applyVideoOptionPatch({ hdrToneMapping: v }, v ? '已开启 HDR 色调映射' : '已关闭 HDR 色调映射')"
+                />
+              </div>
+
+              <div class="qp-row">
+                <span class="qp-label">高质量缩放</span>
+                <NSwitch
+                  size="small"
+                  :value="state.highQualityScale"
+                  @update:value="(v: boolean) => applyVideoOptionPatch({ highQualityScale: v }, v ? '已开启高质量缩放' : '已关闭高质量缩放')"
+                />
+              </div>
+
+              <div class="qp-row">
+                <span class="qp-label">硬件解码</span>
+                <NSwitch
+                  size="small"
+                  :value="state.hardwareDecode"
+                  @update:value="(v: boolean) => applyVideoOptionPatch({ hardwareDecode: v }, v ? '已切换硬件解码' : '已切换软件解码')"
+                />
+              </div>
+            </div>
+          </NPopover>
 
           <NDropdown trigger="click" placement="top" :options="speedOptions" @select="handleSelectSpeed">
             <button type="button" class="ctrl-pill-btn">
@@ -684,6 +789,18 @@ onBeforeUnmount(() => {
               <span>字幕</span>
             </button>
           </NDropdown>
+
+          <button
+            v-if="state.danmakuLoaded"
+            type="button"
+            class="ctrl-pill-btn"
+            :class="{ accent: state.danmakuVisible }"
+            :title="state.danmakuVisible ? '关闭弹幕 (d)' : '开启弹幕 (d)'"
+            @click="handleToggleDanmaku"
+          >
+            <NIcon :size="14"><ChatbubbleEllipsesOutline /></NIcon>
+            <span>{{ state.danmakuVisible ? '弹幕开' : '弹幕关' }}</span>
+          </button>
 
           <button
             type="button"
@@ -1247,5 +1364,78 @@ onBeforeUnmount(() => {
 .drawer-ep-done {
   color: #94a3b8;
   flex-shrink: 0;
+}
+
+.quality-popover {
+  width: 248px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: rgba(15, 19, 30, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  backdrop-filter: blur(22px);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45);
+  color: #f1f5f9;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+.qp-head {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #e2e8f0;
+  padding-bottom: 6px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.qp-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.qp-row.col {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 7px;
+}
+
+.qp-label {
+  font-size: 12.5px;
+  color: #cbd5e1;
+}
+
+.qp-segment {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 3px;
+  padding: 3px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.qp-seg-btn {
+  height: 26px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: #cbd5e1;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.qp-seg-btn:hover:not(.active) {
+  background: rgba(255, 255, 255, 0.08);
+  color: #ffffff;
+}
+
+.qp-seg-btn.active {
+  background: #4f46e5;
+  color: #ffffff;
+  font-weight: 600;
 }
 </style>

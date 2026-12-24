@@ -47,20 +47,34 @@ const { themeMode, setThemeMode } = useTheme()
 const DEFAULT_SETTINGS: AppSettings = {
   theme: 'system',
   qualityPreset: 'anime4k',
+  anime4kMode: 'fast',
+  deband: true,
+  hdrToneMapping: true,
+  highQualityScale: true,
+  hardwareDecode: true,
   libmpvPath: '',
   audioNormalize: true,
   audioPassthrough: false,
   maxVolume: 150,
   demuxerCacheMb: 256,
   preferAudioLang: 'jpn,ja,jp',
-  preferSubtitleLang: 'zho,chi,chs,sc,zh',
+  preferSubtitleLang: 'chs,sc,zh-hans,zho,chi,zh',
   autoPlayNext: true,
   skipIntroEnabled: true,
   danmakuEnabled: true,
+  danmakuApiEnabled: false,
+  danmakuApiUrl: '',
+  danmakuApiKey: '',
   danmakuOpacity: 80,
   danmakuFontSize: 38,
   downloadProxy: '',
 }
+
+const anime4kOptions = [
+  { id: 'off', label: '关闭' },
+  { id: 'fast', label: '轻量' },
+  { id: 'hq', label: '高清' },
+]
 
 const activeGroup = ref<SettingGroup>('appearance')
 const settings = ref<AppSettings>({ ...DEFAULT_SETTINGS })
@@ -69,6 +83,7 @@ const cacheStats = ref<ImageCacheStats>({ fileCount: 0, totalSize: 0 })
 const saving = ref(false)
 const clearingCache = ref(false)
 const clearingAssets = ref(false)
+const testingDanmakuApi = ref(false)
 let pollTimer: ReturnType<typeof setInterval> | null = null
 
 const navGroups: { id: SettingGroup; label: string; icon: any }[] = [
@@ -85,12 +100,14 @@ const themeOptions: { id: ThemeMode; label: string; desc: string; icon: any }[] 
 ]
 
 const shortcuts = [
-  { keys: 'F1 ~ F4', desc: '播放中实时切换 4 档画质 / 超分预设' },
-  { keys: 'i', desc: '呼出实时播放统计浮层（硬解 / HDR / 码率 / 丢帧）' },
-  { keys: 'z / x', desc: '外挂字幕时间轴延迟微调（±0.1s）' },
   { keys: 'Space', desc: '暂停 / 继续播放' },
-  { keys: '← / →', desc: '快退 / 快进播放进度' },
-  { keys: '↑ / ↓', desc: '调节音量大小' },
+  { keys: 'f', desc: '进入 / 退出全屏播放' },
+  { keys: 'Tab', desc: '片头 / 片尾阶段一键跳过' },
+  { keys: 'i', desc: '呼出实时播放统计浮层（硬解 / 编码 / 分辨率 / 帧率）' },
+  { keys: 'd', desc: '快速开启 / 关闭当前视频弹幕' },
+  { keys: 'z / x', desc: '字幕时间轴延迟微调（±0.1s）' },
+  { keys: '← / →', desc: '快退 / 快进 5 秒播放进度' },
+  { keys: '↑ / ↓', desc: '调节播放音量大小' },
 ]
 
 interface LangPreset {
@@ -231,6 +248,22 @@ async function startDownloadAssets() {
     }, 500)
   } catch (err: any) {
     message.error(err?.message || '启动下载失败')
+  }
+}
+
+async function handleTestDanmakuApi() {
+  if (!settings.value.danmakuApiUrl?.trim()) {
+    message.warning('请先填写弹幕 API 地址')
+    return
+  }
+  testingDanmakuApi.value = true
+  try {
+    await App.testDanmakuAPI(settings.value.danmakuApiUrl.trim(), settings.value.danmakuApiKey || '')
+    message.success('弹幕 API 连接正常')
+  } catch (err) {
+    message.error(String(err))
+  } finally {
+    testingDanmakuApi.value = false
   }
 }
 
@@ -446,26 +479,58 @@ onBeforeUnmount(() => {
             </div>
           </div>
 
-          <!-- 4 档画质预设 -->
-          <div class="sub-heading">默认画质与超分预设（播放中可按 F1 ~ F4 热切换）</div>
-          <div class="option-grid two-col">
-            <div
-              v-for="p in props.presets"
-              :key="p.id"
-              class="select-tile"
-              :class="{ active: settings.qualityPreset === p.id }"
-              @click="settings.qualityPreset = p.id"
-            >
-              <div class="tile-top">
-                <span class="tile-icon">
-                  <NIcon :size="16"><SparklesOutline /></NIcon>
-                </span>
-                <NIcon v-if="settings.qualityPreset === p.id" class="tile-check" :size="18">
-                  <CheckmarkCircleOutline />
-                </NIcon>
+          <!-- 独立画质与解码开关（可自由组合，播放中可随时热切换） -->
+          <div class="sub-heading">画质增强与解码开关</div>
+          <div class="group-box">
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">Anime4K 动漫超分</div>
+                <div class="row-sub">实时 GLSL 神经网络超分锐化线条与细节，轻量省电 / 高清更锐利</div>
               </div>
-              <div class="tile-title">{{ p.name }}</div>
-              <div class="tile-desc">{{ p.description }}</div>
+              <div class="lang-segment" role="radiogroup" aria-label="Anime4K 超分模式">
+                <button
+                  v-for="opt in anime4kOptions"
+                  :key="opt.id"
+                  type="button"
+                  class="lang-seg-btn"
+                  :class="{ active: (settings.anime4kMode || 'off') === opt.id }"
+                  @click="settings.anime4kMode = opt.id"
+                >
+                  {{ opt.label }}
+                </button>
+              </div>
+            </div>
+
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">去色带（Deband）</div>
+                <div class="row-sub">消除动漫暗部渐变与低码率片源的色块断层</div>
+              </div>
+              <NSwitch v-model:value="settings.deband" />
+            </div>
+
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">HDR 动态色调映射</div>
+                <div class="row-sub">启用峰值亮度计算与 Spline / Hybrid 色调映射，优化 HDR 与杜比视界观感</div>
+              </div>
+              <NSwitch v-model:value="settings.hdrToneMapping" />
+            </div>
+
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">高质量缩放</div>
+                <div class="row-sub">使用 ewa_lanczossharp / mitchell 缩放算法，提升非超分场景清晰度</div>
+              </div>
+              <NSwitch v-model:value="settings.highQualityScale" />
+            </div>
+
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">硬件解码</div>
+                <div class="row-sub">优先使用系统硬件加速解码降低功耗；极少数冷门片源异常时可关闭切软解</div>
+              </div>
+              <NSwitch v-model:value="settings.hardwareDecode" />
             </div>
           </div>
         </section>
@@ -512,7 +577,7 @@ onBeforeUnmount(() => {
             </div>
           </div>
 
-          <div class="sub-heading">番剧偏好与 ASS 弹幕</div>
+          <div class="sub-heading">番剧偏好与语言</div>
           <div class="group-box">
             <div class="setting-row">
               <div class="row-text">
@@ -567,25 +632,78 @@ onBeforeUnmount(() => {
                 </button>
               </div>
             </div>
+          </div>
 
+          <div class="sub-heading">弹幕与在线弹幕 API</div>
+          <div class="group-box">
             <div class="setting-row">
               <div class="row-text">
-                <div class="row-title">启用 ASS 弹幕叠加</div>
-                <div class="row-sub">将同名本地 .xml 弹幕转换为防重叠 ASS 交由 libass 原生渲染</div>
+                <div class="row-title">启用弹幕叠加</div>
+                <div class="row-sub">以独立副字幕轨渲染弹幕，不干扰主字幕显示，播放中可随时开关</div>
               </div>
               <NSwitch v-model:value="settings.danmakuEnabled" />
             </div>
 
-            <div v-if="settings.danmakuEnabled" class="setting-row">
-              <div class="row-text">
-                <div class="row-title">弹幕不透明度（%）与字号</div>
-                <div class="row-sub">控制弹幕透光率与 1080P 基准字号大小</div>
+            <template v-if="settings.danmakuEnabled">
+              <div class="setting-row">
+                <div class="row-text">
+                  <div class="row-title">启用在线弹幕 API</div>
+                  <div class="row-sub">无本地 .xml 弹幕时自动通过弹弹Play 兼容接口按剧集匹配并加载在线弹幕</div>
+                </div>
+                <NSwitch v-model:value="settings.danmakuApiEnabled" />
               </div>
-              <NSpace size="small">
-                <NInputNumber v-model:value="settings.danmakuOpacity" size="small" :min="20" :max="100" :step="10" style="width: 96px" />
-                <NInputNumber v-model:value="settings.danmakuFontSize" size="small" :min="24" :max="60" :step="2" style="width: 96px" />
-              </NSpace>
-            </div>
+
+              <template v-if="settings.danmakuApiEnabled">
+                <div class="setting-row">
+                  <div class="row-text">
+                    <div class="row-title">弹幕 API 地址</div>
+                    <div class="row-sub">填写弹弹Play 兼容服务基础地址（如 https://api.dandanplay.net 或自建地址）</div>
+                  </div>
+                  <div class="row-control wide">
+                    <NInput
+                      v-model:value="settings.danmakuApiUrl"
+                      size="small"
+                      placeholder="https://danmaku.example.com"
+                    />
+                    <NButton
+                      size="small"
+                      secondary
+                      :loading="testingDanmakuApi"
+                      @click="handleTestDanmakuApi"
+                    >
+                      测试
+                    </NButton>
+                  </div>
+                </div>
+
+                <div class="setting-row">
+                  <div class="row-text">
+                    <div class="row-title">API 密钥 / Token</div>
+                    <div class="row-sub">若弹幕服务需要鉴权则填写，公开服务可留空</div>
+                  </div>
+                  <div class="row-control wide">
+                    <NInput
+                      v-model:value="settings.danmakuApiKey"
+                      type="password"
+                      show-password-on="click"
+                      size="small"
+                      placeholder="可选"
+                    />
+                  </div>
+                </div>
+              </template>
+
+              <div class="setting-row">
+                <div class="row-text">
+                  <div class="row-title">弹幕不透明度（%）与字号</div>
+                  <div class="row-sub">控制弹幕透光率与 1080P 基准字号大小</div>
+                </div>
+                <NSpace size="small">
+                  <NInputNumber v-model:value="settings.danmakuOpacity" size="small" :min="20" :max="100" :step="10" style="width: 96px" />
+                  <NInputNumber v-model:value="settings.danmakuFontSize" size="small" :min="24" :max="60" :step="2" style="width: 96px" />
+                </NSpace>
+              </div>
+            </template>
           </div>
         </section>
 

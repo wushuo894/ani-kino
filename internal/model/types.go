@@ -158,7 +158,12 @@ type WatchHistoryItem struct {
 // AppSettings 全局应用与播放器设置。
 type AppSettings struct {
 	Theme              string `json:"theme"`              // system | dark | light
-	QualityPreset      string `json:"qualityPreset"`      // original | enhance | anime4k | hdr
+	QualityPreset      string `json:"qualityPreset"`      // 兼容旧版字段（已拆分为独立画质开关）
+	Anime4KMode        string `json:"anime4kMode"`        // off | fast | hq
+	Deband             bool   `json:"deband"`             // 去色带（修复暗部断层）
+	HDRToneMapping     bool   `json:"hdrToneMapping"`     // HDR 动态色调映射优化
+	HighQualityScale   bool   `json:"highQualityScale"`   // 高质量缩放（ewa_lanczossharp）
+	HardwareDecode     bool   `json:"hardwareDecode"`     // 硬件解码（auto-safe / no）
 	LibmpvPath         string `json:"libmpvPath"`         // 自定义或自动下载的 libmpv 路径
 	AudioNormalize     bool   `json:"audioNormalize"`     // 多声道混音标准化
 	AudioPassthrough   bool   `json:"audioPassthrough"`   // 源码直通（TrueHD/DTS/AC3）
@@ -168,7 +173,10 @@ type AppSettings struct {
 	PreferSubtitleLang string `json:"preferSubtitleLang"` // 首选字幕语言（默认 zho,chi,chs,sc）
 	AutoPlayNext       bool   `json:"autoPlayNext"`       // 播完自动连播下一集
 	SkipIntroEnabled   bool   `json:"skipIntroEnabled"`   // 自动/提示跳过 OP/ED
-	DanmakuEnabled     bool   `json:"danmakuEnabled"`     // 是否启用 ASS 弹幕叠加
+	DanmakuEnabled     bool   `json:"danmakuEnabled"`     // 是否启用弹幕叠加
+	DanmakuAPIEnabled  bool   `json:"danmakuApiEnabled"`  // 是否启用在线弹幕 API
+	DanmakuAPIURL      string `json:"danmakuApiUrl"`      // 在线弹幕 API 基础地址（兼容弹弹Play / 自建 danmaku-api）
+	DanmakuAPIKey      string `json:"danmakuApiKey"`      // 在线弹幕 API 密钥 / Token（可选）
 	DanmakuOpacity     int    `json:"danmakuOpacity"`     // 弹幕不透明度（20-100）
 	DanmakuFontSize    int    `json:"danmakuFontSize"`    // 弹幕字号（24-60）
 	DownloadProxy      string `json:"downloadProxy"`      // 内核与着色器下载代理
@@ -179,18 +187,35 @@ func DefaultSettings() AppSettings {
 	return AppSettings{
 		Theme:              "system",
 		QualityPreset:      "anime4k",
+		Anime4KMode:        "fast",
+		Deband:             true,
+		HDRToneMapping:     true,
+		HighQualityScale:   true,
+		HardwareDecode:     true,
 		AudioNormalize:     true,
 		AudioPassthrough:   false,
 		MaxVolume:          150,
 		DemuxerCacheMB:     256,
 		PreferAudioLang:    "jpn,ja,jp",
-		PreferSubtitleLang: "zho,chi,chs,sc,zh",
+		PreferSubtitleLang: "chs,sc,zh-hans,zho,chi,zh",
 		AutoPlayNext:       true,
 		SkipIntroEnabled:   true,
 		DanmakuEnabled:     true,
+		DanmakuAPIEnabled:  false,
+		DanmakuAPIURL:      "",
+		DanmakuAPIKey:      "",
 		DanmakuOpacity:     80,
 		DanmakuFontSize:    38,
 	}
+}
+
+// VideoQualityOptions 播放画质与解码独立开关组。
+type VideoQualityOptions struct {
+	Anime4KMode      string `json:"anime4kMode"`      // off | fast | hq
+	Deband           bool   `json:"deband"`           // 去色带
+	HDRToneMapping   bool   `json:"hdrToneMapping"`   // HDR 动态色调映射
+	HighQualityScale bool   `json:"highQualityScale"` // 高质量缩放
+	HardwareDecode   bool   `json:"hardwareDecode"`   // 硬件解码
 }
 
 // PlayerPreset 画质与超分预设描述。
@@ -275,9 +300,17 @@ type PlayerPlaybackState struct {
 	CacheEndSec   float64         `json:"cacheEndSec"`
 	Volume        int             `json:"volume"`
 	Speed         float64         `json:"speed"`
-	SubDelay      float64         `json:"subDelay"`
-	PresetID      string          `json:"presetId"`
-	Title         string          `json:"title"`
+	SubDelay         float64         `json:"subDelay"`
+	PresetID         string          `json:"presetId"`
+	Anime4KMode      string          `json:"anime4kMode"`
+	Deband           bool            `json:"deband"`
+	HDRToneMapping   bool            `json:"hdrToneMapping"`
+	HighQualityScale bool            `json:"highQualityScale"`
+	HardwareDecode   bool            `json:"hardwareDecode"`
+	DanmakuLoaded    bool            `json:"danmakuLoaded"`
+	DanmakuVisible   bool            `json:"danmakuVisible"`
+	DanmakuCount     int             `json:"danmakuCount"`
+	Title            string          `json:"title"`
 	SourceID      string          `json:"sourceId"`
 	ItemID        string          `json:"itemId"`
 	EpisodeID     string          `json:"episodeId"`

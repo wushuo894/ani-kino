@@ -57,6 +57,7 @@ type PlayRequest struct {
 	TargetURL      string // 本地文件路径或直链 URL
 	Subtitles      []string
 	DanmakuASSPath string // 转换后的 ASS 弹幕文件（可选）
+	DanmakuCount   int    // 本地弹幕条数（可选）
 	StartSec       float64
 	PresetID       string
 	Settings       model.AppSettings
@@ -81,9 +82,13 @@ type Manager struct {
 	playing          bool
 	currentTitle     string
 	currentPreset    string
+	currentVideoOpts model.VideoQualityOptions
 	currentSourceID  string
 	currentItemID    string
 	currentEpisodeID string
+	danmakuTrackID   int
+	danmakuVisible   bool
+	danmakuCount     int
 
 	downloading   bool
 	downloadStage string
@@ -260,7 +265,14 @@ func (m *Manager) Play(req PlayRequest) error {
 	}
 
 	preset := ResolvePreset(req.PresetID)
-	m.applyOptions(api, ctx, req, preset)
+	videoOpts := model.VideoQualityOptions{
+		Anime4KMode:      req.Settings.Anime4KMode,
+		Deband:           req.Settings.Deband,
+		HDRToneMapping:   req.Settings.HDRToneMapping,
+		HighQualityScale: req.Settings.HighQualityScale,
+		HardwareDecode:   req.Settings.HardwareDecode,
+	}
+	m.applyOptions(api, ctx, req, videoOpts)
 
 	if code := api.initialize(ctx); code < 0 {
 		api.terminateDestroy(ctx)
@@ -290,9 +302,13 @@ func (m *Manager) Play(req PlayRequest) error {
 	m.playing = true
 	m.currentTitle = req.Title
 	m.currentPreset = preset.ID
+	m.currentVideoOpts = videoOpts
 	m.currentSourceID = req.SourceID
 	m.currentItemID = req.ItemID
 	m.currentEpisodeID = req.EpisodeID
+	m.danmakuTrackID = 0
+	m.danmakuVisible = false
+	m.danmakuCount = 0
 	m.mu.Unlock()
 	m.ctxMu.Unlock()
 
@@ -345,33 +361,49 @@ func (m *Manager) Stop() {
 	}
 }
 
-func (m *Manager) applyOptions(api *libmpvAPI, ctx uintptr, req PlayRequest, preset model.PlayerPreset) {
+func (m *Manager) applyOptions(api *libmpvAPI, ctx uintptr, req PlayRequest, opts model.VideoQualityOptions) {
 	setOpt := func(k, v string) {
 		_ = api.setOptionString(ctx, k, v)
 	}
 
 	// 同进程单窗口内嵌模式：由 libmpv Render API 直接渲染至主窗口底层 OpenGL 视图
 	setOpt("vo", "libmpv")
-	setOpt("hwdec", "auto-safe")
+	if opts.HardwareDecode {
+		setOpt("hwdec", "auto-safe")
+	} else {
+		setOpt("hwdec", "no")
+	}
 	setOpt("keep-open", "no")
 	setOpt("osc", "no")
 	setOpt("osd-bar", "no")
 	setOpt("osd-level", "0")
 	setOpt("user-agent", model.UserAgent())
 
-	// HDR 与画质色彩参数
-	setOpt("tone-mapping", "spline")
-	setOpt("hdr-compute-peak", "yes")
-	if preset.HDRMode == "hdr-vivid" {
+	// 独立画质开关：HDR 动态色调映射 / 去色带 / 高质量缩放 / Anime4K 超分
+	if opts.HDRToneMapping {
+		setOpt("hdr-compute-peak", "yes")
+		setOpt("tone-mapping", "spline")
 		setOpt("tone-mapping-mode", "hybrid")
+	} else {
+		setOpt("hdr-compute-peak", "no")
+		setOpt("tone-mapping", "auto")
 	}
-	if preset.Deband {
+	if opts.Deband {
 		setOpt("deband", "yes")
 	} else {
 		setOpt("deband", "no")
 	}
+	if opts.HighQualityScale {
+		setOpt("scale", "ewa_lanczossharp")
+		setOpt("cscale", "ewa_lanczos")
+		setOpt("dscale", "mitchell")
+	} else {
+		setOpt("scale", "bilinear")
+		setOpt("cscale", "bilinear")
+		setOpt("dscale", "bilinear")
+	}
 
-	shaders := ResolveShaderPaths(m.shaderDir, preset)
+	shaders := ResolveAnime4KShaders(m.shaderDir, opts.Anime4KMode)
 	if len(shaders) > 0 {
 		sep := ":"
 		if runtime.GOOS == "windows" {
@@ -471,7 +503,7 @@ func (m *Manager) runEventLoop(api *libmpvAPI, ctx uintptr, surface *embeddedSur
 				}
 			}
 			if strings.TrimSpace(req.DanmakuASSPath) != "" {
-				_ = api.commandString(ctx, fmt.Sprintf("sub-add %s auto Danmaku", quoteMPV(req.DanmakuASSPath)))
+				m.mountDanmakuTrackLocked(api, ctx, req.DanmakuASSPath, req.DanmakuCount, true)
 			}
 			// 若未关闭字幕但 slang 未命中（常见于未标语言代码或仅靠标题区分的字幕），按标题关键词兜底或自动选中第一条字幕
 			if req.Settings.PreferSubtitleLang != "" {
@@ -502,10 +534,18 @@ func (m *Manager) GetPlaybackState() model.PlayerPlaybackState {
 	ctx := m.activeCtx
 	active := m.playing && api != nil && ctx != 0
 	st := model.PlayerPlaybackState{
-		Active:    active,
-		Title:     m.currentTitle,
-		PresetID:  m.currentPreset,
-		SourceID:  m.currentSourceID,
+		Active:           active,
+		Title:            m.currentTitle,
+		PresetID:         m.currentPreset,
+		Anime4KMode:      m.currentVideoOpts.Anime4KMode,
+		Deband:           m.currentVideoOpts.Deband,
+		HDRToneMapping:   m.currentVideoOpts.HDRToneMapping,
+		HighQualityScale: m.currentVideoOpts.HighQualityScale,
+		HardwareDecode:   m.currentVideoOpts.HardwareDecode,
+		DanmakuLoaded:    m.danmakuTrackID > 0,
+		DanmakuVisible:   m.danmakuTrackID > 0 && m.danmakuVisible,
+		DanmakuCount:     m.danmakuCount,
+		SourceID:         m.currentSourceID,
 		ItemID:    m.currentItemID,
 		EpisodeID: m.currentEpisodeID,
 		Volume:    100,
@@ -550,6 +590,9 @@ func (m *Manager) GetPlaybackState() model.PlayerPlaybackState {
 		if json.Unmarshal([]byte(raw), &rawTracks) == nil {
 			for _, t := range rawTracks {
 				if t.Type != "audio" && t.Type != "sub" {
+					continue
+				}
+				if t.Type == "sub" && strings.EqualFold(strings.TrimSpace(t.Title), "Danmaku") {
 					continue
 				}
 				st.Tracks = append(st.Tracks, model.PlayerTrack{
@@ -635,6 +678,138 @@ func (m *Manager) SetProperty(name, value string) error {
 	if code := api.setPropertyString(ctx, name, value); code < 0 {
 		return fmt.Errorf("设置属性 %s 失败（错误码 %d）", name, code)
 	}
+	return nil
+}
+
+// AttachDanmakuASSForEpisode 在后台异步拉取在线弹幕完成后，将其挂载到副字幕轨（secondary-sid），与主字幕和平共存。
+func (m *Manager) AttachDanmakuASSForEpisode(episodeID, assPath string, count int, visible bool) error {
+	if strings.TrimSpace(assPath) == "" {
+		return nil
+	}
+	m.ctxMu.RLock()
+	defer m.ctxMu.RUnlock()
+
+	m.mu.Lock()
+	api := m.api
+	ctx := m.activeCtx
+	active := m.playing && api != nil && ctx != 0 && m.currentEpisodeID == episodeID
+	m.mu.Unlock()
+	if !active {
+		return nil
+	}
+	m.mountDanmakuTrackLocked(api, ctx, assPath, count, visible)
+	return nil
+}
+
+// ToggleDanmaku 实时开关当前视频的弹幕副字幕轨显示（不影响主字幕）。
+func (m *Manager) ToggleDanmaku() (bool, error) {
+	m.ctxMu.RLock()
+	defer m.ctxMu.RUnlock()
+
+	m.mu.Lock()
+	api := m.api
+	ctx := m.activeCtx
+	trackID := m.danmakuTrackID
+	nextVisible := !m.danmakuVisible
+	active := m.playing && api != nil && ctx != 0
+	m.mu.Unlock()
+
+	if !active || trackID <= 0 {
+		return false, errors.New("当前视频暂无已加载的弹幕")
+	}
+	val := "no"
+	if nextVisible {
+		val = strconv.Itoa(trackID)
+	}
+	if code := api.setPropertyString(ctx, "secondary-sid", val); code < 0 {
+		return false, fmt.Errorf("切换弹幕显示失败（错误码 %d）", code)
+	}
+	m.mu.Lock()
+	m.danmakuVisible = nextVisible
+	m.mu.Unlock()
+	return nextVisible, nil
+}
+
+func (m *Manager) mountDanmakuTrackLocked(api *libmpvAPI, ctx uintptr, assPath string, count int, visible bool) {
+	// 使用 cached 模式添加轨道，避免抢占主字幕 sid
+	_ = api.commandString(ctx, fmt.Sprintf("sub-add %s cached Danmaku", quoteMPV(assPath)))
+	trackID := findDanmakuTrackID(api, ctx)
+	if trackID <= 0 {
+		return
+	}
+	if visible {
+		_ = api.setPropertyString(ctx, "secondary-sid", strconv.Itoa(trackID))
+	} else {
+		_ = api.setPropertyString(ctx, "secondary-sid", "no")
+	}
+	m.mu.Lock()
+	m.danmakuTrackID = trackID
+	m.danmakuVisible = visible
+	m.danmakuCount = count
+	m.mu.Unlock()
+}
+
+func findDanmakuTrackID(api *libmpvAPI, ctx uintptr) int {
+	raw := readStringProp(api, ctx, "track-list")
+	if raw == "" {
+		return 0
+	}
+	var tracks []struct {
+		ID    int    `json:"id"`
+		Type  string `json:"type"`
+		Title string `json:"title"`
+	}
+	if err := json.Unmarshal([]byte(raw), &tracks); err != nil {
+		return 0
+	}
+	for i := len(tracks) - 1; i >= 0; i-- {
+		if tracks[i].Type == "sub" && strings.EqualFold(strings.TrimSpace(tracks[i].Title), "Danmaku") {
+			return tracks[i].ID
+		}
+	}
+	return 0
+}
+
+// ApplyVideoOptionsLive 播放中实时热切换独立画质与解码开关。
+func (m *Manager) ApplyVideoOptionsLive(opts model.VideoQualityOptions) error {
+	shaders := ResolveAnime4KShaders(m.shaderDir, opts.Anime4KMode)
+	sep := ":"
+	if runtime.GOOS == "windows" {
+		sep = ";"
+	}
+	_ = m.SetProperty("glsl-shaders", strings.Join(shaders, sep))
+
+	if opts.Deband {
+		_ = m.SetProperty("deband", "yes")
+	} else {
+		_ = m.SetProperty("deband", "no")
+	}
+	if opts.HDRToneMapping {
+		_ = m.SetProperty("hdr-compute-peak", "yes")
+		_ = m.SetProperty("tone-mapping", "spline")
+		_ = m.SetProperty("tone-mapping-mode", "hybrid")
+	} else {
+		_ = m.SetProperty("hdr-compute-peak", "no")
+		_ = m.SetProperty("tone-mapping", "auto")
+	}
+	if opts.HighQualityScale {
+		_ = m.SetProperty("scale", "ewa_lanczossharp")
+		_ = m.SetProperty("cscale", "ewa_lanczos")
+		_ = m.SetProperty("dscale", "mitchell")
+	} else {
+		_ = m.SetProperty("scale", "bilinear")
+		_ = m.SetProperty("cscale", "bilinear")
+		_ = m.SetProperty("dscale", "bilinear")
+	}
+	if opts.HardwareDecode {
+		_ = m.SetProperty("hwdec", "auto-safe")
+	} else {
+		_ = m.SetProperty("hwdec", "no")
+	}
+
+	m.mu.Lock()
+	m.currentVideoOpts = opts
+	m.mu.Unlock()
 	return nil
 }
 

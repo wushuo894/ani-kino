@@ -16,8 +16,18 @@ export interface Actor {
 export interface AppSettings {
   /** system | dark | light */
   theme: string;
-  /** original | enhance | anime4k | hdr */
+  /** 兼容旧版字段（已拆分为独立画质开关） */
   qualityPreset: string;
+  /** off | fast | hq */
+  anime4kMode: string;
+  /** 去色带（修复暗部断层） */
+  deband: boolean;
+  /** HDR 动态色调映射优化 */
+  hdrToneMapping: boolean;
+  /** 高质量缩放（ewa_lanczossharp） */
+  highQualityScale: boolean;
+  /** 硬件解码（auto-safe / no） */
+  hardwareDecode: boolean;
   /** 自定义或自动下载的 libmpv 路径 */
   libmpvPath: string;
   /** 多声道混音标准化 */
@@ -36,8 +46,14 @@ export interface AppSettings {
   autoPlayNext: boolean;
   /** 自动/提示跳过 OP/ED */
   skipIntroEnabled: boolean;
-  /** 是否启用 ASS 弹幕叠加 */
+  /** 是否启用弹幕叠加 */
   danmakuEnabled: boolean;
+  /** 是否启用在线弹幕 API */
+  danmakuApiEnabled: boolean;
+  /** 在线弹幕 API 基础地址（兼容弹弹Play / 自建 danmaku-api） */
+  danmakuApiUrl: string;
+  /** 在线弹幕 API 密钥 / Token（可选） */
+  danmakuApiKey: string;
   /** 弹幕不透明度（20-100） */
   danmakuOpacity: number;
   /** 弹幕字号（24-60） */
@@ -185,6 +201,14 @@ export interface PlayerPlaybackState {
   speed: number;
   subDelay: number;
   presetId: string;
+  anime4kMode: string;
+  deband: boolean;
+  hdrToneMapping: boolean;
+  highQualityScale: boolean;
+  hardwareDecode: boolean;
+  danmakuLoaded: boolean;
+  danmakuVisible: boolean;
+  danmakuCount: number;
   title: string;
   sourceId: string;
   itemId: string;
@@ -261,6 +285,20 @@ export interface SubtitleTrack {
   format: string;
   filePath: string;
   url: string;
+}
+
+/** VideoQualityOptions 播放画质与解码独立开关组。 */
+export interface VideoQualityOptions {
+  /** off | fast | hq */
+  anime4kMode: string;
+  /** 去色带 */
+  deband: boolean;
+  /** HDR 动态色调映射 */
+  hdrToneMapping: boolean;
+  /** 高质量缩放 */
+  highQualityScale: boolean;
+  /** 硬件解码 */
+  hardwareDecode: boolean;
 }
 
 /** WatchHistoryItem 观看历史记录（含轻量化作品与单集快照，支持跨本地与远端源的独立本机历史展示）。 */
@@ -359,14 +397,18 @@ export const App = {
   playerSeekRelative: bind<[number], void>("App.PlayerSeekRelative", (delta: number) => [delta]),
   /** PlayerSetAudioTrack 切换指定音轨 ID。 */
   playerSetAudioTrack: bind<[number], void>("App.PlayerSetAudioTrack", (trackID: number) => [trackID]),
-  /** PlayerSetPreset 播放中实时热切换 4 档画质/超分预设。 */
+  /** PlayerSetPreset 播放中实时热切换 4 档画质/超分预设（保留兼容）。 */
   playerSetPreset: bind<[string], void>("App.PlayerSetPreset", (presetID: string) => [presetID]),
   /** PlayerSetSpeed 设置播放倍速。 */
   playerSetSpeed: bind<[number], void>("App.PlayerSetSpeed", (speed: number) => [speed]),
   /** PlayerSetSubtitleTrack 切换指定字幕轨 ID（<= 0 时关闭字幕）。 */
   playerSetSubtitleTrack: bind<[number], void>("App.PlayerSetSubtitleTrack", (trackID: number) => [trackID]),
+  /** PlayerSetVideoOptions 播放中实时热切换独立画质与解码开关，并同步保存为全局默认设置。 */
+  playerSetVideoOptions: bind<[VideoQualityOptions], void>("App.PlayerSetVideoOptions", (opts: VideoQualityOptions) => [opts]),
   /** PlayerSetVolume 设置音量（0 ~ 150）。 */
   playerSetVolume: bind<[number], void>("App.PlayerSetVolume", (vol: number) => [vol]),
+  /** PlayerToggleDanmaku 实时开关当前播放的弹幕显示。 */
+  playerToggleDanmaku: bind<[], boolean>("App.PlayerToggleDanmaku", () => []),
   /** PlayerToggleFullscreen 切换主窗口全屏（先暂停 OpenGL 重绘避免争锁，再异步触发系统全屏动画）。 */
   playerToggleFullscreen: bind<[], void>("App.PlayerToggleFullscreen", () => []),
   /** PlayerToggleMute 切换静音。 */
@@ -389,6 +431,8 @@ export const App = {
   shutdown: bind<[], void>("App.Shutdown", () => []),
   /** StopPlayback 停止当前播放并卸载主窗口底层视频层。 */
   stopPlayback: bind<[], void>("App.StopPlayback", () => []),
+  /** TestDanmakuAPI 检测在线弹幕 API 地址与密钥的连通性。 */
+  testDanmakuAPI: bind<[string, string], void>("App.TestDanmakuAPI", (apiURL: string, apiKey: string) => [apiURL, apiKey]),
   /** TestSourceConnection 测试播放源连通性与认证凭据。 */
   testSourceConnection: bind<[MediaSource], MediaSource>("App.TestSourceConnection", (src: MediaSource) => [src]),
   /** ToggleFavorite 切换作品收藏状态（Emby / Jellyfin 同步调用服务端收藏接口）。 */

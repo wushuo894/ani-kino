@@ -62,6 +62,41 @@ func ResolvePreset(id string) model.PlayerPreset {
 	return presets[0]
 }
 
+// ResolveAnime4KShaders 按独立超分模式（off / fast / hq）解析磁盘上存在的 Anime4K GLSL 管线路径。
+func ResolveAnime4KShaders(shaderDir, mode string) []string {
+	var names []string
+	switch mode {
+	case "fast":
+		names = []string{
+			"Anime4K_Clamp_Highlights.glsl",
+			"Anime4K_Restore_CNN_M.glsl",
+			"Anime4K_Upscale_CNN_x2_M.glsl",
+			"Anime4K_AutoDownscalePre_x2.glsl",
+			"Anime4K_AutoDownscalePre_x4.glsl",
+			"Anime4K_Upscale_CNN_x2_S.glsl",
+		}
+	case "hq":
+		names = []string{
+			"Anime4K_Clamp_Highlights.glsl",
+			"Anime4K_Restore_CNN_VL.glsl",
+			"Anime4K_Upscale_CNN_x2_VL.glsl",
+			"Anime4K_AutoDownscalePre_x2.glsl",
+			"Anime4K_AutoDownscalePre_x4.glsl",
+			"Anime4K_Upscale_CNN_x2_M.glsl",
+		}
+	default:
+		return nil
+	}
+	paths := make([]string, 0, len(names))
+	for _, name := range names {
+		full := filepath.Join(shaderDir, name)
+		if info, err := os.Stat(full); err == nil && !info.IsDir() {
+			paths = append(paths, full)
+		}
+	}
+	return paths
+}
+
 // ResolveShaderPaths 根据预设返回当前磁盘上实际存在的着色器绝对路径列表。
 func ResolveShaderPaths(shaderDir string, preset model.PlayerPreset) []string {
 	paths := make([]string, 0, len(preset.Shaders))

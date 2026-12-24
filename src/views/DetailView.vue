@@ -537,16 +537,6 @@ async function openExternal(playerUrl: string) {
                 </NIcon>
               </button>
 
-              <NDropdown
-                trigger="click"
-                :options="presetOptions"
-                @select="(key: string) => (currentPresetId = key)"
-              >
-                <button type="button" class="tool-circle" :title="`画质预设：${currentPresetName}`">
-                  <NIcon :size="18"><SparklesOutline /></NIcon>
-                </button>
-              </NDropdown>
-
               <button
                 type="button"
                 class="tool-circle"
@@ -583,8 +573,6 @@ async function openExternal(playerUrl: string) {
                 <NIcon :size="13"><ChevronDownOutline /></NIcon>
               </button>
             </NDropdown>
-
-            <div class="preset-hint">当前画质预设：{{ currentPresetName }}（libmpv）</div>
           </div>
 
           <!-- 右下栏：季标/类型 + 「标题」简介（点击弹窗）+ 评分与元信息 -->
