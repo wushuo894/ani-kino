@@ -1,12 +1,12 @@
 {
   "fill" : {
-    "automatic-gradient" : "extended-srgb:0.96863,0.97255,0.99216,1.00000"
+    "automatic-gradient" : "extended-srgb:0.34902,0.35686,0.90980,1.00000"
   },
   "fill-specializations" : [
     {
       "appearance" : "dark",
       "value" : {
-        "automatic-gradient" : "extended-srgb:0.34902,0.35686,0.90980,1.00000"
+        "automatic-gradient" : "extended-srgb:0.14902,0.15686,0.38039,1.00000"
       }
     }
   ],
@@ -14,34 +14,7 @@
     {
       "layers" : [
         {
-          "glass" : false,
-          "hidden" : false,
-          "hidden-specializations" : [
-            {
-              "appearance" : "dark",
-              "value" : true
-            },
-            {
-              "appearance" : "tinted",
-              "value" : true
-            }
-          ],
-          "image-name" : "cat-black.svg",
-          "name" : "cat-black"
-        },
-        {
           "glass" : true,
-          "hidden" : true,
-          "hidden-specializations" : [
-            {
-              "appearance" : "dark",
-              "value" : false
-            },
-            {
-              "appearance" : "tinted",
-              "value" : false
-            }
-          ],
           "image-name" : "cat-white.svg",
           "name" : "cat-white"
         }
