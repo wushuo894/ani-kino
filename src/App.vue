@@ -83,7 +83,104 @@ const items = ref<MediaItem[]>([])
 const continueWatching = ref<ContinueWatchingItem[]>([])
 const homeShelves = ref<MediaShelf[]>([])
 const loadingItems = ref(false)
+const streamBaseURL = ref('')
 const presets = ref<PlayerPreset[]>([])
+
+const HOME_CACHE_PREFIX = 'anikino:home-cache:v1:'
+const LOOPBACK_ORIGIN_RE = /^http:\/\/127\.0\.0\.1:\d+/
+
+interface HomeCacheSnapshot {
+  items: MediaItem[]
+  continueWatching: ContinueWatchingItem[]
+  homeShelves: MediaShelf[]
+  savedAt: number
+}
+
+function remapLocalURL(raw: string, base: string): string {
+  if (!raw || !base) return raw
+  return LOOPBACK_ORIGIN_RE.test(raw) ? raw.replace(LOOPBACK_ORIGIN_RE, base) : raw
+}
+
+function remapMediaItem(it: MediaItem, base: string): MediaItem {
+  if (!base) return it
+  return {
+    ...it,
+    posterUrl: remapLocalURL(it.posterUrl, base),
+    backdropUrl: remapLocalURL(it.backdropUrl, base),
+    logoUrl: remapLocalURL(it.logoUrl, base),
+  }
+}
+
+function readHomeCache(sourceId: string): HomeCacheSnapshot | null {
+  try {
+    const raw = localStorage.getItem(HOME_CACHE_PREFIX + (sourceId || 'all'))
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as HomeCacheSnapshot
+    if (!parsed || (!parsed.items?.length && !parsed.homeShelves?.length)) return null
+    const base = streamBaseURL.value
+    return {
+      items: (parsed.items || []).map((it) => remapMediaItem(it, base)),
+      continueWatching: (parsed.continueWatching || []).map((cw) => ({
+        ...cw,
+        item: remapMediaItem(cw.item, base),
+      })),
+      homeShelves: (parsed.homeShelves || []).map((sh) => ({
+        ...sh,
+        coverUrl: remapLocalURL(sh.coverUrl, base),
+        items: (sh.items || []).map((it) => remapMediaItem(it, base)),
+      })),
+      savedAt: parsed.savedAt || 0,
+    }
+  } catch {
+    return null
+  }
+}
+
+function writeHomeCache(
+  sourceId: string,
+  list: MediaItem[],
+  cw: ContinueWatchingItem[],
+  shelves: MediaShelf[],
+) {
+  const key = HOME_CACHE_PREFIX + (sourceId || 'all')
+  try {
+    if (list.length === 0 && shelves.length === 0) {
+      localStorage.removeItem(key)
+      return
+    }
+    const payload: HomeCacheSnapshot = {
+      items: list.slice(0, 60),
+      continueWatching: cw.slice(0, 24),
+      homeShelves: shelves,
+      savedAt: Date.now(),
+    }
+    localStorage.setItem(key, JSON.stringify(payload))
+  } catch {
+    // 忽略存储配额等异常，不影响正常使用
+  }
+}
+
+function clearAllHomeCache() {
+  try {
+    for (let i = localStorage.length - 1; i >= 0; i--) {
+      const k = localStorage.key(i)
+      if (k && k.startsWith(HOME_CACHE_PREFIX)) {
+        localStorage.removeItem(k)
+      }
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function applyHomeCache(sourceId: string): boolean {
+  const cached = readHomeCache(sourceId)
+  if (!cached) return false
+  items.value = cached.items
+  continueWatching.value = cached.continueWatching
+  homeShelves.value = cached.homeShelves
+  return true
+}
 const playerStatus = ref<PlayerRuntimeStatus | null>(null)
 const defaultPresetId = ref('anime4k')
 const sourcesViewRef = ref<InstanceType<typeof SourcesView> | null>(null)
@@ -136,29 +233,38 @@ async function refreshSources() {
 }
 
 async function refreshItems() {
+  const sid = activeSourceId.value
   loadingItems.value = true
   try {
     const [list, cw, shelves] = await Promise.all([
-      Backend.listItems(activeSourceId.value),
-      Backend.listContinueWatching(activeSourceId.value, 24).catch(() => []),
-      Backend.listHomeShelves(activeSourceId.value).catch(() => []),
+      Backend.listItems(sid),
+      Backend.listContinueWatching(sid, 24).catch(() => []),
+      Backend.listHomeShelves(sid).catch(() => []),
     ])
+    if (sid !== activeSourceId.value) return
     items.value = list
     continueWatching.value = cw
     homeShelves.value = shelves
+    writeHomeCache(sid, list, cw, shelves)
   } catch {
-    items.value = []
+    if (sid === activeSourceId.value && items.value.length === 0 && homeShelves.value.length === 0) {
+      items.value = []
+    }
   } finally {
-    loadingItems.value = false
+    if (sid === activeSourceId.value) {
+      loadingItems.value = false
+    }
   }
 }
 
 async function bootstrap() {
-  const [presetList, st, cfg] = await Promise.all([
+  const [baseUrl, presetList, st, cfg] = await Promise.all([
+    Backend.getStreamBaseURL().catch(() => ''),
     Backend.getPlayerPresets().catch(() => []),
     Backend.getPlayerStatus().catch(() => null),
     Backend.getSettings().catch(() => null),
   ])
+  streamBaseURL.value = baseUrl
   presets.value = presetList
   playerStatus.value = st
   if (cfg?.qualityPreset) {
@@ -167,6 +273,8 @@ async function bootstrap() {
   if (cfg?.theme === 'system' || cfg?.theme === 'dark' || cfg?.theme === 'light') {
     setThemeMode(cfg.theme as ThemeMode)
   }
+  // 先瞬间恢复持久化首页缓存（已自动重映射本次流服务端口），再后台静默刷新最新数据
+  applyHomeCache(activeSourceId.value)
   await refreshSources()
   await refreshItems()
 }
@@ -193,6 +301,12 @@ function handleSelectSource(sourceId: string) {
   actorFilter.value = ''
   if (activeTab.value === 'sources' || activeTab.value === 'settings') {
     activeTab.value = 'home'
+  }
+  // 切换源时优先恢复该源缓存，无缓存时清空旧源内容展示骨架屏
+  if (!applyHomeCache(sourceId)) {
+    items.value = []
+    continueWatching.value = []
+    homeShelves.value = []
   }
   refreshItems()
 }
@@ -363,7 +477,7 @@ onMounted(bootstrap)
                 ref="sourcesViewRef"
                 key="tab:sources"
                 :sources="sources"
-                @updated="refreshSources().then(refreshItems)"
+                @updated="clearAllHomeCache(); refreshSources().then(refreshItems)"
                 @open-source="handleSelectSource"
               />
               <SettingsView

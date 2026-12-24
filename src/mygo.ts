@@ -257,6 +257,8 @@ export const App = {
   getScanProgress: bind<[string], ScanProgress>("App.GetScanProgress", (sourceID: string) => [sourceID]),
   /** GetSettings 获取全局应用与播放器设置。 */
   getSettings: bind<[], AppSettings>("App.GetSettings", () => []),
+  /** GetStreamBaseURL 返回当前本地回环流媒体与图片缓存服务根地址，供前端持久化缓存重映射图片端口。 */
+  getStreamBaseURL: bind<[], string>("App.GetStreamBaseURL", () => []),
   /** ListContinueWatching 返回首页继续观看与观看历史列表（聚合本地 SQLite 与 Emby/Jellyfin）。 */
   listContinueWatching: bind<[string, number], ContinueWatchingItem[]>("App.ListContinueWatching", (sourceID: string, limit: number) => [sourceID, limit]),
   /** ListHomeShelves 返回首页按媒体库分排展示的横向海报货架（Emby/Jellyfin 真实媒体库 + 本地源按剧集/电影分组）。 */

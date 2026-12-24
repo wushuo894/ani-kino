@@ -240,6 +240,13 @@ const selectedGroupVersions = computed<EpisodeItem[]>(() => {
   return episodeGroups.value.find((g) => g.key === key)?.versions ?? [selectedEpisode.value]
 })
 
+const versionDropdownOptions = computed(() =>
+  selectedGroupVersions.value.map((ver) => ({
+    label: `${ver.versionLabel || ver.extName || '默认版本'}${ver.fileSize ? ' · ' + formatFileSize(ver.fileSize) : ''}${ver.id === selectedEpisode.value?.id ? ' ✓' : ''}`,
+    key: ver.id,
+  })),
+)
+
 const displayEpisodeTotal = computed(() => {
   if (!item.value) return 0
   return Math.max(item.value.totalEpisodes || 0, episodeGroups.value.length)
@@ -540,6 +547,22 @@ async function openExternal(playerUrl: string) {
               <NIcon :size="18"><Play /></NIcon>
               <span>{{ playButtonLabel }}</span>
             </button>
+
+            <!-- 多版本快捷切换胶囊（无需展开底部媒体信息即可直接选择版本） -->
+            <NDropdown
+              v-if="selectedGroupVersions.length > 1 && selectedEpisode"
+              trigger="click"
+              :options="versionDropdownOptions"
+              @select="(key: string) => (selectedEpisodeId = key)"
+            >
+              <button type="button" class="hero-version-pill">
+                <span class="hero-version-text">
+                  版本：{{ selectedEpisode.versionLabel || selectedEpisode.extName || '默认版本' }}
+                </span>
+                <NIcon :size="13"><ChevronDownOutline /></NIcon>
+              </button>
+            </NDropdown>
+
             <div class="preset-hint">当前画质预设：{{ currentPresetName }}（libmpv）</div>
           </div>
 
@@ -794,13 +817,13 @@ async function openExternal(playerUrl: string) {
                 已匹配本地 XML 弹幕
               </NTag>
               <NTag
-                v-for="sub in selectedEpisode.subtitles"
-                :key="sub.filePath"
+                v-for="(sub, idx) in selectedEpisode.subtitles"
+                :key="`${sub.filePath || sub.url || sub.title}-${idx}`"
                 size="small"
-                type="info"
+                :type="sub.filePath || sub.url ? 'info' : 'default'"
                 :bordered="false"
               >
-                外挂字幕：{{ sub.title }} ({{ sub.format.toUpperCase() }})
+                {{ sub.filePath || sub.url ? '外挂字幕' : '内封字幕' }}：{{ sub.title || sub.language || '未知' }}{{ sub.format ? ` (${sub.format.toUpperCase()})` : '' }}
               </NTag>
             </div>
 
@@ -1131,6 +1154,39 @@ async function openExternal(playerUrl: string) {
 .preset-hint {
   font-size: 11.5px;
   color: rgba(226, 232, 240, 0.78);
+}
+
+.hero-version-pill {
+  width: 100%;
+  height: 34px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: rgba(15, 20, 30, 0.46);
+  backdrop-filter: blur(12px);
+  color: #f1f5f9;
+  font-size: 12px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  transition: background 0.16s ease, border-color 0.16s ease;
+}
+
+.hero-version-pill:hover {
+  background: rgba(15, 20, 30, 0.68);
+  border-color: rgba(255, 255, 255, 0.34);
+}
+
+.hero-version-text {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .hero-right-col {

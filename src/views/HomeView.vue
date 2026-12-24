@@ -361,6 +361,47 @@ function stepHero(delta: number) {
       </div>
     </section>
 
+    <!-- 首页专属 1:1 骨架屏（顶部 Hero 横幅 + 16:9 继续观看行 + 2:3 海报行） -->
+    <section
+      v-else-if="mode === 'home' && !keyword && !actorFilter && loading && shelves.length === 0 && filteredItems.length === 0"
+      class="home-skeleton-stage"
+    >
+      <div class="home-sk-hero">
+        <div class="home-sk-hero-content">
+          <div class="home-sk-block logo" />
+          <div class="home-sk-meta-row">
+            <div class="home-sk-block chip" />
+            <div class="home-sk-block chip short" />
+            <div class="home-sk-block chip wide" />
+          </div>
+          <div class="home-sk-block plot" />
+          <div class="home-sk-block plot short" />
+          <div class="home-sk-block btn" />
+        </div>
+      </div>
+
+      <div class="home-sk-shelf">
+        <div class="home-sk-block shelf-title" />
+        <div class="home-sk-row">
+          <div v-for="n in 7" :key="'cw-sk-' + n" class="home-sk-cw-card">
+            <div class="home-sk-block cw-thumb" />
+            <div class="home-sk-block cw-label" />
+          </div>
+        </div>
+      </div>
+
+      <div class="home-sk-shelf">
+        <div class="home-sk-block shelf-title short" />
+        <div class="home-sk-row">
+          <div v-for="n in 9" :key="'ps-sk-' + n" class="home-sk-poster-card">
+            <div class="home-sk-block ps-thumb" />
+            <div class="home-sk-block ps-label" />
+            <div class="home-sk-block ps-year" />
+          </div>
+        </div>
+      </div>
+    </section>
+
     <template v-else>
       <!-- 首页专属：全屏 100vh 移轴景深 Hero Banner（延伸至继续观看背后，彻底零交界线） -->
       <section
@@ -1762,6 +1803,165 @@ function stepHero(delta: number) {
 
 .poster-grid-ready {
   animation: sk-fade-in 0.2s ease;
+}
+
+/* 首页专属 1:1 影院骨架屏（Hero + 16:9 继续观看 + 2:3 竖版海报行） */
+.home-skeleton-stage {
+  width: 100%;
+  min-height: 100%;
+  padding-bottom: 42px;
+  animation: sk-fade-in 0.2s ease;
+}
+
+.home-sk-block {
+  position: relative;
+  overflow: hidden;
+  border-radius: 10px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+}
+
+.home-sk-block::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    color-mix(in srgb, var(--ink-primary) 7%, transparent) 50%,
+    transparent 100%
+  );
+  animation: sk-shimmer 1.5s ease-in-out infinite;
+}
+
+.home-sk-hero {
+  position: relative;
+  height: min(68vh, 560px);
+  min-height: 400px;
+  display: flex;
+  align-items: flex-end;
+  padding: 0 36px 42px;
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--bg-surface) 45%, transparent) 0%,
+    color-mix(in srgb, var(--bg-surface) 18%, transparent) 62%,
+    transparent 100%
+  );
+}
+
+.home-sk-hero-content {
+  width: min(520px, 72vw);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.home-sk-block.logo {
+  width: 240px;
+  height: 54px;
+  border-radius: 12px;
+}
+
+.home-sk-meta-row {
+  display: flex;
+  gap: 10px;
+}
+
+.home-sk-block.chip {
+  width: 62px;
+  height: 16px;
+  border-radius: 999px;
+}
+
+.home-sk-block.chip.short {
+  width: 48px;
+}
+
+.home-sk-block.chip.wide {
+  width: 118px;
+}
+
+.home-sk-block.plot {
+  width: 100%;
+  height: 14px;
+  border-radius: 7px;
+}
+
+.home-sk-block.plot.short {
+  width: 72%;
+}
+
+.home-sk-block.btn {
+  margin-top: 6px;
+  width: 152px;
+  height: 40px;
+  border-radius: 999px;
+}
+
+.home-sk-shelf {
+  margin-top: 12px;
+  padding: 0 36px 24px;
+}
+
+.home-sk-block.shelf-title {
+  width: 104px;
+  height: 18px;
+  border-radius: 8px;
+  margin-bottom: 14px;
+}
+
+.home-sk-block.shelf-title.short {
+  width: 82px;
+}
+
+.home-sk-row {
+  display: flex;
+  gap: 14px;
+  overflow: hidden;
+}
+
+.home-sk-cw-card {
+  flex: 0 0 218px;
+  width: 218px;
+}
+
+.home-sk-block.cw-thumb {
+  width: 218px;
+  height: 123px;
+  border-radius: 12px;
+}
+
+.home-sk-block.cw-label {
+  margin-top: 8px;
+  width: 132px;
+  height: 13px;
+  border-radius: 6px;
+}
+
+.home-sk-poster-card {
+  flex: 0 0 148px;
+  width: 148px;
+}
+
+.home-sk-block.ps-thumb {
+  width: 148px;
+  height: 222px;
+  border-radius: 12px;
+}
+
+.home-sk-block.ps-label {
+  margin-top: 8px;
+  width: 112px;
+  height: 13px;
+  border-radius: 6px;
+}
+
+.home-sk-block.ps-year {
+  margin-top: 5px;
+  width: 46px;
+  height: 11px;
+  border-radius: 6px;
 }
 
 @keyframes sk-shimmer {

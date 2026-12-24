@@ -726,10 +726,7 @@ func (c *Client) expandEpisodeVersions(src model.MediaSource, itemID string, ep 
 			}
 			subURL := ""
 			if st.IsExternal {
-				ext := st.Codec
-				if ext == "" {
-					ext = "srt"
-				}
+				ext := normalizeSubtitleExt(st.Codec)
 				subURL = fmt.Sprintf("%s/Videos/%s/%s/Subtitles/%d/Stream.%s?api_key=%s",
 					src.URL, url.PathEscape(ep.ID), url.PathEscape(ms.ID), st.Index, url.PathEscape(ext), token)
 			}
@@ -796,6 +793,25 @@ func authHeader(srcType, token string) string {
 		base += fmt.Sprintf(`, Token="%s"`, token)
 	}
 	return base
+}
+
+func normalizeSubtitleExt(codec string) string {
+	switch strings.ToLower(strings.TrimSpace(codec)) {
+	case "", "subrip", "srt":
+		return "srt"
+	case "webvtt", "vtt":
+		return "vtt"
+	case "ass":
+		return "ass"
+	case "ssa":
+		return "ssa"
+	case "pgs", "hdmv_pgs_subtitle":
+		return "sup"
+	case "dvdsub", "vobsub":
+		return "sub"
+	default:
+		return strings.ToLower(strings.TrimSpace(codec))
+	}
 }
 
 func nonNilStrings(in []string) []string {

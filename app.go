@@ -866,6 +866,14 @@ func (a *App) GetAppVersion() string {
 	return v
 }
 
+// GetStreamBaseURL 返回当前本地回环流媒体与图片缓存服务根地址，供前端持久化缓存重映射图片端口。
+func (a *App) GetStreamBaseURL() string {
+	if a.stream == nil {
+		return ""
+	}
+	return a.stream.BaseURL()
+}
+
 func newID() string {
 	b := make([]byte, 8)
 	_, _ = rand.Read(b)
