@@ -135,16 +135,24 @@ type PlayDetail struct {
 	LastPosition  float64       `json:"lastPosition"`
 }
 
-// WatchHistoryItem 观看历史记录。
+// WatchHistoryItem 观看历史记录（含轻量化作品与单集快照，支持跨本地与远端源的独立本机历史展示）。
 type WatchHistoryItem struct {
-	ID          string  `json:"id"`
-	SourceID    string  `json:"sourceId"`
-	ItemID      string  `json:"itemId"`
-	EpisodeID   string  `json:"episodeId"`
-	PositionSec float64 `json:"positionSec"`
-	DurationSec float64 `json:"durationSec"`
-	Completed   bool    `json:"completed"`
-	UpdatedAt   int64   `json:"updatedAt"`
+	ID           string  `json:"id"`
+	SourceID     string  `json:"sourceId"`
+	SourceType   string  `json:"sourceType"`
+	ItemID       string  `json:"itemId"`
+	EpisodeID    string  `json:"episodeId"`
+	MediaType    string  `json:"mediaType"`
+	Title        string  `json:"title"`
+	PosterURL    string  `json:"posterUrl"`
+	BackdropURL  string  `json:"backdropUrl"`
+	Season       int     `json:"season"`
+	Episode      float64 `json:"episode"`
+	EpisodeTitle string  `json:"episodeTitle"`
+	PositionSec  float64 `json:"positionSec"`
+	DurationSec  float64 `json:"durationSec"`
+	Completed    bool    `json:"completed"`
+	UpdatedAt    int64   `json:"updatedAt"`
 }
 
 // AppSettings 全局应用与播放器设置。

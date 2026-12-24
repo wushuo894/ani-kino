@@ -263,12 +263,20 @@ export interface SubtitleTrack {
   url: string;
 }
 
-/** WatchHistoryItem 观看历史记录。 */
+/** WatchHistoryItem 观看历史记录（含轻量化作品与单集快照，支持跨本地与远端源的独立本机历史展示）。 */
 export interface WatchHistoryItem {
   id: string;
   sourceId: string;
+  sourceType: string;
   itemId: string;
   episodeId: string;
+  mediaType: string;
+  title: string;
+  posterUrl: string;
+  backdropUrl: string;
+  season: number;
+  episode: number;
+  episodeTitle: string;
   positionSec: number;
   durationSec: number;
   completed: boolean;
@@ -291,13 +299,13 @@ export const App = {
   clearImageCache: bind<[], void>("App.ClearImageCache", () => []),
   /** ClearPlayerAssets 删除已下载的内置播放内核、超分着色器与兜底字体。 */
   clearPlayerAssets: bind<[], void>("App.ClearPlayerAssets", () => []),
-  /** ClearWatchHistory 清空全部观看记录。 */
+  /** ClearWatchHistory 清空全部本机观看记录。 */
   clearWatchHistory: bind<[], void>("App.ClearWatchHistory", () => []),
   /** CopyText 写入系统剪贴板。 */
   copyText: bind<[string], void>("App.CopyText", (text: string) => [text]),
   /** DeleteSource 删除播放源。 */
   deleteSource: bind<[string], void>("App.DeleteSource", (sourceID: string) => [sourceID]),
-  /** DeleteWatchHistory 删除单条观看记录。 */
+  /** DeleteWatchHistory 删除单条本机观看记录。 */
   deleteWatchHistory: bind<[string], void>("App.DeleteWatchHistory", (historyID: string) => [historyID]),
   /** DownloadPlayerAssets 一键下载 Anime4K 超分着色器包。 */
   downloadPlayerAssets: bind<[], void>("App.DownloadPlayerAssets", () => []),
@@ -329,6 +337,8 @@ export const App = {
   listShelfItems: bind<[string, string], MediaItem[]>("App.ListShelfItems", (sourceID: string, shelfID: string) => [sourceID, shelfID]),
   /** ListSources 返回全部播放源并附加当前扫描状态。 */
   listSources: bind<[], MediaSource[]>("App.ListSources", () => []),
+  /** ListWatchHistory 仅返回本机记录的观看历史（不包含远程服务端续播列表，确保清理操作立即可见且不影响服务端）。 */
+  listWatchHistory: bind<[string, number], ContinueWatchingItem[]>("App.ListWatchHistory", (sourceID: string, limit: number) => [sourceID, limit]),
   /** OpenDataDirectory 打开配置与数据库所在目录。 */
   openDataDirectory: bind<[], void>("App.OpenDataDirectory", () => []),
   /** OpenExternalURL 使用系统协议唤起外部播放器或打开链接。 */

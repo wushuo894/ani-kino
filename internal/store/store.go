@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -105,8 +106,16 @@ func (s *Store) migrate() error {
 		`CREATE TABLE IF NOT EXISTS watch_history (
 			id TEXT PRIMARY KEY,
 			source_id TEXT NOT NULL,
+			source_type TEXT DEFAULT '',
 			item_id TEXT NOT NULL,
 			episode_id TEXT DEFAULT '',
+			media_type TEXT DEFAULT '',
+			title TEXT DEFAULT '',
+			poster_url TEXT DEFAULT '',
+			backdrop_url TEXT DEFAULT '',
+			season INTEGER DEFAULT 0,
+			episode REAL DEFAULT 0,
+			episode_title TEXT DEFAULT '',
 			position_sec REAL DEFAULT 0,
 			duration_sec REAL DEFAULT 0,
 			completed INTEGER DEFAULT 0,
@@ -147,6 +156,14 @@ func (s *Store) migrate() error {
 		`ALTER TABLE local_items ADD COLUMN actors_json TEXT DEFAULT '[]'`,
 		`ALTER TABLE local_episodes ADD COLUMN version_label TEXT DEFAULT ''`,
 		`ALTER TABLE local_episodes ADD COLUMN danmaku_path TEXT DEFAULT ''`,
+		`ALTER TABLE watch_history ADD COLUMN source_type TEXT DEFAULT ''`,
+		`ALTER TABLE watch_history ADD COLUMN media_type TEXT DEFAULT ''`,
+		`ALTER TABLE watch_history ADD COLUMN title TEXT DEFAULT ''`,
+		`ALTER TABLE watch_history ADD COLUMN poster_url TEXT DEFAULT ''`,
+		`ALTER TABLE watch_history ADD COLUMN backdrop_url TEXT DEFAULT ''`,
+		`ALTER TABLE watch_history ADD COLUMN season INTEGER DEFAULT 0`,
+		`ALTER TABLE watch_history ADD COLUMN episode REAL DEFAULT 0`,
+		`ALTER TABLE watch_history ADD COLUMN episode_title TEXT DEFAULT ''`,
 	}
 	for _, alt := range alters {
 		_, _ = s.db.Exec(alt)
@@ -516,7 +533,7 @@ func (s *Store) GetLocalEpisode(episodeID string) (*model.EpisodeItem, error) {
 	return &ep, nil
 }
 
-// UpsertWatchHistory 记录或更新观看进度。
+// UpsertWatchHistory 记录或更新观看进度与作品快照。
 func (s *Store) UpsertWatchHistory(item model.WatchHistoryItem) error {
 	if item.ID == "" {
 		item.ID = item.SourceID + ":" + item.ItemID
@@ -527,15 +544,33 @@ func (s *Store) UpsertWatchHistory(item model.WatchHistoryItem) error {
 		completed = 1
 	}
 	_, err := s.db.Exec(`
-		INSERT INTO watch_history (id, source_id, item_id, episode_id, position_sec, duration_sec, completed, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO watch_history (
+			id, source_id, source_type, item_id, episode_id,
+			media_type, title, poster_url, backdrop_url,
+			season, episode, episode_title,
+			position_sec, duration_sec, completed, updated_at
+		)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
+			source_type = CASE WHEN excluded.source_type != '' THEN excluded.source_type ELSE watch_history.source_type END,
 			episode_id = excluded.episode_id,
+			media_type = CASE WHEN excluded.media_type != '' THEN excluded.media_type ELSE watch_history.media_type END,
+			title = CASE WHEN excluded.title != '' THEN excluded.title ELSE watch_history.title END,
+			poster_url = CASE WHEN excluded.poster_url != '' THEN excluded.poster_url ELSE watch_history.poster_url END,
+			backdrop_url = CASE WHEN excluded.backdrop_url != '' THEN excluded.backdrop_url ELSE watch_history.backdrop_url END,
+			season = CASE WHEN excluded.season > 0 THEN excluded.season ELSE watch_history.season END,
+			episode = CASE WHEN excluded.episode > 0 THEN excluded.episode ELSE watch_history.episode END,
+			episode_title = CASE WHEN excluded.episode_title != '' THEN excluded.episode_title ELSE watch_history.episode_title END,
 			position_sec = excluded.position_sec,
 			duration_sec = excluded.duration_sec,
 			completed = excluded.completed,
 			updated_at = excluded.updated_at
-	`, item.ID, item.SourceID, item.ItemID, item.EpisodeID, item.PositionSec, item.DurationSec, completed, item.UpdatedAt)
+	`,
+		item.ID, item.SourceID, item.SourceType, item.ItemID, item.EpisodeID,
+		item.MediaType, item.Title, item.PosterURL, item.BackdropURL,
+		item.Season, item.Episode, item.EpisodeTitle,
+		item.PositionSec, item.DurationSec, completed, item.UpdatedAt,
+	)
 	if err == nil && item.Completed && item.EpisodeID != "" {
 		_ = s.SetPlayed(item.SourceID, item.ItemID, item.EpisodeID, true)
 	}
@@ -613,7 +648,144 @@ func (s *Store) GetWatchHistory(sourceID, itemID string) (*model.WatchHistoryIte
 	return &h, nil
 }
 
-// ListContinueWatching 返回最近观看记录列表（关联作品与单集详情）。
+// ListWatchHistory 返回本机记录的观看历史（支持按播放源筛选，兼容本地与远端源快照）。
+func (s *Store) ListWatchHistory(sourceID string, limit int) ([]model.ContinueWatchingItem, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	if sourceID != "" {
+		rows, err = s.db.Query(`
+			SELECT wh.id, wh.source_id, wh.source_type, wh.item_id, wh.episode_id,
+			       wh.media_type, wh.title, wh.poster_url, wh.backdrop_url,
+			       wh.season, wh.episode, wh.episode_title,
+			       wh.position_sec, wh.duration_sec, wh.completed, wh.updated_at
+			FROM watch_history wh
+			WHERE wh.source_id = ?
+			ORDER BY wh.updated_at DESC
+			LIMIT ?
+		`, sourceID, limit)
+	} else {
+		rows, err = s.db.Query(`
+			SELECT wh.id, wh.source_id, wh.source_type, wh.item_id, wh.episode_id,
+			       wh.media_type, wh.title, wh.poster_url, wh.backdrop_url,
+			       wh.season, wh.episode, wh.episode_title,
+			       wh.position_sec, wh.duration_sec, wh.completed, wh.updated_at
+			FROM watch_history wh
+			ORDER BY wh.updated_at DESC
+			LIMIT ?
+		`, limit)
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	type rawHistoryRow struct {
+		histID       string
+		sourceID     string
+		sourceType   string
+		itemID       string
+		epID         string
+		mediaType    string
+		title        string
+		posterURL    string
+		backdropURL  string
+		season       int
+		episode      float64
+		episodeTitle string
+		pos          float64
+		dur          float64
+		completed    bool
+		updatedAt    int64
+	}
+	rawList := make([]rawHistoryRow, 0)
+	for rows.Next() {
+		var r rawHistoryRow
+		var completed int
+		if err := rows.Scan(
+			&r.histID, &r.sourceID, &r.sourceType, &r.itemID, &r.epID,
+			&r.mediaType, &r.title, &r.posterURL, &r.backdropURL,
+			&r.season, &r.episode, &r.episodeTitle,
+			&r.pos, &r.dur, &completed, &r.updatedAt,
+		); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		r.completed = completed == 1
+		rawList = append(rawList, r)
+	}
+	rowsErr := rows.Err()
+	// 必须先关闭 rows 释放单连接池中的唯一连接，再执行后续 GetLocalItem / GetLocalEpisode 查询，避免死锁
+	_ = rows.Close()
+	if rowsErr != nil {
+		return nil, rowsErr
+	}
+
+	out := make([]model.ContinueWatchingItem, 0, len(rawList))
+	for _, r := range rawList {
+		var media model.MediaItem
+		if localItem, err := s.GetLocalItem(r.itemID); err == nil && localItem != nil {
+			media = *localItem
+		} else {
+			if strings.TrimSpace(r.title) == "" {
+				continue
+			}
+			mType := r.mediaType
+			if mType == "" {
+				mType = model.MediaSeries
+			}
+			sType := r.sourceType
+			if sType == "" {
+				sType = model.SourceEmby
+			}
+			media = model.MediaItem{
+				ID:          r.itemID,
+				SourceID:    r.sourceID,
+				SourceType:  sType,
+				MediaType:   mType,
+				Title:       r.title,
+				PosterURL:   r.posterURL,
+				BackdropURL: r.backdropURL,
+			}
+		}
+
+		entry := model.ContinueWatchingItem{
+			HistoryID:    r.histID,
+			Item:         media,
+			EpisodeID:    r.epID,
+			Season:       r.season,
+			Episode:      r.episode,
+			EpisodeTitle: r.episodeTitle,
+			PositionSec:  r.pos,
+			DurationSec:  r.dur,
+			Completed:    r.completed,
+			UpdatedAt:    r.updatedAt,
+		}
+		if r.dur > 0 {
+			pct := int(r.pos * 100 / r.dur)
+			if pct > 100 {
+				pct = 100
+			}
+			entry.ProgressPct = pct
+		} else if r.completed {
+			entry.ProgressPct = 100
+		}
+		if r.epID != "" && media.SourceType == model.SourceLocal {
+			if ep, err := s.GetLocalEpisode(r.epID); err == nil && ep != nil {
+				entry.Season = ep.Season
+				entry.Episode = ep.Episode
+				entry.EpisodeTitle = ep.EpisodeTitle
+			}
+		}
+		out = append(out, entry)
+	}
+	return out, nil
+}
+
+// ListContinueWatching 返回最近观看记录列表（关联本地作品与单集详情）。
 func (s *Store) ListContinueWatching(limit int) ([]model.ContinueWatchingItem, error) {
 	if limit <= 0 {
 		limit = 30

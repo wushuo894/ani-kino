@@ -657,12 +657,30 @@ func (a *App) ListContinueWatching(sourceID string, limit int) ([]model.Continue
 	return list, nil
 }
 
-// DeleteWatchHistory 删除单条观看记录。
+// ListWatchHistory 仅返回本机记录的观看历史（不包含远程服务端续播列表，确保清理操作立即可见且不影响服务端）。
+func (a *App) ListWatchHistory(sourceID string, limit int) ([]model.ContinueWatchingItem, error) {
+	list, err := a.store.ListWatchHistory(sourceID, limit)
+	if err != nil {
+		return nil, err
+	}
+	for i := range list {
+		if list[i].Item.SourceType == model.SourceLocal {
+			a.hydrateItemURLs(&list[i].Item)
+		} else {
+			list[i].Item.PosterURL = a.remapStreamURL(list[i].Item.PosterURL)
+			list[i].Item.BackdropURL = a.remapStreamURL(list[i].Item.BackdropURL)
+			list[i].Item.LogoURL = a.remapStreamURL(list[i].Item.LogoURL)
+		}
+	}
+	return list, nil
+}
+
+// DeleteWatchHistory 删除单条本机观看记录。
 func (a *App) DeleteWatchHistory(historyID string) error {
 	return a.store.DeleteWatchHistory(historyID)
 }
 
-// ClearWatchHistory 清空全部观看记录。
+// ClearWatchHistory 清空全部本机观看记录。
 func (a *App) ClearWatchHistory() error {
 	return a.store.ClearWatchHistory()
 }
@@ -671,6 +689,19 @@ func (a *App) hydrateItemURLs(item *model.MediaItem) {
 	item.PosterURL = a.stream.FileURL(item.PosterPath)
 	item.BackdropURL = a.stream.FileURL(item.BackdropPath)
 	item.LogoURL = a.stream.FileURL(item.LogoPath)
+}
+
+// remapStreamURL 将历史快照中可能残留的旧随机端口（http://127.0.0.1:<oldPort>）重映射为当前流服务地址。
+func (a *App) remapStreamURL(raw string) string {
+	if raw == "" || !strings.HasPrefix(raw, "http://127.0.0.1:") {
+		return raw
+	}
+	rest := strings.TrimPrefix(raw, "http://127.0.0.1:")
+	slashIdx := strings.IndexByte(rest, '/')
+	if slashIdx <= 0 {
+		return raw
+	}
+	return a.stream.BaseURL() + rest[slashIdx:]
 }
 
 // ---- 播放内核与画质控制 ----
@@ -784,8 +815,32 @@ func (a *App) PlayEpisode(sourceID, itemID, episodeID, presetID string) error {
 		}
 	}
 
+	// 构造本机观看记录快照，确保 Emby/Jellyfin 等远端源在本机播放后也能在观看记录页完整展示
+	backdropSnap := item.BackdropURL
+	if backdropSnap == "" {
+		backdropSnap = ep.ThumbURL
+	}
+	makeHistorySnapshot := func(posSec, durSec float64, completed bool) model.WatchHistoryItem {
+		return model.WatchHistoryItem{
+			SourceID:     item.SourceID,
+			SourceType:   item.SourceType,
+			ItemID:       item.ID,
+			EpisodeID:    ep.ID,
+			MediaType:    item.MediaType,
+			Title:        item.Title,
+			PosterURL:    item.PosterURL,
+			BackdropURL:  backdropSnap,
+			Season:       ep.Season,
+			Episode:      ep.Episode,
+			EpisodeTitle: ep.EpisodeTitle,
+			PositionSec:  posSec,
+			DurationSec:  durSec,
+			Completed:    completed,
+		}
+	}
+
 	allEpisodes := detail.Episodes
-	return a.player.Play(player.PlayRequest{
+	playErr := a.player.Play(player.PlayRequest{
 		Title:          title,
 		SourceID:       item.SourceID,
 		ItemID:         item.ID,
@@ -800,14 +855,7 @@ func (a *App) PlayEpisode(sourceID, itemID, episodeID, presetID string) error {
 		OnFinished: func(posSec, durSec float64, naturalEnd bool) {
 			if posSec > 0 {
 				completed := naturalEnd || (durSec > 0 && posSec/durSec >= 0.9)
-				_ = a.store.UpsertWatchHistory(model.WatchHistoryItem{
-					SourceID:    item.SourceID,
-					ItemID:      item.ID,
-					EpisodeID:   ep.ID,
-					PositionSec: posSec,
-					DurationSec: durSec,
-					Completed:   completed,
-				})
+				_ = a.store.UpsertWatchHistory(makeHistorySnapshot(posSec, durSec, completed))
 			}
 			// 单集正常播完且开启自动连播时，自动衔接下一集（含跨季衔接）
 			if naturalEnd && cfg.AutoPlayNext {
@@ -819,6 +867,11 @@ func (a *App) PlayEpisode(sourceID, itemID, episodeID, presetID string) error {
 			}
 		},
 	})
+	if playErr == nil {
+		// 开播成功即记录一条本机观看记录，避免用户中途直接关闭程序时遗漏记录
+		_ = a.store.UpsertWatchHistory(makeHistorySnapshot(startSec, ep.DurationSec, false))
+	}
+	return playErr
 }
 
 func findNextEpisodeInSlice(eps []model.EpisodeItem, currentEpID string) *model.EpisodeItem {

@@ -99,6 +99,7 @@ const homeViewKey = computed(() =>
 const sources = ref<MediaSource[]>([])
 const items = ref<MediaItem[]>([])
 const continueWatching = ref<ContinueWatchingItem[]>([])
+const watchHistory = ref<ContinueWatchingItem[]>([])
 const homeShelves = ref<MediaShelf[]>([])
 const loadingItems = ref(false)
 const streamBaseURL = ref('')
@@ -221,6 +222,10 @@ async function handleTopRefresh() {
     await handleOpenShelf(activeShelf.value, true)
     return
   }
+  if (activeTab.value === 'history') {
+    await refreshWatchHistory()
+    return
+  }
   await refreshItems()
 }
 
@@ -247,6 +252,19 @@ async function refreshSources() {
     sources.value = await Backend.listSources()
   } catch {
     sources.value = []
+  }
+}
+
+async function refreshWatchHistory() {
+  const sid = activeSourceId.value
+  try {
+    const list = await Backend.listWatchHistory(sid, 50)
+    if (sid !== activeSourceId.value) return
+    watchHistory.value = list
+  } catch {
+    if (sid === activeSourceId.value) {
+      watchHistory.value = []
+    }
   }
 }
 
@@ -304,7 +322,9 @@ function handleSelectTab(tab: NavTab) {
   shelfSubTab.value = 'all'
   actorFilter.value = ''
   activeTab.value = tab
-  if (tab === 'home' || tab === 'library' || tab === 'favorites' || tab === 'history') {
+  if (tab === 'history') {
+    refreshWatchHistory()
+  } else if (tab === 'home' || tab === 'library' || tab === 'favorites') {
     refreshItems()
   }
 }
@@ -327,6 +347,9 @@ function handleSelectSource(sourceId: string) {
     homeShelves.value = []
   }
   refreshItems()
+  if (activeTab.value === 'history') {
+    refreshWatchHistory()
+  }
 }
 
 function findPreviewItem(itemId: string): MediaItem | undefined {
@@ -338,7 +361,10 @@ function findPreviewItem(itemId: string): MediaItem | undefined {
     const found = sh.items.find((i) => i.id === itemId)
     if (found) return found
   }
-  return continueWatching.value.find((c) => c.item.id === itemId)?.item
+  return (
+    continueWatching.value.find((c) => c.item.id === itemId)?.item ||
+    watchHistory.value.find((c) => c.item.id === itemId)?.item
+  )
 }
 
 function handleOpenDetail(sourceId: string, itemId: string) {
@@ -456,6 +482,7 @@ async function handlePlayerSwitchEpisode(nextEpId: string) {
 
 function handlePlayerClosed() {
   activePlayer.value = null
+  refreshWatchHistory()
   if (activeDetail.value && detailViewRef.value) {
     detailViewRef.value.reload()
   } else {
@@ -559,10 +586,10 @@ onMounted(bootstrap)
               <HistoryView
                 v-else-if="activeTab === 'history'"
                 key="tab:history"
-                :records="continueWatching"
+                :records="watchHistory"
                 @open-detail="handleOpenDetail"
                 @quick-play="handleQuickPlay"
-                @updated="refreshItems"
+                @updated="refreshWatchHistory"
               />
               <SourcesView
                 v-else-if="activeTab === 'sources'"

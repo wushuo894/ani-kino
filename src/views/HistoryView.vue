@@ -41,7 +41,7 @@ async function handleClearAll() {
     <div class="page-header">
       <div>
         <h2>观看记录</h2>
-        <p>最近观影进度，点击即可一键续播</p>
+        <p>本机播放产生的观影记录，清理仅影响本机，不会改动服务端进度</p>
       </div>
       <NPopconfirm v-if="records.length > 0" @positive-click="handleClearAll">
         <template #trigger>
@@ -52,7 +52,7 @@ async function handleClearAll() {
             清空记录
           </NButton>
         </template>
-        确定清空全部本地观看记录？
+        确定清空全部本机观看记录？（不会影响 Emby / Jellyfin 服务端进度）
       </NPopconfirm>
     </div>
 
@@ -93,8 +93,13 @@ async function handleClearAll() {
           </div>
 
           <div class="ep-sub">
-            <span>第 {{ rec.episode || 1 }} 集</span>
-            <span v-if="rec.episodeTitle">· {{ rec.episodeTitle }}</span>
+            <template v-if="rec.item.mediaType === 'movie' || !rec.episode">
+              <span>{{ rec.episodeTitle || '正片' }}</span>
+            </template>
+            <template v-else>
+              <span>第 {{ rec.episode }} 集</span>
+              <span v-if="rec.episodeTitle">· {{ rec.episodeTitle }}</span>
+            </template>
           </div>
 
           <div class="progress-row">
