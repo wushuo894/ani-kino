@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { useStorage } from '@vueuse/core'
 import { NButton, NDropdown, NIcon, NPopover, NProgress, NSelect, NTag, useMessage } from 'naive-ui'
 import {
   AddOutline,
@@ -233,8 +234,31 @@ type LibrarySortKey =
   | 'title'
   | 'random'
 
-const sortBy = ref<LibrarySortKey>(prefs.value.defaultSortBy)
-const sortAsc = ref(false)
+// 持久化用户主动选择的排序字段与升降序状态
+const storedSort = useStorage<{ by: LibrarySortKey; asc: boolean } | null>(
+  'anikino:library-sort',
+  null,
+  undefined,
+  {
+    serializer: {
+      read: (raw) => {
+        try {
+          const parsed = JSON.parse(raw)
+          if (parsed && typeof parsed.by === 'string') {
+            return { by: parsed.by as LibrarySortKey, asc: Boolean(parsed.asc) }
+          }
+        } catch {
+          // 忽略损坏的本地缓存
+        }
+        return null
+      },
+      write: (val) => JSON.stringify(val),
+    },
+  },
+)
+
+const sortBy = ref<LibrarySortKey>(storedSort.value?.by ?? prefs.value.defaultSortBy)
+const sortAsc = ref(storedSort.value?.asc ?? false)
 const sortMenuOpen = ref(false)
 const randomSeed = ref(1)
 const denseGrid = ref(prefs.value.posterDensity === 'compact')
@@ -243,7 +267,10 @@ const groupByCollection = ref(false)
 watch(
   () => prefs.value.defaultSortBy,
   (val) => {
-    sortBy.value = val
+    // 仅在用户尚未通过排序菜单保存自定义排序时，跟随全局默认排序设置
+    if (!storedSort.value) {
+      sortBy.value = val
+    }
   },
 )
 
@@ -283,6 +310,7 @@ function handleSelectSort(opt: { key: LibrarySortKey; defaultAsc?: boolean }) {
   if (opt.key === 'random') {
     sortBy.value = 'random'
     randomSeed.value = Math.floor(Math.random() * 1_000_000) + 1
+    storedSort.value = { by: 'random', asc: sortAsc.value }
     sortMenuOpen.value = false
     return
   }
@@ -292,6 +320,7 @@ function handleSelectSort(opt: { key: LibrarySortKey; defaultAsc?: boolean }) {
     sortBy.value = opt.key
     sortAsc.value = Boolean(opt.defaultAsc)
   }
+  storedSort.value = { by: sortBy.value, asc: sortAsc.value }
   sortMenuOpen.value = false
 }
 
