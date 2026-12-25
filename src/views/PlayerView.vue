@@ -232,6 +232,24 @@ const autoSkipIntro = ref(false)
 const autoSkipCredits = ref(false)
 let lastAutoSkippedKey = ''
 const convertingSub = ref(false)
+const screenshotBusy = ref(false)
+const screenshotCooldown = ref(false)
+let screenshotCooldownTimer: ReturnType<typeof setTimeout> | null = null
+let lastNotReadyToastAt = 0
+
+// 视频首帧已解码就绪（有真实画面宽高时才允许截图）
+const videoReady = computed(
+  () => state.value.active && state.value.videoWidth > 0 && state.value.videoHeight > 0,
+)
+const screenshotDisabled = computed(
+  () => !videoReady.value || screenshotBusy.value || screenshotCooldown.value,
+)
+const screenshotBtnTitle = computed(() => {
+  if (!videoReady.value) return '视频加载中，暂不可截图'
+  if (screenshotBusy.value) return '正在截图...'
+  if (screenshotCooldown.value) return '截图过于频繁，请稍候'
+  return '一键截图 (s)'
+})
 
 const DEFAULT_KEYBINDINGS: Record<string, string> = {
   togglePause: 'Space',
@@ -943,13 +961,34 @@ function onStageWheel(e: WheelEvent) {
   }
 }
 
-async function handleScreenshot() {
+async function handleScreenshot(fromShortcut = false) {
+  if (!videoReady.value) {
+    if (fromShortcut) {
+      const now = Date.now()
+      if (now - lastNotReadyToastAt > 1500) {
+        lastNotReadyToastAt = now
+        message.warning('视频尚未加载完成，暂不可截图')
+      }
+    }
+    return
+  }
+  if (screenshotBusy.value || screenshotCooldown.value) return
+
+  screenshotBusy.value = true
   try {
     const savedPath = await Backend.playerScreenshot()
     const name = savedPath.split(/[/\\]/).pop() || savedPath
-    showToast(`截图已保存：${name}`, 2000)
+    message.success(`截图已保存：${name}`, { duration: 2600 })
   } catch (err: any) {
-    showToast(err?.message || '截图失败', 1600)
+    message.error(err?.message || '截图失败', { duration: 2400 })
+  } finally {
+    screenshotBusy.value = false
+    screenshotCooldown.value = true
+    if (screenshotCooldownTimer) clearTimeout(screenshotCooldownTimer)
+    screenshotCooldownTimer = setTimeout(() => {
+      screenshotCooldown.value = false
+      screenshotCooldownTimer = null
+    }, 1000)
   }
 }
 
@@ -1152,7 +1191,7 @@ function handleKeydown(e: KeyboardEvent) {
     handleToggleDanmaku()
   } else if (matchKey(e, 'screenshot')) {
     e.preventDefault()
-    handleScreenshot()
+    void handleScreenshot(true)
   } else if (matchKey(e, 'toggleMute')) {
     e.preventDefault()
     handleToggleMute()
@@ -1217,9 +1256,12 @@ watch(
 watch(
   () => props.episodeId,
   () => {
-    // 手动切集时立即失效在途弹幕请求并清空旧弹幕，防止短暂串集
+    // 手动切集时立即失效在途弹幕请求并清空旧弹幕，同时重置视频就绪态防止切集瞬间误截图
     resetDanmakuPayload()
     danmakuOffset.value = 0
+    state.value.videoWidth = 0
+    state.value.videoHeight = 0
+    state.value.durationSec = 0
   },
 )
 
@@ -1248,6 +1290,10 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  if (screenshotCooldownTimer) {
+    clearTimeout(screenshotCooldownTimer)
+    screenshotCooldownTimer = null
+  }
   if (state.value.miniMode) {
     Backend.playerToggleMiniMode().catch(() => {})
   }
@@ -1985,8 +2031,9 @@ onBeforeUnmount(() => {
           <button
             type="button"
             class="ctrl-icon-btn"
-            title="一键截图 (s)"
-            @click="handleScreenshot"
+            :disabled="screenshotDisabled"
+            :title="screenshotBtnTitle"
+            @click="handleScreenshot(false)"
           >
             <NIcon :size="16"><CameraOutline /></NIcon>
           </button>
@@ -2452,8 +2499,13 @@ onBeforeUnmount(() => {
   transition: background 0.14s ease;
 }
 
-.ctrl-icon-btn:hover {
+.ctrl-icon-btn:hover:not(:disabled) {
   background: rgba(255, 255, 255, 0.14);
+}
+
+.ctrl-icon-btn:disabled {
+  opacity: 0.36;
+  cursor: not-allowed;
 }
 
 .volume-group {

@@ -1487,6 +1487,12 @@ func (m *Manager) TakeScreenshot(dirOverride, formatOverride string, includeSub 
 	if !active {
 		return "", errors.New("当前未在播放")
 	}
+	// 视频尚未解码出有效帧时禁止截图，避免返回底层错误码
+	vw := int(readFloatProp(api, ctx, "width"))
+	vh := int(readFloatProp(api, ctx, "height"))
+	if vw <= 0 || vh <= 0 {
+		return "", errors.New("视频尚未加载完成，暂不可截图")
+	}
 	if dir == "" {
 		if home, err := os.UserHomeDir(); err == nil {
 			dir = filepath.Join(home, "Desktop")
