@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   NButton,
   NIcon,
@@ -200,6 +200,11 @@ const screenshotFormatOptions = [
 ]
 
 const activeGroup = ref<SettingGroup>('appearance')
+const viewportRef = ref<HTMLElement | null>(null)
+
+watch(activeGroup, () => {
+  viewportRef.value?.scrollTo({ top: 0 })
+})
 const settings = ref<AppSettings>({ ...DEFAULT_SETTINGS })
 const status = ref<PlayerRuntimeStatus | null>(null)
 const cacheStats = ref<ImageCacheStats>({ fileCount: 0, totalSize: 0 })
@@ -736,7 +741,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div v-if="settings" class="settings-viewport">
+  <div v-if="settings" ref="viewportRef" class="settings-viewport">
     <div class="settings-container">
       <!-- 左侧轻量分组导航 -->
       <aside class="settings-nav">
@@ -1976,7 +1981,7 @@ onBeforeUnmount(() => {
 .settings-viewport {
   height: 100%;
   overflow-y: auto;
-  padding: 76px 36px 48px;
+  padding: 76px 36px 96px;
 }
 
 .settings-container {
@@ -1990,7 +1995,7 @@ onBeforeUnmount(() => {
 
 .settings-nav {
   position: sticky;
-  top: 0;
+  top: 76px;
   display: flex;
   flex-direction: column;
   gap: 4px;
