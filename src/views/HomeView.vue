@@ -72,8 +72,12 @@ function handlePageScroll() {
 
 watch(
   () => props.visible,
-  (vis) => {
+  async (vis) => {
     if (vis) {
+      await nextTick()
+      if (pageScrollRef.value) {
+        pageScrollRef.value.scrollTop = savedScrollTop.value
+      }
       requestAnimationFrame(() => {
         if (pageScrollRef.value) {
           pageScrollRef.value.scrollTop = savedScrollTop.value
@@ -169,10 +173,11 @@ async function handleCoverMenuSelect(key: string) {
   }
 }
 
-// 切换视图（首页 / 二级媒体库 / 收藏）或媒体库子视角时，自动重置滚动条到顶部
+// 切换视图（首页 / 二级媒体库 / 收藏）或媒体库子视角时，自动重置滚动条到顶部（隐藏态不误清原滚动位置）
 watch(
   () => [props.mode, props.title, props.shelfSubTab],
   () => {
+    if (props.visible === false) return
     savedScrollTop.value = 0
     pageScrollRef.value?.scrollTo({ top: 0 })
   },

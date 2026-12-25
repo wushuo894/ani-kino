@@ -407,8 +407,7 @@ async function handleTopRefresh() {
   await refreshItems()
 }
 
-const currentTitle = computed(() => {
-  if (activeShelf.value) return activeShelf.value.title
+const mainTabTitle = computed(() => {
   if (activeSourceId.value) {
     const src = sources.value.find((s) => s.id === activeSourceId.value)
     return src ? src.name : '播放源'
@@ -416,6 +415,11 @@ const currentTitle = computed(() => {
   if (activeTab.value === 'favorites') return '我的收藏'
   if (activeTab.value === 'library') return '媒体库'
   return 'AniKino 影院'
+})
+
+const currentTitle = computed(() => {
+  if (activeShelf.value) return activeShelf.value.title
+  return mainTabTitle.value
 })
 
 const canGoBack = computed(() => !!activeDetail.value || !!activeShelf.value)
@@ -1084,10 +1088,10 @@ onBeforeUnmount(() => {
                   :ui-prefs="uiPrefs"
                   :is-dark="isDark"
                   :loading="loadingItems"
-                  :title="currentTitle"
+                  :title="mainTabTitle"
                   :keyword="searchKeyword"
                   :mode="activeTab === 'favorites' ? 'favorites' : activeTab === 'library' ? 'library' : 'home'"
-                  :shelf-sub-tab="shelfSubTab"
+                  shelf-sub-tab="all"
                   :actor-filter="actorFilter"
                   @open-detail="handleOpenDetail"
                   @open-shelf="handleOpenShelf"
