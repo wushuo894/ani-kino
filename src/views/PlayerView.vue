@@ -66,6 +66,7 @@ const message = useMessage()
 const state = ref<PlayerPlaybackState>({
   active: true,
   paused: false,
+  buffering: false,
   muted: false,
   fullscreen: false,
   positionSec: 0,
@@ -135,17 +136,32 @@ const danmakuApplyingKey = ref('')
 const danmakuResults = ref<DanmakuSearchEpisode[]>([])
 const danmakuPayload = ref<PlayerDanmakuPayload | null>(null)
 let loadedDanmakuVersion = 0
+let fetchingDanmakuVersion = 0
 let danmakuPayloadFetchSeq = 0
+
+function resetDanmakuPayload() {
+  danmakuPayloadFetchSeq++
+  danmakuPayload.value = null
+  loadedDanmakuVersion = 0
+  fetchingDanmakuVersion = 0
+}
 
 async function refreshDanmakuPayload(expectedVersion?: number) {
   const seq = ++danmakuPayloadFetchSeq
+  const targetVer = expectedVersion || 0
+  // 无论是否传入 expectedVersion，始终覆盖当前在途版本标记，避免并发请求失败导致旧版本卡死无法重试
+  fetchingDanmakuVersion = targetVer
   try {
     const payload = await Backend.playerGetDanmakuPayload()
     if (seq !== danmakuPayloadFetchSeq) return
     danmakuPayload.value = payload
-    loadedDanmakuVersion = payload.version || expectedVersion || loadedDanmakuVersion
+    loadedDanmakuVersion = payload.version || targetVer || loadedDanmakuVersion
   } catch {
-    // 忽略瞬时拉取失败，下次轮询会重试
+    // 拉取失败不更新 loadedDanmakuVersion，下次 500ms 轮询会自动重试
+  } finally {
+    if (seq === danmakuPayloadFetchSeq) {
+      fetchingDanmakuVersion = 0
+    }
   }
 }
 
@@ -446,9 +462,13 @@ async function pollState() {
     }
     inactivePollStreak = 0
 
-    // 同一集内追踪后台自动拉取弹幕的完成态，弹出直观轻提示
+    // 同一集内追踪后台自动拉取弹幕的完成态，弹出直观轻提示；切集时立即失效在途请求并清空旧集弹幕防串集
     const curEpID = next.episodeId || props.episodeId
     const nextDmStatus = next.danmakuStatus || (next.danmakuLoaded ? 'loaded' : 'idle')
+    if (curEpID && lastDanmakuEpID && curEpID !== lastDanmakuEpID) {
+      resetDanmakuPayload()
+      danmakuOffset.value = 0
+    }
     if (curEpID && curEpID === lastDanmakuEpID && lastDanmakuStatus === 'loading' && !danmakuApplying.value) {
       if (nextDmStatus === 'loaded' && next.danmakuCount > 0) {
         showToast(`已自动加载弹幕（${next.danmakuCount} 条）`, 2000)
@@ -461,12 +481,14 @@ async function pollState() {
 
     // 按版本号按需拉取前端 Canvas 弹幕数据，避免每次 500ms 轮询重复传输全量弹幕
     if (!next.danmakuLoaded || next.danmakuCount <= 0) {
-      if (danmakuPayload.value !== null) {
-        danmakuPayload.value = null
-        loadedDanmakuVersion = 0
+      if (danmakuPayload.value !== null || loadedDanmakuVersion !== 0 || fetchingDanmakuVersion !== 0) {
+        resetDanmakuPayload()
       }
-    } else if (next.danmakuVersion > 0 && next.danmakuVersion !== loadedDanmakuVersion) {
-      loadedDanmakuVersion = next.danmakuVersion
+    } else if (
+      next.danmakuVersion > 0 &&
+      next.danmakuVersion !== loadedDanmakuVersion &&
+      next.danmakuVersion !== fetchingDanmakuVersion
+    ) {
       void refreshDanmakuPayload(next.danmakuVersion)
     }
 
@@ -655,9 +677,13 @@ async function applySubStylePatch(
 }
 
 async function handleSelectSecondarySub(trackId: number) {
-  await Backend.playerSetSecondarySubtitleTrack(trackId).catch(() => {})
-  state.value.secondarySubId = trackId
-  showToast(trackId === 0 ? '已关闭副字幕' : '已开启双语副字幕', 1200)
+  try {
+    await Backend.playerSetSecondarySubtitleTrack(trackId)
+    state.value.secondarySubId = trackId
+    showToast(trackId === 0 ? '已关闭副字幕' : '已开启双语副字幕', 1200)
+  } catch (err: any) {
+    showToast(err?.message || '切换副字幕失败', 1600)
+  }
 }
 
 async function handleToggleAlwaysOnTop() {
@@ -1086,6 +1112,15 @@ watch(
   },
 )
 
+watch(
+  () => props.episodeId,
+  () => {
+    // 手动切集时立即失效在途弹幕请求并清空旧弹幕，防止短暂串集
+    resetDanmakuPayload()
+    danmakuOffset.value = 0
+  },
+)
+
 useEventListener(window, 'keydown', handleKeydown)
 useEventListener(window, 'keyup', handleKeyup)
 useIntervalFn(pollState, 500)
@@ -1134,10 +1169,10 @@ onBeforeUnmount(() => {
       <span>正在加载视频流与渲染管线...</span>
     </div>
 
-    <!-- 独立 Canvas 弹幕渲染层：与 mpv 主/副字幕彻底隔离，支持 60fps 滚动、彩色、顶部/底部与实时偏移 -->
+    <!-- 独立 Canvas 弹幕渲染层：与 mpv 主/副字幕彻底隔离，支持 60fps 滚动、彩色、顶部/底部、缓冲冻结与实时偏移 -->
     <DanmakuCanvas
       :visible="state.danmakuLoaded && state.danmakuVisible"
-      :paused="state.paused"
+      :paused="state.paused || state.buffering"
       :position-sec="state.positionSec"
       :speed="state.speed"
       :payload="danmakuPayload"

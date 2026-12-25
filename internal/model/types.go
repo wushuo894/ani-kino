@@ -598,6 +598,7 @@ type PlayerDanmakuPayload struct {
 type PlayerPlaybackState struct {
 	Active        bool            `json:"active"`
 	Paused        bool            `json:"paused"`
+	Buffering     bool            `json:"buffering"`
 	Muted         bool            `json:"muted"`
 	Fullscreen    bool            `json:"fullscreen"`
 	PositionSec   float64         `json:"positionSec"`

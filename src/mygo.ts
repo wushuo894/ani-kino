@@ -469,6 +469,7 @@ export interface PlayerDanmakuPayload {
 export interface PlayerPlaybackState {
   active: boolean;
   paused: boolean;
+  buffering: boolean;
   muted: boolean;
   fullscreen: boolean;
   positionSec: number;

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
@@ -51,4 +52,33 @@ func TestStaleDanmakuRequest(t *testing.T) {
 	check(first)
 	a.dmRequest = danmakuRequest{token: make(chan struct{}), seq: second.seq}
 	check(second)
+}
+
+// 本地源起播前应实时发现扫描后新增的外挂字幕，并与数据库旧记录去重合并。
+func TestCollectPlayableSubtitles_RediscoverAndDedup(t *testing.T) {
+	dir := t.TempDir()
+	videoPath := filepath.Join(dir, "series.mkv")
+	chsPath := filepath.Join(dir, "series.chs.srt")
+	enPath := filepath.Join(dir, "series.en.srt")
+	for _, p := range []string{videoPath, chsPath, enPath} {
+		if err := os.WriteFile(p, []byte("dummy"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 模拟数据库仅记录了简体字幕，英文字幕是扫描后新增的
+	ep := model.EpisodeItem{
+		ID:       "ep1",
+		Season:   1,
+		Episode:  1,
+		FilePath: videoPath,
+		Subtitles: []model.SubtitleTrack{
+			{Title: "chs", FilePath: chsPath},
+			{Title: "deleted", FilePath: filepath.Join(dir, "series.deleted.srt")},
+		},
+	}
+	got := collectPlayableSubtitles(model.SourceLocal, []model.EpisodeItem{ep}, ep)
+	if len(got) != 2 {
+		t.Fatalf("expected 2 deduplicated subtitles (chs + en), got %d: %#v", len(got), got)
+	}
 }

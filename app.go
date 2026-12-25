@@ -84,6 +84,7 @@ type App struct {
 	curDmComments []danmaku.Comment
 	curDmVersion  int64
 	dmAnchors     map[string]danmakuAnchor
+	dmPrefetch    map[string]prefetchedDanmaku
 
 	updMu       sync.Mutex
 	updStatus   model.AppUpdateStatus
@@ -1927,12 +1928,7 @@ func (a *App) playEpisode(seq uint64, sourceID, itemID, episodeID, presetID stri
 		startSec = ep.PositionSec
 	}
 
-	subs := make([]model.SubtitleTrack, 0, len(ep.Subtitles))
-	for _, s := range ep.Subtitles {
-		if strings.TrimSpace(s.FilePath) != "" || strings.TrimSpace(s.URL) != "" {
-			subs = append(subs, s)
-		}
-	}
+	subs := collectPlayableSubtitles(item.SourceType, detail.Episodes, *ep)
 
 	var playSrc model.MediaSource
 	if loadedSrc, srcErr := a.store.GetSource(item.SourceID); srcErr == nil && loadedSrc != nil {
@@ -2164,51 +2160,125 @@ func (a *App) playEpisode(seq uint64, sourceID, itemID, episodeID, presetID stri
 			}
 		}
 
-		// 若无本地弹幕且已开启在线弹幕 API，在后台优先按同季弹幕锚点推导 epid，再按顺序尝试所有已启用弹幕源并推送至前端 Canvas 弹幕层
+		// 若无本地弹幕且已开启在线弹幕 API，先查最新同季锚点，再校验预加载缓存是否与手动锚点一致，未命中再后台拉取
 		if cfg.DanmakuEnabled && len(localDanmaku) == 0 && cfg.DanmakuAPIEnabled {
-			apiSources := collectEnabledDanmakuSources(cfg)
 			anchor, hasAnchor := a.lookupDanmakuAnchor(item.SourceID, item.ID, ep.Season)
 			derivedID, canDerive := int64(0), false
 			if hasAnchor {
 				derivedID, canDerive = deriveAnchorEpisodeID(anchor, ep.Season, ep.Episode, curEpIndex)
 			}
-			if len(apiSources) > 0 || canDerive {
-				query := buildDanmakuFetchQuery(item, *ep)
-				a.setDMStatus(autoDM, "loading")
-				go func() {
-					// 1. 若同季曾手动选中或成功匹配过弹幕，利用 epid 连续特性直接按偏移推导拉取
-					if canDerive {
-						ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
-						cli := danmaku.NewClient(anchor.SourceURL, anchor.APIKey)
-						comments, err := cli.FetchCommentsByID(ctx, derivedID)
-						cancel()
-						if err == nil && len(comments) > 0 {
-							if err := a.applyDM(autoDM, comments, "", anchor.SourceURL, anchor.APIKey, derivedID, anchor.Manual, 0); err != nil {
-								a.setDMStatus(autoDM, "empty")
+			if cached, hit := a.takePrefetchedDanmaku(item.SourceID, item.ID, ep.ID, anchor, hasAnchor, derivedID, canDerive); hit {
+				_ = a.applyDM(autoDM, cached.Comments, "", cached.SourceURL, cached.APIKey, cached.MatchedEpID, cached.Manual, 0)
+			} else {
+				apiSources := collectEnabledDanmakuSources(cfg)
+				if len(apiSources) > 0 || canDerive {
+					query := buildDanmakuFetchQuery(item, *ep)
+					a.setDMStatus(autoDM, "loading")
+					go func() {
+						// 1. 若同季曾手动选中或成功匹配过弹幕，利用 epid 连续特性直接按偏移推导拉取
+						if canDerive {
+							ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+							cli := danmaku.NewClient(anchor.SourceURL, anchor.APIKey)
+							comments, err := cli.FetchCommentsByID(ctx, derivedID)
+							cancel()
+							if err == nil && len(comments) > 0 {
+								if err := a.applyDM(autoDM, comments, "", anchor.SourceURL, anchor.APIKey, derivedID, anchor.Manual, 0); err != nil {
+									a.setDMStatus(autoDM, "empty")
+								}
+								return
 							}
-							return
 						}
-					}
 
-					// 2. 推导未命中或无锚点时，回退至所有已启用弹幕源自动匹配
-					for _, src := range apiSources {
-						ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
-						cli := danmaku.NewClient(src.URL, src.APIKey)
-						comments, matchedEpID, err := cli.FetchCommentsWithID(ctx, query)
-						cancel()
-						if err == nil && len(comments) > 0 {
-							if err := a.applyDM(autoDM, comments, "", src.URL, src.APIKey, matchedEpID, false, 0); err != nil {
-								a.setDMStatus(autoDM, "empty")
+						// 2. 推导未命中或无锚点时，回退至所有已启用弹幕源自动匹配
+						for _, src := range apiSources {
+							ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+							cli := danmaku.NewClient(src.URL, src.APIKey)
+							comments, matchedEpID, err := cli.FetchCommentsWithID(ctx, query)
+							cancel()
+							if err == nil && len(comments) > 0 {
+								if err := a.applyDM(autoDM, comments, "", src.URL, src.APIKey, matchedEpID, false, 0); err != nil {
+									a.setDMStatus(autoDM, "empty")
+								}
+								return
 							}
-							return
 						}
-					}
-					a.setDMStatus(autoDM, "empty")
-				}()
+						a.setDMStatus(autoDM, "empty")
+					}()
+				}
 			}
 		}
 	}
 	return playErr
+}
+
+// prefetchedDanmaku 保存下一集预加载的结构化弹幕，切集时直接复用免去重复拉网与无效 ASS 生成。
+type prefetchedDanmaku struct {
+	Comments    []danmaku.Comment
+	SourceURL   string
+	APIKey      string
+	MatchedEpID int64
+	Manual      bool
+	FetchedAt   time.Time
+}
+
+func danmakuPrefetchKey(sourceID, itemID, episodeID string) string {
+	return fmt.Sprintf("%s|%s|%s", strings.TrimSpace(sourceID), strings.TrimSpace(itemID), strings.TrimSpace(episodeID))
+}
+
+func (a *App) storePrefetchedDanmaku(sourceID, itemID, episodeID string, item prefetchedDanmaku) {
+	if len(item.Comments) == 0 || strings.TrimSpace(episodeID) == "" {
+		return
+	}
+	key := danmakuPrefetchKey(sourceID, itemID, episodeID)
+	a.dmMu.Lock()
+	defer a.dmMu.Unlock()
+	if a.dmPrefetch == nil {
+		a.dmPrefetch = make(map[string]prefetchedDanmaku)
+	}
+	// 限制最多保留 4 集预加载缓存，避免长时间连播占用过多内存
+	if len(a.dmPrefetch) >= 4 {
+		var oldestKey string
+		var oldestAt time.Time
+		for k, v := range a.dmPrefetch {
+			if oldestKey == "" || v.FetchedAt.Before(oldestAt) {
+				oldestKey = k
+				oldestAt = v.FetchedAt
+			}
+		}
+		if oldestKey != "" {
+			delete(a.dmPrefetch, oldestKey)
+		}
+	}
+	item.FetchedAt = time.Now()
+	a.dmPrefetch[key] = item
+}
+
+func (a *App) takePrefetchedDanmaku(
+	sourceID, itemID, episodeID string,
+	anchor danmakuAnchor, hasAnchor bool,
+	derivedID int64, canDerive bool,
+) (prefetchedDanmaku, bool) {
+	key := danmakuPrefetchKey(sourceID, itemID, episodeID)
+	a.dmMu.Lock()
+	defer a.dmMu.Unlock()
+	if len(a.dmPrefetch) == 0 {
+		return prefetchedDanmaku{}, false
+	}
+	entry, ok := a.dmPrefetch[key]
+	if !ok {
+		return prefetchedDanmaku{}, false
+	}
+	delete(a.dmPrefetch, key)
+	if time.Since(entry.FetchedAt) > 30*time.Minute || len(entry.Comments) == 0 {
+		return prefetchedDanmaku{}, false
+	}
+	// 若同季存在最新手动锚点，必须校验预加载来源与推导分集 ID 一致，防止旧自动预加载覆盖手动修正结果
+	if hasAnchor && anchor.Manual {
+		if !canDerive || entry.SourceURL != anchor.SourceURL || entry.MatchedEpID != derivedID {
+			return prefetchedDanmaku{}, false
+		}
+	}
+	return entry, true
 }
 
 // danmakuAnchor 记录同一作品同季上次手动选中或自动命中的在线弹幕分集锚点，
@@ -2248,6 +2318,15 @@ func (a *App) saveAnchorLocked(sourceID, itemID string, anchor danmakuAnchor) {
 		return
 	}
 	a.dmAnchors[key] = anchor
+	// 用户手动修正弹幕后，立即失效该作品此前按旧匹配预加载的下一集缓存
+	if anchor.Manual && len(a.dmPrefetch) > 0 {
+		prefix := fmt.Sprintf("%s|%s|", strings.TrimSpace(sourceID), strings.TrimSpace(itemID))
+		for k := range a.dmPrefetch {
+			if strings.HasPrefix(k, prefix) {
+				delete(a.dmPrefetch, k)
+			}
+		}
+	}
 }
 
 func (a *App) lookupDanmakuAnchor(sourceID, itemID string, season int) (danmakuAnchor, bool) {
@@ -2329,6 +2408,68 @@ func findEpisodeIndexInSlice(eps []model.EpisodeItem, currentEpID string) int {
 		}
 	}
 	return -1
+}
+
+// collectPlayableSubtitles 汇总本次起播要挂载的外挂字幕。
+// 对于本地媒体源，会在起播前实时重扫所在目录的三级外挂字幕并与已存记录去重合并，
+// 既保留 sub-auto=no 的零重复保障，又不会遗漏扫描入库后新增的本地字幕文件。
+func collectPlayableSubtitles(sourceType string, allEpisodes []model.EpisodeItem, ep model.EpisodeItem) []model.SubtitleTrack {
+	seen := make(map[string]struct{}, len(ep.Subtitles)+4)
+	out := make([]model.SubtitleTrack, 0, len(ep.Subtitles)+4)
+	addTrack := func(s model.SubtitleTrack, verifyLocalExists bool) {
+		p := strings.TrimSpace(s.FilePath)
+		u := strings.TrimSpace(s.URL)
+		if p == "" && u == "" {
+			return
+		}
+		key := u
+		if p != "" {
+			if verifyLocalExists {
+				if st, err := os.Stat(p); err != nil || st.IsDir() {
+					return
+				}
+			}
+			cleaned := filepath.Clean(p)
+			if abs, err := filepath.Abs(cleaned); err == nil {
+				cleaned = abs
+			}
+			if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
+				key = "file:" + strings.ToLower(cleaned)
+			} else {
+				key = "file:" + cleaned
+			}
+		}
+		if _, dup := seen[key]; dup {
+			return
+		}
+		seen[key] = struct{}{}
+		out = append(out, s)
+	}
+
+	// 1. 本地源优先实时发现磁盘上的最新外挂字幕（含扫描后新增字幕）
+	if sourceType == model.SourceLocal {
+		fp := strings.TrimSpace(ep.FilePath)
+		if fp != "" && !strings.HasPrefix(strings.ToLower(fp), "http://") && !strings.HasPrefix(strings.ToLower(fp), "https://") {
+			dir := filepath.Dir(fp)
+			base := strings.TrimSuffix(filepath.Base(fp), filepath.Ext(fp))
+			sameSlotCount := 0
+			for _, other := range allEpisodes {
+				if filepath.Dir(strings.TrimSpace(other.FilePath)) == dir && other.Season == ep.Season && other.Episode == ep.Episode {
+					sameSlotCount++
+				}
+			}
+			fresh := local.FindSidecarSubtitlesEnhanced(dir, base, ep.Season, ep.Episode, sameSlotCount <= 1)
+			for _, s := range fresh {
+				addTrack(s, false)
+			}
+		}
+	}
+
+	// 2. 合并数据库中记录的外挂字幕（本地路径顺带过滤已删除文件，远端 URL 直接保留）
+	for _, s := range ep.Subtitles {
+		addTrack(s, sourceType == model.SourceLocal)
+	}
+	return out
 }
 
 func findNextEpisodeInSlice(eps []model.EpisodeItem, currentEpID string) *model.EpisodeItem {
@@ -3787,17 +3928,22 @@ func (a *App) prefetchNextEpisodeAsync(item model.MediaItem, nextEp model.Episod
 		a.stream.WarmupRangeProxy(proxyURL)
 	}
 
-	// 若开启了在线弹幕且下一集无本地 XML，提前缓存下一集弹幕 ASS
+	// 若开启了在线弹幕且下一集无本地 XML，提前拉取结构化弹幕到内存缓存供 Canvas 引擎切集秒开复用
 	if cfg.DanmakuEnabled && cfg.DanmakuAPIEnabled && nextEp.DanmakuPath == "" {
-		dmDir := filepath.Join(a.paths.CacheDir, "danmaku")
-		dmOpts := buildDanmakuOptions(cfg, 0)
 		// 优先使用同季弹幕锚点推导下一集 epid 预热缓存
 		if anchor, ok := a.lookupDanmakuAnchor(item.SourceID, item.ID, nextEp.Season); ok {
 			if derivedID, canDerive := deriveAnchorEpisodeID(anchor, nextEp.Season, nextEp.Episode, -1); canDerive {
 				ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-				_, cnt, err := danmaku.NewClient(anchor.SourceURL, anchor.APIKey).FetchEpisodeByIDToASSFile(ctx, derivedID, dmDir, dmOpts)
+				comments, err := danmaku.NewClient(anchor.SourceURL, anchor.APIKey).FetchCommentsByID(ctx, derivedID)
 				cancel()
-				if err == nil && cnt > 0 {
+				if err == nil && len(comments) > 0 {
+					a.storePrefetchedDanmaku(item.SourceID, item.ID, nextEp.ID, prefetchedDanmaku{
+						Comments:    comments,
+						SourceURL:   anchor.SourceURL,
+						APIKey:      anchor.APIKey,
+						MatchedEpID: derivedID,
+						Manual:      anchor.Manual,
+					})
 					return
 				}
 			}
@@ -3808,9 +3954,16 @@ func (a *App) prefetchNextEpisodeAsync(item model.MediaItem, nextEp model.Episod
 			for _, dmSrc := range enabledSources {
 				ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 				cli := danmaku.NewClient(dmSrc.URL, dmSrc.APIKey)
-				_, cnt, err := cli.FetchToASSFile(ctx, query, dmDir, dmOpts)
+				comments, matchedEpID, err := cli.FetchCommentsWithID(ctx, query)
 				cancel()
-				if err == nil && cnt > 0 {
+				if err == nil && len(comments) > 0 {
+					a.storePrefetchedDanmaku(item.SourceID, item.ID, nextEp.ID, prefetchedDanmaku{
+						Comments:    comments,
+						SourceURL:   dmSrc.URL,
+						APIKey:      dmSrc.APIKey,
+						MatchedEpID: matchedEpID,
+						Manual:      false,
+					})
 					break
 				}
 			}

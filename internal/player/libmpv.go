@@ -767,7 +767,12 @@ func (m *Manager) applyOptions(api *libmpvAPI, ctx uintptr, req PlayRequest, opt
 	} else {
 		setOpt("sid", "no")
 	}
-	setOpt("sub-auto", "fuzzy")
+	if len(req.Subtitles) > 0 {
+		// 扫描器已提供带语言与标题元数据的外挂字幕列表，关闭 mpv 自动加载以防同目录字幕重复挂载
+		setOpt("sub-auto", "no")
+	} else {
+		setOpt("sub-auto", "fuzzy")
+	}
 	// 开启 MKV 内封字幕预读，防止跳进度（seek）落入台词/屏幕字中间时当前字幕丢失
 	setOpt("demuxer-mkv-subtitle-preroll", "yes")
 	setOpt("demuxer-mkv-subtitle-preroll-secs", "5")
@@ -849,8 +854,9 @@ func (m *Manager) runEventLoop(api *libmpvAPI, ctx uintptr, surface *embeddedSur
 		if req.OnProgress != nil && lastPos > 0 {
 			req.OnProgress(lastPos, lastDur)
 		}
-		if ev.EventID == mpvEventFileLoaded {
-			// 在文件加载完成后使用 cached 模式挂载外挂字幕与弹幕，避免 auto 模式干扰或被 loadfile replace 清空
+		if ev.EventID == mpvEventFileLoaded && !subsMounted {
+			// 在文件加载完成后使用 auto 模式按路径/URL 去重挂载外挂字幕，避免重复加载或抢占已选主字幕
+			seenSubs := existingExternalSubtitleKeys(api, ctx)
 			for _, sub := range req.Subtitles {
 				subSrc := strings.TrimSpace(sub.FilePath)
 				if subSrc == "" {
@@ -859,6 +865,11 @@ func (m *Manager) runEventLoop(api *libmpvAPI, ctx uintptr, surface *embeddedSur
 				if subSrc == "" {
 					continue
 				}
+				subKey := normalizeSubSourceKey(subSrc)
+				if _, exists := seenSubs[subKey]; exists {
+					continue
+				}
+				seenSubs[subKey] = struct{}{}
 				subTitle := strings.TrimSpace(sub.Title)
 				subLang := strings.TrimSpace(sub.Language)
 				switch {
@@ -976,6 +987,7 @@ func (m *Manager) GetPlaybackState() model.PlayerPlaybackState {
 	}
 
 	st.Paused = readStringProp(api, ctx, "pause") == "yes"
+	st.Buffering = readStringProp(api, ctx, "paused-for-cache") == "yes"
 	st.Muted = readStringProp(api, ctx, "mute") == "yes"
 	st.PositionSec = readFloatProp(api, ctx, "time-pos")
 	st.DurationSec = readFloatProp(api, ctx, "duration")
@@ -1006,15 +1018,25 @@ func (m *Manager) GetPlaybackState() model.PlayerPlaybackState {
 	st.VideoHeight = int(readFloatProp(api, ctx, "height"))
 	st.FPS = readFloatProp(api, ctx, "container-fps")
 
+	activeSID := readTrackIDProp(api, ctx, "sid")
+	activeSecSID := readTrackIDProp(api, ctx, "secondary-sid")
+	st.SecondarySubID = activeSecSID
+	m.mu.Lock()
+	if m.playing && m.activeCtx == ctx {
+		m.secondarySubID = activeSecSID
+	}
+	m.mu.Unlock()
+
 	if raw := readStringProp(api, ctx, "track-list"); raw != "" {
 		var rawTracks []struct {
-			ID       int    `json:"id"`
-			Type     string `json:"type"`
-			Title    string `json:"title"`
-			Lang     string `json:"lang"`
-			Codec    string `json:"codec"`
-			Selected bool   `json:"selected"`
-			External bool   `json:"external"`
+			ID            int    `json:"id"`
+			Type          string `json:"type"`
+			Title         string `json:"title"`
+			Lang          string `json:"lang"`
+			Codec         string `json:"codec"`
+			Selected      bool   `json:"selected"`
+			MainSelection *int   `json:"main-selection"`
+			External      bool   `json:"external"`
 		}
 		if json.Unmarshal([]byte(raw), &rawTracks) == nil {
 			for _, t := range rawTracks {
@@ -1024,13 +1046,25 @@ func (m *Manager) GetPlaybackState() model.PlayerPlaybackState {
 				if t.Type == "sub" && strings.EqualFold(strings.TrimSpace(t.Title), "Danmaku") {
 					continue
 				}
+				selected := t.Selected
+				if t.Type == "sub" {
+					// 启用双语副字幕时，mpv 会同时把主/副字幕标记为 selected=true；
+					// 此处按主字幕 sid 与 main-selection==0 精确区分，避免主字幕菜单同时高亮两条。
+					if activeSID > 0 {
+						selected = t.ID == activeSID
+					} else if t.MainSelection != nil {
+						selected = t.Selected && *t.MainSelection == 0
+					} else {
+						selected = t.Selected && t.ID != activeSecSID
+					}
+				}
 				st.Tracks = append(st.Tracks, model.PlayerTrack{
 					ID:       t.ID,
 					Type:     t.Type,
 					Title:    t.Title,
 					Lang:     t.Lang,
 					Codec:    t.Codec,
-					Selected: t.Selected,
+					Selected: selected,
 					External: t.External,
 				})
 			}
@@ -1183,12 +1217,105 @@ func (m *Manager) SetProperty(name, value string) error {
 	return nil
 }
 
-// LoadExternalSubtitle 播放中临时挂载本地外挂字幕文件并立即选中为主字幕。
+// LoadExternalSubtitle 播放中临时挂载本地外挂字幕文件并立即选中为主字幕（若已加载同路径则直接切换不重复添加）。
 func (m *Manager) LoadExternalSubtitle(subPath string) error {
-	if strings.TrimSpace(subPath) == "" {
+	subPath = strings.TrimSpace(subPath)
+	if subPath == "" {
 		return errors.New("字幕路径为空")
 	}
-	return m.Command(fmt.Sprintf("sub-add %s select", quoteMPV(subPath)))
+	m.ctxMu.RLock()
+	defer m.ctxMu.RUnlock()
+
+	m.mu.Lock()
+	api := m.api
+	ctx := m.activeCtx
+	active := m.playing && api != nil && ctx != 0
+	m.mu.Unlock()
+	if !active {
+		return errors.New("当前未在播放")
+	}
+
+	if existingID := findExternalSubtitleTrackID(api, ctx, subPath); existingID > 0 {
+		if code := api.setPropertyString(ctx, "sid", strconv.Itoa(existingID)); code < 0 {
+			return fmt.Errorf("切换字幕轨失败（错误码 %d）", code)
+		}
+		m.userPickedSub.Store(true)
+		return nil
+	}
+	if code := api.commandString(ctx, fmt.Sprintf("sub-add %s select", quoteMPV(subPath))); code < 0 {
+		return fmt.Errorf("加载外挂字幕失败（错误码 %d）", code)
+	}
+	m.userPickedSub.Store(true)
+	return nil
+}
+
+func normalizeSubSourceKey(src string) string {
+	s := strings.TrimSpace(src)
+	if s == "" {
+		return ""
+	}
+	lower := strings.ToLower(s)
+	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
+		return s
+	}
+	cleaned := filepath.Clean(s)
+	if abs, err := filepath.Abs(cleaned); err == nil {
+		cleaned = abs
+	}
+	if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
+		return strings.ToLower(cleaned)
+	}
+	return cleaned
+}
+
+func existingExternalSubtitleKeys(api *libmpvAPI, ctx uintptr) map[string]struct{} {
+	keys := make(map[string]struct{})
+	raw := readStringProp(api, ctx, "track-list")
+	if raw == "" {
+		return keys
+	}
+	var tracks []struct {
+		Type        string `json:"type"`
+		External    bool   `json:"external"`
+		ExternalSrc string `json:"external-filename"`
+	}
+	if json.Unmarshal([]byte(raw), &tracks) != nil {
+		return keys
+	}
+	for _, t := range tracks {
+		if t.Type == "sub" && t.External {
+			if k := normalizeSubSourceKey(t.ExternalSrc); k != "" {
+				keys[k] = struct{}{}
+			}
+		}
+	}
+	return keys
+}
+
+func findExternalSubtitleTrackID(api *libmpvAPI, ctx uintptr, targetSrc string) int {
+	targetKey := normalizeSubSourceKey(targetSrc)
+	if targetKey == "" {
+		return 0
+	}
+	raw := readStringProp(api, ctx, "track-list")
+	if raw == "" {
+		return 0
+	}
+	var tracks []struct {
+		ID          int    `json:"id"`
+		Type        string `json:"type"`
+		External    bool   `json:"external"`
+		ExternalSrc string `json:"external-filename"`
+	}
+	if json.Unmarshal([]byte(raw), &tracks) != nil {
+		return 0
+	}
+	for _, t := range tracks {
+		if t.Type == "sub" && t.External && normalizeSubSourceKey(t.ExternalSrc) == targetKey {
+			return t.ID
+		}
+	}
+	return 0
 }
 
 // SetMarkers 动态更新当前播放集的服务端片头/片尾跳过时间段。
@@ -1273,6 +1400,12 @@ func (m *Manager) SetSecondarySubtitleTrack(trackID int) error {
 		return errors.New("当前未在播放")
 	}
 
+	if trackID > 0 {
+		if activeSID := readTrackIDProp(api, ctx, "sid"); activeSID > 0 && trackID == activeSID {
+			return errors.New("该轨道已作为主字幕显示，请选择其他字幕作为副字幕")
+		}
+	}
+
 	val := "no"
 	if trackID > 0 {
 		val = strconv.Itoa(trackID)
@@ -1280,10 +1413,27 @@ func (m *Manager) SetSecondarySubtitleTrack(trackID int) error {
 	if code := api.setPropertyString(ctx, "secondary-sid", val); code < 0 {
 		return fmt.Errorf("切换副字幕失败（错误码 %d）", code)
 	}
+	// 以 mpv 回读的实际 secondary-sid 为准，防止 mpv 拒绝或自动回退为关闭时状态不一致
+	actualSecID := readTrackIDProp(api, ctx, "secondary-sid")
 	m.mu.Lock()
-	m.secondarySubID = trackID
+	m.secondarySubID = actualSecID
 	m.mu.Unlock()
+	if trackID > 0 && actualSecID != trackID {
+		return errors.New("无法将该轨道设为副字幕")
+	}
 	return nil
+}
+
+func readTrackIDProp(api *libmpvAPI, ctx uintptr, prop string) int {
+	raw := strings.TrimSpace(readStringProp(api, ctx, prop))
+	if raw == "" || raw == "no" || raw == "auto" {
+		return 0
+	}
+	id, err := strconv.Atoi(raw)
+	if err != nil || id <= 0 {
+		return 0
+	}
+	return id
 }
 
 // ApplySubtitleStyleLive 播放中实时热调整字幕缩放、位置、ASS 覆盖与黑边显示。
