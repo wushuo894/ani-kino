@@ -1142,6 +1142,7 @@ onBeforeUnmount(() => {
                 @back="handleGoBack"
                 @favorite-changed="refreshItems"
                 @filter-actor="handleFilterActor"
+                @open-detail="handleOpenDetail"
                 @play-started="handlePlayStarted"
               />
             </Transition>

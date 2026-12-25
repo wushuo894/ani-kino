@@ -6,6 +6,7 @@ import {
   NIcon,
   NInput,
   NInputNumber,
+  NModal,
   NProgress,
   NSelect,
   NSlider,
@@ -18,16 +19,20 @@ import {
   AddOutline,
   ArrowDownOutline,
   ArrowUpOutline,
+  ChatbubbleEllipsesOutline,
   CheckmarkCircleOutline,
   CloudDownloadOutline,
+  CloudUploadOutline,
   ColorPaletteOutline,
   CopyOutline,
   DesktopOutline,
   FolderOpenOutline,
+  GlobeOutline,
   HardwareChipOutline,
   InformationCircleOutline,
-  KeypadOutline,
+  LibraryOutline,
   MoonOutline,
+  OpenOutline,
   PlayCircleOutline,
   SaveOutline,
   SparklesOutline,
@@ -42,13 +47,14 @@ import {
   type DanmakuAPISource,
   type ImageCacheStats,
   type MediaSource,
+  type PlayerAssetGuide,
   type PlayerPreset,
   type PlayerRuntimeStatus,
   type URLSchemeStatus,
 } from '../mygo'
 import { formatFileSize } from '../utils/externalPlayer'
 
-type SettingGroup = 'appearance' | 'engine' | 'playback' | 'system' | 'about'
+type SettingGroup = 'appearance' | 'engine' | 'playback' | 'danmaku' | 'scraper' | 'system' | 'about'
 
 const props = defineProps<{
   presets: PlayerPreset[]
@@ -235,15 +241,34 @@ const appVersion = ref('0.1.0')
 const saving = ref(false)
 const clearingCache = ref(false)
 const clearingAssets = ref(false)
+const showManualImportModal = ref(false)
+const assetGuide = ref<PlayerAssetGuide | null>(null)
+const importingKind = ref<'' | 'libmpv' | 'shaders' | 'font'>('')
+
+const runtimeSummary = computed(() => {
+  const st = status.value
+  if (!st) return '正在检测内置播放引擎与资源状态...'
+  if (st.downloading) return st.downloadStage || '正在下载播放内核与资源...'
+  const readyCount = [st.libmpvReady, st.shadersReady, st.fontReady].filter(Boolean).length
+  if (readyCount === 3) {
+    return '播放内核、超分着色器与兜底字体已全部就绪'
+  }
+  if (readyCount > 0) {
+    return `已就绪 ${readyCount} / 3 项资源，可一键补齐或手动导入`
+  }
+  return '尚未部署播放内核，点击右侧「一键下载」或「手动导入」'
+})
 const testingDanmakuId = ref('')
 const testingProxy = ref(false)
 let pollTimer: ReturnType<typeof setInterval> | null = null
 
 const navGroups: { id: SettingGroup; label: string; icon: any }[] = [
-  { id: 'appearance', label: '外观主题', icon: ColorPaletteOutline },
+  { id: 'appearance', label: '外观与通用', icon: ColorPaletteOutline },
   { id: 'engine', label: '内核与画质', icon: HardwareChipOutline },
-  { id: 'playback', label: '播放与弹幕', icon: PlayCircleOutline },
-  { id: 'system', label: '网络与系统', icon: KeypadOutline },
+  { id: 'playback', label: '播放与操控', icon: PlayCircleOutline },
+  { id: 'danmaku', label: '弹幕与追番', icon: ChatbubbleEllipsesOutline },
+  { id: 'scraper', label: '刮削与媒体', icon: LibraryOutline },
+  { id: 'system', label: '网络与系统', icon: GlobeOutline },
   { id: 'about', label: '关于', icon: InformationCircleOutline },
 ]
 
@@ -800,6 +825,90 @@ async function handleClearAssets() {
   }
 }
 
+async function openManualImportModal() {
+  showManualImportModal.value = true
+  try {
+    assetGuide.value = await App.getPlayerAssetGuide()
+  } catch (err: any) {
+    message.error(err?.message || '获取手动下载指引失败')
+  }
+}
+
+async function copyGuideText(text: string, label: string) {
+  if (!text) return
+  const ok = await copyText(text)
+  if (ok) {
+    message.success(`已复制${label}`)
+  } else {
+    message.error(`复制${label}失败`)
+  }
+}
+
+async function openGuideUrl(url: string) {
+  if (!url) return
+  try {
+    await App.openExternalURL(url)
+  } catch (err: any) {
+    message.error(err?.message || '打开链接失败')
+  }
+}
+
+async function refreshPlayerStatus() {
+  const st = await App.getPlayerStatus()
+  status.value = st
+  emit('status-updated', st)
+}
+
+async function handleImportLibmpv() {
+  importingKind.value = 'libmpv'
+  try {
+    const importedPath = await App.importPlayerLibmpv()
+    if (!importedPath) return
+    await refreshPlayerStatus()
+    message.success('播放内核导入成功，已就绪')
+  } catch (err: any) {
+    message.error(err?.message || '导入播放内核失败')
+  } finally {
+    importingKind.value = ''
+  }
+}
+
+async function handleImportShaders() {
+  importingKind.value = 'shaders'
+  try {
+    const count = await App.importPlayerShaders()
+    if (!count) return
+    await refreshPlayerStatus()
+    message.success(`已成功导入 ${count} 个 Anime4K 超分着色器`)
+  } catch (err: any) {
+    message.error(err?.message || '导入超分着色器失败')
+  } finally {
+    importingKind.value = ''
+  }
+}
+
+async function handleImportFont() {
+  importingKind.value = 'font'
+  try {
+    const fontName = await App.importPlayerFont()
+    if (!fontName) return
+    await refreshPlayerStatus()
+    message.success(`兜底字幕字体导入成功（${fontName}）`)
+  } catch (err: any) {
+    message.error(err?.message || '导入兜底字体失败')
+  } finally {
+    importingKind.value = ''
+  }
+}
+
+async function handleOpenRuntimeDir() {
+  try {
+    await App.openRuntimeDirectory()
+  } catch (err: any) {
+    message.error(err?.message || '打开资源目录失败')
+  }
+}
+
 onMounted(loadAll)
 onBeforeUnmount(() => {
   if (pollTimer) clearInterval(pollTimer)
@@ -838,11 +947,11 @@ onBeforeUnmount(() => {
 
       <!-- 右侧分组设置内容区 -->
       <div class="settings-body">
-        <!-- 1. 外观主题 -->
+        <!-- 1. 外观与通用 -->
         <section v-if="activeGroup === 'appearance'" class="setting-pane">
           <div class="pane-head">
-            <h2>外观主题</h2>
-            <p>自定义 AniKino 的明暗视觉模式，点击立即生效</p>
+            <h2>外观与通用</h2>
+            <p>自定义明暗主题、强调色、启动页布局与海报墙展示细节</p>
           </div>
 
           <div class="option-grid three-col">
@@ -1064,11 +1173,9 @@ onBeforeUnmount(() => {
             <div class="runtime-panel">
               <div class="runtime-header">
                 <div class="runtime-title-wrap">
-                  <div>
-                    <div class="runtime-heading">内置播放引擎与资源</div>
-                    <div class="runtime-sub" :title="status?.libmpvPath || ''">
-                      {{ status?.libmpvPath || '尚未下载内置播放内核，点击右侧按钮一键自动部署' }}
-                    </div>
+                  <div class="runtime-heading">内置播放引擎与资源</div>
+                  <div class="runtime-sub" :title="status?.libmpvPath || ''">
+                    {{ runtimeSummary }}
                   </div>
                 </div>
 
@@ -1084,11 +1191,24 @@ onBeforeUnmount(() => {
                       {{
                         status?.downloading
                           ? '下载中...'
-                          : status?.libmpvReady && status?.shadersReady
+                          : status?.libmpvReady && status?.shadersReady && status?.fontReady
                             ? '检查 / 补齐'
-                            : '一键下载'
+                            : status?.libmpvReady || status?.shadersReady || status?.fontReady
+                              ? '补齐缺失'
+                              : '一键下载'
                       }}
                     </span>
+                  </button>
+
+                  <button
+                    v-if="!status?.downloading"
+                    type="button"
+                    class="runtime-btn secondary"
+                    title="自行下载离线安装包并手动导入"
+                    @click="openManualImportModal"
+                  >
+                    <NIcon :size="15"><CloudUploadOutline /></NIcon>
+                    <span>手动导入</span>
                   </button>
 
                   <button
@@ -1103,38 +1223,72 @@ onBeforeUnmount(() => {
                   <button
                     v-else-if="status?.libmpvReady || status?.shadersReady || status?.fontReady"
                     type="button"
-                    class="runtime-btn danger"
+                    class="runtime-btn danger icon-only"
                     :disabled="clearingAssets"
                     title="删除已下载的内核与资源"
+                    aria-label="删除已下载的内核与资源"
                     @click="confirmClearAssets"
                   >
-                    <NIcon :size="14"><TrashOutline /></NIcon>
-                    <span>删除</span>
+                    <NIcon :size="15"><TrashOutline /></NIcon>
                   </button>
                 </div>
               </div>
 
               <div class="runtime-metrics">
-                <div class="metric-tile" :class="{ ready: status?.libmpvReady }">
-                  <div class="metric-label">播放内核</div>
-                  <div class="metric-val">
-                    {{ status?.libmpvReady ? status.libmpvVersion || '已就绪' : '未下载' }}
+                <button
+                  type="button"
+                  class="metric-tile"
+                  :class="{ ready: status?.libmpvReady }"
+                  :title="status?.libmpvPath ? `当前路径：${status.libmpvPath}（点击手动导入）` : '点击查看手动下载与导入指引'"
+                  @click="openManualImportModal"
+                >
+                  <div class="metric-label">
+                    <span class="metric-dot" />
+                    <span>播放内核</span>
                   </div>
-                </div>
+                  <div class="metric-val">
+                    {{ status?.libmpvReady ? status.libmpvVersion || '已就绪' : '未安装' }}
+                  </div>
+                </button>
 
-                <div class="metric-tile" :class="{ ready: status?.shadersReady }">
-                  <div class="metric-label">超分着色器</div>
+                <button
+                  type="button"
+                  class="metric-tile"
+                  :class="{ ready: status?.shadersReady }"
+                  title="点击查看 Anime4K 着色器手动下载与导入指引"
+                  @click="openManualImportModal"
+                >
+                  <div class="metric-label">
+                    <span class="metric-dot" />
+                    <span>超分着色器</span>
+                  </div>
                   <div class="metric-val">
                     {{ status?.shadersReady ? `${status.shaderCount} 个 GLSL` : '未安装' }}
                   </div>
-                </div>
+                </button>
 
-                <div class="metric-tile" :class="{ ready: status?.fontReady }">
-                  <div class="metric-label">字幕兜底字体</div>
-                  <div class="metric-val">
-                    {{ status?.fontReady ? '思源黑体' : '未下载' }}
+                <button
+                  type="button"
+                  class="metric-tile"
+                  :class="{ ready: status?.fontReady }"
+                  title="点击查看字幕兜底字体手动下载与导入指引"
+                  @click="openManualImportModal"
+                >
+                  <div class="metric-label">
+                    <span class="metric-dot" />
+                    <span>字幕兜底字体</span>
                   </div>
-                </div>
+                  <div class="metric-val">
+                    {{ status?.fontReady ? '已安装' : '未安装' }}
+                  </div>
+                </button>
+              </div>
+
+              <div v-if="!status?.downloading && status?.downloadError" class="runtime-error-bar">
+                <span class="runtime-error-text">{{ status.downloadError }}</span>
+                <button type="button" class="runtime-error-link" @click="openManualImportModal">
+                  改用手动导入
+                </button>
               </div>
             </div>
 
@@ -1151,16 +1305,6 @@ onBeforeUnmount(() => {
               <div class="row-control wide">
                 <NInput v-model:value="settings.libmpvPath" size="small" placeholder="使用内置内核" />
                 <NButton size="small" secondary @click="pickLibmpv">浏览</NButton>
-              </div>
-            </div>
-
-            <div class="setting-row">
-              <div class="row-text">
-                <div class="row-title">资源下载代理</div>
-                <div class="row-sub">仅下载内核、着色器与字体时使用；若已开启全局程序代理则优先走全局代理</div>
-              </div>
-              <div class="row-control wide">
-                <NInput v-model:value="settings.downloadProxy" size="small" placeholder="http://127.0.0.1:7890" />
               </div>
             </div>
           </div>
@@ -1311,11 +1455,11 @@ onBeforeUnmount(() => {
           </div>
         </section>
 
-        <!-- 3. 播放与弹幕 -->
+        <!-- 3. 播放与操控 -->
         <section v-else-if="activeGroup === 'playback'" class="setting-pane">
           <div class="pane-head">
-            <h2>播放与弹幕</h2>
-            <p>配置音频、倍速操控、字幕外观、在线弹幕 API 与一键截图</p>
+            <h2>播放与操控</h2>
+            <p>配置音频直通、倍速操控、音轨与字幕外观、跳过片头片尾、一键截图与快捷键</p>
           </div>
 
           <div class="sub-heading">音频、倍速与操控</div>
@@ -1418,69 +1562,6 @@ onBeforeUnmount(() => {
             </div>
           </div>
 
-          <div class="sub-heading">预缓存与网络加速</div>
-          <div class="group-box">
-            <div class="setting-row">
-              <div class="row-text">
-                <div class="row-title">播放缓存模式</div>
-                <div class="row-sub">内存模式读写最快；磁盘模式将大缓冲落盘并在退出后自动清理，适合 4K Remux 蓝光原盘</div>
-              </div>
-              <div class="lang-segment" role="radiogroup" aria-label="播放缓存模式">
-                <button
-                  v-for="opt in cacheModeOptions"
-                  :key="opt.id"
-                  type="button"
-                  class="lang-seg-btn"
-                  :class="{ active: (settings.cacheMode || 'memory') === opt.id }"
-                  @click="settings.cacheMode = opt.id"
-                >
-                  {{ opt.label }}
-                </button>
-              </div>
-            </div>
-
-            <div class="setting-row">
-              <div class="row-text">
-                <div class="row-title">双向缓冲上限（MB）与前向预读时长</div>
-                <div class="row-sub">自动分配 1/3 作为后向回退缓存，按左方向键回看零重新拉流</div>
-              </div>
-              <NSpace size="small" align="center">
-                <NInputNumber v-model:value="settings.demuxerCacheMb" size="small" :min="64" :max="4096" :step="64" style="width: 108px" />
-                <NSelect
-                  v-model:value="settings.cacheReadAheadSec"
-                  size="small"
-                  :options="cacheReadAheadOptions"
-                  style="width: 104px"
-                />
-              </NSpace>
-            </div>
-
-            <div class="setting-row">
-              <div class="row-text">
-                <div class="row-title">下一集静默预热</div>
-                <div class="row-sub">当前集稳定播放后在后台提前预热下一集直链、首分片与在线弹幕，切集更流畅</div>
-              </div>
-              <NSwitch v-model:value="settings.prefetchNextEpisode" />
-            </div>
-
-            <div class="setting-row">
-              <div class="row-text">
-                <div class="row-title">多线程分片预读代理（HTTP Range）</div>
-                <div class="row-sub">专治公网 Emby / 网盘 .strm 单连接限速，本地并发预读 2MB 分片并滑窗缓存</div>
-              </div>
-              <NSpace size="small" align="center">
-                <NSelect
-                  v-if="settings.multiThreadStream"
-                  v-model:value="settings.multiThreadConns"
-                  size="small"
-                  :options="multiThreadConnsOptions"
-                  style="width: 126px"
-                />
-                <NSwitch v-model:value="settings.multiThreadStream" />
-              </NSpace>
-            </div>
-          </div>
-
           <div class="sub-heading">番剧偏好与字幕外观</div>
           <div class="group-box">
             <div class="setting-row">
@@ -1574,6 +1655,96 @@ onBeforeUnmount(() => {
               </div>
               <NSwitch v-model:value="settings.subUseMargins" />
             </div>
+          </div>
+
+          <div class="sub-heading">片头 / 片尾自动跳过</div>
+          <div class="group-box">
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">自动跳过片头（OP）</div>
+                <div class="row-sub">检测到服务端 Marker 或章节片头时自动秒跳，无需手动点击</div>
+              </div>
+              <NSwitch v-model:value="settings.autoSkipIntro" />
+            </div>
+
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">自动跳过片尾（ED）</div>
+                <div class="row-sub">检测到片尾时自动跳至片尾结束 / 衔接下一集</div>
+              </div>
+              <NSwitch v-model:value="settings.autoSkipCredits" />
+            </div>
+          </div>
+
+          <div class="sub-heading">一键截图（播放中按 s 键）</div>
+          <div class="group-box">
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">截图保存目录</div>
+                <div class="row-sub">留空则默认保存到系统桌面</div>
+              </div>
+              <div class="row-control wide">
+                <NInput v-model:value="settings.screenshotDir" size="small" placeholder="默认桌面" />
+                <NButton size="small" secondary @click="pickScreenshotDir">浏览</NButton>
+              </div>
+            </div>
+
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">截图格式</div>
+                <div class="row-sub">PNG 无损最清晰，WebP / JPG 体积更小</div>
+              </div>
+              <div class="lang-segment" role="radiogroup" aria-label="截图格式">
+                <button
+                  v-for="opt in screenshotFormatOptions"
+                  :key="opt.id"
+                  type="button"
+                  class="lang-seg-btn"
+                  :class="{ active: (settings.screenshotFormat || 'png') === opt.id }"
+                  @click="settings.screenshotFormat = opt.id"
+                >
+                  {{ opt.label }}
+                </button>
+              </div>
+            </div>
+
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">截图包含字幕与弹幕</div>
+                <div class="row-sub">关闭则只截取纯净视频画面（适合截壁纸）</div>
+              </div>
+              <NSwitch v-model:value="settings.screenshotIncludeSub" />
+            </div>
+          </div>
+
+          <div class="sub-heading" style="display: flex; justify-content: space-between; align-items: center">
+            <span>播放页快捷键自定义（点击按键后按下新键录入，Esc 取消）</span>
+            <NButton size="tiny" secondary @click="resetKeybindings">恢复默认</NButton>
+          </div>
+          <div class="group-box">
+            <div v-for="kb in keybindingItems" :key="kb.action" class="setting-row compact">
+              <span class="row-title">{{ kb.label }}</span>
+              <button
+                type="button"
+                class="keycap-btn"
+                :class="{ recording: recordingKeyAction === kb.action }"
+                @click="startRecordKey(kb.action)"
+              >
+                {{
+                  recordingKeyAction === kb.action
+                    ? '请按键...'
+                    : formatKeyCode(settings.keybindings?.[kb.action] || DEFAULT_SETTINGS.keybindings?.[kb.action] || '')
+                }}
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <!-- 4. 弹幕与追番 -->
+        <section v-else-if="activeGroup === 'danmaku'" class="setting-pane">
+          <div class="pane-head">
+            <h2>弹幕与追番</h2>
+            <p>配置本地与在线弹幕外观、多弹幕源匹配及 Bangumi 自动点格子同步</p>
           </div>
 
           <div class="sub-heading">弹幕与在线弹幕 API</div>
@@ -1763,24 +1934,8 @@ onBeforeUnmount(() => {
             </template>
           </div>
 
-          <div class="sub-heading">片头 / 片尾自动跳过与 Bangumi 追番同步</div>
+          <div class="sub-heading">Bangumi 追番同步</div>
           <div class="group-box">
-            <div class="setting-row">
-              <div class="row-text">
-                <div class="row-title">自动跳过片头（OP）</div>
-                <div class="row-sub">检测到服务端 Marker 或章节片头时自动秒跳，无需手动点击</div>
-              </div>
-              <NSwitch v-model:value="settings.autoSkipIntro" />
-            </div>
-
-            <div class="setting-row">
-              <div class="row-text">
-                <div class="row-title">自动跳过片尾（ED）</div>
-                <div class="row-sub">检测到片尾时自动跳至片尾结束 / 衔接下一集</div>
-              </div>
-              <NSwitch v-model:value="settings.autoSkipCredits" />
-            </div>
-
             <div class="setting-row">
               <div class="row-text">
                 <div class="row-title">
@@ -1813,112 +1968,13 @@ onBeforeUnmount(() => {
               <NSwitch v-model:value="settings.bangumiAutoSync" />
             </div>
           </div>
-
-          <div class="sub-heading">一键截图（播放中按 s 键）</div>
-          <div class="group-box">
-            <div class="setting-row">
-              <div class="row-text">
-                <div class="row-title">截图保存目录</div>
-                <div class="row-sub">留空则默认保存到系统桌面</div>
-              </div>
-              <div class="row-control wide">
-                <NInput v-model:value="settings.screenshotDir" size="small" placeholder="默认桌面" />
-                <NButton size="small" secondary @click="pickScreenshotDir">浏览</NButton>
-              </div>
-            </div>
-
-            <div class="setting-row">
-              <div class="row-text">
-                <div class="row-title">截图格式</div>
-                <div class="row-sub">PNG 无损最清晰，WebP / JPG 体积更小</div>
-              </div>
-              <div class="lang-segment" role="radiogroup" aria-label="截图格式">
-                <button
-                  v-for="opt in screenshotFormatOptions"
-                  :key="opt.id"
-                  type="button"
-                  class="lang-seg-btn"
-                  :class="{ active: (settings.screenshotFormat || 'png') === opt.id }"
-                  @click="settings.screenshotFormat = opt.id"
-                >
-                  {{ opt.label }}
-                </button>
-              </div>
-            </div>
-
-            <div class="setting-row">
-              <div class="row-text">
-                <div class="row-title">截图包含字幕与弹幕</div>
-                <div class="row-sub">关闭则只截取纯净视频画面（适合截壁纸）</div>
-              </div>
-              <NSwitch v-model:value="settings.screenshotIncludeSub" />
-            </div>
-          </div>
         </section>
 
-        <!-- 4. 网络与系统 -->
-        <section v-else-if="activeGroup === 'system'" class="setting-pane">
+        <!-- 5. 刮削与媒体 -->
+        <section v-else-if="activeGroup === 'scraper'" class="setting-pane">
           <div class="pane-head">
-            <h2>网络与系统</h2>
-            <p>程序全局代理与播放器代理透传、快捷键定制、缓存与数据目录管理</p>
-          </div>
-
-          <div class="sub-heading">程序网络代理</div>
-          <div class="setting-card">
-            <div class="setting-row">
-              <div class="row-text">
-                <div class="row-title">启用程序全局代理</div>
-                <div class="row-sub">统一作用于媒体源默认连接、封面拉取、弹幕、Bangumi、更新检查与内核下载（单源独立代理优先）</div>
-              </div>
-              <NSwitch v-model:value="settings.proxyEnabled" />
-            </div>
-
-            <div class="setting-row">
-              <div class="row-text">
-                <div class="row-title">代理服务器地址</div>
-                <div class="row-sub">支持 HTTP / HTTPS / SOCKS5 协议（例如 http://127.0.0.1:7890 或 socks5://127.0.0.1:7891）</div>
-              </div>
-              <div class="row-control wide" style="display: flex; gap: 8px; align-items: center">
-                <NInput
-                  v-model:value="settings.proxyUrl"
-                  size="small"
-                  placeholder="http://127.0.0.1:7890"
-                  style="flex: 1"
-                />
-                <NButton
-                  size="small"
-                  secondary
-                  round
-                  :loading="testingProxy"
-                  :disabled="!settings.proxyUrl?.trim()"
-                  @click="handleTestProxy"
-                >
-                  测试
-                </NButton>
-              </div>
-            </div>
-
-            <div class="setting-row">
-              <div class="row-text">
-                <div class="row-title">视频播放（libmpv）使用代理</div>
-                <div class="row-sub">HTTP/HTTPS 代理直接透传给 mpv；SOCKS5 自动经内置本地代理转发（局域网地址默认直连）</div>
-              </div>
-              <NSwitch v-model:value="settings.proxyForMpv" :disabled="!settings.proxyEnabled" />
-            </div>
-
-            <div class="setting-row">
-              <div class="row-text">
-                <div class="row-title">不走代理列表（No Proxy）</div>
-                <div class="row-sub">逗号分隔，已内置 localhost / 127.x / 192.168.x / 10.x / 172.16-31.x 自动直连</div>
-              </div>
-              <div class="row-control wide">
-                <NInput
-                  v-model:value="settings.proxyNoProxy"
-                  size="small"
-                  placeholder=".local, my-nas.org, 100.64.0.0/10"
-                />
-              </div>
-            </div>
+            <h2>刮削与媒体</h2>
+            <p>本地目录 TMDB 自动刮削、并发线程数控制、增量跳过与封面图片缓存管理</p>
           </div>
 
           <div class="sub-heading">本地媒体刮削（TMDB）</div>
@@ -1934,7 +1990,7 @@ onBeforeUnmount(() => {
             <div class="setting-row">
               <div class="row-text">
                 <div class="row-title">TMDB API Key</div>
-                <div class="row-sub">支持 TMDB v3 API Key 或 v4 Read Access Token，自动复用上方全局代理设置</div>
+                <div class="row-sub">支持 TMDB v3 API Key 或 v4 Read Access Token，自动复用程序全局代理设置</div>
               </div>
               <div class="row-control wide">
                 <NInput
@@ -1998,29 +2054,7 @@ onBeforeUnmount(() => {
             </div>
           </div>
 
-          <div class="sub-heading" style="display: flex; justify-content: space-between; align-items: center">
-            <span>播放页快捷键自定义（点击按键后按下新键录入，Esc 取消）</span>
-            <NButton size="tiny" secondary @click="resetKeybindings">恢复默认</NButton>
-          </div>
-          <div class="group-box">
-            <div v-for="kb in keybindingItems" :key="kb.action" class="setting-row compact">
-              <span class="row-title">{{ kb.label }}</span>
-              <button
-                type="button"
-                class="keycap-btn"
-                :class="{ recording: recordingKeyAction === kb.action }"
-                @click="startRecordKey(kb.action)"
-              >
-                {{
-                  recordingKeyAction === kb.action
-                    ? '请按键...'
-                    : formatKeyCode(settings.keybindings?.[kb.action] || DEFAULT_SETTINGS.keybindings?.[kb.action] || '')
-                }}
-              </button>
-            </div>
-          </div>
-
-          <div class="sub-heading">存储与缓存</div>
+          <div class="sub-heading">媒体图片缓存</div>
           <div class="group-box">
             <div class="setting-row">
               <div class="row-text">
@@ -2036,7 +2070,139 @@ onBeforeUnmount(() => {
                 清理缓存
               </NButton>
             </div>
+          </div>
+        </section>
 
+        <!-- 6. 网络与系统 -->
+        <section v-else-if="activeGroup === 'system'" class="setting-pane">
+          <div class="pane-head">
+            <h2>网络与系统</h2>
+            <p>程序全局代理、预缓存与多线程流加速、外部协议唤起及数据备份</p>
+          </div>
+
+          <div class="sub-heading">程序网络代理</div>
+          <div class="group-box">
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">启用程序全局代理</div>
+                <div class="row-sub">统一作用于媒体源默认连接、封面拉取、弹幕、Bangumi、更新检查与内核下载（单源独立代理优先）</div>
+              </div>
+              <NSwitch v-model:value="settings.proxyEnabled" />
+            </div>
+
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">代理服务器地址</div>
+                <div class="row-sub">支持 HTTP / HTTPS / SOCKS5 协议（例如 http://127.0.0.1:7890 或 socks5://127.0.0.1:7891）</div>
+              </div>
+              <div class="row-control wide" style="display: flex; gap: 8px; align-items: center">
+                <NInput
+                  v-model:value="settings.proxyUrl"
+                  size="small"
+                  placeholder="http://127.0.0.1:7890"
+                  style="flex: 1"
+                />
+                <NButton
+                  size="small"
+                  secondary
+                  round
+                  :loading="testingProxy"
+                  :disabled="!settings.proxyUrl?.trim()"
+                  @click="handleTestProxy"
+                >
+                  测试
+                </NButton>
+              </div>
+            </div>
+
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">视频播放（libmpv）使用代理</div>
+                <div class="row-sub">HTTP/HTTPS 代理直接透传给 mpv；SOCKS5 自动经内置本地代理转发（局域网地址默认直连）</div>
+              </div>
+              <NSwitch v-model:value="settings.proxyForMpv" :disabled="!settings.proxyEnabled" />
+            </div>
+
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">不走代理列表（No Proxy）</div>
+                <div class="row-sub">逗号分隔，已内置 localhost / 127.x / 192.168.x / 10.x / 172.16-31.x 自动直连</div>
+              </div>
+              <div class="row-control wide">
+                <NInput
+                  v-model:value="settings.proxyNoProxy"
+                  size="small"
+                  placeholder=".local, my-nas.org, 100.64.0.0/10"
+                />
+              </div>
+            </div>
+          </div>
+
+          <div class="sub-heading">预缓存与网络加速</div>
+          <div class="group-box">
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">播放缓存模式</div>
+                <div class="row-sub">内存模式读写最快；磁盘模式将大缓冲落盘并在退出后自动清理，适合 4K Remux 蓝光原盘</div>
+              </div>
+              <div class="lang-segment" role="radiogroup" aria-label="播放缓存模式">
+                <button
+                  v-for="opt in cacheModeOptions"
+                  :key="opt.id"
+                  type="button"
+                  class="lang-seg-btn"
+                  :class="{ active: (settings.cacheMode || 'memory') === opt.id }"
+                  @click="settings.cacheMode = opt.id"
+                >
+                  {{ opt.label }}
+                </button>
+              </div>
+            </div>
+
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">双向缓冲上限（MB）与前向预读时长</div>
+                <div class="row-sub">自动分配 1/3 作为后向回退缓存，按左方向键回看零重新拉流</div>
+              </div>
+              <NSpace size="small" align="center">
+                <NInputNumber v-model:value="settings.demuxerCacheMb" size="small" :min="64" :max="4096" :step="64" style="width: 108px" />
+                <NSelect
+                  v-model:value="settings.cacheReadAheadSec"
+                  size="small"
+                  :options="cacheReadAheadOptions"
+                  style="width: 104px"
+                />
+              </NSpace>
+            </div>
+
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">下一集静默预热</div>
+                <div class="row-sub">当前集稳定播放后在后台提前预热下一集直链、首分片与在线弹幕，切集更流畅</div>
+              </div>
+              <NSwitch v-model:value="settings.prefetchNextEpisode" />
+            </div>
+
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">多线程分片预读代理（HTTP Range）</div>
+                <div class="row-sub">专治公网 Emby / 网盘 .strm 单连接限速，本地并发预读 2MB 分片并滑窗缓存</div>
+              </div>
+              <NSpace size="small" align="center">
+                <NSelect
+                  v-if="settings.multiThreadStream"
+                  v-model:value="settings.multiThreadConns"
+                  size="small"
+                  :options="multiThreadConnsOptions"
+                  style="width: 126px"
+                />
+                <NSwitch v-model:value="settings.multiThreadStream" />
+              </NSpace>
+            </div>
+          </div>
+
+          <div class="sub-heading">数据、备份与日志</div>
+          <div class="group-box">
             <div class="setting-row">
               <div class="row-text">
                 <div class="row-title">本地配置与数据目录</div>
@@ -2055,7 +2221,7 @@ onBeforeUnmount(() => {
                 <div class="row-title">配置备份与迁移</div>
                 <div class="row-sub">一键导出或导入全部播放源、画质参数与本地收藏（JSON）</div>
               </div>
-              <NSpace size="small">
+              <NSpace size="small" :wrap="false" style="flex-shrink: 0">
                 <NButton size="small" secondary @click="handleExportBackup">导出配置</NButton>
                 <NButton size="small" secondary @click="handleImportBackup">导入配置</NButton>
               </NSpace>
@@ -2066,7 +2232,7 @@ onBeforeUnmount(() => {
                 <div class="row-title">应用与内核日志目录</div>
                 <div class="row-sub">用于排查解码、HDR 色彩或网络异常，支持一键打包诊断信息</div>
               </div>
-              <NSpace size="small">
+              <NSpace size="small" :wrap="false" style="flex-shrink: 0">
                 <NButton size="small" secondary @click="App.openLogDirectory()">
                   <template #icon>
                     <NIcon><FolderOpenOutline /></NIcon>
@@ -2080,29 +2246,38 @@ onBeforeUnmount(() => {
 
           <div class="sub-heading">外部协议唤起（URL Scheme）</div>
           <div class="group-box">
-            <div class="setting-row">
-              <div class="row-text">
-                <div class="row-title">
-                  anikino:// 协议关联
-                  <span class="about-version-pill" style="margin-left: 8px">
-                    {{ urlSchemeStatus.registered ? '已注册' : '未注册' }}
-                  </span>
+            <div class="setting-row scheme-row">
+              <div class="scheme-top">
+                <div class="row-text">
+                  <div class="row-title scheme-title-line">
+                    <span>anikino:// 协议关联</span>
+                    <span class="scheme-status-pill" :class="{ ok: urlSchemeStatus.registered }">
+                      <span class="scheme-status-dot" />
+                      {{ urlSchemeStatus.registered ? '已注册' : '未注册' }}
+                    </span>
+                  </div>
+                  <div class="row-sub">
+                    支持从 ANI-RSS、浏览器或外置链接一键唤起 AniKino 播放（支持 play 直链与 open 订阅）
+                  </div>
                 </div>
-                <div class="row-sub">
-                  支持从 ANI-RSS、浏览器或外置播放器链接一键唤起 AniKino 播放（支持 play 直链与 open 订阅唤起）
+                <div class="scheme-actions">
+                  <NButton size="small" secondary round @click="handleCopySchemeExample">
+                    <template #icon>
+                      <NIcon><CopyOutline /></NIcon>
+                    </template>
+                    复制模板
+                  </NButton>
+                  <NButton size="small" secondary round :loading="registeringScheme" @click="handleRegisterScheme">
+                    重新注册
+                  </NButton>
                 </div>
               </div>
-              <NSpace size="small">
-                <NButton size="small" secondary @click="handleCopySchemeExample">
-                  <template #icon>
-                    <NIcon><CopyOutline /></NIcon>
-                  </template>
-                  复制模板
-                </NButton>
-                <NButton size="small" secondary :loading="registeringScheme" @click="handleRegisterScheme">
-                  重新注册
-                </NButton>
-              </NSpace>
+
+              <div class="scheme-template-bar" title="点击复制唤起模板" @click="handleCopySchemeExample">
+                <span class="scheme-template-tag">模板</span>
+                <code class="scheme-template-code selectable-text">anikino://play?url={url}&amp;title={title}</code>
+                <NIcon :size="14" class="scheme-template-copy"><CopyOutline /></NIcon>
+              </div>
             </div>
           </div>
         </section>
@@ -2230,6 +2405,213 @@ onBeforeUnmount(() => {
         </NButton>
       </div>
     </div>
+
+    <!-- 手动下载与导入播放资源指引弹窗 -->
+    <NModal
+      v-model:show="showManualImportModal"
+      :mask-closable="true"
+      :animated="false"
+      transform-origin="center"
+    >
+      <div class="manual-import-modal">
+        <div class="manual-import-head">
+          <div class="manual-import-title">
+            <span>手动下载与导入资源</span>
+            <span v-if="assetGuide?.platformLabel" class="manual-platform-pill">
+              {{ assetGuide.platformLabel }}
+            </span>
+          </div>
+          <div class="manual-import-sub">
+            网络受限时可先用浏览器自行下载资源包，再点击对应项目的导入按钮完成离线部署
+          </div>
+        </div>
+
+        <div v-if="assetGuide" class="manual-import-list">
+          <!-- 1. 播放内核 -->
+          <div class="manual-item-card">
+            <div class="manual-item-head">
+              <div class="manual-item-title-row">
+                <span class="manual-item-index">1</span>
+                <span class="manual-item-name">播放内核（libmpv）</span>
+                <span class="scheme-status-pill" :class="{ ok: status?.libmpvReady }">
+                  <span class="scheme-status-dot" />
+                  {{ status?.libmpvReady ? status.libmpvVersion || '已就绪' : '未安装' }}
+                </span>
+              </div>
+              <div class="manual-item-actions">
+                <NButton
+                  size="small"
+                  secondary
+                  title="打开官方下载页"
+                  @click="openGuideUrl(assetGuide.libmpvPageUrl)"
+                >
+                  <template #icon><NIcon><OpenOutline /></NIcon></template>
+                  下载页
+                </NButton>
+                <NButton
+                  size="small"
+                  secondary
+                  title="复制下载页链接"
+                  @click="copyGuideText(assetGuide.libmpvPageUrl, '下载页链接')"
+                >
+                  <template #icon><NIcon><CopyOutline /></NIcon></template>
+                </NButton>
+                <NButton
+                  size="small"
+                  type="primary"
+                  :loading="importingKind === 'libmpv'"
+                  :disabled="importingKind !== '' && importingKind !== 'libmpv'"
+                  @click="handleImportLibmpv"
+                >
+                  <template #icon><NIcon><CloudUploadOutline /></NIcon></template>
+                  导入内核
+                </NButton>
+              </div>
+            </div>
+
+            <div
+              v-if="assetGuide.os === 'linux' && assetGuide.libmpvLinuxCmd"
+              class="manual-hint-bar"
+              title="点击复制安装命令"
+              @click="copyGuideText(assetGuide.libmpvLinuxCmd, '安装命令')"
+            >
+              <span class="scheme-template-tag">终端命令</span>
+              <span class="scheme-template-code">{{ assetGuide.libmpvLinuxCmd }}</span>
+              <NIcon :size="14" class="scheme-template-copy"><CopyOutline /></NIcon>
+            </div>
+            <div
+              v-else
+              class="manual-hint-bar"
+              title="点击复制推荐文件名"
+              @click="copyGuideText(assetGuide.libmpvFileHint, '文件名特征')"
+            >
+              <span class="scheme-template-tag">推荐文件</span>
+              <span class="scheme-template-code">{{ assetGuide.libmpvFileHint }}</span>
+              <NIcon :size="14" class="scheme-template-copy"><CopyOutline /></NIcon>
+            </div>
+            <div class="manual-item-desc">{{ assetGuide.libmpvAcceptHint }}</div>
+          </div>
+
+          <!-- 2. Anime4K 超分着色器 -->
+          <div class="manual-item-card">
+            <div class="manual-item-head">
+              <div class="manual-item-title-row">
+                <span class="manual-item-index">2</span>
+                <span class="manual-item-name">Anime4K 超分着色器</span>
+                <span class="scheme-status-pill" :class="{ ok: status?.shadersReady }">
+                  <span class="scheme-status-dot" />
+                  {{ status?.shadersReady ? `${status.shaderCount} 个 GLSL` : '未安装' }}
+                </span>
+              </div>
+              <div class="manual-item-actions">
+                <NButton
+                  size="small"
+                  secondary
+                  title="浏览器直接下载"
+                  @click="openGuideUrl(assetGuide.shaderDownloadUrl)"
+                >
+                  <template #icon><NIcon><OpenOutline /></NIcon></template>
+                  下载
+                </NButton>
+                <NButton
+                  size="small"
+                  secondary
+                  title="复制官方直链"
+                  @click="copyGuideText(assetGuide.shaderDownloadUrl, '着色器下载链接')"
+                >
+                  <template #icon><NIcon><CopyOutline /></NIcon></template>
+                </NButton>
+                <NButton
+                  size="small"
+                  type="primary"
+                  :loading="importingKind === 'shaders'"
+                  :disabled="importingKind !== '' && importingKind !== 'shaders'"
+                  @click="handleImportShaders"
+                >
+                  <template #icon><NIcon><CloudUploadOutline /></NIcon></template>
+                  导入着色器
+                </NButton>
+              </div>
+            </div>
+
+            <div
+              class="manual-hint-bar"
+              title="点击复制直链地址"
+              @click="copyGuideText(assetGuide.shaderDownloadUrl, '着色器下载链接')"
+            >
+              <span class="scheme-template-tag">官方直链</span>
+              <span class="scheme-template-code">{{ assetGuide.shaderFileHint }}</span>
+              <NIcon :size="14" class="scheme-template-copy"><CopyOutline /></NIcon>
+            </div>
+            <div class="manual-item-desc">{{ assetGuide.shaderAcceptHint }}</div>
+          </div>
+
+          <!-- 3. 字幕兜底字体 -->
+          <div class="manual-item-card">
+            <div class="manual-item-head">
+              <div class="manual-item-title-row">
+                <span class="manual-item-index">3</span>
+                <span class="manual-item-name">字幕兜底字体（思源黑体）</span>
+                <span class="scheme-status-pill" :class="{ ok: status?.fontReady }">
+                  <span class="scheme-status-dot" />
+                  {{ status?.fontReady ? '已安装' : '未安装' }}
+                </span>
+              </div>
+              <div class="manual-item-actions">
+                <NButton
+                  size="small"
+                  secondary
+                  title="浏览器直接下载"
+                  @click="openGuideUrl(assetGuide.fontDownloadUrl)"
+                >
+                  <template #icon><NIcon><OpenOutline /></NIcon></template>
+                  下载
+                </NButton>
+                <NButton
+                  size="small"
+                  secondary
+                  title="复制字体直链"
+                  @click="copyGuideText(assetGuide.fontDownloadUrl, '字体下载链接')"
+                >
+                  <template #icon><NIcon><CopyOutline /></NIcon></template>
+                </NButton>
+                <NButton
+                  size="small"
+                  type="primary"
+                  :loading="importingKind === 'font'"
+                  :disabled="importingKind !== '' && importingKind !== 'font'"
+                  @click="handleImportFont"
+                >
+                  <template #icon><NIcon><CloudUploadOutline /></NIcon></template>
+                  导入字体
+                </NButton>
+              </div>
+            </div>
+
+            <div
+              class="manual-hint-bar"
+              title="点击复制字体下载链接"
+              @click="copyGuideText(assetGuide.fontDownloadUrl, '字体下载链接')"
+            >
+              <span class="scheme-template-tag">官方直链</span>
+              <span class="scheme-template-code">{{ assetGuide.fontFileHint }}</span>
+              <NIcon :size="14" class="scheme-template-copy"><CopyOutline /></NIcon>
+            </div>
+            <div class="manual-item-desc">{{ assetGuide.fontAcceptHint }}</div>
+          </div>
+        </div>
+
+        <div class="manual-import-foot">
+          <NButton size="small" secondary @click="handleOpenRuntimeDir">
+            <template #icon><NIcon><FolderOpenOutline /></NIcon></template>
+            打开资源目录
+          </NButton>
+          <NButton size="small" secondary @click="showManualImportModal = false">
+            完成
+          </NButton>
+        </div>
+      </div>
+    </NModal>
   </div>
 </template>
 
@@ -2433,10 +2815,10 @@ onBeforeUnmount(() => {
 
 .runtime-title-wrap {
   display: flex;
-  align-items: center;
-  gap: 10px;
+  flex-direction: column;
   min-width: 0;
   flex: 1;
+  overflow: hidden;
 }
 
 .runtime-status-dot {
@@ -2463,14 +2845,13 @@ onBeforeUnmount(() => {
 }
 
 .runtime-sub {
-  margin-top: 2px;
-  font-size: 11.5px;
+  margin-top: 3px;
+  font-size: 12px;
   color: var(--ink-muted);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 440px;
+  max-width: 100%;
 }
 
 .runtime-actions {
@@ -2489,6 +2870,8 @@ onBeforeUnmount(() => {
   border-radius: 9px;
   font-size: 12.5px;
   font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
   border: 1px solid transparent;
   transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease, opacity 0.16s ease;
@@ -2508,6 +2891,17 @@ onBeforeUnmount(() => {
   opacity: 0.9;
 }
 
+.runtime-btn.secondary {
+  background: var(--bg-nav-hover);
+  border-color: var(--border-subtle);
+  color: var(--ink-primary);
+}
+
+.runtime-btn.secondary:hover:not(:disabled) {
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
+
 .runtime-btn.danger {
   background: rgba(239, 68, 68, 0.08);
   border-color: rgba(239, 68, 68, 0.22);
@@ -2517,6 +2911,12 @@ onBeforeUnmount(() => {
 .runtime-btn.danger:hover:not(:disabled) {
   background: rgba(239, 68, 68, 0.16);
   border-color: rgba(239, 68, 68, 0.36);
+}
+
+.runtime-btn.icon-only {
+  width: 32px;
+  padding: 0;
+  justify-content: center;
 }
 
 .runtime-metrics {
@@ -2532,7 +2932,15 @@ onBeforeUnmount(() => {
   border: 1px solid var(--border-subtle);
   display: flex;
   flex-direction: column;
+  align-items: flex-start;
+  text-align: left;
   gap: 4px;
+  cursor: pointer;
+  transition: border-color 0.16s ease, background-color 0.16s ease;
+}
+
+.metric-tile:hover {
+  border-color: var(--accent-border);
 }
 
 .metric-label {
@@ -2548,7 +2956,8 @@ onBeforeUnmount(() => {
   height: 6px;
   border-radius: 999px;
   background: var(--ink-muted);
-  opacity: 0.55;
+  opacity: 0.45;
+  flex-shrink: 0;
 }
 
 .metric-tile.ready .metric-dot {
@@ -2559,10 +2968,50 @@ onBeforeUnmount(() => {
 .metric-val {
   font-size: 13px;
   font-weight: 600;
-  color: var(--ink-primary);
+  color: var(--ink-muted);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+.metric-tile.ready .metric-val {
+  color: var(--ink-primary);
+}
+
+.runtime-error-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px;
+  border-radius: 9px;
+  background: rgba(239, 68, 68, 0.08);
+  border: 1px solid rgba(239, 68, 68, 0.2);
+}
+
+.runtime-error-text {
+  font-size: 12px;
+  color: #f87171;
+  line-height: 1.4;
+  min-width: 0;
+  flex: 1;
+}
+
+.runtime-error-link {
+  background: none;
+  border: none;
+  padding: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent);
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.runtime-error-link:hover {
+  text-decoration: underline;
 }
 
 .dl-bar {
@@ -3074,5 +3523,252 @@ onBeforeUnmount(() => {
   border-color: var(--accent);
   background: var(--accent-soft);
   color: var(--accent);
+}
+
+/* URL Scheme 卡片美化：按钮单行不折行 + 底部可点击复制的协议模板条 */
+.scheme-row {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 12px;
+}
+
+.scheme-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.scheme-title-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.scheme-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: rgba(148, 163, 184, 0.14);
+  color: var(--ink-secondary);
+}
+
+.scheme-status-pill.ok {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.scheme-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: currentColor;
+}
+
+.scheme-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.scheme-template-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-nav-hover);
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.scheme-template-bar:hover {
+  border-color: var(--accent-border);
+}
+
+.scheme-template-tag {
+  padding: 1px 7px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--accent-soft);
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.scheme-template-code {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  color: var(--ink-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.scheme-template-copy {
+  color: var(--ink-muted);
+  flex-shrink: 0;
+}
+
+.scheme-template-bar:hover .scheme-template-copy {
+  color: var(--accent);
+}
+
+.manual-import-modal {
+  width: min(680px, calc(100vw - 48px));
+  max-height: calc(100vh - 80px);
+  border-radius: 18px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface-strong);
+  backdrop-filter: blur(28px);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.5);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  user-select: none;
+}
+
+.manual-import-head {
+  flex-shrink: 0;
+  padding: 18px 22px 14px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.manual-import-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--ink-primary);
+}
+
+.manual-platform-pill {
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.manual-import-sub {
+  margin-top: 4px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--ink-muted);
+}
+
+.manual-import-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.manual-import-list::-webkit-scrollbar {
+  display: none;
+}
+
+.manual-item-card {
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.manual-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.manual-item-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.manual-item-index {
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 700;
+  background: var(--accent-soft);
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.manual-item-name {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.manual-item-desc {
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--ink-muted);
+}
+
+.manual-hint-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-nav-hover);
+  cursor: pointer;
+  transition: border-color 0.15s ease;
+}
+
+.manual-hint-bar:hover {
+  border-color: var(--accent-border);
+}
+
+.manual-hint-bar:hover .scheme-template-copy {
+  color: var(--accent);
+}
+
+.manual-item-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.manual-import-foot {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 22px;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
 }
 </style>

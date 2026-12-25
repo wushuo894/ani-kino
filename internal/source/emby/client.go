@@ -228,6 +228,35 @@ func (c *Client) SearchItems(ctx context.Context, src model.MediaSource, query s
 	return out, nil
 }
 
+// ListSimilar 调用 Emby / Jellyfin 服务端相似推荐接口（/Items/{id}/Similar）。
+func (c *Client) ListSimilar(ctx context.Context, src model.MediaSource, itemID string, limit int) ([]model.MediaItem, error) {
+	if itemID == "" {
+		return nil, nil
+	}
+	if limit <= 0 {
+		limit = 12
+	}
+	if err := c.ensureReady(ctx, &src); err != nil {
+		return nil, err
+	}
+	httpClient := BuildHTTPClient(src)
+	path := fmt.Sprintf(
+		"/Items/%s/Similar?UserId=%s&Fields=Overview,Genres,ProductionYear,PremiereDate,RunTimeTicks,CommunityRating,OriginalTitle,RecursiveItemCount,UserData&Limit=%d",
+		url.PathEscape(itemID), url.PathEscape(src.UserID), limit,
+	)
+	var resp struct {
+		Items []embyItem `json:"Items"`
+	}
+	if err := c.getJSON(ctx, httpClient, src, path, &resp); err != nil {
+		return nil, err
+	}
+	out := make([]model.MediaItem, 0, len(resp.Items))
+	for _, it := range resp.Items {
+		out = append(out, c.convertMediaItem(src, it))
+	}
+	return out, nil
+}
+
 // FetchEpisodeMarkers 尝试拉取 Jellyfin MediaSegments / Intro Skipper 的片头片尾时间段。
 func (c *Client) FetchEpisodeMarkers(ctx context.Context, src model.MediaSource, episodeID string) []model.EpisodeMarker {
 	if episodeID == "" || c.ensureReady(ctx, &src) != nil {

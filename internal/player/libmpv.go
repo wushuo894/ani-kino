@@ -281,12 +281,52 @@ func (m *Manager) ClearDownloadedAssets() error {
 			}
 		}
 	}
-	_ = os.Remove(filepath.Join(m.fontDir, notoFontFileName))
+	if entries, err := os.ReadDir(m.fontDir); err == nil {
+		for _, e := range entries {
+			if !e.IsDir() && isFontFileName(e.Name()) {
+				_ = os.Remove(filepath.Join(m.fontDir, e.Name()))
+			}
+		}
+	}
 
 	m.downloadStage = ""
 	m.downloadPct = 0
 	m.downloadErr = ""
 	return nil
+}
+
+// GetAssetGuide 返回当前平台的播放内核、超分着色器与兜底字体手动下载指引。
+func (m *Manager) GetAssetGuide() model.PlayerAssetGuide {
+	return GetAssetGuide(m.runtimeDir)
+}
+
+// ImportLibmpv 导入用户手动下载的 libmpv 压缩包或动态库文件。
+func (m *Manager) ImportLibmpv(filePath string) (string, error) {
+	m.mu.Lock()
+	if m.downloading {
+		m.mu.Unlock()
+		return "", errors.New("正在下载中，请稍候再试")
+	}
+	m.mu.Unlock()
+
+	if err := ImportMPVRuntime(filePath, m.runtimeDir); err != nil {
+		return "", err
+	}
+	libPath := m.discoverLibmpv("")
+	if libPath == "" {
+		return "", errors.New("导入完成但未在安装包中检测到适配当前平台的 libmpv 动态库，请核对文件架构与平台是否匹配")
+	}
+	return libPath, nil
+}
+
+// ImportShaders 导入用户手动下载的 Anime4K 压缩包或 GLSL 着色器文件。
+func (m *Manager) ImportShaders(filePaths []string) (int, error) {
+	return ImportShaders(filePaths, m.shaderDir)
+}
+
+// ImportFallbackFont 导入用户手动下载的兜底字幕字体文件。
+func (m *Manager) ImportFallbackFont(filePath string) (string, error) {
+	return ImportFallbackFont(filePath, m.fontDir)
 }
 
 // Play 在主窗口底层原生视频视图中启动同进程 libmpv 渲染播放。

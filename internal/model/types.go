@@ -101,6 +101,24 @@ type TMDBSearchResult struct {
 	PosterURL     string  `json:"posterUrl"`
 }
 
+// TMDBEpisodeGroup 表示 TMDB 剧集的可用剧集组（如 DVD 顺序、绝对集数、篇章分季等）。
+type TMDBEpisodeGroup struct {
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	Description  string `json:"description"`
+	Type         int    `json:"type"`
+	TypeLabel    string `json:"typeLabel"`
+	EpisodeCount int    `json:"episodeCount"`
+	GroupCount   int    `json:"groupCount"`
+}
+
+// RelatedMedia 描述详情页底部展示的「所属系列/合集」与「相关推荐」作品。
+type RelatedMedia struct {
+	CollectionName  string      `json:"collectionName"`
+	CollectionItems []MediaItem `json:"collectionItems"`
+	SimilarItems    []MediaItem `json:"similarItems"`
+}
+
 // SubtitleTrack 字幕轨信息（外挂字幕）。
 type SubtitleTrack struct {
 	Title    string `json:"title"`
@@ -453,6 +471,25 @@ type PlayerRuntimeStatus struct {
 	Playing          bool   `json:"playing"`
 	CurrentTitle     string `json:"currentTitle"`
 	CurrentPreset    string `json:"currentPreset"`
+}
+
+// PlayerAssetGuide 描述当前平台手动下载与导入播放内核、着色器、字体的指引信息。
+type PlayerAssetGuide struct {
+	OS                string `json:"os"`
+	Arch              string `json:"arch"`
+	PlatformLabel     string `json:"platformLabel"`
+	RuntimeDir        string `json:"runtimeDir"`
+	LibmpvPageURL     string `json:"libmpvPageUrl"`
+	LibmpvFileHint    string `json:"libmpvFileHint"`
+	LibmpvLinuxCmd    string `json:"libmpvLinuxCmd"`
+	LibmpvAcceptHint  string `json:"libmpvAcceptHint"`
+	ShaderDownloadURL string `json:"shaderDownloadUrl"`
+	ShaderPageURL     string `json:"shaderPageUrl"`
+	ShaderFileHint    string `json:"shaderFileHint"`
+	ShaderAcceptHint  string `json:"shaderAcceptHint"`
+	FontDownloadURL   string `json:"fontDownloadUrl"`
+	FontFileHint      string `json:"fontFileHint"`
+	FontAcceptHint    string `json:"fontAcceptHint"`
 }
 
 // ScanProgress 本地扫描进度快照。

@@ -28,7 +28,7 @@ import {
 } from '@vicons/ionicons5'
 import ContextMenu, { type ContextMenuItem } from '../components/ContextMenu.vue'
 import HorizontalShelf from '../components/HorizontalShelf.vue'
-import { App, type EpisodeItem, type MediaItem, type PlayDetail, type PlayerPreset, type TMDBSearchResult } from '../mygo'
+import { App, type EpisodeItem, type MediaItem, type PlayDetail, type PlayerPreset, type RelatedMedia, type TMDBEpisodeGroup, type TMDBSearchResult } from '../mygo'
 import { applyMonetFromUrl } from '../composables/useMonetColor'
 import { EXTERNAL_PLAYERS, formatDateCN, formatFileSize } from '../utils/externalPlayer'
 
@@ -45,6 +45,7 @@ const emit = defineEmits<{
   back: []
   'favorite-changed': []
   'filter-actor': [actorName: string]
+  'open-detail': [sourceId: string, itemId: string]
   'play-started': [
     payload: {
       sourceId: string
@@ -69,7 +70,10 @@ const mediaInfoExpanded = ref(false)
 const currentPresetId = ref(props.defaultPresetId || 'anime4k')
 const launching = ref(false)
 
-// 本地媒体手动重新识别（TMDB）弹窗状态
+// 所属系列与相关推荐（异步加载，不阻塞首屏）
+const relatedMedia = ref<RelatedMedia | null>(null)
+
+// 本地媒体手动重新识别（TMDB + 剧集组）弹窗状态
 const showIdentifyModal = ref(false)
 const identifyQuery = ref('')
 const identifyYear = ref('')
@@ -78,6 +82,10 @@ const identifyWriteNFO = ref(false)
 const identifySearching = ref(false)
 const identifyApplying = ref(false)
 const identifyResults = ref<TMDBSearchResult[]>([])
+const pickedCandidate = ref<TMDBSearchResult | null>(null)
+const episodeGroupsLoading = ref(false)
+const episodeGroupOptions = ref<TMDBEpisodeGroup[]>([])
+const selectedEpisodeGroupId = ref('')
 
 function openIdentifyModal() {
   if (!item.value) return
@@ -85,6 +93,9 @@ function openIdentifyModal() {
   identifyYear.value = item.value.year ? String(item.value.year) : ''
   identifyType.value = item.value.mediaType === 'movie' ? 'movie' : 'series'
   identifyResults.value = []
+  pickedCandidate.value = null
+  episodeGroupOptions.value = []
+  selectedEpisodeGroupId.value = ''
   showIdentifyModal.value = true
   void handleSearchIdentify()
 }
@@ -92,9 +103,23 @@ function openIdentifyModal() {
 async function handleSearchIdentify() {
   const q = identifyQuery.value.trim()
   if (!q) return
-  // 若用户直接输入纯数字，当作 TMDB ID 直接精确应用
+  pickedCandidate.value = null
+  episodeGroupOptions.value = []
+  selectedEpisodeGroupId.value = ''
+  // 若用户直接输入纯数字，按 TMDB ID 走剧集组检测或直接应用
   if (/^\d{2,9}$/.test(q)) {
-    await handleApplyIdentify(Number(q), identifyType.value)
+    const id = Number(q)
+    await handlePickCandidate({
+      tmdbId: id,
+      mediaType: identifyType.value,
+      title: `TMDB #${id}`,
+      originalTitle: '',
+      year: 0,
+      premiered: '',
+      overview: '',
+      rating: 0,
+      posterUrl: '',
+    })
     return
   }
   identifySearching.value = true
@@ -111,7 +136,30 @@ async function handleSearchIdentify() {
   }
 }
 
-async function handleApplyIdentify(tmdbId: number, mediaType: string) {
+async function handlePickCandidate(cand: TMDBSearchResult) {
+  if (identifyApplying.value) return
+  if (cand.mediaType === 'series') {
+    pickedCandidate.value = cand
+    selectedEpisodeGroupId.value = ''
+    episodeGroupsLoading.value = true
+    try {
+      const groups = await App.listTMDBEpisodeGroups(cand.tmdbId)
+      episodeGroupOptions.value = groups || []
+      // 若该剧集没有可用剧集组，直接应用默认播出季，省去多余点击
+      if (episodeGroupOptions.value.length === 0) {
+        await handleApplyIdentify(cand.tmdbId, cand.mediaType, '')
+      }
+    } catch {
+      await handleApplyIdentify(cand.tmdbId, cand.mediaType, '')
+    } finally {
+      episodeGroupsLoading.value = false
+    }
+    return
+  }
+  await handleApplyIdentify(cand.tmdbId, cand.mediaType, '')
+}
+
+async function handleApplyIdentify(tmdbId: number, mediaType: string, episodeGroupId = '') {
   if (!item.value || identifyApplying.value) return
   identifyApplying.value = true
   try {
@@ -120,6 +168,7 @@ async function handleApplyIdentify(tmdbId: number, mediaType: string) {
       props.itemId,
       tmdbId,
       mediaType,
+      episodeGroupId,
       identifyWriteNFO.value,
     )
     if (updated) {
@@ -127,8 +176,9 @@ async function handleApplyIdentify(tmdbId: number, mediaType: string) {
       applyMonetFromUrl(updated.item.backdropUrl || updated.item.posterUrl)
     }
     showIdentifyModal.value = false
-    message.success('已更新元数据并自动锁定（后续扫描不会覆盖）')
+    message.success(episodeGroupId ? '已按所选剧集组更新元数据并锁定' : '已更新元数据并自动锁定（后续扫描不会覆盖）')
     emit('favorite-changed')
+    void loadRelated(loadSeq)
   } catch (err: any) {
     message.error(err?.message || '重新识别失败')
   } finally {
@@ -162,10 +212,24 @@ function formatSubtitleChip(sub: { title?: string; language?: string; format?: s
 
 let loadSeq = 0
 
+async function loadRelated(seq: number) {
+  try {
+    const rel = await App.getRelatedItems(props.sourceId, props.itemId)
+    if (seq === loadSeq) {
+      relatedMedia.value = rel
+    }
+  } catch {
+    if (seq === loadSeq) {
+      relatedMedia.value = null
+    }
+  }
+}
+
 async function loadDetail() {
   const seq = ++loadSeq
   loading.value = true
   mediaInfoExpanded.value = false
+  relatedMedia.value = null
   try {
     const res = await App.getPlayDetail(props.sourceId, props.itemId)
     if (seq !== loadSeq) return
@@ -177,6 +241,7 @@ async function loadDetail() {
       null
     selectedEpisodeId.value = preferred?.id ?? ''
     activeSeason.value = preferred?.season ?? 1
+    void loadRelated(seq)
   } catch (err: any) {
     message.error(err?.message || '加载剧场详情失败')
   } finally {
@@ -755,6 +820,9 @@ async function openExternal(playerUrl: string) {
               <span v-if="selectedEpisode?.seasonTitle" class="season-pill">
                 {{ selectedEpisode.seasonTitle }}
               </span>
+              <span v-if="item.collection" class="collection-pill" :title="`所属系列：${item.collection}`">
+                系列 · {{ item.collection }}
+              </span>
               <span v-if="item.genres.length" class="genre-text">
                 {{ item.genres.join(' · ') }}
               </span>
@@ -921,6 +989,60 @@ async function openExternal(playerUrl: string) {
               <div class="actor-name" :title="actor.name">{{ actor.name }}</div>
               <div v-if="actor.role" class="actor-role" :title="actor.role">{{ actor.role }}</div>
             </div>
+          </HorizontalShelf>
+        </div>
+
+        <!-- 所属系列 / 合集作品 -->
+        <div
+          v-if="relatedMedia && relatedMedia.collectionItems.length > 0"
+          class="related-section"
+        >
+          <div class="related-head">
+            <span class="related-title">所属系列 · {{ relatedMedia.collectionName }}</span>
+            <span class="related-count">{{ relatedMedia.collectionItems.length }} 部相关</span>
+          </div>
+          <HorizontalShelf :item-count="relatedMedia.collectionItems.length">
+            <article
+              v-for="rel in relatedMedia.collectionItems"
+              :key="'col:' + rel.sourceId + ':' + rel.id"
+              class="related-card"
+              @click="emit('open-detail', rel.sourceId, rel.id)"
+            >
+              <div class="related-poster">
+                <img v-if="rel.posterUrl" :src="rel.posterUrl" :alt="rel.title" loading="lazy" />
+                <div v-else class="related-poster-empty">{{ rel.title.slice(0, 2) }}</div>
+                <span v-if="rel.rating > 0" class="related-rating">★ {{ rel.rating.toFixed(1) }}</span>
+              </div>
+              <div class="related-card-title" :title="rel.title">{{ rel.title }}</div>
+              <div v-if="rel.year" class="related-card-year">{{ rel.year }}</div>
+            </article>
+          </HorizontalShelf>
+        </div>
+
+        <!-- 相关与推荐作品 -->
+        <div
+          v-if="relatedMedia && relatedMedia.similarItems.length > 0"
+          class="related-section"
+        >
+          <div class="related-head">
+            <span class="related-title">相关与推荐</span>
+            <span class="related-count">{{ relatedMedia.similarItems.length }} 部</span>
+          </div>
+          <HorizontalShelf :item-count="relatedMedia.similarItems.length">
+            <article
+              v-for="rel in relatedMedia.similarItems"
+              :key="'sim:' + rel.sourceId + ':' + rel.id"
+              class="related-card"
+              @click="emit('open-detail', rel.sourceId, rel.id)"
+            >
+              <div class="related-poster">
+                <img v-if="rel.posterUrl" :src="rel.posterUrl" :alt="rel.title" loading="lazy" />
+                <div v-else class="related-poster-empty">{{ rel.title.slice(0, 2) }}</div>
+                <span v-if="rel.rating > 0" class="related-rating">★ {{ rel.rating.toFixed(1) }}</span>
+              </div>
+              <div class="related-card-title" :title="rel.title">{{ rel.title }}</div>
+              <div v-if="rel.year" class="related-card-year">{{ rel.year }}</div>
+            </article>
           </HorizontalShelf>
         </div>
 
@@ -1113,8 +1235,72 @@ async function openExternal(playerUrl: string) {
             <span>同时在本地作品目录写入 movie.nfo / tvshow.nfo</span>
           </label>
 
-          <div class="identify-results">
-            <div v-if="identifySearching" class="identify-empty">正在查询 TMDB...</div>
+          <div v-if="pickedCandidate && episodeGroupOptions.length > 0" class="identify-group-step">
+            <div class="identify-group-banner">
+              <div>
+                <div class="identify-group-title">已选择：{{ pickedCandidate.title }}（TMDB {{ pickedCandidate.tmdbId }}）</div>
+                <div class="identify-group-sub">该剧集包含多个 TMDB 剧集组，请选择与你本地目录分季一致的顺序</div>
+              </div>
+              <button
+                type="button"
+                class="identify-back-link"
+                @click="pickedCandidate = null; episodeGroupOptions = []"
+              >
+                返回重选
+              </button>
+            </div>
+
+            <div class="identify-results">
+              <button
+                type="button"
+                class="identify-item"
+                :class="{ selected: selectedEpisodeGroupId === '' }"
+                @click="selectedEpisodeGroupId = ''"
+              >
+                <div class="identify-meta">
+                  <div class="identify-item-title">
+                    <span>默认播出季（Aired Order）</span>
+                    <span class="identify-id-tag">默认</span>
+                  </div>
+                  <div class="identify-overview">按 TMDB 默认 TV 首播季号与集号匹配</div>
+                </div>
+              </button>
+
+              <button
+                v-for="grp in episodeGroupOptions"
+                :key="grp.id"
+                type="button"
+                class="identify-item"
+                :class="{ selected: selectedEpisodeGroupId === grp.id }"
+                @click="selectedEpisodeGroupId = grp.id"
+              >
+                <div class="identify-meta">
+                  <div class="identify-item-title">
+                    <span>{{ grp.name }}</span>
+                    <span class="identify-year-tag">{{ grp.typeLabel }}</span>
+                    <span class="identify-id-tag">{{ grp.groupCount }} 组 · {{ grp.episodeCount }} 集</span>
+                  </div>
+                  <div class="identify-overview">{{ grp.description || '按该剧集组分季与组内顺序回填单集元数据' }}</div>
+                </div>
+              </button>
+            </div>
+
+            <div class="identify-group-actions">
+              <button
+                type="button"
+                class="identify-submit-btn"
+                :disabled="identifyApplying"
+                @click="handleApplyIdentify(pickedCandidate.tmdbId, pickedCandidate.mediaType, selectedEpisodeGroupId)"
+              >
+                {{ identifyApplying ? '正在应用...' : '确认应用该剧集组' }}
+              </button>
+            </div>
+          </div>
+
+          <div v-else class="identify-results">
+            <div v-if="identifySearching || episodeGroupsLoading" class="identify-empty">
+              {{ episodeGroupsLoading ? '正在检查可用剧集组...' : '正在查询 TMDB...' }}
+            </div>
             <div v-else-if="identifyResults.length === 0" class="identify-empty">暂无候选结果，请输入片名或 TMDB ID 后点击搜索</div>
             <button
               v-for="cand in identifyResults"
@@ -1122,7 +1308,7 @@ async function openExternal(playerUrl: string) {
               type="button"
               class="identify-item"
               :disabled="identifyApplying"
-              @click="handleApplyIdentify(cand.tmdbId, cand.mediaType)"
+              @click="handlePickCandidate(cand)"
             >
               <img v-if="cand.posterUrl" :src="cand.posterUrl" :alt="cand.title" class="identify-poster" />
               <div v-else class="identify-poster placeholder">无图</div>
@@ -2398,5 +2584,163 @@ async function openExternal(playerUrl: string) {
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
+}
+
+.identify-item.selected {
+  background: color-mix(in srgb, var(--accent) 22%, rgba(255, 255, 255, 0.05));
+  border-color: var(--accent);
+}
+
+.identify-group-step {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.identify-group-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.identify-group-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: #f8fafc;
+}
+
+.identify-group-sub {
+  margin-top: 2px;
+  font-size: 11.5px;
+  color: #94a3b8;
+}
+
+.identify-back-link {
+  border: none;
+  background: transparent;
+  color: var(--accent);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.identify-group-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+/* 所属系列徽章与相关推荐横排海报栏 */
+.collection-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  background: color-mix(in srgb, var(--accent) 22%, rgba(15, 23, 42, 0.45));
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  color: #e2e8f0;
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.related-section {
+  margin-top: 26px;
+}
+
+.related-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.related-title {
+  font-size: 16px;
+  font-weight: 700;
+  color: rgba(248, 250, 252, 0.94);
+  letter-spacing: -0.01em;
+}
+
+.related-count {
+  font-size: 12px;
+  color: rgba(203, 213, 225, 0.68);
+}
+
+.related-card {
+  width: 142px;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.related-card:hover {
+  transform: translateY(-4px);
+}
+
+.related-poster {
+  position: relative;
+  width: 142px;
+  aspect-ratio: 2 / 3;
+  border-radius: 12px;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.32);
+}
+
+.related-poster img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.related-poster-empty {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 20px;
+  font-weight: 700;
+  color: rgba(226, 232, 240, 0.6);
+}
+
+.related-rating {
+  position: absolute;
+  left: 7px;
+  bottom: 7px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.78);
+  backdrop-filter: blur(8px);
+  color: #fbbf24;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.related-card-title {
+  margin-top: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #f1f5f9;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.related-card-year {
+  margin-top: 2px;
+  font-size: 11.5px;
+  color: rgba(203, 213, 225, 0.68);
 }
 </style>

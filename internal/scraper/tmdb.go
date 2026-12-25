@@ -300,16 +300,17 @@ func (c *Client) FindByIMDb(ctx context.Context, imdbID string) (tmdbID int, med
 	return 0, "", nil
 }
 
-// ScrapeTask 描述单个待刮削条目（支持自动识别与手动指定 TMDB ID）。
+// ScrapeTask 描述单个待刮削条目（支持自动识别、手动指定 TMDB ID 与剧集组）。
 type ScrapeTask struct {
-	Item       model.MediaItem
-	Episodes   []model.EpisodeItem
-	CleanTitle string
-	HintYear   int
-	HintTMDBID int
-	HintIMDbID string
-	ForceType  string // 可选：movie | series（手动识别时强制指定）
-	LockResult bool   // 手动识别时置为 true，避免后续自动扫描覆盖
+	Item           model.MediaItem
+	Episodes       []model.EpisodeItem
+	CleanTitle     string
+	HintYear       int
+	HintTMDBID     int
+	HintIMDbID     string
+	EpisodeGroupID string // 可选：TMDB 剧集组 ID（用于按 DVD/篇章/绝对顺序匹配分季分集）
+	ForceType      string // 可选：movie | series（手动识别时强制指定）
+	LockResult     bool   // 手动识别时置为 true，避免后续自动扫描覆盖
 }
 
 // ScrapeOutcome 保存单个条目的刮削结果。
@@ -418,7 +419,7 @@ func (c *Client) ScrapeOne(ctx context.Context, task ScrapeTask) ScrapeOutcome {
 
 	var err error
 	if targetType == "series" {
-		item, eps, err = c.applyTVDetail(ctx, item, eps, tmdbID)
+		item, eps, err = c.applyTVDetail(ctx, item, eps, tmdbID, strings.TrimSpace(task.EpisodeGroupID))
 	} else {
 		item, err = c.applyMovieDetail(ctx, item, tmdbID)
 	}
@@ -519,7 +520,61 @@ func (c *Client) applyMovieDetail(ctx context.Context, item model.MediaItem, tmd
 	return item, nil
 }
 
-func (c *Client) applyTVDetail(ctx context.Context, item model.MediaItem, eps []model.EpisodeItem, tmdbID int) (model.MediaItem, []model.EpisodeItem, error) {
+// ListTVEpisodeGroups 查询指定 TMDB 剧集的所有可用剧集组（TV 顺序 / DVD 顺序 / 绝对顺序 / 篇章分季等）。
+func (c *Client) ListTVEpisodeGroups(ctx context.Context, tmdbID int) ([]model.TMDBEpisodeGroup, error) {
+	if tmdbID <= 0 {
+		return nil, nil
+	}
+	var payload struct {
+		Results []struct {
+			ID           string `json:"id"`
+			Name         string `json:"name"`
+			Description  string `json:"description"`
+			Type         int    `json:"type"`
+			EpisodeCount int    `json:"episode_count"`
+			GroupCount   int    `json:"group_count"`
+		} `json:"results"`
+	}
+	if err := c.getJSON(ctx, fmt.Sprintf("/tv/%d/episode_groups", tmdbID), nil, &payload); err != nil {
+		return nil, err
+	}
+	out := make([]model.TMDBEpisodeGroup, 0, len(payload.Results))
+	for _, g := range payload.Results {
+		out = append(out, model.TMDBEpisodeGroup{
+			ID:           g.ID,
+			Name:         strings.TrimSpace(g.Name),
+			Description:  strings.TrimSpace(g.Description),
+			Type:         g.Type,
+			TypeLabel:    tmdbEpisodeGroupTypeLabel(g.Type),
+			EpisodeCount: g.EpisodeCount,
+			GroupCount:   g.GroupCount,
+		})
+	}
+	return out, nil
+}
+
+func tmdbEpisodeGroupTypeLabel(t int) string {
+	switch t {
+	case 1:
+		return "原始播出日期"
+	case 2:
+		return "绝对集数"
+	case 3:
+		return "DVD 顺序"
+	case 4:
+		return "数字发行"
+	case 5:
+		return "故事篇章"
+	case 6:
+		return "制作顺序"
+	case 7:
+		return "TV 播出季"
+	default:
+		return "自定义剧集组"
+	}
+}
+
+func (c *Client) applyTVDetail(ctx context.Context, item model.MediaItem, eps []model.EpisodeItem, tmdbID int, episodeGroupID string) (model.MediaItem, []model.EpisodeItem, error) {
 	var detail struct {
 		ID               int     `json:"id"`
 		Name             string  `json:"name"`
@@ -605,32 +660,88 @@ func (c *Client) applyTVDetail(ctx context.Context, item model.MediaItem, eps []
 		StillPath string
 	}
 	epMap := map[string]tmdbEpMeta{}
-	for sNum := range seasonsNeeded {
-		var seasonDetail struct {
-			Name     string `json:"name"`
-			Episodes []struct {
-				EpisodeNumber int    `json:"episode_number"`
-				Name          string `json:"name"`
-				Overview      string `json:"overview"`
-				AirDate       string `json:"air_date"`
-				Runtime       int    `json:"runtime"`
-				StillPath     string `json:"still_path"`
-			} `json:"episodes"`
+
+	// 若指定了 TMDB 剧集组，优先按剧集组的分季（Order）与组内序号（Order+1）映射单集元数据
+	usedGroup := false
+	if episodeGroupID != "" {
+		var grpPayload struct {
+			Groups []struct {
+				Name     string `json:"name"`
+				Order    int    `json:"order"`
+				Episodes []struct {
+					Order         int    `json:"order"`
+					EpisodeNumber int    `json:"episode_number"`
+					Name          string `json:"name"`
+					Overview      string `json:"overview"`
+					AirDate       string `json:"air_date"`
+					Runtime       int    `json:"runtime"`
+					StillPath     string `json:"still_path"`
+				} `json:"episodes"`
+			} `json:"groups"`
 		}
-		if err := c.getJSON(ctx, fmt.Sprintf("/tv/%d/season/%d", tmdbID, sNum), nil, &seasonDetail); err != nil {
-			continue
+		if err := c.getJSON(ctx, "/tv/episode_group/"+url.PathEscape(episodeGroupID), nil, &grpPayload); err == nil && len(grpPayload.Groups) > 0 {
+			usedGroup = true
+			for idx, grp := range grpPayload.Groups {
+				sNum := grp.Order
+				if sNum <= 0 {
+					sNum = idx + 1
+				}
+				if grp.Name != "" {
+					seasonTitles[sNum] = grp.Name
+				}
+				for eIdx, e := range grp.Episodes {
+					epNo := e.Order + 1
+					if epNo <= 0 {
+						epNo = eIdx + 1
+					}
+					meta := tmdbEpMeta{
+						Name:      e.Name,
+						Overview:  strings.TrimSpace(e.Overview),
+						AirDate:   e.AirDate,
+						Runtime:   e.Runtime,
+						StillPath: e.StillPath,
+					}
+					epMap[fmt.Sprintf("%d:%d", sNum, epNo)] = meta
+					// 若单季剧集组同时按原集号匹配，作为补充键
+					if e.EpisodeNumber > 0 {
+						altKey := fmt.Sprintf("%d:%d", sNum, e.EpisodeNumber)
+						if _, exists := epMap[altKey]; !exists {
+							epMap[altKey] = meta
+						}
+					}
+				}
+			}
 		}
-		if seasonDetail.Name != "" {
-			seasonTitles[sNum] = seasonDetail.Name
-		}
-		for _, e := range seasonDetail.Episodes {
-			key := fmt.Sprintf("%d:%d", sNum, e.EpisodeNumber)
-			epMap[key] = tmdbEpMeta{
-				Name:      e.Name,
-				Overview:  strings.TrimSpace(e.Overview),
-				AirDate:   e.AirDate,
-				Runtime:   e.Runtime,
-				StillPath: e.StillPath,
+	}
+
+	if !usedGroup {
+		for sNum := range seasonsNeeded {
+			var seasonDetail struct {
+				Name     string `json:"name"`
+				Episodes []struct {
+					EpisodeNumber int    `json:"episode_number"`
+					Name          string `json:"name"`
+					Overview      string `json:"overview"`
+					AirDate       string `json:"air_date"`
+					Runtime       int    `json:"runtime"`
+					StillPath     string `json:"still_path"`
+				} `json:"episodes"`
+			}
+			if err := c.getJSON(ctx, fmt.Sprintf("/tv/%d/season/%d", tmdbID, sNum), nil, &seasonDetail); err != nil {
+				continue
+			}
+			if seasonDetail.Name != "" {
+				seasonTitles[sNum] = seasonDetail.Name
+			}
+			for _, e := range seasonDetail.Episodes {
+				key := fmt.Sprintf("%d:%d", sNum, e.EpisodeNumber)
+				epMap[key] = tmdbEpMeta{
+					Name:      e.Name,
+					Overview:  strings.TrimSpace(e.Overview),
+					AirDate:   e.AirDate,
+					Runtime:   e.Runtime,
+					StillPath: e.StillPath,
+				}
 			}
 		}
 	}

@@ -418,6 +418,25 @@ export interface PlayDetail {
   lastPosition: number;
 }
 
+/** PlayerAssetGuide 描述当前平台手动下载与导入播放内核、着色器、字体的指引信息。 */
+export interface PlayerAssetGuide {
+  os: string;
+  arch: string;
+  platformLabel: string;
+  runtimeDir: string;
+  libmpvPageUrl: string;
+  libmpvFileHint: string;
+  libmpvLinuxCmd: string;
+  libmpvAcceptHint: string;
+  shaderDownloadUrl: string;
+  shaderPageUrl: string;
+  shaderFileHint: string;
+  shaderAcceptHint: string;
+  fontDownloadUrl: string;
+  fontFileHint: string;
+  fontAcceptHint: string;
+}
+
 /** PlayerChapter 描述当前媒体的章节信息（用于进度条刻度与跳过片头/片尾）。 */
 export interface PlayerChapter {
   title: string;
@@ -532,6 +551,13 @@ export interface PlexPINInfo {
   token?: string;
 }
 
+/** RelatedMedia 描述详情页底部展示的「所属系列/合集」与「相关推荐」作品。 */
+export interface RelatedMedia {
+  collectionName: string;
+  collectionItems: MediaItem[];
+  similarItems: MediaItem[];
+}
+
 /** ScanProgress 本地扫描进度快照。 */
 export interface ScanProgress {
   sourceId: string;
@@ -581,6 +607,17 @@ export interface SubtitleTrack {
   format: string;
   filePath: string;
   url: string;
+}
+
+/** TMDBEpisodeGroup 表示 TMDB 剧集的可用剧集组（如 DVD 顺序、绝对集数、篇章分季等）。 */
+export interface TMDBEpisodeGroup {
+  id: string;
+  name: string;
+  description: string;
+  type: number;
+  typeLabel: string;
+  episodeCount: number;
+  groupCount: number;
 }
 
 /** TMDBSearchResult 表示 TMDB 搜索返回的候选作品（供详情页手动重新识别选择）。 */
@@ -697,10 +734,14 @@ export const App = {
   getPlayDetail: bind<[string, string], PlayDetail>("App.GetPlayDetail", (sourceID: string, itemID: string) => [sourceID, itemID]),
   /** GetPlaybackState 返回当前实时播放状态（进度、缓冲、音轨、字幕、章节、跳过片头/片尾信息）。 */
   getPlaybackState: bind<[], PlayerPlaybackState>("App.GetPlaybackState", () => []),
+  /** GetPlayerAssetGuide 返回当前平台手动下载与导入播放内核、着色器与兜底字体的指引信息。 */
+  getPlayerAssetGuide: bind<[], PlayerAssetGuide>("App.GetPlayerAssetGuide", () => []),
   /** GetPlayerPresets 返回内置的 4 档画质/超分预设。 */
   getPlayerPresets: bind<[], PlayerPreset[]>("App.GetPlayerPresets", () => []),
   /** GetPlayerStatus 返回 libmpv 动态库、着色器与当前播放状态。 */
   getPlayerStatus: bind<[], PlayerRuntimeStatus>("App.GetPlayerStatus", () => []),
+  /** GetRelatedItems 获取指定作品所属的系列/合集（Collection）以及相似/相关推荐列表（兼容所有播放源）。 */
+  getRelatedItems: bind<[string, string], RelatedMedia>("App.GetRelatedItems", (sourceID: string, itemID: string) => [sourceID, itemID]),
   /** GetScanProgress 获取指定播放源的扫描进度。 */
   getScanProgress: bind<[string], ScanProgress>("App.GetScanProgress", (sourceID: string) => [sourceID]),
   /** GetSettings 获取全局应用与播放器设置（自动将旧版单条弹幕 API 迁移至多源列表）。 */
@@ -717,6 +758,12 @@ export const App = {
   handleOpenFiles: bind<[string[]], void>("App.HandleOpenFiles", (paths: string[]) => [paths]),
   /** ImportConfigBackup 从 JSON 备份文件恢复播放源、全局设置与本地收藏。 */
   importConfigBackup: bind<[], ImportResult>("App.ImportConfigBackup", () => []),
+  /** ImportPlayerFont 弹出文件选择器，将用户手动下载的兜底字幕字体导入到内置目录。 */
+  importPlayerFont: bind<[], string>("App.ImportPlayerFont", () => []),
+  /** ImportPlayerLibmpv 弹出文件选择器，将用户手动下载的 libmpv 安装包或动态库导入到内置目录。 */
+  importPlayerLibmpv: bind<[], string>("App.ImportPlayerLibmpv", () => []),
+  /** ImportPlayerShaders 弹出文件选择器，将用户手动下载的 Anime4K 压缩包或 GLSL 着色器导入到内置目录。 */
+  importPlayerShaders: bind<[], number>("App.ImportPlayerShaders", () => []),
   /** InstallAppUpdate 异步下载并安装 mygo.Updater 发现的新版本，实时更新下载进度。 */
   installAppUpdate: bind<[], void>("App.InstallAppUpdate", () => []),
   /** ListAnimeSchedule 返回首页「今日更新 / 追番时间表」（聚合 ANI-RSS 在追番剧按周一至周日分组）。 */
@@ -731,16 +778,20 @@ export const App = {
   listShelfItems: bind<[string, string], MediaItem[]>("App.ListShelfItems", (sourceID: string, shelfID: string) => [sourceID, shelfID]),
   /** ListSources 返回全部播放源并附加当前扫描状态。 */
   listSources: bind<[], MediaSource[]>("App.ListSources", () => []),
+  /** ListTMDBEpisodeGroups 查询指定 TMDB 剧集的可用剧集组列表（如 TV 顺序 / DVD 顺序 / 绝对集数 / 篇章分季）。 */
+  listTMDBEpisodeGroups: bind<[number], TMDBEpisodeGroup[]>("App.ListTMDBEpisodeGroups", (tmdbID: number) => [tmdbID]),
   /** ListWatchHistory 返回统一观看记录（Emby/Jellyfin/Plex 纯走服务端历史，本地/ANI-RSS 走本地存储，全部视角按时间聚合）。 */
   listWatchHistory: bind<[string, number], ContinueWatchingItem[]>("App.ListWatchHistory", (sourceID: string, limit: number) => [sourceID, limit]),
-  /** ManualScrapeLocalItem 按用户指定的 TMDB ID 重新刮削单个本地条目并自动锁定元数据。 */
-  manualScrapeLocalItem: bind<[string, string, number, string, boolean], PlayDetail>("App.ManualScrapeLocalItem", (sourceID: string, itemID: string, tmdbID: number, mediaType: string, writeNFO: boolean) => [sourceID, itemID, tmdbID, mediaType, writeNFO]),
+  /** ManualScrapeLocalItem 按用户指定的 TMDB ID（及可选剧集组 ID）重新刮削单个本地条目并自动锁定元数据。 */
+  manualScrapeLocalItem: bind<[string, string, number, string, string, boolean], PlayDetail>("App.ManualScrapeLocalItem", (sourceID: string, itemID: string, tmdbID: number, mediaType: string, episodeGroupID: string, writeNFO: boolean) => [sourceID, itemID, tmdbID, mediaType, episodeGroupID, writeNFO]),
   /** OpenDataDirectory 打开配置与数据库所在目录。 */
   openDataDirectory: bind<[], void>("App.OpenDataDirectory", () => []),
   /** OpenExternalURL 使用系统协议唤起外部播放器或打开链接。 */
   openExternalURL: bind<[string], void>("App.OpenExternalURL", (targetURL: string) => [targetURL]),
   /** OpenLogDirectory 打开日志目录。 */
   openLogDirectory: bind<[], void>("App.OpenLogDirectory", () => []),
+  /** OpenRuntimeDirectory 打开内置播放引擎、着色器与字体资源所在目录。 */
+  openRuntimeDirectory: bind<[], void>("App.OpenRuntimeDirectory", () => []),
   /** PickLibmpvFile 手动选择本地 libmpv 动态库文件。 */
   pickLibmpvFile: bind<[], string>("App.PickLibmpvFile", () => []),
   /** PickLocalDirectory 打开系统目录选择器。 */

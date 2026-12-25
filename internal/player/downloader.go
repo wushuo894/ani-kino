@@ -22,11 +22,14 @@ import (
 )
 
 const (
-	mpvDarwinBuildAPI = "https://api.github.com/repos/media-kit/libmpv-darwin-build/releases/latest"
-	mpvGitReleaseAPI  = "https://api.github.com/repos/mpv-player/mpv/releases/tags/git-release"
-	anime4kReleaseURL = "https://github.com/bloc97/Anime4K/releases/download/v4.0.1/Anime4K_v4.0.zip"
-	notoFontURL       = "https://github.com/notofonts/noto-cjk/raw/main/Sans/OTF/SimplifiedChinese/NotoSansCJKsc-Medium.otf"
-	notoFontFileName  = "NotoSansCJKsc-Medium.otf"
+	mpvDarwinBuildAPI    = "https://api.github.com/repos/media-kit/libmpv-darwin-build/releases/latest"
+	mpvDarwinReleasePage = "https://github.com/media-kit/libmpv-darwin-build/releases/latest"
+	mpvGitReleaseAPI     = "https://api.github.com/repos/mpv-player/mpv/releases/tags/git-release"
+	mpvGitReleasePage    = "https://github.com/mpv-player/mpv/releases/tag/git-release"
+	anime4kReleaseURL    = "https://github.com/bloc97/Anime4K/releases/download/v4.0.1/Anime4K_v4.0.zip"
+	anime4kReleasePage   = "https://github.com/bloc97/Anime4K/releases/tag/v4.0.1"
+	notoFontURL          = "https://github.com/notofonts/noto-cjk/raw/main/Sans/OTF/SimplifiedChinese/NotoSansCJKsc-Medium.otf"
+	notoFontFileName     = "NotoSansCJKsc-Medium.otf"
 )
 
 // DownloadMPVRuntime 自动下载对应平台的同进程 libmpv 动态库并解压到 runtimeDir/libmpv。
@@ -115,16 +118,7 @@ func DownloadMPVRuntime(ctx context.Context, runtimeDir, proxyURL string, onProg
 
 	// macOS 为所有 .dylib 补齐 @loader_path rpath 并 ad-hoc 重签名、清除隔离属性
 	if runtime.GOOS == "darwin" {
-		if entries, err := os.ReadDir(libDir); err == nil {
-			for _, e := range entries {
-				if !e.IsDir() && strings.HasSuffix(e.Name(), ".dylib") {
-					p := filepath.Join(libDir, e.Name())
-					_ = exec.Command("install_name_tool", "-add_rpath", "@loader_path", p).Run()
-					_ = exec.Command("codesign", "--force", "--sign", "-", p).Run()
-				}
-			}
-		}
-		_ = exec.Command("xattr", "-dr", "com.apple.quarantine", libDir).Run()
+		finalizeDarwinDylibs(libDir)
 	}
 
 	if onProgress != nil {
@@ -368,10 +362,29 @@ func extractTarGz(tarGzPath, targetDir string) error {
 	return nil
 }
 
-// HasFallbackFont 检查思源黑体兜底字体是否已安装。
+// HasFallbackFont 检查字幕兜底字体是否已安装（默认思源黑体，也兼容用户自行导入的 .otf/.ttf/.ttc 字体）。
 func HasFallbackFont(fontDir string) bool {
-	info, err := os.Stat(filepath.Join(fontDir, notoFontFileName))
-	return err == nil && !info.IsDir() && info.Size() > 1024*1024
+	if info, err := os.Stat(filepath.Join(fontDir, notoFontFileName)); err == nil && !info.IsDir() && info.Size() > 100*1024 {
+		return true
+	}
+	entries, err := os.ReadDir(fontDir)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		if e.IsDir() || !isFontFileName(e.Name()) {
+			continue
+		}
+		if info, err := e.Info(); err == nil && info.Size() > 100*1024 {
+			return true
+		}
+	}
+	return false
+}
+
+func isFontFileName(name string) bool {
+	ext := strings.ToLower(filepath.Ext(name))
+	return ext == ".otf" || ext == ".ttf" || ext == ".ttc"
 }
 
 // DownloadFallbackFont 自动下载开源思源黑体作为 ASS 字幕缺字兜底字体。
@@ -604,4 +617,264 @@ func installLinuxLibmpv(ctx context.Context, onProgress func(stage string, pct i
 		return fmt.Errorf("安装 libmpv 失败（%s），请手动在终端执行：%s", tail, matched.hint)
 	}
 	return fmt.Errorf("未完成授权或安装失败，请手动在终端执行：%s", matched.hint)
+}
+
+func finalizeDarwinDylibs(libDir string) {
+	if entries, err := os.ReadDir(libDir); err == nil {
+		for _, e := range entries {
+			if !e.IsDir() && strings.HasSuffix(e.Name(), ".dylib") {
+				p := filepath.Join(libDir, e.Name())
+				_ = exec.Command("install_name_tool", "-add_rpath", "@loader_path", p).Run()
+				_ = exec.Command("codesign", "--force", "--sign", "-", p).Run()
+			}
+		}
+	}
+	_ = exec.Command("xattr", "-dr", "com.apple.quarantine", libDir).Run()
+}
+
+// GetAssetGuide 返回当前运行平台的播放内核、着色器与兜底字体手动下载指引。
+func GetAssetGuide(runtimeDir string) model.PlayerAssetGuide {
+	guide := model.PlayerAssetGuide{
+		OS:                runtime.GOOS,
+		Arch:              runtime.GOARCH,
+		RuntimeDir:        runtimeDir,
+		ShaderDownloadURL: anime4kReleaseURL,
+		ShaderPageURL:     anime4kReleasePage,
+		ShaderFileHint:    "Anime4K_v4.0.zip",
+		ShaderAcceptHint:  "支持导入 Anime4K_v4.0.zip 压缩包或单个/多个 .glsl 文件",
+		FontDownloadURL:   notoFontURL,
+		FontFileHint:      notoFontFileName,
+		FontAcceptHint:    "支持导入 .otf / .ttf / .ttc 字体文件或包含字体的 .zip 压缩包",
+	}
+
+	switch runtime.GOOS {
+	case "darwin":
+		archTag := "amd64"
+		archLabel := "Intel (x64)"
+		if runtime.GOARCH == "arm64" {
+			archTag = "arm64"
+			archLabel = "Apple Silicon (arm64)"
+		}
+		guide.PlatformLabel = "macOS · " + archLabel
+		guide.LibmpvPageURL = mpvDarwinReleasePage
+		guide.LibmpvFileHint = fmt.Sprintf("libmpv-libs_*_macos-%s-video-full.tar.gz", archTag)
+		guide.LibmpvAcceptHint = "支持导入 .tar.gz / .zip 安装包，或直接导入 libmpv.2.dylib"
+	case "windows":
+		suffix := "libmpv-*-x86_64-w64-mingw32-gpl.zip"
+		archLabel := "x64 (64位)"
+		if runtime.GOARCH == "arm64" {
+			suffix = "libmpv-*-aarch64-w64-mingw32-gpl.zip"
+			archLabel = "ARM64"
+		}
+		guide.PlatformLabel = "Windows · " + archLabel
+		guide.LibmpvPageURL = mpvGitReleasePage
+		guide.LibmpvFileHint = suffix
+		guide.LibmpvAcceptHint = "支持导入 .zip 安装包，或直接导入 libmpv-2.dll"
+	case "linux":
+		guide.PlatformLabel = fmt.Sprintf("Linux · %s", runtime.GOARCH)
+		guide.LibmpvPageURL = "https://mpv.io/installation/"
+		guide.LibmpvFileHint = "推荐通过系统包管理器安装 libmpv2（或 mpv）"
+		guide.LibmpvLinuxCmd = detectLinuxInstallHint()
+		guide.LibmpvAcceptHint = "也可导入本地 libmpv.so.2 / .tar.gz / .zip，或在自定义动态库路径中指定"
+	default:
+		guide.PlatformLabel = fmt.Sprintf("%s · %s", runtime.GOOS, runtime.GOARCH)
+		guide.LibmpvPageURL = "https://mpv.io/installation/"
+		guide.LibmpvFileHint = "请下载对应平台的 libmpv 动态库"
+		guide.LibmpvAcceptHint = "支持导入 .tar.gz / .zip 压缩包或动态库文件"
+	}
+	return guide
+}
+
+func detectLinuxInstallHint() string {
+	candidates := []struct {
+		bin  string
+		hint string
+	}{
+		{"apt-get", "sudo apt install -y libmpv2"},
+		{"pacman", "sudo pacman -S --needed mpv"},
+		{"dnf", "sudo dnf install -y mpv-libs"},
+		{"zypper", "sudo zypper install -y libmpv2"},
+	}
+	for _, c := range candidates {
+		if _, err := exec.LookPath(c.bin); err == nil {
+			return c.hint
+		}
+	}
+	return "sudo apt install -y libmpv2  # Debian/Ubuntu；Arch 请用 pacman -S mpv"
+}
+
+// ImportMPVRuntime 将用户手动下载的 libmpv 压缩包（.tar.gz/.tgz/.zip）或动态库文件导入到 runtimeDir/libmpv。
+func ImportMPVRuntime(filePath, runtimeDir string) error {
+	info, err := os.Stat(filePath)
+	if err != nil {
+		return fmt.Errorf("无法读取所选文件：%w", err)
+	}
+	if info.IsDir() {
+		return errors.New("请选择压缩包（.tar.gz / .zip）或 libmpv 动态库文件，而非文件夹")
+	}
+
+	libDir := filepath.Join(runtimeDir, "libmpv")
+	if err := os.MkdirAll(libDir, 0o700); err != nil {
+		return err
+	}
+
+	lower := strings.ToLower(filepath.Base(filePath))
+	switch {
+	case strings.HasSuffix(lower, ".tar.gz") || strings.HasSuffix(lower, ".tgz"):
+		if runtime.GOOS == "darwin" {
+			if err := extractTarGzFlatDylibs(filePath, libDir); err != nil {
+				return err
+			}
+		} else {
+			if err := extractTarGz(filePath, libDir); err != nil {
+				return err
+			}
+		}
+	case strings.HasSuffix(lower, ".zip"):
+		if err := extractRuntimeZip(filePath, libDir); err != nil {
+			return err
+		}
+	case strings.HasSuffix(lower, ".dylib") || strings.HasSuffix(lower, ".dll") || strings.Contains(lower, ".so"):
+		dst := filepath.Join(libDir, filepath.Base(filePath))
+		if err := copyFile(filePath, dst, 0o755); err != nil {
+			return fmt.Errorf("复制动态库失败：%w", err)
+		}
+	default:
+		return errors.New("不支持的文件格式，请选择 .tar.gz、.zip 或动态库文件（.dylib / .dll / .so）")
+	}
+
+	if runtime.GOOS == "darwin" {
+		finalizeDarwinDylibs(libDir)
+	}
+	return nil
+}
+
+// ImportShaders 将用户手动下载的 Anime4K .zip 压缩包或一个/多个 .glsl 文件导入到 shaderDir。
+func ImportShaders(filePaths []string, shaderDir string) (int, error) {
+	if len(filePaths) == 0 {
+		return 0, errors.New("未选择任何文件")
+	}
+	if err := os.MkdirAll(shaderDir, 0o700); err != nil {
+		return 0, err
+	}
+
+	total := 0
+	for _, p := range filePaths {
+		info, err := os.Stat(p)
+		if err != nil || info.IsDir() {
+			continue
+		}
+		ext := strings.ToLower(filepath.Ext(p))
+		switch ext {
+		case ".zip":
+			cnt, err := extractGLSLFromZip(p, shaderDir)
+			if err != nil {
+				return total, err
+			}
+			total += cnt
+		case ".glsl":
+			dst := filepath.Join(shaderDir, filepath.Base(p))
+			if err := copyFile(p, dst, 0o644); err != nil {
+				return total, fmt.Errorf("复制着色器失败：%w", err)
+			}
+			total++
+		}
+	}
+	if total == 0 {
+		return 0, errors.New("所选文件中未找到有效的 .glsl 着色器文件，请确认选择的是 Anime4K_v4.0.zip 或 .glsl 文件")
+	}
+	return total, nil
+}
+
+// ImportFallbackFont 将用户手动下载的字体文件（.otf/.ttf/.ttc）或包含字体的 .zip 导入到 fontDir。
+func ImportFallbackFont(filePath, fontDir string) (string, error) {
+	info, err := os.Stat(filePath)
+	if err != nil {
+		return "", fmt.Errorf("无法读取所选字体文件：%w", err)
+	}
+	if info.IsDir() {
+		return "", errors.New("请选择 .otf / .ttf / .ttc 字体文件或包含字体的 .zip 压缩包")
+	}
+	if err := os.MkdirAll(fontDir, 0o700); err != nil {
+		return "", err
+	}
+
+	base := filepath.Base(filePath)
+	ext := strings.ToLower(filepath.Ext(base))
+	if ext == ".zip" {
+		zr, err := zip.OpenReader(filePath)
+		if err != nil {
+			return "", fmt.Errorf("打开字体压缩包失败：%w", err)
+		}
+		defer zr.Close()
+
+		var imported string
+		for _, f := range zr.File {
+			if f.FileInfo().IsDir() {
+				continue
+			}
+			fbase := filepath.Base(f.Name)
+			if !isFontFileName(fbase) {
+				continue
+			}
+			rc, err := f.Open()
+			if err != nil {
+				continue
+			}
+			dstPath := filepath.Join(fontDir, fbase)
+			dst, err := os.OpenFile(dstPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+			if err != nil {
+				_ = rc.Close()
+				return "", err
+			}
+			_, copyErr := io.Copy(dst, rc)
+			_ = dst.Close()
+			_ = rc.Close()
+			if copyErr != nil {
+				return "", copyErr
+			}
+			if imported == "" {
+				imported = fbase
+			}
+		}
+		if imported == "" {
+			return "", errors.New("压缩包中未找到 .otf / .ttf / .ttc 字体文件")
+		}
+		return imported, nil
+	}
+
+	if !isFontFileName(base) {
+		return "", errors.New("不支持的字体格式，请选择 .otf、.ttf、.ttc 或包含字体的 .zip 文件")
+	}
+	if info.Size() < 100*1024 {
+		return "", errors.New("所选字体文件过小，请确认文件已完整下载")
+	}
+	dst := filepath.Join(fontDir, base)
+	if err := copyFile(filePath, dst, 0o644); err != nil {
+		return "", fmt.Errorf("复制字体文件失败：%w", err)
+	}
+	return base, nil
+}
+
+func copyFile(src, dst string, perm os.FileMode) error {
+	if filepath.Clean(src) == filepath.Clean(dst) {
+		return nil
+	}
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+
+	_ = os.Remove(dst)
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, perm)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		_ = out.Close()
+		_ = os.Remove(dst)
+		return err
+	}
+	return out.Close()
 }

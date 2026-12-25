@@ -616,8 +616,35 @@ func (a *App) SearchTMDB(query, mediaType string, year int) ([]model.TMDBSearchR
 	return a.newScraperEngine(cfg).SearchMedia(ctx, query, mediaType, year)
 }
 
-// ManualScrapeLocalItem 按用户指定的 TMDB ID 重新刮削单个本地条目并自动锁定元数据。
-func (a *App) ManualScrapeLocalItem(sourceID, itemID string, tmdbID int, mediaType string, writeNFO bool) (model.PlayDetail, error) {
+// ListTMDBEpisodeGroups 查询指定 TMDB 剧集的可用剧集组列表（如 TV 顺序 / DVD 顺序 / 绝对集数 / 篇章分季）。
+func (a *App) ListTMDBEpisodeGroups(tmdbID int) ([]model.TMDBEpisodeGroup, error) {
+	if tmdbID <= 0 {
+		return []model.TMDBEpisodeGroup{}, nil
+	}
+	cfg, err := a.store.GetSettings()
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(cfg.TMDBAPIKey) == "" {
+		return []model.TMDBEpisodeGroup{}, nil
+	}
+	proxyURL := ""
+	if cfg.ProxyEnabled && strings.TrimSpace(cfg.ProxyURL) != "" {
+		proxyURL = strings.TrimSpace(cfg.ProxyURL)
+	}
+	cli := scraper.NewClient(scraper.Config{
+		APIKey:   cfg.TMDBAPIKey,
+		Language: cfg.TMDBLanguage,
+		ProxyURL: proxyURL,
+		CacheDir: a.paths.CacheDir,
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	return cli.ListTVEpisodeGroups(ctx, tmdbID)
+}
+
+// ManualScrapeLocalItem 按用户指定的 TMDB ID（及可选剧集组 ID）重新刮削单个本地条目并自动锁定元数据。
+func (a *App) ManualScrapeLocalItem(sourceID, itemID string, tmdbID int, mediaType, episodeGroupID string, writeNFO bool) (model.PlayDetail, error) {
 	if tmdbID <= 0 {
 		return model.PlayDetail{}, errors.New("无效的 TMDB ID")
 	}
@@ -626,7 +653,7 @@ func (a *App) ManualScrapeLocalItem(sourceID, itemID string, tmdbID int, mediaTy
 		return model.PlayDetail{}, err
 	}
 	if strings.TrimSpace(cfg.TMDBAPIKey) == "" {
-		return model.PlayDetail{}, errors.New("请先在「设置 → 本地刮削」中配置 TMDB API Key")
+		return model.PlayDetail{}, errors.New("请先在「设置 → 刮削与媒体」中配置 TMDB API Key")
 	}
 	item, err := a.store.GetLocalItem(itemID)
 	if err != nil || item == nil {
@@ -642,11 +669,12 @@ func (a *App) ManualScrapeLocalItem(sourceID, itemID string, tmdbID int, mediaTy
 	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 	defer cancel()
 	out := a.newScraperEngine(cfg).ScrapeOne(ctx, scraper.ScrapeTask{
-		Item:       *item,
-		Episodes:   eps,
-		HintTMDBID: tmdbID,
-		ForceType:  mediaType,
-		LockResult: true,
+		Item:           *item,
+		Episodes:       eps,
+		HintTMDBID:     tmdbID,
+		EpisodeGroupID: strings.TrimSpace(episodeGroupID),
+		ForceType:      mediaType,
+		LockResult:     true,
 	})
 	if out.Err != nil {
 		return model.PlayDetail{}, out.Err
@@ -655,6 +683,120 @@ func (a *App) ManualScrapeLocalItem(sourceID, itemID string, tmdbID int, mediaTy
 		return model.PlayDetail{}, err
 	}
 	return a.GetPlayDetail(sourceID, itemID)
+}
+
+// GetRelatedItems 获取指定作品所属的系列/合集（Collection）以及相似/相关推荐列表（兼容所有播放源）。
+func (a *App) GetRelatedItems(sourceID, itemID string) (model.RelatedMedia, error) {
+	out := model.RelatedMedia{
+		CollectionItems: []model.MediaItem{},
+		SimilarItems:    []model.MediaItem{},
+	}
+	detail, err := a.GetPlayDetail(sourceID, itemID)
+	if err != nil {
+		return out, nil
+	}
+	cur := detail.Item
+	out.CollectionName = strings.TrimSpace(cur.Collection)
+
+	// 1. 拉取同源条目列表，用于组装同系列作品及通用相关推荐兜底
+	allItems, _ := a.ListItems(sourceID)
+	seenInCollection := map[string]bool{cur.ID: true}
+	if out.CollectionName != "" {
+		for _, it := range allItems {
+			if it.ID == cur.ID {
+				continue
+			}
+			if strings.EqualFold(strings.TrimSpace(it.Collection), out.CollectionName) {
+				out.CollectionItems = append(out.CollectionItems, it)
+				seenInCollection[it.ID] = true
+			}
+		}
+		sort.SliceStable(out.CollectionItems, func(i, j int) bool {
+			if out.CollectionItems[i].Year != out.CollectionItems[j].Year {
+				return out.CollectionItems[i].Year < out.CollectionItems[j].Year
+			}
+			return out.CollectionItems[i].Title < out.CollectionItems[j].Title
+		})
+	}
+
+	// 2. Emby / Jellyfin 优先调用服务端原生相似推荐接口
+	if src, sErr := a.store.GetSource(sourceID); sErr == nil && src != nil {
+		if src.Type == model.SourceEmby || src.Type == model.SourceJellyfin {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			sim, simErr := a.emby.ListSimilar(ctx, *src, itemID, 14)
+			cancel()
+			if simErr == nil && len(sim) > 0 {
+				for _, it := range sim {
+					if seenInCollection[it.ID] {
+						continue
+					}
+					out.SimilarItems = append(out.SimilarItems, it)
+					if len(out.SimilarItems) >= 12 {
+						break
+					}
+				}
+			}
+		}
+	}
+
+	// 3. 若服务端未返回或非 Emby/Jellyfin 源，基于类型重合度 + 同导演/演职员 + 评分计算库内相关推荐
+	if len(out.SimilarItems) == 0 && len(allItems) > 1 {
+		curGenres := map[string]bool{}
+		for _, g := range cur.Genres {
+			if g != "" {
+				curGenres[strings.ToLower(g)] = true
+			}
+		}
+		curActors := map[string]bool{}
+		for _, act := range cur.Actors {
+			if act.Name != "" {
+				curActors[strings.ToLower(act.Name)] = true
+			}
+		}
+		type scoredItem struct {
+			item  model.MediaItem
+			score float64
+		}
+		var cands []scoredItem
+		for _, it := range allItems {
+			if seenInCollection[it.ID] {
+				continue
+			}
+			sc := 0.0
+			if it.MediaType == cur.MediaType {
+				sc += 2.0
+			}
+			if cur.Director != "" && strings.EqualFold(cur.Director, it.Director) {
+				sc += 8.0
+			}
+			for _, g := range it.Genres {
+				if curGenres[strings.ToLower(g)] {
+					sc += 3.0
+				}
+			}
+			for _, act := range it.Actors {
+				if curActors[strings.ToLower(act.Name)] {
+					sc += 2.5
+				}
+			}
+			if sc <= 2.0 {
+				continue
+			}
+			sc += it.Rating * 0.2
+			cands = append(cands, scoredItem{item: it, score: sc})
+		}
+		sort.SliceStable(cands, func(i, j int) bool {
+			return cands[i].score > cands[j].score
+		})
+		for _, c := range cands {
+			out.SimilarItems = append(out.SimilarItems, c.item)
+			if len(out.SimilarItems) >= 12 {
+				break
+			}
+		}
+	}
+
+	return out, nil
 }
 
 // checkScannedRoots 拒绝用空结果覆盖曾经有作品的根目录。
@@ -1537,6 +1679,65 @@ func (a *App) CancelPlayerDownload() {
 // ClearPlayerAssets 删除已下载的内置播放内核、超分着色器与兜底字体。
 func (a *App) ClearPlayerAssets() error {
 	return a.player.ClearDownloadedAssets()
+}
+
+// GetPlayerAssetGuide 返回当前平台手动下载与导入播放内核、着色器与兜底字体的指引信息。
+func (a *App) GetPlayerAssetGuide() model.PlayerAssetGuide {
+	return a.player.GetAssetGuide()
+}
+
+// ImportPlayerLibmpv 弹出文件选择器，将用户手动下载的 libmpv 安装包或动态库导入到内置目录。
+func (a *App) ImportPlayerLibmpv() (string, error) {
+	entries, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+		Title:     "选择 libmpv 安装包或动态库文件",
+		Directory: false,
+		Filters: []mygo.FileFilter{
+			{Name: "内核安装包或动态库", Extensions: []string{"gz", "tgz", "zip", "dylib", "dll", "so"}},
+		},
+	})
+	if err != nil || len(entries) == 0 {
+		return "", err
+	}
+	return a.player.ImportLibmpv(entries[0])
+}
+
+// ImportPlayerShaders 弹出文件选择器，将用户手动下载的 Anime4K 压缩包或 GLSL 着色器导入到内置目录。
+func (a *App) ImportPlayerShaders() (int, error) {
+	entries, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+		Title:     "选择 Anime4K 压缩包（.zip）或 GLSL 着色器文件",
+		Directory: false,
+		Multiple:  true,
+		Filters: []mygo.FileFilter{
+			{Name: "Anime4K 压缩包或 GLSL", Extensions: []string{"zip", "glsl"}},
+		},
+	})
+	if err != nil || len(entries) == 0 {
+		return 0, err
+	}
+	return a.player.ImportShaders(entries)
+}
+
+// ImportPlayerFont 弹出文件选择器，将用户手动下载的兜底字幕字体导入到内置目录。
+func (a *App) ImportPlayerFont() (string, error) {
+	entries, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+		Title:     "选择字幕兜底字体文件（.otf / .ttf / .ttc / .zip）",
+		Directory: false,
+		Filters: []mygo.FileFilter{
+			{Name: "字体文件或压缩包", Extensions: []string{"otf", "ttf", "ttc", "zip"}},
+		},
+	})
+	if err != nil || len(entries) == 0 {
+		return "", err
+	}
+	return a.player.ImportFallbackFont(entries[0])
+}
+
+// OpenRuntimeDirectory 打开内置播放引擎、着色器与字体资源所在目录。
+func (a *App) OpenRuntimeDirectory() error {
+	if err := os.MkdirAll(a.paths.RuntimeDir, 0o700); err != nil {
+		return err
+	}
+	return mygo.Shell.OpenPath(a.paths.RuntimeDir)
 }
 
 // PickLibmpvFile 手动选择本地 libmpv 动态库文件。
