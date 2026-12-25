@@ -1998,7 +1998,8 @@ func (a *App) playEpisode(seq uint64, sourceID, itemID, episodeID, presetID stri
 	}
 
 	// 定期节流保存观看进度（本地源每 10 秒落盘，远端源每 15 秒异步上报），防止闪退或强退丢失进度
-	// 结束上报排在最后一次周期上报之后，避免远端进度倒退。
+	// 结束上报排在开播与最后一次周期上报之后，避免远端进度倒退或会话未建立导致服务端忽略。
+	playSessionID := fmt.Sprintf("anikino-%d-%d", seq, time.Now().UnixNano())
 	var reports sync.WaitGroup
 	var progressMu sync.Mutex
 	var lastSavedAt time.Time
@@ -2029,10 +2030,15 @@ func (a *App) playEpisode(seq uint64, sourceID, itemID, episodeID, presetID stri
 				ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 				defer cancel()
 				if srcCopy.Type == model.SourceEmby || srcCopy.Type == model.SourceJellyfin {
-					_ = a.emby.ReportPlaybackProgress(ctx, srcCopy, epID, p)
+					if err := a.emby.ReportPlaybackProgress(ctx, srcCopy, epID, playSessionID, p, false); err != nil {
+						log.Printf("[AniKino] Emby/Jellyfin 周期进度上报失败：%v", err)
+					}
 				} else if srcCopy.Type == model.SourcePlex {
-					if err := a.plex.ReportPlaying(ctx, srcCopy, epID, p); err != nil {
-						log.Printf("[AniKino] Plex 周期上报失败：%v", err)
+					if err := a.plex.ReportTimeline(ctx, srcCopy, epID, playSessionID, p, durSec, "playing"); err != nil {
+						log.Printf("[AniKino] Plex 周期时间线上报失败：%v", err)
+						if fbErr := a.plex.ReportPlaying(ctx, srcCopy, epID, p); fbErr != nil {
+							log.Printf("[AniKino] Plex 周期进度兜底上报失败：%v", fbErr)
+						}
 					}
 				}
 			}(posSec)
@@ -2066,9 +2072,28 @@ func (a *App) playEpisode(seq uint64, sourceID, itemID, episodeID, presetID stri
 			a.curDmAPIEp = 0
 			a.curDmOffset = 0
 			a.dmMu.Unlock()
-			// 本地/ANI-RSS 源开播即记录一条本机观看记录；Emby/Jellyfin/Plex 由服务端记录并在结束时上报
+			// 本地/ANI-RSS 源开播即记录一条本机观看记录；Emby/Jellyfin/Plex 立即上报建立服务端实时播放会话
 			if !isRemoteHistorySource(item.SourceType) {
 				_ = a.store.UpsertWatchHistory(makeHistorySnapshot(startSec, ep.DurationSec, false))
+			} else if playSrc.ID != "" {
+				srcCopy := playSrc
+				epID := ep.ID
+				epDur := ep.DurationSec
+				reports.Add(1)
+				go func() {
+					defer reports.Done()
+					ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+					defer cancel()
+					if srcCopy.Type == model.SourceEmby || srcCopy.Type == model.SourceJellyfin {
+						if err := a.emby.ReportPlaybackStart(ctx, srcCopy, epID, playSessionID, startSec); err != nil {
+							log.Printf("[AniKino] Emby/Jellyfin 开播会话上报失败：%v", err)
+						}
+					} else if srcCopy.Type == model.SourcePlex {
+						if err := a.plex.ReportTimeline(ctx, srcCopy, epID, playSessionID, startSec, epDur, "playing"); err != nil {
+							log.Printf("[AniKino] Plex 开播时间线上报失败：%v", err)
+						}
+					}
+				}()
 			}
 
 		},
@@ -2100,8 +2125,13 @@ func (a *App) playEpisode(seq uint64, sourceID, itemID, episodeID, presetID stri
 						ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 						defer cancel()
 						if srcCopy.Type == model.SourceEmby || srcCopy.Type == model.SourceJellyfin {
-							_ = a.emby.ReportPlaybackStopped(ctx, srcCopy, epID, posSec, durSec, completed)
+							if err := a.emby.ReportPlaybackStopped(ctx, srcCopy, epID, playSessionID, posSec, durSec, completed); err != nil {
+								log.Printf("[AniKino] Emby/Jellyfin 结束上报失败：%v", err)
+							}
 						} else if srcCopy.Type == model.SourcePlex {
+							if err := a.plex.ReportTimeline(ctx, srcCopy, epID, playSessionID, posSec, durSec, "stopped"); err != nil {
+								log.Printf("[AniKino] Plex 结束时间线上报失败：%v", err)
+							}
 							if err := a.plex.ReportProgress(ctx, srcCopy, epID, posSec, durSec, completed); err != nil {
 								log.Printf("[AniKino] Plex 结束上报失败：%v", err)
 							}

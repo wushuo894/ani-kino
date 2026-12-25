@@ -764,12 +764,23 @@ func (c *Client) ClearWatchRecord(ctx context.Context, src model.MediaSource, ta
 	return errors.Join(progressErr, c.doRequest(ctx, httpClient, src, http.MethodDelete, playedPath))
 }
 
-// ReportPlaybackProgress 播放过程中定期向 Emby / Jellyfin 上报当前播放进度，避免闪退丢失进度。
-func (c *Client) ReportPlaybackProgress(ctx context.Context, src model.MediaSource, targetItemID string, posSec float64) error {
+func parseEmbyItemAndSourceID(targetItemID string) (itemID, mediaSourceID string) {
+	parts := strings.SplitN(strings.TrimSpace(targetItemID), "::", 2)
+	itemID = strings.TrimSpace(parts[0])
+	if len(parts) == 2 && strings.TrimSpace(parts[1]) != "" {
+		mediaSourceID = strings.TrimSpace(parts[1])
+	} else {
+		mediaSourceID = itemID
+	}
+	return itemID, mediaSourceID
+}
+
+// ReportPlaybackStart 开播时向 Emby / Jellyfin 注册活动播放会话，使服务端实时显示正在播放并关联后续进度与历史。
+func (c *Client) ReportPlaybackStart(ctx context.Context, src model.MediaSource, targetItemID, playSessionID string, posSec float64) error {
 	if err := c.ensureReady(ctx, &src); err != nil {
 		return err
 	}
-	realID := strings.SplitN(targetItemID, "::", 2)[0]
+	realID, mediaSourceID := parseEmbyItemAndSourceID(targetItemID)
 	if realID == "" {
 		return nil
 	}
@@ -778,19 +789,24 @@ func (c *Client) ReportPlaybackProgress(ctx context.Context, src model.MediaSour
 	if ticks < 0 {
 		ticks = 0
 	}
-	return c.postJSON(ctx, httpClient, src, "/Sessions/Playing/Progress", map[string]any{
+	return c.postJSON(ctx, httpClient, src, "/Sessions/Playing", map[string]any{
 		"ItemId":        realID,
-		"PositionTicks": ticks,
+		"MediaSourceId": mediaSourceID,
+		"PlaySessionId": playSessionID,
+		"PlayMethod":    "DirectPlay",
+		"CanSeek":       true,
 		"IsPaused":      false,
+		"IsMuted":       false,
+		"PositionTicks": ticks,
 	})
 }
 
-// ReportPlaybackStopped 播放结束时向 Emby / Jellyfin 上报进度并在播完时标记已看。
-func (c *Client) ReportPlaybackStopped(ctx context.Context, src model.MediaSource, targetItemID string, posSec, durSec float64, completed bool) error {
+// ReportPlaybackProgress 播放过程中定期向 Emby / Jellyfin 上报当前播放进度，避免闪退丢失进度。
+func (c *Client) ReportPlaybackProgress(ctx context.Context, src model.MediaSource, targetItemID, playSessionID string, posSec float64, paused bool) error {
 	if err := c.ensureReady(ctx, &src); err != nil {
 		return err
 	}
-	realID := strings.SplitN(targetItemID, "::", 2)[0]
+	realID, mediaSourceID := parseEmbyItemAndSourceID(targetItemID)
 	if realID == "" {
 		return nil
 	}
@@ -799,15 +815,51 @@ func (c *Client) ReportPlaybackStopped(ctx context.Context, src model.MediaSourc
 	if ticks < 0 {
 		ticks = 0
 	}
-	_ = c.postJSON(ctx, httpClient, src, "/Sessions/Playing/Stopped", map[string]any{
+	eventName := "timeupdate"
+	if paused {
+		eventName = "pause"
+	}
+	return c.postJSON(ctx, httpClient, src, "/Sessions/Playing/Progress", map[string]any{
 		"ItemId":        realID,
+		"MediaSourceId": mediaSourceID,
+		"PlaySessionId": playSessionID,
+		"PlayMethod":    "DirectPlay",
+		"CanSeek":       true,
+		"IsPaused":      paused,
+		"IsMuted":       false,
+		"PositionTicks": ticks,
+		"EventName":     eventName,
+	})
+}
+
+// ReportPlaybackStopped 播放结束时向 Emby / Jellyfin 上报最终进度与会话停止，并在播完时标记已看。
+func (c *Client) ReportPlaybackStopped(ctx context.Context, src model.MediaSource, targetItemID, playSessionID string, posSec, durSec float64, completed bool) error {
+	if err := c.ensureReady(ctx, &src); err != nil {
+		return err
+	}
+	realID, mediaSourceID := parseEmbyItemAndSourceID(targetItemID)
+	if realID == "" {
+		return nil
+	}
+	httpClient := BuildHTTPClient(src)
+	ticks := int64(posSec * 10_000_000)
+	if ticks < 0 {
+		ticks = 0
+	}
+	stopErr := c.postJSON(ctx, httpClient, src, "/Sessions/Playing/Stopped", map[string]any{
+		"ItemId":        realID,
+		"MediaSourceId": mediaSourceID,
+		"PlaySessionId": playSessionID,
+		"PlayMethod":    "DirectPlay",
 		"PositionTicks": ticks,
 		"Failed":        false,
 	})
 	if completed {
-		return c.SetPlayed(ctx, src, realID, true)
+		if err := c.SetPlayed(ctx, src, realID, true); err != nil {
+			return err
+		}
 	}
-	return nil
+	return stopErr
 }
 
 func (c *Client) postJSON(ctx context.Context, httpClient *http.Client, src model.MediaSource, reqPath string, payload any) error {
@@ -825,7 +877,9 @@ func (c *Client) postJSON(ctx context.Context, httpClient *http.Client, src mode
 	if token != "" {
 		req.Header.Set("X-Emby-Token", token)
 	}
-	req.Header.Set("X-Emby-Authorization", authHeader(src.Type, token))
+	auth := authHeader(src.Type, token)
+	req.Header.Set("X-Emby-Authorization", auth)
+	req.Header.Set("Authorization", auth)
 	req.Header.Set("User-Agent", model.UserAgent())
 	resp, err := httpClient.Do(req)
 	if err != nil {

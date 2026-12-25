@@ -127,3 +127,54 @@ func TestHistoryTargetsPages(t *testing.T) {
 		t.Fatalf("分页目标异常 %v %v", ids, err)
 	}
 }
+
+func TestReportPlaybackLifecycle(t *testing.T) {
+	type call struct {
+		path string
+		body map[string]any
+		auth string
+	}
+	var calls []call
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&payload)
+		calls = append(calls, call{
+			path: r.URL.Path,
+			body: payload,
+			auth: r.Header.Get("Authorization"),
+		})
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+
+	cli := NewClient(nil)
+	src := model.MediaSource{Type: model.SourceEmby, URL: srv.URL, UserID: "u1", Token: "tok1"}
+	ctx := context.Background()
+	sessionID := "anikino-test-session"
+
+	if err := cli.ReportPlaybackStart(ctx, src, "ep100::ms200", sessionID, 12); err != nil {
+		t.Fatalf("start failed: %v", err)
+	}
+	if err := cli.ReportPlaybackProgress(ctx, src, "ep100::ms200", sessionID, 45, false); err != nil {
+		t.Fatalf("progress failed: %v", err)
+	}
+	if err := cli.ReportPlaybackStopped(ctx, src, "ep100::ms200", sessionID, 120, 1440, false); err != nil {
+		t.Fatalf("stopped failed: %v", err)
+	}
+
+	if len(calls) != 3 {
+		t.Fatalf("expected 3 session calls, got %d", len(calls))
+	}
+	wantPaths := []string{"/Sessions/Playing", "/Sessions/Playing/Progress", "/Sessions/Playing/Stopped"}
+	for i, wantPath := range wantPaths {
+		if calls[i].path != wantPath {
+			t.Fatalf("call %d path = %q, want %q", i, calls[i].path, wantPath)
+		}
+		if calls[i].auth == "" {
+			t.Fatalf("call %d missing Authorization header", i)
+		}
+		if calls[i].body["ItemId"] != "ep100" || calls[i].body["MediaSourceId"] != "ms200" || calls[i].body["PlaySessionId"] != sessionID {
+			t.Fatalf("call %d invalid body: %#v", i, calls[i].body)
+		}
+	}
+}

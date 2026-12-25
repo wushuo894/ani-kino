@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -484,6 +485,57 @@ func (c *Client) ClearWatchRecord(ctx context.Context, src model.MediaSource, ra
 }
 
 // ReportPlaying 播放过程中只更新进度，不发送停止状态。
+// ReportTimeline 向 Plex 服务端上报实时播放时间线（/:/timeline），用于在仪表盘显示/更新/结束「正在播放」会话并同步续播进度。
+func (c *Client) ReportTimeline(ctx context.Context, src model.MediaSource, ratingKey, playSessionID string, posSec, durSec float64, state string) error {
+	realKey := strings.SplitN(strings.TrimSpace(ratingKey), "::", 2)[0]
+	if realKey == "" {
+		return nil
+	}
+	posMs := int64(posSec * 1000)
+	if posMs < 0 {
+		posMs = 0
+	}
+	durMs := int64(durSec * 1000)
+	if durMs < 0 {
+		durMs = 0
+	}
+	q := url.Values{}
+	q.Set("ratingKey", realKey)
+	q.Set("key", "/library/metadata/"+realKey)
+	q.Set("identifier", "com.plexapp.plugins.library")
+	q.Set("state", state)
+	q.Set("time", strconv.FormatInt(posMs, 10))
+	q.Set("playbackTime", strconv.FormatInt(posMs, 10))
+	if durMs > 0 {
+		q.Set("duration", strconv.FormatInt(durMs, 10))
+	}
+	baseURL := strings.TrimRight(strings.TrimSpace(src.URL), "/")
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/:/timeline?"+q.Encode(), nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", model.UserAgent())
+	req.Header.Set("X-Plex-Token", effectiveToken(src))
+	req.Header.Set("X-Plex-Product", model.AppName)
+	req.Header.Set("X-Plex-Version", model.AppVersion)
+	req.Header.Set("X-Plex-Platform", model.PlatformLabel())
+	req.Header.Set("X-Plex-Device", model.PlatformLabel())
+	req.Header.Set("X-Plex-Client-Identifier", "anikino-desktop")
+	if strings.TrimSpace(playSessionID) != "" {
+		req.Header.Set("X-Plex-Session-Identifier", strings.TrimSpace(playSessionID))
+	}
+	resp, err := BuildHTTPClient(src).Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		return fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	return nil
+}
+
 func (c *Client) ReportPlaying(ctx context.Context, src model.MediaSource, key string, pos float64) error {
 	return c.reportPosition(ctx, src, key, pos, "playing")
 }
@@ -823,7 +875,10 @@ func (c *Client) getJSON(ctx context.Context, httpClient *http.Client, src model
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", model.UserAgent())
 	req.Header.Set("X-Plex-Token", effectiveToken(src))
-	req.Header.Set("X-Plex-Product", "AniKino")
+	req.Header.Set("X-Plex-Product", model.AppName)
+	req.Header.Set("X-Plex-Version", model.AppVersion)
+	req.Header.Set("X-Plex-Platform", model.PlatformLabel())
+	req.Header.Set("X-Plex-Device", model.PlatformLabel())
 	req.Header.Set("X-Plex-Client-Identifier", "anikino-desktop")
 
 	resp, err := httpClient.Do(req)
@@ -846,7 +901,10 @@ func (c *Client) doRequest(ctx context.Context, httpClient *http.Client, src mod
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", model.UserAgent())
 	req.Header.Set("X-Plex-Token", effectiveToken(src))
-	req.Header.Set("X-Plex-Product", "AniKino")
+	req.Header.Set("X-Plex-Product", model.AppName)
+	req.Header.Set("X-Plex-Version", model.AppVersion)
+	req.Header.Set("X-Plex-Platform", model.PlatformLabel())
+	req.Header.Set("X-Plex-Device", model.PlatformLabel())
 	req.Header.Set("X-Plex-Client-Identifier", "anikino-desktop")
 
 	resp, err := httpClient.Do(req)

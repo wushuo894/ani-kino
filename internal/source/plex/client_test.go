@@ -100,3 +100,25 @@ func TestProgressStatesAndErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestReportTimeline(t *testing.T) {
+	var gotPath, gotSession, gotState, gotKey, gotDur string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		gotSession = r.Header.Get("X-Plex-Session-Identifier")
+		gotState = r.URL.Query().Get("state")
+		gotKey = r.URL.Query().Get("ratingKey")
+		gotDur = r.URL.Query().Get("duration")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	c := NewClient(nil)
+	src := model.MediaSource{Type: model.SourcePlex, URL: srv.URL, Token: "test"}
+	if err := c.ReportTimeline(context.Background(), src, "42::1", "sess-1", 15, 1440, "playing"); err != nil {
+		t.Fatalf("ReportTimeline failed: %v", err)
+	}
+	if gotPath != "/:/timeline" || gotSession != "sess-1" || gotState != "playing" || gotKey != "42" || gotDur != "1440000" {
+		t.Fatalf("unexpected timeline request: path=%q session=%q state=%q key=%q dur=%q", gotPath, gotSession, gotState, gotKey, gotDur)
+	}
+}

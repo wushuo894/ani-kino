@@ -83,11 +83,11 @@ func (a *EmbyAdapter) SetPlayed(ctx context.Context, src model.MediaSource, item
 }
 
 func (a *EmbyAdapter) ReportProgress(ctx context.Context, src model.MediaSource, epID string, posSec, _ float64, _ bool) error {
-	return a.cli.ReportPlaybackProgress(ctx, src, epID, posSec)
+	return a.cli.ReportPlaybackProgress(ctx, src, epID, "", posSec, false)
 }
 
 func (a *EmbyAdapter) ReportStopped(ctx context.Context, src model.MediaSource, epID string, posSec, durSec float64, completed bool) error {
-	return a.cli.ReportPlaybackStopped(ctx, src, epID, posSec, durSec, completed)
+	return a.cli.ReportPlaybackStopped(ctx, src, epID, "", posSec, durSec, completed)
 }
 
 // PlexAdapter 适配 Plex 服务端（支持书架、搜索、观看记录与进度上报；收藏走本地存储）。
