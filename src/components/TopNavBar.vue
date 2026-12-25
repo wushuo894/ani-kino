@@ -257,8 +257,9 @@ onBeforeUnmount(() => window.removeEventListener('keydown', handleGlobalKeydown)
   grid-template-columns: 1fr auto 1fr;
   align-items: center;
   gap: 12px;
-  pointer-events: none;
+  pointer-events: auto;
   --app-region: drag;
+  -webkit-app-region: drag;
 }
 
 /* macOS 原生红绿灯位于 X=18..70，仅对左侧槽位避让，确保中间胶囊组相对整窗严格水平居中 */
@@ -267,9 +268,11 @@ onBeforeUnmount(() => window.removeEventListener('keydown', handleGlobalKeydown)
 }
 
 .nav-left,
+.nav-center,
 .nav-right {
   pointer-events: auto;
-  --app-region: no-drag;
+  --app-region: drag;
+  -webkit-app-region: drag;
 }
 
 .nav-center {
@@ -277,12 +280,14 @@ onBeforeUnmount(() => window.removeEventListener('keydown', handleGlobalKeydown)
   display: inline-flex;
   align-items: center;
   gap: 10px;
-  pointer-events: none;
 }
 
-.nav-center > * {
+.nav-left > *,
+.nav-center > *,
+.nav-right > * {
   pointer-events: auto;
   --app-region: no-drag;
+  -webkit-app-region: no-drag;
 }
 
 .nav-left {

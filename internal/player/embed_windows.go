@@ -20,21 +20,28 @@ import (
 var (
 	kernel32DLL = syscall.NewLazyDLL("kernel32.dll")
 	user32DLL   = syscall.NewLazyDLL("user32.dll")
+	gdi32DLL    = syscall.NewLazyDLL("gdi32.dll")
+	dwmapiDLL   = syscall.NewLazyDLL("dwmapi.dll")
 
-	procGetModuleHandleW = kernel32DLL.NewProc("GetModuleHandleW")
-	procRegisterClassExW = user32DLL.NewProc("RegisterClassExW")
-	procDefWindowProcW   = user32DLL.NewProc("DefWindowProcW")
-	procPeekMessageW     = user32DLL.NewProc("PeekMessageW")
-	procTranslateMessage = user32DLL.NewProc("TranslateMessage")
-	procDispatchMessageW = user32DLL.NewProc("DispatchMessageW")
-	procGetClientRect    = user32DLL.NewProc("GetClientRect")
-	procClientToScreen   = user32DLL.NewProc("ClientToScreen")
-	procIsIconic         = user32DLL.NewProc("IsIconic")
-	procIsWindowVisible  = user32DLL.NewProc("IsWindowVisible")
-	procCreateWindowExW  = user32DLL.NewProc("CreateWindowExW")
-	procDestroyWindow    = user32DLL.NewProc("DestroyWindow")
-	procSetWindowPos     = user32DLL.NewProc("SetWindowPos")
-	procShowWindow       = user32DLL.NewProc("ShowWindow")
+	procGetModuleHandleW      = kernel32DLL.NewProc("GetModuleHandleW")
+	procRegisterClassExW      = user32DLL.NewProc("RegisterClassExW")
+	procDefWindowProcW        = user32DLL.NewProc("DefWindowProcW")
+	procPeekMessageW          = user32DLL.NewProc("PeekMessageW")
+	procTranslateMessage      = user32DLL.NewProc("TranslateMessage")
+	procDispatchMessageW      = user32DLL.NewProc("DispatchMessageW")
+	procGetClientRect         = user32DLL.NewProc("GetClientRect")
+	procClientToScreen        = user32DLL.NewProc("ClientToScreen")
+	procIsIconic              = user32DLL.NewProc("IsIconic")
+	procIsZoomed              = user32DLL.NewProc("IsZoomed")
+	procIsWindowVisible       = user32DLL.NewProc("IsWindowVisible")
+	procCreateWindowExW       = user32DLL.NewProc("CreateWindowExW")
+	procDestroyWindow         = user32DLL.NewProc("DestroyWindow")
+	procSetWindowPos          = user32DLL.NewProc("SetWindowPos")
+	procShowWindow            = user32DLL.NewProc("ShowWindow")
+	procSetWindowRgn          = user32DLL.NewProc("SetWindowRgn")
+	procGetDpiForWindow       = user32DLL.NewProc("GetDpiForWindow")
+	procCreateRoundRectRgn    = gdi32DLL.NewProc("CreateRoundRectRgn")
+	procDwmSetWindowAttribute = dwmapiDLL.NewProc("DwmSetWindowAttribute")
 )
 
 const (
@@ -51,9 +58,56 @@ const (
 	swpNoZOrder     = 0x0004
 	swHide          = 0
 	swShowNA        = 8
-	pmRemove        = 0x0001
-	colorWindowText = 8
+	pmRemove                  = 0x0001
+	colorWindowText           = 8
+	dwmwaWindowCornerPref     = 33
+	dwmwcpRound               = 2
+	dwmwcpDoNotRound          = 1
 )
+
+// syncVideoCornerRadius 为底层视频宿主窗同步圆角：Win11 优先走 DWM 原生圆角，Win10 在非最大化时按 DPI 裁剪 10px 圆角区域。
+func syncVideoCornerRadius(videoHWND, parentHWND uintptr, w, h int32) {
+	if videoHWND == 0 || w <= 0 || h <= 0 {
+		return
+	}
+	zoomed, _, _ := procIsZoomed.Call(parentHWND)
+	isZoomed := zoomed != 0
+
+	// 优先尝试 Win11 原生 DWM 圆角；若成功（hr == 0）直接交由 DWM 管理，无需 GDI 裁剪
+	var pref uint32 = dwmwcpRound
+	if isZoomed {
+		pref = dwmwcpDoNotRound
+	}
+	if hr, _, _ := procDwmSetWindowAttribute.Call(
+		videoHWND,
+		dwmwaWindowCornerPref,
+		uintptr(unsafe.Pointer(&pref)),
+		unsafe.Sizeof(pref),
+	); hr == 0 {
+		return
+	}
+
+	// Windows 10 兜底：最大化时撤销圆角区域，常规窗口按 DPI 同步裁剪 10px 圆角与前端 CSS 对齐
+	if isZoomed {
+		_, _, _ = procSetWindowRgn.Call(videoHWND, 0, 1)
+		return
+	}
+	dpi := uintptr(96)
+	if procGetDpiForWindow.Find() == nil {
+		if v, _, _ := procGetDpiForWindow.Call(parentHWND); v > 0 {
+			dpi = v
+		}
+	}
+	diameter := int32((20 * dpi) / 96)
+	if diameter < 16 {
+		diameter = 16
+	}
+	rgn, _, _ := procCreateRoundRectRgn.Call(0, 0, uintptr(w+1), uintptr(h+1), uintptr(diameter), uintptr(diameter))
+	if rgn != 0 {
+		// SetWindowRgn 成功后系统接管 HRGN 生命周期，不可再手动 DeleteObject
+		_, _, _ = procSetWindowRgn.Call(videoHWND, rgn, 1)
+	}
+}
 
 type winRect struct {
 	Left, Top, Right, Bottom int32
@@ -218,6 +272,7 @@ func (s *embeddedSurface) hostLoop(readyCh chan<- error) {
 	if vis {
 		// 精准垫在透明主窗口 parentHWND 的正下方一层，透明 WebView2 控制栏直接浮在视频上方
 		_, _, _ = procSetWindowPos.Call(videoHWND, s.parentHWND, uintptr(x), uintptr(y), uintptr(w), uintptr(h), swpNoActivate|swpShowWindow)
+		syncVideoCornerRadius(videoHWND, s.parentHWND, w, h)
 	}
 	readyCh <- nil
 
@@ -226,6 +281,10 @@ func (s *embeddedSurface) hostLoop(readyCh chan<- error) {
 
 	lastX, lastY, lastW, lastH := x, y, w, h
 	lastVis := vis
+	lastZoomed := false
+	if z, _, _ := procIsZoomed.Call(s.parentHWND); z != 0 {
+		lastZoomed = true
+	}
 	syncCounter := 0
 	for {
 		select {
@@ -245,15 +304,24 @@ func (s *embeddedSurface) hostLoop(readyCh chan<- error) {
 				continue
 			}
 			syncCounter++
+			nZoomed := false
+			if z, _, _ := procIsZoomed.Call(s.parentHWND); z != 0 {
+				nZoomed = true
+			}
 			if !lastVis {
 				_, _, _ = procShowWindow.Call(videoHWND, swShowNA)
 				_, _, _ = procSetWindowPos.Call(videoHWND, s.parentHWND, uintptr(nx), uintptr(ny), uintptr(nw), uintptr(nh), swpNoActivate)
-				lastX, lastY, lastW, lastH, lastVis = nx, ny, nw, nh, true
+				syncVideoCornerRadius(videoHWND, s.parentHWND, nw, nh)
+				lastX, lastY, lastW, lastH, lastVis, lastZoomed = nx, ny, nw, nh, true, nZoomed
 				continue
 			}
-			if nx != lastX || ny != lastY || nw != lastW || nh != lastH || syncCounter%15 == 0 {
-				lastX, lastY, lastW, lastH = nx, ny, nw, nh
+			sizeOrZoomChanged := nw != lastW || nh != lastH || nZoomed != lastZoomed
+			if nx != lastX || ny != lastY || sizeOrZoomChanged || syncCounter%15 == 0 {
+				lastX, lastY, lastW, lastH, lastZoomed = nx, ny, nw, nh, nZoomed
 				_, _, _ = procSetWindowPos.Call(videoHWND, s.parentHWND, uintptr(nx), uintptr(ny), uintptr(nw), uintptr(nh), swpNoActivate)
+				if sizeOrZoomChanged {
+					syncVideoCornerRadius(videoHWND, s.parentHWND, nw, nh)
+				}
 			}
 		}
 	}

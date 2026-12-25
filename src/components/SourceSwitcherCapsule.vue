@@ -91,6 +91,7 @@ function handleAddSource() {
     placement="bottom-start"
     :show-arrow="false"
     :offset="8"
+    :style="{ padding: 0, background: 'transparent', boxShadow: 'none' }"
   >
     <template #trigger>
       <button
@@ -300,29 +301,48 @@ function handleAddSource() {
 }
 
 .source-popover {
+  position: relative;
   width: 236px;
   padding: 8px;
   border-radius: 16px;
-  backdrop-filter: blur(28px) saturate(165%);
-  -webkit-backdrop-filter: blur(28px) saturate(165%);
+  isolation: isolate;
   display: flex;
   flex-direction: column;
   gap: 2px;
   user-select: none;
 }
 
+/* 将毛玻璃与背景隔离在独立伪层并用 clip-path 精确裁圆角，根治 macOS WKWebView 四角直角模糊溢出 */
+.source-popover::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: 16px;
+  clip-path: inset(0 round 16px);
+  backdrop-filter: blur(28px) saturate(165%);
+  -webkit-backdrop-filter: blur(28px) saturate(165%);
+  pointer-events: none;
+}
+
 .source-popover.is-dark {
-  background: rgba(18, 23, 34, 0.78);
-  border: 1px solid rgba(255, 255, 255, 0.12);
   box-shadow: 0 18px 42px rgba(0, 0, 0, 0.45);
   color: #f1f5f9;
 }
 
+.source-popover.is-dark::before {
+  background: rgba(18, 23, 34, 0.8);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+
 .source-popover.is-light {
-  background: rgba(255, 255, 255, 0.84);
-  border: 1px solid rgba(15, 23, 42, 0.08);
   box-shadow: 0 16px 38px rgba(15, 23, 42, 0.12);
   color: #1e293b;
+}
+
+.source-popover.is-light::before {
+  background: rgba(255, 255, 255, 0.86);
+  border: 1px solid rgba(15, 23, 42, 0.08);
 }
 
 .pop-section-label {

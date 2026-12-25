@@ -1676,6 +1676,8 @@ function formatRelativeUpdate(ts: number): string {
 }
 
 .section-head {
+  position: relative;
+  z-index: 2;
   display: flex;
   align-items: baseline;
   justify-content: space-between;
@@ -1789,7 +1791,9 @@ function formatRelativeUpdate(ts: number): string {
   align-items: flex-start;
   gap: 14px;
   overflow-x: auto;
-  padding: 0 42px 4px;
+  padding: 24px 42px 20px;
+  margin-top: -24px;
+  margin-bottom: -16px;
   scrollbar-width: none;
 }
 

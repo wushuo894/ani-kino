@@ -74,10 +74,13 @@ body,
   -moz-osx-font-smoothing: grayscale;
 }
 
-/* 播放页模式：主窗口背景完全透明，透出底层无边框 mpv 视频画面 */
+/* 播放页模式与 Windows 10 圆角模式：主窗口外围背景保持透明 */
 html.player-transparent,
 html.player-transparent body,
-html.player-transparent #app {
+html.player-transparent #app,
+html.win10-rounded,
+html.win10-rounded body,
+html.win10-rounded #app {
   background: transparent !important;
 }
 

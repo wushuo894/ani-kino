@@ -87,7 +87,9 @@ onBeforeUnmount(() => {
   align-items: flex-start;
   gap: 14px;
   overflow-x: auto;
-  padding: 2px 42px 6px;
+  padding: 28px 42px 24px;
+  margin-top: -26px;
+  margin-bottom: -18px;
   scrollbar-width: none;
 }
 

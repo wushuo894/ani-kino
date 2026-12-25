@@ -134,6 +134,45 @@ const macImmersive = platformName === 'darwin'
 const winImmersive = platformName === 'win32'
 const immersiveWindow = macImmersive || winImmersive
 
+// Windows 10 缺少系统原生 DWM 圆角，前端在非最大化/非全屏时启用透明圆角窗口
+const isWin10 = ref(false)
+const isWinFullOrMax = ref(false)
+const win10Rounded = computed(() => winImmersive && isWin10.value && !isWinFullOrMax.value)
+
+function syncWinMaximizedState() {
+  if (!winImmersive) return
+  const full = !!document.fullscreenElement
+  const nearMax =
+    window.outerWidth >= window.screen.availWidth - 2 &&
+    window.outerHeight >= window.screen.availHeight - 2
+  isWinFullOrMax.value = full || nearMax
+}
+
+async function detectWindows10() {
+  if (!winImmersive) return
+  try {
+    const uaData = (navigator as any).userAgentData
+    if (uaData?.getHighEntropyValues) {
+      const info = await uaData.getHighEntropyValues(['platformVersion'])
+      const major = parseInt(String(info?.platformVersion || '').split('.')[0] || '0', 10)
+      // Chromium UA-CH 规范：Windows 11 platformVersion >= 13，Windows 10 为 1..10
+      isWin10.value = major > 0 && major < 13
+      return
+    }
+  } catch {
+    // 忽略高熵接口异常
+  }
+  isWin10.value = false
+}
+
+watch(
+  win10Rounded,
+  (val) => {
+    document.documentElement.classList.toggle('win10-rounded', val)
+  },
+  { immediate: true },
+)
+
 const activeTab = ref<NavTab>('home')
 const activeSourceId = ref('')
 const activeDetail = ref<{ sourceId: string; itemId: string; preview?: MediaItem } | null>(null)
@@ -838,6 +877,12 @@ async function handleDeepLinkAction(act: DeepLinkAction | null) {
 let stopDeepLinkListener: (() => void) | null = null
 
 onMounted(async () => {
+  if (winImmersive) {
+    detectWindows10()
+    syncWinMaximizedState()
+    window.addEventListener('resize', syncWinMaximizedState)
+    document.addEventListener('fullscreenchange', syncWinMaximizedState)
+  }
   stopDeepLinkListener = events.deeplink.on((act) => {
     void handleDeepLinkAction(act)
   })
@@ -858,6 +903,10 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  if (winImmersive) {
+    window.removeEventListener('resize', syncWinMaximizedState)
+    document.removeEventListener('fullscreenchange', syncWinMaximizedState)
+  }
   if (stopDeepLinkListener) {
     stopDeepLinkListener()
     stopDeepLinkListener = null
@@ -873,6 +922,7 @@ onBeforeUnmount(() => {
           class="app-shell"
           :class="{
             'immersive-window': immersiveWindow,
+            'win10-rounded': win10Rounded,
             'is-dark': isDark,
             'is-light': !isDark,
             'player-mode': !!activePlayer,
@@ -1041,6 +1091,18 @@ onBeforeUnmount(() => {
   height: 100vh;
   overflow: hidden;
   background-color: var(--bg-canvas);
+}
+
+.app-shell.win10-rounded {
+  border-radius: 10px;
+}
+
+.app-shell.win10-rounded.is-light:not(.player-mode) {
+  box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.14);
+}
+
+.app-shell.win10-rounded.is-dark:not(.player-mode) {
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.12);
 }
 
 .app-shell.player-mode {

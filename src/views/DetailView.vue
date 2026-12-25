@@ -1452,7 +1452,9 @@ async function openExternal(playerUrl: string) {
   display: flex;
   gap: 14px;
   overflow-x: auto;
-  padding-bottom: 8px;
+  padding-top: 8px;
+  padding-bottom: 12px;
+  margin-top: -8px;
 }
 
 .episodes-list.grid {
@@ -1813,7 +1815,9 @@ async function openExternal(playerUrl: string) {
   display: flex;
   gap: 14px;
   overflow-x: auto;
-  padding-bottom: 6px;
+  padding-top: 8px;
+  padding-bottom: 10px;
+  margin-top: -8px;
 }
 
 .actor-card {
