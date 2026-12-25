@@ -5,6 +5,7 @@ import { NButton, NDropdown, NIcon, NInput, NPopover, NSlider, NSwitch, useMessa
 import {
   ArrowBackOutline,
   CameraOutline,
+  ChatbubbleEllipses,
   ChatbubbleEllipsesOutline,
   CheckmarkOutline,
   ChevronDownOutline,
@@ -26,6 +27,8 @@ import {
   SearchOutline,
   SparklesOutline,
   SpeedometerOutline,
+  SwapVerticalOutline,
+  SyncOutline,
   TextOutline,
   VolumeHighOutline,
   VolumeMuteOutline,
@@ -97,6 +100,7 @@ const state = ref<PlayerPlaybackState>({
   danmakuLoaded: false,
   danmakuVisible: false,
   danmakuCount: 0,
+  danmakuStatus: 'idle',
   title: props.title,
   sourceId: props.sourceId,
   itemId: props.itemId,
@@ -123,7 +127,51 @@ const alwaysOnTop = ref(false)
 const danmakuOffset = ref(0)
 const danmakuKeyword = ref('')
 const danmakuSearching = ref(false)
+const danmakuApplying = ref(false)
+const danmakuApplyingKey = ref('')
 const danmakuResults = ref<DanmakuSearchEpisode[]>([])
+
+// 弹幕综合状态：区分 loading / on / off / empty 四态，方便按钮图标与面板直观反馈
+const danmakuBusy = computed(
+  () => danmakuApplying.value || (!state.value.danmakuLoaded && state.value.danmakuStatus === 'loading'),
+)
+const danmakuUiState = computed<'loading' | 'on' | 'off' | 'empty'>(() => {
+  if (danmakuBusy.value) return 'loading'
+  if (state.value.danmakuLoaded) return state.value.danmakuVisible ? 'on' : 'off'
+  return 'empty'
+})
+const danmakuBtnLabel = computed(() => {
+  switch (danmakuUiState.value) {
+    case 'loading':
+      return '加载中'
+    case 'on':
+      return '弹幕开'
+    case 'off':
+      return '弹幕关'
+    default:
+      return '无弹幕'
+  }
+})
+const danmakuBtnTitle = computed(() => {
+  if (danmakuUiState.value === 'loading') return '正在匹配并加载弹幕...'
+  if (danmakuUiState.value === 'on') {
+    return `弹幕已开启（${state.value.danmakuCount} 条） · 点击管理 (d 快速开关)`
+  }
+  if (danmakuUiState.value === 'off') {
+    return `弹幕已关闭（已加载 ${state.value.danmakuCount} 条） · 点击管理 (d 快速开关)`
+  }
+  if (state.value.danmakuStatus === 'empty') {
+    return '未自动匹配到弹幕 · 点击手动搜索或导入本地弹幕'
+  }
+  return '未加载弹幕 · 点击搜索或导入本地弹幕'
+})
+const danmakuBadgeText = computed(() => {
+  if (danmakuUiState.value === 'loading') return '正在匹配弹幕...'
+  if (danmakuUiState.value === 'on') return `已加载 ${state.value.danmakuCount} 条`
+  if (danmakuUiState.value === 'off') return `已关闭 · ${state.value.danmakuCount} 条`
+  if (state.value.danmakuStatus === 'empty') return '未自动匹配到弹幕'
+  return '未加载弹幕'
+})
 const hoveringControls = ref(false)
 const toastText = ref('')
 const holdingSpeed = ref(false)
@@ -364,6 +412,8 @@ const { start: startRightHold, stop: stopRightHold } = useTimeoutFn(
 )
 
 let inactivePollStreak = 0
+let lastDanmakuEpID = ''
+let lastDanmakuStatus = ''
 
 async function pollState() {
   try {
@@ -377,6 +427,20 @@ async function pollState() {
       return
     }
     inactivePollStreak = 0
+
+    // 同一集内追踪后台自动拉取弹幕的完成态，弹出直观轻提示
+    const curEpID = next.episodeId || props.episodeId
+    const nextDmStatus = next.danmakuStatus || (next.danmakuLoaded ? 'loaded' : 'idle')
+    if (curEpID && curEpID === lastDanmakuEpID && lastDanmakuStatus === 'loading' && !danmakuApplying.value) {
+      if (nextDmStatus === 'loaded' && next.danmakuCount > 0) {
+        showToast(`已自动加载弹幕（${next.danmakuCount} 条）`, 2000)
+      } else if (nextDmStatus === 'empty') {
+        showToast('未自动匹配到弹幕，可点击弹幕按钮手动搜索', 2200)
+      }
+    }
+    lastDanmakuEpID = curEpID
+    lastDanmakuStatus = nextDmStatus
+
     state.value = next
     if ('mediaSession' in navigator) {
       navigator.mediaSession.playbackState = next.paused ? 'paused' : 'playing'
@@ -584,17 +648,22 @@ async function handleLoadLocalSubtitle() {
 }
 
 async function handleLoadLocalDanmaku() {
+  if (danmakuApplying.value) return
+  danmakuApplying.value = true
   try {
     const cnt = await Backend.playerLoadLocalDanmaku()
     if (cnt > 0) {
       state.value.danmakuLoaded = true
       state.value.danmakuVisible = true
       state.value.danmakuCount = cnt
+      state.value.danmakuStatus = 'loaded'
       danmakuOffset.value = 0
       showToast(`已加载本地弹幕（${cnt} 条）`, 1800)
     }
   } catch (err: any) {
     showToast(err?.message || '加载本地弹幕失败', 1600)
+  } finally {
+    danmakuApplying.value = false
   }
 }
 
@@ -607,6 +676,8 @@ interface DanmakuAnimeGroup {
 
 const expandedDanmakuGroups = ref<Record<string, boolean>>({})
 const selectedDanmakuKey = ref('')
+// 弹幕分集列表是否倒序展示（方便长篇番剧快速定位最新集）
+const danmakuReverseOrder = ref(false)
 
 // 按番剧标题 + 来源分组，消除每行重复番名前缀
 const danmakuGroups = computed<DanmakuAnimeGroup[]>(() => {
@@ -626,8 +697,18 @@ const danmakuGroups = computed<DanmakuAnimeGroup[]>(() => {
     }
     grp.episodes.push(ep)
   }
-  return Array.from(map.values())
+  const groups = Array.from(map.values())
+  if (danmakuReverseOrder.value) {
+    for (const grp of groups) {
+      grp.episodes.reverse()
+    }
+  }
+  return groups
 })
+
+function toggleDanmakuOrder() {
+  danmakuReverseOrder.value = !danmakuReverseOrder.value
+}
 
 function toggleDanmakuGroup(key: string) {
   expandedDanmakuGroups.value = {
@@ -662,16 +743,24 @@ async function handleSearchDanmaku() {
 }
 
 async function handlePickRemoteDanmaku(ep: DanmakuSearchEpisode) {
+  if (danmakuApplying.value) return
+  const key = `${ep.sourceUrl}:${ep.episodeId}`
+  danmakuApplying.value = true
+  danmakuApplyingKey.value = key
   try {
     const cnt = await Backend.playerApplyRemoteDanmaku(ep.sourceUrl, ep.apiKey || '', ep.episodeId)
-    selectedDanmakuKey.value = `${ep.sourceUrl}:${ep.episodeId}`
+    selectedDanmakuKey.value = key
     state.value.danmakuLoaded = cnt > 0
     state.value.danmakuVisible = cnt > 0
     state.value.danmakuCount = cnt
+    state.value.danmakuStatus = cnt > 0 ? 'loaded' : 'empty'
     danmakuOffset.value = 0
     showToast(cnt > 0 ? `已切换弹幕（${cnt} 条）` : '该分集暂无弹幕', 1600)
   } catch (err: any) {
     showToast(err?.message || '加载弹幕失败', 1600)
+  } finally {
+    danmakuApplying.value = false
+    danmakuApplyingKey.value = ''
   }
 }
 
@@ -1521,23 +1610,64 @@ onBeforeUnmount(() => {
             <template #trigger>
               <button
                 type="button"
-                class="ctrl-pill-btn"
-                :class="{ accent: state.danmakuLoaded && state.danmakuVisible }"
-                title="弹幕控制与搜索 (d 快速开关)"
+                class="ctrl-pill-btn dm-trigger-btn"
+                :class="{
+                  accent: danmakuUiState === 'on',
+                  'dm-loading': danmakuUiState === 'loading',
+                  'dm-empty': danmakuUiState === 'empty',
+                  'dm-missed': danmakuUiState === 'empty' && state.danmakuStatus === 'empty',
+                }"
+                :title="danmakuBtnTitle"
               >
-                <NIcon :size="14"><ChatbubbleEllipsesOutline /></NIcon>
-                <span class="btn-label">{{ state.danmakuLoaded && state.danmakuVisible ? '弹幕开' : '弹幕' }}</span>
+                <span class="dm-icon-wrap">
+                  <NIcon v-if="danmakuUiState === 'loading'" :size="14" class="dm-spin">
+                    <SyncOutline />
+                  </NIcon>
+                  <NIcon v-else-if="danmakuUiState === 'on'" :size="14">
+                    <ChatbubbleEllipses />
+                  </NIcon>
+                  <NIcon v-else-if="danmakuUiState === 'off'" :size="14">
+                    <ChatbubbleEllipsesOutline />
+                  </NIcon>
+                  <!-- 未加载到弹幕：带斜杠的气泡图标，与已加载态形成一眼可辨的差异 -->
+                  <svg
+                    v-else
+                    class="dm-slash-svg"
+                    width="15"
+                    height="15"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.9"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z" opacity="0.72" />
+                    <line x1="3.5" y1="3.5" x2="20.5" y2="20.5" />
+                  </svg>
+                  <span v-if="danmakuUiState === 'empty' && state.danmakuStatus === 'empty'" class="dm-miss-dot" />
+                </span>
+                <span class="btn-label">{{ danmakuBtnLabel }}</span>
               </button>
             </template>
 
             <div class="quality-popover sub-popover danmaku-popover">
               <div class="qp-row">
-                <span class="qp-head" style="border: none; padding: 0">
-                  弹幕{{ state.danmakuCount > 0 ? `（${state.danmakuCount} 条）` : '' }}
-                </span>
+                <div class="dm-head-info">
+                  <span class="qp-head" style="border: none; padding: 0">弹幕</span>
+                  <span class="dm-status-badge" :class="`state-${danmakuUiState}`">
+                    <NIcon v-if="danmakuUiState === 'loading'" :size="11" class="dm-spin">
+                      <SyncOutline />
+                    </NIcon>
+                    <span v-else class="dm-status-dot" />
+                    <span>{{ danmakuBadgeText }}</span>
+                  </span>
+                </div>
                 <NSwitch
                   size="small"
-                  :disabled="!state.danmakuLoaded"
+                  :loading="danmakuBusy"
+                  :disabled="!state.danmakuLoaded || danmakuBusy"
                   :value="state.danmakuVisible"
                   @update:value="handleToggleDanmaku"
                 />
@@ -1568,11 +1698,14 @@ onBeforeUnmount(() => {
 
               <div v-if="danmakuGroups.length > 0" class="dm-group-list">
                 <div v-for="grp in danmakuGroups" :key="grp.key" class="dm-group">
-                  <button
-                    type="button"
+                  <div
+                    role="button"
+                    tabindex="0"
                     class="dm-group-head"
                     :class="{ expanded: !!expandedDanmakuGroups[grp.key] }"
                     @click="toggleDanmakuGroup(grp.key)"
+                    @keydown.enter.prevent="toggleDanmakuGroup(grp.key)"
+                    @keydown.space.prevent="toggleDanmakuGroup(grp.key)"
                   >
                     <div class="dm-group-title-wrap">
                       <span class="dm-group-title">{{ grp.animeTitle }}</span>
@@ -1581,8 +1714,21 @@ onBeforeUnmount(() => {
                         <span class="dm-count-text">{{ grp.episodes.length }} 集</span>
                       </span>
                     </div>
-                    <NIcon :size="14" class="dm-group-chevron"><ChevronDownOutline /></NIcon>
-                  </button>
+                    <div class="dm-group-actions">
+                      <button
+                        v-if="grp.episodes.length > 1"
+                        type="button"
+                        class="dm-sort-btn"
+                        :class="{ active: danmakuReverseOrder }"
+                        :title="danmakuReverseOrder ? '当前倒序，点击切换为正序' : '切换为倒序'"
+                        @click.stop="toggleDanmakuOrder"
+                      >
+                        <NIcon :size="12"><SwapVerticalOutline /></NIcon>
+                        <span>{{ danmakuReverseOrder ? '倒序' : '正序' }}</span>
+                      </button>
+                      <NIcon :size="14" class="dm-group-chevron"><ChevronDownOutline /></NIcon>
+                    </div>
+                  </div>
 
                   <div v-if="expandedDanmakuGroups[grp.key]" class="dm-group-eps">
                     <button
@@ -1590,11 +1736,19 @@ onBeforeUnmount(() => {
                       :key="ep.sourceUrl + ':' + ep.episodeId"
                       type="button"
                       class="dm-ep-btn"
-                      :class="{ active: selectedDanmakuKey === ep.sourceUrl + ':' + ep.episodeId }"
+                      :class="{
+                        active: selectedDanmakuKey === ep.sourceUrl + ':' + ep.episodeId,
+                        loading: danmakuApplyingKey === ep.sourceUrl + ':' + ep.episodeId,
+                      }"
+                      :disabled="danmakuApplying"
                       :title="`${ep.animeTitle} · ${ep.episodeTitle}`"
                       @click="handlePickRemoteDanmaku(ep)"
                     >
-                      {{ ep.episodeTitle || `第 ${ep.episodeId} 集` }}
+                      {{
+                        danmakuApplyingKey === ep.sourceUrl + ':' + ep.episodeId
+                          ? '加载中...'
+                          : ep.episodeTitle || `第 ${ep.episodeId} 集`
+                      }}
                     </button>
                   </div>
                 </div>
@@ -2194,6 +2348,106 @@ onBeforeUnmount(() => {
   font-weight: 600;
 }
 
+.dm-icon-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.dm-slash-svg {
+  display: block;
+}
+
+.dm-miss-dot {
+  position: absolute;
+  top: -2px;
+  right: -3px;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: #f59e0b;
+  box-shadow: 0 0 0 1.5px rgba(15, 20, 30, 0.85);
+}
+
+.ctrl-pill-btn.dm-empty {
+  color: rgba(226, 232, 240, 0.54);
+  border-color: rgba(255, 255, 255, 0.1);
+  border-style: dashed;
+  background: rgba(15, 20, 30, 0.42);
+}
+
+.ctrl-pill-btn.dm-empty:hover {
+  color: rgba(248, 250, 252, 0.9);
+  border-style: solid;
+}
+
+.ctrl-pill-btn.dm-loading {
+  border-color: rgba(129, 140, 248, 0.42);
+  color: #c7d2fe;
+}
+
+@keyframes dm-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.dm-spin {
+  animation: dm-spin 1s linear infinite;
+}
+
+.dm-head-info {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.dm-status-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.3;
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(226, 232, 240, 0.78);
+}
+
+.dm-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: currentColor;
+  flex-shrink: 0;
+}
+
+.dm-status-badge.state-on {
+  background: rgba(129, 140, 248, 0.22);
+  color: #c7d2fe;
+}
+
+.dm-status-badge.state-loading {
+  background: rgba(129, 140, 248, 0.18);
+  color: #a5b4fc;
+}
+
+.dm-status-badge.state-off {
+  background: rgba(148, 163, 184, 0.16);
+  color: rgba(226, 232, 240, 0.76);
+}
+
+.dm-status-badge.state-empty {
+  background: rgba(245, 158, 11, 0.14);
+  color: #fcd34d;
+}
+
 /* 右侧选集毛玻璃抽屉 */
 .episode-drawer {
   position: absolute;
@@ -2450,9 +2704,44 @@ onBeforeUnmount(() => {
   color: #94a3b8;
 }
 
+.dm-group-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.dm-sort-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.05);
+  color: #cbd5e1;
+  font-size: 11px;
+  line-height: 1.4;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.dm-sort-btn:hover {
+  background: rgba(255, 255, 255, 0.12);
+  border-color: rgba(255, 255, 255, 0.22);
+  color: #ffffff;
+}
+
+.dm-sort-btn.active {
+  background: rgba(129, 140, 248, 0.22);
+  border-color: rgba(129, 140, 248, 0.45);
+  color: #c7d2fe;
+}
+
 .dm-group-chevron {
   flex-shrink: 0;
-  margin-top: 2px;
   color: #94a3b8;
   transform: rotate(-90deg);
   transition: transform 0.16s ease, color 0.16s ease;
@@ -2500,6 +2789,16 @@ onBeforeUnmount(() => {
   background: rgba(79, 70, 229, 0.35);
   color: #ffffff;
   font-weight: 600;
+}
+
+.dm-ep-btn.loading {
+  background: rgba(129, 140, 248, 0.22);
+  color: #c7d2fe;
+}
+
+.dm-ep-btn:disabled {
+  opacity: 0.65;
+  cursor: wait;
 }
 
 .qp-divider {

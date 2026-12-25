@@ -110,6 +110,7 @@ type Manager struct {
 	danmakuTrackID   int
 	danmakuVisible   bool
 	danmakuCount     int
+	danmakuStatus    string
 	currentMarkers   []model.EpisodeMarker
 	secondarySubID   int
 	seekStepSec      int
@@ -468,6 +469,11 @@ func (m *Manager) Play(req PlayRequest) error {
 	m.danmakuTrackID = 0
 	m.danmakuVisible = false
 	m.danmakuCount = 0
+	if strings.TrimSpace(req.DanmakuASSPath) != "" {
+		m.danmakuStatus = "loading"
+	} else {
+		m.danmakuStatus = "idle"
+	}
 	m.currentMarkers = append([]model.EpisodeMarker(nil), req.Markers...)
 	m.secondarySubID = 0
 	m.seekStepSec = clampInt(req.Settings.SeekStepSec, 1, 60)
@@ -950,6 +956,7 @@ func (m *Manager) GetPlaybackState() model.PlayerPlaybackState {
 		DanmakuLoaded:    m.danmakuTrackID > 0,
 		DanmakuVisible:   m.danmakuTrackID > 0 && m.danmakuVisible,
 		DanmakuCount:     m.danmakuCount,
+		DanmakuStatus:    m.danmakuStatus,
 		SourceID:         m.currentSourceID,
 		ItemID:           m.currentItemID,
 		EpisodeID:        m.currentEpisodeID,
@@ -1189,6 +1196,16 @@ func (m *Manager) SetMarkers(episodeID string, markers []model.EpisodeMarker) {
 	}
 }
 
+// SetDanmakuStatus 更新当前播放分集的弹幕加载状态（idle / loading / loaded / empty）。
+func (m *Manager) SetDanmakuStatus(episodeID, status string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.playing || m.currentEpisodeID != episodeID {
+		return
+	}
+	m.danmakuStatus = status
+}
+
 // AttachDanmakuASSForEpisode 在后台异步拉取在线弹幕或手动换源完成后，将其挂载到副字幕轨（secondary-sid），与主字幕和平共存。
 func (m *Manager) AttachDanmakuASSForEpisode(episodeID, assPath string, count int, visible bool) error {
 	if strings.TrimSpace(assPath) == "" {
@@ -1354,6 +1371,11 @@ func (m *Manager) mountDanmakuTrackLocked(api *libmpvAPI, ctx uintptr, assPath s
 	m.danmakuTrackID = trackID
 	m.danmakuVisible = visible
 	m.danmakuCount = count
+	if count > 0 {
+		m.danmakuStatus = "loaded"
+	} else {
+		m.danmakuStatus = "empty"
+	}
 	m.mu.Unlock()
 }
 

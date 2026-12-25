@@ -2049,6 +2049,7 @@ func (a *App) playEpisode(seq uint64, sourceID, itemID, episodeID, presetID stri
 				}
 				epIDCopy := ep.ID
 				dmOpts := buildDanmakuOptions(cfg, 0)
+				a.player.SetDanmakuStatus(epIDCopy, "loading")
 				go func() {
 					for _, src := range apiSources {
 						ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
@@ -2060,6 +2061,7 @@ func (a *App) playEpisode(seq uint64, sourceID, itemID, episodeID, presetID stri
 							return
 						}
 					}
+					a.player.SetDanmakuStatus(epIDCopy, "empty")
 				}()
 			}
 		}

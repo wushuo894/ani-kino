@@ -614,6 +614,7 @@ type PlayerPlaybackState struct {
 	DanmakuLoaded    bool            `json:"danmakuLoaded"`
 	DanmakuVisible   bool            `json:"danmakuVisible"`
 	DanmakuCount     int             `json:"danmakuCount"`
+	DanmakuStatus    string          `json:"danmakuStatus"` // "idle" | "loading" | "loaded" | "empty"
 	Title            string          `json:"title"`
 	SourceID      string          `json:"sourceId"`
 	ItemID        string          `json:"itemId"`

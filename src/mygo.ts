@@ -485,6 +485,8 @@ export interface PlayerPlaybackState {
   danmakuLoaded: boolean;
   danmakuVisible: boolean;
   danmakuCount: number;
+  /** "idle" | "loading" | "loaded" | "empty" */
+  danmakuStatus: string;
   title: string;
   sourceId: string;
   itemId: string;
