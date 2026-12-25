@@ -75,19 +75,39 @@ type seasonNFO struct {
 	SeasonNumber string `xml:"seasonnumber"`
 }
 
-// ScanResult 保存一次本地目录扫描的完整产出。
-type ScanResult struct {
-	Items    []model.MediaItem
-	Episodes map[string][]model.EpisodeItem
-	Scanned  int
+// ScrapeHint 保存待在线刮削条目的清洗后搜索线索。
+type ScrapeHint struct {
+	CleanTitle string
+	HintYear   int
+	HintTMDBID int
+	HintIMDbID string
+	HasNFO     bool
 }
 
-// ScanDirs 扫描本地播放源配置的所有根目录。
-// 遵循约定：不做按目录划分分类；无 .nfo 的未刮削目录/文件直接跳过。
+// ScanOptions 控制本地目录扫描行为。
+type ScanOptions struct {
+	IncludeUnscraped bool // 是否将无 .nfo 的本地视频/目录纳入结果供在线刮削
+}
+
+// ScanResult 保存一次本地目录扫描的完整产出。
+type ScanResult struct {
+	Items       []model.MediaItem
+	Episodes    map[string][]model.EpisodeItem
+	ScrapeHints map[string]ScrapeHint
+	Scanned     int
+}
+
+// ScanDirs 扫描本地播放源配置的所有根目录（默认仅扫描已有 NFO 的已刮削目录）。
 func ScanDirs(sourceID string, rootDirs []string, onProgress func(scanned, items, episodes int, msg string)) (*ScanResult, error) {
+	return ScanDirsWithOptions(sourceID, rootDirs, ScanOptions{}, onProgress)
+}
+
+// ScanDirsWithOptions 扫描本地播放源配置的所有根目录；当 IncludeUnscraped=true 时支持透明穿透任意多层分组目录（如 A/阿凡达、2021/阿凡达）并识别无 NFO 作品供在线刮削。
+func ScanDirsWithOptions(sourceID string, rootDirs []string, opts ScanOptions, onProgress func(scanned, items, episodes int, msg string)) (*ScanResult, error) {
 	res := &ScanResult{
-		Items:    make([]model.MediaItem, 0),
-		Episodes: make(map[string][]model.EpisodeItem),
+		Items:       make([]model.MediaItem, 0),
+		Episodes:    make(map[string][]model.EpisodeItem),
+		ScrapeHints: make(map[string]ScrapeHint),
 	}
 	visitedMediaDirs := map[string]bool{}
 	totalEps := 0
@@ -133,7 +153,8 @@ func ScanDirs(sourceID string, rootDirs []string, onProgress func(scanned, items
 				return nil
 			}
 			name := d.Name()
-			if strings.HasPrefix(name, ".") || name == "@eaDir" || name == "#recycle" {
+			if strings.HasPrefix(name, ".") || name == "@eaDir" || name == "#recycle" ||
+				strings.EqualFold(name, "subs") || strings.EqualFold(name, "subtitles") || name == "字幕" {
 				return filepath.SkipDir
 			}
 			res.Scanned++
@@ -151,8 +172,11 @@ func ScanDirs(sourceID string, rootDirs []string, onProgress func(scanned, items
 					return err
 				}
 				if item != nil && len(eps) > 0 {
+					item.ScrapeStatus = "nfo"
+					item.Fingerprint = computeItemFingerprint(eps)
 					res.Items = append(res.Items, *item)
 					res.Episodes[item.ID] = eps
+					res.ScrapeHints[item.ID] = ScrapeHint{CleanTitle: item.Title, HintYear: item.Year, HasNFO: true}
 					totalEps += len(eps)
 					if onProgress != nil {
 						onProgress(res.Scanned, len(res.Items), totalEps, "正在扫描："+item.Title)
@@ -169,13 +193,44 @@ func ScanDirs(sourceID string, rootDirs []string, onProgress func(scanned, items
 				}
 				if item != nil && len(eps) > 0 {
 					visitedMediaDirs[path] = true
+					item.ScrapeStatus = "nfo"
+					item.Fingerprint = computeItemFingerprint(eps)
 					res.Items = append(res.Items, *item)
 					res.Episodes[item.ID] = eps
+					res.ScrapeHints[item.ID] = ScrapeHint{CleanTitle: item.Title, HintYear: item.Year, HasNFO: true}
 					totalEps += len(eps)
 					if onProgress != nil {
 						onProgress(res.Scanned, len(res.Items), totalEps, "正在扫描："+item.Title)
 					}
 					return filepath.SkipDir
+				}
+			}
+
+			// 3. 当开启在线刮削时，对无 NFO 目录执行容器透明穿透与电影/剧集边界识别
+			if opts.IncludeUnscraped && !visitedMediaDirs[path] {
+				unItems, unEps, unHints, skipDir, err := parseUnscrapedDir(sourceID, path)
+				if err != nil {
+					return err
+				}
+				if len(unItems) > 0 {
+					if skipDir {
+						visitedMediaDirs[path] = true
+					}
+					for _, it := range unItems {
+						eps := unEps[it.ID]
+						res.Items = append(res.Items, it)
+						res.Episodes[it.ID] = eps
+						if h, ok := unHints[it.ID]; ok {
+							res.ScrapeHints[it.ID] = h
+						}
+						totalEps += len(eps)
+						if onProgress != nil {
+							onProgress(res.Scanned, len(res.Items), totalEps, "正在识别："+it.Title)
+						}
+					}
+					if skipDir {
+						return filepath.SkipDir
+					}
 				}
 			}
 			return nil
@@ -392,7 +447,7 @@ func parseMovieDir(sourceID, dirPath string) (*model.MediaItem, []model.EpisodeI
 			ThumbPath:    findThumb(dirPath, base),
 			VersionLabel: detectVersionLabel(v.Name()),
 			DanmakuPath:  findDanmakuXML(dirPath, base),
-			Subtitles:    findSidecarSubtitles(dirPath, base),
+			Subtitles:    FindSidecarSubtitlesEnhanced(dirPath, base, 1, 1, false),
 			LastModify:   info.ModTime().UnixMilli(),
 		})
 	}
@@ -476,7 +531,7 @@ func buildEpisode(itemID, seriesDir, videoPath string, info fs.FileInfo, seasonT
 		ThumbPath:    findThumb(dir, base),
 		VersionLabel: detectVersionLabel(fileName),
 		DanmakuPath:  findDanmakuXML(dir, base),
-		Subtitles:    findSidecarSubtitles(dir, base),
+		Subtitles:    FindSidecarSubtitlesEnhanced(dir, base, season, episode, true),
 		LastModify:   info.ModTime().UnixMilli(),
 	}
 }

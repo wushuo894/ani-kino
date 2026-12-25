@@ -1,0 +1,797 @@
+package scraper
+
+import (
+	"context"
+	"crypto/sha1"
+	"encoding/hex"
+	"encoding/json"
+	"encoding/xml"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/wushuo894/ani-kino/internal/model"
+	"github.com/wushuo894/ani-kino/internal/netproxy"
+)
+
+const (
+	defaultTMDBAPIBase   = "https://api.themoviedb.org/3"
+	defaultTMDBImageBase = "https://image.tmdb.org/t/p"
+)
+
+// Config 描述 TMDB 刮削客户端运行参数。
+type Config struct {
+	APIKey    string
+	Language  string
+	ProxyURL  string
+	CacheDir  string
+	WriteNFO  bool
+	Threads   int
+	APIBase   string // 留空使用官方地址（供单元测试注入 mock server）
+	ImageBase string
+}
+
+// Client 封装 TMDB v3/v4 API 搜索、详情拉取、图片缓存与多线程批量刮削。
+type Client struct {
+	apiKey    string
+	language  string
+	cacheDir  string
+	writeNFO  bool
+	apiBase   string
+	imageBase string
+	http      *http.Client
+
+	rateMu      sync.Mutex
+	lastReqTime time.Time
+}
+
+// NewClient 创建 TMDB 刮削客户端。
+func NewClient(cfg Config) *Client {
+	lang := strings.TrimSpace(cfg.Language)
+	if lang == "" {
+		lang = "zh-CN"
+	}
+	apiBase := strings.TrimRight(strings.TrimSpace(cfg.APIBase), "/")
+	if apiBase == "" {
+		apiBase = defaultTMDBAPIBase
+	}
+	imgBase := strings.TrimRight(strings.TrimSpace(cfg.ImageBase), "/")
+	if imgBase == "" {
+		imgBase = defaultTMDBImageBase
+	}
+	tr := &http.Transport{
+		Proxy:               netproxy.ProxyFunc(cfg.ProxyURL),
+		MaxIdleConns:        32,
+		MaxIdleConnsPerHost: 16,
+		IdleConnTimeout:     60 * time.Second,
+	}
+	return &Client{
+		apiKey:    strings.TrimSpace(cfg.APIKey),
+		language:  lang,
+		cacheDir:  cfg.CacheDir,
+		writeNFO:  cfg.WriteNFO,
+		apiBase:   apiBase,
+		imageBase: imgBase,
+		http: &http.Client{
+			Transport: tr,
+			Timeout:   20 * time.Second,
+		},
+	}
+}
+
+// ClampThreads 将用户配置的并发线程数安全限制在 1..16（默认 4）。
+func ClampThreads(n int) int {
+	if n <= 0 {
+		return 4
+	}
+	if n > 16 {
+		return 16
+	}
+	return n
+}
+
+func (c *Client) throttle() {
+	c.rateMu.Lock()
+	defer c.rateMu.Unlock()
+	// 轻量间隔 80ms（约 12 req/s，远低于 TMDB ~40 req/s 上限，同时允许并发下载图片与处理数据）
+	if wait := 80*time.Millisecond - time.Since(c.lastReqTime); wait > 0 {
+		time.Sleep(wait)
+	}
+	c.lastReqTime = time.Now()
+}
+
+func (c *Client) getJSON(ctx context.Context, reqPath string, query url.Values, out any) error {
+	if c.apiKey == "" {
+		return errors.New("未配置 TMDB API Key")
+	}
+	c.throttle()
+
+	if query == nil {
+		query = url.Values{}
+	}
+	if query.Get("language") == "" {
+		query.Set("language", c.language)
+	}
+	isBearer := strings.HasPrefix(c.apiKey, "eyJ") || len(c.apiKey) > 64
+	if !isBearer {
+		query.Set("api_key", c.apiKey)
+	}
+
+	fullURL := c.apiBase + reqPath
+	if encoded := query.Encode(); encoded != "" {
+		fullURL += "?" + encoded
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fullURL, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", model.UserAgent())
+	if isBearer {
+		req.Header.Set("Authorization", "Bearer "+c.apiKey)
+	}
+
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusUnauthorized {
+		return errors.New("TMDB API Key 无效或已过期")
+	}
+	if resp.StatusCode == http.StatusTooManyRequests {
+		return errors.New("TMDB 请求过于频繁，请适当调低刮削并发线程数")
+	}
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("TMDB 接口返回状态码 %d", resp.StatusCode)
+	}
+	return json.NewDecoder(resp.Body).Decode(out)
+}
+
+// SearchMedia 在 TMDB 搜索电影或剧集并返回按匹配度排序的候选列表。
+func (c *Client) SearchMedia(ctx context.Context, query, mediaType string, year int) ([]model.TMDBSearchResult, error) {
+	q := strings.TrimSpace(query)
+	if q == "" {
+		return nil, nil
+	}
+	isTV := mediaType == "series" || mediaType == "tv"
+	endpoint := "/search/movie"
+	params := url.Values{"query": {q}, "include_adult": {"false"}}
+	if isTV {
+		endpoint = "/search/tv"
+		if year > 0 {
+			params.Set("first_air_date_year", strconv.Itoa(year))
+		}
+	} else if year > 0 {
+		params.Set("year", strconv.Itoa(year))
+	}
+
+	var payload struct {
+		Results []struct {
+			ID            int     `json:"id"`
+			Title         string  `json:"title"`
+			OriginalTitle string  `json:"original_title"`
+			Name          string  `json:"name"`
+			OriginalName  string  `json:"original_name"`
+			Overview      string  `json:"overview"`
+			ReleaseDate   string  `json:"release_date"`
+			FirstAirDate  string  `json:"first_air_date"`
+			VoteAverage   float64 `json:"vote_average"`
+			Popularity    float64 `json:"popularity"`
+			PosterPath    string  `json:"poster_path"`
+		} `json:"results"`
+	}
+	if err := c.getJSON(ctx, endpoint, params, &payload); err != nil {
+		return nil, err
+	}
+	// 若带年份没搜到，去掉年份放宽重试一次（兼容「归档年 != 上映年」或跨年首播）
+	if len(payload.Results) == 0 && year > 0 {
+		params.Del("year")
+		params.Del("first_air_date_year")
+		if err := c.getJSON(ctx, endpoint, params, &payload); err != nil {
+			return nil, err
+		}
+	}
+
+	type scored struct {
+		res   model.TMDBSearchResult
+		score float64
+	}
+	lowQ := strings.ToLower(q)
+	list := make([]scored, 0, len(payload.Results))
+	for _, r := range payload.Results {
+		title := firstNonEmpty(r.Title, r.Name)
+		orig := firstNonEmpty(r.OriginalTitle, r.OriginalName)
+		date := firstNonEmpty(r.ReleaseDate, r.FirstAirDate)
+		yr := parseYearPrefix(date)
+		posterURL := ""
+		if r.PosterPath != "" {
+			posterURL = c.imageBase + "/w342" + r.PosterPath
+		}
+		mType := "movie"
+		if isTV {
+			mType = "series"
+		}
+		sc := math.Min(r.Popularity, 200) * 0.1
+		if strings.EqualFold(title, lowQ) || strings.EqualFold(orig, lowQ) {
+			sc += 100
+		} else if strings.Contains(strings.ToLower(title), lowQ) || strings.Contains(strings.ToLower(orig), lowQ) {
+			sc += 45
+		}
+		if year > 0 && yr > 0 {
+			diff := yr - year
+			if diff < 0 {
+				diff = -diff
+			}
+			if diff == 0 {
+				sc += 40
+			} else if diff == 1 {
+				sc += 15
+			}
+		}
+		list = append(list, scored{
+			res: model.TMDBSearchResult{
+				TMDBID:        r.ID,
+				MediaType:     mType,
+				Title:         title,
+				OriginalTitle: orig,
+				Year:          yr,
+				Premiered:     date,
+				Overview:      strings.TrimSpace(r.Overview),
+				Rating:        math.Round(r.VoteAverage*10) / 10,
+				PosterURL:     posterURL,
+			},
+			score: sc,
+		})
+	}
+	sort.SliceStable(list, func(i, j int) bool {
+		return list[i].score > list[j].score
+	})
+	out := make([]model.TMDBSearchResult, 0, len(list))
+	for _, item := range list {
+		out = append(out, item.res)
+		if len(out) >= 12 {
+			break
+		}
+	}
+	return out, nil
+}
+
+// FindByIMDb 通过 IMDb ID 精准反查 TMDB ID 与媒体类型。
+func (c *Client) FindByIMDb(ctx context.Context, imdbID string) (tmdbID int, mediaType string, err error) {
+	id := strings.TrimSpace(imdbID)
+	if id == "" {
+		return 0, "", nil
+	}
+	var payload struct {
+		MovieResults []struct {
+			ID int `json:"id"`
+		} `json:"movie_results"`
+		TVResults []struct {
+			ID int `json:"id"`
+		} `json:"tv_results"`
+	}
+	params := url.Values{"external_source": {"imdb_id"}}
+	if err := c.getJSON(ctx, "/find/"+url.PathEscape(id), params, &payload); err != nil {
+		return 0, "", err
+	}
+	if len(payload.MovieResults) > 0 {
+		return payload.MovieResults[0].ID, "movie", nil
+	}
+	if len(payload.TVResults) > 0 {
+		return payload.TVResults[0].ID, "series", nil
+	}
+	return 0, "", nil
+}
+
+// ScrapeTask 描述单个待刮削条目（支持自动识别与手动指定 TMDB ID）。
+type ScrapeTask struct {
+	Item       model.MediaItem
+	Episodes   []model.EpisodeItem
+	CleanTitle string
+	HintYear   int
+	HintTMDBID int
+	HintIMDbID string
+	ForceType  string // 可选：movie | series（手动识别时强制指定）
+	LockResult bool   // 手动识别时置为 true，避免后续自动扫描覆盖
+}
+
+// ScrapeOutcome 保存单个条目的刮削结果。
+type ScrapeOutcome struct {
+	Item     model.MediaItem
+	Episodes []model.EpisodeItem
+	Matched  bool
+	Err      error
+}
+
+// ScrapeBatch 使用可配置并发线程数批量刮削多个本地条目。
+func (c *Client) ScrapeBatch(ctx context.Context, tasks []ScrapeTask, threads int, onProgress func(done, total int, title string)) []ScrapeOutcome {
+	n := len(tasks)
+	outcomes := make([]ScrapeOutcome, n)
+	if n == 0 {
+		return outcomes
+	}
+	workers := ClampThreads(threads)
+	if workers > n {
+		workers = n
+	}
+
+	jobs := make(chan int, n)
+	for i := 0; i < n; i++ {
+		jobs <- i
+	}
+	close(jobs)
+
+	var doneCount atomic.Int32
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for idx := range jobs {
+				if ctx.Err() != nil {
+					outcomes[idx] = ScrapeOutcome{Item: tasks[idx].Item, Episodes: tasks[idx].Episodes, Err: ctx.Err()}
+					continue
+				}
+				outcomes[idx] = c.ScrapeOne(ctx, tasks[idx])
+				cur := int(doneCount.Add(1))
+				if onProgress != nil {
+					onProgress(cur, n, outcomes[idx].Item.Title)
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	return outcomes
+}
+
+// ScrapeOne 对单个本地条目执行 TMDB 刮削并填充元数据、单集详情与本地图片缓存。
+func (c *Client) ScrapeOne(ctx context.Context, task ScrapeTask) ScrapeOutcome {
+	item := task.Item
+	eps := append([]model.EpisodeItem(nil), task.Episodes...)
+	now := time.Now().Unix()
+
+	targetType := task.ForceType
+	if targetType == "" {
+		targetType = item.MediaType
+	}
+	if targetType != "movie" && targetType != "series" {
+		targetType = "movie"
+	}
+
+	tmdbID := task.HintTMDBID
+	if tmdbID <= 0 && item.TMDBID > 0 {
+		tmdbID = item.TMDBID
+	}
+	if tmdbID <= 0 && task.HintIMDbID != "" {
+		if id, mt, err := c.FindByIMDb(ctx, task.HintIMDbID); err == nil && id > 0 {
+			tmdbID = id
+			if task.ForceType == "" && mt != "" {
+				targetType = mt
+			}
+		}
+	}
+
+	if tmdbID <= 0 {
+		query := strings.TrimSpace(task.CleanTitle)
+		if query == "" {
+			query = strings.TrimSpace(item.Title)
+		}
+		results, err := c.SearchMedia(ctx, query, targetType, task.HintYear)
+		if err != nil {
+			return ScrapeOutcome{Item: item, Episodes: eps, Err: err}
+		}
+		// 若按默认类型未搜到，交叉尝试另一种类型（例如单文件剧场版或单集特别篇）
+		if len(results) == 0 && task.ForceType == "" {
+			alt := "series"
+			if targetType == "series" {
+				alt = "movie"
+			}
+			if altRes, altErr := c.SearchMedia(ctx, query, alt, task.HintYear); altErr == nil && len(altRes) > 0 {
+				results = altRes
+				targetType = alt
+			}
+		}
+		if len(results) == 0 {
+			item.ScrapeStatus = "not_found"
+			item.LastScrapedAt = now
+			return ScrapeOutcome{Item: item, Episodes: eps, Matched: false}
+		}
+		tmdbID = results[0].TMDBID
+	}
+
+	var err error
+	if targetType == "series" {
+		item, eps, err = c.applyTVDetail(ctx, item, eps, tmdbID)
+	} else {
+		item, err = c.applyMovieDetail(ctx, item, tmdbID)
+	}
+	if err != nil {
+		return ScrapeOutcome{Item: item, Episodes: eps, Err: err}
+	}
+
+	item.MediaType = targetType
+	item.TMDBID = tmdbID
+	item.LastScrapedAt = now
+	item.UpdatedAt = now
+	if task.LockResult {
+		item.ScrapeStatus = "manual"
+		item.MetadataLocked = true
+	} else {
+		item.ScrapeStatus = "scraped"
+	}
+
+	if c.writeNFO && item.DirPath != "" {
+		_ = writeLocalNFO(item)
+	}
+	return ScrapeOutcome{Item: item, Episodes: eps, Matched: true}
+}
+
+func (c *Client) applyMovieDetail(ctx context.Context, item model.MediaItem, tmdbID int) (model.MediaItem, error) {
+	var detail struct {
+		ID            int     `json:"id"`
+		Title         string  `json:"title"`
+		OriginalTitle string  `json:"original_title"`
+		Overview      string  `json:"overview"`
+		VoteAverage   float64 `json:"vote_average"`
+		ReleaseDate   string  `json:"release_date"`
+		Runtime       int     `json:"runtime"`
+		PosterPath    string  `json:"poster_path"`
+		BackdropPath  string  `json:"backdrop_path"`
+		Genres        []struct {
+			Name string `json:"name"`
+		} `json:"genres"`
+		BelongsToCollection *struct {
+			Name string `json:"name"`
+		} `json:"belongs_to_collection"`
+		Credits struct {
+			Cast []struct {
+				Name        string `json:"name"`
+				Character   string `json:"character"`
+				ProfilePath string `json:"profile_path"`
+			} `json:"cast"`
+			Crew []struct {
+				Name string `json:"name"`
+				Job  string `json:"job"`
+			} `json:"crew"`
+		} `json:"credits"`
+	}
+	params := url.Values{"append_to_response": {"credits"}}
+	if err := c.getJSON(ctx, fmt.Sprintf("/movie/%d", tmdbID), params, &detail); err != nil {
+		return item, err
+	}
+
+	if detail.Title != "" {
+		item.Title = detail.Title
+	}
+	item.OriginalTitle = detail.OriginalTitle
+	item.Plot = strings.TrimSpace(detail.Overview)
+	item.Rating = math.Round(detail.VoteAverage*10) / 10
+	item.Premiered = detail.ReleaseDate
+	if yr := parseYearPrefix(detail.ReleaseDate); yr > 0 {
+		item.Year = yr
+	}
+	if detail.Runtime > 0 {
+		item.Runtime = detail.Runtime
+	}
+	item.Genres = make([]string, 0, len(detail.Genres))
+	for _, g := range detail.Genres {
+		if g.Name != "" {
+			item.Genres = append(item.Genres, g.Name)
+		}
+	}
+	if detail.BelongsToCollection != nil {
+		item.Collection = detail.BelongsToCollection.Name
+	}
+	for _, crew := range detail.Credits.Crew {
+		if strings.EqualFold(crew.Job, "Director") && crew.Name != "" {
+			item.Director = crew.Name
+			break
+		}
+	}
+	item.Actors = buildActors(detail.Credits.Cast, c.imageBase)
+	if detail.PosterPath != "" {
+		if localPath := c.downloadImage(ctx, "w500", detail.PosterPath); localPath != "" {
+			item.PosterPath = localPath
+		}
+	}
+	if detail.BackdropPath != "" {
+		if localPath := c.downloadImage(ctx, "w1280", detail.BackdropPath); localPath != "" {
+			item.BackdropPath = localPath
+		}
+	}
+	return item, nil
+}
+
+func (c *Client) applyTVDetail(ctx context.Context, item model.MediaItem, eps []model.EpisodeItem, tmdbID int) (model.MediaItem, []model.EpisodeItem, error) {
+	var detail struct {
+		ID               int     `json:"id"`
+		Name             string  `json:"name"`
+		OriginalName     string  `json:"original_name"`
+		Overview         string  `json:"overview"`
+		VoteAverage      float64 `json:"vote_average"`
+		FirstAirDate     string  `json:"first_air_date"`
+		EpisodeRunTime   []int   `json:"episode_run_time"`
+		NumberOfEpisodes int     `json:"number_of_episodes"`
+		PosterPath       string  `json:"poster_path"`
+		BackdropPath     string  `json:"backdrop_path"`
+		Genres           []struct {
+			Name string `json:"name"`
+		} `json:"genres"`
+		Seasons []struct {
+			SeasonNumber int    `json:"season_number"`
+			Name         string `json:"name"`
+		} `json:"seasons"`
+		Credits struct {
+			Cast []struct {
+				Name        string `json:"name"`
+				Character   string `json:"character"`
+				ProfilePath string `json:"profile_path"`
+			} `json:"cast"`
+		} `json:"credits"`
+	}
+	params := url.Values{"append_to_response": {"credits"}}
+	if err := c.getJSON(ctx, fmt.Sprintf("/tv/%d", tmdbID), params, &detail); err != nil {
+		return item, eps, err
+	}
+
+	if detail.Name != "" {
+		item.Title = detail.Name
+	}
+	item.OriginalTitle = detail.OriginalName
+	item.Plot = strings.TrimSpace(detail.Overview)
+	item.Rating = math.Round(detail.VoteAverage*10) / 10
+	item.Premiered = detail.FirstAirDate
+	if yr := parseYearPrefix(detail.FirstAirDate); yr > 0 {
+		item.Year = yr
+	}
+	if len(detail.EpisodeRunTime) > 0 && detail.EpisodeRunTime[0] > 0 {
+		item.Runtime = detail.EpisodeRunTime[0]
+	}
+	if detail.NumberOfEpisodes > 0 {
+		item.TotalEpisodes = detail.NumberOfEpisodes
+	}
+	item.Genres = make([]string, 0, len(detail.Genres))
+	for _, g := range detail.Genres {
+		if g.Name != "" {
+			item.Genres = append(item.Genres, g.Name)
+		}
+	}
+	item.Actors = buildActors(detail.Credits.Cast, c.imageBase)
+	if detail.PosterPath != "" {
+		if localPath := c.downloadImage(ctx, "w500", detail.PosterPath); localPath != "" {
+			item.PosterPath = localPath
+		}
+	}
+	if detail.BackdropPath != "" {
+		if localPath := c.downloadImage(ctx, "w1280", detail.BackdropPath); localPath != "" {
+			item.BackdropPath = localPath
+		}
+	}
+
+	// 按本地实际存在的季号去重后，逐季批量拉取单集元数据（避免 24 集发 24 次请求）
+	seasonTitles := map[int]string{}
+	for _, s := range detail.Seasons {
+		if s.Name != "" {
+			seasonTitles[s.SeasonNumber] = s.Name
+		}
+	}
+	seasonsNeeded := map[int]bool{}
+	for _, ep := range eps {
+		seasonsNeeded[ep.Season] = true
+	}
+
+	type tmdbEpMeta struct {
+		Name      string
+		Overview  string
+		AirDate   string
+		Runtime   int
+		StillPath string
+	}
+	epMap := map[string]tmdbEpMeta{}
+	for sNum := range seasonsNeeded {
+		var seasonDetail struct {
+			Name     string `json:"name"`
+			Episodes []struct {
+				EpisodeNumber int    `json:"episode_number"`
+				Name          string `json:"name"`
+				Overview      string `json:"overview"`
+				AirDate       string `json:"air_date"`
+				Runtime       int    `json:"runtime"`
+				StillPath     string `json:"still_path"`
+			} `json:"episodes"`
+		}
+		if err := c.getJSON(ctx, fmt.Sprintf("/tv/%d/season/%d", tmdbID, sNum), nil, &seasonDetail); err != nil {
+			continue
+		}
+		if seasonDetail.Name != "" {
+			seasonTitles[sNum] = seasonDetail.Name
+		}
+		for _, e := range seasonDetail.Episodes {
+			key := fmt.Sprintf("%d:%d", sNum, e.EpisodeNumber)
+			epMap[key] = tmdbEpMeta{
+				Name:      e.Name,
+				Overview:  strings.TrimSpace(e.Overview),
+				AirDate:   e.AirDate,
+				Runtime:   e.Runtime,
+				StillPath: e.StillPath,
+			}
+		}
+	}
+
+	for i := range eps {
+		if st := seasonTitles[eps[i].Season]; st != "" {
+			eps[i].SeasonTitle = st
+		}
+		key := fmt.Sprintf("%d:%d", eps[i].Season, int(math.Round(eps[i].Episode)))
+		if meta, ok := epMap[key]; ok {
+			if meta.Name != "" {
+				eps[i].EpisodeTitle = meta.Name
+			}
+			if meta.Overview != "" {
+				eps[i].Overview = meta.Overview
+			}
+			if meta.AirDate != "" {
+				eps[i].Aired = meta.AirDate
+			}
+			if meta.Runtime > 0 {
+				eps[i].Runtime = fmt.Sprintf("%d 分钟", meta.Runtime)
+			}
+			if meta.StillPath != "" && eps[i].ThumbPath == "" {
+				if localPath := c.downloadImage(ctx, "w500", meta.StillPath); localPath != "" {
+					eps[i].ThumbPath = localPath
+				}
+			}
+		}
+	}
+	return item, eps, nil
+}
+
+func (c *Client) downloadImage(ctx context.Context, size, remotePath string) string {
+	if c.cacheDir == "" || remotePath == "" {
+		return ""
+	}
+	imgDir := filepath.Join(c.cacheDir, "tmdb")
+	if err := os.MkdirAll(imgDir, 0o755); err != nil {
+		return ""
+	}
+	ext := filepath.Ext(remotePath)
+	if ext == "" {
+		ext = ".jpg"
+	}
+	sum := sha1.Sum([]byte(size + ":" + remotePath))
+	dst := filepath.Join(imgDir, hex.EncodeToString(sum[:12])+ext)
+	if info, err := os.Stat(dst); err == nil && info.Size() > 0 {
+		return dst
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.imageBase+"/"+size+remotePath, nil)
+	if err != nil {
+		return ""
+	}
+	req.Header.Set("User-Agent", model.UserAgent())
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return ""
+	}
+	tmp := dst + ".tmp"
+	f, err := os.Create(tmp)
+	if err != nil {
+		return ""
+	}
+	if _, err := io.Copy(f, resp.Body); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return ""
+	}
+	_ = f.Close()
+	if err := os.Rename(tmp, dst); err != nil {
+		_ = os.Remove(tmp)
+		return ""
+	}
+	return dst
+}
+
+func buildActors(cast []struct {
+	Name        string `json:"name"`
+	Character   string `json:"character"`
+	ProfilePath string `json:"profile_path"`
+}, imageBase string) []model.Actor {
+	actors := make([]model.Actor, 0, 12)
+	for _, c := range cast {
+		if strings.TrimSpace(c.Name) == "" {
+			continue
+		}
+		thumb := ""
+		if c.ProfilePath != "" {
+			thumb = imageBase + "/w185" + c.ProfilePath
+		}
+		actors = append(actors, model.Actor{
+			Name:  c.Name,
+			Role:  c.Character,
+			Thumb: thumb,
+			Type:  "Actor",
+		})
+		if len(actors) >= 16 {
+			break
+		}
+	}
+	return actors
+}
+
+type nfoExport struct {
+	XMLName       xml.Name `xml:""`
+	Title         string   `xml:"title"`
+	OriginalTitle string   `xml:"originaltitle,omitempty"`
+	Plot          string   `xml:"plot,omitempty"`
+	Rating        float64  `xml:"rating,omitempty"`
+	Year          int      `xml:"year,omitempty"`
+	Premiered     string   `xml:"premiered,omitempty"`
+	Runtime       int      `xml:"runtime,omitempty"`
+	TMDBID        int      `xml:"tmdbid,omitempty"`
+	Genres        []string `xml:"genre,omitempty"`
+}
+
+func writeLocalNFO(item model.MediaItem) error {
+	info, err := os.Stat(item.DirPath)
+	if err != nil || !info.IsDir() {
+		return nil
+	}
+	fileName := "movie.nfo"
+	rootTag := "movie"
+	if item.MediaType == "series" {
+		fileName = "tvshow.nfo"
+		rootTag = "tvshow"
+	}
+	doc := nfoExport{
+		XMLName:       xml.Name{Local: rootTag},
+		Title:         item.Title,
+		OriginalTitle: item.OriginalTitle,
+		Plot:          item.Plot,
+		Rating:        item.Rating,
+		Year:          item.Year,
+		Premiered:     item.Premiered,
+		Runtime:       item.Runtime,
+		TMDBID:        item.TMDBID,
+		Genres:        item.Genres,
+	}
+	raw, err := xml.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return err
+	}
+	content := append([]byte(xml.Header), raw...)
+	return os.WriteFile(filepath.Join(item.DirPath, fileName), content, 0o644)
+}
+
+func parseYearPrefix(date string) int {
+	if len(date) >= 4 {
+		if y, err := strconv.Atoi(date[:4]); err == nil && y >= 1880 && y <= 2100 {
+			return y
+		}
+	}
+	return 0
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if s := strings.TrimSpace(v); s != "" {
+			return s
+		}
+	}
+	return ""
+}

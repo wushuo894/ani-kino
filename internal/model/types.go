@@ -81,6 +81,24 @@ type MediaItem struct {
 	CriticRating       float64  `json:"criticRating,omitempty"`
 	OfficialRating     string   `json:"officialRating,omitempty"`
 	Director           string   `json:"director,omitempty"`
+	TMDBID             int      `json:"tmdbId,omitempty"`
+	ScrapeStatus       string   `json:"scrapeStatus,omitempty"`   // nfo | scraped | manual | not_found
+	MetadataLocked     bool     `json:"metadataLocked,omitempty"` // 手动修正后加锁，跳过自动刮削覆盖
+	Fingerprint        string   `json:"fingerprint,omitempty"`    // 本地增量扫描指纹（path+size+mtime）
+	LastScrapedAt      int64    `json:"lastScrapedAt,omitempty"`  // 上次在线刮削时间戳（用于 not_found 冷却）
+}
+
+// TMDBSearchResult 表示 TMDB 搜索返回的候选作品（供详情页手动重新识别选择）。
+type TMDBSearchResult struct {
+	TMDBID        int     `json:"tmdbId"`
+	MediaType     string  `json:"mediaType"` // movie | series
+	Title         string  `json:"title"`
+	OriginalTitle string  `json:"originalTitle"`
+	Year          int     `json:"year"`
+	Premiered     string  `json:"premiered"`
+	Overview      string  `json:"overview"`
+	Rating        float64 `json:"rating"`
+	PosterURL     string  `json:"posterUrl"`
 }
 
 // SubtitleTrack 字幕轨信息（外挂字幕）。
@@ -285,6 +303,12 @@ type AppSettings struct {
 	ProxyURL             string  `json:"proxyUrl"`             // 全局代理地址（支持 http:// / https:// / socks5://）
 	ProxyNoProxy         string  `json:"proxyNoProxy"`         // 不走代理的域名或网段列表（逗号/换行分隔，内置局域网直连）
 	ProxyForMPV          bool    `json:"proxyForMpv"`          // 视频播放（libmpv）也使用代理
+	EnableLocalScrape    bool    `json:"enableLocalScrape"`    // 本地目录扫描时自动在线刮削无 NFO 的影片
+	TMDBAPIKey           string  `json:"tmdbApiKey"`           // TMDB API Key（支持 v3 Key 或 v4 Read Access Token）
+	TMDBLanguage         string  `json:"tmdbLanguage"`         // TMDB 刮削首选语言（默认 zh-CN）
+	ScrapeThreads        int     `json:"scrapeThreads"`        // 本地刮削并发线程数（1..16，默认 4）
+	ScrapeSkipExisting   bool    `json:"scrapeSkipExisting"`   // 跳过已有 NFO 或已刮削的条目（增量扫描）
+	ScrapeWriteNFO       bool    `json:"scrapeWriteNfo"`       // 刮削成功后同时写入本地 .nfo 与海报（可选）
 }
 
 // DefaultSettings 返回默认应用设置。
@@ -370,6 +394,12 @@ func DefaultSettings() AppSettings {
 		ScreenshotDir:        "",
 		ScreenshotFormat:     "png",
 		ScreenshotIncludeSub: true,
+		EnableLocalScrape:    true,
+		TMDBAPIKey:           "",
+		TMDBLanguage:         "zh-CN",
+		ScrapeThreads:        4,
+		ScrapeSkipExisting:   true,
+		ScrapeWriteNFO:       false,
 	}
 }
 

@@ -173,7 +173,20 @@ const DEFAULT_SETTINGS: AppSettings = {
   proxyUrl: '',
   proxyNoProxy: '',
   proxyForMpv: false,
+  enableLocalScrape: true,
+  tmdbApiKey: '',
+  tmdbLanguage: 'zh-CN',
+  scrapeThreads: 4,
+  scrapeSkipExisting: true,
+  scrapeWriteNfo: false,
 }
+
+const tmdbLangOptions = [
+  { label: '简体中文 (zh-CN)', value: 'zh-CN' },
+  { label: '繁體中文 (zh-TW)', value: 'zh-TW' },
+  { label: '日本語 (ja-JP)', value: 'ja-JP' },
+  { label: 'English (en-US)', value: 'en-US' },
+]
 
 const anime4kOptions = [
   { id: 'off', label: '关闭' },
@@ -1905,6 +1918,83 @@ onBeforeUnmount(() => {
                   placeholder=".local, my-nas.org, 100.64.0.0/10"
                 />
               </div>
+            </div>
+          </div>
+
+          <div class="sub-heading">本地媒体刮削（TMDB）</div>
+          <div class="group-box">
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">启用本地自动刮削</div>
+                <div class="row-sub">扫描本地目录时自动识别无 .nfo 的电影与剧集，支持 A/阿凡达、2021/阿凡达 等多层分组目录</div>
+              </div>
+              <NSwitch v-model:value="settings.enableLocalScrape" />
+            </div>
+
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">TMDB API Key</div>
+                <div class="row-sub">支持 TMDB v3 API Key 或 v4 Read Access Token，自动复用上方全局代理设置</div>
+              </div>
+              <div class="row-control wide">
+                <NInput
+                  v-model:value="settings.tmdbApiKey"
+                  type="password"
+                  show-password-on="click"
+                  size="small"
+                  placeholder="填写 TMDB API Key 或 Bearer Token"
+                />
+              </div>
+            </div>
+
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">刮削语言</div>
+                <div class="row-sub">从 TMDB 拉取片名、简介与单集标题的首选语言</div>
+              </div>
+              <div class="row-control" style="width: 190px">
+                <NSelect v-model:value="settings.tmdbLanguage" size="small" :options="tmdbLangOptions" />
+              </div>
+            </div>
+
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">刮削并发线程数（{{ settings.scrapeThreads || 4 }} 线程）</div>
+                <div class="row-sub">同时向 TMDB 拉取元数据与海报的并发数（1 ~ 16，建议 3 ~ 6，过高可能触发接口限流）</div>
+              </div>
+              <div class="row-control" style="display: flex; align-items: center; gap: 10px; width: 220px">
+                <NSlider
+                  v-model:value="settings.scrapeThreads"
+                  :min="1"
+                  :max="16"
+                  :step="1"
+                  style="flex: 1"
+                />
+                <NInputNumber
+                  v-model:value="settings.scrapeThreads"
+                  :min="1"
+                  :max="16"
+                  size="small"
+                  :show-button="false"
+                  style="width: 54px"
+                />
+              </div>
+            </div>
+
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">跳过已有元数据（增量扫描）</div>
+                <div class="row-sub">已有本地 .nfo、文件指纹未变化或已手动锁定的条目不重复请求 TMDB</div>
+              </div>
+              <NSwitch v-model:value="settings.scrapeSkipExisting" />
+            </div>
+
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">刮削后写入本地 .nfo</div>
+                <div class="row-sub">默认仅存应用本地索引不改动原目录；开启后会同时在作品目录写入 movie.nfo / tvshow.nfo</div>
+              </div>
+              <NSwitch v-model:value="settings.scrapeWriteNfo" />
             </div>
           </div>
 

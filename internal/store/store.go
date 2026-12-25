@@ -154,6 +154,11 @@ func (s *Store) migrate() error {
 	alters := []string{
 		`ALTER TABLE local_items ADD COLUMN collection_name TEXT DEFAULT ''`,
 		`ALTER TABLE local_items ADD COLUMN actors_json TEXT DEFAULT '[]'`,
+		`ALTER TABLE local_items ADD COLUMN tmdb_id INTEGER DEFAULT 0`,
+		`ALTER TABLE local_items ADD COLUMN scrape_status TEXT DEFAULT ''`,
+		`ALTER TABLE local_items ADD COLUMN metadata_locked INTEGER DEFAULT 0`,
+		`ALTER TABLE local_items ADD COLUMN fingerprint TEXT DEFAULT ''`,
+		`ALTER TABLE local_items ADD COLUMN last_scraped_at INTEGER DEFAULT 0`,
 		`ALTER TABLE local_episodes ADD COLUMN version_label TEXT DEFAULT ''`,
 		`ALTER TABLE local_episodes ADD COLUMN danmaku_path TEXT DEFAULT ''`,
 		`ALTER TABLE watch_history ADD COLUMN source_type TEXT DEFAULT ''`,
@@ -345,8 +350,9 @@ func (s *Store) ReplaceLocalLibrary(sourceID string, items []model.MediaItem, ep
 		INSERT INTO local_items (
 			id, source_id, media_type, title, original_title, plot, rating, year,
 			premiered, runtime, genres_json, collection_name, actors_json, dir_path,
-			poster_path, backdrop_path, logo_path, total_episodes, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			poster_path, backdrop_path, logo_path, total_episodes, updated_at,
+			tmdb_id, scrape_status, metadata_locked, fingerprint, last_scraped_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`)
 	if err != nil {
 		return err
@@ -368,11 +374,16 @@ func (s *Store) ReplaceLocalLibrary(sourceID string, items []model.MediaItem, ep
 	for _, item := range items {
 		genresBytes, _ := json.Marshal(item.Genres)
 		actorsBytes, _ := json.Marshal(item.Actors)
+		lockedInt := 0
+		if item.MetadataLocked {
+			lockedInt = 1
+		}
 		if _, err = itemStmt.Exec(
 			item.ID, sourceID, item.MediaType, item.Title, item.OriginalTitle, item.Plot,
 			item.Rating, item.Year, item.Premiered, item.Runtime, string(genresBytes),
 			item.Collection, string(actorsBytes), item.DirPath, item.PosterPath,
 			item.BackdropPath, item.LogoPath, item.TotalEpisodes, item.UpdatedAt,
+			item.TMDBID, item.ScrapeStatus, lockedInt, item.Fingerprint, item.LastScrapedAt,
 		); err != nil {
 			return err
 		}
@@ -392,6 +403,67 @@ func (s *Store) ReplaceLocalLibrary(sourceID string, items []model.MediaItem, ep
 	return err
 }
 
+// UpsertLocalItemWithEpisodes 原子更新单个本地媒体的元数据及其全部单集（用于手动重新识别后即时落库）。
+func (s *Store) UpsertLocalItemWithEpisodes(sourceID string, item model.MediaItem, eps []model.EpisodeItem) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	genresBytes, _ := json.Marshal(item.Genres)
+	actorsBytes, _ := json.Marshal(item.Actors)
+	lockedInt := 0
+	if item.MetadataLocked {
+		lockedInt = 1
+	}
+	if _, err = tx.Exec(`
+		INSERT OR REPLACE INTO local_items (
+			id, source_id, media_type, title, original_title, plot, rating, year,
+			premiered, runtime, genres_json, collection_name, actors_json, dir_path,
+			poster_path, backdrop_path, logo_path, total_episodes, updated_at,
+			tmdb_id, scrape_status, metadata_locked, fingerprint, last_scraped_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`,
+		item.ID, sourceID, item.MediaType, item.Title, item.OriginalTitle, item.Plot,
+		item.Rating, item.Year, item.Premiered, item.Runtime, string(genresBytes),
+		item.Collection, string(actorsBytes), item.DirPath, item.PosterPath,
+		item.BackdropPath, item.LogoPath, item.TotalEpisodes, item.UpdatedAt,
+		item.TMDBID, item.ScrapeStatus, lockedInt, item.Fingerprint, item.LastScrapedAt,
+	); err != nil {
+		return err
+	}
+
+	if len(eps) > 0 {
+		if _, err = tx.Exec(`DELETE FROM local_episodes WHERE item_id = ?`, item.ID); err != nil {
+			return err
+		}
+		epStmt, err := tx.Prepare(`
+			INSERT OR REPLACE INTO local_episodes (
+				id, item_id, season, season_title, episode, episode_title, overview,
+				aired, runtime, file_path, file_name, ext_name, file_size, thumb_path,
+				version_label, danmaku_path, subtitles_json, last_modify
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`)
+		if err != nil {
+			return err
+		}
+		defer epStmt.Close()
+		for _, ep := range eps {
+			subBytes, _ := json.Marshal(ep.Subtitles)
+			if _, err = epStmt.Exec(
+				ep.ID, item.ID, ep.Season, ep.SeasonTitle, ep.Episode, ep.EpisodeTitle,
+				ep.Overview, ep.Aired, ep.Runtime, ep.FilePath, ep.FileName, ep.ExtName,
+				ep.FileSize, ep.ThumbPath, ep.VersionLabel, ep.DanmakuPath, string(subBytes), ep.LastModify,
+			); err != nil {
+				return err
+			}
+		}
+	}
+
+	return tx.Commit()
+}
+
 // ListLocalItems 查询指定本地播放源（或全部本地播放源）下的媒体列表。
 func (s *Store) ListLocalItems(sourceID string) ([]model.MediaItem, error) {
 	query := `
@@ -399,6 +471,8 @@ func (s *Store) ListLocalItems(sourceID string) ([]model.MediaItem, error) {
 		       li.rating, li.year, li.premiered, li.runtime, li.genres_json,
 		       li.collection_name, li.actors_json, li.dir_path,
 		       li.poster_path, li.backdrop_path, li.logo_path, li.total_episodes, li.updated_at,
+		       COALESCE(li.tmdb_id, 0), COALESCE(li.scrape_status, ''), COALESCE(li.metadata_locked, 0),
+		       COALESCE(li.fingerprint, ''), COALESCE(li.last_scraped_at, 0),
 		       (SELECT COUNT(1) FROM local_episodes le WHERE le.item_id = li.id) AS ep_count,
 		       EXISTS(SELECT 1 FROM favorites f WHERE f.source_id = li.source_id AND f.item_id = li.id) AS fav,
 		       EXISTS(SELECT 1 FROM played_items p WHERE p.source_id = li.source_id AND p.item_id = li.id AND p.episode_id = '' AND p.played = 1) AS played
@@ -421,12 +495,13 @@ func (s *Store) ListLocalItems(sourceID string) ([]model.MediaItem, error) {
 	for rows.Next() {
 		var item model.MediaItem
 		var genresJSON, actorsJSON string
-		var fav, played int
+		var lockedInt, fav, played int
 		if err := rows.Scan(
 			&item.ID, &item.SourceID, &item.MediaType, &item.Title, &item.OriginalTitle,
 			&item.Plot, &item.Rating, &item.Year, &item.Premiered, &item.Runtime,
 			&genresJSON, &item.Collection, &actorsJSON, &item.DirPath, &item.PosterPath,
 			&item.BackdropPath, &item.LogoPath, &item.TotalEpisodes, &item.UpdatedAt,
+			&item.TMDBID, &item.ScrapeStatus, &lockedInt, &item.Fingerprint, &item.LastScrapedAt,
 			&item.EpisodeCount, &fav, &played,
 		); err != nil {
 			return nil, err
@@ -436,6 +511,7 @@ func (s *Store) ListLocalItems(sourceID string) ([]model.MediaItem, error) {
 		item.Actors = []model.Actor{}
 		_ = json.Unmarshal([]byte(genresJSON), &item.Genres)
 		_ = json.Unmarshal([]byte(actorsJSON), &item.Actors)
+		item.MetadataLocked = lockedInt == 1
 		item.Favorite = fav == 1
 		item.Played = played == 1
 		items = append(items, item)
@@ -447,12 +523,14 @@ func (s *Store) ListLocalItems(sourceID string) ([]model.MediaItem, error) {
 func (s *Store) GetLocalItem(itemID string) (*model.MediaItem, error) {
 	var item model.MediaItem
 	var genresJSON, actorsJSON string
-	var fav, played int
+	var lockedInt, fav, played int
 	err := s.db.QueryRow(`
 		SELECT li.id, li.source_id, li.media_type, li.title, li.original_title, li.plot,
 		       li.rating, li.year, li.premiered, li.runtime, li.genres_json,
 		       li.collection_name, li.actors_json, li.dir_path,
 		       li.poster_path, li.backdrop_path, li.logo_path, li.total_episodes, li.updated_at,
+		       COALESCE(li.tmdb_id, 0), COALESCE(li.scrape_status, ''), COALESCE(li.metadata_locked, 0),
+		       COALESCE(li.fingerprint, ''), COALESCE(li.last_scraped_at, 0),
 		       (SELECT COUNT(1) FROM local_episodes le WHERE le.item_id = li.id) AS ep_count,
 		       EXISTS(SELECT 1 FROM favorites f WHERE f.source_id = li.source_id AND f.item_id = li.id) AS fav,
 		       EXISTS(SELECT 1 FROM played_items p WHERE p.source_id = li.source_id AND p.item_id = li.id AND p.episode_id = '' AND p.played = 1) AS played
@@ -462,6 +540,7 @@ func (s *Store) GetLocalItem(itemID string) (*model.MediaItem, error) {
 		&item.Plot, &item.Rating, &item.Year, &item.Premiered, &item.Runtime,
 		&genresJSON, &item.Collection, &actorsJSON, &item.DirPath, &item.PosterPath,
 		&item.BackdropPath, &item.LogoPath, &item.TotalEpisodes, &item.UpdatedAt,
+		&item.TMDBID, &item.ScrapeStatus, &lockedInt, &item.Fingerprint, &item.LastScrapedAt,
 		&item.EpisodeCount, &fav, &played,
 	)
 	if err != nil {
@@ -472,6 +551,7 @@ func (s *Store) GetLocalItem(itemID string) (*model.MediaItem, error) {
 	item.Actors = []model.Actor{}
 	_ = json.Unmarshal([]byte(genresJSON), &item.Genres)
 	_ = json.Unmarshal([]byte(actorsJSON), &item.Actors)
+	item.MetadataLocked = lockedInt == 1
 	item.Favorite = fav == 1
 	item.Played = played == 1
 	return &item, nil

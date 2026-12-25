@@ -33,6 +33,7 @@ import (
 	"github.com/wushuo894/ani-kino/internal/netproxy"
 	"github.com/wushuo894/ani-kino/internal/paths"
 	"github.com/wushuo894/ani-kino/internal/player"
+	"github.com/wushuo894/ani-kino/internal/scraper"
 	"github.com/wushuo894/ani-kino/internal/source/anirss"
 	"github.com/wushuo894/ani-kino/internal/source/emby"
 	"github.com/wushuo894/ani-kino/internal/source/local"
@@ -396,7 +397,25 @@ func (a *App) ScanLocalSource(sourceID string) error {
 	a.scanMu.Unlock()
 
 	go func() {
-		res, scanErr := local.ScanDirs(sourceID, src.LocalPaths, func(scanned, items, episodes int, msg string) {
+		cfg, _ := a.store.GetSettings()
+		tmdbKey := strings.TrimSpace(cfg.TMDBAPIKey)
+		enableScrape := cfg.EnableLocalScrape && tmdbKey != ""
+
+		// 先读取已有索引，用于增量跳过、保留手动锁定元数据与冷却期过滤
+		existingByID := map[string]model.MediaItem{}
+		existingEpsByID := map[string][]model.EpisodeItem{}
+		if prevItems, err := a.store.ListLocalItems(sourceID); err == nil {
+			for _, it := range prevItems {
+				existingByID[it.ID] = it
+				if eps, epErr := a.store.ListLocalEpisodes(it.ID); epErr == nil {
+					existingEpsByID[it.ID] = eps
+				}
+			}
+		}
+
+		res, scanErr := local.ScanDirsWithOptions(sourceID, src.LocalPaths, local.ScanOptions{
+			IncludeUnscraped: enableScrape,
+		}, func(scanned, items, episodes int, msg string) {
 			a.scanMu.Lock()
 			a.scanProgress[sourceID] = model.ScanProgress{
 				SourceID: sourceID,
@@ -409,21 +428,107 @@ func (a *App) ScanLocalSource(sourceID string) error {
 			a.scanMu.Unlock()
 		})
 
-		a.scanMu.Lock()
-		defer a.scanMu.Unlock()
 		// 部分挂载点掉线时，其他根目录仍可能扫描到有效作品。
 		if scanErr == nil && len(src.LocalPaths) > 1 {
 			scanErr = a.checkScannedRoots(sourceID, src.LocalPaths, res.Items)
 		}
 		if scanErr != nil {
+			a.scanMu.Lock()
 			a.scanProgress[sourceID] = model.ScanProgress{
 				SourceID:  sourceID,
 				Running:   false,
 				LastError: scanErr.Error(),
 				Message:   "扫描失败",
 			}
+			a.scanMu.Unlock()
 			return
 		}
+
+		// 若开启在线刮削，对无 NFO 且未命中增量跳过的条目启动多线程 TMDB 刮削
+		scrapedMatched := 0
+		if enableScrape && len(res.Items) > 0 {
+			const notFoundCooldownSec = 7 * 24 * 3600
+			nowSec := time.Now().Unix()
+
+			var tasks []scraper.ScrapeTask
+			var taskItemIdx []int
+			for i := range res.Items {
+				it := res.Items[i]
+				// 1. 已有本地 NFO 直接跳过在线刮削
+				if it.ScrapeStatus == "nfo" {
+					continue
+				}
+				// 2. 已有手动锁定元数据：保留人工修正元数据，仅刷新最新本地文件与字幕列表
+				if prev, ok := existingByID[it.ID]; ok {
+					if prev.MetadataLocked {
+						res.Items[i] = mergePreservedMetadata(prev, it)
+						res.Episodes[it.ID] = mergePreservedEpisodes(existingEpsByID[it.ID], res.Episodes[it.ID])
+						continue
+					}
+					// 3. 开启跳过已有元数据且指纹未变：已刮削成功或未命中仍在 7 天冷却期内，直接复用
+					if cfg.ScrapeSkipExisting && prev.Fingerprint != "" && prev.Fingerprint == it.Fingerprint {
+						if prev.ScrapeStatus == "scraped" ||
+							(prev.ScrapeStatus == "not_found" && nowSec-prev.LastScrapedAt < notFoundCooldownSec) {
+							res.Items[i] = mergePreservedMetadata(prev, it)
+							res.Episodes[it.ID] = mergePreservedEpisodes(existingEpsByID[it.ID], res.Episodes[it.ID])
+							continue
+						}
+					}
+				}
+
+				hint := res.ScrapeHints[it.ID]
+				tasks = append(tasks, scraper.ScrapeTask{
+					Item:       it,
+					Episodes:   res.Episodes[it.ID],
+					CleanTitle: hint.CleanTitle,
+					HintYear:   hint.HintYear,
+					HintTMDBID: hint.HintTMDBID,
+					HintIMDbID: hint.HintIMDbID,
+				})
+				taskItemIdx = append(taskItemIdx, i)
+			}
+
+			if len(tasks) > 0 {
+				threads := scraper.ClampThreads(cfg.ScrapeThreads)
+				cli := a.newTMDBScraperClient(cfg)
+				a.scanMu.Lock()
+				a.scanProgress[sourceID] = model.ScanProgress{
+					SourceID: sourceID,
+					Running:  true,
+					Scanned:  res.Scanned,
+					Items:    len(res.Items),
+					Message:  fmt.Sprintf("正在并行刮削 %d 部作品（%d 线程）...", len(tasks), threads),
+				}
+				a.scanMu.Unlock()
+
+				outcomes := cli.ScrapeBatch(context.Background(), tasks, threads, func(done, total int, title string) {
+					a.scanMu.Lock()
+					a.scanProgress[sourceID] = model.ScanProgress{
+						SourceID: sourceID,
+						Running:  true,
+						Scanned:  res.Scanned,
+						Items:    len(res.Items),
+						Message:  fmt.Sprintf("正在刮削 (%d/%d)：%s", done, total, title),
+					}
+					a.scanMu.Unlock()
+				})
+				for k, out := range outcomes {
+					idx := taskItemIdx[k]
+					if out.Err != nil {
+						log.Printf("[AniKino][Scraper] 刮削 %q 失败：%v", out.Item.Title, out.Err)
+						continue
+					}
+					res.Items[idx] = out.Item
+					res.Episodes[out.Item.ID] = out.Episodes
+					if out.Matched {
+						scrapedMatched++
+					}
+				}
+			}
+		}
+
+		a.scanMu.Lock()
+		defer a.scanMu.Unlock()
 		if saveErr := a.store.ReplaceLocalLibrary(sourceID, res.Items, res.Episodes); saveErr != nil {
 			a.scanProgress[sourceID] = model.ScanProgress{
 				SourceID:  sourceID,
@@ -437,16 +542,145 @@ func (a *App) ScanLocalSource(sourceID string) error {
 		for _, eps := range res.Episodes {
 			epCount += len(eps)
 		}
+		msg := fmt.Sprintf("扫描完成，共入库 %d 部作品 / %d 集", len(res.Items), epCount)
+		if scrapedMatched > 0 {
+			msg = fmt.Sprintf("扫描完成，共入库 %d 部作品 / %d 集（新刮削 %d 部）", len(res.Items), epCount, scrapedMatched)
+		}
 		a.scanProgress[sourceID] = model.ScanProgress{
 			SourceID: sourceID,
 			Running:  false,
 			Scanned:  res.Scanned,
 			Items:    len(res.Items),
 			Episodes: epCount,
-			Message:  fmt.Sprintf("扫描完成，共入库 %d 部作品 / %d 集", len(res.Items), epCount),
+			Message:  msg,
 		}
 	}()
 	return nil
+}
+
+func (a *App) newTMDBScraperClient(cfg model.AppSettings) *scraper.Client {
+	proxyURL := ""
+	if cfg.ProxyEnabled && strings.TrimSpace(cfg.ProxyURL) != "" {
+		proxyURL = strings.TrimSpace(cfg.ProxyURL)
+	}
+	return scraper.NewClient(scraper.Config{
+		APIKey:   cfg.TMDBAPIKey,
+		Language: cfg.TMDBLanguage,
+		ProxyURL: proxyURL,
+		CacheDir: a.paths.CacheDir,
+		WriteNFO: cfg.ScrapeWriteNFO,
+		Threads:  cfg.ScrapeThreads,
+	})
+}
+
+func mergePreservedMetadata(prev, scanned model.MediaItem) model.MediaItem {
+	merged := prev
+	merged.DirPath = scanned.DirPath
+	merged.EpisodeCount = scanned.EpisodeCount
+	if scanned.TotalEpisodes > merged.TotalEpisodes {
+		merged.TotalEpisodes = scanned.TotalEpisodes
+	}
+	merged.Fingerprint = scanned.Fingerprint
+	if merged.PosterPath == "" {
+		merged.PosterPath = scanned.PosterPath
+	}
+	if merged.BackdropPath == "" {
+		merged.BackdropPath = scanned.BackdropPath
+	}
+	if merged.LogoPath == "" {
+		merged.LogoPath = scanned.LogoPath
+	}
+	return merged
+}
+
+func mergePreservedEpisodes(prevEps, scannedEps []model.EpisodeItem) []model.EpisodeItem {
+	if len(prevEps) == 0 {
+		return scannedEps
+	}
+	byPath := make(map[string]model.EpisodeItem, len(prevEps))
+	for _, ep := range prevEps {
+		byPath[ep.FilePath] = ep
+	}
+	out := make([]model.EpisodeItem, len(scannedEps))
+	for i, ep := range scannedEps {
+		if old, ok := byPath[ep.FilePath]; ok {
+			if old.EpisodeTitle != "" {
+				ep.EpisodeTitle = old.EpisodeTitle
+			}
+			if old.Overview != "" {
+				ep.Overview = old.Overview
+			}
+			if old.Aired != "" {
+				ep.Aired = old.Aired
+			}
+			if old.Runtime != "" {
+				ep.Runtime = old.Runtime
+			}
+			if old.SeasonTitle != "" {
+				ep.SeasonTitle = old.SeasonTitle
+			}
+			if ep.ThumbPath == "" && old.ThumbPath != "" {
+				ep.ThumbPath = old.ThumbPath
+			}
+		}
+		out[i] = ep
+	}
+	return out
+}
+
+// SearchTMDB 在 TMDB 中搜索电影或剧集候选，供详情页手动重新识别使用。
+func (a *App) SearchTMDB(query, mediaType string, year int) ([]model.TMDBSearchResult, error) {
+	cfg, err := a.store.GetSettings()
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(cfg.TMDBAPIKey) == "" {
+		return nil, errors.New("请先在「设置 → 本地刮削」中配置 TMDB API Key")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	return a.newTMDBScraperClient(cfg).SearchMedia(ctx, query, mediaType, year)
+}
+
+// ManualScrapeLocalItem 按用户指定的 TMDB ID 重新刮削单个本地条目并自动锁定元数据。
+func (a *App) ManualScrapeLocalItem(sourceID, itemID string, tmdbID int, mediaType string, writeNFO bool) (model.PlayDetail, error) {
+	if tmdbID <= 0 {
+		return model.PlayDetail{}, errors.New("无效的 TMDB ID")
+	}
+	cfg, err := a.store.GetSettings()
+	if err != nil {
+		return model.PlayDetail{}, err
+	}
+	if strings.TrimSpace(cfg.TMDBAPIKey) == "" {
+		return model.PlayDetail{}, errors.New("请先在「设置 → 本地刮削」中配置 TMDB API Key")
+	}
+	item, err := a.store.GetLocalItem(itemID)
+	if err != nil || item == nil {
+		return model.PlayDetail{}, fmt.Errorf("未找到本地媒体条目：%w", err)
+	}
+	eps, err := a.store.ListLocalEpisodes(itemID)
+	if err != nil {
+		return model.PlayDetail{}, err
+	}
+	if writeNFO {
+		cfg.ScrapeWriteNFO = true
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	defer cancel()
+	out := a.newTMDBScraperClient(cfg).ScrapeOne(ctx, scraper.ScrapeTask{
+		Item:       *item,
+		Episodes:   eps,
+		HintTMDBID: tmdbID,
+		ForceType:  mediaType,
+		LockResult: true,
+	})
+	if out.Err != nil {
+		return model.PlayDetail{}, out.Err
+	}
+	if err := a.store.UpsertLocalItemWithEpisodes(item.SourceID, out.Item, out.Episodes); err != nil {
+		return model.PlayDetail{}, err
+	}
+	return a.GetPlayDetail(sourceID, itemID)
 }
 
 // checkScannedRoots 拒绝用空结果覆盖曾经有作品的根目录。

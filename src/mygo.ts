@@ -186,6 +186,18 @@ export interface AppSettings {
   proxyNoProxy: string;
   /** 视频播放（libmpv）也使用代理 */
   proxyForMpv: boolean;
+  /** 本地目录扫描时自动在线刮削无 NFO 的影片 */
+  enableLocalScrape?: boolean;
+  /** TMDB API Key（支持 v3 Key 或 v4 Read Access Token） */
+  tmdbApiKey?: string;
+  /** TMDB 刮削首选语言（默认 zh-CN） */
+  tmdbLanguage?: string;
+  /** 本地刮削并发线程数（1..16，默认 4） */
+  scrapeThreads?: number;
+  /** 跳过已有 NFO 或已刮削的条目（增量扫描） */
+  scrapeSkipExisting?: boolean;
+  /** 刮削成功后同时写入本地 .nfo 与海报（可选） */
+  scrapeWriteNfo?: boolean;
 }
 
 /** AppUpdateStatus 描述自定义应用更新弹窗的实时状态快照。 */
@@ -353,6 +365,24 @@ export interface MediaItem {
   criticRating?: number;
   officialRating?: string;
   director?: string;
+  tmdbId?: number;
+  scrapeStatus?: string;
+  metadataLocked?: boolean;
+  fingerprint?: string;
+  lastScrapedAt?: number;
+}
+
+/** TMDBSearchResult 表示 TMDB 搜索返回的候选作品（供详情页手动重新识别选择）。 */
+export interface TMDBSearchResult {
+  tmdbId: number;
+  mediaType: string;
+  title: string;
+  originalTitle: string;
+  year: number;
+  premiered: string;
+  overview: string;
+  rating: number;
+  posterUrl: string;
 }
 
 /** MediaShelf 首页按媒体库（电影 / 番剧 / 动画电影 / 电视剧等）分组的横向海报货架。 */
@@ -794,6 +824,10 @@ export const App = {
   scanLocalSource: bind<[string], void>("App.ScanLocalSource", (sourceID: string) => [sourceID]),
   /** SearchRemoteItems 调用 Emby / Jellyfin / Plex 远端服务端全库搜索接口。 */
   searchRemoteItems: bind<[string, string], MediaItem[]>("App.SearchRemoteItems", (sourceID: string, keyword: string) => [sourceID, keyword]),
+  /** SearchTMDB 在 TMDB 中搜索电影或剧集候选，供详情页手动重新识别使用。 */
+  searchTMDB: bind<[string, string, number], TMDBSearchResult[]>("App.SearchTMDB", (query: string, mediaType: string, year: number) => [query, mediaType, year]),
+  /** ManualScrapeLocalItem 按用户指定的 TMDB ID 重新刮削单个本地条目并自动锁定元数据。 */
+  manualScrapeLocalItem: bind<[string, string, number, string, boolean], PlayDetail>("App.ManualScrapeLocalItem", (sourceID: string, itemID: string, tmdbID: number, mediaType: string, writeNFO: boolean) => [sourceID, itemID, tmdbID, mediaType, writeNFO]),
   /** SetMainWindow 注入主窗口实例，供单窗口同进程 libmpv 视频层嵌入，并监听全屏状态避免轮询抢占主线程。 */
   setMainWindow: bind<[Window | null], void>("App.SetMainWindow", (w: Window | null) => [w]),
   /** SetPlayed 设置剧集/电影或单集为已看 / 未看（episodeID 为空表示操作整部作品，非空表示操作单集）。 */

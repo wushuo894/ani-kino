@@ -21,13 +21,14 @@ import {
   Play,
   PlayOutline,
   RefreshOutline,
+  SearchOutline,
   SparklesOutline,
   Star,
   SyncOutline,
 } from '@vicons/ionicons5'
 import ContextMenu, { type ContextMenuItem } from '../components/ContextMenu.vue'
 import HorizontalShelf from '../components/HorizontalShelf.vue'
-import { App, type EpisodeItem, type MediaItem, type PlayDetail, type PlayerPreset } from '../mygo'
+import { App, type EpisodeItem, type MediaItem, type PlayDetail, type PlayerPreset, type TMDBSearchResult } from '../mygo'
 import { applyMonetFromUrl } from '../composables/useMonetColor'
 import { EXTERNAL_PLAYERS, formatDateCN, formatFileSize } from '../utils/externalPlayer'
 
@@ -67,6 +68,73 @@ const showPlotModal = ref(false)
 const mediaInfoExpanded = ref(false)
 const currentPresetId = ref(props.defaultPresetId || 'anime4k')
 const launching = ref(false)
+
+// 本地媒体手动重新识别（TMDB）弹窗状态
+const showIdentifyModal = ref(false)
+const identifyQuery = ref('')
+const identifyYear = ref('')
+const identifyType = ref<'movie' | 'series'>('series')
+const identifyWriteNFO = ref(false)
+const identifySearching = ref(false)
+const identifyApplying = ref(false)
+const identifyResults = ref<TMDBSearchResult[]>([])
+
+function openIdentifyModal() {
+  if (!item.value) return
+  identifyQuery.value = item.value.title || ''
+  identifyYear.value = item.value.year ? String(item.value.year) : ''
+  identifyType.value = item.value.mediaType === 'movie' ? 'movie' : 'series'
+  identifyResults.value = []
+  showIdentifyModal.value = true
+  void handleSearchIdentify()
+}
+
+async function handleSearchIdentify() {
+  const q = identifyQuery.value.trim()
+  if (!q) return
+  // 若用户直接输入纯数字，当作 TMDB ID 直接精确应用
+  if (/^\d{2,9}$/.test(q)) {
+    await handleApplyIdentify(Number(q), identifyType.value)
+    return
+  }
+  identifySearching.value = true
+  try {
+    const yr = parseInt(identifyYear.value.trim(), 10) || 0
+    identifyResults.value = await App.searchTMDB(q, identifyType.value, yr)
+    if (identifyResults.value.length === 0) {
+      message.warning('未在 TMDB 搜到匹配条目，可尝试去掉年份或切换电影/剧集类型')
+    }
+  } catch (err: any) {
+    message.error(err?.message || 'TMDB 搜索失败')
+  } finally {
+    identifySearching.value = false
+  }
+}
+
+async function handleApplyIdentify(tmdbId: number, mediaType: string) {
+  if (!item.value || identifyApplying.value) return
+  identifyApplying.value = true
+  try {
+    const updated = await App.manualScrapeLocalItem(
+      props.sourceId,
+      props.itemId,
+      tmdbId,
+      mediaType,
+      identifyWriteNFO.value,
+    )
+    if (updated) {
+      detail.value = updated
+      applyMonetFromUrl(updated.item.backdropUrl || updated.item.posterUrl)
+    }
+    showIdentifyModal.value = false
+    message.success('已更新元数据并自动锁定（后续扫描不会覆盖）')
+    emit('favorite-changed')
+  } catch (err: any) {
+    message.error(err?.message || '重新识别失败')
+  } finally {
+    identifyApplying.value = false
+  }
+}
 
 // 单集卡片右键菜单状态
 const epMenuShow = ref(false)
@@ -636,6 +704,16 @@ async function openExternal(playerUrl: string) {
               </button>
 
               <button
+                v-if="item.sourceType === 'local'"
+                type="button"
+                class="tool-circle"
+                title="手动重新识别（TMDB）"
+                @click="openIdentifyModal"
+              >
+                <NIcon :size="18"><SearchOutline /></NIcon>
+              </button>
+
+              <button
                 type="button"
                 class="tool-circle"
                 title="前往 Bangumi 查看条目"
@@ -971,6 +1049,98 @@ async function openExternal(playerUrl: string) {
           </div>
         </div>
       </NModal>
+
+      <!-- 手动重新识别（TMDB）弹窗（无动画居中毛玻璃风格） -->
+      <div
+        v-if="showIdentifyModal"
+        class="identify-modal-mask"
+        @mousedown.self="showIdentifyModal = false"
+      >
+        <div class="identify-modal-card" role="dialog" aria-modal="true">
+          <div class="identify-modal-head">
+            <div>
+              <h3 class="identify-modal-title">手动重新识别（TMDB）</h3>
+              <p class="identify-modal-sub">支持输入片名搜索，或直接输入纯数字 TMDB ID 精准匹配；识别后自动锁定元数据</p>
+            </div>
+            <button type="button" class="identify-close-btn" @click="showIdentifyModal = false">×</button>
+          </div>
+
+          <div class="identify-search-bar">
+            <div class="identify-type-seg">
+              <button
+                type="button"
+                class="identify-seg-btn"
+                :class="{ active: identifyType === 'series' }"
+                @click="identifyType = 'series'"
+              >
+                剧集
+              </button>
+              <button
+                type="button"
+                class="identify-seg-btn"
+                :class="{ active: identifyType === 'movie' }"
+                @click="identifyType = 'movie'"
+              >
+                电影
+              </button>
+            </div>
+            <input
+              v-model="identifyQuery"
+              type="text"
+              class="identify-input"
+              placeholder="输入片名或 TMDB ID（如 19995）"
+              @keyup.enter="handleSearchIdentify"
+            />
+            <input
+              v-model="identifyYear"
+              type="text"
+              class="identify-input year"
+              placeholder="年份"
+              @keyup.enter="handleSearchIdentify"
+            />
+            <button
+              type="button"
+              class="identify-submit-btn"
+              :disabled="identifySearching || identifyApplying"
+              @click="handleSearchIdentify"
+            >
+              {{ identifySearching ? '搜索中...' : /^\d{2,9}$/.test(identifyQuery.trim()) ? '按 ID 应用' : '搜索' }}
+            </button>
+          </div>
+
+          <label class="identify-nfo-opt">
+            <input v-model="identifyWriteNFO" type="checkbox" />
+            <span>同时在本地作品目录写入 movie.nfo / tvshow.nfo</span>
+          </label>
+
+          <div class="identify-results">
+            <div v-if="identifySearching" class="identify-empty">正在查询 TMDB...</div>
+            <div v-else-if="identifyResults.length === 0" class="identify-empty">暂无候选结果，请输入片名或 TMDB ID 后点击搜索</div>
+            <button
+              v-for="cand in identifyResults"
+              :key="cand.mediaType + ':' + cand.tmdbId"
+              type="button"
+              class="identify-item"
+              :disabled="identifyApplying"
+              @click="handleApplyIdentify(cand.tmdbId, cand.mediaType)"
+            >
+              <img v-if="cand.posterUrl" :src="cand.posterUrl" :alt="cand.title" class="identify-poster" />
+              <div v-else class="identify-poster placeholder">无图</div>
+              <div class="identify-meta">
+                <div class="identify-item-title">
+                  <span>{{ cand.title }}</span>
+                  <span v-if="cand.year" class="identify-year-tag">{{ cand.year }}</span>
+                  <span class="identify-id-tag">TMDB {{ cand.tmdbId }}</span>
+                </div>
+                <div v-if="cand.originalTitle && cand.originalTitle !== cand.title" class="identify-orig">
+                  {{ cand.originalTitle }}
+                </div>
+                <div class="identify-overview">{{ cand.overview || '暂无简介' }}</div>
+              </div>
+            </button>
+          </div>
+        </div>
+      </div>
 
       <!-- 单集毛玻璃右键菜单 -->
       <ContextMenu
@@ -1986,5 +2156,247 @@ async function openExternal(playerUrl: string) {
 
 .plot-modal-text p {
   margin: 0 0 10px;
+}
+
+/* 手动重新识别（TMDB）毛玻璃弹窗 */
+.identify-modal-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 2600;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(6, 10, 18, 0.62);
+  backdrop-filter: blur(8px);
+}
+
+.identify-modal-card {
+  width: min(640px, calc(100vw - 36px));
+  max-height: min(78vh, 660px);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 20px 22px;
+  border-radius: 16px;
+  background: rgba(18, 23, 35, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.5);
+  color: #f1f5f9;
+}
+
+.identify-modal-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.identify-modal-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  color: #f8fafc;
+}
+
+.identify-modal-sub {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: #94a3b8;
+}
+
+.identify-close-btn {
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #cbd5e1;
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.identify-close-btn:hover {
+  background: rgba(255, 255, 255, 0.16);
+  color: #ffffff;
+}
+
+.identify-search-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.identify-type-seg {
+  display: inline-flex;
+  padding: 3px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.identify-seg-btn {
+  height: 28px;
+  padding: 0 11px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: #cbd5e1;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.identify-seg-btn.active {
+  background: var(--accent);
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.identify-input {
+  flex: 1;
+  min-width: 160px;
+  height: 34px;
+  padding: 0 11px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  color: #f8fafc;
+  font-size: 13px;
+  outline: none;
+}
+
+.identify-input:focus {
+  border-color: var(--accent);
+}
+
+.identify-input.year {
+  flex: 0 0 74px;
+  min-width: 74px;
+}
+
+.identify-submit-btn {
+  height: 34px;
+  padding: 0 14px;
+  border: none;
+  border-radius: 9px;
+  background: var(--accent);
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.identify-submit-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.identify-nfo-opt {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: #94a3b8;
+  cursor: pointer;
+}
+
+.identify-results {
+  display: block;
+  flex: 1;
+  min-height: 160px;
+  max-height: 380px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.identify-empty {
+  padding: 36px 12px;
+  text-align: center;
+  font-size: 13px;
+  color: #94a3b8;
+}
+
+.identify-item {
+  width: 100%;
+  box-sizing: border-box;
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.04);
+  color: #f1f5f9;
+  text-align: left;
+  cursor: pointer;
+}
+
+.identify-item + .identify-item {
+  margin-top: 8px;
+}
+
+.identify-item:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.09);
+  border-color: var(--accent-border);
+}
+
+.identify-poster {
+  width: 54px;
+  height: 80px;
+  border-radius: 7px;
+  object-fit: cover;
+  flex-shrink: 0;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.identify-poster.placeholder {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  color: #64748b;
+}
+
+.identify-meta {
+  flex: 1;
+  min-width: 0;
+}
+
+.identify-item-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 14px;
+  font-weight: 600;
+  color: #f8fafc;
+}
+
+.identify-year-tag,
+.identify-id-tag {
+  font-size: 11px;
+  font-weight: 500;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  color: #cbd5e1;
+}
+
+.identify-orig {
+  margin-top: 2px;
+  font-size: 12px;
+  color: #94a3b8;
+}
+
+.identify-overview {
+  margin-top: 5px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: #cbd5e1;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 </style>
