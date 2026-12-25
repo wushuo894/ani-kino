@@ -213,7 +213,8 @@ const continueWatching = ref<ContinueWatchingItem[]>([])
 const watchHistory = ref<ContinueWatchingItem[]>([])
 const homeShelves = ref<MediaShelf[]>([])
 const animeSchedule = ref<ScheduleDay[]>([])
-const loadingItems = ref(false)
+// 初始置为加载中，避免冷启动首帧尚未完成 bootstrap/读缓存前闪现「添加播放源」空态页
+const loadingItems = ref(true)
 const streamBaseURL = ref('')
 const presets = ref<PlayerPreset[]>([])
 
@@ -478,52 +479,57 @@ async function refreshItems() {
 }
 
 async function bootstrap() {
-  const [baseUrl, presetList, st, cfg] = await Promise.all([
-    Backend.getStreamBaseURL().catch(() => ''),
-    Backend.getPlayerPresets().catch(() => []),
-    Backend.getPlayerStatus().catch(() => null),
-    Backend.getSettings().catch(() => null),
-  ])
-  streamBaseURL.value = baseUrl
-  presets.value = presetList
-  playerStatus.value = st
-  if (cfg?.qualityPreset) {
-    defaultPresetId.value = cfg.qualityPreset
-  }
-  if (cfg?.theme === 'system' || cfg?.theme === 'dark' || cfg?.theme === 'light') {
-    setThemeMode(cfg.theme as ThemeMode)
-  }
-  syncUIPrefsFromSettings(cfg)
-
-  // 应用默认启动页面
-  if (
-    cfg?.defaultStartTab === 'home' ||
-    cfg?.defaultStartTab === 'library' ||
-    cfg?.defaultStartTab === 'history' ||
-    cfg?.defaultStartTab === 'favorites'
-  ) {
-    activeTab.value = cfg.defaultStartTab
-  }
-
-  // 先按已配置的默认首页源瞬间恢复持久化缓存，减少启动白屏等待
-  const preferredSourceId = cfg?.defaultHomeSourceId || ''
-  activeSourceId.value = preferredSourceId
-  applyHomeCache(preferredSourceId)
-
-  await refreshSources()
-
-  // 校验默认首页源是否仍存在；若已删除则回退到全部播放源并清理失效配置
-  if (preferredSourceId && !sources.value.some((s) => s.id === preferredSourceId)) {
-    activeSourceId.value = ''
-    applyHomeCache('')
-    if (cfg) {
-      Backend.saveSettings({ ...cfg, defaultHomeSourceId: '' }).catch(() => {})
+  loadingItems.value = true
+  try {
+    const [baseUrl, presetList, st, cfg] = await Promise.all([
+      Backend.getStreamBaseURL().catch(() => ''),
+      Backend.getPlayerPresets().catch(() => []),
+      Backend.getPlayerStatus().catch(() => null),
+      Backend.getSettings().catch(() => null),
+    ])
+    streamBaseURL.value = baseUrl
+    presets.value = presetList
+    playerStatus.value = st
+    if (cfg?.qualityPreset) {
+      defaultPresetId.value = cfg.qualityPreset
     }
-  }
+    if (cfg?.theme === 'system' || cfg?.theme === 'dark' || cfg?.theme === 'light') {
+      setThemeMode(cfg.theme as ThemeMode)
+    }
+    syncUIPrefsFromSettings(cfg)
 
-  await refreshItems()
-  if (activeTab.value === 'history') {
-    await refreshWatchHistory()
+    // 应用默认启动页面
+    if (
+      cfg?.defaultStartTab === 'home' ||
+      cfg?.defaultStartTab === 'library' ||
+      cfg?.defaultStartTab === 'history' ||
+      cfg?.defaultStartTab === 'favorites'
+    ) {
+      activeTab.value = cfg.defaultStartTab
+    }
+
+    // 先按已配置的默认首页源瞬间恢复持久化缓存，减少启动白屏等待
+    const preferredSourceId = cfg?.defaultHomeSourceId || ''
+    activeSourceId.value = preferredSourceId
+    applyHomeCache(preferredSourceId)
+
+    await refreshSources()
+
+    // 校验默认首页源是否仍存在；若已删除则回退到全部播放源并清理失效配置
+    if (preferredSourceId && !sources.value.some((s) => s.id === preferredSourceId)) {
+      activeSourceId.value = ''
+      applyHomeCache('')
+      if (cfg) {
+        Backend.saveSettings({ ...cfg, defaultHomeSourceId: '' }).catch(() => {})
+      }
+    }
+
+    await refreshItems()
+    if (activeTab.value === 'history') {
+      await refreshWatchHistory()
+    }
+  } finally {
+    loadingItems.value = false
   }
 }
 
