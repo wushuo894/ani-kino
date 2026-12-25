@@ -55,9 +55,9 @@ type PlayRequest struct {
 	SourceID       string
 	ItemID         string
 	EpisodeID      string
-	TargetURL      string // 本地文件路径或直链 URL
-	HTTPProxy      string // 可选 HTTP/HTTPS 代理地址（透传给 libmpv http-proxy）
-	Subtitles      []string
+	TargetURL      string                // 本地文件路径或直链 URL
+	HTTPProxy      string                // 可选 HTTP/HTTPS 代理地址（透传给 libmpv http-proxy）
+	Subtitles      []model.SubtitleTrack // 外挂字幕列表（保留标题与语言元数据）
 	Markers        []model.EpisodeMarker // 服务端片头/片尾跳过时间段（Plex Marker / Intro Skipper）
 	DanmakuASSPath string                // 转换后的 ASS 弹幕文件（可选）
 	DanmakuCount   int    // 本地弹幕条数（可选）
@@ -668,14 +668,30 @@ func (m *Manager) runEventLoop(api *libmpvAPI, ctx uintptr, surface *embeddedSur
 		if ev.EventID == mpvEventFileLoaded {
 			// 在文件加载完成后挂载外挂字幕与弹幕，避免被 loadfile replace 清空
 			for _, sub := range req.Subtitles {
-				if strings.TrimSpace(sub) != "" {
-					_ = api.commandString(ctx, fmt.Sprintf("sub-add %s auto", quoteMPV(sub)))
+				subSrc := strings.TrimSpace(sub.FilePath)
+				if subSrc == "" {
+					subSrc = strings.TrimSpace(sub.URL)
+				}
+				if subSrc == "" {
+					continue
+				}
+				subTitle := strings.TrimSpace(sub.Title)
+				subLang := strings.TrimSpace(sub.Language)
+				switch {
+				case subTitle != "" && subLang != "":
+					_ = api.commandString(ctx, fmt.Sprintf("sub-add %s auto %s %s", quoteMPV(subSrc), quoteMPV(subTitle), quoteMPV(subLang)))
+				case subTitle != "":
+					_ = api.commandString(ctx, fmt.Sprintf("sub-add %s auto %s", quoteMPV(subSrc), quoteMPV(subTitle)))
+				case subLang != "":
+					_ = api.commandString(ctx, fmt.Sprintf("sub-add %s auto %s %s", quoteMPV(subSrc), quoteMPV(subLang), quoteMPV(subLang)))
+				default:
+					_ = api.commandString(ctx, fmt.Sprintf("sub-add %s auto", quoteMPV(subSrc)))
 				}
 			}
 			if strings.TrimSpace(req.DanmakuASSPath) != "" {
 				m.mountDanmakuTrackLocked(api, ctx, req.DanmakuASSPath, req.DanmakuCount, true)
 			}
-			// 若未关闭字幕但 slang 未命中（常见于未标语言代码或仅靠标题区分的字幕），按标题关键词兜底或自动选中第一条字幕
+			// 外挂字幕挂载完成后统一评估所有字幕轨（覆盖内封 default=yes 非首选字幕抢占的情况）
 			if req.Settings.PreferSubtitleLang != "" {
 				ensureSubtitleSelected(api, ctx, req.Settings.PreferSubtitleLang)
 			}
@@ -1458,27 +1474,33 @@ func quoteMPV(s string) string {
 }
 
 // ensureSubtitleSelected 当 mpv 按 slang 未自动选中字幕时，先按轨道标题/语言关键词兜底匹配，仍未命中则自动选择第一条可用字幕（跳过弹幕轨）。
+type mpvTrackItem struct {
+	ID       int    `json:"id"`
+	Type     string `json:"type"`
+	Title    string `json:"title"`
+	Lang     string `json:"lang"`
+	Selected bool   `json:"selected"`
+	External bool   `json:"external"`
+}
+
 func ensureSubtitleSelected(api *libmpvAPI, ctx uintptr, preferLang string) {
 	raw := readStringProp(api, ctx, "track-list")
 	if raw == "" {
 		return
 	}
-	var tracks []struct {
-		ID       int    `json:"id"`
-		Type     string `json:"type"`
-		Title    string `json:"title"`
-		Lang     string `json:"lang"`
-		Selected bool   `json:"selected"`
-	}
+	var tracks []mpvTrackItem
 	if err := json.Unmarshal([]byte(raw), &tracks); err != nil {
 		return
 	}
-
-	var candidates []struct {
-		id    int
-		title string
-		lang  string
+	chosenID, currentID := pickBestSubtitleID(tracks, preferLang)
+	if chosenID > 0 && chosenID != currentID {
+		_ = api.setPropertyString(ctx, "sid", strconv.Itoa(chosenID))
 	}
+}
+
+// pickBestSubtitleID 在外挂字幕挂载完成后对全部非弹幕字幕轨打分，避免内封默认日语字幕压过外挂简体字幕。
+func pickBestSubtitleID(tracks []mpvTrackItem, preferLang string) (chosenID int, currentSelectedID int) {
+	var subs []mpvTrackItem
 	for _, t := range tracks {
 		if t.Type != "sub" {
 			continue
@@ -1486,53 +1508,172 @@ func ensureSubtitleSelected(api *libmpvAPI, ctx uintptr, preferLang string) {
 		if strings.EqualFold(strings.TrimSpace(t.Title), "Danmaku") {
 			continue
 		}
-		if t.Selected {
-			// mpv 已成功选中一条非弹幕字幕，保持现状
-			return
+		if t.Selected && currentSelectedID == 0 {
+			currentSelectedID = t.ID
 		}
-		candidates = append(candidates, struct {
-			id    int
-			title string
-			lang  string
-		}{
-			id:    t.ID,
-			title: strings.ToLower(t.Title),
-			lang:  strings.ToLower(t.Lang),
-		})
+		subs = append(subs, t)
 	}
-	if len(candidates) == 0 {
-		return
+	if len(subs) == 0 {
+		return 0, currentSelectedID
 	}
 
-	// 根据首选语言构造标题兜底关键词（兼容国内番剧常见的「简日/简体/繁日/中文/CHS/CHT」等命名）
-	pref := strings.ToLower(preferLang)
-	var keywords []string
-	switch {
-	case strings.Contains(pref, "cht") || strings.Contains(pref, "zh-hant"):
-		keywords = []string{"繁", "cht", "tc", "hant", "big5", "中", "zh", "chi", "zho"}
-	case strings.Contains(pref, "chs") || strings.Contains(pref, "zh") || strings.Contains(pref, "chi"):
-		keywords = []string{"简", "chs", "sc", "hans", "gb", "双语", "中", "zh", "chi", "zho"}
-	case strings.Contains(pref, "jpn") || strings.Contains(pref, "ja"):
-		keywords = []string{"日", "jpn", "jp", "ja"}
-	case strings.Contains(pref, "eng") || strings.Contains(pref, "en"):
-		keywords = []string{"英", "eng", "en"}
+	bestID := 0
+	bestScore := 0
+	for _, t := range subs {
+		sc := scoreSubtitleTrack(t, preferLang)
+		if sc > bestScore {
+			bestScore = sc
+			bestID = t.ID
+		}
+	}
+	if bestID > 0 {
+		return bestID, currentSelectedID
+	}
+	// 所有字幕均未命中首选语言时：保留当前已选；若未选则优先外挂第一条，其次内封第一条
+	if currentSelectedID > 0 {
+		return currentSelectedID, currentSelectedID
+	}
+	for _, t := range subs {
+		if t.External {
+			return t.ID, currentSelectedID
+		}
+	}
+	return subs[0].ID, currentSelectedID
+}
+
+func scoreSubtitleTrack(t mpvTrackItem, preferLang string) int {
+	lang := strings.ToLower(strings.TrimSpace(t.Lang))
+	title := strings.ToLower(strings.TrimSpace(t.Title))
+	prefs := splitLangTokens(preferLang)
+	if len(prefs) == 0 {
+		return 0
 	}
 
-	chosenID := 0
-	for _, kw := range keywords {
-		for _, c := range candidates {
-			if strings.Contains(c.title, kw) || strings.Contains(c.lang, kw) {
-				chosenID = c.id
-				break
+	wantsSC := false
+	wantsTC := false
+	for _, p := range prefs {
+		switch p {
+		case "chs", "sc", "zh-hans", "zh-cn", "hans", "gb":
+			wantsSC = true
+		case "cht", "tc", "zh-hant", "zh-tw", "zh-hk", "hant", "big5":
+			wantsTC = true
+		}
+	}
+
+	score := 0
+	// 1. 按用户首选语言代码顺序打分（越靠前分越高）
+	for idx, p := range prefs {
+		weight := 1000 - idx*20
+		if weight < 200 {
+			weight = 200
+		}
+		if lang != "" && (lang == p || strings.HasPrefix(lang, p+"-")) {
+			if weight > score {
+				score = weight
+			}
+			continue
+		}
+		if matchSubtitleToken(title, p) {
+			if weight-10 > score {
+				score = weight - 10
 			}
 		}
-		if chosenID > 0 {
-			break
+	}
+
+	// 2. 中文/简繁/日/英语义别名兜底（兼容国内番剧常见的「简日/简体/繁日/中文/CHS/CHT」命名）
+	prefAll := strings.ToLower(preferLang)
+	wantsZH := wantsSC || wantsTC || strings.Contains(prefAll, "zho") || strings.Contains(prefAll, "chi") || strings.Contains(prefAll, "zh")
+	if wantsZH {
+		isSC := containsAny(title, "简", "chs", "hans", "gb") || matchSubtitleToken(title, "sc") || lang == "chs" || lang == "zh-hans" || lang == "zh-cn"
+		isTC := containsAny(title, "繁", "cht", "hant", "big5") || matchSubtitleToken(title, "tc") || lang == "cht" || lang == "zh-hant" || lang == "zh-tw" || lang == "zh-hk"
+		isZH := isSC || isTC || containsAny(title, "中", "双语", "双字") || lang == "zho" || lang == "chi" || lang == "zh" || strings.HasPrefix(lang, "zh-")
+
+		if isZH && score == 0 {
+			score = 600
+		}
+		if isZH {
+			if wantsTC && !wantsSC {
+				if isTC {
+					score += 120
+				} else if isSC {
+					score += 40
+				}
+			} else {
+				// 默认中文或简体偏好：简体明显优先于繁体与泛中文
+				if isSC {
+					score += 120
+				} else if isTC {
+					score += 40
+				}
+			}
+		}
+	} else if strings.Contains(prefAll, "jpn") || strings.Contains(prefAll, "ja") {
+		if containsAny(title, "日", "jpn") || matchSubtitleToken(title, "ja") || matchSubtitleToken(title, "jp") || lang == "jpn" || lang == "ja" {
+			if score == 0 {
+				score = 600
+			}
+		}
+	} else if strings.Contains(prefAll, "eng") || strings.Contains(prefAll, "en") {
+		if containsAny(title, "英", "eng") || matchSubtitleToken(title, "en") || lang == "eng" || lang == "en" {
+			if score == 0 {
+				score = 600
+			}
 		}
 	}
-	if chosenID == 0 {
-		// 仍未命中时，兜底选中第一条可用字幕
-		chosenID = candidates[0].id
+
+	// 3. 命中首选语言时，外挂字幕优先于同等级内封字幕
+	if score > 0 && t.External {
+		score += 35
 	}
-	_ = api.setPropertyString(ctx, "sid", strconv.Itoa(chosenID))
+	return score
+}
+
+func splitLangTokens(raw string) []string {
+	parts := strings.Split(strings.ToLower(raw), ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func containsAny(s string, subs ...string) bool {
+	for _, sub := range subs {
+		if strings.Contains(s, sub) {
+			return true
+		}
+	}
+	return false
+}
+
+// matchSubtitleToken 对短英文语言代码（如 sc/tc/zh/ja/en）按非字母边界匹配，避免误伤普通英文单词。
+func matchSubtitleToken(title, token string) bool {
+	if title == "" || token == "" {
+		return false
+	}
+	if len(token) >= 3 {
+		return strings.Contains(title, token)
+	}
+	start := 0
+	for {
+		idx := strings.Index(title[start:], token)
+		if idx < 0 {
+			return false
+		}
+		abs := start + idx
+		leftOK := abs == 0 || !isASCIILetter(title[abs-1])
+		rightIdx := abs + len(token)
+		rightOK := rightIdx == len(title) || !isASCIILetter(title[rightIdx])
+		if leftOK && rightOK {
+			return true
+		}
+		start = abs + len(token)
+	}
+}
+
+func isASCIILetter(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
 }

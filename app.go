@@ -1395,12 +1395,10 @@ func (a *App) PlayEpisode(sourceID, itemID, episodeID, presetID string) error {
 		startSec = ep.PositionSec
 	}
 
-	subs := make([]string, 0, len(ep.Subtitles))
+	subs := make([]model.SubtitleTrack, 0, len(ep.Subtitles))
 	for _, s := range ep.Subtitles {
-		if s.FilePath != "" {
-			subs = append(subs, s.FilePath)
-		} else if s.URL != "" {
-			subs = append(subs, s.URL)
+		if strings.TrimSpace(s.FilePath) != "" || strings.TrimSpace(s.URL) != "" {
+			subs = append(subs, s)
 		}
 	}
 
@@ -2872,9 +2870,9 @@ func (a *App) PlayDirectURL(rawURL, title, subURL string, startSec float64, pres
 			title = "外部直链播放"
 		}
 	}
-	var subs []string
+	var subs []model.SubtitleTrack
 	if s := strings.TrimSpace(subURL); s != "" {
-		subs = append(subs, s)
+		subs = append(subs, model.SubtitleTrack{URL: s, Title: filepath.Base(s)})
 	}
 
 	a.dmMu.Lock()
