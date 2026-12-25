@@ -94,13 +94,13 @@
 ## Phase 4：Plex 播放源、诊断备份与发布打磨
 
 ### 4.1 Plex 播放源接入
-- [ ] 实现 Plex Token / PIN 授权登录与多服务器切换
-- [ ] 实现 Plex 媒体库、详情聚合、多版本、合集、演职员与 Markers（跳过片头/片尾）支持
+- [x] 实现 Plex Token 授权登录与多服务器切换
+- [x] 实现 Plex 媒体库、详情聚合、多版本、外挂字幕、演职员、继续观看与已看/未看同步
 
 ### 4.2 配置备份、日志与诊断
-- [ ] 实现播放源配置、画质预设、本地收藏的一键导入 / 导出
-- [ ] 统一采集 Go 后端与 `libmpv` 运行日志，设置页提供「打开日志目录」与「一键导出诊断包」
+- [x] 实现播放源配置、画质与播放参数、本地收藏的一键导入 / 导出（JSON）
+- [x] 统一采集 Go 后端运行日志落盘（`anikino.log` 自动轮转），设置页提供「打开日志目录」与「一键导出诊断包（.zip）」
 
 ### 4.3 自动更新与跨平台发布
-- [ ] 接入 `github.com/egoist/mygo/plugins/updater` 自动更新与 GitHub Releases 发行配置（参照 `ani-rss-desktop`）
-- [ ] 完成 macOS（Apple Silicon / Intel）与 Windows 端到端构建、HDR/DV/超分/弹幕实测与细节打磨
+- [x] 接入 `github.com/egoist/mygo/plugins/updater` 自动更新插件与关于页「检查更新」入口（正式发版时通过 `mygo keygen` 签发公钥写入 `mygo.json` 即可启用）
+- [ ] 完成 macOS（Apple Silicon / Intel）与 Windows 端到端发行包构建与跨平台实机回归测试

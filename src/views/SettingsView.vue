@@ -271,6 +271,41 @@ async function handleCopyAppInfo() {
   message.success('已复制版本与环境信息')
 }
 
+async function handleExportBackup() {
+  try {
+    const saved = await App.exportConfigBackup()
+    if (saved) message.success(`已导出配置备份：${saved.split(/[/\\]/).pop()}`)
+  } catch (err: any) {
+    message.error(err?.message || '导出配置失败')
+  }
+}
+
+async function handleImportBackup() {
+  try {
+    const summary = await App.importConfigBackup()
+    if (summary) {
+      message.success(summary)
+      await loadAll()
+      emit('settings-saved', settings.value)
+    }
+  } catch (err: any) {
+    message.error(err?.message || '导入配置失败')
+  }
+}
+
+async function handleExportDiagnostics() {
+  try {
+    const saved = await App.exportDiagnosticsZip()
+    if (saved) message.success(`已导出诊断包：${saved.split(/[/\\]/).pop()}`)
+  } catch (err: any) {
+    message.error(err?.message || '导出诊断包失败')
+  }
+}
+
+function handleCheckUpdates() {
+  App.checkForUpdates().catch(() => {})
+}
+
 async function handleSave() {
   if (!settings.value) return
   saving.value = true
@@ -1185,15 +1220,29 @@ onBeforeUnmount(() => {
 
             <div class="setting-row">
               <div class="row-text">
-                <div class="row-title">应用与内核日志目录</div>
-                <div class="row-sub">用于排查解码、HDR 色彩或网络异常</div>
+                <div class="row-title">配置备份与迁移</div>
+                <div class="row-sub">一键导出或导入全部播放源、画质参数与本地收藏（JSON）</div>
               </div>
-              <NButton size="small" secondary @click="App.openLogDirectory()">
-                <template #icon>
-                  <NIcon><FolderOpenOutline /></NIcon>
-                </template>
-                打开日志
-              </NButton>
+              <NSpace size="small">
+                <NButton size="small" secondary @click="handleExportBackup">导出配置</NButton>
+                <NButton size="small" secondary @click="handleImportBackup">导入配置</NButton>
+              </NSpace>
+            </div>
+
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">应用与内核日志目录</div>
+                <div class="row-sub">用于排查解码、HDR 色彩或网络异常，支持一键打包诊断信息</div>
+              </div>
+              <NSpace size="small">
+                <NButton size="small" secondary @click="App.openLogDirectory()">
+                  <template #icon>
+                    <NIcon><FolderOpenOutline /></NIcon>
+                  </template>
+                  打开日志
+                </NButton>
+                <NButton size="small" secondary @click="handleExportDiagnostics">导出诊断包</NButton>
+              </NSpace>
             </div>
           </div>
         </section>
@@ -1231,23 +1280,34 @@ onBeforeUnmount(() => {
             </div>
             <div class="setting-row compact">
               <span class="row-title">支持播放源</span>
-              <span class="about-val">Emby · Jellyfin · 本地刮削目录</span>
+              <span class="about-val">Emby · Jellyfin · Plex · 本地刮削目录</span>
             </div>
           </div>
 
-          <div class="sub-heading">致谢与诊断</div>
+          <div class="sub-heading">更新与诊断</div>
           <div class="group-box">
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">检查新版本</div>
+                <div class="row-sub">通过 MyGo 自动更新检查最新发行版本</div>
+              </div>
+              <NButton size="small" secondary @click="handleCheckUpdates">检查更新</NButton>
+            </div>
+
             <div class="setting-row">
               <div class="row-text">
                 <div class="row-title">核心开源技术</div>
                 <div class="row-sub">libmpv · Anime4K · MyGo · Vue 3 · Naive UI</div>
               </div>
-              <NButton size="small" secondary @click="handleCopyAppInfo">
-                <template #icon>
-                  <NIcon><CopyOutline /></NIcon>
-                </template>
-                复制环境信息
-              </NButton>
+              <NSpace size="small">
+                <NButton size="small" secondary @click="handleCopyAppInfo">
+                  <template #icon>
+                    <NIcon><CopyOutline /></NIcon>
+                  </template>
+                  复制环境信息
+                </NButton>
+                <NButton size="small" secondary @click="handleExportDiagnostics">导出诊断包</NButton>
+              </NSpace>
             </div>
 
             <div class="setting-row">

@@ -1,0 +1,681 @@
+package plex
+
+import (
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/wushuo894/ani-kino/internal/model"
+)
+
+// ImageURLRewriter 将远端 Plex 图片 URL 改写为本地磁盘缓存代理地址。
+type ImageURLRewriter func(sourceID, rawURL string) string
+
+// Client 封装 Plex Media Server JSON API 客户端（支持 X-Plex-Token、多版本、外挂字幕、演职员与已看状态）。
+type Client struct {
+	rewriteImage ImageURLRewriter
+}
+
+// NewClient 创建 Plex 客户端。
+func NewClient(rewriter ImageURLRewriter) *Client {
+	return &Client{rewriteImage: rewriter}
+}
+
+// BuildHTTPClient 构造支持自签名证书放行与代理的 HTTP 客户端。
+func BuildHTTPClient(src model.MediaSource) *http.Client {
+	tr := &http.Transport{
+		TLSClientConfig: &tls.Config{InsecureSkipVerify: src.SkipTLSVerify}, //nolint:gosec
+	}
+	if strings.TrimSpace(src.ProxyURL) != "" {
+		if pu, err := url.Parse(strings.TrimSpace(src.ProxyURL)); err == nil {
+			tr.Proxy = http.ProxyURL(pu)
+		}
+	}
+	return &http.Client{
+		Transport: tr,
+		Timeout:   20 * time.Second,
+	}
+}
+
+func effectiveToken(src model.MediaSource) string {
+	if strings.TrimSpace(src.Token) != "" {
+		return strings.TrimSpace(src.Token)
+	}
+	return strings.TrimSpace(src.APIKey)
+}
+
+// Authenticate 校验 Plex 服务器地址与 X-Plex-Token 是否有效。
+func (c *Client) Authenticate(ctx context.Context, src *model.MediaSource) error {
+	src.URL = strings.TrimRight(strings.TrimSpace(src.URL), "/")
+	if src.URL == "" {
+		return errors.New("请填写 Plex 服务器地址")
+	}
+	token := effectiveToken(*src)
+	if token == "" {
+		return errors.New("请填写 Plex Token（X-Plex-Token）")
+	}
+	src.Token = token
+
+	httpClient := BuildHTTPClient(*src)
+	var resp struct {
+		MediaContainer struct {
+			FriendlyName      string `json:"friendlyName"`
+			MachineIdentifier string `json:"machineIdentifier"`
+			Version           string `json:"version"`
+		} `json:"MediaContainer"`
+	}
+	if err := c.getJSON(ctx, httpClient, *src, "/", &resp); err != nil {
+		return fmt.Errorf("连接 Plex 失败：%w", err)
+	}
+	if resp.MediaContainer.MachineIdentifier == "" && resp.MediaContainer.FriendlyName == "" {
+		return errors.New("服务器响应不符合 Plex API 规范")
+	}
+	if src.Name == "" && resp.MediaContainer.FriendlyName != "" {
+		src.Name = resp.MediaContainer.FriendlyName
+	}
+	src.UserID = resp.MediaContainer.MachineIdentifier
+	src.Online = true
+	return nil
+}
+
+// CountItems 统计该 Plex 服务器下所有电影与剧集库的总作品数。
+func (c *Client) CountItems(ctx context.Context, src model.MediaSource) (int, error) {
+	sections, err := c.listSections(ctx, src)
+	if err != nil {
+		return 0, err
+	}
+	httpClient := BuildHTTPClient(src)
+	total := 0
+	for _, sec := range sections {
+		var resp struct {
+			MediaContainer struct {
+				TotalSize int `json:"totalSize"`
+				Size      int `json:"size"`
+			} `json:"MediaContainer"`
+		}
+		path := fmt.Sprintf("/library/sections/%s/all?X-Plex-Container-Start=0&X-Plex-Container-Size=0", url.PathEscape(sec.Key))
+		if err := c.getJSON(ctx, httpClient, src, path, &resp); err == nil {
+			if resp.MediaContainer.TotalSize > 0 {
+				total += resp.MediaContainer.TotalSize
+			} else {
+				total += resp.MediaContainer.Size
+			}
+		}
+	}
+	return total, nil
+}
+
+// ListShelves 返回 Plex 各视频媒体库（电影 / 剧集）横向货架。
+func (c *Client) ListShelves(ctx context.Context, src model.MediaSource, perShelfLimit int) ([]model.MediaShelf, error) {
+	if perShelfLimit <= 0 {
+		perShelfLimit = 24
+	}
+	sections, err := c.listSections(ctx, src)
+	if err != nil {
+		return nil, err
+	}
+	httpClient := BuildHTTPClient(src)
+	shelves := make([]model.MediaShelf, 0, len(sections))
+
+	for _, sec := range sections {
+		var resp struct {
+			MediaContainer struct {
+				Metadata []plexMetadata `json:"Metadata"`
+			} `json:"MediaContainer"`
+		}
+		path := fmt.Sprintf(
+			"/library/sections/%s/all?sort=addedAt:desc&X-Plex-Container-Start=0&X-Plex-Container-Size=%d",
+			url.PathEscape(sec.Key), perShelfLimit,
+		)
+		if err := c.getJSON(ctx, httpClient, src, path, &resp); err != nil {
+			continue
+		}
+		items := make([]model.MediaItem, 0, len(resp.MediaContainer.Metadata))
+		for _, m := range resp.MediaContainer.Metadata {
+			items = append(items, c.convertMediaItem(src, m))
+		}
+		if len(items) == 0 {
+			continue
+		}
+		collection := "tvshows"
+		if sec.Type == "movie" {
+			collection = "movies"
+		}
+		cover := items[0].BackdropURL
+		if cover == "" {
+			cover = items[0].PosterURL
+		}
+		shelves = append(shelves, model.MediaShelf{
+			ID:         sec.Key,
+			SourceID:   src.ID,
+			Title:      sec.Title,
+			CoverURL:   cover,
+			Collection: collection,
+			Items:      items,
+		})
+	}
+	return shelves, nil
+}
+
+// ListShelfItems 返回指定 Plex 媒体库（sectionKey）下的全部作品。
+func (c *Client) ListShelfItems(ctx context.Context, src model.MediaSource, sectionKey string) ([]model.MediaItem, error) {
+	httpClient := BuildHTTPClient(src)
+	var resp struct {
+		MediaContainer struct {
+			Metadata []plexMetadata `json:"Metadata"`
+		} `json:"MediaContainer"`
+	}
+	path := fmt.Sprintf("/library/sections/%s/all?sort=addedAt:desc", url.PathEscape(sectionKey))
+	if err := c.getJSON(ctx, httpClient, src, path, &resp); err != nil {
+		return nil, err
+	}
+	out := make([]model.MediaItem, 0, len(resp.MediaContainer.Metadata))
+	for _, m := range resp.MediaContainer.Metadata {
+		out = append(out, c.convertMediaItem(src, m))
+	}
+	return out, nil
+}
+
+// ListItems 返回该 Plex 服务器所有电影与剧集库的作品聚合列表。
+func (c *Client) ListItems(ctx context.Context, src model.MediaSource) ([]model.MediaItem, error) {
+	sections, err := c.listSections(ctx, src)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]model.MediaItem, 0)
+	for _, sec := range sections {
+		items, err := c.ListShelfItems(ctx, src, sec.Key)
+		if err == nil {
+			out = append(out, items...)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].UpdatedAt > out[j].UpdatedAt
+	})
+	return out, nil
+}
+
+// ListResume 拉取 Plex 的继续观看列表（/library/onDeck）。
+func (c *Client) ListResume(ctx context.Context, src model.MediaSource, limit int) ([]model.ContinueWatchingItem, error) {
+	if limit <= 0 {
+		limit = 20
+	}
+	httpClient := BuildHTTPClient(src)
+	var resp struct {
+		MediaContainer struct {
+			Metadata []plexMetadata `json:"Metadata"`
+		} `json:"MediaContainer"`
+	}
+	path := fmt.Sprintf("/library/onDeck?X-Plex-Container-Start=0&X-Plex-Container-Size=%d", limit)
+	if err := c.getJSON(ctx, httpClient, src, path, &resp); err != nil {
+		return nil, err
+	}
+
+	out := make([]model.ContinueWatchingItem, 0, len(resp.MediaContainer.Metadata))
+	seen := map[string]bool{}
+	for _, m := range resp.MediaContainer.Metadata {
+		targetID := m.RatingKey
+		title := m.Title
+		mediaType := model.MediaMovie
+		if strings.EqualFold(m.Type, "episode") && m.GrandparentRatingKey != "" {
+			targetID = m.GrandparentRatingKey
+			if m.GrandparentTitle != "" {
+				title = m.GrandparentTitle
+			}
+			mediaType = model.MediaSeries
+		}
+		if seen[targetID] {
+			continue
+		}
+		seen[targetID] = true
+
+		thumb := c.buildImageURL(src, m.Art, 640)
+		if thumb == "" {
+			thumb = c.buildImageURL(src, m.GrandparentArt, 640)
+		}
+		if thumb == "" {
+			thumb = c.buildImageURL(src, m.Thumb, 640)
+		}
+		durSec := float64(m.Duration) / 1000.0
+		posSec := float64(m.ViewOffset) / 1000.0
+		pct := 0
+		if durSec > 0 && posSec > 0 {
+			pct = int(posSec * 100 / durSec)
+			if pct > 100 {
+				pct = 100
+			}
+		}
+
+		out = append(out, model.ContinueWatchingItem{
+			HistoryID: src.ID + ":" + targetID,
+			Item: model.MediaItem{
+				ID:          targetID,
+				SourceID:    src.ID,
+				SourceType:  model.SourcePlex,
+				MediaType:   mediaType,
+				Title:       title,
+				BackdropURL: thumb,
+				PosterURL:   thumb,
+			},
+			EpisodeID:    m.RatingKey,
+			Season:       m.ParentIndex,
+			Episode:      float64(m.Index),
+			EpisodeTitle: m.Title,
+			PositionSec:  posSec,
+			DurationSec:  durSec,
+			ProgressPct:  pct,
+			Completed:    m.ViewCount > 0 && m.ViewOffset == 0,
+			UpdatedAt:    m.LastViewedAt * 1000,
+		})
+	}
+	return out, nil
+}
+
+// GetPlayDetail 拉取 Plex 作品详情、单集、多版本、外挂字幕与演职员。
+func (c *Client) GetPlayDetail(ctx context.Context, src model.MediaSource, ratingKey string) (*model.PlayDetail, error) {
+	httpClient := BuildHTTPClient(src)
+	var metaResp struct {
+		MediaContainer struct {
+			Metadata []plexMetadata `json:"Metadata"`
+		} `json:"MediaContainer"`
+	}
+	if err := c.getJSON(ctx, httpClient, src, fmt.Sprintf("/library/metadata/%s", url.PathEscape(ratingKey)), &metaResp); err != nil {
+		return nil, err
+	}
+	if len(metaResp.MediaContainer.Metadata) == 0 {
+		return nil, errors.New("未找到指定的 Plex 媒体项")
+	}
+	raw := metaResp.MediaContainer.Metadata[0]
+	item := c.convertMediaItem(src, raw)
+
+	episodes := make([]model.EpisodeItem, 0)
+	if item.MediaType == model.MediaMovie {
+		episodes = append(episodes, c.expandMediaVersions(src, item.ID, raw)...)
+	} else {
+		var epResp struct {
+			MediaContainer struct {
+				Metadata []plexMetadata `json:"Metadata"`
+			} `json:"MediaContainer"`
+		}
+		epPath := fmt.Sprintf("/library/metadata/%s/allLeaves", url.PathEscape(ratingKey))
+		if err := c.getJSON(ctx, httpClient, src, epPath, &epResp); err == nil {
+			for _, ep := range epResp.MediaContainer.Metadata {
+				episodes = append(episodes, c.expandMediaVersions(src, item.ID, ep)...)
+			}
+		}
+	}
+
+	sort.Slice(episodes, func(i, j int) bool {
+		if episodes[i].Season != episodes[j].Season {
+			return episodes[i].Season < episodes[j].Season
+		}
+		if episodes[i].Episode != episodes[j].Episode {
+			return episodes[i].Episode < episodes[j].Episode
+		}
+		return episodes[i].VersionLabel < episodes[j].VersionLabel
+	})
+
+	// 自动推导上次进度集（优先未看完有进度的集，否则已看最后一集的下一集）
+	var lastEpID string
+	var lastPos float64
+	lastPlayedIdx := -1
+	for i, ep := range episodes {
+		if !ep.Played && ep.PositionSec > 5 {
+			lastEpID = ep.ID
+			lastPos = ep.PositionSec
+			break
+		}
+		if ep.Played {
+			lastPlayedIdx = i
+		}
+	}
+	if lastEpID == "" && lastPlayedIdx >= 0 {
+		if lastPlayedIdx+1 < len(episodes) {
+			lastEpID = episodes[lastPlayedIdx+1].ID
+		} else {
+			lastEpID = episodes[lastPlayedIdx].ID
+		}
+	}
+
+	return &model.PlayDetail{
+		Item:          item,
+		Episodes:      episodes,
+		LastEpisodeID: lastEpID,
+		LastPosition:  lastPos,
+	}, nil
+}
+
+// SetPlayed 标记 Plex 作品或单集为已看 / 未看。
+func (c *Client) SetPlayed(ctx context.Context, src model.MediaSource, ratingKey string, played bool) error {
+	httpClient := BuildHTTPClient(src)
+	action := "/:/unscrobble"
+	if played {
+		action = "/:/scrobble"
+	}
+	reqPath := fmt.Sprintf("%s?identifier=com.plexapp.plugins.library&key=%s", action, url.QueryEscape(ratingKey))
+	return c.doRequest(ctx, httpClient, src, http.MethodGet, reqPath)
+}
+
+type plexSection struct {
+	Key   string `json:"key"`
+	Type  string `json:"type"`
+	Title string `json:"title"`
+}
+
+func (c *Client) listSections(ctx context.Context, src model.MediaSource) ([]plexSection, error) {
+	httpClient := BuildHTTPClient(src)
+	var resp struct {
+		MediaContainer struct {
+			Directory []plexSection `json:"Directory"`
+		} `json:"MediaContainer"`
+	}
+	if err := c.getJSON(ctx, httpClient, src, "/library/sections", &resp); err != nil {
+		return nil, err
+	}
+	out := make([]plexSection, 0, len(resp.MediaContainer.Directory))
+	for _, d := range resp.MediaContainer.Directory {
+		if d.Type == "movie" || d.Type == "show" {
+			out = append(out, d)
+		}
+	}
+	return out, nil
+}
+
+type plexMetadata struct {
+	RatingKey            string       `json:"ratingKey"`
+	Type                 string       `json:"type"`
+	Title                string       `json:"title"`
+	OriginalTitle        string       `json:"originalTitle"`
+	Summary              string       `json:"summary"`
+	Year                 int          `json:"year"`
+	OriginallyAvailable  string       `json:"originallyAvailableAt"`
+	Rating               float64      `json:"rating"`
+	AudienceRating       float64      `json:"audienceRating"`
+	ContentRating        string       `json:"contentRating"`
+	Duration             int64        `json:"duration"`
+	ViewOffset           int64        `json:"viewOffset"`
+	ViewCount            int          `json:"viewCount"`
+	AddedAt              int64        `json:"addedAt"`
+	LastViewedAt         int64        `json:"lastViewedAt"`
+	Index                int          `json:"index"`
+	ParentIndex          int          `json:"parentIndex"`
+	ParentTitle          string       `json:"parentTitle"`
+	GrandparentRatingKey string       `json:"grandparentRatingKey"`
+	GrandparentTitle     string       `json:"grandparentTitle"`
+	GrandparentArt       string       `json:"grandparentArt"`
+	Thumb                string       `json:"thumb"`
+	Art                  string       `json:"art"`
+	LeafCount            int          `json:"leafCount"`
+	ViewedLeafCount      int          `json:"viewedLeafCount"`
+	Genre                []plexTag    `json:"Genre"`
+	Role                 []plexRole   `json:"Role"`
+	Media                []plexMedia  `json:"Media"`
+}
+
+type plexTag struct {
+	Tag string `json:"tag"`
+}
+
+type plexRole struct {
+	Tag   string `json:"tag"`
+	Role  string `json:"role"`
+	Thumb string `json:"thumb"`
+}
+
+type plexMedia struct {
+	ID              int64      `json:"id"`
+	VideoResolution string     `json:"videoResolution"`
+	VideoCodec      string     `json:"videoCodec"`
+	AudioCodec      string     `json:"audioCodec"`
+	Container       string     `json:"container"`
+	Bitrate         int        `json:"bitrate"`
+	Part            []plexPart `json:"Part"`
+}
+
+type plexPart struct {
+	ID        int64        `json:"id"`
+	Key       string       `json:"key"`
+	File      string       `json:"file"`
+	Size      int64        `json:"size"`
+	Container string       `json:"container"`
+	Stream    []plexStream `json:"Stream"`
+}
+
+type plexStream struct {
+	ID              int64  `json:"id"`
+	StreamType      int    `json:"streamType"` // 1=video, 2=audio, 3=subtitle
+	Language        string `json:"language"`
+	LanguageCode    string `json:"languageCode"`
+	DisplayTitle    string `json:"displayTitle"`
+	Codec           string `json:"codec"`
+	Key             string `json:"key"`
+	Selected        bool   `json:"selected"`
+}
+
+func (c *Client) convertMediaItem(src model.MediaSource, m plexMetadata) model.MediaItem {
+	mediaType := model.MediaSeries
+	if strings.EqualFold(m.Type, "movie") {
+		mediaType = model.MediaMovie
+	}
+	genres := make([]string, 0, len(m.Genre))
+	for _, g := range m.Genre {
+		if g.Tag != "" {
+			genres = append(genres, g.Tag)
+		}
+	}
+	actors := make([]model.Actor, 0, len(m.Role))
+	for _, r := range m.Role {
+		thumb := r.Thumb
+		if thumb != "" && !strings.HasPrefix(thumb, "http") {
+			thumb = c.buildImageURL(src, thumb, 240)
+		} else if thumb != "" {
+			thumb = c.wrapImage(src, thumb)
+		}
+		actors = append(actors, model.Actor{
+			Name:  r.Tag,
+			Role:  r.Role,
+			Thumb: thumb,
+		})
+	}
+	score := m.AudienceRating
+	if score <= 0 {
+		score = m.Rating
+	}
+	played := m.ViewCount > 0 || (m.LeafCount > 0 && m.ViewedLeafCount >= m.LeafCount)
+
+	return model.MediaItem{
+		ID:            m.RatingKey,
+		SourceID:      src.ID,
+		SourceType:    model.SourcePlex,
+		MediaType:     mediaType,
+		Title:         m.Title,
+		OriginalTitle: m.OriginalTitle,
+		Plot:          m.Summary,
+		Year:          m.Year,
+		Premiered:     m.OriginallyAvailable,
+		Rating:        score,
+		Genres:        genres,
+		Actors:        actors,
+		PosterURL:     c.buildImageURL(src, m.Thumb, 480),
+		BackdropURL:   c.buildImageURL(src, m.Art, 1280),
+		TotalEpisodes: m.LeafCount,
+		EpisodeCount:  m.LeafCount,
+		Played:        played,
+		Runtime:       int(m.Duration / 60000),
+		UpdatedAt:     m.AddedAt * 1000,
+	}
+}
+
+func (c *Client) expandMediaVersions(src model.MediaSource, itemID string, m plexMetadata) []model.EpisodeItem {
+	token := url.QueryEscape(effectiveToken(src))
+	thumbURL := c.buildImageURL(src, m.Thumb, 640)
+	durSec := float64(m.Duration) / 1000.0
+	posSec := float64(m.ViewOffset) / 1000.0
+	played := m.ViewCount > 0
+
+	season := m.ParentIndex
+	epNum := float64(m.Index)
+	seasonTitle := m.ParentTitle
+	if strings.EqualFold(m.Type, "movie") {
+		season = 1
+		epNum = 1
+		seasonTitle = "正片"
+	} else if seasonTitle == "" && season > 0 {
+		seasonTitle = fmt.Sprintf("第 %d 季", season)
+	}
+
+	out := make([]model.EpisodeItem, 0, len(m.Media))
+	multiVersion := len(m.Media) > 1
+	for idx, media := range m.Media {
+		if len(media.Part) == 0 {
+			continue
+		}
+		part := media.Part[0]
+		streamURL := ""
+		if part.Key != "" {
+			sep := "?"
+			if strings.Contains(part.Key, "?") {
+				sep = "&"
+			}
+			streamURL = fmt.Sprintf("%s%s%sX-Plex-Token=%s", src.URL, part.Key, sep, token)
+		}
+
+		subs := make([]model.SubtitleTrack, 0)
+		for _, st := range part.Stream {
+			if st.StreamType != 3 || st.Key == "" {
+				continue
+			}
+			sep := "?"
+			if strings.Contains(st.Key, "?") {
+				sep = "&"
+			}
+			subs = append(subs, model.SubtitleTrack{
+				Title:    firstNonEmpty(st.DisplayTitle, st.Language, st.LanguageCode, "外挂字幕"),
+				Language: st.LanguageCode,
+				Format:   st.Codec,
+				URL:      fmt.Sprintf("%s%s%sX-Plex-Token=%s", src.URL, st.Key, sep, token),
+			})
+		}
+
+		epID := m.RatingKey
+		if multiVersion && idx > 0 {
+			epID = fmt.Sprintf("%s::%d", m.RatingKey, media.ID)
+		}
+		verLabel := strings.ToUpper(media.VideoResolution)
+		if verLabel != "" && !strings.HasSuffix(verLabel, "P") && verLabel != "4K" {
+			verLabel += "P"
+		}
+		if media.VideoCodec != "" {
+			if verLabel != "" {
+				verLabel += " · " + strings.ToUpper(media.VideoCodec)
+			} else {
+				verLabel = strings.ToUpper(media.VideoCodec)
+			}
+		}
+
+		out = append(out, model.EpisodeItem{
+			ID:           epID,
+			ItemID:       itemID,
+			Season:       season,
+			SeasonTitle:  seasonTitle,
+			Episode:      epNum,
+			EpisodeTitle: m.Title,
+			Overview:     m.Summary,
+			FileName:     filepath.Base(part.File),
+			ExtName:      strings.TrimPrefix(strings.ToUpper(part.Container), "."),
+			FileSize:     part.Size,
+			ThumbURL:     thumbURL,
+			StreamURL:    streamURL,
+			VersionLabel: verLabel,
+			Subtitles:    subs,
+			Played:       played,
+			PositionSec:  posSec,
+			DurationSec:  durSec,
+		})
+	}
+	return out
+}
+
+func (c *Client) buildImageURL(src model.MediaSource, relPath string, width int) string {
+	relPath = strings.TrimSpace(relPath)
+	if relPath == "" {
+		return ""
+	}
+	token := url.QueryEscape(effectiveToken(src))
+	if strings.HasPrefix(relPath, "http://") || strings.HasPrefix(relPath, "https://") {
+		return c.wrapImage(src, relPath)
+	}
+	raw := fmt.Sprintf("%s/photo/:/transcode?width=%d&height=%d&minSize=1&upscale=1&url=%s&X-Plex-Token=%s",
+		src.URL, width, width*3/2, url.QueryEscape(relPath), token)
+	return c.wrapImage(src, raw)
+}
+
+func (c *Client) wrapImage(src model.MediaSource, rawURL string) string {
+	if c.rewriteImage != nil {
+		return c.rewriteImage(src.ID, rawURL)
+	}
+	return rawURL
+}
+
+func (c *Client) getJSON(ctx context.Context, httpClient *http.Client, src model.MediaSource, reqPath string, out any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, src.URL+reqPath, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", model.UserAgent())
+	req.Header.Set("X-Plex-Token", effectiveToken(src))
+	req.Header.Set("X-Plex-Product", "AniKino")
+	req.Header.Set("X-Plex-Client-Identifier", "anikino-desktop")
+
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	return json.NewDecoder(resp.Body).Decode(out)
+}
+
+func (c *Client) doRequest(ctx context.Context, httpClient *http.Client, src model.MediaSource, method, reqPath string) error {
+	req, err := http.NewRequestWithContext(ctx, method, src.URL+reqPath, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", model.UserAgent())
+	req.Header.Set("X-Plex-Token", effectiveToken(src))
+	req.Header.Set("X-Plex-Product", "AniKino")
+	req.Header.Set("X-Plex-Client-Identifier", "anikino-desktop")
+
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		return fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	return nil
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}

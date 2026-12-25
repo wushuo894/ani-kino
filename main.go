@@ -8,6 +8,7 @@ import (
 
 	"github.com/egoist/mygo"
 	_ "github.com/egoist/mygo/locales/zh-Hans"
+	"github.com/egoist/mygo/plugins/updater"
 )
 
 //go:embed resources/icon.png
@@ -27,6 +28,9 @@ func main() {
 		return
 	}
 	mygo.App.SetLanguages("zh-Hans")
+	mygo.Use(updater.New(updater.Options{
+		Icon: appIconPNG,
+	}))
 
 	app, err := newApp()
 	if err != nil {

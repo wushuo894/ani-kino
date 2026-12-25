@@ -431,6 +431,8 @@ export interface Window {}
 export const App = {
   /** CancelPlayerDownload 取消下载任务。 */
   cancelPlayerDownload: bind<[], void>("App.CancelPlayerDownload", () => []),
+  /** CheckForUpdates 手动触发 MyGo 自动更新检查弹窗。 */
+  checkForUpdates: bind<[], void>("App.CheckForUpdates", () => []),
   /** ClearImageCache 清空本地图片缓存。 */
   clearImageCache: bind<[], void>("App.ClearImageCache", () => []),
   /** ClearPlayerAssets 删除已下载的内置播放内核、超分着色器与兜底字体。 */
@@ -445,6 +447,10 @@ export const App = {
   deleteWatchHistory: bind<[string], void>("App.DeleteWatchHistory", (historyID: string) => [historyID]),
   /** DownloadPlayerAssets 一键下载 Anime4K 超分着色器包。 */
   downloadPlayerAssets: bind<[], void>("App.DownloadPlayerAssets", () => []),
+  /** ExportConfigBackup 将播放源配置、全局设置与本地收藏一键导出为 JSON 备份文件。 */
+  exportConfigBackup: bind<[], string>("App.ExportConfigBackup", () => []),
+  /** ExportDiagnosticsZip 打包运行环境信息、脱敏设置摘要与应用日志为诊断 zip 包。 */
+  exportDiagnosticsZip: bind<[], string>("App.ExportDiagnosticsZip", () => []),
   /** GetAppVersion 返回当前应用版本号。 */
   getAppVersion: bind<[], string>("App.GetAppVersion", () => []),
   /** GetImageCacheStats 返回远端图片本地磁盘缓存占用统计。 */
@@ -463,9 +469,11 @@ export const App = {
   getSettings: bind<[], AppSettings>("App.GetSettings", () => []),
   /** GetStreamBaseURL 返回当前本地回环流媒体与图片缓存服务根地址，供前端持久化缓存重映射图片端口。 */
   getStreamBaseURL: bind<[], string>("App.GetStreamBaseURL", () => []),
+  /** ImportConfigBackup 从 JSON 备份文件恢复播放源、全局设置与本地收藏。 */
+  importConfigBackup: bind<[], string>("App.ImportConfigBackup", () => []),
   /** ListContinueWatching 返回首页继续观看与观看历史列表（聚合本地 SQLite 与 Emby/Jellyfin）。 */
   listContinueWatching: bind<[string, number], ContinueWatchingItem[]>("App.ListContinueWatching", (sourceID: string, limit: number) => [sourceID, limit]),
-  /** ListHomeShelves 返回首页按媒体库分排展示的横向海报货架（Emby/Jellyfin 真实媒体库 + 本地源按剧集/电影分组）。 */
+  /** ListHomeShelves 返回首页按媒体库分排展示的横向海报货架（Emby/Jellyfin/Plex 真实媒体库 + 本地源按添加的目录拆分媒体库）。 */
   listHomeShelves: bind<[string], MediaShelf[]>("App.ListHomeShelves", (sourceID: string) => [sourceID]),
   /** ListItems 返回指定播放源（为空时聚合全部播放源）的媒体列表。 */
   listItems: bind<[string], MediaItem[]>("App.ListItems", (sourceID: string) => [sourceID]),

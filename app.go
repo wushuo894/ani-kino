@@ -1,27 +1,35 @@
 package main
 
 import (
+	"archive/zip"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/plugins/updater"
 
 	secret "github.com/wushuo894/ani-kino/internal/crypto"
 	"github.com/wushuo894/ani-kino/internal/danmaku"
+	"github.com/wushuo894/ani-kino/internal/logger"
 	"github.com/wushuo894/ani-kino/internal/model"
 	"github.com/wushuo894/ani-kino/internal/paths"
 	"github.com/wushuo894/ani-kino/internal/player"
 	"github.com/wushuo894/ani-kino/internal/source/emby"
 	"github.com/wushuo894/ani-kino/internal/source/local"
+	"github.com/wushuo894/ani-kino/internal/source/plex"
 	"github.com/wushuo894/ani-kino/internal/store"
 	"github.com/wushuo894/ani-kino/internal/stream"
 )
@@ -29,10 +37,12 @@ import (
 // App 是通过 MyGo 绑定暴露给 Vue 前端的本机服务。
 type App struct {
 	paths  *paths.AppPaths
+	logger *logger.FileLogger
 	store  *store.Store
 	stream *stream.Server
 	player *player.Manager
 	emby   *emby.Client
+	plex   *plex.Client
 
 	winMu        sync.RWMutex
 	mainWin      *mygo.Window
@@ -80,26 +90,32 @@ func newApp() (*App, error) {
 	if err != nil {
 		return nil, fmt.Errorf("解析应用目录失败：%w", err)
 	}
+	fl, _ := logger.Init(p.LogDir)
 	box, err := secret.Open(p.ConfigDir)
 	if err != nil {
+		_ = fl.Close()
 		return nil, fmt.Errorf("初始化加密密钥失败：%w", err)
 	}
 	st, err := store.Open(p.DBFile, box)
 	if err != nil {
+		_ = fl.Close()
 		return nil, fmt.Errorf("打开 SQLite 数据库失败：%w", err)
 	}
 	srv, err := stream.Start(st, p.CacheDir)
 	if err != nil {
 		_ = st.Close()
+		_ = fl.Close()
 		return nil, fmt.Errorf("启动本地流服务失败：%w", err)
 	}
 
 	return &App{
 		paths:        p,
+		logger:       fl,
 		store:        st,
 		stream:       srv,
 		player:       player.NewManager(p.RuntimeDir, p.ShaderDir, p.FontDir),
 		emby:         emby.NewClient(srv.RemoteImageURL),
+		plex:         plex.NewClient(srv.RemoteImageURL),
 		scanProgress: make(map[string]model.ScanProgress),
 		remoteCounts: make(map[string]int),
 	}, nil
@@ -115,6 +131,10 @@ func (a *App) Shutdown() {
 	}
 	if a.store != nil {
 		_ = a.store.Close()
+	}
+	if a.logger != nil {
+		log.Println("[AniKino] 应用正常退出")
+		_ = a.logger.Close()
 	}
 }
 
@@ -132,15 +152,24 @@ func (a *App) ListSources() ([]model.MediaSource, error) {
 		if prog, ok := a.scanProgress[list[i].ID]; ok && prog.Running {
 			list[i].Scanning = true
 		}
-		if list[i].Type == model.SourceEmby || list[i].Type == model.SourceJellyfin {
+		if list[i].Type == model.SourceEmby || list[i].Type == model.SourceJellyfin || list[i].Type == model.SourcePlex {
 			list[i].Online = list[i].Token != "" || list[i].APIKey != ""
-			list[i].AvatarURL = a.emby.BuildAvatarURL(list[i])
+			if list[i].Type != model.SourcePlex {
+				list[i].AvatarURL = a.emby.BuildAvatarURL(list[i])
+			}
 			a.countMu.RLock()
 			cnt, ok := a.remoteCounts[list[i].ID]
 			a.countMu.RUnlock()
 			if !ok && list[i].Online {
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-				if fetched, err := a.emby.CountItems(ctx, list[i]); err == nil {
+				var fetched int
+				var fetchErr error
+				if list[i].Type == model.SourcePlex {
+					fetched, fetchErr = a.plex.CountItems(ctx, list[i])
+				} else {
+					fetched, fetchErr = a.emby.CountItems(ctx, list[i])
+				}
+				if fetchErr == nil {
 					cnt = fetched
 					a.countMu.Lock()
 					a.remoteCounts[list[i].ID] = fetched
@@ -169,11 +198,17 @@ func (a *App) SaveSource(src model.MediaSource) (model.MediaSource, error) {
 	if src.Type != model.SourceLocal && strings.TrimSpace(src.URL) == "" {
 		return src, errors.New("请填写播放源服务器地址")
 	}
-	// Emby / Jellyfin 保存前自动完成一次认证以持久化 Token 与 UserID
+	// Emby / Jellyfin / Plex 保存前自动完成一次认证以持久化 Token 与标识
 	if src.Type == model.SourceEmby || src.Type == model.SourceJellyfin {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		if err := a.emby.Authenticate(ctx, &src); err != nil {
+			return src, err
+		}
+	} else if src.Type == model.SourcePlex {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		if err := a.plex.Authenticate(ctx, &src); err != nil {
 			return src, err
 		}
 	}
@@ -187,7 +222,7 @@ func (a *App) SaveSource(src model.MediaSource) (model.MediaSource, error) {
 	if err != nil {
 		return src, err
 	}
-	if saved.Type == model.SourceEmby || saved.Type == model.SourceJellyfin {
+	if saved.Type == model.SourceEmby || saved.Type == model.SourceJellyfin || saved.Type == model.SourcePlex {
 		saved.Online = saved.Token != "" || saved.APIKey != ""
 	}
 	return *saved, nil
@@ -217,7 +252,16 @@ func (a *App) TestSourceConnection(src model.MediaSource) (model.MediaSource, er
 		src.Online = true
 		return src, nil
 	}
-	return src, errors.New("Plex 适配器将在下一阶段接入")
+	if src.Type == model.SourcePlex {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		if err := a.plex.Authenticate(ctx, &src); err != nil {
+			return src, err
+		}
+		src.Online = true
+		return src, nil
+	}
+	return src, errors.New("不支持的播放源类型")
 }
 
 // DeleteSource 删除播放源。
@@ -334,6 +378,11 @@ func (a *App) ListItems(sourceID string) ([]model.MediaItem, error) {
 			defer cancel()
 			return a.emby.ListItems(ctx, *src)
 		}
+		if src.Type == model.SourcePlex {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			return a.plex.ListItems(ctx, *src)
+		}
 		items, err := a.store.ListLocalItems(sourceID)
 		if err != nil {
 			return nil, err
@@ -354,57 +403,82 @@ func (a *App) ListItems(sourceID string) ([]model.MediaItem, error) {
 	}
 	sources, _ := a.store.ListSources()
 	for _, src := range sources {
-		if src.Type != model.SourceEmby && src.Type != model.SourceJellyfin {
-			continue
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
-		remoteItems, err := a.emby.ListItems(ctx, src)
-		cancel()
-		if err == nil {
-			items = append(items, remoteItems...)
+		if src.Type == model.SourceEmby || src.Type == model.SourceJellyfin {
+			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+			remoteItems, err := a.emby.ListItems(ctx, src)
+			cancel()
+			if err == nil {
+				items = append(items, remoteItems...)
+			}
+		} else if src.Type == model.SourcePlex {
+			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+			remoteItems, err := a.plex.ListItems(ctx, src)
+			cancel()
+			if err == nil {
+				items = append(items, remoteItems...)
+			}
 		}
 	}
 	return items, nil
 }
 
-// ListHomeShelves 返回首页按媒体库分排展示的横向海报货架（Emby/Jellyfin 真实媒体库 + 本地源按剧集/电影分组）。
+// ListHomeShelves 返回首页按媒体库分排展示的横向海报货架（Emby/Jellyfin/Plex 真实媒体库 + 本地源按添加的目录拆分媒体库）。
 func (a *App) ListHomeShelves(sourceID string) ([]model.MediaShelf, error) {
 	shelves := make([]model.MediaShelf, 0)
 
-	appendLocalShelves := func(sid string) {
-		items, err := a.store.ListLocalItems(sid)
+	appendLocalSourceShelves := func(src model.MediaSource) {
+		items, err := a.store.ListLocalItems(src.ID)
 		if err != nil || len(items) == 0 {
 			return
 		}
-		series := make([]model.MediaItem, 0)
-		movies := make([]model.MediaItem, 0)
 		for i := range items {
 			a.hydrateItemURLs(&items[i])
-			if items[i].MediaType == model.MediaMovie {
-				movies = append(movies, items[i])
+		}
+
+		// 若未配置多目录，直接以播放源名称作为单个媒体库
+		if len(src.LocalPaths) == 0 {
+			shelves = append(shelves, buildLocalDirShelf(
+				fmt.Sprintf("local-dir:%s:all", src.ID),
+				src.ID,
+				src.Name,
+				items,
+			))
+			return
+		}
+
+		buckets := make([][]model.MediaItem, len(src.LocalPaths))
+		orphans := make([]model.MediaItem, 0)
+		for _, it := range items {
+			idx := matchLocalRootIndex(it.DirPath, src.LocalPaths)
+			if idx >= 0 {
+				buckets[idx] = append(buckets[idx], it)
 			} else {
-				series = append(series, items[i])
+				orphans = append(orphans, it)
 			}
 		}
-		if len(movies) > 0 {
-			shelves = append(shelves, model.MediaShelf{
-				ID:         "local-movies-" + sid,
-				SourceID:   sid,
-				Title:      "电影",
-				CoverURL:   movies[0].BackdropURL,
-				Collection: "movies",
-				Items:      movies,
-			})
+
+		for idx, rootDir := range src.LocalPaths {
+			if len(buckets[idx]) == 0 {
+				continue
+			}
+			title := filepath.Base(filepath.Clean(rootDir))
+			if title == "" || title == "." || title == string(filepath.Separator) {
+				title = src.Name
+			}
+			shelves = append(shelves, buildLocalDirShelf(
+				fmt.Sprintf("local-dir:%s:%d", src.ID, idx),
+				src.ID,
+				title,
+				buckets[idx],
+			))
 		}
-		if len(series) > 0 {
-			shelves = append(shelves, model.MediaShelf{
-				ID:         "local-series-" + sid,
-				SourceID:   sid,
-				Title:      "番剧",
-				CoverURL:   series[0].BackdropURL,
-				Collection: "tvshows",
-				Items:      series,
-			})
+		if len(orphans) > 0 {
+			shelves = append(shelves, buildLocalDirShelf(
+				fmt.Sprintf("local-dir:%s:other", src.ID),
+				src.ID,
+				src.Name,
+				orphans,
+			))
 		}
 	}
 
@@ -418,7 +492,12 @@ func (a *App) ListHomeShelves(sourceID string) ([]model.MediaShelf, error) {
 			defer cancel()
 			return a.emby.ListShelves(ctx, *src, 24)
 		}
-		appendLocalShelves(sourceID)
+		if src.Type == model.SourcePlex {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			return a.plex.ListShelves(ctx, *src, 24)
+		}
+		appendLocalSourceShelves(*src)
 		return shelves, nil
 	}
 
@@ -431,14 +510,113 @@ func (a *App) ListHomeShelves(sourceID string) ([]model.MediaShelf, error) {
 			if err == nil {
 				shelves = append(shelves, remoteShelves...)
 			}
+		} else if src.Type == model.SourcePlex {
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			remoteShelves, err := a.plex.ListShelves(ctx, src, 24)
+			cancel()
+			if err == nil {
+				shelves = append(shelves, remoteShelves...)
+			}
+		} else if src.Type == model.SourceLocal {
+			appendLocalSourceShelves(src)
 		}
 	}
-	appendLocalShelves("")
 	return shelves, nil
+}
+
+func buildLocalDirShelf(id, sourceID, title string, items []model.MediaItem) model.MediaShelf {
+	allMovies := true
+	cover := ""
+	for _, it := range items {
+		if it.MediaType != model.MediaMovie {
+			allMovies = false
+		}
+		if cover == "" {
+			if it.BackdropURL != "" {
+				cover = it.BackdropURL
+			} else if it.PosterURL != "" {
+				cover = it.PosterURL
+			}
+		}
+	}
+	collection := "tvshows"
+	if allMovies {
+		collection = "movies"
+	}
+	preview := items
+	if len(preview) > 24 {
+		preview = preview[:24]
+	}
+	return model.MediaShelf{
+		ID:         id,
+		SourceID:   sourceID,
+		Title:      title,
+		CoverURL:   cover,
+		Collection: collection,
+		Items:      preview,
+	}
+}
+
+// matchLocalRootIndex 返回 itemDir 归属的最佳（最长前缀）根目录索引，未命中返回 -1。
+func matchLocalRootIndex(itemDir string, roots []string) int {
+	cleanItem := filepath.Clean(strings.TrimSpace(itemDir))
+	if cleanItem == "" || cleanItem == "." {
+		return -1
+	}
+	sep := string(filepath.Separator)
+	bestIdx := -1
+	bestLen := -1
+	for i, r := range roots {
+		cleanRoot := filepath.Clean(strings.TrimSpace(r))
+		if cleanRoot == "" || cleanRoot == "." {
+			continue
+		}
+		if cleanItem == cleanRoot || strings.HasPrefix(cleanItem, cleanRoot+sep) {
+			if len(cleanRoot) > bestLen {
+				bestLen = len(cleanRoot)
+				bestIdx = i
+			}
+		}
+	}
+	return bestIdx
 }
 
 // ListShelfItems 按具体媒体库（shelfID）拉取该库全部作品。
 func (a *App) ListShelfItems(sourceID, shelfID string) ([]model.MediaItem, error) {
+	if strings.HasPrefix(shelfID, "local-dir:") {
+		parts := strings.SplitN(shelfID, ":", 3)
+		if len(parts) == 3 {
+			sid := parts[1]
+			key := parts[2]
+			src, err := a.store.GetSource(sid)
+			if err != nil {
+				return nil, err
+			}
+			all, err := a.store.ListLocalItems(sid)
+			if err != nil {
+				return nil, err
+			}
+			out := make([]model.MediaItem, 0, len(all))
+			for i := range all {
+				a.hydrateItemURLs(&all[i])
+				if key == "all" {
+					out = append(out, all[i])
+					continue
+				}
+				idx := matchLocalRootIndex(all[i].DirPath, src.LocalPaths)
+				if key == "other" {
+					if idx < 0 {
+						out = append(out, all[i])
+					}
+					continue
+				}
+				if fmt.Sprintf("%d", idx) == key {
+					out = append(out, all[i])
+				}
+			}
+			return out, nil
+		}
+	}
 	if strings.HasPrefix(shelfID, "local-movies-") || strings.HasPrefix(shelfID, "local-series-") {
 		wantType := model.MediaSeries
 		if strings.HasPrefix(shelfID, "local-movies-") {
@@ -468,6 +646,11 @@ func (a *App) ListShelfItems(sourceID, shelfID string) ([]model.MediaItem, error
 			defer cancel()
 			return a.emby.ListShelfItems(ctx, *src, shelfID)
 		}
+		if src.Type == model.SourcePlex {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			return a.plex.ListShelfItems(ctx, *src, shelfID)
+		}
 	}
 	return a.ListItems(sourceID)
 }
@@ -477,10 +660,18 @@ func (a *App) GetPlayDetail(sourceID, itemID string) (model.PlayDetail, error) {
 	var detail model.PlayDetail
 	if sourceID != "" {
 		if src, err := a.store.GetSource(sourceID); err == nil && src != nil {
-			if src.Type == model.SourceEmby || src.Type == model.SourceJellyfin {
+			if src.Type == model.SourceEmby || src.Type == model.SourceJellyfin || src.Type == model.SourcePlex {
 				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 				defer cancel()
-				res, err := a.emby.GetPlayDetail(ctx, *src, itemID)
+				var (
+					res *model.PlayDetail
+					err error
+				)
+				if src.Type == model.SourcePlex {
+					res, err = a.plex.GetPlayDetail(ctx, *src, itemID)
+				} else {
+					res, err = a.emby.GetPlayDetail(ctx, *src, itemID)
+				}
 				if err != nil {
 					return detail, err
 				}
@@ -604,6 +795,20 @@ func (a *App) SetPlayed(sourceID, itemID, episodeID string, played bool) error {
 				_ = a.store.SetPlayed(sourceID, itemID, episodeID, played)
 				return nil
 			}
+			if src.Type == model.SourcePlex {
+				targetID := itemID
+				if episodeID != "" {
+					// 剥离多版本后缀 ::mediaID 还原 ratingKey
+					targetID = strings.Split(episodeID, "::")[0]
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+				defer cancel()
+				if err := a.plex.SetPlayed(ctx, *src, targetID, played); err != nil {
+					return err
+				}
+				_ = a.store.SetPlayed(sourceID, itemID, episodeID, played)
+				return nil
+			}
 		}
 	}
 	return a.store.SetPlayed(sourceID, itemID, episodeID, played)
@@ -632,12 +837,21 @@ func (a *App) ListContinueWatching(sourceID string, limit int) ([]model.Continue
 		}
 		sources, _ := a.store.ListSources()
 		for _, src := range sources {
-			if src.Type != model.SourceEmby && src.Type != model.SourceJellyfin {
+			var (
+				remote []model.ContinueWatchingItem
+				err    error
+			)
+			if src.Type == model.SourceEmby || src.Type == model.SourceJellyfin {
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				remote, err = a.emby.ListResume(ctx, src, limit)
+				cancel()
+			} else if src.Type == model.SourcePlex {
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				remote, err = a.plex.ListResume(ctx, src, limit)
+				cancel()
+			} else {
 				continue
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			remote, err := a.emby.ListResume(ctx, src, limit)
-			cancel()
 			if err == nil {
 				for _, r := range remote {
 					k := r.Item.SourceID + ":" + r.Item.ID
@@ -659,6 +873,11 @@ func (a *App) ListContinueWatching(sourceID string, limit int) ([]model.Continue
 		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 		defer cancel()
 		return a.emby.ListResume(ctx, *src, limit)
+	}
+	if src.Type == model.SourcePlex {
+		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+		defer cancel()
+		return a.plex.ListResume(ctx, *src, limit)
 	}
 	localList, err := a.store.ListContinueWatching(limit)
 	if err != nil {
@@ -1202,6 +1421,185 @@ func (a *App) ClearImageCache() error {
 // CopyText 写入系统剪贴板。
 func (a *App) CopyText(text string) {
 	mygo.Clipboard.WriteText(text)
+}
+
+// CheckForUpdates 手动触发 MyGo 自动更新检查弹窗。
+func (a *App) CheckForUpdates() {
+	updater.CheckForUpdates()
+}
+
+// ExportConfigBackup 将播放源配置、全局设置与本地收藏一键导出为 JSON 备份文件。
+func (a *App) ExportConfigBackup() (string, error) {
+	defaultName := fmt.Sprintf("anikino-backup-%s.json", time.Now().Format("20060102"))
+	savePath, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
+		Title:       "导出 AniKino 配置备份",
+		DefaultPath: defaultName,
+		Filters:     []mygo.FileFilter{{Name: "JSON 备份文件", Extensions: []string{"json"}}},
+	})
+	if err != nil || strings.TrimSpace(savePath) == "" {
+		return "", err
+	}
+	sources, err := a.store.ListSources()
+	if err != nil {
+		return "", err
+	}
+	cfg, err := a.GetSettings()
+	if err != nil {
+		return "", err
+	}
+	favs, err := a.store.ListFavorites()
+	if err != nil {
+		return "", err
+	}
+	backup := model.ConfigBackup{
+		SchemaVersion: 1,
+		AppVersion:    a.GetAppVersion(),
+		ExportedAt:    time.Now().UnixMilli(),
+		Sources:       sources,
+		Settings:      cfg,
+		Favorites:     favs,
+	}
+	raw, err := json.MarshalIndent(backup, "", "  ")
+	if err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(savePath, raw, 0o600); err != nil {
+		return "", err
+	}
+	log.Printf("[AniKino] 已导出配置备份至 %s（%d 个播放源，%d 条收藏）", savePath, len(sources), len(favs))
+	return savePath, nil
+}
+
+// ImportConfigBackup 从 JSON 备份文件恢复播放源、全局设置与本地收藏。
+func (a *App) ImportConfigBackup() (string, error) {
+	picked, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+		Title:     "选择 AniKino 配置备份文件（.json）",
+		Directory: false,
+	})
+	if err != nil || len(picked) == 0 {
+		return "", err
+	}
+	raw, err := os.ReadFile(picked[0])
+	if err != nil {
+		return "", fmt.Errorf("读取备份文件失败：%w", err)
+	}
+	var backup model.ConfigBackup
+	if err := json.Unmarshal(raw, &backup); err != nil {
+		return "", fmt.Errorf("备份文件格式无效：%w", err)
+	}
+	if backup.SchemaVersion <= 0 {
+		return "", errors.New("不是有效的 AniKino 配置备份文件")
+	}
+	importedSources := 0
+	for _, src := range backup.Sources {
+		if strings.TrimSpace(src.Name) == "" {
+			continue
+		}
+		if src.ID == "" {
+			src.ID = newID()
+		}
+		if err := a.store.SaveSource(src); err == nil {
+			importedSources++
+		}
+	}
+	if backup.Settings.Theme != "" {
+		_ = a.store.SaveSettings(backup.Settings)
+	}
+	importedFavs := 0
+	for _, fav := range backup.Favorites {
+		if fav.SourceID != "" && fav.ItemID != "" {
+			if err := a.store.UpsertFavorite(fav.SourceID, fav.ItemID, fav.CreatedAt); err == nil {
+				importedFavs++
+			}
+		}
+	}
+	summary := fmt.Sprintf("已恢复 %d 个播放源、%d 条收藏与全局设置", importedSources, importedFavs)
+	log.Printf("[AniKino] 配置导入完成：%s", summary)
+	return summary, nil
+}
+
+// ExportDiagnosticsZip 打包运行环境信息、脱敏设置摘要与应用日志为诊断 zip 包。
+func (a *App) ExportDiagnosticsZip() (string, error) {
+	defaultName := fmt.Sprintf("anikino-diagnostics-%s.zip", time.Now().Format("20060102-150405"))
+	savePath, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
+		Title:       "导出 AniKino 诊断包",
+		DefaultPath: defaultName,
+		Filters:     []mygo.FileFilter{{Name: "ZIP 诊断包", Extensions: []string{"zip"}}},
+	})
+	if err != nil || strings.TrimSpace(savePath) == "" {
+		return "", err
+	}
+	f, err := os.Create(savePath)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+
+	zw := zip.NewWriter(f)
+	defer zw.Close()
+
+	writeJSONEntry := func(name string, payload any) {
+		raw, err := json.MarshalIndent(payload, "", "  ")
+		if err != nil {
+			return
+		}
+		if w, err := zw.Create(name); err == nil {
+			_, _ = w.Write(raw)
+		}
+	}
+
+	cfg, _ := a.GetSettings()
+	st := a.GetPlayerStatus()
+	sources, _ := a.store.ListSources()
+	// 脱敏处理：移除密码、Token、API Key 与弹幕密钥
+	redactedSources := make([]map[string]any, 0, len(sources))
+	for _, s := range sources {
+		redactedSources = append(redactedSources, map[string]any{
+			"id":            s.ID,
+			"name":          s.Name,
+			"type":          s.Type,
+			"url":           s.URL,
+			"skipTlsVerify": s.SkipTLSVerify,
+			"hasProxy":      s.ProxyURL != "",
+			"hasAuth":       s.Token != "" || s.APIKey != "" || s.Password != "",
+			"localPathCnt":  len(s.LocalPaths),
+		})
+	}
+	redactedCfg := cfg
+	redactedCfg.DanmakuAPIKey = ""
+	for i := range redactedCfg.DanmakuAPISources {
+		redactedCfg.DanmakuAPISources[i].APIKey = ""
+	}
+
+	writeJSONEntry("system-info.json", map[string]any{
+		"appVersion":    a.GetAppVersion(),
+		"goVersion":     runtime.Version(),
+		"os":            runtime.GOOS,
+		"arch":          runtime.GOARCH,
+		"exportedAt":    time.Now().Format(time.RFC3339),
+		"playerStatus":  st,
+		"sourceSummary": redactedSources,
+	})
+	writeJSONEntry("settings-redacted.json", redactedCfg)
+
+	if entries, err := os.ReadDir(a.paths.LogDir); err == nil {
+		for _, e := range entries {
+			if e.IsDir() {
+				continue
+			}
+			full := filepath.Join(a.paths.LogDir, e.Name())
+			srcFile, err := os.Open(full)
+			if err != nil {
+				continue
+			}
+			if w, err := zw.Create("logs/" + e.Name()); err == nil {
+				_, _ = io.Copy(w, srcFile)
+			}
+			_ = srcFile.Close()
+		}
+	}
+	log.Printf("[AniKino] 已导出诊断包：%s", savePath)
+	return savePath, nil
 }
 
 // GetAppVersion 返回当前应用版本号。

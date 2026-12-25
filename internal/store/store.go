@@ -891,6 +891,37 @@ func (s *Store) ToggleFavorite(sourceID, itemID string) (bool, error) {
 	return true, err
 }
 
+// ListFavorites 返回全部本地收藏记录（用于配置备份导出）。
+func (s *Store) ListFavorites() ([]model.FavoriteRecord, error) {
+	rows, err := s.db.Query(`SELECT source_id, item_id, created_at FROM favorites ORDER BY created_at DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]model.FavoriteRecord, 0)
+	for rows.Next() {
+		var r model.FavoriteRecord
+		if err := rows.Scan(&r.SourceID, &r.ItemID, &r.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// UpsertFavorite 幂等写入一条收藏记录（用于配置备份导入）。
+func (s *Store) UpsertFavorite(sourceID, itemID string, createdAt int64) error {
+	if createdAt <= 0 {
+		createdAt = time.Now().UnixMilli()
+	}
+	_, err := s.db.Exec(`
+		INSERT INTO favorites (id, source_id, item_id, created_at)
+		VALUES (?, ?, ?, ?)
+		ON CONFLICT(source_id, item_id) DO NOTHING
+	`, sourceID+":"+itemID, sourceID, itemID, createdAt)
+	return err
+}
+
 // GetSettings 读取全局应用设置。
 func (s *Store) GetSettings() (model.AppSettings, error) {
 	cfg := model.DefaultSettings()

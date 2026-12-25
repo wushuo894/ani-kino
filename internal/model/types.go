@@ -333,6 +333,23 @@ type ImageCacheStats struct {
 	TotalSize int64 `json:"totalSize"`
 }
 
+// FavoriteRecord 本地收藏记录（用于配置导出与导入）。
+type FavoriteRecord struct {
+	SourceID  string `json:"sourceId"`
+	ItemID    string `json:"itemId"`
+	CreatedAt int64  `json:"createdAt"`
+}
+
+// ConfigBackup 完整配置备份 JSON 结构（播放源、全局设置与本地收藏）。
+type ConfigBackup struct {
+	SchemaVersion int              `json:"schemaVersion"`
+	AppVersion    string           `json:"appVersion"`
+	ExportedAt    int64            `json:"exportedAt"`
+	Sources       []MediaSource    `json:"sources"`
+	Settings      AppSettings      `json:"settings"`
+	Favorites     []FavoriteRecord `json:"favorites"`
+}
+
 // MediaShelf 首页按媒体库（电影 / 番剧 / 动画电影 / 电视剧等）分组的横向海报货架。
 type MediaShelf struct {
 	ID         string      `json:"id"`

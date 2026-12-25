@@ -48,12 +48,12 @@ let pollTimer: ReturnType<typeof setInterval> | null = null
 const sourceTypeCards = [
   { value: 'emby', label: 'Emby', badge: 'EM', color: '#52b54b', desc: '媒体服务器' },
   { value: 'jellyfin', label: 'Jellyfin', badge: 'JF', color: '#aa5cc3', desc: '开源媒体库' },
+  { value: 'plex', label: 'Plex', badge: 'PX', color: '#e5a00d', desc: 'Token 接入', disabled: false },
   { value: 'local', label: '本地目录', badge: '本', color: '#38bdf8', desc: '读取刮削文件' },
-  { value: 'plex', label: 'Plex', badge: 'PX', color: '#e5a00d', desc: '即将支持', disabled: true },
 ]
 
 function getTypeMeta(type: string) {
-  return sourceTypeCards.find((t) => t.value === type) ?? sourceTypeCards[2]
+  return sourceTypeCards.find((t) => t.value === type) ?? sourceTypeCards[3]
 }
 
 function emptyForm(): MediaSource {
@@ -430,7 +430,18 @@ defineExpose({ openCreate })
               </div>
             </div>
 
-            <!-- 3B. Emby / Jellyfin 认证方式切换 -->
+            <!-- 3B. Plex Token 认证 -->
+            <div v-else-if="form.type === 'plex'" class="field-group">
+              <label class="field-label">Plex Token（X-Plex-Token）</label>
+              <NInput
+                v-model:value="form.token"
+                type="password"
+                show-password-on="click"
+                placeholder="输入 Plex 服务器 X-Plex-Token"
+              />
+            </div>
+
+            <!-- 3C. Emby / Jellyfin 认证方式切换 -->
             <template v-else>
               <div class="field-group">
                 <div class="auth-head">

@@ -1,0 +1,75 @@
+package plex
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/wushuo894/ani-kino/internal/model"
+)
+
+func TestPlexClient_AuthShelvesAndDetail(t *testing.T) {
+	scrobbled := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Plex-Token") != "plex-secret" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/":
+			_, _ = w.Write([]byte(`{"MediaContainer":{"friendlyName":"HomePlex","machineIdentifier":"mach-1","version":"1.40"}}`))
+		case "/library/sections":
+			_, _ = w.Write([]byte(`{"MediaContainer":{"Directory":[{"key":"1","type":"show","title":"番剧"}]}}`))
+		case "/library/sections/1/all":
+			_, _ = w.Write([]byte(`{"MediaContainer":{"totalSize":1,"Metadata":[{"ratingKey":"100","type":"show","title":"葬送的芙莉莲","year":2023,"thumb":"/library/metadata/100/thumb","art":"/library/metadata/100/art","leafCount":28}]}}`))
+		case "/library/metadata/100":
+			_, _ = w.Write([]byte(`{"MediaContainer":{"Metadata":[{"ratingKey":"100","type":"show","title":"葬送的芙莉莲","summary":"魔法之旅","year":2023,"Role":[{"tag":"种崎敦美","role":"芙莉莲"}]}]}}`))
+		case "/library/metadata/100/allLeaves":
+			_, _ = w.Write([]byte(`{"MediaContainer":{"Metadata":[{"ratingKey":"101","type":"episode","title":"冒险的终点","parentIndex":1,"index":1,"duration":1440000,"Media":[{"id":1,"videoResolution":"1080","videoCodec":"hevc","container":"mkv","Part":[{"id":11,"key":"/library/parts/11/file.mkv","file":"/anime/ep01.mkv","size":500000000,"container":"mkv","Stream":[{"id":31,"streamType":3,"languageCode":"chi","displayTitle":"简体中文","codec":"ass","key":"/library/streams/31"}]}]}]}]}}`))
+		case "/:/scrobble":
+			scrobbled = true
+			w.WriteHeader(http.StatusOK)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	cli := NewClient(nil)
+	src := model.MediaSource{
+		ID:    "src-plex",
+		Type:  model.SourcePlex,
+		URL:   srv.URL,
+		Token: "plex-secret",
+	}
+
+	if err := cli.Authenticate(context.Background(), &src); err != nil {
+		t.Fatalf("Authenticate failed: %v", err)
+	}
+	if src.Name != "HomePlex" || !src.Online {
+		t.Fatalf("unexpected auth result: %+v", src)
+	}
+
+	shelves, err := cli.ListShelves(context.Background(), src, 12)
+	if err != nil || len(shelves) != 1 || len(shelves[0].Items) != 1 {
+		t.Fatalf("ListShelves failed: err=%v shelves=%+v", err, shelves)
+	}
+
+	detail, err := cli.GetPlayDetail(context.Background(), src, "100")
+	if err != nil {
+		t.Fatalf("GetPlayDetail failed: %v", err)
+	}
+	if len(detail.Episodes) != 1 || !strings.Contains(detail.Episodes[0].StreamURL, "/library/parts/11/file.mkv") {
+		t.Fatalf("unexpected episodes: %+v", detail.Episodes)
+	}
+	if len(detail.Episodes[0].Subtitles) != 1 || detail.Episodes[0].Subtitles[0].Title != "简体中文" {
+		t.Fatalf("unexpected subtitles: %+v", detail.Episodes[0].Subtitles)
+	}
+
+	if err := cli.SetPlayed(context.Background(), src, "101", true); err != nil || !scrobbled {
+		t.Fatalf("SetPlayed failed: err=%v scrobbled=%v", err, scrobbled)
+	}
+}
