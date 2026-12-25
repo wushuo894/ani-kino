@@ -281,6 +281,45 @@ const currentEpisodeIndex = computed(() => {
   )
 })
 
+const currentEpisode = computed<EpisodeItem | null>(() => {
+  if (currentEpisodeIndex.value >= 0) return uniqueEpisodes.value[currentEpisodeIndex.value] ?? null
+  const activeId = state.value.episodeId || props.episodeId
+  return props.episodes.find((e) => e.id === activeId) ?? null
+})
+
+// 为剧集生成标准 SxxExx 标识（电影正片与外部直链不显示）
+const currentSeasonEpisodeCode = computed(() => {
+  if (props.sourceId === 'direct') return ''
+  const ep = currentEpisode.value
+  if (!ep || ep.seasonTitle === '正片') return ''
+  if (typeof ep.season !== 'number' || typeof ep.episode !== 'number' || ep.season < 0 || ep.episode <= 0) {
+    return ''
+  }
+  const sStr = String(Math.trunc(ep.season)).padStart(2, '0')
+  const epInt = Math.trunc(ep.episode)
+  const epFrac = Number((ep.episode - epInt).toFixed(2))
+  const eStr =
+    epFrac > 0
+      ? `${String(epInt).padStart(2, '0')}${String(epFrac).slice(1)}`
+      : String(epInt).padStart(2, '0')
+  return `S${sStr}E${eStr}`
+})
+
+// 播放页顶栏标题：剧集自动将 SxxExx 融入标题中（如“青之箱 · S01E07 千夏学姐”）
+const displayPlayerTitle = computed(() => {
+  const raw = (state.value.title || props.title || '').trim()
+  const code = currentSeasonEpisodeCode.value
+  if (!code) return raw
+  if (!raw) return code
+  if (raw.toUpperCase().includes(code)) return raw
+  const sep = ' · '
+  const sepIdx = raw.indexOf(sep)
+  if (sepIdx > 0) {
+    return `${raw.slice(0, sepIdx)} · ${code} ${raw.slice(sepIdx + sep.length)}`
+  }
+  return `${raw} · ${code}`
+})
+
 const prevEpisode = computed(() =>
   currentEpisodeIndex.value > 0 ? uniqueEpisodes.value[currentEpisodeIndex.value - 1] : null,
 )
@@ -1260,7 +1299,7 @@ onBeforeUnmount(() => {
           <NIcon :size="16"><ArrowBackOutline /></NIcon>
           <span class="btn-label">返回</span>
         </button>
-        <div class="player-title" :title="state.title || title">{{ state.title || title }}</div>
+        <div class="player-title" :title="displayPlayerTitle">{{ displayPlayerTitle }}</div>
       </div>
 
       <div class="top-right">
