@@ -2,7 +2,7 @@
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useStorage } from '@vueuse/core'
 import { useCopy } from '../composables/useCopy'
-import { NDropdown, NIcon, NModal, NSkeleton, useMessage } from 'naive-ui'
+import { NDropdown, NIcon, NModal, NPopover, NSkeleton, NSwitch, useMessage } from 'naive-ui'
 import {
   CheckmarkCircle,
   CheckmarkCircleOutline,
@@ -18,6 +18,7 @@ import {
   Heart,
   HeartOutline,
   ListOutline,
+  OptionsOutline,
   Play,
   PlayOutline,
   RefreshOutline,
@@ -65,6 +66,19 @@ const detail = ref<PlayDetail | null>(null)
 const selectedEpisodeId = ref('')
 const activeSeason = ref<number>(1)
 const viewMode = useStorage<'row' | 'grid'>('anikino:detail-episode-view-mode', 'row')
+// 剧集卡片可见字段偏好（默认隐藏与封面右上角角标重复的「未看/已看」文字胶囊）
+const epCardFields = useStorage(
+  'anikino:detail-episode-card-fields',
+  {
+    showOverview: true,
+    showStatusPill: false,
+    showAired: true,
+    showFileName: true,
+    showFileSize: true,
+  },
+  undefined,
+  { mergeDefaults: true },
+)
 const showPlotModal = ref(false)
 const mediaInfoExpanded = ref(false)
 const currentPresetId = ref(props.defaultPresetId || 'anime4k')
@@ -872,25 +886,61 @@ async function openExternal(playerUrl: string) {
                 }}
               </span>
             </div>
-            <div class="view-toggle">
-              <button
-                type="button"
-                class="toggle-btn"
-                :class="{ active: viewMode === 'row' }"
-                title="横向滚动"
-                @click="viewMode = 'row'"
-              >
-                <NIcon :size="15"><ListOutline /></NIcon>
-              </button>
-              <button
-                type="button"
-                class="toggle-btn"
-                :class="{ active: viewMode === 'grid' }"
-                title="网格平铺"
-                @click="viewMode = 'grid'"
-              >
-                <NIcon :size="15"><GridOutline /></NIcon>
-              </button>
+            <div class="ep-toolbar-actions">
+              <NPopover trigger="click" placement="bottom-end" :show-arrow="false">
+                <template #trigger>
+                  <button
+                    type="button"
+                    class="ep-fields-btn"
+                    title="自定义剧集卡片显示项"
+                  >
+                    <NIcon :size="15"><OptionsOutline /></NIcon>
+                  </button>
+                </template>
+                <div class="ep-fields-popover">
+                  <div class="ep-fields-title">卡片显示项</div>
+                  <label class="ep-fields-row">
+                    <span>简介</span>
+                    <NSwitch v-model:value="epCardFields.showOverview" size="small" />
+                  </label>
+                  <label class="ep-fields-row">
+                    <span>状态标签（未看/已看）</span>
+                    <NSwitch v-model:value="epCardFields.showStatusPill" size="small" />
+                  </label>
+                  <label class="ep-fields-row">
+                    <span>播出日期</span>
+                    <NSwitch v-model:value="epCardFields.showAired" size="small" />
+                  </label>
+                  <label class="ep-fields-row">
+                    <span>文件名</span>
+                    <NSwitch v-model:value="epCardFields.showFileName" size="small" />
+                  </label>
+                  <label class="ep-fields-row">
+                    <span>视频体积</span>
+                    <NSwitch v-model:value="epCardFields.showFileSize" size="small" />
+                  </label>
+                </div>
+              </NPopover>
+              <div class="view-toggle">
+                <button
+                  type="button"
+                  class="toggle-btn"
+                  :class="{ active: viewMode === 'row' }"
+                  title="横向滚动"
+                  @click="viewMode = 'row'"
+                >
+                  <NIcon :size="15"><ListOutline /></NIcon>
+                </button>
+                <button
+                  type="button"
+                  class="toggle-btn"
+                  :class="{ active: viewMode === 'grid' }"
+                  title="网格平铺"
+                  @click="viewMode = 'grid'"
+                >
+                  <NIcon :size="15"><GridOutline /></NIcon>
+                </button>
+              </div>
             </div>
           </div>
 
@@ -952,21 +1002,34 @@ async function openExternal(playerUrl: string) {
               <div class="ep-body">
                 <div class="ep-title" :title="grp.primary.episodeTitle">{{ grp.primary.episodeTitle }}</div>
                 <p
-                  v-if="grp.primary.overview"
+                  v-if="epCardFields.showOverview && grp.primary.overview"
                   class="ep-overview"
                   :title="grp.primary.overview"
                 >
                   {{ grp.primary.overview }}
                 </p>
-                <div class="ep-status-row">
+                <div v-if="epCardFields.showStatusPill" class="ep-status-row">
                   <span class="ep-status-pill" :class="getEpisodeStatus(grp.primary)">
                     {{ formatEpisodeStatusText(grp.primary) }}
                   </span>
                 </div>
-                <div class="ep-meta">
-                  <span v-if="grp.primary.aired">{{ grp.primary.aired }}</span>
-                  <span v-if="grp.primary.versionLabel">{{ grp.primary.versionLabel }}</span>
-                  <span v-if="grp.primary.fileSize">{{ formatFileSize(grp.primary.fileSize) }}</span>
+                <div
+                  v-if="epCardFields.showFileName && grp.primary.versionLabel"
+                  class="ep-filename"
+                  :title="grp.primary.versionLabel"
+                >
+                  {{ grp.primary.versionLabel }}
+                </div>
+                <div
+                  v-if="(epCardFields.showAired && grp.primary.aired) || (epCardFields.showFileSize && grp.primary.fileSize)"
+                  class="ep-date-size-row"
+                >
+                  <span v-if="epCardFields.showAired && grp.primary.aired" class="ep-aired">
+                    {{ grp.primary.aired }}
+                  </span>
+                  <span v-if="epCardFields.showFileSize && grp.primary.fileSize" class="ep-size">
+                    {{ formatFileSize(grp.primary.fileSize) }}
+                  </span>
                 </div>
               </div>
             </article>
@@ -1799,6 +1862,57 @@ async function openExternal(playerUrl: string) {
   color: var(--ink-muted);
 }
 
+.ep-toolbar-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ep-fields-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--ink-muted);
+  cursor: pointer;
+  transition: color 0.15s ease, background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.ep-fields-btn:hover {
+  color: var(--ink-primary);
+  border-color: var(--border-strong, var(--border-subtle));
+}
+
+.ep-fields-popover {
+  min-width: 196px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 2px;
+}
+
+.ep-fields-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-primary);
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.ep-fields-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  font-size: 12px;
+  color: var(--ink-secondary);
+  cursor: pointer;
+}
+
 .view-toggle {
   display: inline-flex;
   gap: 4px;
@@ -2032,13 +2146,37 @@ async function openExternal(playerUrl: string) {
   overflow: hidden;
 }
 
-.ep-meta {
-  margin-top: 4px;
+.ep-date-size-row {
+  margin-top: 6px;
   display: flex;
-  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
   gap: 8px;
   font-size: 11.5px;
   color: var(--ink-muted);
+}
+
+.ep-aired {
+  white-space: nowrap;
+}
+
+.ep-size {
+  margin-left: auto;
+  flex-shrink: 0;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.ep-filename {
+  margin-top: 4px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--ink-muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-all;
 }
 
 .media-info-wrap {
