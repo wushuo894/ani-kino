@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useStorage } from '@vueuse/core'
 import { useCopy } from '../composables/useCopy'
 import { NDropdown, NIcon, NModal, NPopover, NSkeleton, NSwitch, useMessage } from 'naive-ui'
@@ -63,6 +63,9 @@ const message = useMessage()
 const { copyText } = useCopy()
 const loading = ref(true)
 const detail = ref<PlayDetail | null>(null)
+const detailPageRef = ref<HTMLElement | null>(null)
+const episodesSectionRef = ref<HTMLElement | null>(null)
+let autoScrolledItemKey = ''
 const selectedEpisodeId = ref('')
 const activeSeason = ref<number>(1)
 const viewMode = useStorage<'row' | 'grid'>('anikino:detail-episode-view-mode', 'row')
@@ -239,6 +242,23 @@ async function loadRelated(seq: number) {
   }
 }
 
+function alignInitialPeek(force = false) {
+  const itemKey = `${props.sourceId}:${props.itemId}`
+  if (!force && autoScrolledItemKey === itemKey) return
+  const pageEl = detailPageRef.value
+  const epEl = episodesSectionRef.value
+  if (!pageEl || !epEl) return
+  const pageRect = pageEl.getBoundingClientRect()
+  const epRect = epEl.getBoundingClientRect()
+  // 无动画直接定位，使底部刚好露出约 140px（剧集页露季栏与剧集封面，电影页露演职员与详情区），同时保留向上滚回欣赏全屏背景图的余量
+  const peekHeight = 140
+  const delta = epRect.top - (pageRect.bottom - peekHeight)
+  if (delta > 0) {
+    pageEl.scrollTop = pageEl.scrollTop + delta
+    autoScrolledItemKey = itemKey
+  }
+}
+
 async function loadDetail() {
   const seq = ++loadSeq
   loading.value = true
@@ -256,6 +276,13 @@ async function loadDetail() {
     selectedEpisodeId.value = preferred?.id ?? ''
     activeSeason.value = preferred?.season ?? 1
     void loadRelated(seq)
+    // 若进入时缺少 previewItem 导致首帧未能定位，此处再做一次无动画兜底定位
+    if (autoScrolledItemKey !== `${props.sourceId}:${props.itemId}`) {
+      await nextTick()
+      if (seq === loadSeq) {
+        alignInitialPeek()
+      }
+    }
   } catch (err: any) {
     message.error(err?.message || '加载剧场详情失败')
   } finally {
@@ -263,14 +290,27 @@ async function loadDetail() {
   }
 }
 
-watch(() => [props.sourceId, props.itemId], loadDetail)
+watch(
+  () => [props.sourceId, props.itemId],
+  async () => {
+    autoScrolledItemKey = ''
+    if (detailPageRef.value) detailPageRef.value.scrollTop = 0
+    await nextTick()
+    alignInitialPeek()
+    void loadDetail()
+  },
+)
 watch(
   () => props.defaultPresetId,
   (val) => {
     if (val) currentPresetId.value = val
   },
 )
-onMounted(loadDetail)
+onMounted(() => {
+  // 同步于首帧绘制前完成定位，避免先闪出顶部位置再跳到目标位置
+  alignInitialPeek()
+  void loadDetail()
+})
 defineExpose({ reload: loadDetail })
 
 const item = computed(() => detail.value?.item ?? props.previewItem ?? null)
@@ -316,6 +356,107 @@ function openBangumiSearch() {
   App.openExternalURL(`https://bgm.tv/subject_search/${encodeURIComponent(item.value.title)}?cat=2`)
 }
 
+const backdropList = computed<string[]>(() => {
+  const val = item.value
+  if (!val) return []
+  const seen = new Set<string>()
+  const out: string[] = []
+  const push = (u?: string) => {
+    const s = (u || '').trim()
+    if (!s || seen.has(s)) return
+    seen.add(s)
+    out.push(s)
+  }
+  if (Array.isArray(val.backdropUrls)) {
+    for (const u of val.backdropUrls) push(u)
+  }
+  if (out.length === 0) {
+    push(val.backdropUrl || val.posterUrl)
+  }
+  return out
+})
+
+// 双层交叉淡入淡出背景槽位（每 15 秒后台预加载下一张后平滑切换，零闪烁）
+const backdropSlots = ref<[string, string]>(['', ''])
+const activeBackdropSlot = ref<0 | 1>(0)
+let backdropIndex = 0
+let backdropTimer: ReturnType<typeof setInterval> | null = null
+let backdropSwitchSeq = 0
+
+function stopBackdropCarousel() {
+  if (backdropTimer) {
+    clearInterval(backdropTimer)
+    backdropTimer = null
+  }
+  backdropSwitchSeq++
+}
+
+function advanceBackdrop() {
+  const list = backdropList.value
+  if (list.length <= 1) return
+  const nextIdx = (backdropIndex + 1) % list.length
+  const nextSrc = list[nextIdx]
+  if (!nextSrc || nextSrc === backdropSlots.value[activeBackdropSlot.value]) return
+
+  const seq = ++backdropSwitchSeq
+  const preloader = new Image()
+  preloader.onload = () => {
+    if (seq !== backdropSwitchSeq) return
+    const nextSlot: 0 | 1 = activeBackdropSlot.value === 0 ? 1 : 0
+    const nextSlots: [string, string] = [...backdropSlots.value] as [string, string]
+    nextSlots[nextSlot] = nextSrc
+    backdropSlots.value = nextSlots
+    backdropIndex = nextIdx
+    // 下一帧切换活动层触发 CSS opacity 交叉淡入淡出
+    requestAnimationFrame(() => {
+      if (seq !== backdropSwitchSeq) return
+      activeBackdropSlot.value = nextSlot
+      applyMonetFromUrl(nextSrc)
+    })
+  }
+  preloader.onerror = () => {
+    if (seq !== backdropSwitchSeq) return
+    backdropIndex = nextIdx
+  }
+  preloader.src = nextSrc
+}
+
+function startBackdropCarousel() {
+  stopBackdropCarousel()
+  if (backdropList.value.length <= 1) return
+  backdropTimer = setInterval(advanceBackdrop, 15000)
+}
+
+watch(
+  backdropList,
+  (list) => {
+    stopBackdropCarousel()
+    if (list.length === 0) {
+      backdropSlots.value = ['', '']
+      activeBackdropSlot.value = 0
+      backdropIndex = 0
+      return
+    }
+    const curActiveSrc = backdropSlots.value[activeBackdropSlot.value]
+    // 若当前已在展示列表中的某张图（如 previewItem 切到完整 detail），保持当前图无缝衔接并仅启动轮播
+    const existingIdx = curActiveSrc ? list.indexOf(curActiveSrc) : -1
+    if (existingIdx >= 0) {
+      backdropIndex = existingIdx
+    } else {
+      backdropIndex = 0
+      const nextSlots: [string, string] = [...backdropSlots.value] as [string, string]
+      nextSlots[activeBackdropSlot.value] = list[0]
+      backdropSlots.value = nextSlots
+    }
+    startBackdropCarousel()
+  },
+  { immediate: true },
+)
+
+onBeforeUnmount(() => {
+  stopBackdropCarousel()
+})
+
 watch(
   item,
   (val) => {
@@ -325,10 +466,12 @@ watch(
   { immediate: true },
 )
 
-function handleDetailBackdropLoad(e: Event) {
+function handleDetailBackdropLoad(e: Event, slotIdx: number) {
+  if (slotIdx !== activeBackdropSlot.value) return
   const img = e.target as HTMLImageElement | null
   if (!img || !img.naturalWidth || !img.naturalHeight) return
-  backdropLowRes.value = img.naturalWidth < img.naturalHeight || img.naturalWidth < 900
+  // 仅竖版海报或极低清缩略图才启用放大模糊，避免预览横图(如 800px)切详情原图时发生 scale 闪烁
+  backdropLowRes.value = img.naturalWidth < img.naturalHeight || img.naturalWidth < 480
 }
 const episodes = computed(() => detail.value?.episodes ?? [])
 
@@ -502,7 +645,9 @@ const selectedResumeSec = computed(() => {
 })
 
 const playButtonLabel = computed(() => {
-  if (!item.value || !selectedEpisode.value) return '暂无可播放内容'
+  if (!item.value || !selectedEpisode.value) {
+    return loading.value ? '加载中...' : '暂无可播放内容'
+  }
   const resume = selectedResumeSec.value
   if (item.value.mediaType === 'movie') {
     return resume > 5 ? `继续播放（${formatClock(resume)}）` : '播放'
@@ -666,7 +811,7 @@ async function openExternal(playerUrl: string) {
 </script>
 
 <template>
-  <div class="detail-page">
+  <div ref="detailPageRef" class="detail-page">
     <!-- 1:1 骨架屏（仅在无预览数据时展示，有首页预热剧照时首帧直接呈现无闪烁） -->
     <div v-if="loading && !item" class="detail-skeleton">
       <div class="sk-hero">
@@ -686,14 +831,23 @@ async function openExternal(playerUrl: string) {
     </div>
 
     <template v-else-if="item">
-      <!-- 全屏固定剧照背景（与 ani-rss PlayDetailView 一致，不随页面滚动而滚走） -->
-      <div v-if="item.backdropUrl || item.posterUrl" class="cinema-fixed-bg" aria-hidden="true">
+      <!-- 全屏固定剧照背景（支持多背景图每 15 秒双层交叉淡入淡出切换） -->
+      <div v-if="backdropSlots[0] || backdropSlots[1]" class="cinema-fixed-bg" aria-hidden="true">
         <img
+          v-if="backdropSlots[0]"
           class="cinema-backdrop"
-          :class="{ 'is-ambient': backdropLowRes }"
-          :src="item.backdropUrl || item.posterUrl"
+          :class="{ 'is-active': activeBackdropSlot === 0, 'is-ambient': backdropLowRes }"
+          :src="backdropSlots[0]"
           :alt="item.title"
-          @load="handleDetailBackdropLoad"
+          @load="handleDetailBackdropLoad($event, 0)"
+        />
+        <img
+          v-if="backdropSlots[1]"
+          class="cinema-backdrop"
+          :class="{ 'is-active': activeBackdropSlot === 1, 'is-ambient': backdropLowRes }"
+          :src="backdropSlots[1]"
+          :alt="item.title"
+          @load="handleDetailBackdropLoad($event, 1)"
         />
         <div class="cinema-scrim" />
       </div>
@@ -859,7 +1013,7 @@ async function openExternal(playerUrl: string) {
       </section>
 
       <!-- 剧集墙区域（电影页面不显示剧集列表，仅保留下方媒体信息与演职员） -->
-      <section class="episodes-section">
+      <section ref="episodesSectionRef" class="episodes-section">
         <template v-if="item.mediaType !== 'movie'">
           <div class="episodes-head">
             <div class="episodes-head-left">
@@ -880,9 +1034,11 @@ async function openExternal(playerUrl: string) {
               </span>
               <span class="ep-total-text">
                 {{
-                  seasons.length > 1
-                    ? `本季已看 ${visiblePlayedCount} / ${visibleEpisodeGroups.length} 集 · 总计 ${totalPlayedCount} / ${episodeGroups.length} 集`
-                    : `已看 ${totalPlayedCount} / ${episodeGroups.length} 集`
+                  loading && episodeGroups.length === 0
+                    ? '正在加载剧集...'
+                    : seasons.length > 1
+                      ? `本季已看 ${visiblePlayedCount} / ${visibleEpisodeGroups.length} 集 · 总计 ${totalPlayedCount} / ${episodeGroups.length} 集`
+                      : `已看 ${totalPlayedCount} / ${episodeGroups.length} 集`
                 }}
               </span>
             </div>
@@ -944,7 +1100,18 @@ async function openExternal(playerUrl: string) {
             </div>
           </div>
 
+          <div v-if="loading && visibleEpisodeGroups.length === 0" class="ep-skeleton-row" aria-hidden="true">
+            <div v-for="n in 5" :key="n" class="ep-skeleton-card">
+              <div class="ep-skeleton-thumb" />
+              <div class="ep-skeleton-body">
+                <div class="ep-skeleton-line lg" />
+                <div class="ep-skeleton-line sm" />
+              </div>
+            </div>
+          </div>
+
           <component
+            v-else
             :is="viewMode === 'row' ? HorizontalShelf : 'div'"
             :item-count="visibleEpisodeGroups.length"
             :class="viewMode === 'grid' ? ['episodes-list', 'grid'] : undefined"
@@ -1554,12 +1721,20 @@ async function openExternal(playerUrl: string) {
   height: 100%;
   object-fit: cover;
   object-position: center 20%;
-  transition: filter 0.35s ease, transform 0.35s ease, opacity 0.35s ease;
+  opacity: 0;
+  transition: opacity 1.2s ease, filter 0.35s ease, transform 0.35s ease;
+}
+
+.cinema-backdrop.is-active {
+  opacity: 1;
 }
 
 .cinema-backdrop.is-ambient {
   filter: blur(36px) saturate(1.22);
   transform: scale(1.14);
+}
+
+.cinema-backdrop.is-active.is-ambient {
   opacity: 0.78;
 }
 
@@ -2177,6 +2352,47 @@ async function openExternal(playerUrl: string) {
   -webkit-box-orient: vertical;
   overflow: hidden;
   word-break: break-all;
+}
+
+.ep-skeleton-row {
+  display: flex;
+  gap: 14px;
+  overflow: hidden;
+  padding-bottom: 6px;
+}
+
+.ep-skeleton-card {
+  flex: 0 0 248px;
+  border-radius: 14px;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.ep-skeleton-thumb {
+  aspect-ratio: 16 / 9;
+  background: rgba(255, 255, 255, 0.07);
+}
+
+.ep-skeleton-body {
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ep-skeleton-line {
+  height: 12px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.ep-skeleton-line.lg {
+  width: 72%;
+}
+
+.ep-skeleton-line.sm {
+  width: 46%;
 }
 
 .media-info-wrap {

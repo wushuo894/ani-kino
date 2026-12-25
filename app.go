@@ -1376,6 +1376,7 @@ func (a *App) GetPlayDetail(sourceID, itemID string) (model.PlayDetail, error) {
 		return detail, err
 	}
 	a.hydrateItemURLs(item)
+	item.BackdropURLs = a.collectLocalBackdropURLs(item)
 
 	eps, err := a.store.ListLocalEpisodes(itemID)
 	if err != nil {
@@ -1756,6 +1757,84 @@ func (a *App) hydrateItemURLs(item *model.MediaItem) {
 	item.PosterURL = a.stream.FileURL(item.PosterPath)
 	item.BackdropURL = a.stream.FileURL(item.BackdropPath)
 	item.LogoURL = a.stream.FileURL(item.LogoPath)
+}
+
+// collectLocalBackdropURLs 扫描本地作品目录及 extrafanart 子目录中的多张背景图，供详情页定时淡入淡出轮播。
+func (a *App) collectLocalBackdropURLs(item *model.MediaItem) []string {
+	if item == nil {
+		return nil
+	}
+	seen := make(map[string]struct{}, 8)
+	out := make([]string, 0, 8)
+	addPath := func(p string) {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			return
+		}
+		key := filepath.Clean(p)
+		if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
+			key = strings.ToLower(key)
+		}
+		if _, ok := seen[key]; ok {
+			return
+		}
+		u := a.stream.FileURL(p)
+		if u == "" {
+			return
+		}
+		seen[key] = struct{}{}
+		out = append(out, u)
+	}
+
+	if item.BackdropPath != "" {
+		addPath(item.BackdropPath)
+	}
+	dir := strings.TrimSpace(item.DirPath)
+	if dir == "" {
+		return out
+	}
+	isImgExt := func(name string) bool {
+		switch strings.ToLower(filepath.Ext(name)) {
+		case ".jpg", ".jpeg", ".png", ".webp":
+			return true
+		default:
+			return false
+		}
+	}
+	isBackdropName := func(name string) bool {
+		stem := strings.ToLower(strings.TrimSuffix(name, filepath.Ext(name)))
+		return strings.HasPrefix(stem, "fanart") ||
+			strings.HasPrefix(stem, "backdrop") ||
+			strings.HasPrefix(stem, "background")
+	}
+
+	if entries, err := os.ReadDir(dir); err == nil {
+		for _, e := range entries {
+			if e.IsDir() {
+				if strings.EqualFold(e.Name(), "extrafanart") {
+					subDir := filepath.Join(dir, e.Name())
+					if subEntries, sErr := os.ReadDir(subDir); sErr == nil {
+						for _, se := range subEntries {
+							if !se.IsDir() && isImgExt(se.Name()) {
+								addPath(filepath.Join(subDir, se.Name()))
+								if len(out) >= 12 {
+									return out
+								}
+							}
+						}
+					}
+				}
+				continue
+			}
+			if isImgExt(e.Name()) && isBackdropName(e.Name()) {
+				addPath(filepath.Join(dir, e.Name()))
+				if len(out) >= 12 {
+					return out
+				}
+			}
+		}
+	}
+	return out
 }
 
 // remapStreamURL 将历史快照中可能残留的旧随机端口（http://127.0.0.1:<oldPort>）重映射为当前流服务地址。
@@ -2203,12 +2282,13 @@ func (a *App) playEpisode(seq uint64, sourceID, itemID, episodeID, presetID stri
 				apiSources := collectEnabledDanmakuSources(cfg)
 				if len(apiSources) > 0 || canDerive {
 					query := buildDanmakuFetchQuery(item, *ep)
+					dmTimeout := danmakuAPITimeout(cfg)
 					a.setDMStatus(autoDM, "loading")
 					go func() {
 						// 1. 若同季曾手动选中或成功匹配过弹幕，利用 epid 连续特性直接按偏移推导拉取
 						if canDerive {
-							ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
-							cli := danmaku.NewClient(anchor.SourceURL, anchor.APIKey)
+							ctx, cancel := context.WithTimeout(context.Background(), dmTimeout)
+							cli := danmaku.NewClientWithTimeout(anchor.SourceURL, anchor.APIKey, dmTimeout)
 							comments, err := cli.FetchCommentsByID(ctx, derivedID)
 							cancel()
 							if err == nil && len(comments) > 0 {
@@ -2221,8 +2301,8 @@ func (a *App) playEpisode(seq uint64, sourceID, itemID, episodeID, presetID stri
 
 						// 2. 推导未命中或无锚点时，回退至所有已启用弹幕源自动匹配
 						for _, src := range apiSources {
-							ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
-							cli := danmaku.NewClient(src.URL, src.APIKey)
+							ctx, cancel := context.WithTimeout(context.Background(), dmTimeout)
+							cli := danmaku.NewClientWithTimeout(src.URL, src.APIKey, dmTimeout)
 							comments, matchedEpID, err := cli.FetchCommentsWithID(ctx, query)
 							cancel()
 							if err == nil && len(comments) > 0 {
@@ -2929,10 +3009,11 @@ func (a *App) PlayerSearchDanmaku(keyword string) ([]model.DanmakuSearchEpisode,
 	if len(sources) == 0 {
 		return nil, errors.New("尚未启用任何在线弹幕 API 源，请先在「设置 → 播放与弹幕」中添加")
 	}
+	dmTimeout := danmakuAPITimeout(cfg)
 	out := make([]model.DanmakuSearchEpisode, 0, 32)
 	for _, src := range sources {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		cli := danmaku.NewClient(src.URL, src.APIKey)
+		ctx, cancel := context.WithTimeout(context.Background(), dmTimeout)
+		cli := danmaku.NewClientWithTimeout(src.URL, src.APIKey, dmTimeout)
 		list, err := cli.SearchEpisodes(ctx, src.Name, keyword)
 		cancel()
 		if err == nil {
@@ -2946,9 +3027,11 @@ func (a *App) PlayerSearchDanmaku(keyword string) ([]model.DanmakuSearchEpisode,
 func (a *App) PlayerApplyRemoteDanmaku(sourceURL, apiKey string, episodeID int64) (int, error) {
 	req := a.beginDM()
 	defer a.setDMStatus(req, "empty")
-	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	cfg, _ := a.GetSettings()
+	dmTimeout := danmakuAPITimeout(cfg)
+	ctx, cancel := context.WithTimeout(context.Background(), dmTimeout)
 	defer cancel()
-	cli := danmaku.NewClient(sourceURL, apiKey)
+	cli := danmaku.NewClientWithTimeout(sourceURL, apiKey, dmTimeout)
 	comments, err := cli.FetchCommentsByID(ctx, episodeID)
 	if err != nil {
 		return 0, err
@@ -3052,9 +3135,25 @@ func (a *App) PlexPollPIN(pinID int64, code string) (string, error) {
 
 // TestDanmakuAPI 检测在线弹幕 API 地址与密钥的连通性。
 func (a *App) TestDanmakuAPI(apiURL, apiKey string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	cfg, _ := a.GetSettings()
+	dmTimeout := danmakuAPITimeout(cfg)
+	ctx, cancel := context.WithTimeout(context.Background(), dmTimeout)
 	defer cancel()
-	return danmaku.NewClient(apiURL, apiKey).TestConnection(ctx)
+	return danmaku.NewClientWithTimeout(apiURL, apiKey, dmTimeout).TestConnection(ctx)
+}
+
+func danmakuAPITimeout(cfg model.AppSettings) time.Duration {
+	sec := cfg.DanmakuAPITimeoutSec
+	if sec <= 0 {
+		sec = 15
+	}
+	if sec < 3 {
+		sec = 3
+	}
+	if sec > 60 {
+		sec = 60
+	}
+	return time.Duration(sec) * time.Second
 }
 
 // PlayerSetVideoOptions 播放中实时热切换独立画质、色彩、比例与解码开关，并同步保存为全局默认设置。
@@ -3960,11 +4059,12 @@ func (a *App) prefetchNextEpisodeAsync(item model.MediaItem, nextEp model.Episod
 
 	// 若开启了在线弹幕且下一集无本地 XML，提前拉取结构化弹幕到内存缓存供 Canvas 引擎切集秒开复用
 	if cfg.DanmakuEnabled && cfg.DanmakuAPIEnabled && nextEp.DanmakuPath == "" {
+		dmTimeout := danmakuAPITimeout(cfg)
 		// 优先使用同季弹幕锚点推导下一集 epid 预热缓存
 		if anchor, ok := a.lookupDanmakuAnchor(item.SourceID, item.ID, nextEp.Season); ok {
 			if derivedID, canDerive := deriveAnchorEpisodeID(anchor, nextEp.Season, nextEp.Episode, -1); canDerive {
-				ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-				comments, err := danmaku.NewClient(anchor.SourceURL, anchor.APIKey).FetchCommentsByID(ctx, derivedID)
+				ctx, cancel := context.WithTimeout(context.Background(), dmTimeout)
+				comments, err := danmaku.NewClientWithTimeout(anchor.SourceURL, anchor.APIKey, dmTimeout).FetchCommentsByID(ctx, derivedID)
 				cancel()
 				if err == nil && len(comments) > 0 {
 					a.storePrefetchedDanmaku(item.SourceID, item.ID, nextEp.ID, prefetchedDanmaku{
@@ -3982,8 +4082,8 @@ func (a *App) prefetchNextEpisodeAsync(item model.MediaItem, nextEp model.Episod
 		if len(enabledSources) > 0 {
 			query := buildDanmakuFetchQuery(item, nextEp)
 			for _, dmSrc := range enabledSources {
-				ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-				cli := danmaku.NewClient(dmSrc.URL, dmSrc.APIKey)
+				ctx, cancel := context.WithTimeout(context.Background(), dmTimeout)
+				cli := danmaku.NewClientWithTimeout(dmSrc.URL, dmSrc.APIKey, dmTimeout)
 				comments, matchedEpID, err := cli.FetchCommentsWithID(ctx, query)
 				cancel()
 				if err == nil && len(comments) > 0 {

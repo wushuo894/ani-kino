@@ -142,6 +142,8 @@ export interface AppSettings {
   danmakuEnabled: boolean;
   /** 是否启用在线弹幕 API */
   danmakuApiEnabled: boolean;
+  /** 在线弹幕 API 请求超时秒数（3..60，默认 15） */
+  danmakuApiTimeoutSec: number;
   /** 多个在线弹幕 API 源（按顺序优先匹配） */
   danmakuApiSources: DanmakuAPISource[];
   /** 兼容旧版单源地址 */
@@ -363,6 +365,7 @@ export interface MediaItem {
   logoPath: string;
   posterUrl: string;
   backdropUrl: string;
+  backdropUrls?: string[];
   logoUrl: string;
   totalEpisodes: number;
   episodeCount: number;

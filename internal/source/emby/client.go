@@ -1018,9 +1018,24 @@ func (c *Client) convertMediaItem(src model.MediaSource, it embyItem) model.Medi
 			src.URL, url.PathEscape(it.ID), url.QueryEscape(tag), token))
 	}
 	backdropURL := ""
+	var backdropURLs []string
 	if len(it.BackdropImageTags) > 0 {
-		backdropURL = c.wrapImage(src, fmt.Sprintf("%s/Items/%s/Images/Backdrop/0?maxWidth=1440&quality=90&tag=%s&api_key=%s",
-			src.URL, url.PathEscape(it.ID), url.QueryEscape(it.BackdropImageTags[0]), token))
+		limit := len(it.BackdropImageTags)
+		if limit > 12 {
+			limit = 12
+		}
+		backdropURLs = make([]string, 0, limit)
+		for i := 0; i < limit; i++ {
+			tag := it.BackdropImageTags[i]
+			u := c.wrapImage(src, fmt.Sprintf("%s/Items/%s/Images/Backdrop/%d?maxWidth=1440&quality=90&tag=%s&api_key=%s",
+				src.URL, url.PathEscape(it.ID), i, url.QueryEscape(tag), token))
+			if u != "" {
+				backdropURLs = append(backdropURLs, u)
+			}
+		}
+		if len(backdropURLs) > 0 {
+			backdropURL = backdropURLs[0]
+		}
 	}
 	logoURL := ""
 	if tag := it.ImageTags["Logo"]; tag != "" {
@@ -1055,6 +1070,7 @@ func (c *Client) convertMediaItem(src model.MediaSource, it embyItem) model.Medi
 		Actors:             actors,
 		PosterURL:          posterURL,
 		BackdropURL:        backdropURL,
+		BackdropURLs:       backdropURLs,
 		LogoURL:            logoURL,
 		TotalEpisodes:      it.RecursiveItemCount,
 		EpisodeCount:       it.RecursiveItemCount,

@@ -47,13 +47,21 @@ type Client struct {
 	HTTP    *http.Client
 }
 
-// NewClient 创建在线弹幕 API 客户端。
+// NewClient 创建在线弹幕 API 客户端（默认超时 15 秒）。
 func NewClient(baseURL, apiKey string) *Client {
+	return NewClientWithTimeout(baseURL, apiKey, 15*time.Second)
+}
+
+// NewClientWithTimeout 创建指定请求超时时间的在线弹幕 API 客户端。
+func NewClientWithTimeout(baseURL, apiKey string, timeout time.Duration) *Client {
+	if timeout <= 0 {
+		timeout = 15 * time.Second
+	}
 	return &Client{
 		BaseURL: normalizeBaseURL(baseURL),
 		APIKey:  strings.TrimSpace(apiKey),
 		HTTP: &http.Client{
-			Timeout: 12 * time.Second,
+			Timeout: timeout,
 		},
 	}
 }

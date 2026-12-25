@@ -69,6 +69,7 @@ type MediaItem struct {
 	LogoPath      string   `json:"logoPath"`
 	PosterURL     string   `json:"posterUrl"`
 	BackdropURL   string   `json:"backdropUrl"`
+	BackdropURLs  []string `json:"backdropUrls,omitempty"`
 	LogoURL       string   `json:"logoUrl"`
 	TotalEpisodes int      `json:"totalEpisodes"`
 	EpisodeCount  int      `json:"episodeCount"`
@@ -299,6 +300,7 @@ type AppSettings struct {
 	AutoSkipCredits      bool               `json:"autoSkipCredits"`      // 检测到片尾时自动跳过
 	DanmakuEnabled       bool               `json:"danmakuEnabled"`       // 是否启用弹幕叠加
 	DanmakuAPIEnabled    bool               `json:"danmakuApiEnabled"`    // 是否启用在线弹幕 API
+	DanmakuAPITimeoutSec int                `json:"danmakuApiTimeoutSec"` // 在线弹幕 API 请求超时秒数（3..60，默认 15）
 	DanmakuAPISources    []DanmakuAPISource `json:"danmakuApiSources"`    // 多个在线弹幕 API 源（按顺序优先匹配）
 	DanmakuAPIURL        string             `json:"danmakuApiUrl"`        // 兼容旧版单源地址
 	DanmakuAPIKey        string             `json:"danmakuApiKey"`        // 兼容旧版单源密钥
@@ -395,6 +397,7 @@ func DefaultSettings() AppSettings {
 		AutoSkipCredits:      false,
 		DanmakuEnabled:       true,
 		DanmakuAPIEnabled:    false,
+		DanmakuAPITimeoutSec: 15,
 		DanmakuAPISources:    []DanmakuAPISource{},
 		DanmakuAPIURL:        "",
 		DanmakuAPIKey:        "",

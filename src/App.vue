@@ -1127,7 +1127,7 @@ onBeforeUnmount(() => {
               />
             </div>
 
-            <Transition name="page-fade">
+            <Transition name="detail-fade">
               <DetailView
                 v-if="activeDetail"
                 ref="detailViewRef"
@@ -1312,6 +1312,17 @@ onBeforeUnmount(() => {
 .page-fade-leave-to {
   opacity: 0;
   transform: scale(1.006);
+}
+
+/* 详情页内部包含 position: fixed 全屏背景图，禁止对其祖先施加 transform，避免动画结束瞬间坐标系跳变导致背景闪烁 */
+.detail-fade-enter-active,
+.detail-fade-leave-active {
+  transition: opacity 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.detail-fade-enter-from,
+.detail-fade-leave-to {
+  opacity: 0;
 }
 
 .unsaved-modal-mask {

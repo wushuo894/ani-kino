@@ -137,6 +137,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   autoSkipCredits: false,
   danmakuEnabled: true,
   danmakuApiEnabled: false,
+  danmakuApiTimeoutSec: 15,
   danmakuApiSources: [],
   danmakuApiUrl: '',
   danmakuApiKey: '',
@@ -1767,6 +1768,25 @@ onBeforeUnmount(() => {
               </div>
 
               <template v-if="settings.danmakuApiEnabled">
+                <div class="setting-row">
+                  <div class="row-text">
+                    <div class="row-title">API 请求超时</div>
+                    <div class="row-sub">在线弹幕匹配、搜索、拉取与连通性测试的单次请求超时时间（默认 15 秒）</div>
+                  </div>
+                  <div class="slider-ctl">
+                    <NInputNumber
+                      v-model:value="settings.danmakuApiTimeoutSec"
+                      size="small"
+                      :min="3"
+                      :max="60"
+                      :step="1"
+                      style="width: 112px"
+                    >
+                      <template #suffix>秒</template>
+                    </NInputNumber>
+                  </div>
+                </div>
+
                 <div class="dm-sources-section">
                   <div class="dm-sources-head">
                     <span class="dm-sources-tip">按列表顺序依次匹配，首个命中即加载（兼容弹弹Play v2 / 自建 danmaku-api）</span>
