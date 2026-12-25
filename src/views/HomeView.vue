@@ -324,6 +324,11 @@ function handleSelectSort(opt: { key: LibrarySortKey; defaultAsc?: boolean }) {
   sortMenuOpen.value = false
 }
 
+function toggleSortAsc() {
+  sortAsc.value = !sortAsc.value
+  storedSort.value = { by: sortBy.value, asc: sortAsc.value }
+}
+
 function stableHash(str: string, seed: number): number {
   let h = seed ^ 0x811c9dc5
   for (let i = 0; i < str.length; i++) {
@@ -1075,7 +1080,7 @@ function formatRelativeUpdate(ts: number): string {
               type="button"
               class="sort-dir-btn"
               :title="sortAsc ? '当前升序，点击切换降序' : '当前降序，点击切换升序'"
-              @click="sortAsc = !sortAsc"
+              @click="toggleSortAsc"
             >
               <NIcon :size="13">
                 <ArrowUpOutline v-if="sortAsc" />

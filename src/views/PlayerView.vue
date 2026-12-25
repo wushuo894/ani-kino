@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { useEventListener, useIntervalFn, useTimeoutFn } from '@vueuse/core'
+import { useEventListener, useIntervalFn, useStorage, useTimeoutFn } from '@vueuse/core'
 import { NButton, NDropdown, NIcon, NInput, NPopover, NSlider, NSwitch, useMessage } from 'naive-ui'
 import {
   ArrowBackOutline,
@@ -792,8 +792,8 @@ interface DanmakuAnimeGroup {
 
 const expandedDanmakuGroups = ref<Record<string, boolean>>({})
 const selectedDanmakuKey = ref('')
-// 弹幕分集列表是否倒序展示（方便长篇番剧快速定位最新集）
-const danmakuReverseOrder = ref(false)
+// 弹幕分集列表是否倒序展示（持久化至 localStorage，方便长篇番剧快速定位最新集）
+const danmakuReverseOrder = useStorage('anikino:player-danmaku-reverse-order', false)
 
 // 按番剧标题 + 来源分组，消除每行重复番名前缀
 const danmakuGroups = computed<DanmakuAnimeGroup[]>(() => {
