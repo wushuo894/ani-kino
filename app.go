@@ -68,13 +68,19 @@ type App struct {
 	miniPrevY    int
 	miniPrevTop  bool
 
-	dmMu        sync.Mutex
-	curDmEpID   string
-	curDmXML    string
-	curDmAPIURL string
-	curDmAPIKey string
-	curDmAPIEp  int64
-	curDmOffset float64
+	dmMu          sync.Mutex
+	curDmSourceID string
+	curDmItemID   string
+	curDmEpID     string
+	curDmSeason   int
+	curDmEpisode  float64
+	curDmEpIndex  int
+	curDmXML      string
+	curDmAPIURL   string
+	curDmAPIKey   string
+	curDmAPIEp    int64
+	curDmOffset   float64
+	dmAnchors     map[string]danmakuAnchor
 
 	updMu       sync.Mutex
 	updStatus   model.AppUpdateStatus
@@ -1875,6 +1881,7 @@ func (a *App) playEpisode(seq uint64, sourceID, itemID, episodeID, presetID stri
 	}
 
 	allEpisodes := detail.Episodes
+	curEpIndex := findEpisodeIndexInSlice(allEpisodes, ep.ID)
 	nextAutoEp := findNextEpisodeInSlice(allEpisodes, ep.ID)
 
 	// 再次确认未被更新的切集请求抢占，避免过时请求覆盖当前播放
@@ -1931,7 +1938,12 @@ func (a *App) playEpisode(seq uint64, sourceID, itemID, episodeID, presetID stri
 		OnStarted: func() {
 			// 只有正式起播的请求才能修改当前弹幕与观看记录。
 			a.dmMu.Lock()
+			a.curDmSourceID = item.SourceID
+			a.curDmItemID = item.ID
 			a.curDmEpID = ep.ID
+			a.curDmSeason = ep.Season
+			a.curDmEpisode = ep.Episode
+			a.curDmEpIndex = curEpIndex
 			a.curDmXML = ""
 			if danmakuASS != "" {
 				a.curDmXML = ep.DanmakuPath
@@ -2035,28 +2047,67 @@ func (a *App) playEpisode(seq uint64, sourceID, itemID, episodeID, presetID stri
 			}
 		}
 
-		// 若无本地弹幕且已开启在线弹幕 API，在后台按顺序尝试所有已启用弹幕源并动态挂载到副字幕轨，绝不阻塞首帧出画
+		// 若无本地弹幕且已开启在线弹幕 API，在后台优先按同季弹幕锚点推导 epid，再按顺序尝试所有已启用弹幕源并动态挂载到副字幕轨，绝不阻塞首帧出画
 		if cfg.DanmakuEnabled && danmakuASS == "" && cfg.DanmakuAPIEnabled {
 			apiSources := collectEnabledDanmakuSources(cfg)
-			if len(apiSources) > 0 {
-				query := danmaku.FetchQuery{
-					Title:        item.Title,
-					Season:       ep.Season,
-					Episode:      ep.Episode,
-					EpisodeTitle: ep.EpisodeTitle,
-					FileName:     filepath.Base(ep.FilePath),
-					MediaType:    item.MediaType,
-				}
+			anchor, hasAnchor := a.lookupDanmakuAnchor(item.SourceID, item.ID, ep.Season)
+			derivedID, canDerive := int64(0), false
+			if hasAnchor {
+				derivedID, canDerive = deriveAnchorEpisodeID(anchor, ep.Season, ep.Episode, curEpIndex)
+			}
+			if len(apiSources) > 0 || canDerive {
+				query := buildDanmakuFetchQuery(item, *ep)
 				epIDCopy := ep.ID
+				sourceIDCopy := item.SourceID
+				itemIDCopy := item.ID
+				seasonCopy := ep.Season
+				epNumCopy := ep.Episode
+				epIdxCopy := curEpIndex
 				dmOpts := buildDanmakuOptions(cfg, 0)
 				a.player.SetDanmakuStatus(epIDCopy, "loading")
 				go func() {
+					recordMatched := func(srcURL, apiKey string, matchedEpID int64, manual bool) {
+						a.dmMu.Lock()
+						if a.curDmEpID == epIDCopy {
+							a.curDmXML = ""
+							a.curDmAPIURL = srcURL
+							a.curDmAPIKey = apiKey
+							a.curDmAPIEp = matchedEpID
+							a.curDmOffset = 0
+						}
+						a.dmMu.Unlock()
+						a.saveDanmakuAnchor(sourceIDCopy, itemIDCopy, danmakuAnchor{
+							SourceURL: srcURL,
+							APIKey:    apiKey,
+							EpisodeID: matchedEpID,
+							Season:    seasonCopy,
+							Episode:   epNumCopy,
+							EpIndex:   epIdxCopy,
+							Manual:    manual,
+						})
+					}
+
+					// 1. 若同季曾手动选中或成功匹配过弹幕，利用 epid 连续特性直接按偏移推导拉取
+					if canDerive {
+						ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+						cli := danmaku.NewClient(anchor.SourceURL, anchor.APIKey)
+						assPath, cnt, err := cli.FetchEpisodeByIDToASSFile(ctx, derivedID, dmDir, dmOpts)
+						cancel()
+						if err == nil && assPath != "" && cnt > 0 {
+							recordMatched(anchor.SourceURL, anchor.APIKey, derivedID, anchor.Manual)
+							_ = a.player.AttachDanmakuASSForEpisode(epIDCopy, assPath, cnt, true)
+							return
+						}
+					}
+
+					// 2. 推导未命中或无锚点时，回退至所有已启用弹幕源自动匹配
 					for _, src := range apiSources {
 						ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 						cli := danmaku.NewClient(src.URL, src.APIKey)
-						assPath, cnt, err := cli.FetchToASSFile(ctx, query, dmDir, dmOpts)
+						assPath, cnt, matchedEpID, err := cli.FetchToASSFileWithID(ctx, query, dmDir, dmOpts)
 						cancel()
 						if err == nil && assPath != "" && cnt > 0 {
+							recordMatched(src.URL, src.APIKey, matchedEpID, false)
 							_ = a.player.AttachDanmakuASSForEpisode(epIDCopy, assPath, cnt, true)
 							return
 						}
@@ -2067,6 +2118,121 @@ func (a *App) playEpisode(seq uint64, sourceID, itemID, episodeID, presetID stri
 		}
 	}
 	return playErr
+}
+
+// danmakuAnchor 记录同一作品同季上次手动选中或自动命中的在线弹幕分集锚点，
+// 以便切集时基于弹弹Play/danmaku-api 连续 episodeId 特性直接通过 epid+delta 推导目标集。
+type danmakuAnchor struct {
+	SourceURL string
+	APIKey    string
+	EpisodeID int64
+	Season    int
+	Episode   float64
+	EpIndex   int
+	Manual    bool
+}
+
+func danmakuAnchorKey(sourceID, itemID string, season int) string {
+	return fmt.Sprintf("%s|%s|%d", strings.TrimSpace(sourceID), strings.TrimSpace(itemID), season)
+}
+
+func (a *App) saveDanmakuAnchor(sourceID, itemID string, anchor danmakuAnchor) {
+	if strings.TrimSpace(sourceID) == "" || strings.TrimSpace(itemID) == "" ||
+		strings.TrimSpace(anchor.SourceURL) == "" || anchor.EpisodeID <= 0 {
+		return
+	}
+	key := danmakuAnchorKey(sourceID, itemID, anchor.Season)
+	a.dmMu.Lock()
+	defer a.dmMu.Unlock()
+	if a.dmAnchors == nil {
+		a.dmAnchors = make(map[string]danmakuAnchor)
+	}
+	// 已有手动锚点时，不被非手动自动匹配覆盖
+	if prev, ok := a.dmAnchors[key]; ok && prev.Manual && !anchor.Manual {
+		return
+	}
+	a.dmAnchors[key] = anchor
+}
+
+func (a *App) lookupDanmakuAnchor(sourceID, itemID string, season int) (danmakuAnchor, bool) {
+	if strings.TrimSpace(sourceID) == "" || strings.TrimSpace(itemID) == "" {
+		return danmakuAnchor{}, false
+	}
+	key := danmakuAnchorKey(sourceID, itemID, season)
+	a.dmMu.Lock()
+	defer a.dmMu.Unlock()
+	anchor, ok := a.dmAnchors[key]
+	return anchor, ok
+}
+
+// deriveAnchorEpisodeID 根据已有弹幕锚点与目标集的集号（或列表下标）偏移量推导目标弹幕 episodeId。
+func deriveAnchorEpisodeID(anchor danmakuAnchor, targetSeason int, targetEp float64, targetIdx int) (int64, bool) {
+	if anchor.EpisodeID <= 0 || strings.TrimSpace(anchor.SourceURL) == "" || anchor.Season != targetSeason {
+		return 0, false
+	}
+	var (
+		delta int64
+		ok    bool
+	)
+	if anchor.Episode > 0 && targetEp > 0 {
+		// 小数集（如 12.5 总集篇/SP）编号通常不连续，放弃偏移推导交由正常匹配处理
+		if math.Trunc(anchor.Episode) != anchor.Episode || math.Trunc(targetEp) != targetEp {
+			return 0, false
+		}
+		delta = int64(targetEp - anchor.Episode)
+		ok = true
+	} else if anchor.EpIndex >= 0 && targetIdx >= 0 {
+		delta = int64(targetIdx - anchor.EpIndex)
+		ok = true
+	}
+	if !ok {
+		return 0, false
+	}
+	// 防止异常超大跨度误命中无关剧集
+	if delta > 200 || delta < -200 {
+		return 0, false
+	}
+	derived := anchor.EpisodeID + delta
+	if derived <= 0 {
+		return 0, false
+	}
+	return derived, true
+}
+
+func buildDanmakuFetchQuery(item model.MediaItem, ep model.EpisodeItem) danmaku.FetchQuery {
+	fileName := strings.TrimSpace(ep.FileName)
+	if fileName == "" && strings.TrimSpace(ep.FilePath) != "" {
+		fileName = filepath.Base(strings.TrimSpace(ep.FilePath))
+	}
+	filePath := ""
+	if p := strings.TrimSpace(ep.FilePath); p != "" &&
+		!strings.HasPrefix(p, "http://") && !strings.HasPrefix(p, "https://") {
+		filePath = p
+	}
+	durationSec := 0
+	if ep.DurationSec > 0 {
+		durationSec = int(math.Round(ep.DurationSec))
+	}
+	return danmaku.FetchQuery{
+		Title:         item.Title,
+		Season:        ep.Season,
+		Episode:       ep.Episode,
+		EpisodeTitle:  ep.EpisodeTitle,
+		FileName:      fileName,
+		FilePath:      filePath,
+		FileSize:      ep.FileSize,
+		VideoDuration: durationSec,
+		MediaType:     item.MediaType,
+	}
+}
+
+func findEpisodeIndexInSlice(eps []model.EpisodeItem, currentEpID string) int {
+	for i, ep := range eps {
+		if ep.ID == currentEpID {
+			return i
+		}
+	}
+	return -1
 }
 
 func findNextEpisodeInSlice(eps []model.EpisodeItem, currentEpID string) *model.EpisodeItem {
@@ -2440,7 +2606,28 @@ func (a *App) PlayerApplyRemoteDanmaku(sourceURL, apiKey string, episodeID int64
 	a.curDmAPIKey = apiKey
 	a.curDmAPIEp = episodeID
 	a.curDmOffset = 0
+	srcID := a.curDmSourceID
+	itID := a.curDmItemID
+	season := a.curDmSeason
+	epNum := a.curDmEpisode
+	epIdx := a.curDmEpIndex
 	a.dmMu.Unlock()
+	if srcID == "" {
+		srcID = st.SourceID
+	}
+	if itID == "" {
+		itID = st.ItemID
+	}
+	// 记录用户手动选择的弹幕锚点，切到下一集或同季其他集时可直接基于 epid+delta 推导
+	a.saveDanmakuAnchor(srcID, itID, danmakuAnchor{
+		SourceURL: sourceURL,
+		APIKey:    apiKey,
+		EpisodeID: episodeID,
+		Season:    season,
+		Episode:   epNum,
+		EpIndex:   epIdx,
+		Manual:    true,
+	})
 	if err := a.player.AttachDanmakuASSForEpisode(st.EpisodeID, assPath, cnt, true); err != nil {
 		return 0, err
 	}
@@ -3466,18 +3653,22 @@ func (a *App) prefetchNextEpisodeAsync(item model.MediaItem, nextEp model.Episod
 
 	// 若开启了在线弹幕且下一集无本地 XML，提前缓存下一集弹幕 ASS
 	if cfg.DanmakuEnabled && cfg.DanmakuAPIEnabled && nextEp.DanmakuPath == "" {
+		dmDir := filepath.Join(a.paths.CacheDir, "danmaku")
+		dmOpts := buildDanmakuOptions(cfg, 0)
+		// 优先使用同季弹幕锚点推导下一集 epid 预热缓存
+		if anchor, ok := a.lookupDanmakuAnchor(item.SourceID, item.ID, nextEp.Season); ok {
+			if derivedID, canDerive := deriveAnchorEpisodeID(anchor, nextEp.Season, nextEp.Episode, -1); canDerive {
+				ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+				_, cnt, err := danmaku.NewClient(anchor.SourceURL, anchor.APIKey).FetchEpisodeByIDToASSFile(ctx, derivedID, dmDir, dmOpts)
+				cancel()
+				if err == nil && cnt > 0 {
+					return
+				}
+			}
+		}
 		enabledSources := collectEnabledDanmakuSources(cfg)
 		if len(enabledSources) > 0 {
-			dmDir := filepath.Join(a.paths.CacheDir, "danmaku")
-			dmOpts := buildDanmakuOptions(cfg, 0)
-			query := danmaku.FetchQuery{
-				Title:        item.Title,
-				EpisodeTitle: nextEp.EpisodeTitle,
-				Season:       nextEp.Season,
-				Episode:      nextEp.Episode,
-				FileName:     filepath.Base(nextEp.FilePath),
-				MediaType:    item.MediaType,
-			}
+			query := buildDanmakuFetchQuery(item, nextEp)
 			for _, dmSrc := range enabledSources {
 				ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 				cli := danmaku.NewClient(dmSrc.URL, dmSrc.APIKey)

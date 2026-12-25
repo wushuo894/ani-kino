@@ -2,9 +2,13 @@ package danmaku
 
 import (
 	"context"
+	"crypto/md5"
+	"encoding/hex"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -52,5 +56,85 @@ func TestClient_FetchToASSFile(t *testing.T) {
 	}
 	if !strings.Contains(string(raw), "前方高能") || !strings.Contains(string(raw), "名场面") {
 		t.Fatalf("unexpected ass content: %s", string(raw))
+	}
+}
+
+func TestClient_MatchCompletePayload(t *testing.T) {
+	var received []map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v2/match":
+			var body map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Fatalf("decode match body: %v", err)
+			}
+			received = append(received, body)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"success":true,"isMatched":true,"matches":[{"episodeId":25000853010001,"animeTitle":"盾之勇者成名录","episodeTitle":"第1集"}]}`))
+		case "/api/v2/comment/25000853010001":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"count":1,"comments":[{"p":"5.0,1,16777215,u1","m":"打卡"}]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	cli := NewClient(srv.URL, "")
+	outDir := t.TempDir()
+
+	// 1. 远程流场景（无本地 FilePath）：必须完整携带 5 个标准参数，且 matchMode 为 fileNameOnly
+	_, cnt, epID, err := cli.FetchToASSFileWithID(context.Background(), FetchQuery{
+		FileName:      "盾之勇者成名录 - S01E01.mp4",
+		FileSize:      104857600,
+		VideoDuration: 1440,
+	}, outDir, Options{})
+	if err != nil || cnt != 1 || epID != 25000853010001 {
+		t.Fatalf("remote match failed: cnt=%d epID=%d err=%v", cnt, epID, err)
+	}
+
+	// 2. 本地文件场景：自动计算前 16MB MD5、真实 fileSize，并使用 hashAndFileName
+	localFile := filepath.Join(t.TempDir(), "盾之勇者成名录 - S01E01.mp4")
+	sampleData := []byte("anikino-sample-video-content-for-dandan-hash")
+	if err := os.WriteFile(localFile, sampleData, 0o600); err != nil {
+		t.Fatalf("write sample file: %v", err)
+	}
+	wantHashBytes := md5.Sum(sampleData)
+	wantHash := hex.EncodeToString(wantHashBytes[:])
+
+	_, cnt, epID, err = cli.FetchToASSFileWithID(context.Background(), FetchQuery{
+		FileName:      "盾之勇者成名录 - S01E01.mp4",
+		FilePath:      localFile,
+		VideoDuration: 1420,
+	}, outDir, Options{})
+	if err != nil || cnt != 1 || epID != 25000853010001 {
+		t.Fatalf("local match failed: cnt=%d epID=%d err=%v", cnt, epID, err)
+	}
+
+	if len(received) != 2 {
+		t.Fatalf("expected 2 match requests, got %d", len(received))
+	}
+
+	// 校验远程请求 5 字段完整性
+	r0 := received[0]
+	for _, k := range []string{"fileName", "fileHash", "fileSize", "videoDuration", "matchMode"} {
+		if _, ok := r0[k]; !ok {
+			t.Fatalf("remote match missing field %q: %#v", k, r0)
+		}
+	}
+	if r0["fileHash"] != dandanEmptyFileHash || r0["matchMode"] != "fileNameOnly" {
+		t.Fatalf("unexpected remote match payload: %#v", r0)
+	}
+	if int64(r0["fileSize"].(float64)) != 104857600 || int(r0["videoDuration"].(float64)) != 1440 {
+		t.Fatalf("unexpected remote size/duration: %#v", r0)
+	}
+
+	// 校验本地文件请求 MD5/大小/模式
+	r1 := received[1]
+	if r1["fileHash"] != wantHash || r1["matchMode"] != "hashAndFileName" {
+		t.Fatalf("unexpected local match hash/mode: got %#v, want hash=%s", r1, wantHash)
+	}
+	if int64(r1["fileSize"].(float64)) != int64(len(sampleData)) || int(r1["videoDuration"].(float64)) != 1420 {
+		t.Fatalf("unexpected local match size/duration: %#v", r1)
 	}
 }

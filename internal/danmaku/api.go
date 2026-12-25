@@ -3,6 +3,7 @@ package danmaku
 import (
 	"bytes"
 	"context"
+	"crypto/md5"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -23,13 +24,21 @@ import (
 
 // FetchQuery 描述在线弹幕匹配参数。
 type FetchQuery struct {
-	Title        string  // 作品名称（如“葬送的芙莉莲”）
-	Season       int     // 季数（电影或未分季为 0/1）
-	Episode      float64 // 集数（电影可为 0/1）
-	EpisodeTitle string  // 单集标题（可选）
-	FileName     string  // 原始文件名（可选，用于 match 接口）
-	MediaType    string  // series | movie
+	Title         string  // 作品名称（如“葬送的芙莉莲”）
+	Season        int     // 季数（电影或未分季为 0/1）
+	Episode       float64 // 集数（电影可为 0/1）
+	EpisodeTitle  string  // 单集标题（可选）
+	FileName      string  // 原始文件名（可选，用于 match 接口）
+	FilePath      string  // 本地文件绝对路径（可选，用于计算前 16MB MD5 与文件大小）
+	FileSize      int64   // 文件大小（字节，可选）
+	VideoDuration int     // 视频时长（秒，可选）
+	MediaType     string  // series | movie
 }
+
+const (
+	dandanHashSampleBytes = 16 * 1024 * 1024
+	dandanEmptyFileHash   = "00000000000000000000000000000000"
+)
 
 // Client 封装兼容弹弹Play v2 与开源自建弹幕服务（danmaku-api）的 HTTP 客户端。
 type Client struct {
@@ -171,17 +180,24 @@ func (c *Client) SearchEpisodes(ctx context.Context, sourceName, keyword string)
 
 // FetchToASSFile 自动匹配剧集并拉取在线弹幕，转换为本地缓存 ASS 文件返回路径与弹幕条数。
 func (c *Client) FetchToASSFile(ctx context.Context, q FetchQuery, outputDir string, opts Options) (string, int, error) {
+	assPath, cnt, _, err := c.FetchToASSFileWithID(ctx, q, outputDir, opts)
+	return assPath, cnt, err
+}
+
+// FetchToASSFileWithID 自动匹配剧集并拉取在线弹幕，同时返回命中的弹幕分集 ID（epid）供切集推导复用。
+func (c *Client) FetchToASSFileWithID(ctx context.Context, q FetchQuery, outputDir string, opts Options) (string, int, int64, error) {
 	if c.BaseURL == "" {
-		return "", 0, errors.New("未配置弹幕 API 地址")
+		return "", 0, 0, errors.New("未配置弹幕 API 地址")
 	}
 	epID, err := c.resolveEpisodeID(ctx, q)
 	if err != nil {
-		return "", 0, err
+		return "", 0, 0, err
 	}
 	if epID <= 0 {
-		return "", 0, errors.New("未匹配到对应剧集弹幕")
+		return "", 0, 0, errors.New("未匹配到对应剧集弹幕")
 	}
-	return c.FetchEpisodeByIDToASSFile(ctx, epID, outputDir, opts)
+	assPath, cnt, err := c.FetchEpisodeByIDToASSFile(ctx, epID, outputDir, opts)
+	return assPath, cnt, epID, err
 }
 
 func (c *Client) applyHeaders(req *http.Request) {
@@ -219,9 +235,9 @@ func (c *Client) resolveEpisodeID(ctx context.Context, q FetchQuery) (int64, err
 		}
 	}
 
-	// 2. 兜底尝试 /api/v2/match（按文件名匹配）
-	if fn := strings.TrimSpace(q.FileName); fn != "" {
-		if id, err := c.matchByFileName(ctx, fn); err == nil && id > 0 {
+	// 2. 兜底尝试 /api/v2/match（补全弹弹Play 官方要求的 fileName/fileHash/fileSize/videoDuration/matchMode 参数）
+	if strings.TrimSpace(q.FileName) != "" || strings.TrimSpace(q.FilePath) != "" {
+		if id, err := c.matchFile(ctx, q); err == nil && id > 0 {
 			return id, nil
 		}
 	}
@@ -263,11 +279,67 @@ func (c *Client) searchEpisodes(ctx context.Context, params url.Values) (int64, 
 	return 0, nil
 }
 
-func (c *Client) matchByFileName(ctx context.Context, fileName string) (int64, error) {
-	body, _ := json.Marshal(map[string]any{
-		"fileName":  fileName,
-		"matchMode": "fileNameOnly",
-	})
+// computeDandanFileHash 按弹弹Play 官方规范计算本地视频前 16MB 数据的 MD5（32 位小写十六进制）与文件大小。
+func computeDandanFileHash(filePath string) (string, int64, bool) {
+	p := strings.TrimSpace(filePath)
+	if p == "" || strings.HasPrefix(p, "http://") || strings.HasPrefix(p, "https://") {
+		return "", 0, false
+	}
+	st, err := os.Stat(p)
+	if err != nil || st.IsDir() || st.Size() <= 0 {
+		return "", 0, false
+	}
+	f, err := os.Open(p)
+	if err != nil {
+		return "", 0, false
+	}
+	defer f.Close()
+	h := md5.New()
+	if _, err := io.Copy(h, io.LimitReader(f, dandanHashSampleBytes)); err != nil {
+		return "", 0, false
+	}
+	return hex.EncodeToString(h.Sum(nil)), st.Size(), true
+}
+
+func (c *Client) matchFile(ctx context.Context, q FetchQuery) (int64, error) {
+	fileName := strings.TrimSpace(q.FileName)
+	if fileName == "" && strings.TrimSpace(q.FilePath) != "" {
+		fileName = filepath.Base(strings.TrimSpace(q.FilePath))
+	}
+	if fileName == "" {
+		return 0, nil
+	}
+
+	fileHash := dandanEmptyFileHash
+	fileSize := q.FileSize
+	if fileSize < 0 {
+		fileSize = 0
+	}
+	videoDuration := q.VideoDuration
+	if videoDuration < 0 {
+		videoDuration = 0
+	}
+	matchMode := "fileNameOnly"
+	if h, sz, ok := computeDandanFileHash(q.FilePath); ok {
+		fileHash = h
+		fileSize = sz
+		matchMode = "hashAndFileName"
+	}
+
+	payloadReq := struct {
+		FileName      string `json:"fileName"`
+		FileHash      string `json:"fileHash"`
+		FileSize      int64  `json:"fileSize"`
+		VideoDuration int    `json:"videoDuration"`
+		MatchMode     string `json:"matchMode"`
+	}{
+		FileName:      fileName,
+		FileHash:      fileHash,
+		FileSize:      fileSize,
+		VideoDuration: videoDuration,
+		MatchMode:     matchMode,
+	}
+	body, _ := json.Marshal(payloadReq)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL+"/api/v2/match", bytes.NewReader(body))
 	if err != nil {
 		return 0, err
