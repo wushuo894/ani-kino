@@ -514,13 +514,18 @@ const collectionGroups = computed(() => {
   })
 })
 
+// 首页 Hero 独立随机种子：每次启动随机抽选 8 部不同作品，不受下方媒体库排序规则影响
+const heroRandomSeed = ref(Math.floor(Math.random() * 0x7fffffff) + 1)
+
 const heroCandidates = computed(() => {
-  // 优先挑选拥有横版高清剧照（backdropUrl）的作品，避免竖版封面强行横铺导致发糊
-  const withBackdrop = filteredItems.value.filter((it) => Boolean(it.backdropUrl))
-  if (withBackdrop.length > 0) {
-    return withBackdrop.slice(0, 8)
-  }
-  return filteredItems.value.filter((it) => Boolean(it.posterUrl)).slice(0, 8)
+  // 优先从全部作品中挑选拥有横版高清剧照（backdropUrl）的作品，避免竖版封面强行横铺导致发糊
+  const sourcePool = props.items.filter((it) => Boolean(it.backdropUrl))
+  const pool = sourcePool.length > 0 ? sourcePool : props.items.filter((it) => Boolean(it.posterUrl))
+  if (pool.length <= 8) return pool
+  const seed = heroRandomSeed.value
+  return [...pool]
+    .sort((a, b) => stableHash(a.sourceId + ':' + a.id, seed) - stableHash(b.sourceId + ':' + b.id, seed))
+    .slice(0, 8)
 })
 
 const currentHero = computed(() => heroCandidates.value[activeSlide.value] ?? null)

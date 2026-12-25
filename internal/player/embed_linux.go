@@ -4,6 +4,7 @@ package player
 
 import (
 	"fmt"
+	"image"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -493,4 +494,8 @@ func (s *embeddedSurface) Detach() {
 			s.origChild = 0
 		}
 	})
+}
+
+func (s *embeddedSurface) CaptureFrame() (*image.RGBA, error) {
+	return nil, errSurfaceCaptureUnsupported
 }

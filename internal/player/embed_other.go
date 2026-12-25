@@ -4,6 +4,7 @@ package player
 
 import (
 	"errors"
+	"image"
 	"time"
 )
 
@@ -21,4 +22,7 @@ func attachEmbeddedSurface(windowHandle uintptr, libmpvPath string, mpvCtx uintp
 
 func (s *embeddedSurface) BeginTransition(maxDur time.Duration) {}
 func (s *embeddedSurface) EndTransition()                       {}
-func (s *embeddedSurface) Detach()                              {}
+func (s *embeddedSurface) CaptureFrame() (*image.RGBA, error) {
+	return nil, errSurfaceCaptureUnsupported
+}
+func (s *embeddedSurface) Detach() {}

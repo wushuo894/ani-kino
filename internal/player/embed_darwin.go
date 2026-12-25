@@ -3,7 +3,9 @@
 package player
 
 import (
+	"errors"
 	"fmt"
+	"image"
 	"runtime"
 	"sync"
 	"sync/atomic"
@@ -44,6 +46,9 @@ const (
 
 	nsOpenGLCPSwapInterval int64  = 222
 	glFramebufferBinding   uint32 = 0x8CA6
+	glPackAlignment        uint32 = 0x0D05
+	glRGBA                 uint32 = 0x1908
+	glUnsignedByte         uint32 = 0x1401
 
 	mpvRenderParamInvalid          int32 = 0
 	mpvRenderParamAPIType          int32 = 1
@@ -83,6 +88,8 @@ var (
 	cglSetCurrentCtx func(ctx uintptr) int32
 	cglFlushDrawable func(ctx uintptr) int32
 	glGetIntegerv    func(pname uint32, data *int32)
+	glPixelStorei    func(pname uint32, param int32)
+	glReadPixels     func(x, y, width, height int32, format, typ uint32, pixels unsafe.Pointer)
 
 	// Objective-C 类与选择器
 	videoGLViewClass objc.Class
@@ -118,6 +125,11 @@ var (
 	surfaceIDCounter atomic.Uintptr
 )
 
+type captureResult struct {
+	img *image.RGBA
+	err error
+}
+
 type embeddedSurface struct {
 	id             uintptr
 	glView         objc.ID
@@ -131,6 +143,7 @@ type embeddedSurface struct {
 	inLiveResize   atomic.Bool
 	suspendUntilMs atomic.Int64
 	renderCh       chan struct{}
+	captureCh      chan chan captureResult
 	stopCh         chan struct{}
 	loopDone       chan struct{}
 	tornDown       atomic.Bool
@@ -161,6 +174,8 @@ func initDarwinRuntime() error {
 		purego.RegisterLibFunc(&cglSetCurrentCtx, glLib, "CGLSetCurrentContext")
 		purego.RegisterLibFunc(&cglFlushDrawable, glLib, "CGLFlushDrawable")
 		purego.RegisterLibFunc(&glGetIntegerv, glLib, "glGetIntegerv")
+		purego.RegisterLibFunc(&glPixelStorei, glLib, "glPixelStorei")
+		purego.RegisterLibFunc(&glReadPixels, glLib, "glReadPixels")
 
 		_, _ = purego.Dlopen("/System/Library/Frameworks/AppKit.framework/AppKit", purego.RTLD_NOW|purego.RTLD_GLOBAL)
 
@@ -434,6 +449,7 @@ func attachEmbeddedSurface(windowHandle uintptr, libmpvPath string, mpvCtx uintp
 			renderFn:      renderFn,
 			freeFn:        freeFn,
 			renderCh:      make(chan struct{}, 1),
+			captureCh:     make(chan chan captureResult, 1),
 			stopCh:        make(chan struct{}),
 			loopDone:      make(chan struct{}),
 		}
@@ -514,6 +530,30 @@ func (s *embeddedSurface) signalRender() {
 	}
 }
 
+// CaptureFrame 在独立 OpenGL 渲染线程抓取当前完整渲染帧（包含 Anime4K 超分、HDR 色调映射与字幕），
+// 避免精简版 libmpv 缺失 libavcodec 图像编码器导致 screenshot-to-file 返回错误码 -12。
+func (s *embeddedSurface) CaptureFrame() (*image.RGBA, error) {
+	if s == nil || s.tornDown.Load() || s.renderCtx == 0 || s.cglCtx == 0 {
+		return nil, errors.New("当前渲染表面不可用")
+	}
+	reply := make(chan captureResult, 1)
+	select {
+	case s.captureCh <- reply:
+	case <-s.stopCh:
+		return nil, errors.New("播放器已停止")
+	case <-time.After(3 * time.Second):
+		return nil, errors.New("等待渲染帧超时")
+	}
+	select {
+	case res := <-reply:
+		return res.img, res.err
+	case <-s.stopCh:
+		return nil, errors.New("播放器已停止")
+	case <-time.After(3 * time.Second):
+		return nil, errors.New("读取渲染帧超时")
+	}
+}
+
 // renderLoop 在独立锁定 OS 线程执行全部 OpenGL 渲染与交换，完全不阻塞 macOS 主线程与 Vue UI 交互。
 func (s *embeddedSurface) renderLoop() {
 	runtime.LockOSThread()
@@ -525,6 +565,50 @@ func (s *embeddedSurface) renderLoop() {
 		case <-s.stopCh:
 			cglSetCurrentCtx(0)
 			return
+		case reply := <-s.captureCh:
+			if s.tornDown.Load() || s.renderCtx == 0 || s.cglCtx == 0 {
+				reply <- captureResult{err: errors.New("当前渲染表面不可用")}
+				continue
+			}
+			w := int(s.backingW.Load())
+			h := int(s.backingH.Load())
+			if w <= 0 || h <= 0 {
+				reply <- captureResult{err: errors.New("视频画面尚未就绪")}
+				continue
+			}
+
+			cglLockContext(s.cglCtx)
+			cglSetCurrentCtx(s.cglCtx)
+
+			var fboID int32
+			glGetIntegerv(glFramebufferBinding, &fboID)
+			fbo := mpvOpenGLFBO{FBO: fboID, W: int32(w), H: int32(h), InternalFormat: 0}
+			flipY := int32(1)
+			params := []mpvRenderParam{
+				{Type: mpvRenderParamOpenGLFBO, Data: unsafe.Pointer(&fbo)},
+				{Type: mpvRenderParamFlipY, Data: unsafe.Pointer(&flipY)},
+				{Type: mpvRenderParamInvalid, Data: nil},
+			}
+			s.renderFn(s.renderCtx, &params[0])
+
+			raw := make([]byte, w*h*4)
+			glPixelStorei(glPackAlignment, 1)
+			glReadPixels(0, 0, int32(w), int32(h), glRGBA, glUnsignedByte, unsafe.Pointer(&raw[0]))
+			cglFlushDrawable(s.cglCtx)
+			cglUnlockCtx(s.cglCtx)
+
+			// OpenGL 帧缓冲原点在左下角，按行上下翻转为标准顶到底 RGBA，并强制不透明 Alpha=255
+			img := image.NewRGBA(image.Rect(0, 0, w, h))
+			stride := w * 4
+			for y := 0; y < h; y++ {
+				srcRow := raw[(h-1-y)*stride : (h-y)*stride]
+				dstRow := img.Pix[y*stride : (y+1)*stride]
+				copy(dstRow, srcRow)
+				for x := 3; x < stride; x += 4 {
+					dstRow[x] = 255
+				}
+			}
+			reply <- captureResult{img: img}
 		case <-s.renderCh:
 			if s.tornDown.Load() || s.isSuspended() || s.renderCtx == 0 || s.cglCtx == 0 {
 				continue

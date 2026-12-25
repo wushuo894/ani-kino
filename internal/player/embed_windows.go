@@ -4,6 +4,7 @@ package player
 
 import (
 	"fmt"
+	"image"
 	"log"
 	"runtime"
 	"sync"
@@ -331,6 +332,9 @@ func (s *embeddedSurface) hostLoop(readyCh chan<- error) {
 
 func (s *embeddedSurface) BeginTransition(_ time.Duration) {}
 func (s *embeddedSurface) EndTransition()                  {}
+func (s *embeddedSurface) CaptureFrame() (*image.RGBA, error) {
+	return nil, errSurfaceCaptureUnsupported
+}
 
 func (s *embeddedSurface) Detach() {
 	if s == nil || !s.tornDown.CompareAndSwap(false, true) {

@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"image/jpeg"
+	"image/png"
 	"log"
 	"os"
 	"os/exec"
@@ -1459,6 +1462,8 @@ func (m *Manager) ApplySubtitleStyleLive(opts model.SubtitleStyleOptions) error 
 	return nil
 }
 
+var errSurfaceCaptureUnsupported = errors.New("当前平台不支持渲染表面抓帧")
+
 // TakeScreenshot 对当前播放画面执行一键截图并返回保存后的绝对路径。
 func (m *Manager) TakeScreenshot(dirOverride, formatOverride string, includeSub bool) (string, error) {
 	m.ctxMu.RLock()
@@ -1467,6 +1472,7 @@ func (m *Manager) TakeScreenshot(dirOverride, formatOverride string, includeSub 
 	m.mu.Lock()
 	api := m.api
 	ctx := m.activeCtx
+	surface := m.activeSurface
 	active := m.playing && api != nil && ctx != 0
 	dir := strings.TrimSpace(dirOverride)
 	if dir == "" {
@@ -1491,6 +1497,25 @@ func (m *Manager) TakeScreenshot(dirOverride, formatOverride string, includeSub 
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", fmt.Errorf("创建截图目录失败：%w", err)
 	}
+
+	// 1. 优先从原生 OpenGL 渲染表面直接抓帧（包含 Anime4K 超分、HDR 色调映射与字幕，且不依赖精简版 libmpv 的 libavcodec 编码器）
+	if surface != nil {
+		if img, err := surface.CaptureFrame(); err == nil && img != nil {
+			saveExt := ext
+			if saveExt != "jpg" {
+				saveExt = "png"
+			}
+			fullPath := filepath.Join(dir, fmt.Sprintf("AniKino_%s.%s", time.Now().Format("20060102_150405"), saveExt))
+			if err := saveRGBAImage(fullPath, img, saveExt); err != nil {
+				return "", fmt.Errorf("写入截图文件失败：%w", err)
+			}
+			return fullPath, nil
+		} else if err != nil && !errors.Is(err, errSurfaceCaptureUnsupported) {
+			log.Printf("[AniKino][Player] OpenGL 表面截图失败，尝试回退 mpv screenshot-to-file：%v", err)
+		}
+	}
+
+	// 2. Windows wid 模式等场景回退 mpv 原生 screenshot-to-file
 	fileName := fmt.Sprintf("AniKino_%s.%s", time.Now().Format("20060102_150405"), ext)
 	fullPath := filepath.Join(dir, fileName)
 	mode := "video"
@@ -1501,6 +1526,18 @@ func (m *Manager) TakeScreenshot(dirOverride, formatOverride string, includeSub 
 		return "", fmt.Errorf("截图失败（错误码 %d）", code)
 	}
 	return fullPath, nil
+}
+
+func saveRGBAImage(fullPath string, img *image.RGBA, ext string) error {
+	f, err := os.Create(fullPath)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if ext == "jpg" {
+		return jpeg.Encode(f, img, &jpeg.Options{Quality: 95})
+	}
+	return png.Encode(f, img)
 }
 
 // ApplyVideoOptionsLive 播放中实时热切换独立画质、色彩、比例与解码开关。
