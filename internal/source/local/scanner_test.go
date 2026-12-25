@@ -71,3 +71,45 @@ func mustWrite(t *testing.T, path, content string) {
 		t.Fatal(err)
 	}
 }
+
+func TestScanDirs_SupportsSTRMAndResolveTarget(t *testing.T) {
+	root := t.TempDir()
+	seriesDir := filepath.Join(root, "CloudAnime")
+	seasonDir := filepath.Join(seriesDir, "Season 01")
+	if err := os.MkdirAll(seasonDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, filepath.Join(seriesDir, "tvshow.nfo"), `<tvshow><title>云端番剧测试</title></tvshow>`)
+	strmHTTP := filepath.Join(seasonDir, "CloudAnime S01E01.strm")
+	mustWrite(t, strmHTTP, "\xef\xbb\xbf# comment line\n\nhttps://alist.example.com/d/anime/ep01.mkv?sign=abc\n")
+	mustWrite(t, filepath.Join(seasonDir, "CloudAnime S01E01.chs.ass"), "[Script Info]")
+
+	strmRel := filepath.Join(seasonDir, "CloudAnime S01E02.strm")
+	mustWrite(t, strmRel, "../media/ep02.mkv\n")
+
+	res, err := ScanDirs("src-strm", []string{root}, nil)
+	if err != nil {
+		t.Fatalf("ScanDirs failed: %v", err)
+	}
+	if len(res.Items) != 1 {
+		t.Fatalf("expected 1 item, got %d", len(res.Items))
+	}
+	eps := res.Episodes[res.Items[0].ID]
+	if len(eps) != 2 {
+		t.Fatalf("expected 2 strm episodes, got %d", len(eps))
+	}
+	if eps[0].ExtName != "STRM" || len(eps[0].Subtitles) != 1 {
+		t.Fatalf("unexpected strm episode: %+v", eps[0])
+	}
+
+	gotHTTP, err := ResolveSTRMTarget(strmHTTP)
+	if err != nil || gotHTTP != "https://alist.example.com/d/anime/ep01.mkv?sign=abc" {
+		t.Fatalf("unexpected resolved http strm: %q (err=%v)", gotHTTP, err)
+	}
+
+	gotRel, err := ResolveSTRMTarget(strmRel)
+	wantRel := filepath.Clean(filepath.Join(seriesDir, "media", "ep02.mkv"))
+	if err != nil || gotRel != wantRel {
+		t.Fatalf("expected %q, got %q (err=%v)", wantRel, gotRel, err)
+	}
+}

@@ -1195,6 +1195,12 @@ func (a *App) PlayEpisode(sourceID, itemID, episodeID, presetID string) error {
 	target := ep.FilePath
 	if item.SourceType != model.SourceLocal || target == "" {
 		target = ep.StreamURL
+	} else if strings.EqualFold(filepath.Ext(target), ".strm") {
+		resolved, resolveErr := local.ResolveSTRMTarget(target)
+		if resolveErr != nil {
+			return resolveErr
+		}
+		target = resolved
 	}
 
 	title := item.Title

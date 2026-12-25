@@ -5,9 +5,13 @@ import (
 	"encoding/hex"
 	"encoding/xml"
 	"io/fs"
+	"fmt"
+	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -20,6 +24,7 @@ var (
 	videoExts = map[string]bool{
 		".mkv": true, ".mp4": true, ".webm": true, ".mov": true,
 		".avi": true, ".ts": true, ".m2ts": true, ".flv": true, ".m4v": true,
+		".strm": true,
 	}
 	subExts = map[string]bool{
 		".ass": true, ".ssa": true, ".srt": true, ".sup": true, ".vtt": true,
@@ -559,6 +564,51 @@ func firstNonEmpty(vals ...string) string {
 		}
 	}
 	return ""
+}
+
+// ResolveSTRMTarget 读取 .strm 文件首条有效播放地址（兼容 UTF-8 BOM、# 注释行、HTTP(S) 直链、file:// 与相对/绝对本地路径）。
+func ResolveSTRMTarget(strmPath string) (string, error) {
+	f, err := os.Open(strmPath)
+	if err != nil {
+		return "", fmt.Errorf("无法打开 .strm 文件：%w", err)
+	}
+	defer f.Close()
+
+	raw, err := io.ReadAll(io.LimitReader(f, 64<<10))
+	if err != nil {
+		return "", fmt.Errorf("读取 .strm 文件失败：%w", err)
+	}
+	text := strings.TrimPrefix(string(raw), "\xef\xbb\xbf")
+	var target string
+	for _, line := range strings.Split(text, "\n") {
+		s := strings.TrimSpace(line)
+		if s == "" || strings.HasPrefix(s, "#") {
+			continue
+		}
+		target = s
+		break
+	}
+	if target == "" {
+		return "", fmt.Errorf(".strm 文件内容为空：%s", filepath.Base(strmPath))
+	}
+
+	lower := strings.ToLower(target)
+	if strings.HasPrefix(lower, "file://") {
+		if u, parseErr := url.Parse(target); parseErr == nil {
+			p := filepath.FromSlash(u.Path)
+			if runtime.GOOS == "windows" {
+				p = strings.TrimPrefix(p, `\`)
+			}
+			return p, nil
+		}
+	}
+	if strings.Contains(target, "://") {
+		return target, nil
+	}
+	if !filepath.IsAbs(target) {
+		return filepath.Clean(filepath.Join(filepath.Dir(strmPath), target)), nil
+	}
+	return filepath.Clean(target), nil
 }
 
 func fileExists(p string) bool {
