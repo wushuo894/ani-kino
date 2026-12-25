@@ -2,11 +2,31 @@
 import { computed } from 'vue'
 import { NButton, NIcon, NProgress, NTag, useDialog, useMessage } from 'naive-ui'
 import { PlayOutline, TrashOutline } from '@vicons/ionicons5'
-import { App, type ContinueWatchingItem } from '../mygo'
+import { App, type ContinueWatchingItem, type MediaSource } from '../mygo'
 
 const props = defineProps<{
   records: ContinueWatchingItem[]
+  activeSourceId?: string
+  sources?: MediaSource[]
 }>()
+
+const currentSource = computed(() =>
+  (props.sources || []).find((s) => s.id === props.activeSourceId) ?? null,
+)
+
+function isRemoteSourceType(t?: string): boolean {
+  return t === 'emby' || t === 'jellyfin' || t === 'plex'
+}
+
+const headerSubtitle = computed(() => {
+  if (!props.activeSourceId) {
+    return '聚合各媒体服务器与本机观看记录，服务端记录删除将同步清除服务端进度'
+  }
+  if (isRemoteSourceType(currentSource.value?.type)) {
+    return `同步自 ${currentSource.value?.name || '服务端'} 观看记录，删除或清空将同步清除服务端进度`
+  }
+  return '本机播放产生的观看记录，数据保存在本地'
+})
 
 const watchStats = computed(() => {
   const list = props.records || []
@@ -65,16 +85,40 @@ function formatDuration(sec: number): string {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
 }
 
-async function handleRemove(id: string) {
-  await App.deleteWatchHistory(id)
-  message.success('已移除记录')
-  emit('updated')
+async function doRemove(rec: ContinueWatchingItem) {
+  try {
+    await App.deleteWatchHistory(rec.historyId)
+    message.success(isRemoteSourceType(rec.item.sourceType) ? '已同步清除服务端观看记录' : '已移除记录')
+    emit('updated')
+  } catch (err: any) {
+    message.error(err?.message || '移除记录失败')
+  }
+}
+
+function handleRemove(rec: ContinueWatchingItem) {
+  if (isRemoteSourceType(rec.item.sourceType)) {
+    dialog.warning({
+      title: '清除服务端观看记录',
+      content: `确定移除《${rec.item.title}》的观看记录？此操作将同步清除服务端该条目的观看进度与已看状态。`,
+      positiveText: '确认清除',
+      negativeText: '取消',
+      onPositiveClick: () => doRemove(rec),
+    })
+    return
+  }
+  void doRemove(rec)
 }
 
 function confirmClearAll() {
+  const hasRemote = props.activeSourceId
+    ? isRemoteSourceType(currentSource.value?.type)
+    : props.records.some((r) => isRemoteSourceType(r.item.sourceType))
+  const scopeName = currentSource.value?.name ? `「${currentSource.value.name}」` : '全部播放源'
   dialog.warning({
     title: '清空观看记录',
-    content: '确定清空全部本机观看记录？此操作仅清理本机记录，不会影响 Emby / Jellyfin 服务端进度。',
+    content: hasRemote
+      ? `确定清空${scopeName}的观看记录？此操作将同步清除对应服务端（Emby / Jellyfin / Plex）的观看记录与续播进度。`
+      : `确定清空${scopeName}的本机观看记录？`,
     positiveText: '清空',
     negativeText: '取消',
     onPositiveClick: () => handleClearAll(),
@@ -82,9 +126,13 @@ function confirmClearAll() {
 }
 
 async function handleClearAll() {
-  await App.clearWatchHistory()
-  message.success('已清空全部观看记录')
-  emit('updated')
+  try {
+    await App.clearWatchHistory(props.activeSourceId || '')
+    message.success('已清空观看记录')
+    emit('updated')
+  } catch (err: any) {
+    message.error(err?.message || '清空记录失败')
+  }
 }
 </script>
 
@@ -93,7 +141,7 @@ async function handleClearAll() {
     <div class="page-header">
       <div>
         <h2>观看记录</h2>
-        <p>本机播放产生的观影记录，清理仅影响本机，不会改动服务端进度</p>
+        <p>{{ headerSubtitle }}</p>
       </div>
       <NButton v-if="records.length > 0" secondary type="error" round size="small" @click="confirmClearAll">
         <template #icon>
@@ -163,7 +211,7 @@ async function handleClearAll() {
         <div class="card-body">
           <div class="card-head">
             <span class="title" @click="emit('open-detail', rec.item.sourceId, rec.item.id)">{{ rec.item.title }}</span>
-            <NButton size="tiny" quaternary type="error" @click="handleRemove(rec.historyId)">
+            <NButton size="tiny" quaternary type="error" @click="handleRemove(rec)">
               <template #icon>
                 <NIcon><TrashOutline /></NIcon>
               </template>

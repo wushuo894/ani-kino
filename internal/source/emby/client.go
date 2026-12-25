@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"time"
 
@@ -316,76 +317,149 @@ func (c *Client) ListResume(ctx context.Context, src model.MediaSource, limit in
 	seen := map[string]bool{}
 
 	for _, it := range combined {
-		// 剧集单集归属到 SeriesId，电影归属到自身 ID
-		targetItemID := it.ID
-		title := it.Name
-		mediaType := model.MediaMovie
-		if strings.EqualFold(it.Type, "Episode") && it.SeriesID != "" {
-			targetItemID = it.SeriesID
-			if it.SeriesName != "" {
-				title = it.SeriesName
-			}
-			mediaType = model.MediaSeries
-		}
-		if seen[targetItemID] {
+		cw, ok := c.convertContinueItem(src, token, it, seen)
+		if !ok {
 			continue
 		}
-		seen[targetItemID] = true
-
-		// 优先使用 16:9 横图（单集图 / 剧集 Backdrop / 剧集主图）
-		thumbURL := ""
-		if len(it.ParentBackdropImageTags) > 0 && it.ParentBackdropItemID != "" {
-			thumbURL = c.wrapImage(src, fmt.Sprintf("%s/Items/%s/Images/Backdrop/0?maxWidth=520&quality=90&tag=%s&api_key=%s",
-				src.URL, url.PathEscape(it.ParentBackdropItemID), url.QueryEscape(it.ParentBackdropImageTags[0]), token))
-		} else if len(it.BackdropImageTags) > 0 {
-			thumbURL = c.wrapImage(src, fmt.Sprintf("%s/Items/%s/Images/Backdrop/0?maxWidth=520&quality=90&tag=%s&api_key=%s",
-				src.URL, url.PathEscape(it.ID), url.QueryEscape(it.BackdropImageTags[0]), token))
-		} else if tag := it.ImageTags["Primary"]; tag != "" {
-			thumbURL = c.wrapImage(src, fmt.Sprintf("%s/Items/%s/Images/Primary?maxWidth=520&quality=90&tag=%s&api_key=%s",
-				src.URL, url.PathEscape(it.ID), url.QueryEscape(tag), token))
-		} else if it.SeriesID != "" && it.SeriesPrimaryImageTag != "" {
-			thumbURL = c.wrapImage(src, fmt.Sprintf("%s/Items/%s/Images/Primary?maxWidth=520&quality=90&tag=%s&api_key=%s",
-				src.URL, url.PathEscape(it.SeriesID), url.QueryEscape(it.SeriesPrimaryImageTag), token))
-		}
-
-		durSec := float64(it.RunTimeTicks) / 10_000_000.0
-		posSec := float64(it.UserData.PlaybackPositionTicks) / 10_000_000.0
-		pct := 0
-		if durSec > 0 && posSec > 0 {
-			pct = int(posSec * 100 / durSec)
-			if pct > 100 {
-				pct = 100
-			}
-		} else if it.UserData.Played {
-			pct = 100
-		}
-
-		out = append(out, model.ContinueWatchingItem{
-			HistoryID: src.ID + ":" + targetItemID,
-			Item: model.MediaItem{
-				ID:          targetItemID,
-				SourceID:    src.ID,
-				SourceType:  src.Type,
-				MediaType:   mediaType,
-				Title:       title,
-				BackdropURL: thumbURL,
-				PosterURL:   thumbURL,
-			},
-			EpisodeID:    it.ID,
-			Season:       it.ParentIndexNumber,
-			Episode:      float64(it.IndexNumber),
-			EpisodeTitle: it.Name,
-			PositionSec:  posSec,
-			DurationSec:  durSec,
-			ProgressPct:  pct,
-			Completed:    it.UserData.Played,
-			UpdatedAt:    time.Now().UnixMilli(),
-		})
+		out = append(out, cw)
 		if len(out) >= limit {
 			break
 		}
 	}
 	return out, nil
+}
+
+// ListHistory 拉取 Emby / Jellyfin 服务端的观看历史（合并正在续播与按最后观看时间排序的已看电影/剧集）。
+func (c *Client) ListHistory(ctx context.Context, src model.MediaSource, limit int) ([]model.ContinueWatchingItem, error) {
+	if err := c.ensureReady(ctx, &src); err != nil {
+		return nil, err
+	}
+	if limit <= 0 {
+		limit = 60
+	}
+	httpClient := BuildHTTPClient(src)
+	token := url.QueryEscape(effectiveToken(src))
+
+	var resumeResp struct {
+		Items []embyItem `json:"Items"`
+	}
+	resumePath := fmt.Sprintf(
+		"/Users/%s/Items/Resume?Recursive=true&Fields=Overview,ProductionYear,RunTimeTicks,UserData,ImageTags,BackdropImageTags&MediaTypes=Video&Limit=%d",
+		url.PathEscape(src.UserID), limit,
+	)
+	_ = c.getJSON(ctx, httpClient, src, resumePath, &resumeResp)
+
+	var playedResp struct {
+		Items []embyItem `json:"Items"`
+	}
+	playedPath := fmt.Sprintf(
+		"/Users/%s/Items?Recursive=true&Filters=IsPlayed&IncludeItemTypes=Episode,Movie&SortBy=DatePlayed&SortOrder=Descending&Fields=Overview,ProductionYear,RunTimeTicks,UserData,ImageTags,BackdropImageTags&Limit=%d",
+		url.PathEscape(src.UserID), limit,
+	)
+	_ = c.getJSON(ctx, httpClient, src, playedPath, &playedResp)
+
+	combined := append(resumeResp.Items, playedResp.Items...)
+	out := make([]model.ContinueWatchingItem, 0, len(combined))
+	seen := map[string]bool{}
+	for _, it := range combined {
+		cw, ok := c.convertContinueItem(src, token, it, seen)
+		if !ok {
+			continue
+		}
+		out = append(out, cw)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		return out[i].UpdatedAt > out[j].UpdatedAt
+	})
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+func (c *Client) convertContinueItem(src model.MediaSource, token string, it embyItem, seen map[string]bool) (model.ContinueWatchingItem, bool) {
+	targetItemID := it.ID
+	title := it.Name
+	mediaType := model.MediaMovie
+	if strings.EqualFold(it.Type, "Episode") && it.SeriesID != "" {
+		targetItemID = it.SeriesID
+		if it.SeriesName != "" {
+			title = it.SeriesName
+		}
+		mediaType = model.MediaSeries
+	}
+	if targetItemID == "" || seen[targetItemID] {
+		return model.ContinueWatchingItem{}, false
+	}
+	seen[targetItemID] = true
+
+	thumbURL := ""
+	if len(it.ParentBackdropImageTags) > 0 && it.ParentBackdropItemID != "" {
+		thumbURL = c.wrapImage(src, fmt.Sprintf("%s/Items/%s/Images/Backdrop/0?maxWidth=520&quality=90&tag=%s&api_key=%s",
+			src.URL, url.PathEscape(it.ParentBackdropItemID), url.QueryEscape(it.ParentBackdropImageTags[0]), token))
+	} else if len(it.BackdropImageTags) > 0 {
+		thumbURL = c.wrapImage(src, fmt.Sprintf("%s/Items/%s/Images/Backdrop/0?maxWidth=520&quality=90&tag=%s&api_key=%s",
+			src.URL, url.PathEscape(it.ID), url.QueryEscape(it.BackdropImageTags[0]), token))
+	} else if tag := it.ImageTags["Primary"]; tag != "" {
+		thumbURL = c.wrapImage(src, fmt.Sprintf("%s/Items/%s/Images/Primary?maxWidth=520&quality=90&tag=%s&api_key=%s",
+			src.URL, url.PathEscape(it.ID), url.QueryEscape(tag), token))
+	} else if it.SeriesID != "" && it.SeriesPrimaryImageTag != "" {
+		thumbURL = c.wrapImage(src, fmt.Sprintf("%s/Items/%s/Images/Primary?maxWidth=520&quality=90&tag=%s&api_key=%s",
+			src.URL, url.PathEscape(it.SeriesID), url.QueryEscape(it.SeriesPrimaryImageTag), token))
+	}
+
+	durSec := float64(it.RunTimeTicks) / 10_000_000.0
+	posSec := float64(it.UserData.PlaybackPositionTicks) / 10_000_000.0
+	pct := 0
+	if durSec > 0 && posSec > 0 {
+		pct = int(posSec * 100 / durSec)
+		if pct > 100 {
+			pct = 100
+		}
+	} else if it.UserData.Played {
+		pct = 100
+	}
+
+	updatedAt := parseEmbyTimestamp(it.UserData.LastPlayedDate)
+	if updatedAt == 0 {
+		updatedAt = time.Now().UnixMilli()
+	}
+
+	return model.ContinueWatchingItem{
+		HistoryID: "remote:" + src.ID + ":" + it.ID,
+		Item: model.MediaItem{
+			ID:          targetItemID,
+			SourceID:    src.ID,
+			SourceType:  src.Type,
+			MediaType:   mediaType,
+			Title:       title,
+			BackdropURL: thumbURL,
+			PosterURL:   thumbURL,
+		},
+		EpisodeID:    it.ID,
+		Season:       it.ParentIndexNumber,
+		Episode:      float64(it.IndexNumber),
+		EpisodeTitle: it.Name,
+		PositionSec:  posSec,
+		DurationSec:  durSec,
+		ProgressPct:  pct,
+		Completed:    it.UserData.Played,
+		UpdatedAt:    updatedAt,
+	}, true
+}
+
+func parseEmbyTimestamp(raw string) int64 {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return 0
+	}
+	if t, err := time.Parse(time.RFC3339Nano, raw); err == nil {
+		return t.UnixMilli()
+	}
+	if t, err := time.Parse(time.RFC3339, raw); err == nil {
+		return t.UnixMilli()
+	}
+	return 0
 }
 
 // ListShelves 拉取 Emby / Jellyfin 的真实媒体库（Views）及其下最新条目，用于首页按库分排展示。
@@ -557,6 +631,19 @@ func (c *Client) SetPlayed(ctx context.Context, src model.MediaSource, targetIte
 	return c.doRequest(ctx, BuildHTTPClient(src), src, method, reqPath)
 }
 
+// GetItemFavorite 查询 Emby / Jellyfin 服务端指定作品的真实收藏状态。
+func (c *Client) GetItemFavorite(ctx context.Context, src model.MediaSource, targetItemID string) (bool, error) {
+	if err := c.ensureReady(ctx, &src); err != nil {
+		return false, err
+	}
+	var it embyItem
+	reqPath := fmt.Sprintf("/Users/%s/Items/%s?Fields=UserData", url.PathEscape(src.UserID), url.PathEscape(targetItemID))
+	if err := c.getJSON(ctx, BuildHTTPClient(src), src, reqPath, &it); err != nil {
+		return false, err
+	}
+	return it.UserData.IsFavorite, nil
+}
+
 // SetFavorite 在 Emby / Jellyfin 服务端标记作品收藏 / 取消收藏。
 func (c *Client) SetFavorite(ctx context.Context, src model.MediaSource, targetItemID string, favorite bool) error {
 	if err := c.ensureReady(ctx, &src); err != nil {
@@ -568,6 +655,81 @@ func (c *Client) SetFavorite(ctx context.Context, src model.MediaSource, targetI
 	}
 	reqPath := fmt.Sprintf("/Users/%s/FavoriteItems/%s", url.PathEscape(src.UserID), url.PathEscape(targetItemID))
 	return c.doRequest(ctx, BuildHTTPClient(src), src, method, reqPath)
+}
+
+// ClearWatchRecord 清除 Emby / Jellyfin 服务端单条条目的已看状态与播放进度。
+func (c *Client) ClearWatchRecord(ctx context.Context, src model.MediaSource, targetItemID string) error {
+	if err := c.ensureReady(ctx, &src); err != nil {
+		return err
+	}
+	realID := strings.SplitN(targetItemID, "::", 2)[0]
+	if realID == "" {
+		return errors.New("无效的条目 ID")
+	}
+	httpClient := BuildHTTPClient(src)
+	// 先通过 UserData 重置进度与已看，再用 DELETE /PlayedItems 双重确保移出续播与历史
+	userDataPath := fmt.Sprintf("/Users/%s/Items/%s/UserData", url.PathEscape(src.UserID), url.PathEscape(realID))
+	_ = c.postJSON(ctx, httpClient, src, userDataPath, map[string]any{
+		"PlaybackPositionTicks": 0,
+		"Played":                false,
+		"PlayCount":             0,
+	})
+	playedPath := fmt.Sprintf("/Users/%s/PlayedItems/%s", url.PathEscape(src.UserID), url.PathEscape(realID))
+	return c.doRequest(ctx, httpClient, src, http.MethodDelete, playedPath)
+}
+
+// ReportPlaybackStopped 播放结束时向 Emby / Jellyfin 上报进度并在播完时标记已看。
+func (c *Client) ReportPlaybackStopped(ctx context.Context, src model.MediaSource, targetItemID string, posSec, durSec float64, completed bool) error {
+	if err := c.ensureReady(ctx, &src); err != nil {
+		return err
+	}
+	realID := strings.SplitN(targetItemID, "::", 2)[0]
+	if realID == "" {
+		return nil
+	}
+	httpClient := BuildHTTPClient(src)
+	ticks := int64(posSec * 10_000_000)
+	if ticks < 0 {
+		ticks = 0
+	}
+	_ = c.postJSON(ctx, httpClient, src, "/Sessions/Playing/Stopped", map[string]any{
+		"ItemId":        realID,
+		"PositionTicks": ticks,
+		"Failed":        false,
+	})
+	if completed {
+		return c.SetPlayed(ctx, src, realID, true)
+	}
+	return nil
+}
+
+func (c *Client) postJSON(ctx context.Context, httpClient *http.Client, src model.MediaSource, reqPath string, payload any) error {
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	fullURL := normalizeBaseURL(src.URL) + reqPath
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, fullURL, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	token := effectiveToken(src)
+	if token != "" {
+		req.Header.Set("X-Emby-Token", token)
+	}
+	req.Header.Set("X-Emby-Authorization", authHeader(src.Type, token))
+	req.Header.Set("User-Agent", model.UserAgent())
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 256))
+		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	return nil
 }
 
 // pickResumeEpisode 从单集列表中推导最合理的续播目标：
@@ -923,9 +1085,10 @@ type embyItem struct {
 	ImageTags               map[string]string `json:"ImageTags"`
 	BackdropImageTags       []string          `json:"BackdropImageTags"`
 	UserData                struct {
-		IsFavorite            bool  `json:"IsFavorite"`
-		Played                bool  `json:"Played"`
-		PlaybackPositionTicks int64 `json:"PlaybackPositionTicks"`
+		IsFavorite            bool   `json:"IsFavorite"`
+		Played                bool   `json:"Played"`
+		PlaybackPositionTicks int64  `json:"PlaybackPositionTicks"`
+		LastPlayedDate        string `json:"LastPlayedDate"`
 	} `json:"UserData"`
 	People []struct {
 		ID              string `json:"Id"`

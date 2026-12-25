@@ -1001,6 +1001,8 @@ onBeforeUnmount(() => {
                 v-else-if="activeTab === 'history'"
                 key="tab:history"
                 :records="watchHistory"
+                :active-source-id="activeSourceId"
+                :sources="sources"
                 @open-detail="handleOpenDetail"
                 @quick-play="handleQuickPlay"
                 @updated="refreshWatchHistory"

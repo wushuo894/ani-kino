@@ -223,61 +223,115 @@ func (c *Client) ListResume(ctx context.Context, src model.MediaSource, limit in
 	out := make([]model.ContinueWatchingItem, 0, len(resp.MediaContainer.Metadata))
 	seen := map[string]bool{}
 	for _, m := range resp.MediaContainer.Metadata {
-		targetID := m.RatingKey
-		title := m.Title
-		mediaType := model.MediaMovie
-		if strings.EqualFold(m.Type, "episode") && m.GrandparentRatingKey != "" {
-			targetID = m.GrandparentRatingKey
-			if m.GrandparentTitle != "" {
-				title = m.GrandparentTitle
-			}
-			mediaType = model.MediaSeries
-		}
-		if seen[targetID] {
+		cw, ok := c.convertContinueItem(src, m, seen)
+		if !ok {
 			continue
 		}
-		seen[targetID] = true
-
-		thumb := c.buildImageURL(src, m.Art, 640)
-		if thumb == "" {
-			thumb = c.buildImageURL(src, m.GrandparentArt, 640)
-		}
-		if thumb == "" {
-			thumb = c.buildImageURL(src, m.Thumb, 640)
-		}
-		durSec := float64(m.Duration) / 1000.0
-		posSec := float64(m.ViewOffset) / 1000.0
-		pct := 0
-		if durSec > 0 && posSec > 0 {
-			pct = int(posSec * 100 / durSec)
-			if pct > 100 {
-				pct = 100
-			}
-		}
-
-		out = append(out, model.ContinueWatchingItem{
-			HistoryID: src.ID + ":" + targetID,
-			Item: model.MediaItem{
-				ID:          targetID,
-				SourceID:    src.ID,
-				SourceType:  model.SourcePlex,
-				MediaType:   mediaType,
-				Title:       title,
-				BackdropURL: thumb,
-				PosterURL:   thumb,
-			},
-			EpisodeID:    m.RatingKey,
-			Season:       m.ParentIndex,
-			Episode:      float64(m.Index),
-			EpisodeTitle: m.Title,
-			PositionSec:  posSec,
-			DurationSec:  durSec,
-			ProgressPct:  pct,
-			Completed:    m.ViewCount > 0 && m.ViewOffset == 0,
-			UpdatedAt:    m.LastViewedAt * 1000,
-		})
+		out = append(out, cw)
 	}
 	return out, nil
+}
+
+// ListHistory 拉取 Plex 服务端观看历史（合并 On Deck 续播与最近观看历史）。
+func (c *Client) ListHistory(ctx context.Context, src model.MediaSource, limit int) ([]model.ContinueWatchingItem, error) {
+	if limit <= 0 {
+		limit = 60
+	}
+	httpClient := BuildHTTPClient(src)
+	var onDeckResp struct {
+		MediaContainer struct {
+			Metadata []plexMetadata `json:"Metadata"`
+		} `json:"MediaContainer"`
+	}
+	_ = c.getJSON(ctx, httpClient, src, fmt.Sprintf("/library/onDeck?X-Plex-Container-Start=0&X-Plex-Container-Size=%d", limit), &onDeckResp)
+
+	var histResp struct {
+		MediaContainer struct {
+			Metadata []plexMetadata `json:"Metadata"`
+		} `json:"MediaContainer"`
+	}
+	_ = c.getJSON(ctx, httpClient, src, fmt.Sprintf("/status/sessions/history/all?sort=viewedAt:desc&X-Plex-Container-Start=0&X-Plex-Container-Size=%d", limit), &histResp)
+
+	combined := append(onDeckResp.MediaContainer.Metadata, histResp.MediaContainer.Metadata...)
+	out := make([]model.ContinueWatchingItem, 0, len(combined))
+	seen := map[string]bool{}
+	for _, m := range combined {
+		cw, ok := c.convertContinueItem(src, m, seen)
+		if !ok {
+			continue
+		}
+		out = append(out, cw)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		return out[i].UpdatedAt > out[j].UpdatedAt
+	})
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+func (c *Client) convertContinueItem(src model.MediaSource, m plexMetadata, seen map[string]bool) (model.ContinueWatchingItem, bool) {
+	targetID := m.RatingKey
+	title := m.Title
+	mediaType := model.MediaMovie
+	if strings.EqualFold(m.Type, "episode") && m.GrandparentRatingKey != "" {
+		targetID = m.GrandparentRatingKey
+		if m.GrandparentTitle != "" {
+			title = m.GrandparentTitle
+		}
+		mediaType = model.MediaSeries
+	}
+	if targetID == "" || seen[targetID] {
+		return model.ContinueWatchingItem{}, false
+	}
+	seen[targetID] = true
+
+	thumb := c.buildImageURL(src, m.Art, 640)
+	if thumb == "" {
+		thumb = c.buildImageURL(src, m.GrandparentArt, 640)
+	}
+	if thumb == "" {
+		thumb = c.buildImageURL(src, m.Thumb, 640)
+	}
+	durSec := float64(m.Duration) / 1000.0
+	posSec := float64(m.ViewOffset) / 1000.0
+	pct := 0
+	if durSec > 0 && posSec > 0 {
+		pct = int(posSec * 100 / durSec)
+		if pct > 100 {
+			pct = 100
+		}
+	} else if m.ViewCount > 0 || m.ViewedAt > 0 {
+		pct = 100
+	}
+
+	ts := m.LastViewedAt
+	if m.ViewedAt > ts {
+		ts = m.ViewedAt
+	}
+
+	return model.ContinueWatchingItem{
+		HistoryID: "remote:" + src.ID + ":" + m.RatingKey,
+		Item: model.MediaItem{
+			ID:          targetID,
+			SourceID:    src.ID,
+			SourceType:  model.SourcePlex,
+			MediaType:   mediaType,
+			Title:       title,
+			BackdropURL: thumb,
+			PosterURL:   thumb,
+		},
+		EpisodeID:    m.RatingKey,
+		Season:       m.ParentIndex,
+		Episode:      float64(m.Index),
+		EpisodeTitle: m.Title,
+		PositionSec:  posSec,
+		DurationSec:  durSec,
+		ProgressPct:  pct,
+		Completed:    (m.ViewCount > 0 || m.ViewedAt > 0) && m.ViewOffset == 0,
+		UpdatedAt:    ts * 1000,
+	}, true
 }
 
 // GetPlayDetail 拉取 Plex 作品详情、单集、多版本、外挂字幕与演职员。
@@ -357,12 +411,44 @@ func (c *Client) GetPlayDetail(ctx context.Context, src model.MediaSource, ratin
 // SetPlayed 标记 Plex 作品或单集为已看 / 未看。
 func (c *Client) SetPlayed(ctx context.Context, src model.MediaSource, ratingKey string, played bool) error {
 	httpClient := BuildHTTPClient(src)
+	realKey := strings.SplitN(ratingKey, "::", 2)[0]
 	action := "/:/unscrobble"
 	if played {
 		action = "/:/scrobble"
 	}
-	reqPath := fmt.Sprintf("%s?identifier=com.plexapp.plugins.library&key=%s", action, url.QueryEscape(ratingKey))
+	reqPath := fmt.Sprintf("%s?identifier=com.plexapp.plugins.library&key=%s", action, url.QueryEscape(realKey))
 	return c.doRequest(ctx, httpClient, src, http.MethodGet, reqPath)
+}
+
+// ClearWatchRecord 清除 Plex 服务端单条条目的续播进度与已看状态。
+func (c *Client) ClearWatchRecord(ctx context.Context, src model.MediaSource, ratingKey string) error {
+	httpClient := BuildHTTPClient(src)
+	realKey := strings.SplitN(ratingKey, "::", 2)[0]
+	if realKey == "" {
+		return errors.New("无效的 Plex ratingKey")
+	}
+	progressPath := fmt.Sprintf("/:/progress?identifier=com.plexapp.plugins.library&key=%s&time=0&state=stopped", url.QueryEscape(realKey))
+	_ = c.doRequest(ctx, httpClient, src, http.MethodGet, progressPath)
+	return c.SetPlayed(ctx, src, realKey, false)
+}
+
+// ReportProgress 播放结束时向 Plex 上报进度并在播完时标记已看。
+func (c *Client) ReportProgress(ctx context.Context, src model.MediaSource, ratingKey string, posSec, durSec float64, completed bool) error {
+	httpClient := BuildHTTPClient(src)
+	realKey := strings.SplitN(ratingKey, "::", 2)[0]
+	if realKey == "" {
+		return nil
+	}
+	ms := int64(posSec * 1000)
+	if ms < 0 {
+		ms = 0
+	}
+	progressPath := fmt.Sprintf("/:/progress?identifier=com.plexapp.plugins.library&key=%s&time=%d&state=stopped", url.QueryEscape(realKey), ms)
+	_ = c.doRequest(ctx, httpClient, src, http.MethodGet, progressPath)
+	if completed {
+		return c.SetPlayed(ctx, src, realKey, true)
+	}
+	return nil
 }
 
 type plexSection struct {
@@ -406,6 +492,7 @@ type plexMetadata struct {
 	ViewCount            int          `json:"viewCount"`
 	AddedAt              int64        `json:"addedAt"`
 	LastViewedAt         int64        `json:"lastViewedAt"`
+	ViewedAt             int64        `json:"viewedAt"`
 	Index                int          `json:"index"`
 	ParentIndex          int          `json:"parentIndex"`
 	ParentTitle          string       `json:"parentTitle"`

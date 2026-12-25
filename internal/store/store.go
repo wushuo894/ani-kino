@@ -874,6 +874,15 @@ func (s *Store) ClearWatchHistory() error {
 	return err
 }
 
+// ClearWatchHistoryBySource 清空指定播放源的本地观看记录（sourceID 为空时清空全部）。
+func (s *Store) ClearWatchHistoryBySource(sourceID string) error {
+	if strings.TrimSpace(sourceID) == "" {
+		return s.ClearWatchHistory()
+	}
+	_, err := s.db.Exec(`DELETE FROM watch_history WHERE source_id = ?`, sourceID)
+	return err
+}
+
 // ToggleFavorite 切换收藏状态并返回切换后的结果。
 func (s *Store) ToggleFavorite(sourceID, itemID string) (bool, error) {
 	var exists int

@@ -618,15 +618,15 @@ export const App = {
   clearImageCache: bind<[], void>("App.ClearImageCache", () => []),
   /** ClearPlayerAssets 删除已下载的内置播放内核、超分着色器与兜底字体。 */
   clearPlayerAssets: bind<[], void>("App.ClearPlayerAssets", () => []),
-  /** ClearWatchHistory 清空全部本机观看记录。 */
-  clearWatchHistory: bind<[], void>("App.ClearWatchHistory", () => []),
+  /** ClearWatchHistory 清空指定播放源（为空时清空全部）的观看记录（服务端源同步逐条清除服务端记录）。 */
+  clearWatchHistory: bind<[string], void>("App.ClearWatchHistory", (sourceID: string) => [sourceID]),
   /** ConsumePendingDeepLink 消费并清空待处理的协议唤起请求（用于冷启动时前端挂载后主动拉取）。 */
   consumePendingDeepLink: bind<[], DeepLinkAction | null>("App.ConsumePendingDeepLink", () => []),
   /** CopyText 写入系统剪贴板。 */
   copyText: bind<[string], void>("App.CopyText", (text: string) => [text]),
   /** DeleteSource 删除播放源；若该源被设为默认首页则自动回退到全部播放源。 */
   deleteSource: bind<[string], void>("App.DeleteSource", (sourceID: string) => [sourceID]),
-  /** DeleteWatchHistory 删除单条本机观看记录。 */
+  /** DeleteWatchHistory 删除单条观看记录（远端源同步清除服务端记录与续播进度，本地源删除本地记录）。 */
   deleteWatchHistory: bind<[string], void>("App.DeleteWatchHistory", (historyID: string) => [historyID]),
   /** DownloadPlayerAssets 一键下载 Anime4K 超分着色器包。 */
   downloadPlayerAssets: bind<[], void>("App.DownloadPlayerAssets", () => []),
@@ -666,7 +666,7 @@ export const App = {
   installAppUpdate: bind<[], void>("App.InstallAppUpdate", () => []),
   /** ListAnimeSchedule 返回首页「今日更新 / 追番时间表」（聚合 ANI-RSS 在追番剧按周一至周日分组）。 */
   listAnimeSchedule: bind<[string], ScheduleDay[]>("App.ListAnimeSchedule", (sourceID: string) => [sourceID]),
-  /** ListContinueWatching 返回首页继续观看与观看历史列表（聚合本地 SQLite 与 Emby/Jellyfin）。 */
+  /** ListContinueWatching 返回首页继续观看列表（Emby/Jellyfin/Plex 纯走服务端，本地/ANI-RSS 走本地存储）。 */
   listContinueWatching: bind<[string, number], ContinueWatchingItem[]>("App.ListContinueWatching", (sourceID: string, limit: number) => [sourceID, limit]),
   /** ListHomeShelves 返回首页按媒体库分排展示的横向海报货架（Emby/Jellyfin/Plex 真实媒体库 + 本地源按添加的目录拆分媒体库）。 */
   listHomeShelves: bind<[string], MediaShelf[]>("App.ListHomeShelves", (sourceID: string) => [sourceID]),
@@ -676,7 +676,7 @@ export const App = {
   listShelfItems: bind<[string, string], MediaItem[]>("App.ListShelfItems", (sourceID: string, shelfID: string) => [sourceID, shelfID]),
   /** ListSources 返回全部播放源并附加当前扫描状态。 */
   listSources: bind<[], MediaSource[]>("App.ListSources", () => []),
-  /** ListWatchHistory 仅返回本机记录的观看历史（不包含远程服务端续播列表，确保清理操作立即可见且不影响服务端）。 */
+  /** ListWatchHistory 返回统一观看记录（Emby/Jellyfin/Plex 纯走服务端历史，本地/ANI-RSS 走本地存储，全部视角按时间聚合）。 */
   listWatchHistory: bind<[string, number], ContinueWatchingItem[]>("App.ListWatchHistory", (sourceID: string, limit: number) => [sourceID, limit]),
   /** OpenDataDirectory 打开配置与数据库所在目录。 */
   openDataDirectory: bind<[], void>("App.OpenDataDirectory", () => []),
@@ -790,7 +790,7 @@ export const App = {
   testDanmakuAPI: bind<[string, string], void>("App.TestDanmakuAPI", (apiURL: string, apiKey: string) => [apiURL, apiKey]),
   /** TestSourceConnection 测试播放源连通性与认证凭据。 */
   testSourceConnection: bind<[MediaSource], MediaSource>("App.TestSourceConnection", (src: MediaSource) => [src]),
-  /** ToggleFavorite 切换作品收藏状态（Emby / Jellyfin 同步调用服务端收藏接口）。 */
+  /** ToggleFavorite 切换作品收藏状态：Emby / Jellyfin 纯走服务端接口，其余源走本地存储。 */
   toggleFavorite: bind<[string, string], boolean>("App.ToggleFavorite", (sourceID: string, itemID: string) => [sourceID, itemID]),
   /** WindowClose 关闭主窗口。 */
   windowClose: bind<[], void>("App.WindowClose", () => []),
