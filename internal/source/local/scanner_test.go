@@ -113,3 +113,11 @@ func TestScanDirs_SupportsSTRMAndResolveTarget(t *testing.T) {
 		t.Fatalf("expected %q, got %q (err=%v)", wantRel, gotRel, err)
 	}
 }
+
+func TestScanDirs_AbortsOnInaccessibleRoot(t *testing.T) {
+	validRoot := t.TempDir()
+	missingRoot := filepath.Join(t.TempDir(), "unmounted-nas")
+	if _, err := ScanDirs("src-missing", []string{validRoot, missingRoot}, nil); err == nil {
+		t.Fatalf("expected error when any root dir is inaccessible, got nil")
+	}
+}

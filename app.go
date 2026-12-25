@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -71,6 +72,7 @@ type App struct {
 	curDmAPIKey string
 	curDmAPIEp  int64
 	curDmOffset float64
+	playSeq     atomic.Uint64 // 递增起播序号，快速连续切集时自动丢弃过时请求防止乱序覆盖
 
 	updMu        sync.Mutex
 	updStatus    model.AppUpdateStatus
@@ -422,7 +424,7 @@ func (a *App) ScanLocalSource(sourceID string) error {
 				SourceID:  sourceID,
 				Running:   false,
 				LastError: saveErr.Error(),
-				Message:   "写入 SQLite 失败",
+				Message:   "保存媒体索引失败",
 			}
 			return
 		}
@@ -1358,9 +1360,14 @@ func (a *App) PickLibmpvFile() (string, error) {
 
 // PlayEpisode 调起独立原生 libmpv 窗口播放指定剧集（兼容本地与 Emby/Jellyfin）。
 func (a *App) PlayEpisode(sourceID, itemID, episodeID, presetID string) error {
+	seq := a.playSeq.Add(1)
 	detail, err := a.GetPlayDetail(sourceID, itemID)
 	if err != nil {
 		return err
+	}
+	// 若拉取详情期间用户又切到了更新的一集，直接放弃本次过时请求
+	if a.playSeq.Load() != seq {
+		return nil
 	}
 	if episodeID == "" && detail.LastEpisodeID != "" {
 		episodeID = detail.LastEpisodeID
@@ -1471,21 +1478,68 @@ func (a *App) PlayEpisode(sourceID, itemID, episodeID, presetID string) error {
 	}
 
 	allEpisodes := detail.Episodes
+	nextAutoEp := findNextEpisodeInSlice(allEpisodes, ep.ID)
+
+	// 再次确认未被更新的切集请求抢占，避免过时请求覆盖当前播放
+	if a.playSeq.Load() != seq {
+		return nil
+	}
+
+	// 定期节流保存观看进度（本地源每 10 秒落盘，远端源每 15 秒异步上报），防止闪退或强退丢失进度
+	var progressMu sync.Mutex
+	var lastSavedAt time.Time
+	var lastSavedPos float64
+	onProgress := func(posSec, durSec float64) {
+		if posSec < 5 {
+			return
+		}
+		interval := 10 * time.Second
+		if isRemoteHistorySource(item.SourceType) {
+			interval = 15 * time.Second
+		}
+		progressMu.Lock()
+		if !lastSavedAt.IsZero() && (time.Since(lastSavedAt) < interval || math.Abs(posSec-lastSavedPos) < 5) {
+			progressMu.Unlock()
+			return
+		}
+		lastSavedAt = time.Now()
+		lastSavedPos = posSec
+		progressMu.Unlock()
+
+		if isRemoteHistorySource(item.SourceType) && playSrc.ID != "" {
+			srcCopy := playSrc
+			epID := ep.ID
+			go func(p, d float64) {
+				ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+				defer cancel()
+				if srcCopy.Type == model.SourceEmby || srcCopy.Type == model.SourceJellyfin {
+					_ = a.emby.ReportPlaybackProgress(ctx, srcCopy, epID, p)
+				} else if srcCopy.Type == model.SourcePlex {
+					_ = a.plex.ReportProgress(ctx, srcCopy, epID, p, d, false)
+				}
+			}(posSec, durSec)
+		} else {
+			_ = a.store.UpsertWatchHistory(makeHistorySnapshot(posSec, durSec, false))
+		}
+	}
+
 	playErr := a.player.Play(player.PlayRequest{
-		Title:          title,
-		SourceID:       item.SourceID,
-		ItemID:         item.ID,
-		EpisodeID:      ep.ID,
-		TargetURL:      target,
-		HTTPProxy:      mpvHTTPProxy,
-		Subtitles:      subs,
-		Markers:        ep.Markers,
-		DanmakuASSPath: danmakuASS,
-		DanmakuCount:   danmakuCount,
-		StartSec:       startSec,
-		PresetID:       presetID,
-		Settings:       cfg,
-		WindowHandle:   a.mainWindowHandle(),
+		Title:            title,
+		SourceID:         item.SourceID,
+		ItemID:           item.ID,
+		EpisodeID:        ep.ID,
+		TargetURL:        target,
+		HTTPProxy:        mpvHTTPProxy,
+		Subtitles:        subs,
+		Markers:          ep.Markers,
+		DanmakuASSPath:   danmakuASS,
+		DanmakuCount:     danmakuCount,
+		StartSec:         startSec,
+		PresetID:         presetID,
+		Settings:         cfg,
+		WindowHandle:     a.mainWindowHandle(),
+		WillAutoPlayNext: cfg.AutoPlayNext && nextAutoEp != nil,
+		OnProgress:       onProgress,
 		OnFinished: func(posSec, durSec float64, naturalEnd bool) {
 			completed := false
 			if posSec > 0 {
@@ -1519,12 +1573,15 @@ func (a *App) PlayEpisode(sourceID, itemID, episodeID, presetID string) error {
 				}(cfg.BangumiToken, item.Title, item.OriginalTitle, ep.Episode)
 			}
 			// 单集正常播完且开启自动连播时，自动衔接下一集（含跨季衔接）
-			if naturalEnd && cfg.AutoPlayNext {
-				if nextEp := findNextEpisodeInSlice(allEpisodes, ep.ID); nextEp != nil {
-					go func(nextID string) {
-						_ = a.PlayEpisode(item.SourceID, item.ID, nextID, presetID)
-					}(nextEp.ID)
-				}
+			if naturalEnd && cfg.AutoPlayNext && nextAutoEp != nil {
+				go func(nextID string) {
+					if err := a.PlayEpisode(item.SourceID, item.ID, nextID, presetID); err != nil {
+						log.Printf("[AniKino][Player] 自动连播下一集失败：%v", err)
+						a.player.SetTransitioning(false)
+					}
+				}(nextAutoEp.ID)
+			} else {
+				a.player.SetTransitioning(false)
 			}
 		},
 	})
@@ -2524,6 +2581,8 @@ func (a *App) ImportConfigBackup() (string, error) {
 		return "", errors.New("不是有效的 AniKino 配置备份文件")
 	}
 	importedSources := 0
+	failedSources := 0
+	var firstErr error
 	for _, src := range backup.Sources {
 		if strings.TrimSpace(src.Name) == "" {
 			continue
@@ -2531,22 +2590,58 @@ func (a *App) ImportConfigBackup() (string, error) {
 		if src.ID == "" {
 			src.ID = newID()
 		}
-		if err := a.store.SaveSource(src); err == nil {
-			importedSources++
+		if err := a.store.SaveSource(src); err != nil {
+			failedSources++
+			if firstErr == nil {
+				firstErr = fmt.Errorf("恢复播放源 %q 失败：%w", src.Name, err)
+			}
+			log.Printf("[AniKino] 导入播放源 %q 失败：%v", src.Name, err)
+			continue
 		}
+		importedSources++
 	}
+	settingsFailed := false
 	if backup.Settings.Theme != "" {
-		_ = a.store.SaveSettings(backup.Settings)
+		if err := a.store.SaveSettings(backup.Settings); err != nil {
+			settingsFailed = true
+			if firstErr == nil {
+				firstErr = fmt.Errorf("恢复全局设置失败：%w", err)
+			}
+			log.Printf("[AniKino] 导入全局设置失败：%v", err)
+		}
 	}
 	importedFavs := 0
+	failedFavs := 0
 	for _, fav := range backup.Favorites {
 		if fav.SourceID != "" && fav.ItemID != "" {
-			if err := a.store.UpsertFavorite(fav.SourceID, fav.ItemID, fav.CreatedAt); err == nil {
-				importedFavs++
+			if err := a.store.UpsertFavorite(fav.SourceID, fav.ItemID, fav.CreatedAt); err != nil {
+				failedFavs++
+				if firstErr == nil {
+					firstErr = fmt.Errorf("恢复收藏失败：%w", err)
+				}
+				log.Printf("[AniKino] 导入收藏 %s/%s 失败：%v", fav.SourceID, fav.ItemID, err)
+				continue
 			}
+			importedFavs++
 		}
 	}
+	if importedSources == 0 && importedFavs == 0 && firstErr != nil {
+		return "", firstErr
+	}
 	summary := fmt.Sprintf("已恢复 %d 个播放源、%d 条收藏与全局设置", importedSources, importedFavs)
+	if failedSources > 0 || failedFavs > 0 || settingsFailed {
+		var warns []string
+		if failedSources > 0 {
+			warns = append(warns, fmt.Sprintf("%d 个播放源失败", failedSources))
+		}
+		if settingsFailed {
+			warns = append(warns, "全局设置写入失败")
+		}
+		if failedFavs > 0 {
+			warns = append(warns, fmt.Sprintf("%d 条收藏失败", failedFavs))
+		}
+		summary = fmt.Sprintf("部分恢复完成（%d 个播放源、%d 条收藏；存在失败：%s）", importedSources, importedFavs, strings.Join(warns, "、"))
+	}
 	log.Printf("[AniKino] 配置导入完成：%s", summary)
 	return summary, nil
 }

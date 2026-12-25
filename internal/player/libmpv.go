@@ -28,7 +28,14 @@ const (
 	mpvEventEndFile         = 7
 	mpvEventFileLoaded      = 8
 	mpvEventPlaybackRestart = 21
+
+	mpvEndFileReasonEOF = 0 // 仅正常到达文件末尾 EOF 才判定为自然播完
 )
+
+type mpvEndFileData struct {
+	Reason int32
+	Error  int32
+}
 
 type mpvEvent struct {
 	EventID       int32
@@ -67,9 +74,10 @@ type PlayRequest struct {
 	StartSec       float64
 	PresetID       string
 	Settings       model.AppSettings
-	WindowHandle   uintptr // 主窗口原生句柄（macOS NSWindow* / Windows HWND）
-	OnProgress     func(posSec, durSec float64)
-	OnFinished     func(posSec, durSec float64, naturalEnd bool)
+	WindowHandle     uintptr // 主窗口原生句柄（macOS NSWindow* / Windows HWND）
+	WillAutoPlayNext bool    // 自然播完后是否即将自动衔接下一集（避免过渡期间轮询误关播放页）
+	OnProgress       func(posSec, durSec float64)
+	OnFinished       func(posSec, durSec float64, naturalEnd bool)
 }
 
 // Manager 封装同进程 libmpv 动态库加载、单窗口原生视频层嵌入与实时播放控制。
@@ -80,6 +88,7 @@ type Manager struct {
 	cacheDir   string
 	logDir     string
 
+	playMu           sync.Mutex // 串行化 Play 生命周期，杜绝并发起播导致渲染层重叠
 	mu               sync.Mutex
 	ctxMu            sync.RWMutex // 保护 activeCtx 并发读写与销毁，杜绝悬空指针崩溃
 	api              *libmpvAPI
@@ -105,6 +114,7 @@ type Manager struct {
 	screenshotDir    string
 	screenshotFmt    string
 	screenshotSub    bool
+	transitioning    bool // 自动连播切集过渡态：保持 GetPlaybackState.Active=true，避免前端误关播放页
 	userPickedSub    atomic.Bool
 
 	downloading   bool
@@ -276,6 +286,9 @@ func (m *Manager) ClearDownloadedAssets() error {
 
 // Play 在主窗口底层原生视频视图中启动同进程 libmpv 渲染播放。
 func (m *Manager) Play(req PlayRequest) error {
+	m.playMu.Lock()
+	defer m.playMu.Unlock()
+
 	log.Printf("[AniKino][Player] 开始起播：title=%q source=%s hwnd=0x%x", req.Title, req.SourceID, req.WindowHandle)
 	api, err := m.ensureLoaded(req.Settings.LibmpvPath)
 	if err != nil {
@@ -284,8 +297,11 @@ func (m *Manager) Play(req PlayRequest) error {
 	}
 	log.Printf("[AniKino][Player] 已加载 libmpv：%s", api.libPath)
 
-	// 若当前已有播放，先平滑停止并卸载旧渲染层
-	m.Stop()
+	// 若当前已有播放，先等待旧上下文与底层渲染层彻底卸载完成；若超时未释放则中止起播，杜绝渲染层重叠
+	if err := m.stopAndWait(6 * time.Second); err != nil {
+		log.Printf("[AniKino][Player] 等待旧播放实例释放超时：%v", err)
+		return err
+	}
 	m.userPickedSub.Store(false)
 
 	// Linux 下 GTK 初始化会修改 LC_NUMERIC，需在 mpv_create 前恢复为 "C"
@@ -374,6 +390,7 @@ func (m *Manager) Play(req PlayRequest) error {
 	m.activeDone = doneCh
 	m.stoppedManually = false
 	m.playing = true
+	m.transitioning = false
 	m.currentTitle = req.Title
 	m.currentPreset = preset.ID
 	m.currentVideoOpts = videoOpts
@@ -421,8 +438,20 @@ func (m *Manager) EndWindowTransition() {
 	}
 }
 
+// SetTransitioning 控制自动连播切集期间的过渡状态（确保后端准备下一集时前端不会误关播放页）。
+func (m *Manager) SetTransitioning(v bool) {
+	m.mu.Lock()
+	m.transitioning = v
+	m.mu.Unlock()
+}
+
 // Stop 停止当前播放并等待旧上下文与底层视图彻底卸载完成。
 func (m *Manager) Stop() {
+	m.SetTransitioning(false)
+	_ = m.stopAndWait(6 * time.Second)
+}
+
+func (m *Manager) stopAndWait(timeout time.Duration) error {
 	m.ctxMu.RLock()
 	m.mu.Lock()
 	api := m.api
@@ -438,11 +467,40 @@ func (m *Manager) Stop() {
 	}
 	m.ctxMu.RUnlock()
 
-	if doneCh != nil {
-		select {
-		case <-doneCh:
-		case <-time.After(2 * time.Second):
+	if doneCh == nil {
+		return nil
+	}
+
+	firstWait := 2 * time.Second
+	if timeout < firstWait {
+		firstWait = timeout
+	}
+	select {
+	case <-doneCh:
+		return nil
+	case <-time.After(firstWait):
+		// 若 2 秒内未退出，补发一次 quit 并在剩余时间内继续等待
+		m.ctxMu.RLock()
+		m.mu.Lock()
+		curAPI := m.api
+		curCtx := m.activeCtx
+		m.mu.Unlock()
+		if curAPI != nil && curCtx != 0 && curCtx == ctx {
+			log.Printf("[AniKino][Player] 旧播放实例超过 2 秒未退出，补发 quit 继续等待释放")
+			_ = curAPI.commandString(curCtx, "quit")
 		}
+		m.ctxMu.RUnlock()
+	}
+
+	remain := timeout - firstWait
+	if remain <= 0 {
+		return errors.New("上一播放实例仍在释放中，请稍后重试")
+	}
+	select {
+	case <-doneCh:
+		return nil
+	case <-time.After(remain):
+		return errors.New("上一播放实例释放超时，请稍后重试")
 	}
 }
 
@@ -642,6 +700,10 @@ func (m *Manager) runEventLoop(api *libmpvAPI, ctx uintptr, surface *embeddedSur
 			m.activeSurface = nil
 			m.activeDone = nil
 			m.playing = false
+			// 若即将自然播完自动连播下一集，在释放锁前直接置为过渡态，彻底消灭与前端轮询的竞态窗口
+			if !manual && naturalEnd && req.WillAutoPlayNext {
+				m.transitioning = true
+			}
 			m.currentTitle = ""
 		}
 		m.mu.Unlock()
@@ -740,8 +802,14 @@ func (m *Manager) runEventLoop(api *libmpvAPI, ctx uintptr, surface *embeddedSur
 			}
 		}
 		if ev.EventID == mpvEventEndFile {
-			if lastDur > 0 && lastPos/lastDur >= 0.92 {
-				naturalEnd = true
+			// 通过 mpv_event_end_file.reason 精确判断是否为正常 EOF 结束，避免网络断线/异常中断误触发自动连播
+			if ev.Data != 0 {
+				ef := (*mpvEndFileData)(unsafe.Pointer(ev.Data))
+				if ef.Reason == mpvEndFileReasonEOF {
+					naturalEnd = true
+				} else if ef.Reason != 2 && ef.Reason != 3 {
+					log.Printf("[AniKino][Player] 播放非正常结束：reason=%d err=%d pos=%.1f/%.1f", ef.Reason, ef.Error, lastPos, lastDur)
+				}
 			}
 			return
 		}
@@ -761,9 +829,9 @@ func (m *Manager) GetPlaybackState() model.PlayerPlaybackState {
 	m.mu.Lock()
 	api := m.api
 	ctx := m.activeCtx
-	active := m.playing && api != nil && ctx != 0
+	playingActive := m.playing && api != nil && ctx != 0
 	st := model.PlayerPlaybackState{
-		Active:           active,
+		Active:           playingActive || m.transitioning,
 		Title:            m.currentTitle,
 		PresetID:         m.currentPreset,
 		Anime4KMode:      m.currentVideoOpts.Anime4KMode,
@@ -799,7 +867,7 @@ func (m *Manager) GetPlaybackState() model.PlayerPlaybackState {
 	}
 	m.mu.Unlock()
 
-	if !active {
+	if !playingActive {
 		return st
 	}
 

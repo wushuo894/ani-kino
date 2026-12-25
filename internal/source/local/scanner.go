@@ -91,19 +91,47 @@ func ScanDirs(sourceID string, rootDirs []string, onProgress func(scanned, items
 	}
 	visitedMediaDirs := map[string]bool{}
 	totalEps := 0
+	var validRoots []string
+	var inaccessibleRoots []string
 
+	// 先校验所有配置的根目录：NAS 断开、移动硬盘拔出或无读取权限时中止扫描，避免清空已有媒体库索引
 	for _, root := range rootDirs {
 		root = strings.TrimSpace(root)
 		if root == "" {
 			continue
 		}
 		info, err := os.Stat(root)
-		if err != nil || !info.IsDir() {
+		if err != nil {
+			inaccessibleRoots = append(inaccessibleRoots, fmt.Sprintf("%s（%v）", root, err))
 			continue
 		}
+		if !info.IsDir() {
+			inaccessibleRoots = append(inaccessibleRoots, fmt.Sprintf("%s（不是目录）", root))
+			continue
+		}
+		if _, err := os.ReadDir(root); err != nil {
+			inaccessibleRoots = append(inaccessibleRoots, fmt.Sprintf("%s（无权限或不可读：%v）", root, err))
+			continue
+		}
+		validRoots = append(validRoots, root)
+	}
 
+	if len(inaccessibleRoots) > 0 {
+		return nil, fmt.Errorf("以下目录无法访问，已中止扫描以保护现有媒体库索引：%s", strings.Join(inaccessibleRoots, "；"))
+	}
+	if len(validRoots) == 0 {
+		return nil, fmt.Errorf("未配置有效的本地扫描目录")
+	}
+
+	var walkErrCount int
+	var firstWalkErr error
+	for _, root := range validRoots {
 		_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
 			if walkErr != nil {
+				walkErrCount++
+				if firstWalkErr == nil {
+					firstWalkErr = walkErr
+				}
 				return nil
 			}
 			if !d.IsDir() {
@@ -147,6 +175,11 @@ func ScanDirs(sourceID string, rootDirs []string, onProgress func(scanned, items
 			}
 			return nil
 		})
+	}
+
+	// 若扫描期间发生 IO/权限错误且未发现任何有效作品，保护现有索引不被清空
+	if len(res.Items) == 0 && walkErrCount > 0 {
+		return nil, fmt.Errorf("扫描目录时发生 %d 处读取异常（如：%v），已中止更新以保护现有媒体库索引", walkErrCount, firstWalkErr)
 	}
 
 	return res, nil

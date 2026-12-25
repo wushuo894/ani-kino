@@ -652,10 +652,15 @@ function handleOpenAddSource() {
   }, 50)
 }
 
+let playRequestSeq = 0
+
 async function handleQuickPlay(sourceId: string, itemId: string, episodeId: string) {
+  const seq = ++playRequestSeq
   try {
     await Backend.playEpisode(sourceId, itemId, episodeId, defaultPresetId.value)
+    if (seq !== playRequestSeq) return
     const detail = await Backend.getPlayDetail(sourceId, itemId).catch(() => null)
+    if (seq !== playRequestSeq) return
     const eps = detail?.episodes ?? []
     const ep = eps.find((e) => e.id === episodeId) ?? eps.find((e) => e.id === detail?.lastEpisodeId) ?? eps[0]
     const baseTitle = detail?.item.title || findPreviewItem(itemId)?.title || 'AniKino'
@@ -670,7 +675,9 @@ async function handleQuickPlay(sourceId: string, itemId: string, episodeId: stri
       presetId: defaultPresetId.value,
     }
   } catch {
-    activeDetail.value = { sourceId, itemId, preview: findPreviewItem(itemId) }
+    if (seq === playRequestSeq) {
+      activeDetail.value = { sourceId, itemId, preview: findPreviewItem(itemId) }
+    }
   }
 }
 
@@ -682,14 +689,17 @@ function handlePlayStarted(payload: {
   episodes: EpisodeItem[]
   presetId: string
 }) {
+  playRequestSeq++
   activePlayer.value = payload
 }
 
 async function handlePlayerSwitchEpisode(nextEpId: string) {
   const cur = activePlayer.value
   if (!cur) return
+  const seq = ++playRequestSeq
   try {
     await Backend.playEpisode(cur.sourceId, cur.itemId, nextEpId, cur.presetId)
+    if (seq !== playRequestSeq || !activePlayer.value) return
     const ep = cur.episodes.find((e) => e.id === nextEpId)
     const baseTitle = cur.title.split(' · ')[0] || cur.title
     const fullTitle = ep?.episodeTitle && ep.episodeTitle !== baseTitle ? `${baseTitle} · ${ep.episodeTitle}` : baseTitle

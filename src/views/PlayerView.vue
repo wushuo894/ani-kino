@@ -363,13 +363,20 @@ const { start: startRightHold, stop: stopRightHold } = useTimeoutFn(
   { immediate: false },
 )
 
+let inactivePollStreak = 0
+
 async function pollState() {
   try {
     const next = await Backend.getPlaybackState()
     if (!next.active) {
-      emit('close')
+      inactivePollStreak++
+      // 连续两次轮询均为未激活才关闭播放页，防止切集/自动连播瞬时过渡态误关界面
+      if (inactivePollStreak >= 2) {
+        emit('close')
+      }
       return
     }
+    inactivePollStreak = 0
     state.value = next
     if ('mediaSession' in navigator) {
       navigator.mediaSession.playbackState = next.paused ? 'paused' : 'playing'

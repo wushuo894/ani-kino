@@ -679,6 +679,27 @@ func (c *Client) ClearWatchRecord(ctx context.Context, src model.MediaSource, ta
 	return c.doRequest(ctx, httpClient, src, http.MethodDelete, playedPath)
 }
 
+// ReportPlaybackProgress 播放过程中定期向 Emby / Jellyfin 上报当前播放进度，避免闪退丢失进度。
+func (c *Client) ReportPlaybackProgress(ctx context.Context, src model.MediaSource, targetItemID string, posSec float64) error {
+	if err := c.ensureReady(ctx, &src); err != nil {
+		return err
+	}
+	realID := strings.SplitN(targetItemID, "::", 2)[0]
+	if realID == "" {
+		return nil
+	}
+	httpClient := BuildHTTPClient(src)
+	ticks := int64(posSec * 10_000_000)
+	if ticks < 0 {
+		ticks = 0
+	}
+	return c.postJSON(ctx, httpClient, src, "/Sessions/Playing/Progress", map[string]any{
+		"ItemId":        realID,
+		"PositionTicks": ticks,
+		"IsPaused":      false,
+	})
+}
+
 // ReportPlaybackStopped 播放结束时向 Emby / Jellyfin 上报进度并在播完时标记已看。
 func (c *Client) ReportPlaybackStopped(ctx context.Context, src model.MediaSource, targetItemID string, posSec, durSec float64, completed bool) error {
 	if err := c.ensureReady(ctx, &src); err != nil {
