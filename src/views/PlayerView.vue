@@ -965,9 +965,9 @@ onBeforeUnmount(() => {
       @mouseleave="hoveringControls = false"
     >
       <div class="top-left">
-        <button type="button" class="top-glass-btn" @click="handleClose">
+        <button type="button" class="top-glass-btn" title="返回" @click="handleClose">
           <NIcon :size="16"><ArrowBackOutline /></NIcon>
-          <span>返回</span>
+          <span class="btn-label">返回</span>
         </button>
         <div class="player-title" :title="state.title || title">{{ state.title || title }}</div>
       </div>
@@ -983,12 +983,12 @@ onBeforeUnmount(() => {
         >
           <button type="button" class="top-glass-btn" title="切换视频版本">
             <NIcon :size="15"><LayersOutline /></NIcon>
-            <span>版本</span>
+            <span class="btn-label">版本</span>
           </button>
         </NDropdown>
         <button
           type="button"
-          class="top-icon-btn"
+          class="top-icon-btn hide-compact"
           :class="{ active: state.abLoopA >= 0 }"
           :title="state.abLoopB >= 0 ? '清除 A-B 循环 (L)' : state.abLoopA >= 0 ? '标记 B 点 (L)' : 'A-B 区间循环 (L)'"
           @click="handleToggleABLoop"
@@ -1018,7 +1018,7 @@ onBeforeUnmount(() => {
         </button>
         <button
           type="button"
-          class="top-icon-btn"
+          class="top-icon-btn hide-compact"
           :class="{ active: showStats }"
           title="实时播放统计 (i)"
           @click="showStats = !showStats"
@@ -1030,10 +1030,11 @@ onBeforeUnmount(() => {
           type="button"
           class="top-glass-btn"
           :class="{ active: showEpisodeDrawer }"
+          title="选集"
           @click="showEpisodeDrawer = !showEpisodeDrawer"
         >
           <NIcon :size="16"><ListOutline /></NIcon>
-          <span>选集</span>
+          <span class="btn-label">选集</span>
         </button>
 
         <WinControlsCapsule v-if="windowsImmersive && !state.fullscreen" player-mode />
@@ -1181,9 +1182,9 @@ onBeforeUnmount(() => {
             :show-arrow="false"
           >
             <template #trigger>
-              <button type="button" class="ctrl-pill-btn accent">
+              <button type="button" class="ctrl-pill-btn accent" :title="`画质与超分：${qualitySummaryLabel}`">
                 <NIcon :size="14"><SparklesOutline /></NIcon>
-                <span>{{ qualitySummaryLabel }}</span>
+                <span class="btn-label">{{ qualitySummaryLabel }}</span>
               </button>
             </template>
 
@@ -1316,16 +1317,16 @@ onBeforeUnmount(() => {
           </NPopover>
 
           <NDropdown trigger="click" placement="top" :options="speedOptions" @select="handleSelectSpeed">
-            <button type="button" class="ctrl-pill-btn">
-              <NIcon :size="14"><SpeedometerOutline /></NIcon>
+            <button type="button" class="ctrl-pill-btn speed-pill" :title="`倍速：${state.speed}x`">
+              <NIcon :size="14" class="speed-icon"><SpeedometerOutline /></NIcon>
               <span>{{ state.speed }}x</span>
             </button>
           </NDropdown>
 
           <NDropdown trigger="click" placement="top" :options="audioOptions" @select="handleSelectAudio">
-            <button type="button" class="ctrl-pill-btn">
+            <button type="button" class="ctrl-pill-btn" title="音轨切换">
               <NIcon :size="14"><MusicalNotesOutline /></NIcon>
-              <span>音轨</span>
+              <span class="btn-label">音轨</span>
             </button>
           </NDropdown>
 
@@ -1337,9 +1338,9 @@ onBeforeUnmount(() => {
             :show-arrow="false"
           >
             <template #trigger>
-              <button type="button" class="ctrl-pill-btn">
+              <button type="button" class="ctrl-pill-btn" title="字幕与音频延迟">
                 <NIcon :size="14"><TextOutline /></NIcon>
-                <span>字幕</span>
+                <span class="btn-label">字幕</span>
               </button>
             </template>
 
@@ -1461,7 +1462,7 @@ onBeforeUnmount(() => {
                 title="弹幕控制与搜索 (d 快速开关)"
               >
                 <NIcon :size="14"><ChatbubbleEllipsesOutline /></NIcon>
-                <span>{{ state.danmakuLoaded && state.danmakuVisible ? '弹幕开' : '弹幕' }}</span>
+                <span class="btn-label">{{ state.danmakuLoaded && state.danmakuVisible ? '弹幕开' : '弹幕' }}</span>
               </button>
             </template>
 
@@ -1671,6 +1672,8 @@ onBeforeUnmount(() => {
   color: #f8fafc;
   font-size: 12.5px;
   font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -1687,6 +1690,7 @@ onBeforeUnmount(() => {
 .top-icon-btn {
   width: 34px;
   height: 34px;
+  flex-shrink: 0;
   border-radius: 999px;
   border: 1px solid rgba(255, 255, 255, 0.16);
   background: rgba(15, 20, 30, 0.56);
@@ -1722,6 +1726,8 @@ onBeforeUnmount(() => {
   color: #e0e7ff;
   font-size: 11.5px;
   font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 /* 实时统计浮层 */
@@ -1947,6 +1953,7 @@ onBeforeUnmount(() => {
 .ctrl-play-btn {
   width: 38px;
   height: 38px;
+  flex-shrink: 0;
   border-radius: 999px;
   border: none;
   background: #ffffff;
@@ -1965,6 +1972,7 @@ onBeforeUnmount(() => {
 .ctrl-icon-btn {
   width: 34px;
   height: 34px;
+  flex-shrink: 0;
   border-radius: 999px;
   border: none;
   background: transparent;
@@ -1984,6 +1992,7 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: 4px;
+  flex-shrink: 0;
 }
 
 .volume-slider-box {
@@ -1995,6 +2004,8 @@ onBeforeUnmount(() => {
   margin-left: 6px;
   font-size: 12.5px;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex-shrink: 0;
   color: #f1f5f9;
   display: inline-flex;
   align-items: center;
@@ -2016,11 +2027,74 @@ onBeforeUnmount(() => {
   color: #f8fafc;
   font-size: 12px;
   font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 5px;
   cursor: pointer;
   transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+/* 窄窗口自适应：自动折叠按钮文字仅显示图标，彻底杜绝按钮文字换行与挤压 */
+@media (max-width: 1020px) {
+  .btn-label,
+  .preset-badge,
+  .speed-icon {
+    display: none;
+  }
+
+  .top-glass-btn {
+    width: 34px;
+    padding: 0;
+    justify-content: center;
+  }
+
+  .ctrl-pill-btn:not(.speed-pill) {
+    width: 32px;
+    padding: 0;
+  }
+
+  .ctrl-pill-btn.speed-pill {
+    padding: 0 9px;
+  }
+
+  .volume-slider-box {
+    width: 56px;
+  }
+
+  .controls-row {
+    gap: 8px;
+  }
+
+  .controls-left,
+  .controls-right {
+    gap: 5px;
+  }
+}
+
+/* 超窄 / 迷你浮窗自适应：进一步隐藏次要项，保留核心播放控制 */
+@media (max-width: 680px) {
+  .volume-slider-box,
+  .time-sep,
+  .time-total,
+  .hide-compact {
+    display: none;
+  }
+
+  .player-top-bar {
+    padding: 10px 14px 12px;
+    gap: 8px;
+  }
+
+  .player-top-bar.mac-safe {
+    padding-left: 84px;
+  }
+
+  .player-bottom-bar {
+    padding: 14px 14px 12px;
+  }
 }
 
 .ctrl-pill-btn:hover {

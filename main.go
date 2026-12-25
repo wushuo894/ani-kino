@@ -99,13 +99,19 @@ func main() {
 			Transparent:     true,
 			BackgroundColor: "transparent",
 		}
-		// macOS 与 Windows 均启用沉浸式无标题栏；Windows 隐藏原生控制按钮，改由前端毛玻璃胶囊绘制（同时保留 Win11 原生圆角阴影与缩放边框）
-		if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
+		// macOS 与 Windows 均启用沉浸式无标题栏；
+		// Win11 使用 TitleBarHidden + HideWindowButtons 保留原生圆角阴影；
+		// Win10 改用 Frameless + DisableShadow 触发 MyGo plainTransparentFrame（DWMNCRP_DISABLED），彻底消除 Win10 非客户区白边并配合前端抗锯齿圆角。
+		if runtime.GOOS == "darwin" {
 			opts.TitleBarStyle = mygo.TitleBarHidden
-			if runtime.GOOS == "darwin" {
-				opts.TrafficLightPosition = &mygo.Point{X: 18, Y: 18}
-			} else {
+			opts.TrafficLightPosition = &mygo.Point{X: 18, Y: 18}
+		} else if runtime.GOOS == "windows" {
+			if isWindows11OrLater() {
+				opts.TitleBarStyle = mygo.TitleBarHidden
 				opts.HideWindowButtons = true
+			} else {
+				opts.Frameless = true
+				opts.DisableShadow = true
 			}
 		}
 		window = mygo.NewWindow(opts)

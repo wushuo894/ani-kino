@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
-import { NDropdown, NIcon, NModal, NSkeleton, NTag, useMessage } from 'naive-ui'
+import { NDropdown, NIcon, NModal, NSkeleton, useMessage } from 'naive-ui'
 import {
   CheckmarkCircle,
   CheckmarkCircleOutline,
@@ -24,6 +24,7 @@ import {
   SyncOutline,
 } from '@vicons/ionicons5'
 import ContextMenu, { type ContextMenuItem } from '../components/ContextMenu.vue'
+import HorizontalShelf from '../components/HorizontalShelf.vue'
 import { App, type EpisodeItem, type MediaItem, type PlayDetail, type PlayerPreset } from '../mygo'
 import { applyMonetFromUrl } from '../composables/useMonetColor'
 import { EXTERNAL_PLAYERS, formatDateCN, formatFileSize } from '../utils/externalPlayer'
@@ -63,7 +64,6 @@ const showPlotModal = ref(false)
 const mediaInfoExpanded = ref(false)
 const currentPresetId = ref(props.defaultPresetId || 'anime4k')
 const launching = ref(false)
-const episodesListRef = ref<HTMLElement | null>(null)
 
 // 单集卡片右键菜单状态
 const epMenuShow = ref(false)
@@ -80,15 +80,13 @@ function formatClock(sec: number): string {
   return h > 0 ? `${h}:${pad(m)}:${pad(r)}` : `${pad(m)}:${pad(r)}`
 }
 
-function scrollSelectedEpisodeIntoView() {
-  nextTick(() => {
-    const container = episodesListRef.value
-    if (!container || !selectedEpisodeId.value) return
-    const target = container.querySelector<HTMLElement>('.ep-card.selected')
-    if (target) {
-      target.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' })
-    }
-  })
+// 格式化字幕芯片文案，避免标题已含格式后缀时重复拼出 "(ASS) (ASS)"
+function formatSubtitleChip(sub: { title?: string; language?: string; format?: string }): string {
+  const base = (sub.title || sub.language || '未知').trim()
+  const fmt = (sub.format || '').trim().toUpperCase()
+  if (!fmt) return base
+  if (base.toUpperCase().includes(fmt)) return base
+  return `${base} · ${fmt}`
 }
 
 let loadSeq = 0
@@ -108,7 +106,6 @@ async function loadDetail() {
       null
     selectedEpisodeId.value = preferred?.id ?? ''
     activeSeason.value = preferred?.season ?? 1
-    scrollSelectedEpisodeIntoView()
   } catch (err: any) {
     message.error(err?.message || '加载剧场详情失败')
   } finally {
@@ -699,7 +696,6 @@ async function openExternal(playerUrl: string) {
         <template v-if="item.mediaType !== 'movie'">
           <div class="episodes-head">
             <div class="episodes-head-left">
-              <h3>剧集</h3>
               <NDropdown
                 v-if="seasons.length > 1"
                 trigger="click"
@@ -712,6 +708,9 @@ async function openExternal(playerUrl: string) {
                   <NIcon :size="13"><ChevronDownOutline /></NIcon>
                 </button>
               </NDropdown>
+              <span v-else-if="seasons.length === 1" class="season-dropdown-btn static">
+                <span>{{ currentSeasonOption?.title || '第 1 季' }}</span>
+              </span>
               <span class="ep-total-text">
                 {{
                   seasons.length > 1
@@ -742,7 +741,11 @@ async function openExternal(playerUrl: string) {
             </div>
           </div>
 
-          <div ref="episodesListRef" class="episodes-list" :class="viewMode">
+          <component
+            :is="viewMode === 'row' ? HorizontalShelf : 'div'"
+            :item-count="visibleEpisodeGroups.length"
+            :class="viewMode === 'grid' ? ['episodes-list', 'grid'] : undefined"
+          >
             <article
               v-for="grp in visibleEpisodeGroups"
               :key="grp.key"
@@ -814,15 +817,12 @@ async function openExternal(playerUrl: string) {
                 </div>
               </div>
             </article>
-          </div>
+          </component>
         </template>
 
         <!-- 演职员 / 声优表 -->
         <div v-if="item.actors && item.actors.length > 0" class="actors-section">
-          <div class="episodes-head">
-            <h3>演职员 / 声优</h3>
-          </div>
-          <div class="actors-row">
+          <HorizontalShelf :item-count="item.actors.length">
             <div
               v-for="actor in item.actors"
               :key="actor.name"
@@ -836,7 +836,7 @@ async function openExternal(playerUrl: string) {
               <div class="actor-name" :title="actor.name">{{ actor.name }}</div>
               <div v-if="actor.role" class="actor-role" :title="actor.role">{{ actor.role }}</div>
             </div>
-          </div>
+          </HorizontalShelf>
         </div>
 
         <!-- 媒体信息折叠开关（位于页面最底部，默认折叠，居中展示） -->
@@ -853,18 +853,15 @@ async function openExternal(playerUrl: string) {
             </button>
           </div>
 
-          <!-- 展开后的轻毛玻璃「媒体信息」区 + 多版本切换 + 外部播放器栏 -->
+          <!-- 展开后的暗色毛玻璃「媒体信息」规格卡 + 多版本切换 + 外部播放器栏 -->
           <div v-if="mediaInfoExpanded" class="media-info-card">
             <div class="media-info-head">
-              <div>
-                <div class="media-info-title">
-                  {{
-                    item.mediaType === 'movie'
-                      ? `媒体信息 · ${item.title}`
-                      : `媒体信息 · 第 ${selectedEpisode.episode} 集（${selectedEpisode.episodeTitle}）`
-                  }}
-                </div>
-                <div class="media-info-path selectable-text">{{ selectedEpisode.filePath }}</div>
+              <div class="media-info-title">
+                {{
+                  item.mediaType === 'movie'
+                    ? `媒体信息 · ${item.title}`
+                    : `媒体信息 · 第 ${selectedEpisode.episode} 集（${selectedEpisode.episodeTitle}）`
+                }}
               </div>
               <div class="media-info-actions">
                 <button
@@ -872,23 +869,27 @@ async function openExternal(playerUrl: string) {
                   class="ghost-btn"
                   @click="handleCopy(selectedEpisode.filePath, '本地路径')"
                 >
-                  <NIcon :size="14"><CopyOutline /></NIcon>
-                  复制路径
+                  <NIcon :size="13"><CopyOutline /></NIcon>
+                  <span>复制路径</span>
                 </button>
                 <button
                   type="button"
                   class="ghost-btn"
                   @click="handleCopy(selectedEpisode.streamUrl, '播放链接')"
                 >
-                  <NIcon :size="14"><CopyOutline /></NIcon>
-                  复制直链
+                  <NIcon :size="13"><CopyOutline /></NIcon>
+                  <span>复制直链</span>
                 </button>
               </div>
             </div>
 
+            <div v-if="selectedEpisode.filePath" class="media-info-path selectable-text">
+              {{ selectedEpisode.filePath }}
+            </div>
+
             <!-- 多版本切换条（同集存在多个视频文件时展示） -->
             <div v-if="selectedGroupVersions.length > 1" class="version-bar">
-              <span class="external-label">版本切换：</span>
+              <span class="external-label">版本切换</span>
               <button
                 v-for="ver in selectedGroupVersions"
                 :key="ver.id"
@@ -902,34 +903,37 @@ async function openExternal(playerUrl: string) {
             </div>
 
             <div class="media-info-tags">
-              <NTag v-if="selectedEpisode.versionLabel" size="small" type="primary" :bordered="false">
+              <span v-if="selectedEpisode.versionLabel" class="mi-chip accent">
                 {{ selectedEpisode.versionLabel }}
-              </NTag>
-              <NTag v-if="selectedEpisode.extName" size="small" :bordered="false">
-                容器：{{ selectedEpisode.extName }}
-              </NTag>
-              <NTag v-if="selectedEpisode.fileSize" size="small" :bordered="false">
-                大小：{{ formatFileSize(selectedEpisode.fileSize) }}
-              </NTag>
-              <NTag v-if="selectedEpisode.runtime" size="small" :bordered="false">
-                时长：{{ selectedEpisode.runtime }}
-              </NTag>
-              <NTag v-if="selectedEpisode.danmakuPath" size="small" type="success" :bordered="false">
-                已匹配本地 XML 弹幕
-              </NTag>
-              <NTag
+              </span>
+              <span v-if="selectedEpisode.extName" class="mi-chip">
+                <span class="mi-k">容器</span>
+                <span class="mi-v">{{ selectedEpisode.extName }}</span>
+              </span>
+              <span v-if="selectedEpisode.fileSize" class="mi-chip">
+                <span class="mi-k">大小</span>
+                <span class="mi-v">{{ formatFileSize(selectedEpisode.fileSize) }}</span>
+              </span>
+              <span v-if="selectedEpisode.runtime" class="mi-chip">
+                <span class="mi-k">时长</span>
+                <span class="mi-v">{{ selectedEpisode.runtime }}</span>
+              </span>
+              <span v-if="selectedEpisode.danmakuPath" class="mi-chip ok">
+                <span class="mi-v">已匹配本地 XML 弹幕</span>
+              </span>
+              <span
                 v-for="(sub, idx) in selectedEpisode.subtitles"
                 :key="`${sub.filePath || sub.url || sub.title}-${idx}`"
-                size="small"
-                :type="sub.filePath || sub.url ? 'info' : 'default'"
-                :bordered="false"
+                class="mi-chip"
+                :class="{ sub: !!(sub.filePath || sub.url) }"
               >
-                {{ sub.filePath || sub.url ? '外挂字幕' : '内封字幕' }}：{{ sub.title || sub.language || '未知' }}{{ sub.format ? ` (${sub.format.toUpperCase()})` : '' }}
-              </NTag>
+                <span class="mi-k">{{ sub.filePath || sub.url ? '外挂字幕' : '内封字幕' }}</span>
+                <span class="mi-v">{{ formatSubtitleChip(sub) }}</span>
+              </span>
             </div>
 
             <div class="external-bar">
-              <span class="external-label">外部播放器：</span>
+              <span class="external-label">外部播放器</span>
               <button
                 v-for="p in EXTERNAL_PLAYERS"
                 :key="p.id"
@@ -1065,7 +1069,7 @@ async function openExternal(playerUrl: string) {
 .cinema-top-spacer {
   position: relative;
   z-index: 1;
-  height: clamp(240px, 48vh, 480px);
+  height: max(320px, calc(100vh - 260px));
   pointer-events: none;
 }
 
@@ -1375,6 +1379,8 @@ async function openExternal(playerUrl: string) {
 }
 
 .episodes-head {
+  position: relative;
+  z-index: 2;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1408,6 +1414,15 @@ async function openExternal(playerUrl: string) {
 .season-dropdown-btn:hover {
   background: rgba(15, 20, 30, 0.76);
   border-color: rgba(255, 255, 255, 0.3);
+}
+
+.season-dropdown-btn.static {
+  cursor: default;
+}
+
+.season-dropdown-btn.static:hover {
+  background: rgba(15, 20, 30, 0.56);
+  border-color: rgba(255, 255, 255, 0.18);
 }
 
 .episodes-head h3 {
@@ -1704,31 +1719,40 @@ async function openExternal(playerUrl: string) {
 }
 
 .media-info-card {
-  margin-top: 10px;
-  padding: 18px 20px;
-  border-radius: 15px;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-subtle);
-  backdrop-filter: blur(18px);
+  margin-top: 12px;
+  padding: 20px 22px;
+  border-radius: 16px;
+  background: rgba(14, 18, 28, 0.56);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  backdrop-filter: blur(24px) saturate(150%);
+  -webkit-backdrop-filter: blur(24px) saturate(150%);
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.28);
 }
 
 .media-info-head {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 16px;
 }
 
 .media-info-title {
-  font-size: 14px;
+  font-size: 14.5px;
   font-weight: 600;
-  color: var(--ink-primary);
+  color: #f8fafc;
+  letter-spacing: -0.01em;
 }
 
 .media-info-path {
-  margin-top: 4px;
+  margin-top: 10px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: rgba(0, 0, 0, 0.24);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: 12px;
-  color: var(--ink-muted);
+  line-height: 1.5;
+  color: rgba(226, 232, 240, 0.72);
   word-break: break-all;
 }
 
@@ -1742,33 +1766,87 @@ async function openExternal(playerUrl: string) {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 6px 11px;
-  border-radius: 8px;
-  border: 1px solid var(--border-subtle);
-  background: transparent;
-  color: var(--ink-secondary);
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  color: rgba(241, 245, 249, 0.88);
   font-size: 12px;
+  font-weight: 500;
   cursor: pointer;
   transition: all 0.16s ease;
 }
 
 .ghost-btn:hover {
-  color: var(--ink-primary);
-  border-color: var(--border-strong);
-  background: var(--bg-nav-hover);
+  color: #ffffff;
+  border-color: rgba(255, 255, 255, 0.26);
+  background: rgba(255, 255, 255, 0.13);
 }
 
 .media-info-tags {
-  margin-top: 12px;
+  margin-top: 14px;
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
 }
 
+.mi-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  font-size: 12px;
+  line-height: 1;
+  color: #f1f5f9;
+}
+
+.mi-chip .mi-k {
+  color: rgba(203, 213, 225, 0.66);
+  font-weight: 500;
+}
+
+.mi-chip .mi-v {
+  color: #f8fafc;
+  font-weight: 600;
+}
+
+.mi-chip.accent {
+  background: color-mix(in srgb, var(--accent) 24%, rgba(255, 255, 255, 0.04));
+  border-color: color-mix(in srgb, var(--accent) 44%, rgba(255, 255, 255, 0.1));
+  color: #eef2ff;
+  font-weight: 600;
+}
+
+.mi-chip.ok {
+  background: rgba(16, 185, 129, 0.16);
+  border-color: rgba(52, 211, 153, 0.28);
+}
+
+.mi-chip.ok .mi-v {
+  color: #a7f3d0;
+}
+
+.mi-chip.sub {
+  background: rgba(56, 189, 248, 0.14);
+  border-color: rgba(56, 189, 248, 0.26);
+}
+
+.mi-chip.sub .mi-k {
+  color: rgba(186, 230, 253, 0.78);
+}
+
+.mi-chip.sub .mi-v {
+  color: #e0f2fe;
+}
+
 .external-bar {
-  margin-top: 14px;
-  padding-top: 12px;
-  border-top: 1px solid var(--border-subtle);
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -1777,15 +1855,17 @@ async function openExternal(playerUrl: string) {
 
 .external-label {
   font-size: 12px;
-  color: var(--ink-muted);
+  font-weight: 500;
+  color: rgba(203, 213, 225, 0.62);
+  margin-right: 2px;
 }
 
 .ext-pill {
-  padding: 5px 11px;
+  padding: 5px 12px;
   border-radius: 999px;
-  border: 1px solid var(--border-subtle);
-  background: transparent;
-  color: var(--ink-secondary);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.05);
+  color: rgba(241, 245, 249, 0.86);
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
@@ -1794,9 +1874,9 @@ async function openExternal(playerUrl: string) {
 
 .ext-pill:hover,
 .ext-pill.active {
-  color: var(--ink-primary);
-  border-color: var(--accent-border);
-  background: var(--accent-soft);
+  color: #ffffff;
+  border-color: color-mix(in srgb, var(--accent) 55%, rgba(255, 255, 255, 0.2));
+  background: color-mix(in srgb, var(--accent) 26%, rgba(255, 255, 255, 0.06));
 }
 
 .version-bar {
