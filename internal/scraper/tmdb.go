@@ -90,6 +90,11 @@ func NewClient(cfg Config) *Client {
 	}
 }
 
+// Name 返回刮削源标识，实现 MetadataProvider 接口。
+func (c *Client) Name() string {
+	return "tmdb"
+}
+
 // ClampThreads 将用户配置的并发线程数安全限制在 1..16（默认 4）。
 func ClampThreads(n int) int {
 	if n <= 0 {

@@ -91,4 +91,11 @@ func TestTMDBClient_ScrapeBatchMovieAndTV(t *testing.T) {
 	if !outcomes[1].Matched || outcomes[1].Item.Title != "葬送的芙莉莲" || outcomes[1].Episodes[0].EpisodeTitle != "冒险的终点" {
 		t.Fatalf("unexpected tv outcome: %+v", outcomes[1])
 	}
+
+	// 验证 Engine 统一抽象层支持链式调度与多线程批量刮削
+	eng := NewEngine(cli)
+	engOutcomes := eng.ScrapeBatch(context.Background(), tasks, 2, nil)
+	if len(engOutcomes) != 2 || !engOutcomes[0].Matched || !engOutcomes[1].Matched {
+		t.Fatalf("unexpected engine batch outcomes: %+v", engOutcomes)
+	}
 }

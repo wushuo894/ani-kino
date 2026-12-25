@@ -34,6 +34,7 @@ import (
 	"github.com/wushuo894/ani-kino/internal/paths"
 	"github.com/wushuo894/ani-kino/internal/player"
 	"github.com/wushuo894/ani-kino/internal/scraper"
+	"github.com/wushuo894/ani-kino/internal/source"
 	"github.com/wushuo894/ani-kino/internal/source/anirss"
 	"github.com/wushuo894/ani-kino/internal/source/emby"
 	"github.com/wushuo894/ani-kino/internal/source/local"
@@ -49,11 +50,12 @@ type App struct {
 	logger  *logger.FileLogger
 	store   *store.Store
 	stream  *stream.Server
-	player  *player.Manager
-	emby    *emby.Client
-	plex    *plex.Client
-	anirss  *anirss.Client
-	bangumi *bangumi.Client
+	player   *player.Manager
+	registry *source.Registry
+	emby     *emby.Client
+	plex     *plex.Client
+	anirss   *anirss.Client
+	bangumi  *bangumi.Client
 
 	winMu        sync.RWMutex
 	mainWin      *mygo.Window
@@ -165,15 +167,20 @@ func newApp() (*App, error) {
 		netproxy.Configure(cfg)
 	}
 
+	embyCli := emby.NewClient(srv.RemoteImageURL)
+	plexCli := plex.NewClient(srv.RemoteImageURL)
+	aniCli := anirss.NewClient(srv.RemoteImageURL)
+
 	return &App{
 		paths:        p,
 		logger:       fl,
 		store:        st,
 		stream:       srv,
 		player:       player.NewManager(p.RuntimeDir, p.ShaderDir, p.FontDir, p.CacheDir, p.LogDir),
-		emby:         emby.NewClient(srv.RemoteImageURL),
-		plex:         plex.NewClient(srv.RemoteImageURL),
-		anirss:       anirss.NewClient(srv.RemoteImageURL),
+		registry:     source.NewDefaultRegistry(st, embyCli, plexCli, aniCli),
+		emby:         embyCli,
+		plex:         plexCli,
+		anirss:       aniCli,
 		bangumi:      bangumi.NewClient(),
 		scanProgress: make(map[string]model.ScanProgress),
 		remoteCounts: make(map[string]int),
@@ -304,49 +311,15 @@ func (a *App) SaveSource(src model.MediaSource) (model.MediaSource, error) {
 	return *saved, nil
 }
 
-// TestSourceConnection 测试播放源连通性与认证凭据。
+// TestSourceConnection 通过统一媒体源注册表测试播放源连通性与认证凭据。
 func (a *App) TestSourceConnection(src model.MediaSource) (model.MediaSource, error) {
-	if src.Type == model.SourceLocal {
-		if len(src.LocalPaths) == 0 {
-			return src, errors.New("请至少选择一个本地目录")
-		}
-		for _, dir := range src.LocalPaths {
-			info, err := os.Stat(dir)
-			if err != nil || !info.IsDir() {
-				return src, fmt.Errorf("目录不存在或不可访问：%s", dir)
-			}
-		}
-		src.Online = true
-		return src, nil
+	provider, err := a.registry.Get(src.Type)
+	if err != nil {
+		return src, err
 	}
-	if src.Type == model.SourceEmby || src.Type == model.SourceJellyfin {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		if err := a.emby.Authenticate(ctx, &src); err != nil {
-			return src, err
-		}
-		src.Online = true
-		return src, nil
-	}
-	if src.Type == model.SourcePlex {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		if err := a.plex.Authenticate(ctx, &src); err != nil {
-			return src, err
-		}
-		src.Online = true
-		return src, nil
-	}
-	if src.Type == model.SourceAniRSS {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		if err := a.anirss.Authenticate(ctx, &src); err != nil {
-			return src, err
-		}
-		src.Online = true
-		return src, nil
-	}
-	return src, errors.New("不支持的播放源类型")
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	return provider.TestConnection(ctx, src)
 }
 
 // DeleteSource 删除播放源；若该源被设为默认首页则自动回退到全部播放源。
@@ -490,7 +463,7 @@ func (a *App) ScanLocalSource(sourceID string) error {
 
 			if len(tasks) > 0 {
 				threads := scraper.ClampThreads(cfg.ScrapeThreads)
-				cli := a.newTMDBScraperClient(cfg)
+				eng := a.newScraperEngine(cfg)
 				a.scanMu.Lock()
 				a.scanProgress[sourceID] = model.ScanProgress{
 					SourceID: sourceID,
@@ -501,7 +474,7 @@ func (a *App) ScanLocalSource(sourceID string) error {
 				}
 				a.scanMu.Unlock()
 
-				outcomes := cli.ScrapeBatch(context.Background(), tasks, threads, func(done, total int, title string) {
+				outcomes := eng.ScrapeBatch(context.Background(), tasks, threads, func(done, total int, title string) {
 					a.scanMu.Lock()
 					a.scanProgress[sourceID] = model.ScanProgress{
 						SourceID: sourceID,
@@ -558,12 +531,12 @@ func (a *App) ScanLocalSource(sourceID string) error {
 	return nil
 }
 
-func (a *App) newTMDBScraperClient(cfg model.AppSettings) *scraper.Client {
+func (a *App) newScraperEngine(cfg model.AppSettings) *scraper.Engine {
 	proxyURL := ""
 	if cfg.ProxyEnabled && strings.TrimSpace(cfg.ProxyURL) != "" {
 		proxyURL = strings.TrimSpace(cfg.ProxyURL)
 	}
-	return scraper.NewClient(scraper.Config{
+	tmdbCli := scraper.NewClient(scraper.Config{
 		APIKey:   cfg.TMDBAPIKey,
 		Language: cfg.TMDBLanguage,
 		ProxyURL: proxyURL,
@@ -571,6 +544,7 @@ func (a *App) newTMDBScraperClient(cfg model.AppSettings) *scraper.Client {
 		WriteNFO: cfg.ScrapeWriteNFO,
 		Threads:  cfg.ScrapeThreads,
 	})
+	return scraper.NewEngine(tmdbCli)
 }
 
 func mergePreservedMetadata(prev, scanned model.MediaItem) model.MediaItem {
@@ -639,7 +613,7 @@ func (a *App) SearchTMDB(query, mediaType string, year int) ([]model.TMDBSearchR
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	return a.newTMDBScraperClient(cfg).SearchMedia(ctx, query, mediaType, year)
+	return a.newScraperEngine(cfg).SearchMedia(ctx, query, mediaType, year)
 }
 
 // ManualScrapeLocalItem 按用户指定的 TMDB ID 重新刮削单个本地条目并自动锁定元数据。
@@ -667,7 +641,7 @@ func (a *App) ManualScrapeLocalItem(sourceID, itemID string, tmdbID int, mediaTy
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 	defer cancel()
-	out := a.newTMDBScraperClient(cfg).ScrapeOne(ctx, scraper.ScrapeTask{
+	out := a.newScraperEngine(cfg).ScrapeOne(ctx, scraper.ScrapeTask{
 		Item:       *item,
 		Episodes:   eps,
 		HintTMDBID: tmdbID,
@@ -947,20 +921,10 @@ func (a *App) ListHomeShelves(sourceID string) ([]model.MediaShelf, error) {
 		if err != nil {
 			return shelves, nil
 		}
-		if src.Type == model.SourceEmby || src.Type == model.SourceJellyfin {
+		if sp, ok := a.registry.AsShelf(src.Type); ok {
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
-			return a.emby.ListShelves(ctx, *src, 24)
-		}
-		if src.Type == model.SourcePlex {
-			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-			defer cancel()
-			return a.plex.ListShelves(ctx, *src, 24)
-		}
-		if src.Type == model.SourceAniRSS {
-			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-			defer cancel()
-			return a.anirss.ListShelves(ctx, *src, 24)
+			return sp.ListHomeShelves(ctx, *src)
 		}
 		appendLocalSourceShelves(*src)
 		return shelves, nil
@@ -968,23 +932,9 @@ func (a *App) ListHomeShelves(sourceID string) ([]model.MediaShelf, error) {
 
 	sources, _ := a.store.ListSources()
 	for _, src := range sources {
-		if src.Type == model.SourceEmby || src.Type == model.SourceJellyfin {
+		if sp, ok := a.registry.AsShelf(src.Type); ok {
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-			remoteShelves, err := a.emby.ListShelves(ctx, src, 24)
-			cancel()
-			if err == nil {
-				shelves = append(shelves, remoteShelves...)
-			}
-		} else if src.Type == model.SourcePlex {
-			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-			remoteShelves, err := a.plex.ListShelves(ctx, src, 24)
-			cancel()
-			if err == nil {
-				shelves = append(shelves, remoteShelves...)
-			}
-		} else if src.Type == model.SourceAniRSS {
-			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-			remoteShelves, err := a.anirss.ListShelves(ctx, src, 24)
+			remoteShelves, err := sp.ListHomeShelves(ctx, src)
 			cancel()
 			if err == nil {
 				shelves = append(shelves, remoteShelves...)
@@ -1113,45 +1063,28 @@ func (a *App) ListShelfItems(sourceID, shelfID string) ([]model.MediaItem, error
 		if err != nil {
 			return nil, err
 		}
-		if src.Type == model.SourceEmby || src.Type == model.SourceJellyfin {
+		if sp, ok := a.registry.AsShelf(src.Type); ok {
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
-			return a.emby.ListShelfItems(ctx, *src, shelfID)
-		}
-		if src.Type == model.SourcePlex {
-			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-			defer cancel()
-			return a.plex.ListShelfItems(ctx, *src, shelfID)
-		}
-		if src.Type == model.SourceAniRSS {
-			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-			defer cancel()
-			return a.anirss.ListShelfItems(ctx, *src, shelfID)
+			return sp.ListShelfItems(ctx, *src, shelfID)
 		}
 	}
 	return a.ListItems(sourceID)
 }
 
-// GetPlayDetail 聚合指定作品的剧场详情页数据与单集列表（兼容本地与 Emby/Jellyfin）。
+// GetPlayDetail 聚合指定作品的剧场详情页数据与单集列表（兼容本地与 Emby/Jellyfin/Plex/ANI-RSS）。
 func (a *App) GetPlayDetail(sourceID, itemID string) (model.PlayDetail, error) {
 	var detail model.PlayDetail
 	if sourceID != "" {
 		if src, err := a.store.GetSource(sourceID); err == nil && src != nil {
-			if src.Type == model.SourceEmby || src.Type == model.SourceJellyfin || src.Type == model.SourcePlex || src.Type == model.SourceAniRSS {
+			if src.Type != model.SourceLocal {
+				provider, pErr := a.registry.Get(src.Type)
+				if pErr != nil {
+					return detail, pErr
+				}
 				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 				defer cancel()
-				var (
-					res *model.PlayDetail
-					err error
-				)
-				switch src.Type {
-				case model.SourcePlex:
-					res, err = a.plex.GetPlayDetail(ctx, *src, itemID)
-				case model.SourceAniRSS:
-					res, err = a.anirss.GetPlayDetail(ctx, *src, itemID)
-				default:
-					res, err = a.emby.GetPlayDetail(ctx, *src, itemID)
-				}
+				res, err := provider.GetPlayDetail(ctx, *src, itemID)
 				if err != nil {
 					return detail, err
 				}
@@ -2377,25 +2310,13 @@ func (a *App) SearchRemoteItems(sourceID, keyword string) ([]model.MediaItem, er
 	out := make([]model.MediaItem, 0)
 	seen := map[string]bool{}
 	for _, src := range targets {
-		var (
-			found []model.MediaItem
-			err   error
-		)
-		if src.Type == model.SourceEmby || src.Type == model.SourceJellyfin {
-			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-			found, err = a.emby.SearchItems(ctx, src, keyword)
-			cancel()
-		} else if src.Type == model.SourcePlex {
-			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-			found, err = a.plex.SearchItems(ctx, src, keyword)
-			cancel()
-		} else if src.Type == model.SourceAniRSS {
-			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-			found, err = a.anirss.SearchItems(ctx, src, keyword)
-			cancel()
-		} else {
+		sp, ok := a.registry.AsSearch(src.Type)
+		if !ok {
 			continue
 		}
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		found, err := sp.SearchItems(ctx, src, keyword)
+		cancel()
 		if err == nil {
 			for _, it := range found {
 				k := it.SourceID + ":" + it.ID

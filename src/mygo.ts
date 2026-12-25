@@ -187,17 +187,17 @@ export interface AppSettings {
   /** 视频播放（libmpv）也使用代理 */
   proxyForMpv: boolean;
   /** 本地目录扫描时自动在线刮削无 NFO 的影片 */
-  enableLocalScrape?: boolean;
+  enableLocalScrape: boolean;
   /** TMDB API Key（支持 v3 Key 或 v4 Read Access Token） */
-  tmdbApiKey?: string;
+  tmdbApiKey: string;
   /** TMDB 刮削首选语言（默认 zh-CN） */
-  tmdbLanguage?: string;
+  tmdbLanguage: string;
   /** 本地刮削并发线程数（1..16，默认 4） */
-  scrapeThreads?: number;
+  scrapeThreads: number;
   /** 跳过已有 NFO 或已刮削的条目（增量扫描） */
-  scrapeSkipExisting?: boolean;
+  scrapeSkipExisting: boolean;
   /** 刮削成功后同时写入本地 .nfo 与海报（可选） */
-  scrapeWriteNfo?: boolean;
+  scrapeWriteNfo: boolean;
 }
 
 /** AppUpdateStatus 描述自定义应用更新弹窗的实时状态快照。 */
@@ -366,23 +366,14 @@ export interface MediaItem {
   officialRating?: string;
   director?: string;
   tmdbId?: number;
+  /** nfo | scraped | manual | not_found */
   scrapeStatus?: string;
+  /** 手动修正后加锁，跳过自动刮削覆盖 */
   metadataLocked?: boolean;
+  /** 本地增量扫描指纹（path+size+mtime） */
   fingerprint?: string;
+  /** 上次在线刮削时间戳（用于 not_found 冷却） */
   lastScrapedAt?: number;
-}
-
-/** TMDBSearchResult 表示 TMDB 搜索返回的候选作品（供详情页手动重新识别选择）。 */
-export interface TMDBSearchResult {
-  tmdbId: number;
-  mediaType: string;
-  title: string;
-  originalTitle: string;
-  year: number;
-  premiered: string;
-  overview: string;
-  rating: number;
-  posterUrl: string;
 }
 
 /** MediaShelf 首页按媒体库（电影 / 番剧 / 动画电影 / 电视剧等）分组的横向海报货架。 */
@@ -592,6 +583,20 @@ export interface SubtitleTrack {
   url: string;
 }
 
+/** TMDBSearchResult 表示 TMDB 搜索返回的候选作品（供详情页手动重新识别选择）。 */
+export interface TMDBSearchResult {
+  tmdbId: number;
+  /** movie | series */
+  mediaType: string;
+  title: string;
+  originalTitle: string;
+  year: number;
+  premiered: string;
+  overview: string;
+  rating: number;
+  posterUrl: string;
+}
+
 /** URLSchemeStatus 描述 anikino:// 协议在当前系统的注册状态。 */
 export interface URLSchemeStatus {
   scheme: string;
@@ -688,7 +693,7 @@ export const App = {
   getAppVersion: bind<[], string>("App.GetAppVersion", () => []),
   /** GetImageCacheStats 返回远端图片本地磁盘缓存占用统计。 */
   getImageCacheStats: bind<[], ImageCacheStats>("App.GetImageCacheStats", () => []),
-  /** GetPlayDetail 聚合指定作品的剧场详情页数据与单集列表（兼容本地与 Emby/Jellyfin）。 */
+  /** GetPlayDetail 聚合指定作品的剧场详情页数据与单集列表（兼容本地与 Emby/Jellyfin/Plex/ANI-RSS）。 */
   getPlayDetail: bind<[string, string], PlayDetail>("App.GetPlayDetail", (sourceID: string, itemID: string) => [sourceID, itemID]),
   /** GetPlaybackState 返回当前实时播放状态（进度、缓冲、音轨、字幕、章节、跳过片头/片尾信息）。 */
   getPlaybackState: bind<[], PlayerPlaybackState>("App.GetPlaybackState", () => []),
@@ -728,6 +733,8 @@ export const App = {
   listSources: bind<[], MediaSource[]>("App.ListSources", () => []),
   /** ListWatchHistory 返回统一观看记录（Emby/Jellyfin/Plex 纯走服务端历史，本地/ANI-RSS 走本地存储，全部视角按时间聚合）。 */
   listWatchHistory: bind<[string, number], ContinueWatchingItem[]>("App.ListWatchHistory", (sourceID: string, limit: number) => [sourceID, limit]),
+  /** ManualScrapeLocalItem 按用户指定的 TMDB ID 重新刮削单个本地条目并自动锁定元数据。 */
+  manualScrapeLocalItem: bind<[string, string, number, string, boolean], PlayDetail>("App.ManualScrapeLocalItem", (sourceID: string, itemID: string, tmdbID: number, mediaType: string, writeNFO: boolean) => [sourceID, itemID, tmdbID, mediaType, writeNFO]),
   /** OpenDataDirectory 打开配置与数据库所在目录。 */
   openDataDirectory: bind<[], void>("App.OpenDataDirectory", () => []),
   /** OpenExternalURL 使用系统协议唤起外部播放器或打开链接。 */
@@ -826,8 +833,6 @@ export const App = {
   searchRemoteItems: bind<[string, string], MediaItem[]>("App.SearchRemoteItems", (sourceID: string, keyword: string) => [sourceID, keyword]),
   /** SearchTMDB 在 TMDB 中搜索电影或剧集候选，供详情页手动重新识别使用。 */
   searchTMDB: bind<[string, string, number], TMDBSearchResult[]>("App.SearchTMDB", (query: string, mediaType: string, year: number) => [query, mediaType, year]),
-  /** ManualScrapeLocalItem 按用户指定的 TMDB ID 重新刮削单个本地条目并自动锁定元数据。 */
-  manualScrapeLocalItem: bind<[string, string, number, string, boolean], PlayDetail>("App.ManualScrapeLocalItem", (sourceID: string, itemID: string, tmdbID: number, mediaType: string, writeNFO: boolean) => [sourceID, itemID, tmdbID, mediaType, writeNFO]),
   /** SetMainWindow 注入主窗口实例，供单窗口同进程 libmpv 视频层嵌入，并监听全屏状态避免轮询抢占主线程。 */
   setMainWindow: bind<[Window | null], void>("App.SetMainWindow", (w: Window | null) => [w]),
   /** SetPlayed 设置剧集/电影或单集为已看 / 未看（episodeID 为空表示操作整部作品，非空表示操作单集）。 */
@@ -844,7 +849,7 @@ export const App = {
   testDanmakuAPI: bind<[string, string], void>("App.TestDanmakuAPI", (apiURL: string, apiKey: string) => [apiURL, apiKey]),
   /** TestProxy 测试指定代理地址连通性并返回响应延迟（毫秒）。 */
   testProxy: bind<[string], number>("App.TestProxy", (proxyURL: string) => [proxyURL]),
-  /** TestSourceConnection 测试播放源连通性与认证凭据。 */
+  /** TestSourceConnection 通过统一媒体源注册表测试播放源连通性与认证凭据。 */
   testSourceConnection: bind<[MediaSource], MediaSource>("App.TestSourceConnection", (src: MediaSource) => [src]),
   /** ToggleFavorite 切换作品收藏状态：Emby / Jellyfin 纯走服务端接口，其余源走本地存储。 */
   toggleFavorite: bind<[string, string], boolean>("App.ToggleFavorite", (sourceID: string, itemID: string) => [sourceID, itemID]),

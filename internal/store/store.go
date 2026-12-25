@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -12,11 +13,13 @@ import (
 
 	secret "github.com/wushuo894/ani-kino/internal/crypto"
 	"github.com/wushuo894/ani-kino/internal/model"
+	"github.com/wushuo894/ani-kino/internal/store/dbgen"
 )
 
-// Store 封装 SQLite 数据持久化与凭据加密存储。
+// Store 封装 SQLite 数据持久化与凭据加密存储（由 sqlc 生成强类型查询层驱动，零反射零 cgo）。
 type Store struct {
 	db  *sql.DB
+	q   *dbgen.Queries
 	box *secret.Box
 }
 
@@ -25,11 +28,19 @@ func Open(dbFile string, box *secret.Box) (*Store, error) {
 	dsn := fmt.Sprintf("file:%s?_pragma=journal_mode(WAL)&_pragma=foreign_keys(ON)&_pragma=busy_timeout(5000)", dbFile)
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("打开 SQLite 失败：%w", err)
 	}
 	db.SetMaxOpenConns(1)
+	if err := db.Ping(); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("连接 SQLite 失败：%w", err)
+	}
 
-	s := &Store{db: db, box: box}
+	s := &Store{
+		db:  db,
+		q:   dbgen.New(db),
+		box: box,
+	}
 	if err := s.migrate(); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -39,7 +50,7 @@ func Open(dbFile string, box *secret.Box) (*Store, error) {
 
 // Close 关闭数据库连接。
 func (s *Store) Close() error {
-	if s.db == nil {
+	if s == nil || s.db == nil {
 		return nil
 	}
 	return s.db.Close()
@@ -78,6 +89,11 @@ func (s *Store) migrate() error {
 			logo_path TEXT DEFAULT '',
 			total_episodes INTEGER DEFAULT 0,
 			updated_at INTEGER NOT NULL,
+			tmdb_id INTEGER DEFAULT 0,
+			scrape_status TEXT DEFAULT '',
+			metadata_locked INTEGER DEFAULT 0,
+			fingerprint TEXT DEFAULT '',
+			last_scraped_at INTEGER DEFAULT 0,
 			FOREIGN KEY (source_id) REFERENCES media_sources(id) ON DELETE CASCADE
 		);`,
 		`CREATE INDEX IF NOT EXISTS idx_local_items_source ON local_items(source_id);`,
@@ -147,7 +163,7 @@ func (s *Store) migrate() error {
 
 	for _, stmt := range stmts {
 		if _, err := s.db.Exec(stmt); err != nil {
-			return fmt.Errorf("SQLite 迁移失败：%w", err)
+			return fmt.Errorf("数据库迁移失败：%w", err)
 		}
 	}
 	// 增量补齐老数据库可能缺失的新字段（列已存在时忽略错误）
@@ -187,62 +203,6 @@ type sourceAuthPayload struct {
 	ProxyURL      string `json:"proxyUrl,omitempty"`
 }
 
-// ListSources 返回全部播放源列表（按排序权重与创建时间排列）。
-func (s *Store) ListSources() ([]model.MediaSource, error) {
-	rows, err := s.db.Query(`
-		SELECT ms.id, ms.name, ms.type, ms.url, ms.auth_json, ms.local_paths_json,
-		       ms.sort_order, ms.created_at, ms.updated_at,
-		       (SELECT COUNT(1) FROM local_items li WHERE li.source_id = ms.id) AS item_count
-		FROM media_sources ms
-		ORDER BY ms.sort_order ASC, ms.created_at ASC
-	`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	list := make([]model.MediaSource, 0)
-	for rows.Next() {
-		var src model.MediaSource
-		var authCipher, pathsJSON string
-		if err := rows.Scan(
-			&src.ID, &src.Name, &src.Type, &src.URL, &authCipher, &pathsJSON,
-			&src.SortOrder, &src.CreatedAt, &src.UpdatedAt, &src.ItemCount,
-		); err != nil {
-			return nil, err
-		}
-		if err := s.decodeSourceExtras(&src, authCipher, pathsJSON); err != nil {
-			return nil, err
-		}
-		src.Online = src.Type == model.SourceLocal
-		list = append(list, src)
-	}
-	return list, rows.Err()
-}
-
-// GetSource 按 ID 读取单个播放源。
-func (s *Store) GetSource(id string) (*model.MediaSource, error) {
-	var src model.MediaSource
-	var authCipher, pathsJSON string
-	err := s.db.QueryRow(`
-		SELECT ms.id, ms.name, ms.type, ms.url, ms.auth_json, ms.local_paths_json,
-		       ms.sort_order, ms.created_at, ms.updated_at,
-		       (SELECT COUNT(1) FROM local_items li WHERE li.source_id = ms.id) AS item_count
-		FROM media_sources ms WHERE ms.id = ?
-	`, id).Scan(
-		&src.ID, &src.Name, &src.Type, &src.URL, &authCipher, &pathsJSON,
-		&src.SortOrder, &src.CreatedAt, &src.UpdatedAt, &src.ItemCount,
-	)
-	if err != nil {
-		return nil, err
-	}
-	if err := s.decodeSourceExtras(&src, authCipher, pathsJSON); err != nil {
-		return nil, err
-	}
-	src.Online = src.Type == model.SourceLocal
-	return &src, nil
-}
-
 func (s *Store) decodeSourceExtras(src *model.MediaSource, authCipher, pathsJSON string) error {
 	src.LocalPaths = []string{}
 	if pathsJSON != "" {
@@ -265,6 +225,56 @@ func (s *Store) decodeSourceExtras(src *model.MediaSource, authCipher, pathsJSON
 		}
 	}
 	return nil
+}
+
+// ListSources 返回全部播放源列表（按排序权重与创建时间排列）。
+func (s *Store) ListSources() ([]model.MediaSource, error) {
+	rows, err := s.q.ListSources(context.Background())
+	if err != nil {
+		return nil, err
+	}
+	list := make([]model.MediaSource, 0, len(rows))
+	for _, r := range rows {
+		src := model.MediaSource{
+			ID:        r.ID,
+			Name:      r.Name,
+			Type:      r.Type,
+			URL:       r.Url,
+			SortOrder: int(r.SortOrder),
+			CreatedAt: r.CreatedAt,
+			UpdatedAt: r.UpdatedAt,
+			ItemCount: int(r.ItemCount),
+			Online:    r.Type == model.SourceLocal,
+		}
+		if err := s.decodeSourceExtras(&src, r.AuthJson, r.LocalPathsJson); err != nil {
+			return nil, err
+		}
+		list = append(list, src)
+	}
+	return list, nil
+}
+
+// GetSource 按 ID 读取单个播放源。
+func (s *Store) GetSource(id string) (*model.MediaSource, error) {
+	r, err := s.q.GetSource(context.Background(), id)
+	if err != nil {
+		return nil, err
+	}
+	src := model.MediaSource{
+		ID:        r.ID,
+		Name:      r.Name,
+		Type:      r.Type,
+		URL:       r.Url,
+		SortOrder: int(r.SortOrder),
+		CreatedAt: r.CreatedAt,
+		UpdatedAt: r.UpdatedAt,
+		ItemCount: int(r.ItemCount),
+		Online:    r.Type == model.SourceLocal,
+	}
+	if err := s.decodeSourceExtras(&src, r.AuthJson, r.LocalPathsJson); err != nil {
+		return nil, err
+	}
+	return &src, nil
 }
 
 // SaveSource 新增或更新播放源。
@@ -303,159 +313,105 @@ func (s *Store) SaveSource(src model.MediaSource) error {
 		}
 	}
 
-	_, err = s.db.Exec(`
-		INSERT INTO media_sources (id, name, type, url, auth_json, local_paths_json, sort_order, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(id) DO UPDATE SET
-			name = excluded.name,
-			type = excluded.type,
-			url = excluded.url,
-			auth_json = excluded.auth_json,
-			local_paths_json = excluded.local_paths_json,
-			sort_order = excluded.sort_order,
-			updated_at = excluded.updated_at
-	`, src.ID, src.Name, src.Type, src.URL, authCipher, string(pathsBytes), src.SortOrder, src.CreatedAt, src.UpdatedAt)
-	return err
+	return s.q.UpsertSource(context.Background(), dbgen.UpsertSourceParams{
+		ID:             src.ID,
+		Name:           src.Name,
+		Type:           src.Type,
+		Url:            src.URL,
+		AuthJson:       authCipher,
+		LocalPathsJson: string(pathsBytes),
+		SortOrder:      int64(src.SortOrder),
+		CreatedAt:      src.CreatedAt,
+		UpdatedAt:      src.UpdatedAt,
+	})
 }
 
 // DeleteSource 删除播放源及其关联的本地媒体索引。
 func (s *Store) DeleteSource(id string) error {
-	_, err := s.db.Exec(`DELETE FROM media_sources WHERE id = ?`, id)
-	return err
+	return s.q.DeleteSource(context.Background(), id)
 }
 
 // ReplaceLocalLibrary 事务替换某个本地播放源的全部扫描结果。
 func (s *Store) ReplaceLocalLibrary(sourceID string, items []model.MediaItem, episodes map[string][]model.EpisodeItem) error {
+	ctx := context.Background()
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	qtx := s.q.WithTx(tx)
 
 	// 挂载点掉线后可能仍是可读空目录，事务内禁止清空已有索引。
 	if len(items) == 0 {
-		var exists bool
-		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM local_items WHERE source_id = ?)", sourceID).Scan(&exists); err != nil {
+		has, err := qtx.HasLocalItemsForSource(ctx, sourceID)
+		if err != nil {
 			return err
 		}
-		if exists {
+		if has != 0 {
 			return errors.New("未扫描到作品，已保留原索引，请检查挂载状态和 NFO 文件")
 		}
 	}
-	if _, err = tx.Exec(`DELETE FROM local_items WHERE source_id = ?`, sourceID); err != nil {
+	if err := qtx.DeleteLocalItemsBySource(ctx, sourceID); err != nil {
 		return err
 	}
-
-	itemStmt, err := tx.Prepare(`
-		INSERT INTO local_items (
-			id, source_id, media_type, title, original_title, plot, rating, year,
-			premiered, runtime, genres_json, collection_name, actors_json, dir_path,
-			poster_path, backdrop_path, logo_path, total_episodes, updated_at,
-			tmdb_id, scrape_status, metadata_locked, fingerprint, last_scraped_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`)
-	if err != nil {
-		return err
-	}
-	defer itemStmt.Close()
-
-	epStmt, err := tx.Prepare(`
-		INSERT OR REPLACE INTO local_episodes (
-			id, item_id, season, season_title, episode, episode_title, overview,
-			aired, runtime, file_path, file_name, ext_name, file_size, thumb_path,
-			version_label, danmaku_path, subtitles_json, last_modify
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`)
-	if err != nil {
-		return err
-	}
-	defer epStmt.Close()
 
 	for _, item := range items {
 		genresBytes, _ := json.Marshal(item.Genres)
 		actorsBytes, _ := json.Marshal(item.Actors)
-		lockedInt := 0
+		var lockedInt int64
 		if item.MetadataLocked {
 			lockedInt = 1
 		}
-		if _, err = itemStmt.Exec(
-			item.ID, sourceID, item.MediaType, item.Title, item.OriginalTitle, item.Plot,
-			item.Rating, item.Year, item.Premiered, item.Runtime, string(genresBytes),
-			item.Collection, string(actorsBytes), item.DirPath, item.PosterPath,
-			item.BackdropPath, item.LogoPath, item.TotalEpisodes, item.UpdatedAt,
-			item.TMDBID, item.ScrapeStatus, lockedInt, item.Fingerprint, item.LastScrapedAt,
-		); err != nil {
+		if err := qtx.InsertLocalItem(ctx, dbgen.InsertLocalItemParams{
+			ID:             item.ID,
+			SourceID:       sourceID,
+			MediaType:      item.MediaType,
+			Title:          item.Title,
+			OriginalTitle:  item.OriginalTitle,
+			Plot:           item.Plot,
+			Rating:         item.Rating,
+			Year:           int64(item.Year),
+			Premiered:      item.Premiered,
+			Runtime:        int64(item.Runtime),
+			GenresJson:     string(genresBytes),
+			CollectionName: item.Collection,
+			ActorsJson:     string(actorsBytes),
+			DirPath:        item.DirPath,
+			PosterPath:     item.PosterPath,
+			BackdropPath:   item.BackdropPath,
+			LogoPath:       item.LogoPath,
+			TotalEpisodes:  int64(item.TotalEpisodes),
+			UpdatedAt:      item.UpdatedAt,
+			TmdbID:         int64(item.TMDBID),
+			ScrapeStatus:   item.ScrapeStatus,
+			MetadataLocked: lockedInt,
+			Fingerprint:    item.Fingerprint,
+			LastScrapedAt:  item.LastScrapedAt,
+		}); err != nil {
 			return err
 		}
 		for _, ep := range episodes[item.ID] {
 			subBytes, _ := json.Marshal(ep.Subtitles)
-			if _, err = epStmt.Exec(
-				ep.ID, item.ID, ep.Season, ep.SeasonTitle, ep.Episode, ep.EpisodeTitle,
-				ep.Overview, ep.Aired, ep.Runtime, ep.FilePath, ep.FileName, ep.ExtName,
-				ep.FileSize, ep.ThumbPath, ep.VersionLabel, ep.DanmakuPath, string(subBytes), ep.LastModify,
-			); err != nil {
-				return err
-			}
-		}
-	}
-
-	err = tx.Commit()
-	return err
-}
-
-// UpsertLocalItemWithEpisodes 原子更新单个本地媒体的元数据及其全部单集（用于手动重新识别后即时落库）。
-func (s *Store) UpsertLocalItemWithEpisodes(sourceID string, item model.MediaItem, eps []model.EpisodeItem) error {
-	tx, err := s.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-
-	genresBytes, _ := json.Marshal(item.Genres)
-	actorsBytes, _ := json.Marshal(item.Actors)
-	lockedInt := 0
-	if item.MetadataLocked {
-		lockedInt = 1
-	}
-	if _, err = tx.Exec(`
-		INSERT OR REPLACE INTO local_items (
-			id, source_id, media_type, title, original_title, plot, rating, year,
-			premiered, runtime, genres_json, collection_name, actors_json, dir_path,
-			poster_path, backdrop_path, logo_path, total_episodes, updated_at,
-			tmdb_id, scrape_status, metadata_locked, fingerprint, last_scraped_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`,
-		item.ID, sourceID, item.MediaType, item.Title, item.OriginalTitle, item.Plot,
-		item.Rating, item.Year, item.Premiered, item.Runtime, string(genresBytes),
-		item.Collection, string(actorsBytes), item.DirPath, item.PosterPath,
-		item.BackdropPath, item.LogoPath, item.TotalEpisodes, item.UpdatedAt,
-		item.TMDBID, item.ScrapeStatus, lockedInt, item.Fingerprint, item.LastScrapedAt,
-	); err != nil {
-		return err
-	}
-
-	if len(eps) > 0 {
-		if _, err = tx.Exec(`DELETE FROM local_episodes WHERE item_id = ?`, item.ID); err != nil {
-			return err
-		}
-		epStmt, err := tx.Prepare(`
-			INSERT OR REPLACE INTO local_episodes (
-				id, item_id, season, season_title, episode, episode_title, overview,
-				aired, runtime, file_path, file_name, ext_name, file_size, thumb_path,
-				version_label, danmaku_path, subtitles_json, last_modify
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		`)
-		if err != nil {
-			return err
-		}
-		defer epStmt.Close()
-		for _, ep := range eps {
-			subBytes, _ := json.Marshal(ep.Subtitles)
-			if _, err = epStmt.Exec(
-				ep.ID, item.ID, ep.Season, ep.SeasonTitle, ep.Episode, ep.EpisodeTitle,
-				ep.Overview, ep.Aired, ep.Runtime, ep.FilePath, ep.FileName, ep.ExtName,
-				ep.FileSize, ep.ThumbPath, ep.VersionLabel, ep.DanmakuPath, string(subBytes), ep.LastModify,
-			); err != nil {
+			if err := qtx.UpsertLocalEpisode(ctx, dbgen.UpsertLocalEpisodeParams{
+				ID:            ep.ID,
+				ItemID:        item.ID,
+				Season:        int64(ep.Season),
+				SeasonTitle:   ep.SeasonTitle,
+				Episode:       ep.Episode,
+				EpisodeTitle:  ep.EpisodeTitle,
+				Overview:      ep.Overview,
+				Aired:         ep.Aired,
+				Runtime:       ep.Runtime,
+				FilePath:      ep.FilePath,
+				FileName:      ep.FileName,
+				ExtName:       ep.ExtName,
+				FileSize:      ep.FileSize,
+				ThumbPath:     ep.ThumbPath,
+				VersionLabel:  ep.VersionLabel,
+				DanmakuPath:   ep.DanmakuPath,
+				SubtitlesJson: string(subBytes),
+				LastModify:    ep.LastModify,
+			}); err != nil {
 				return err
 			}
 		}
@@ -464,158 +420,245 @@ func (s *Store) UpsertLocalItemWithEpisodes(sourceID string, item model.MediaIte
 	return tx.Commit()
 }
 
+// UpsertLocalItemWithEpisodes 原子更新单个本地媒体的元数据及其全部单集（用于手动重新识别后即时落库）。
+func (s *Store) UpsertLocalItemWithEpisodes(sourceID string, item model.MediaItem, eps []model.EpisodeItem) error {
+	ctx := context.Background()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	qtx := s.q.WithTx(tx)
+
+	genresBytes, _ := json.Marshal(item.Genres)
+	actorsBytes, _ := json.Marshal(item.Actors)
+	var lockedInt int64
+	if item.MetadataLocked {
+		lockedInt = 1
+	}
+	if err := qtx.UpsertLocalItem(ctx, dbgen.UpsertLocalItemParams{
+		ID:             item.ID,
+		SourceID:       sourceID,
+		MediaType:      item.MediaType,
+		Title:          item.Title,
+		OriginalTitle:  item.OriginalTitle,
+		Plot:           item.Plot,
+		Rating:         item.Rating,
+		Year:           int64(item.Year),
+		Premiered:      item.Premiered,
+		Runtime:        int64(item.Runtime),
+		GenresJson:     string(genresBytes),
+		CollectionName: item.Collection,
+		ActorsJson:     string(actorsBytes),
+		DirPath:        item.DirPath,
+		PosterPath:     item.PosterPath,
+		BackdropPath:   item.BackdropPath,
+		LogoPath:       item.LogoPath,
+		TotalEpisodes:  int64(item.TotalEpisodes),
+		UpdatedAt:      item.UpdatedAt,
+		TmdbID:         int64(item.TMDBID),
+		ScrapeStatus:   item.ScrapeStatus,
+		MetadataLocked: lockedInt,
+		Fingerprint:    item.Fingerprint,
+		LastScrapedAt:  item.LastScrapedAt,
+	}); err != nil {
+		return err
+	}
+
+	if len(eps) > 0 {
+		if err := qtx.DeleteLocalEpisodesByItem(ctx, item.ID); err != nil {
+			return err
+		}
+		for _, ep := range eps {
+			subBytes, _ := json.Marshal(ep.Subtitles)
+			if err := qtx.UpsertLocalEpisode(ctx, dbgen.UpsertLocalEpisodeParams{
+				ID:            ep.ID,
+				ItemID:        item.ID,
+				Season:        int64(ep.Season),
+				SeasonTitle:   ep.SeasonTitle,
+				Episode:       ep.Episode,
+				EpisodeTitle:  ep.EpisodeTitle,
+				Overview:      ep.Overview,
+				Aired:         ep.Aired,
+				Runtime:       ep.Runtime,
+				FilePath:      ep.FilePath,
+				FileName:      ep.FileName,
+				ExtName:       ep.ExtName,
+				FileSize:      ep.FileSize,
+				ThumbPath:     ep.ThumbPath,
+				VersionLabel:  ep.VersionLabel,
+				DanmakuPath:   ep.DanmakuPath,
+				SubtitlesJson: string(subBytes),
+				LastModify:    ep.LastModify,
+			}); err != nil {
+				return err
+			}
+		}
+	}
+
+	return tx.Commit()
+}
+
+func mapLocalItemFields(
+	id, sourceID, mediaType, title, originalTitle, plot string,
+	rating float64, year int64, premiered string, runtime int64,
+	genresJSON, collection, actorsJSON, dirPath, posterPath, backdropPath, logoPath string,
+	totalEps, updatedAt, tmdbID int64, scrapeStatus string, lockedInt int64,
+	fingerprint string, lastScrapedAt, epCount, fav, played int64,
+) model.MediaItem {
+	item := model.MediaItem{
+		ID:             id,
+		SourceID:       sourceID,
+		SourceType:     model.SourceLocal,
+		MediaType:      mediaType,
+		Title:          title,
+		OriginalTitle:  originalTitle,
+		Plot:           plot,
+		Rating:         rating,
+		Year:           int(year),
+		Premiered:      premiered,
+		Runtime:        int(runtime),
+		Genres:         []string{},
+		Collection:     collection,
+		Actors:         []model.Actor{},
+		DirPath:        dirPath,
+		PosterPath:     posterPath,
+		BackdropPath:   backdropPath,
+		LogoPath:       logoPath,
+		TotalEpisodes:  int(totalEps),
+		EpisodeCount:   int(epCount),
+		UpdatedAt:      updatedAt,
+		TMDBID:         int(tmdbID),
+		ScrapeStatus:   scrapeStatus,
+		MetadataLocked: lockedInt == 1,
+		Fingerprint:    fingerprint,
+		LastScrapedAt:  lastScrapedAt,
+		Favorite:       fav == 1,
+		Played:         played == 1,
+	}
+	_ = json.Unmarshal([]byte(genresJSON), &item.Genres)
+	_ = json.Unmarshal([]byte(actorsJSON), &item.Actors)
+	return item
+}
+
 // ListLocalItems 查询指定本地播放源（或全部本地播放源）下的媒体列表。
 func (s *Store) ListLocalItems(sourceID string) ([]model.MediaItem, error) {
-	query := `
-		SELECT li.id, li.source_id, li.media_type, li.title, li.original_title, li.plot,
-		       li.rating, li.year, li.premiered, li.runtime, li.genres_json,
-		       li.collection_name, li.actors_json, li.dir_path,
-		       li.poster_path, li.backdrop_path, li.logo_path, li.total_episodes, li.updated_at,
-		       COALESCE(li.tmdb_id, 0), COALESCE(li.scrape_status, ''), COALESCE(li.metadata_locked, 0),
-		       COALESCE(li.fingerprint, ''), COALESCE(li.last_scraped_at, 0),
-		       (SELECT COUNT(1) FROM local_episodes le WHERE le.item_id = li.id) AS ep_count,
-		       EXISTS(SELECT 1 FROM favorites f WHERE f.source_id = li.source_id AND f.item_id = li.id) AS fav,
-		       EXISTS(SELECT 1 FROM played_items p WHERE p.source_id = li.source_id AND p.item_id = li.id AND p.episode_id = '' AND p.played = 1) AS played
-		FROM local_items li
-	`
-	args := []any{}
+	ctx := context.Background()
 	if sourceID != "" {
-		query += ` WHERE li.source_id = ?`
-		args = append(args, sourceID)
+		rows, err := s.q.ListLocalItemsBySource(ctx, sourceID)
+		if err != nil {
+			return nil, err
+		}
+		items := make([]model.MediaItem, 0, len(rows))
+		for _, r := range rows {
+			items = append(items, mapLocalItemFields(
+				r.ID, r.SourceID, r.MediaType, r.Title, r.OriginalTitle, r.Plot,
+				r.Rating, r.Year, r.Premiered, r.Runtime,
+				r.GenresJson, r.CollectionName, r.ActorsJson, r.DirPath, r.PosterPath, r.BackdropPath, r.LogoPath,
+				r.TotalEpisodes, r.UpdatedAt, r.TmdbID, r.ScrapeStatus, r.MetadataLocked,
+				r.Fingerprint, r.LastScrapedAt, r.EpCount, r.Fav, r.Played,
+			))
+		}
+		return items, nil
 	}
-	query += ` ORDER BY li.updated_at DESC, li.title ASC`
 
-	rows, err := s.db.Query(query, args...)
+	rows, err := s.q.ListLocalItemsAll(ctx)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-
-	items := make([]model.MediaItem, 0)
-	for rows.Next() {
-		var item model.MediaItem
-		var genresJSON, actorsJSON string
-		var lockedInt, fav, played int
-		if err := rows.Scan(
-			&item.ID, &item.SourceID, &item.MediaType, &item.Title, &item.OriginalTitle,
-			&item.Plot, &item.Rating, &item.Year, &item.Premiered, &item.Runtime,
-			&genresJSON, &item.Collection, &actorsJSON, &item.DirPath, &item.PosterPath,
-			&item.BackdropPath, &item.LogoPath, &item.TotalEpisodes, &item.UpdatedAt,
-			&item.TMDBID, &item.ScrapeStatus, &lockedInt, &item.Fingerprint, &item.LastScrapedAt,
-			&item.EpisodeCount, &fav, &played,
-		); err != nil {
-			return nil, err
-		}
-		item.SourceType = model.SourceLocal
-		item.Genres = []string{}
-		item.Actors = []model.Actor{}
-		_ = json.Unmarshal([]byte(genresJSON), &item.Genres)
-		_ = json.Unmarshal([]byte(actorsJSON), &item.Actors)
-		item.MetadataLocked = lockedInt == 1
-		item.Favorite = fav == 1
-		item.Played = played == 1
-		items = append(items, item)
+	items := make([]model.MediaItem, 0, len(rows))
+	for _, r := range rows {
+		items = append(items, mapLocalItemFields(
+			r.ID, r.SourceID, r.MediaType, r.Title, r.OriginalTitle, r.Plot,
+			r.Rating, r.Year, r.Premiered, r.Runtime,
+			r.GenresJson, r.CollectionName, r.ActorsJson, r.DirPath, r.PosterPath, r.BackdropPath, r.LogoPath,
+			r.TotalEpisodes, r.UpdatedAt, r.TmdbID, r.ScrapeStatus, r.MetadataLocked,
+			r.Fingerprint, r.LastScrapedAt, r.EpCount, r.Fav, r.Played,
+		))
 	}
-	return items, rows.Err()
+	return items, nil
 }
 
 // GetLocalItem 获取单个本地媒体主记录。
 func (s *Store) GetLocalItem(itemID string) (*model.MediaItem, error) {
-	var item model.MediaItem
-	var genresJSON, actorsJSON string
-	var lockedInt, fav, played int
-	err := s.db.QueryRow(`
-		SELECT li.id, li.source_id, li.media_type, li.title, li.original_title, li.plot,
-		       li.rating, li.year, li.premiered, li.runtime, li.genres_json,
-		       li.collection_name, li.actors_json, li.dir_path,
-		       li.poster_path, li.backdrop_path, li.logo_path, li.total_episodes, li.updated_at,
-		       COALESCE(li.tmdb_id, 0), COALESCE(li.scrape_status, ''), COALESCE(li.metadata_locked, 0),
-		       COALESCE(li.fingerprint, ''), COALESCE(li.last_scraped_at, 0),
-		       (SELECT COUNT(1) FROM local_episodes le WHERE le.item_id = li.id) AS ep_count,
-		       EXISTS(SELECT 1 FROM favorites f WHERE f.source_id = li.source_id AND f.item_id = li.id) AS fav,
-		       EXISTS(SELECT 1 FROM played_items p WHERE p.source_id = li.source_id AND p.item_id = li.id AND p.episode_id = '' AND p.played = 1) AS played
-		FROM local_items li WHERE li.id = ?
-	`, itemID).Scan(
-		&item.ID, &item.SourceID, &item.MediaType, &item.Title, &item.OriginalTitle,
-		&item.Plot, &item.Rating, &item.Year, &item.Premiered, &item.Runtime,
-		&genresJSON, &item.Collection, &actorsJSON, &item.DirPath, &item.PosterPath,
-		&item.BackdropPath, &item.LogoPath, &item.TotalEpisodes, &item.UpdatedAt,
-		&item.TMDBID, &item.ScrapeStatus, &lockedInt, &item.Fingerprint, &item.LastScrapedAt,
-		&item.EpisodeCount, &fav, &played,
-	)
+	r, err := s.q.GetLocalItem(context.Background(), itemID)
 	if err != nil {
 		return nil, err
 	}
-	item.SourceType = model.SourceLocal
-	item.Genres = []string{}
-	item.Actors = []model.Actor{}
-	_ = json.Unmarshal([]byte(genresJSON), &item.Genres)
-	_ = json.Unmarshal([]byte(actorsJSON), &item.Actors)
-	item.MetadataLocked = lockedInt == 1
-	item.Favorite = fav == 1
-	item.Played = played == 1
+	item := mapLocalItemFields(
+		r.ID, r.SourceID, r.MediaType, r.Title, r.OriginalTitle, r.Plot,
+		r.Rating, r.Year, r.Premiered, r.Runtime,
+		r.GenresJson, r.CollectionName, r.ActorsJson, r.DirPath, r.PosterPath, r.BackdropPath, r.LogoPath,
+		r.TotalEpisodes, r.UpdatedAt, r.TmdbID, r.ScrapeStatus, r.MetadataLocked,
+		r.Fingerprint, r.LastScrapedAt, r.EpCount, r.Fav, r.Played,
+	)
 	return &item, nil
 }
 
 // ListLocalEpisodes 查询指定媒体的全部单集列表（附带已看状态与播放进度）。
 func (s *Store) ListLocalEpisodes(itemID string) ([]model.EpisodeItem, error) {
-	rows, err := s.db.Query(`
-		SELECT le.id, le.item_id, le.season, le.season_title, le.episode, le.episode_title, le.overview,
-		       le.aired, le.runtime, le.file_path, le.file_name, le.ext_name, le.file_size, le.thumb_path,
-		       le.version_label, le.danmaku_path, le.subtitles_json, le.last_modify,
-		       EXISTS(SELECT 1 FROM played_items p WHERE p.item_id = le.item_id AND p.episode_id = le.id AND p.played = 1) AS played,
-		       COALESCE(wh.position_sec, 0) AS pos_sec,
-		       COALESCE(wh.duration_sec, 0) AS dur_sec
-		FROM local_episodes le
-		LEFT JOIN watch_history wh ON wh.item_id = le.item_id AND wh.episode_id = le.id
-		WHERE le.item_id = ?
-		ORDER BY le.season ASC, le.episode ASC, le.file_name ASC
-	`, itemID)
+	rows, err := s.q.ListLocalEpisodes(context.Background(), itemID)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-
-	eps := make([]model.EpisodeItem, 0)
-	for rows.Next() {
-		var ep model.EpisodeItem
-		var subJSON string
-		var played int
-		if err := rows.Scan(
-			&ep.ID, &ep.ItemID, &ep.Season, &ep.SeasonTitle, &ep.Episode, &ep.EpisodeTitle,
-			&ep.Overview, &ep.Aired, &ep.Runtime, &ep.FilePath, &ep.FileName, &ep.ExtName,
-			&ep.FileSize, &ep.ThumbPath, &ep.VersionLabel, &ep.DanmakuPath, &subJSON, &ep.LastModify,
-			&played, &ep.PositionSec, &ep.DurationSec,
-		); err != nil {
-			return nil, err
+	eps := make([]model.EpisodeItem, 0, len(rows))
+	for _, r := range rows {
+		ep := model.EpisodeItem{
+			ID:           r.ID,
+			ItemID:       r.ItemID,
+			Season:       int(r.Season),
+			SeasonTitle:  r.SeasonTitle,
+			Episode:      r.Episode,
+			EpisodeTitle: r.EpisodeTitle,
+			Overview:     r.Overview,
+			Aired:        r.Aired,
+			Runtime:      r.Runtime,
+			FilePath:     r.FilePath,
+			FileName:     r.FileName,
+			ExtName:      r.ExtName,
+			FileSize:     r.FileSize,
+			ThumbPath:    r.ThumbPath,
+			VersionLabel: r.VersionLabel,
+			DanmakuPath:  r.DanmakuPath,
+			Subtitles:    []model.SubtitleTrack{},
+			Played:       r.Played == 1,
+			PositionSec:  r.PosSec,
+			DurationSec:  r.DurSec,
+			LastModify:   r.LastModify,
 		}
-		ep.Subtitles = []model.SubtitleTrack{}
-		_ = json.Unmarshal([]byte(subJSON), &ep.Subtitles)
-		ep.Played = played == 1
+		_ = json.Unmarshal([]byte(r.SubtitlesJson), &ep.Subtitles)
 		eps = append(eps, ep)
 	}
-	return eps, rows.Err()
+	return eps, nil
 }
 
 // GetLocalEpisode 按单集 ID 获取单集信息。
 func (s *Store) GetLocalEpisode(episodeID string) (*model.EpisodeItem, error) {
-	var ep model.EpisodeItem
-	var subJSON string
-	err := s.db.QueryRow(`
-		SELECT id, item_id, season, season_title, episode, episode_title, overview,
-		       aired, runtime, file_path, file_name, ext_name, file_size, thumb_path,
-		       version_label, danmaku_path, subtitles_json, last_modify
-		FROM local_episodes WHERE id = ?
-	`, episodeID).Scan(
-		&ep.ID, &ep.ItemID, &ep.Season, &ep.SeasonTitle, &ep.Episode, &ep.EpisodeTitle,
-		&ep.Overview, &ep.Aired, &ep.Runtime, &ep.FilePath, &ep.FileName, &ep.ExtName,
-		&ep.FileSize, &ep.ThumbPath, &ep.VersionLabel, &ep.DanmakuPath, &subJSON, &ep.LastModify,
-	)
+	r, err := s.q.GetLocalEpisode(context.Background(), episodeID)
 	if err != nil {
 		return nil, err
 	}
-	ep.Subtitles = []model.SubtitleTrack{}
-	_ = json.Unmarshal([]byte(subJSON), &ep.Subtitles)
+	ep := model.EpisodeItem{
+		ID:           r.ID,
+		ItemID:       r.ItemID,
+		Season:       int(r.Season),
+		SeasonTitle:  r.SeasonTitle,
+		Episode:      r.Episode,
+		EpisodeTitle: r.EpisodeTitle,
+		Overview:     r.Overview,
+		Aired:        r.Aired,
+		Runtime:      r.Runtime,
+		FilePath:     r.FilePath,
+		FileName:     r.FileName,
+		ExtName:      r.ExtName,
+		FileSize:     r.FileSize,
+		ThumbPath:    r.ThumbPath,
+		VersionLabel: r.VersionLabel,
+		DanmakuPath:  r.DanmakuPath,
+		Subtitles:    []model.SubtitleTrack{},
+		LastModify:   r.LastModify,
+	}
+	_ = json.Unmarshal([]byte(r.SubtitlesJson), &ep.Subtitles)
 	return &ep, nil
 }
 
@@ -625,38 +668,28 @@ func (s *Store) UpsertWatchHistory(item model.WatchHistoryItem) error {
 		item.ID = item.SourceID + ":" + item.ItemID
 	}
 	item.UpdatedAt = time.Now().UnixMilli()
-	completed := 0
+	var completed int64
 	if item.Completed {
 		completed = 1
 	}
-	_, err := s.db.Exec(`
-		INSERT INTO watch_history (
-			id, source_id, source_type, item_id, episode_id,
-			media_type, title, poster_url, backdrop_url,
-			season, episode, episode_title,
-			position_sec, duration_sec, completed, updated_at
-		)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(id) DO UPDATE SET
-			source_type = CASE WHEN excluded.source_type != '' THEN excluded.source_type ELSE watch_history.source_type END,
-			episode_id = excluded.episode_id,
-			media_type = CASE WHEN excluded.media_type != '' THEN excluded.media_type ELSE watch_history.media_type END,
-			title = CASE WHEN excluded.title != '' THEN excluded.title ELSE watch_history.title END,
-			poster_url = CASE WHEN excluded.poster_url != '' THEN excluded.poster_url ELSE watch_history.poster_url END,
-			backdrop_url = CASE WHEN excluded.backdrop_url != '' THEN excluded.backdrop_url ELSE watch_history.backdrop_url END,
-			season = CASE WHEN excluded.season > 0 THEN excluded.season ELSE watch_history.season END,
-			episode = CASE WHEN excluded.episode > 0 THEN excluded.episode ELSE watch_history.episode END,
-			episode_title = CASE WHEN excluded.episode_title != '' THEN excluded.episode_title ELSE watch_history.episode_title END,
-			position_sec = excluded.position_sec,
-			duration_sec = excluded.duration_sec,
-			completed = excluded.completed,
-			updated_at = excluded.updated_at
-	`,
-		item.ID, item.SourceID, item.SourceType, item.ItemID, item.EpisodeID,
-		item.MediaType, item.Title, item.PosterURL, item.BackdropURL,
-		item.Season, item.Episode, item.EpisodeTitle,
-		item.PositionSec, item.DurationSec, completed, item.UpdatedAt,
-	)
+	err := s.q.UpsertWatchHistory(context.Background(), dbgen.UpsertWatchHistoryParams{
+		ID:           item.ID,
+		SourceID:     item.SourceID,
+		SourceType:   item.SourceType,
+		ItemID:       item.ItemID,
+		EpisodeID:    item.EpisodeID,
+		MediaType:    item.MediaType,
+		Title:        item.Title,
+		PosterUrl:    item.PosterURL,
+		BackdropUrl:  item.BackdropURL,
+		Season:       int64(item.Season),
+		Episode:      item.Episode,
+		EpisodeTitle: item.EpisodeTitle,
+		PositionSec:  item.PositionSec,
+		DurationSec:  item.DurationSec,
+		Completed:    completed,
+		UpdatedAt:    item.UpdatedAt,
+	})
 	if err == nil && item.Completed && item.EpisodeID != "" {
 		_ = s.SetPlayed(item.SourceID, item.ItemID, item.EpisodeID, true)
 	}
@@ -665,33 +698,27 @@ func (s *Store) UpsertWatchHistory(item model.WatchHistoryItem) error {
 
 // SetPlayed 设置本地作品或单集的已看 / 未看状态（episodeID 为空时同步作用到整部作品及全部单集）。
 func (s *Store) SetPlayed(sourceID, itemID, episodeID string, played bool) error {
+	ctx := context.Background()
 	now := time.Now().UnixMilli()
 	if episodeID == "" {
 		if !played {
-			if _, err := s.db.Exec(`DELETE FROM played_items WHERE source_id = ? AND item_id = ?`, sourceID, itemID); err != nil {
+			if err := s.q.DeletePlayedByItem(ctx, dbgen.DeletePlayedByItemParams{SourceID: sourceID, ItemID: itemID}); err != nil {
 				return err
 			}
-			_, err := s.db.Exec(`DELETE FROM watch_history WHERE source_id = ? AND item_id = ?`, sourceID, itemID)
-			return err
+			return s.q.DeleteWatchHistoryByItem(ctx, dbgen.DeleteWatchHistoryByItemParams{SourceID: sourceID, ItemID: itemID})
 		}
 		key := sourceID + ":" + itemID + ":"
-		if _, err := s.db.Exec(`
-			INSERT INTO played_items (id, source_id, item_id, episode_id, played, updated_at)
-			VALUES (?, ?, ?, '', 1, ?)
-			ON CONFLICT(id) DO UPDATE SET played = 1, updated_at = excluded.updated_at
-		`, key, sourceID, itemID, now); err != nil {
+		if err := s.q.UpsertPlayedItem(ctx, dbgen.UpsertPlayedItemParams{
+			ID: key, SourceID: sourceID, ItemID: itemID, EpisodeID: "", UpdatedAt: now,
+		}); err != nil {
 			return err
 		}
-		// 若为本地作品，同步将其下全部单集标记为已看
-		eps, err := s.ListLocalEpisodes(itemID)
-		if err == nil {
+		if eps, err := s.ListLocalEpisodes(itemID); err == nil {
 			for _, ep := range eps {
 				epKey := sourceID + ":" + itemID + ":" + ep.ID
-				_, _ = s.db.Exec(`
-					INSERT INTO played_items (id, source_id, item_id, episode_id, played, updated_at)
-					VALUES (?, ?, ?, ?, 1, ?)
-					ON CONFLICT(id) DO UPDATE SET played = 1, updated_at = excluded.updated_at
-				`, epKey, sourceID, itemID, ep.ID, now)
+				_ = s.q.UpsertPlayedItem(ctx, dbgen.UpsertPlayedItemParams{
+					ID: epKey, SourceID: sourceID, ItemID: itemID, EpisodeID: ep.ID, UpdatedAt: now,
+				})
 			}
 		}
 		return nil
@@ -699,39 +726,40 @@ func (s *Store) SetPlayed(sourceID, itemID, episodeID string, played bool) error
 
 	epKey := sourceID + ":" + itemID + ":" + episodeID
 	if !played {
-		_, err := s.db.Exec(`DELETE FROM played_items WHERE id = ?`, epKey)
-		// 取消单集已看时同时移除整部作品的“全部已看”标记与该集残留进度
-		_, _ = s.db.Exec(`DELETE FROM played_items WHERE id = ?`, sourceID+":"+itemID+":")
-		_, _ = s.db.Exec(`DELETE FROM watch_history WHERE source_id = ? AND item_id = ? AND episode_id = ?`, sourceID, itemID, episodeID)
+		err := s.q.DeletePlayedByID(ctx, epKey)
+		_ = s.q.DeletePlayedByID(ctx, sourceID+":"+itemID+":")
+		_ = s.q.DeleteWatchHistoryByEpisode(ctx, dbgen.DeleteWatchHistoryByEpisodeParams{
+			SourceID: sourceID, ItemID: itemID, EpisodeID: episodeID,
+		})
 		return err
 	}
-	_, err := s.db.Exec(`
-		INSERT INTO played_items (id, source_id, item_id, episode_id, played, updated_at)
-		VALUES (?, ?, ?, ?, 1, ?)
-		ON CONFLICT(id) DO UPDATE SET played = 1, updated_at = excluded.updated_at
-	`, epKey, sourceID, itemID, episodeID, now)
-	return err
+	return s.q.UpsertPlayedItem(ctx, dbgen.UpsertPlayedItemParams{
+		ID: epKey, SourceID: sourceID, ItemID: itemID, EpisodeID: episodeID, UpdatedAt: now,
+	})
 }
 
 // GetWatchHistory 获取某部媒体的最新观看记录。
 func (s *Store) GetWatchHistory(sourceID, itemID string) (*model.WatchHistoryItem, error) {
-	var h model.WatchHistoryItem
-	var completed int
-	err := s.db.QueryRow(`
-		SELECT id, source_id, item_id, episode_id, position_sec, duration_sec, completed, updated_at
-		FROM watch_history WHERE source_id = ? AND item_id = ?
-		ORDER BY updated_at DESC LIMIT 1
-	`, sourceID, itemID).Scan(
-		&h.ID, &h.SourceID, &h.ItemID, &h.EpisodeID, &h.PositionSec, &h.DurationSec, &completed, &h.UpdatedAt,
-	)
+	r, err := s.q.GetWatchHistory(context.Background(), dbgen.GetWatchHistoryParams{
+		SourceID: sourceID,
+		ItemID:   itemID,
+	})
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	h.Completed = completed == 1
-	return &h, nil
+	return &model.WatchHistoryItem{
+		ID:          r.ID,
+		SourceID:    r.SourceID,
+		ItemID:      r.ItemID,
+		EpisodeID:   r.EpisodeID,
+		PositionSec: r.PositionSec,
+		DurationSec: r.DurationSec,
+		Completed:   r.Completed == 1,
+		UpdatedAt:   r.UpdatedAt,
+	}, nil
 }
 
 // ListWatchHistory 返回本机记录的观看历史（支持按播放源筛选，兼容本地与远端源快照）。
@@ -739,128 +767,74 @@ func (s *Store) ListWatchHistory(sourceID string, limit int) ([]model.ContinueWa
 	if limit <= 0 {
 		limit = 50
 	}
+	ctx := context.Background()
 	var (
-		rows *sql.Rows
-		err  error
+		rawList []dbgen.WatchHistory
+		err     error
 	)
 	if sourceID != "" {
-		rows, err = s.db.Query(`
-			SELECT wh.id, wh.source_id, wh.source_type, wh.item_id, wh.episode_id,
-			       wh.media_type, wh.title, wh.poster_url, wh.backdrop_url,
-			       wh.season, wh.episode, wh.episode_title,
-			       wh.position_sec, wh.duration_sec, wh.completed, wh.updated_at
-			FROM watch_history wh
-			WHERE wh.source_id = ?
-			ORDER BY wh.updated_at DESC
-			LIMIT ?
-		`, sourceID, limit)
+		rawList, err = s.q.ListWatchHistoryBySource(ctx, dbgen.ListWatchHistoryBySourceParams{
+			SourceID: sourceID,
+			Limit:    int64(limit),
+		})
 	} else {
-		rows, err = s.db.Query(`
-			SELECT wh.id, wh.source_id, wh.source_type, wh.item_id, wh.episode_id,
-			       wh.media_type, wh.title, wh.poster_url, wh.backdrop_url,
-			       wh.season, wh.episode, wh.episode_title,
-			       wh.position_sec, wh.duration_sec, wh.completed, wh.updated_at
-			FROM watch_history wh
-			ORDER BY wh.updated_at DESC
-			LIMIT ?
-		`, limit)
+		rawList, err = s.q.ListWatchHistoryAll(ctx, int64(limit))
 	}
 	if err != nil {
 		return nil, err
 	}
 
-	type rawHistoryRow struct {
-		histID       string
-		sourceID     string
-		sourceType   string
-		itemID       string
-		epID         string
-		mediaType    string
-		title        string
-		posterURL    string
-		backdropURL  string
-		season       int
-		episode      float64
-		episodeTitle string
-		pos          float64
-		dur          float64
-		completed    bool
-		updatedAt    int64
-	}
-	rawList := make([]rawHistoryRow, 0)
-	for rows.Next() {
-		var r rawHistoryRow
-		var completed int
-		if err := rows.Scan(
-			&r.histID, &r.sourceID, &r.sourceType, &r.itemID, &r.epID,
-			&r.mediaType, &r.title, &r.posterURL, &r.backdropURL,
-			&r.season, &r.episode, &r.episodeTitle,
-			&r.pos, &r.dur, &completed, &r.updatedAt,
-		); err != nil {
-			_ = rows.Close()
-			return nil, err
-		}
-		r.completed = completed == 1
-		rawList = append(rawList, r)
-	}
-	rowsErr := rows.Err()
-	// 必须先关闭 rows 释放单连接池中的唯一连接，再执行后续 GetLocalItem / GetLocalEpisode 查询，避免死锁
-	_ = rows.Close()
-	if rowsErr != nil {
-		return nil, rowsErr
-	}
-
 	out := make([]model.ContinueWatchingItem, 0, len(rawList))
 	for _, r := range rawList {
 		var media model.MediaItem
-		if localItem, err := s.GetLocalItem(r.itemID); err == nil && localItem != nil {
+		if localItem, err := s.GetLocalItem(r.ItemID); err == nil && localItem != nil {
 			media = *localItem
 		} else {
-			if strings.TrimSpace(r.title) == "" {
+			if strings.TrimSpace(r.Title) == "" {
 				continue
 			}
-			mType := r.mediaType
+			mType := r.MediaType
 			if mType == "" {
 				mType = model.MediaSeries
 			}
-			sType := r.sourceType
+			sType := r.SourceType
 			if sType == "" {
 				sType = model.SourceEmby
 			}
 			media = model.MediaItem{
-				ID:          r.itemID,
-				SourceID:    r.sourceID,
+				ID:          r.ItemID,
+				SourceID:    r.SourceID,
 				SourceType:  sType,
 				MediaType:   mType,
-				Title:       r.title,
-				PosterURL:   r.posterURL,
-				BackdropURL: r.backdropURL,
+				Title:       r.Title,
+				PosterURL:   r.PosterUrl,
+				BackdropURL: r.BackdropUrl,
 			}
 		}
 
 		entry := model.ContinueWatchingItem{
-			HistoryID:    r.histID,
+			HistoryID:    r.ID,
 			Item:         media,
-			EpisodeID:    r.epID,
-			Season:       r.season,
-			Episode:      r.episode,
-			EpisodeTitle: r.episodeTitle,
-			PositionSec:  r.pos,
-			DurationSec:  r.dur,
-			Completed:    r.completed,
-			UpdatedAt:    r.updatedAt,
+			EpisodeID:    r.EpisodeID,
+			Season:       int(r.Season),
+			Episode:      r.Episode,
+			EpisodeTitle: r.EpisodeTitle,
+			PositionSec:  r.PositionSec,
+			DurationSec:  r.DurationSec,
+			Completed:    r.Completed == 1,
+			UpdatedAt:    r.UpdatedAt,
 		}
-		if r.dur > 0 {
-			pct := int(r.pos * 100 / r.dur)
+		if r.DurationSec > 0 {
+			pct := int(r.PositionSec * 100 / r.DurationSec)
 			if pct > 100 {
 				pct = 100
 			}
 			entry.ProgressPct = pct
-		} else if r.completed {
+		} else if entry.Completed {
 			entry.ProgressPct = 100
 		}
-		if r.epID != "" && media.SourceType == model.SourceLocal {
-			if ep, err := s.GetLocalEpisode(r.epID); err == nil && ep != nil {
+		if r.EpisodeID != "" && media.SourceType == model.SourceLocal {
+			if ep, err := s.GetLocalEpisode(r.EpisodeID); err == nil && ep != nil {
 				entry.Season = ep.Season
 				entry.Episode = ep.Episode
 				entry.EpisodeTitle = ep.EpisodeTitle
@@ -876,68 +850,34 @@ func (s *Store) ListContinueWatching(limit int) ([]model.ContinueWatchingItem, e
 	if limit <= 0 {
 		limit = 30
 	}
-	rows, err := s.db.Query(`
-		SELECT wh.id, wh.item_id, wh.episode_id, wh.position_sec, wh.duration_sec,
-		       wh.completed, wh.updated_at
-		FROM watch_history wh
-		ORDER BY wh.updated_at DESC
-		LIMIT ?
-	`, limit)
+	rawList, err := s.q.ListWatchHistoryAll(context.Background(), int64(limit))
 	if err != nil {
 		return nil, err
 	}
-
-	type rawHistoryRow struct {
-		histID    string
-		itemID    string
-		epID      string
-		pos       float64
-		dur       float64
-		completed bool
-		updatedAt int64
-	}
-	rawList := make([]rawHistoryRow, 0)
-	for rows.Next() {
-		var r rawHistoryRow
-		var completed int
-		if err := rows.Scan(&r.histID, &r.itemID, &r.epID, &r.pos, &r.dur, &completed, &r.updatedAt); err != nil {
-			_ = rows.Close()
-			return nil, err
-		}
-		r.completed = completed == 1
-		rawList = append(rawList, r)
-	}
-	rowsErr := rows.Err()
-	// 必须先关闭 rows 释放单连接池中的唯一连接，再执行后续 GetLocalItem / GetLocalEpisode 查询，避免死锁
-	_ = rows.Close()
-	if rowsErr != nil {
-		return nil, rowsErr
-	}
-
 	out := make([]model.ContinueWatchingItem, 0, len(rawList))
 	for _, r := range rawList {
-		item, err := s.GetLocalItem(r.itemID)
+		item, err := s.GetLocalItem(r.ItemID)
 		if err != nil || item == nil {
 			continue
 		}
 		entry := model.ContinueWatchingItem{
-			HistoryID:   r.histID,
+			HistoryID:   r.ID,
 			Item:        *item,
-			EpisodeID:   r.epID,
-			PositionSec: r.pos,
-			DurationSec: r.dur,
-			Completed:   r.completed,
-			UpdatedAt:   r.updatedAt,
+			EpisodeID:   r.EpisodeID,
+			PositionSec: r.PositionSec,
+			DurationSec: r.DurationSec,
+			Completed:   r.Completed == 1,
+			UpdatedAt:   r.UpdatedAt,
 		}
-		if r.dur > 0 {
-			pct := int(r.pos * 100 / r.dur)
+		if r.DurationSec > 0 {
+			pct := int(r.PositionSec * 100 / r.DurationSec)
 			if pct > 100 {
 				pct = 100
 			}
 			entry.ProgressPct = pct
 		}
-		if r.epID != "" {
-			if ep, err := s.GetLocalEpisode(r.epID); err == nil && ep != nil {
+		if r.EpisodeID != "" {
+			if ep, err := s.GetLocalEpisode(r.EpisodeID); err == nil && ep != nil {
 				entry.Season = ep.Season
 				entry.Episode = ep.Episode
 				entry.EpisodeTitle = ep.EpisodeTitle
@@ -950,14 +890,12 @@ func (s *Store) ListContinueWatching(limit int) ([]model.ContinueWatchingItem, e
 
 // DeleteWatchHistory 删除单条观看记录。
 func (s *Store) DeleteWatchHistory(historyID string) error {
-	_, err := s.db.Exec(`DELETE FROM watch_history WHERE id = ?`, historyID)
-	return err
+	return s.q.DeleteWatchHistory(context.Background(), historyID)
 }
 
 // ClearWatchHistory 清空全部观看记录。
 func (s *Store) ClearWatchHistory() error {
-	_, err := s.db.Exec(`DELETE FROM watch_history`)
-	return err
+	return s.q.ClearWatchHistoryAll(context.Background())
 }
 
 // ClearWatchHistoryBySource 清空指定播放源的本地观看记录（sourceID 为空时清空全部）。
@@ -965,43 +903,44 @@ func (s *Store) ClearWatchHistoryBySource(sourceID string) error {
 	if strings.TrimSpace(sourceID) == "" {
 		return s.ClearWatchHistory()
 	}
-	_, err := s.db.Exec(`DELETE FROM watch_history WHERE source_id = ?`, sourceID)
-	return err
+	return s.q.ClearWatchHistoryBySource(context.Background(), sourceID)
 }
 
 // ToggleFavorite 切换收藏状态并返回切换后的结果。
 func (s *Store) ToggleFavorite(sourceID, itemID string) (bool, error) {
-	var exists int
-	err := s.db.QueryRow(`SELECT COUNT(1) FROM favorites WHERE source_id = ? AND item_id = ?`, sourceID, itemID).Scan(&exists)
+	ctx := context.Background()
+	cnt, err := s.q.CountFavorite(ctx, dbgen.CountFavoriteParams{SourceID: sourceID, ItemID: itemID})
 	if err != nil {
 		return false, err
 	}
-	if exists > 0 {
-		_, err = s.db.Exec(`DELETE FROM favorites WHERE source_id = ? AND item_id = ?`, sourceID, itemID)
+	if cnt > 0 {
+		err = s.q.DeleteFavorite(ctx, dbgen.DeleteFavoriteParams{SourceID: sourceID, ItemID: itemID})
 		return false, err
 	}
-	_, err = s.db.Exec(`
-		INSERT INTO favorites (id, source_id, item_id, created_at) VALUES (?, ?, ?, ?)
-	`, sourceID+":"+itemID, sourceID, itemID, time.Now().UnixMilli())
+	err = s.q.InsertFavorite(ctx, dbgen.InsertFavoriteParams{
+		ID:        sourceID + ":" + itemID,
+		SourceID:  sourceID,
+		ItemID:    itemID,
+		CreatedAt: time.Now().UnixMilli(),
+	})
 	return true, err
 }
 
 // ListFavorites 返回全部本地收藏记录（用于配置备份导出）。
 func (s *Store) ListFavorites() ([]model.FavoriteRecord, error) {
-	rows, err := s.db.Query(`SELECT source_id, item_id, created_at FROM favorites ORDER BY created_at DESC`)
+	rows, err := s.q.ListFavorites(context.Background())
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	out := make([]model.FavoriteRecord, 0)
-	for rows.Next() {
-		var r model.FavoriteRecord
-		if err := rows.Scan(&r.SourceID, &r.ItemID, &r.CreatedAt); err != nil {
-			return nil, err
-		}
-		out = append(out, r)
+	out := make([]model.FavoriteRecord, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, model.FavoriteRecord{
+			SourceID:  r.SourceID,
+			ItemID:    r.ItemID,
+			CreatedAt: r.CreatedAt,
+		})
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
 // UpsertFavorite 幂等写入一条收藏记录（用于配置备份导入）。
@@ -1009,19 +948,18 @@ func (s *Store) UpsertFavorite(sourceID, itemID string, createdAt int64) error {
 	if createdAt <= 0 {
 		createdAt = time.Now().UnixMilli()
 	}
-	_, err := s.db.Exec(`
-		INSERT INTO favorites (id, source_id, item_id, created_at)
-		VALUES (?, ?, ?, ?)
-		ON CONFLICT(source_id, item_id) DO NOTHING
-	`, sourceID+":"+itemID, sourceID, itemID, createdAt)
-	return err
+	return s.q.UpsertFavorite(context.Background(), dbgen.UpsertFavoriteParams{
+		ID:        sourceID + ":" + itemID,
+		SourceID:  sourceID,
+		ItemID:    itemID,
+		CreatedAt: createdAt,
+	})
 }
 
 // GetSettings 读取全局应用设置。
 func (s *Store) GetSettings() (model.AppSettings, error) {
 	cfg := model.DefaultSettings()
-	var raw string
-	err := s.db.QueryRow(`SELECT value FROM app_kv WHERE key = 'settings'`).Scan(&raw)
+	raw, err := s.q.GetAppKV(context.Background(), "settings")
 	if errors.Is(err, sql.ErrNoRows) {
 		return cfg, nil
 	}
@@ -1038,9 +976,9 @@ func (s *Store) SaveSettings(cfg model.AppSettings) error {
 	if err != nil {
 		return err
 	}
-	_, err = s.db.Exec(`
-		INSERT INTO app_kv (key, value, updated_at) VALUES ('settings', ?, ?)
-		ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
-	`, string(raw), time.Now().UnixMilli())
-	return err
+	return s.q.UpsertAppKV(context.Background(), dbgen.UpsertAppKVParams{
+		Key:       "settings",
+		Value:     string(raw),
+		UpdatedAt: time.Now().UnixMilli(),
+	})
 }
