@@ -4,6 +4,7 @@ import { useEventListener, useIntervalFn, useTimeoutFn } from '@vueuse/core'
 import { NButton, NDropdown, NIcon, NInput, NPopover, NSlider, NSwitch, useMessage } from 'naive-ui'
 import {
   ArrowBackOutline,
+  BookmarksOutline,
   CameraOutline,
   ChatbubbleEllipses,
   ChatbubbleEllipsesOutline,
@@ -124,6 +125,7 @@ const state = ref<PlayerPlaybackState>({
 const uiVisible = ref(true)
 const showStats = ref(false)
 const showQualityPanel = ref(false)
+const showChapterPanel = ref(false)
 const showSubPanel = ref(false)
 const showDanmakuPanel = ref(false)
 const showEpisodeDrawer = ref(false)
@@ -315,6 +317,28 @@ const hoverPreviewLabel = computed(() => {
   }
   return text
 })
+
+// 当前播放时间点命中的章节下标（用于章节列表高亮）
+const currentChapterIndex = computed(() => {
+  const chs = state.value.chapters || []
+  if (chs.length === 0) return -1
+  const pos = state.value.positionSec
+  for (let i = chs.length - 1; i >= 0; i--) {
+    if (pos + 0.25 >= chs[i].time) {
+      return i
+    }
+  }
+  return 0
+})
+
+async function handleJumpChapter(timeSec: number, title: string, idx: number) {
+  showChapterPanel.value = false
+  const target = Math.max(0, timeSec)
+  state.value.positionSec = target
+  await Backend.playerSeek(target).catch(() => {})
+  const label = title?.trim() || `第 ${idx + 1} 章`
+  showToast(`跳转章节：${label} (${formatClock(target)})`, 1400)
+}
 
 // 当前播放集的多版本列表（同季同集不同清晰度/字幕组）
 const currentVersions = computed<EpisodeItem[]>(() => {
@@ -833,7 +857,7 @@ async function handleDanmakuOffsetChange(delta: number) {
 }
 
 function onStageWheel(e: WheelEvent) {
-  if (showEpisodeDrawer.value || showQualityPanel.value || showSubPanel.value || showDanmakuPanel.value) return
+  if (showEpisodeDrawer.value || showQualityPanel.value || showChapterPanel.value || showSubPanel.value || showDanmakuPanel.value) return
   if (Math.abs(e.deltaY) < 4) return
   const step = e.deltaY < 0 ? 5 : -5
   const nextVol = Math.min(150, Math.max(0, state.value.volume + step))
@@ -1000,6 +1024,8 @@ function handleKeydown(e: KeyboardEvent) {
     e.preventDefault()
     if (showQualityPanel.value) {
       showQualityPanel.value = false
+    } else if (showChapterPanel.value) {
+      showChapterPanel.value = false
     } else if (showSubPanel.value) {
       showSubPanel.value = false
     } else if (showDanmakuPanel.value) {
@@ -1185,7 +1211,7 @@ onBeforeUnmount(() => {
     <header
       class="player-top-bar"
       :class="{
-        visible: uiVisible || state.paused || showEpisodeDrawer || showQualityPanel || showSubPanel || showDanmakuPanel,
+        visible: uiVisible || state.paused || showEpisodeDrawer || showQualityPanel || showChapterPanel || showSubPanel || showDanmakuPanel,
         'mac-safe': immersiveWindow,
         'win-safe': windowsImmersive,
       }"
@@ -1298,7 +1324,7 @@ onBeforeUnmount(() => {
     <!-- 底部毛玻璃现代影院控制栏 -->
     <footer
       class="player-bottom-bar"
-      :class="{ visible: uiVisible || state.paused || showEpisodeDrawer || showQualityPanel || showSubPanel || showDanmakuPanel }"
+      :class="{ visible: uiVisible || state.paused || showEpisodeDrawer || showQualityPanel || showChapterPanel || showSubPanel || showDanmakuPanel }"
       @mouseenter="hoveringControls = true"
       @mouseleave="hoveringControls = false"
     >
@@ -1550,6 +1576,44 @@ onBeforeUnmount(() => {
               <span>{{ state.speed }}x</span>
             </button>
           </NDropdown>
+
+          <NPopover
+            v-if="state.chapters.length > 0"
+            v-model:show="showChapterPanel"
+            trigger="click"
+            placement="top-end"
+            raw
+            :show-arrow="false"
+          >
+            <template #trigger>
+              <button type="button" class="ctrl-pill-btn" :title="`章节列表（共 ${state.chapters.length} 章）`">
+                <NIcon :size="14"><BookmarksOutline /></NIcon>
+                <span class="btn-label">章节</span>
+              </button>
+            </template>
+
+            <div class="quality-popover chapter-popover">
+              <div class="chapter-head">
+                <span class="qp-head" style="border: none; padding: 0">章节</span>
+                <span class="chapter-count">共 {{ state.chapters.length }} 章</span>
+              </div>
+              <div class="chapter-list">
+                <button
+                  v-for="(ch, idx) in state.chapters"
+                  :key="idx + ':' + ch.time"
+                  type="button"
+                  class="chapter-item-btn"
+                  :class="{ active: idx === currentChapterIndex }"
+                  :title="ch.title || `第 ${idx + 1} 章`"
+                  @click="handleJumpChapter(ch.time, ch.title, idx)"
+                >
+                  <span class="chapter-idx">{{ String(idx + 1).padStart(2, '0') }}</span>
+                  <span class="chapter-title">{{ ch.title || `第 ${idx + 1} 章` }}</span>
+                  <span class="chapter-time">{{ formatClock(ch.time) }}</span>
+                </button>
+              </div>
+            </div>
+          </NPopover>
 
           <NDropdown trigger="click" placement="top" :options="audioOptions" @select="handleSelectAudio">
             <button type="button" class="ctrl-pill-btn" title="音轨切换">
@@ -2697,6 +2761,91 @@ onBeforeUnmount(() => {
 
 .danmaku-popover {
   width: min(380px, calc(100vw - 36px));
+}
+
+.chapter-popover {
+  width: min(320px, calc(100vw - 36px));
+}
+
+.chapter-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: 6px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.chapter-count {
+  font-size: 11px;
+  color: #94a3b8;
+}
+
+.chapter-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 280px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.chapter-item-btn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 7px 8px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: #cbd5e1;
+  font-size: 12px;
+  line-height: 1.4;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.chapter-item-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: #ffffff;
+}
+
+.chapter-item-btn.active {
+  background: rgba(79, 70, 229, 0.35);
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.chapter-idx {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: #94a3b8;
+  font-variant-numeric: tabular-nums;
+}
+
+.chapter-item-btn.active .chapter-idx {
+  color: #c7d2fe;
+}
+
+.chapter-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chapter-time {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: #94a3b8;
+  font-variant-numeric: tabular-nums;
+}
+
+.chapter-item-btn.active .chapter-time {
+  color: #e0e7ff;
 }
 
 /* 弹幕搜索按番剧分组列表（块级流，避免 Windows WebView2 压扁行高） */
