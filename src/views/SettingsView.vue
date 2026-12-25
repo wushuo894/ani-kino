@@ -13,6 +13,9 @@ import {
   useMessage,
 } from 'naive-ui'
 import {
+  AddOutline,
+  ArrowDownOutline,
+  ArrowUpOutline,
   CheckmarkCircleOutline,
   CloudDownloadOutline,
   ColorPaletteOutline,
@@ -30,7 +33,14 @@ import {
   TrashOutline,
 } from '@vicons/ionicons5'
 import { useTheme, type ThemeMode } from '../composables/useTheme'
-import { App, type AppSettings, type ImageCacheStats, type PlayerPreset, type PlayerRuntimeStatus } from '../mygo'
+import {
+  App,
+  type AppSettings,
+  type DanmakuAPISource,
+  type ImageCacheStats,
+  type PlayerPreset,
+  type PlayerRuntimeStatus,
+} from '../mygo'
 import { formatFileSize } from '../utils/externalPlayer'
 
 type SettingGroup = 'appearance' | 'engine' | 'playback' | 'system' | 'about'
@@ -86,6 +96,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   skipIntroEnabled: true,
   danmakuEnabled: true,
   danmakuApiEnabled: false,
+  danmakuApiSources: [],
   danmakuApiUrl: '',
   danmakuApiKey: '',
   danmakuOpacity: 80,
@@ -138,7 +149,7 @@ const appVersion = ref('0.1.0')
 const saving = ref(false)
 const clearingCache = ref(false)
 const clearingAssets = ref(false)
-const testingDanmakuApi = ref(false)
+const testingDanmakuId = ref('')
 let pollTimer: ReturnType<typeof setInterval> | null = null
 
 const navGroups: { id: SettingGroup; label: string; icon: any }[] = [
@@ -348,19 +359,58 @@ async function startDownloadAssets() {
   }
 }
 
-async function handleTestDanmakuApi() {
-  if (!settings.value.danmakuApiUrl?.trim()) {
+function addDanmakuSource() {
+  if (!Array.isArray(settings.value.danmakuApiSources)) {
+    settings.value.danmakuApiSources = []
+  }
+  const idx = settings.value.danmakuApiSources.length + 1
+  settings.value.danmakuApiSources.push({
+    id: `dm-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    name: `弹幕源 ${idx}`,
+    url: '',
+    apiKey: '',
+    enabled: true,
+  })
+}
+
+function moveDanmakuSource(index: number, delta: number) {
+  const list = settings.value.danmakuApiSources
+  if (!list) return
+  const target = index + delta
+  if (target < 0 || target >= list.length) return
+  const [item] = list.splice(index, 1)
+  list.splice(target, 0, item)
+}
+
+function confirmRemoveDanmakuSource(index: number) {
+  const src = settings.value.danmakuApiSources?.[index]
+  if (!src) return
+  dialog.warning({
+    title: '删除弹幕源',
+    content: `确定删除在线弹幕源「${src.name || src.url || '未命名'}」？`,
+    positiveText: '删除',
+    negativeText: '取消',
+    onPositiveClick: () => {
+      settings.value.danmakuApiSources?.splice(index, 1)
+    },
+  })
+}
+
+async function handleTestDanmakuSource(src: DanmakuAPISource) {
+  if (!src.url?.trim()) {
     message.warning('请先填写弹幕 API 地址')
     return
   }
-  testingDanmakuApi.value = true
+  testingDanmakuId.value = src.id
   try {
-    await App.testDanmakuAPI(settings.value.danmakuApiUrl.trim(), settings.value.danmakuApiKey || '')
-    message.success('弹幕 API 连接正常')
+    await App.testDanmakuAPI(src.url.trim(), src.apiKey || '')
+    message.success(`「${src.name || '弹幕源'}」连接正常`)
   } catch (err) {
     message.error(String(err))
   } finally {
-    testingDanmakuApi.value = false
+    if (testingDanmakuId.value === src.id) {
+      testingDanmakuId.value = ''
+    }
   }
 }
 
@@ -943,41 +993,92 @@ onBeforeUnmount(() => {
               </div>
 
               <template v-if="settings.danmakuApiEnabled">
-                <div class="setting-row">
-                  <div class="row-text">
-                    <div class="row-title">弹幕 API 地址</div>
-                    <div class="row-sub">填写弹弹Play 兼容服务基础地址（如 https://api.dandanplay.net 或自建地址）</div>
-                  </div>
-                  <div class="row-control wide">
-                    <NInput
-                      v-model:value="settings.danmakuApiUrl"
-                      size="small"
-                      placeholder="https://danmaku.example.com"
-                    />
-                    <NButton
-                      size="small"
-                      secondary
-                      :loading="testingDanmakuApi"
-                      @click="handleTestDanmakuApi"
-                    >
-                      测试
+                <div class="dm-sources-section">
+                  <div class="dm-sources-head">
+                    <span class="dm-sources-tip">按列表顺序依次匹配，首个命中即加载（兼容弹弹Play v2 / 自建 danmaku-api）</span>
+                    <NButton size="small" secondary @click="addDanmakuSource">
+                      <template #icon>
+                        <NIcon><AddOutline /></NIcon>
+                      </template>
+                      添加弹幕源
                     </NButton>
                   </div>
-                </div>
 
-                <div class="setting-row">
-                  <div class="row-text">
-                    <div class="row-title">API 密钥 / Token</div>
-                    <div class="row-sub">若弹幕服务需要鉴权则填写，公开服务可留空</div>
+                  <div v-if="!settings.danmakuApiSources?.length" class="dm-empty">
+                    尚未添加在线弹幕源，点击右上角「添加弹幕源」配置多个接口地址。
                   </div>
-                  <div class="row-control wide">
-                    <NInput
-                      v-model:value="settings.danmakuApiKey"
-                      type="password"
-                      show-password-on="click"
-                      size="small"
-                      placeholder="可选"
-                    />
+
+                  <div v-else class="dm-source-list">
+                    <div
+                      v-for="(src, idx) in settings.danmakuApiSources"
+                      :key="src.id"
+                      class="dm-source-card"
+                      :class="{ disabled: !src.enabled }"
+                    >
+                      <div class="dm-card-top">
+                        <div class="dm-card-left">
+                          <NSwitch v-model:value="src.enabled" size="small" />
+                          <NInput
+                            v-model:value="src.name"
+                            size="small"
+                            placeholder="源名称"
+                            style="width: 140px"
+                          />
+                        </div>
+                        <div class="dm-card-actions">
+                          <NButton
+                            size="tiny"
+                            secondary
+                            :loading="testingDanmakuId === src.id"
+                            @click="handleTestDanmakuSource(src)"
+                          >
+                            测试
+                          </NButton>
+                          <button
+                            type="button"
+                            class="dm-icon-btn"
+                            title="上移优先级"
+                            :disabled="idx === 0"
+                            @click="moveDanmakuSource(idx, -1)"
+                          >
+                            <NIcon :size="13"><ArrowUpOutline /></NIcon>
+                          </button>
+                          <button
+                            type="button"
+                            class="dm-icon-btn"
+                            title="下移优先级"
+                            :disabled="idx === settings.danmakuApiSources.length - 1"
+                            @click="moveDanmakuSource(idx, 1)"
+                          >
+                            <NIcon :size="13"><ArrowDownOutline /></NIcon>
+                          </button>
+                          <button
+                            type="button"
+                            class="dm-icon-btn danger"
+                            title="删除此弹幕源"
+                            @click="confirmRemoveDanmakuSource(idx)"
+                          >
+                            <NIcon :size="13"><TrashOutline /></NIcon>
+                          </button>
+                        </div>
+                      </div>
+
+                      <div class="dm-card-fields">
+                        <NInput
+                          v-model:value="src.url"
+                          size="small"
+                          placeholder="API 地址，如 https://danmaku.example.com"
+                        />
+                        <NInput
+                          v-model:value="src.apiKey"
+                          type="password"
+                          show-password-on="click"
+                          size="small"
+                          placeholder="API 密钥 / Token（可选）"
+                          style="width: 210px; flex-shrink: 0"
+                        />
+                      </div>
+                    </div>
                   </div>
                 </div>
               </template>
@@ -1711,5 +1812,109 @@ onBeforeUnmount(() => {
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: 12px;
   color: var(--ink-primary);
+}
+
+.dm-sources-section {
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.dm-sources-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.dm-sources-tip {
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.dm-empty {
+  padding: 16px;
+  border-radius: 10px;
+  background: var(--bg-nav-hover);
+  border: 1px dashed var(--border-subtle);
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--ink-muted);
+}
+
+.dm-source-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.dm-source-card {
+  padding: 12px 14px;
+  border-radius: 11px;
+  background: var(--bg-nav-hover);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.dm-source-card.disabled {
+  opacity: 0.62;
+}
+
+.dm-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.dm-card-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.dm-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.dm-icon-btn {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  border: 1px solid var(--border-subtle);
+  background: transparent;
+  color: var(--ink-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.dm-icon-btn:hover:not(:disabled) {
+  color: var(--ink-primary);
+  background: rgba(128, 128, 148, 0.14);
+}
+
+.dm-icon-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.dm-icon-btn.danger:hover:not(:disabled) {
+  color: #f87171;
+  border-color: rgba(239, 68, 68, 0.35);
+  background: rgba(239, 68, 68, 0.1);
+}
+
+.dm-card-fields {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 </style>

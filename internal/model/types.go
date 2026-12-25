@@ -155,6 +155,15 @@ type WatchHistoryItem struct {
 	UpdatedAt    int64   `json:"updatedAt"`
 }
 
+// DanmakuAPISource 单个在线弹幕 API 源配置（兼容弹弹Play v2 / 自建 danmaku-api）。
+type DanmakuAPISource struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	URL     string `json:"url"`
+	APIKey  string `json:"apiKey,omitempty"`
+	Enabled bool   `json:"enabled"`
+}
+
 // AppSettings 全局应用与播放器设置。
 type AppSettings struct {
 	Theme                string  `json:"theme"`                // system | dark | light
@@ -192,10 +201,11 @@ type AppSettings struct {
 	SubUseMargins        bool    `json:"subUseMargins"`        // 字幕优先显示在黑边区域
 	AutoPlayNext         bool    `json:"autoPlayNext"`         // 播完自动连播下一集
 	SkipIntroEnabled     bool    `json:"skipIntroEnabled"`     // 自动/提示跳过 OP/ED
-	DanmakuEnabled       bool    `json:"danmakuEnabled"`       // 是否启用弹幕叠加
-	DanmakuAPIEnabled    bool    `json:"danmakuApiEnabled"`    // 是否启用在线弹幕 API
-	DanmakuAPIURL        string  `json:"danmakuApiUrl"`        // 在线弹幕 API 基础地址（兼容弹弹Play / 自建 danmaku-api）
-	DanmakuAPIKey        string  `json:"danmakuApiKey"`        // 在线弹幕 API 密钥 / Token（可选）
+	DanmakuEnabled       bool               `json:"danmakuEnabled"`       // 是否启用弹幕叠加
+	DanmakuAPIEnabled    bool               `json:"danmakuApiEnabled"`    // 是否启用在线弹幕 API
+	DanmakuAPISources    []DanmakuAPISource `json:"danmakuApiSources"`    // 多个在线弹幕 API 源（按顺序优先匹配）
+	DanmakuAPIURL        string             `json:"danmakuApiUrl"`        // 兼容旧版单源地址
+	DanmakuAPIKey        string             `json:"danmakuApiKey"`        // 兼容旧版单源密钥
 	DanmakuOpacity       int     `json:"danmakuOpacity"`       // 弹幕不透明度（20-100）
 	DanmakuFontSize      int     `json:"danmakuFontSize"`      // 弹幕字号（24-60）
 	ScreenshotDir        string  `json:"screenshotDir"`        // 截图保存目录（留空默认桌面）
@@ -243,6 +253,7 @@ func DefaultSettings() AppSettings {
 		SkipIntroEnabled:     true,
 		DanmakuEnabled:       true,
 		DanmakuAPIEnabled:    false,
+		DanmakuAPISources:    []DanmakuAPISource{},
 		DanmakuAPIURL:        "",
 		DanmakuAPIKey:        "",
 		DanmakuOpacity:       80,

@@ -890,31 +890,36 @@ func (a *App) PlayEpisode(sourceID, itemID, episodeID, presetID string) error {
 		// 开播成功即记录一条本机观看记录，避免用户中途直接关闭程序时遗漏记录
 		_ = a.store.UpsertWatchHistory(makeHistorySnapshot(startSec, ep.DurationSec, false))
 
-		// 若无本地弹幕且已开启在线弹幕 API，在后台异步拉取并动态挂载到副字幕轨，绝不阻塞首帧出画
-		if cfg.DanmakuEnabled && danmakuASS == "" && cfg.DanmakuAPIEnabled && strings.TrimSpace(cfg.DanmakuAPIURL) != "" {
-			query := danmaku.FetchQuery{
-				Title:        item.Title,
-				Season:       ep.Season,
-				Episode:      ep.Episode,
-				EpisodeTitle: ep.EpisodeTitle,
-				FileName:     filepath.Base(ep.FilePath),
-				MediaType:    item.MediaType,
-			}
-			epIDCopy := ep.ID
-			apiURL := cfg.DanmakuAPIURL
-			apiKey := cfg.DanmakuAPIKey
-			dmOpts := danmaku.Options{
-				FontSize: cfg.DanmakuFontSize,
-				Opacity:  cfg.DanmakuOpacity,
-			}
-			go func() {
-				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-				defer cancel()
-				cli := danmaku.NewClient(apiURL, apiKey)
-				if assPath, cnt, err := cli.FetchToASSFile(ctx, query, dmDir, dmOpts); err == nil && assPath != "" {
-					_ = a.player.AttachDanmakuASSForEpisode(epIDCopy, assPath, cnt, true)
+		// 若无本地弹幕且已开启在线弹幕 API，在后台按顺序尝试所有已启用弹幕源并动态挂载到副字幕轨，绝不阻塞首帧出画
+		if cfg.DanmakuEnabled && danmakuASS == "" && cfg.DanmakuAPIEnabled {
+			apiSources := collectEnabledDanmakuSources(cfg)
+			if len(apiSources) > 0 {
+				query := danmaku.FetchQuery{
+					Title:        item.Title,
+					Season:       ep.Season,
+					Episode:      ep.Episode,
+					EpisodeTitle: ep.EpisodeTitle,
+					FileName:     filepath.Base(ep.FilePath),
+					MediaType:    item.MediaType,
 				}
-			}()
+				epIDCopy := ep.ID
+				dmOpts := danmaku.Options{
+					FontSize: cfg.DanmakuFontSize,
+					Opacity:  cfg.DanmakuOpacity,
+				}
+				go func() {
+					for _, src := range apiSources {
+						ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+						cli := danmaku.NewClient(src.URL, src.APIKey)
+						assPath, cnt, err := cli.FetchToASSFile(ctx, query, dmDir, dmOpts)
+						cancel()
+						if err == nil && assPath != "" && cnt > 0 {
+							_ = a.player.AttachDanmakuASSForEpisode(epIDCopy, assPath, cnt, true)
+							return
+						}
+					}
+				}()
+			}
 		}
 	}
 	return playErr
@@ -1126,9 +1131,43 @@ func (a *App) OpenExternalURL(targetURL string) error {
 
 // ---- 全局设置与工具 ----
 
-// GetSettings 获取全局应用与播放器设置。
+// GetSettings 获取全局应用与播放器设置（自动将旧版单条弹幕 API 迁移至多源列表）。
 func (a *App) GetSettings() (model.AppSettings, error) {
-	return a.store.GetSettings()
+	cfg, err := a.store.GetSettings()
+	if err != nil {
+		return cfg, err
+	}
+	if len(cfg.DanmakuAPISources) == 0 && strings.TrimSpace(cfg.DanmakuAPIURL) != "" {
+		cfg.DanmakuAPISources = []model.DanmakuAPISource{
+			{
+				ID:      "legacy-default",
+				Name:    "默认弹幕源",
+				URL:     strings.TrimSpace(cfg.DanmakuAPIURL),
+				APIKey:  cfg.DanmakuAPIKey,
+				Enabled: true,
+			},
+		}
+	}
+	return cfg, nil
+}
+
+func collectEnabledDanmakuSources(cfg model.AppSettings) []model.DanmakuAPISource {
+	out := make([]model.DanmakuAPISource, 0, len(cfg.DanmakuAPISources)+1)
+	for _, s := range cfg.DanmakuAPISources {
+		if s.Enabled && strings.TrimSpace(s.URL) != "" {
+			out = append(out, s)
+		}
+	}
+	if len(out) == 0 && strings.TrimSpace(cfg.DanmakuAPIURL) != "" {
+		out = append(out, model.DanmakuAPISource{
+			ID:      "legacy-default",
+			Name:    "默认弹幕源",
+			URL:     strings.TrimSpace(cfg.DanmakuAPIURL),
+			APIKey:  cfg.DanmakuAPIKey,
+			Enabled: true,
+		})
+	}
+	return out
 }
 
 // SaveSettings 保存全局应用与播放器设置。

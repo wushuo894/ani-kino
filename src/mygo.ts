@@ -88,9 +88,11 @@ export interface AppSettings {
   danmakuEnabled: boolean;
   /** 是否启用在线弹幕 API */
   danmakuApiEnabled: boolean;
-  /** 在线弹幕 API 基础地址（兼容弹弹Play / 自建 danmaku-api） */
+  /** 多个在线弹幕 API 源（按顺序优先匹配） */
+  danmakuApiSources: DanmakuAPISource[];
+  /** 兼容旧版单源地址 */
   danmakuApiUrl: string;
-  /** 在线弹幕 API 密钥 / Token（可选） */
+  /** 兼容旧版单源密钥 */
   danmakuApiKey: string;
   /** 弹幕不透明度（20-100） */
   danmakuOpacity: number;
@@ -119,6 +121,15 @@ export interface ContinueWatchingItem {
   progressPct: number;
   completed: boolean;
   updatedAt: number;
+}
+
+/** DanmakuAPISource 单个在线弹幕 API 源配置（兼容弹弹Play v2 / 自建 danmaku-api）。 */
+export interface DanmakuAPISource {
+  id: string;
+  name: string;
+  url: string;
+  apiKey?: string;
+  enabled: boolean;
 }
 
 /** EpisodeItem 单集（或电影正片）详情。 */
@@ -448,7 +459,7 @@ export const App = {
   getPlayerStatus: bind<[], PlayerRuntimeStatus>("App.GetPlayerStatus", () => []),
   /** GetScanProgress 获取指定播放源的扫描进度。 */
   getScanProgress: bind<[string], ScanProgress>("App.GetScanProgress", (sourceID: string) => [sourceID]),
-  /** GetSettings 获取全局应用与播放器设置。 */
+  /** GetSettings 获取全局应用与播放器设置（自动将旧版单条弹幕 API 迁移至多源列表）。 */
   getSettings: bind<[], AppSettings>("App.GetSettings", () => []),
   /** GetStreamBaseURL 返回当前本地回环流媒体与图片缓存服务根地址，供前端持久化缓存重映射图片端口。 */
   getStreamBaseURL: bind<[], string>("App.GetStreamBaseURL", () => []),
