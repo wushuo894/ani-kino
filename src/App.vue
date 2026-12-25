@@ -867,7 +867,7 @@ onBeforeUnmount(() => {
 
 <template>
   <NConfigProvider :theme="naiveTheme" :theme-overrides="naiveThemeOverrides" :locale="zhCN" :date-locale="dateZhCN">
-    <NMessageProvider>
+    <NMessageProvider :container-style="{ top: '66px' }">
       <NDialogProvider>
         <div
           class="app-shell"

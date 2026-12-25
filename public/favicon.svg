@@ -1,4 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" shape-rendering="crispEdges">
+  <g transform="translate(512 512) scale(0.86) translate(-512 -524)">
   <rect x="260" y="236" width="72" height="36" fill="#FFFFFF"/>
   <rect x="692" y="236" width="72" height="36" fill="#FFFFFF"/>
   <rect x="224" y="272" width="144" height="36" fill="#FFFFFF"/>
@@ -54,4 +55,12 @@
   <rect x="260" y="704" width="504" height="36" fill="#FFFFFF"/>
   <rect x="296" y="740" width="432" height="36" fill="#FFFFFF"/>
   <rect x="368" y="776" width="288" height="36" fill="#FFFFFF"/>
+  <!-- 第 2 版阶梯微垂像素胡须 -->
+  <rect x="80" y="596" width="72" height="24" fill="#FFFFFF"/>
+  <rect x="116" y="668" width="36" height="24" fill="#FFFFFF"/>
+  <rect x="80" y="684" width="44" height="24" fill="#FFFFFF"/>
+  <rect x="872" y="596" width="72" height="24" fill="#FFFFFF"/>
+  <rect x="872" y="668" width="36" height="24" fill="#FFFFFF"/>
+  <rect x="900" y="684" width="44" height="24" fill="#FFFFFF"/>
+  </g>
 </svg>
