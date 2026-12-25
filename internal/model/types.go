@@ -85,6 +85,13 @@ type SubtitleTrack struct {
 	URL      string `json:"url"`
 }
 
+// EpisodeMarker 描述单集片头/片尾跳过时间段（来自 Plex Marker 或 Emby/Jellyfin Intro Skipper）。
+type EpisodeMarker struct {
+	Type     string  `json:"type"`     // intro | credits
+	StartSec float64 `json:"startSec"` // 起始秒数
+	EndSec   float64 `json:"endSec"`   // 结束秒数
+}
+
 // EpisodeItem 单集（或电影正片）详情。
 type EpisodeItem struct {
 	ID           string          `json:"id"`
@@ -106,10 +113,29 @@ type EpisodeItem struct {
 	VersionLabel string          `json:"versionLabel"`
 	DanmakuPath  string          `json:"danmakuPath"`
 	Subtitles    []SubtitleTrack `json:"subtitles"`
+	Markers      []EpisodeMarker `json:"markers,omitempty"`
 	Played       bool            `json:"played"`
 	PositionSec  float64         `json:"positionSec"`
 	DurationSec  float64         `json:"durationSec"`
 	LastModify   int64           `json:"lastModify"`
+}
+
+// PlexPINInfo 表示 Plex 官方网页 PIN 授权会话。
+type PlexPINInfo struct {
+	ID      int64  `json:"id"`
+	Code    string `json:"code"`
+	AuthURL string `json:"authUrl"`
+	Token   string `json:"token,omitempty"`
+}
+
+// DanmakuSearchEpisode 表示弹幕 API 搜索返回的单个可匹配分集。
+type DanmakuSearchEpisode struct {
+	SourceName   string `json:"sourceName"`
+	SourceURL    string `json:"sourceUrl"`
+	APIKey       string `json:"apiKey,omitempty"`
+	AnimeTitle   string `json:"animeTitle"`
+	EpisodeID    int64  `json:"episodeId"`
+	EpisodeTitle string `json:"episodeTitle"`
 }
 
 // ContinueWatchingItem 首页继续观看与观看历史列表项。

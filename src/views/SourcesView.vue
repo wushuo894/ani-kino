@@ -42,6 +42,9 @@ const saving = ref(false)
 const testing = ref(false)
 const authMode = ref<'password' | 'apikey'>('password')
 const showAdvanced = ref(false)
+const plexPinCode = ref('')
+const plexPinPolling = ref(false)
+let plexPinTimer: ReturnType<typeof setInterval> | null = null
 const scanMap = reactive<Record<string, ScanProgress>>({})
 let pollTimer: ReturnType<typeof setInterval> | null = null
 
@@ -121,6 +124,46 @@ async function addLocalDir() {
 
 function removeLocalDir(idx: number) {
   form.value.localPaths.splice(idx, 1)
+}
+
+function stopPlexPinPoll() {
+  if (plexPinTimer) {
+    clearInterval(plexPinTimer)
+    plexPinTimer = null
+  }
+  plexPinPolling.value = false
+  plexPinCode.value = ''
+}
+
+async function handleStartPlexPin() {
+  stopPlexPinPoll()
+  plexPinPolling.value = true
+  try {
+    const info = await App.plexRequestPIN()
+    plexPinCode.value = info.code
+    message.info(`已在浏览器打开 Plex 授权页（PIN：${info.code}），完成后将自动填入 Token`)
+    let attempts = 0
+    plexPinTimer = setInterval(async () => {
+      attempts++
+      if (attempts > 45 || !showModal.value) {
+        stopPlexPinPoll()
+        return
+      }
+      try {
+        const token = await App.plexPollPIN(info.id, info.code)
+        if (token) {
+          form.value.token = token
+          stopPlexPinPoll()
+          message.success('已成功获取 Plex Token')
+        }
+      } catch {
+        // 忽略单次轮询网络抖动
+      }
+    }, 2500)
+  } catch (err: any) {
+    stopPlexPinPoll()
+    message.error(err?.message || '发起 Plex PIN 授权失败')
+  }
 }
 
 async function handleTestConnection() {
@@ -430,14 +473,20 @@ defineExpose({ openCreate })
               </div>
             </div>
 
-            <!-- 3B. Plex Token 认证 -->
+            <!-- 3B. Plex Token 认证（支持一键网页 PIN 授权） -->
             <div v-else-if="form.type === 'plex'" class="field-group">
-              <label class="field-label">Plex Token（X-Plex-Token）</label>
+              <div class="auth-head">
+                <label class="field-label" style="margin: 0">Plex Token（X-Plex-Token）</label>
+                <NButton size="tiny" secondary :loading="plexPinPolling" @click="handleStartPlexPin">
+                  {{ plexPinCode ? `等待授权 · ${plexPinCode}` : '网页 PIN 授权获取' }}
+                </NButton>
+              </div>
               <NInput
                 v-model:value="form.token"
                 type="password"
                 show-password-on="click"
-                placeholder="输入 Plex 服务器 X-Plex-Token"
+                placeholder="手动输入或点击右上角通过网页 PIN 自动获取"
+                style="margin-top: 8px"
               />
             </div>
 

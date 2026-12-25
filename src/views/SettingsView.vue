@@ -175,7 +175,7 @@ const shortcuts = [
   { keys: 'i', desc: '呼出实时播放统计浮层（硬解 / 编码 / 分辨率 / 帧率）' },
   { keys: 'z / x', desc: '字幕时间轴延迟微调（±0.1s）' },
   { keys: '← / →', desc: '按自定义步长快退 / 快进（长按 → 临时倍速快进）' },
-  { keys: '↑ / ↓', desc: '调节播放音量大小' },
+  { keys: '↑ / ↓ / 滚轮', desc: '调节播放音量大小（m 键一键静音）' },
 ]
 
 interface LangPreset {
@@ -1263,6 +1263,16 @@ onBeforeUnmount(() => {
           <div class="sub-heading">运行环境</div>
           <div class="group-box">
             <div class="setting-row compact">
+              <span class="row-title">项目地址</span>
+              <button
+                type="button"
+                class="about-link-btn"
+                @click="App.openExternalURL('https://github.com/wushuo894/ani-kino')"
+              >
+                https://github.com/wushuo894/ani-kino
+              </button>
+            </div>
+            <div class="setting-row compact">
               <span class="row-title">应用版本</span>
               <span class="about-val">v{{ appVersion }}</span>
             </div>
@@ -1823,6 +1833,20 @@ onBeforeUnmount(() => {
   font-size: 12.5px;
   color: var(--ink-secondary);
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+.about-link-btn {
+  border: none;
+  background: transparent;
+  padding: 0;
+  font-size: 12.5px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  color: var(--accent);
+  cursor: pointer;
+}
+
+.about-link-btn:hover {
+  text-decoration: underline;
 }
 
 .sub-heading-row {

@@ -98,6 +98,8 @@ const homeViewKey = computed(() =>
 
 const sources = ref<MediaSource[]>([])
 const items = ref<MediaItem[]>([])
+const remoteSearchItems = ref<MediaItem[]>([])
+let remoteSearchTimer: ReturnType<typeof setTimeout> | null = null
 const continueWatching = ref<ContinueWatchingItem[]>([])
 const watchHistory = ref<ContinueWatchingItem[]>([])
 const homeShelves = ref<MediaShelf[]>([])
@@ -501,6 +503,34 @@ function handleSettingsSaved(cfg: AppSettings) {
   defaultPresetId.value = cfg.qualityPreset
 }
 
+const mergedBrowseItems = computed<MediaItem[]>(() => {
+  const base = activeShelf.value ? shelfItems.value : items.value
+  const kw = searchKeyword.value.trim()
+  if (!kw || remoteSearchItems.value.length === 0) return base
+  const seen = new Set(base.map((i) => `${i.sourceId}:${i.id}`))
+  const extra = remoteSearchItems.value.filter((i) => !seen.has(`${i.sourceId}:${i.id}`))
+  return extra.length > 0 ? [...base, ...extra] : base
+})
+
+watch(searchKeyword, (val) => {
+  if (remoteSearchTimer) clearTimeout(remoteSearchTimer)
+  const kw = val.trim()
+  if (!kw) {
+    remoteSearchItems.value = []
+    return
+  }
+  remoteSearchTimer = setTimeout(async () => {
+    try {
+      const found = await Backend.searchRemoteItems(activeSourceId.value, kw)
+      if (searchKeyword.value.trim() === kw) {
+        remoteSearchItems.value = found || []
+      }
+    } catch {
+      // 忽略单次远端搜索错误，保留本地内存过滤结果
+    }
+  }, 320)
+})
+
 onMounted(bootstrap)
 </script>
 
@@ -609,7 +639,7 @@ onMounted(bootstrap)
               <HomeView
                 v-else
                 :key="homeViewKey"
-                :items="activeShelf ? shelfItems : items"
+                :items="mergedBrowseItems"
                 :continue-watching="continueWatching"
                 :shelves="homeShelves"
                 :is-dark="isDark"

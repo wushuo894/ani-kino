@@ -132,6 +132,16 @@ export interface DanmakuAPISource {
   enabled: boolean;
 }
 
+/** DanmakuSearchEpisode 表示弹幕 API 搜索返回的单个可匹配分集。 */
+export interface DanmakuSearchEpisode {
+  sourceName: string;
+  sourceUrl: string;
+  apiKey?: string;
+  animeTitle: string;
+  episodeId: number;
+  episodeTitle: string;
+}
+
 /** EpisodeItem 单集（或电影正片）详情。 */
 export interface EpisodeItem {
   id: string;
@@ -153,10 +163,21 @@ export interface EpisodeItem {
   versionLabel: string;
   danmakuPath: string;
   subtitles: SubtitleTrack[];
+  markers?: EpisodeMarker[];
   played: boolean;
   positionSec: number;
   durationSec: number;
   lastModify: number;
+}
+
+/** EpisodeMarker 描述单集片头/片尾跳过时间段（来自 Plex Marker 或 Emby/Jellyfin Intro Skipper）。 */
+export interface EpisodeMarker {
+  /** intro | credits */
+  type: string;
+  /** 起始秒数 */
+  startSec: number;
+  /** 结束秒数 */
+  endSec: number;
 }
 
 /** ImageCacheStats 远端图片本地磁盘缓存统计。 */
@@ -337,6 +358,14 @@ export interface PlayerTrack {
   external: boolean;
 }
 
+/** PlexPINInfo 表示 Plex 官方网页 PIN 授权会话。 */
+export interface PlexPINInfo {
+  id: number;
+  code: string;
+  authUrl: string;
+  token?: string;
+}
+
 /** ScanProgress 本地扫描进度快照。 */
 export interface ScanProgress {
   sourceId: string;
@@ -499,14 +528,24 @@ export const App = {
   playEpisode: bind<[string, string, string, string], void>("App.PlayEpisode", (sourceID: string, itemID: string, episodeID: string, presetID: string) => [sourceID, itemID, episodeID, presetID]),
   /** PlayerAddSubDelay 微调字幕时间轴延迟（秒）。 */
   playerAddSubDelay: bind<[number], void>("App.PlayerAddSubDelay", (delta: number) => [delta]),
+  /** PlayerApplyRemoteDanmaku 手动选中指定在线弹幕分集并立即加载叠加。 */
+  playerApplyRemoteDanmaku: bind<[string, string, number], number>("App.PlayerApplyRemoteDanmaku", (sourceURL: string, apiKey: string, episodeID: number) => [sourceURL, apiKey, episodeID]),
+  /** PlayerLoadLocalDanmaku 弹出文件选择器临时挂载本地 XML 弹幕文件并立即叠加显示。 */
+  playerLoadLocalDanmaku: bind<[], number>("App.PlayerLoadLocalDanmaku", () => []),
+  /** PlayerLoadLocalSubtitle 弹出文件选择器临时挂载本地外挂字幕文件（.ass/.srt/.vtt/.sup）。 */
+  playerLoadLocalSubtitle: bind<[], string>("App.PlayerLoadLocalSubtitle", () => []),
   /** PlayerScreenshot 对当前播放画面一键截图并按设置目录与格式保存，返回保存路径。 */
   playerScreenshot: bind<[], string>("App.PlayerScreenshot", () => []),
+  /** PlayerSearchDanmaku 聚合所有已启用的在线弹幕源按关键词搜索番剧与分集列表。 */
+  playerSearchDanmaku: bind<[string], DanmakuSearchEpisode[]>("App.PlayerSearchDanmaku", (keyword: string) => [keyword]),
   /** PlayerSeek 跳转到指定绝对秒数。 */
   playerSeek: bind<[number], void>("App.PlayerSeek", (sec: number) => [sec]),
   /** PlayerSeekRelative 相对当前进度快进或快退指定秒数。 */
   playerSeekRelative: bind<[number], void>("App.PlayerSeekRelative", (delta: number) => [delta]),
   /** PlayerSetAudioTrack 切换指定音轨 ID。 */
   playerSetAudioTrack: bind<[number], void>("App.PlayerSetAudioTrack", (trackID: number) => [trackID]),
+  /** PlayerSetDanmakuOffset 调整当前弹幕的时间轴偏移（秒）并重新挂载。 */
+  playerSetDanmakuOffset: bind<[number], void>("App.PlayerSetDanmakuOffset", (offsetSec: number) => [offsetSec]),
   /** PlayerSetPreset 播放中实时热切换 4 档画质/超分预设（保留兼容）。 */
   playerSetPreset: bind<[string], void>("App.PlayerSetPreset", (presetID: string) => [presetID]),
   /** PlayerSetSecondarySubtitleTrack 切换双语副字幕轨 ID（<= 0 时关闭副字幕）。 */
@@ -521,6 +560,8 @@ export const App = {
   playerSetVideoOptions: bind<[VideoQualityOptions], void>("App.PlayerSetVideoOptions", (opts: VideoQualityOptions) => [opts]),
   /** PlayerSetVolume 设置音量（0 ~ 150），若开启记忆音量则自动保存。 */
   playerSetVolume: bind<[number], void>("App.PlayerSetVolume", (vol: number) => [vol]),
+  /** PlayerToggleAlwaysOnTop 切换主窗口置顶状态并返回切换后的布尔值。 */
+  playerToggleAlwaysOnTop: bind<[], boolean>("App.PlayerToggleAlwaysOnTop", () => []),
   /** PlayerToggleDanmaku 实时开关当前播放的弹幕显示。 */
   playerToggleDanmaku: bind<[], boolean>("App.PlayerToggleDanmaku", () => []),
   /** PlayerToggleFullscreen 切换主窗口全屏（先暂停 OpenGL 重绘避免争锁，再异步触发系统全屏动画）。 */
@@ -529,6 +570,10 @@ export const App = {
   playerToggleMute: bind<[], void>("App.PlayerToggleMute", () => []),
   /** PlayerTogglePause 切换播放 / 暂停。 */
   playerTogglePause: bind<[], void>("App.PlayerTogglePause", () => []),
+  /** PlexPollPIN 轮询检查 Plex PIN 授权是否完成，完成时返回 authToken。 */
+  plexPollPIN: bind<[number, string], string>("App.PlexPollPIN", (pinID: number, code: string) => [pinID, code]),
+  /** PlexRequestPIN 申请 Plex 官方网页 PIN 授权码并自动打开浏览器登录页。 */
+  plexRequestPIN: bind<[], PlexPINInfo>("App.PlexRequestPIN", () => []),
   /** SaveSettings 保存全局应用与播放器设置。 */
   saveSettings: bind<[AppSettings], void>("App.SaveSettings", (cfg: AppSettings) => [cfg]),
   /** SaveSource 新增或更新播放源，返回保存后的实体。 */
@@ -537,6 +582,8 @@ export const App = {
   saveWatchProgress: bind<[WatchHistoryItem], void>("App.SaveWatchProgress", (item: WatchHistoryItem) => [item]),
   /** ScanLocalSource 异步扫描指定本地播放源目录并写入 SQLite。 */
   scanLocalSource: bind<[string], void>("App.ScanLocalSource", (sourceID: string) => [sourceID]),
+  /** SearchRemoteItems 调用 Emby / Jellyfin / Plex 远端服务端全库搜索接口。 */
+  searchRemoteItems: bind<[string, string], MediaItem[]>("App.SearchRemoteItems", (sourceID: string, keyword: string) => [sourceID, keyword]),
   /** SetMainWindow 注入主窗口实例，供单窗口同进程 libmpv 视频层嵌入，并监听全屏状态避免轮询抢占主线程。 */
   setMainWindow: bind<[Window | null], void>("App.SetMainWindow", (w: Window | null) => [w]),
   /** SetPlayed 设置剧集/电影或单集为已看 / 未看（episodeID 为空表示操作整部作品，非空表示操作单集）。 */

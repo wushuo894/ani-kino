@@ -31,6 +31,13 @@ const (
 
 // DownloadMPVRuntime 自动下载对应平台的同进程 libmpv 动态库并解压到 runtimeDir/libmpv。
 func DownloadMPVRuntime(ctx context.Context, runtimeDir, proxyURL string, onProgress func(stage string, pct int)) error {
+	if runtime.GOOS == "linux" {
+		// Linux 各发行版 glibc / FFmpeg ABI 差异较大，跳过二进制下载并引导通过系统包管理器安装 libmpv2，继续下载着色器与字体
+		if onProgress != nil {
+			onProgress("Linux 请通过包管理器安装 libmpv（apt install libmpv2 / pacman -S mpv），继续下载着色器与字体...", 60)
+		}
+		return nil
+	}
 	libDir := filepath.Join(runtimeDir, "libmpv")
 	if err := os.MkdirAll(libDir, 0o700); err != nil {
 		return err

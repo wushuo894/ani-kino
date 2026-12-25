@@ -47,6 +47,15 @@ type App struct {
 	winMu        sync.RWMutex
 	mainWin      *mygo.Window
 	isFullscreen atomic.Bool
+	alwaysOnTop  atomic.Bool
+
+	dmMu        sync.Mutex
+	curDmEpID   string
+	curDmXML    string
+	curDmAPIURL string
+	curDmAPIKey string
+	curDmAPIEp  int64
+	curDmOffset float64
 
 	scanMu       sync.Mutex
 	scanProgress map[string]model.ScanProgress
@@ -1042,6 +1051,15 @@ func (a *App) PlayEpisode(sourceID, itemID, episodeID, presetID string) error {
 	danmakuASS := ""
 	danmakuCount := 0
 	dmDir := filepath.Join(a.paths.CacheDir, "danmaku")
+	a.dmMu.Lock()
+	a.curDmEpID = ep.ID
+	a.curDmXML = ""
+	a.curDmAPIURL = ""
+	a.curDmAPIKey = ""
+	a.curDmAPIEp = 0
+	a.curDmOffset = 0
+	a.dmMu.Unlock()
+
 	if cfg.DanmakuEnabled && ep.DanmakuPath != "" {
 		if assPath, cnt, dmErr := danmaku.ConvertXMLToASSFile(ep.DanmakuPath, dmDir, danmaku.Options{
 			FontSize: cfg.DanmakuFontSize,
@@ -1049,6 +1067,9 @@ func (a *App) PlayEpisode(sourceID, itemID, episodeID, presetID string) error {
 		}); dmErr == nil {
 			danmakuASS = assPath
 			danmakuCount = cnt
+			a.dmMu.Lock()
+			a.curDmXML = ep.DanmakuPath
+			a.dmMu.Unlock()
 		}
 	}
 
@@ -1084,6 +1105,7 @@ func (a *App) PlayEpisode(sourceID, itemID, episodeID, presetID string) error {
 		EpisodeID:      ep.ID,
 		TargetURL:      target,
 		Subtitles:      subs,
+		Markers:        ep.Markers,
 		DanmakuASSPath: danmakuASS,
 		DanmakuCount:   danmakuCount,
 		StartSec:       startSec,
@@ -1108,6 +1130,21 @@ func (a *App) PlayEpisode(sourceID, itemID, episodeID, presetID string) error {
 	if playErr == nil {
 		// 开播成功即记录一条本机观看记录，避免用户中途直接关闭程序时遗漏记录
 		_ = a.store.UpsertWatchHistory(makeHistorySnapshot(startSec, ep.DurationSec, false))
+
+		// 若为 Emby/Jellyfin 源且未携带服务端 Marker，异步尝试拉取 Intro Skipper / MediaSegments
+		if len(ep.Markers) == 0 && (item.SourceType == model.SourceEmby || item.SourceType == model.SourceJellyfin) {
+			if src, err := a.store.GetSource(item.SourceID); err == nil && src != nil {
+				epIDCopy := ep.ID
+				srcCopy := *src
+				go func() {
+					ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+					defer cancel()
+					if mks := a.emby.FetchEpisodeMarkers(ctx, srcCopy, epIDCopy); len(mks) > 0 {
+						a.player.SetMarkers(epIDCopy, mks)
+					}
+				}()
+			}
+		}
 
 		// 若无本地弹幕且已开启在线弹幕 API，在后台按顺序尝试所有已启用弹幕源并动态挂载到副字幕轨，绝不阻塞首帧出画
 		if cfg.DanmakuEnabled && danmakuASS == "" && cfg.DanmakuAPIEnabled {
@@ -1291,6 +1328,227 @@ func (a *App) PlayerAddSubDelay(delta float64) error {
 // PlayerToggleDanmaku 实时开关当前播放的弹幕显示。
 func (a *App) PlayerToggleDanmaku() (bool, error) {
 	return a.player.ToggleDanmaku()
+}
+
+// PlayerLoadLocalSubtitle 弹出文件选择器临时挂载本地外挂字幕文件（.ass/.srt/.vtt/.sup）。
+func (a *App) PlayerLoadLocalSubtitle() (string, error) {
+	picked, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+		Title:     "选择本地字幕文件",
+		Directory: false,
+		Filters:   []mygo.FileFilter{{Name: "字幕文件", Extensions: []string{"ass", "ssa", "srt", "vtt", "sup"}}},
+	})
+	if err != nil || len(picked) == 0 {
+		return "", err
+	}
+	if err := a.player.LoadExternalSubtitle(picked[0]); err != nil {
+		return "", err
+	}
+	return filepath.Base(picked[0]), nil
+}
+
+// PlayerLoadLocalDanmaku 弹出文件选择器临时挂载本地 XML 弹幕文件并立即叠加显示。
+func (a *App) PlayerLoadLocalDanmaku() (int, error) {
+	picked, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+		Title:     "选择本地 XML 弹幕文件",
+		Directory: false,
+		Filters:   []mygo.FileFilter{{Name: "XML 弹幕", Extensions: []string{"xml"}}},
+	})
+	if err != nil || len(picked) == 0 {
+		return 0, err
+	}
+	cfg, _ := a.GetSettings()
+	dmDir := filepath.Join(a.paths.CacheDir, "danmaku")
+	assPath, cnt, err := danmaku.ConvertXMLToASSFile(picked[0], dmDir, danmaku.Options{
+		FontSize: cfg.DanmakuFontSize,
+		Opacity:  cfg.DanmakuOpacity,
+	})
+	if err != nil {
+		return 0, err
+	}
+	st := a.player.GetPlaybackState()
+	a.dmMu.Lock()
+	a.curDmEpID = st.EpisodeID
+	a.curDmXML = picked[0]
+	a.curDmAPIURL = ""
+	a.curDmAPIEp = 0
+	a.curDmOffset = 0
+	a.dmMu.Unlock()
+	if err := a.player.AttachDanmakuASSForEpisode(st.EpisodeID, assPath, cnt, true); err != nil {
+		return 0, err
+	}
+	return cnt, nil
+}
+
+// PlayerSearchDanmaku 聚合所有已启用的在线弹幕源按关键词搜索番剧与分集列表。
+func (a *App) PlayerSearchDanmaku(keyword string) ([]model.DanmakuSearchEpisode, error) {
+	keyword = strings.TrimSpace(keyword)
+	if keyword == "" {
+		return nil, nil
+	}
+	cfg, _ := a.GetSettings()
+	sources := collectEnabledDanmakuSources(cfg)
+	if len(sources) == 0 {
+		return nil, errors.New("尚未启用任何在线弹幕 API 源，请先在「设置 → 播放与弹幕」中添加")
+	}
+	out := make([]model.DanmakuSearchEpisode, 0, 32)
+	for _, src := range sources {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		cli := danmaku.NewClient(src.URL, src.APIKey)
+		list, err := cli.SearchEpisodes(ctx, src.Name, keyword)
+		cancel()
+		if err == nil {
+			out = append(out, list...)
+		}
+	}
+	return out, nil
+}
+
+// PlayerApplyRemoteDanmaku 手动选中指定在线弹幕分集并立即加载叠加。
+func (a *App) PlayerApplyRemoteDanmaku(sourceURL, apiKey string, episodeID int64) (int, error) {
+	cfg, _ := a.GetSettings()
+	dmDir := filepath.Join(a.paths.CacheDir, "danmaku")
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	cli := danmaku.NewClient(sourceURL, apiKey)
+	assPath, cnt, err := cli.FetchEpisodeByIDToASSFile(ctx, episodeID, dmDir, danmaku.Options{
+		FontSize: cfg.DanmakuFontSize,
+		Opacity:  cfg.DanmakuOpacity,
+	})
+	if err != nil {
+		return 0, err
+	}
+	st := a.player.GetPlaybackState()
+	a.dmMu.Lock()
+	a.curDmEpID = st.EpisodeID
+	a.curDmXML = ""
+	a.curDmAPIURL = sourceURL
+	a.curDmAPIKey = apiKey
+	a.curDmAPIEp = episodeID
+	a.curDmOffset = 0
+	a.dmMu.Unlock()
+	if err := a.player.AttachDanmakuASSForEpisode(st.EpisodeID, assPath, cnt, true); err != nil {
+		return 0, err
+	}
+	return cnt, nil
+}
+
+// PlayerSetDanmakuOffset 调整当前弹幕的时间轴偏移（秒）并重新挂载。
+func (a *App) PlayerSetDanmakuOffset(offsetSec float64) error {
+	a.dmMu.Lock()
+	epID := a.curDmEpID
+	xmlPath := a.curDmXML
+	apiURL := a.curDmAPIURL
+	apiKey := a.curDmAPIKey
+	apiEp := a.curDmAPIEp
+	a.curDmOffset = offsetSec
+	a.dmMu.Unlock()
+
+	cfg, _ := a.GetSettings()
+	dmDir := filepath.Join(a.paths.CacheDir, "danmaku")
+	opts := danmaku.Options{
+		FontSize:  cfg.DanmakuFontSize,
+		Opacity:   cfg.DanmakuOpacity,
+		OffsetSec: offsetSec,
+	}
+	var (
+		assPath string
+		cnt     int
+		err     error
+	)
+	if xmlPath != "" {
+		assPath, cnt, err = danmaku.ConvertXMLToASSFile(xmlPath, dmDir, opts)
+	} else if apiURL != "" && apiEp > 0 {
+		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+		defer cancel()
+		assPath, cnt, err = danmaku.NewClient(apiURL, apiKey).FetchEpisodeByIDToASSFile(ctx, apiEp, dmDir, opts)
+	} else {
+		return errors.New("请先通过「搜索弹幕」或「加载本地弹幕」挂载弹幕后再调整偏移")
+	}
+	if err != nil {
+		return err
+	}
+	return a.player.AttachDanmakuASSForEpisode(epID, assPath, cnt, true)
+}
+
+// PlayerToggleAlwaysOnTop 切换主窗口置顶状态并返回切换后的布尔值。
+func (a *App) PlayerToggleAlwaysOnTop() bool {
+	a.winMu.RLock()
+	w := a.mainWin
+	a.winMu.RUnlock()
+	if w == nil || w.IsDestroyed() {
+		return false
+	}
+	next := !a.alwaysOnTop.Load()
+	w.SetAlwaysOnTop(next)
+	a.alwaysOnTop.Store(next)
+	return next
+}
+
+// SearchRemoteItems 调用 Emby / Jellyfin / Plex 远端服务端全库搜索接口。
+func (a *App) SearchRemoteItems(sourceID, keyword string) ([]model.MediaItem, error) {
+	keyword = strings.TrimSpace(keyword)
+	if keyword == "" {
+		return []model.MediaItem{}, nil
+	}
+	var targets []model.MediaSource
+	if sourceID != "" {
+		if src, err := a.store.GetSource(sourceID); err == nil && src != nil {
+			targets = append(targets, *src)
+		}
+	} else {
+		targets, _ = a.store.ListSources()
+	}
+
+	out := make([]model.MediaItem, 0)
+	seen := map[string]bool{}
+	for _, src := range targets {
+		var (
+			found []model.MediaItem
+			err   error
+		)
+		if src.Type == model.SourceEmby || src.Type == model.SourceJellyfin {
+			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+			found, err = a.emby.SearchItems(ctx, src, keyword)
+			cancel()
+		} else if src.Type == model.SourcePlex {
+			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+			found, err = a.plex.SearchItems(ctx, src, keyword)
+			cancel()
+		} else {
+			continue
+		}
+		if err == nil {
+			for _, it := range found {
+				k := it.SourceID + ":" + it.ID
+				if !seen[k] {
+					seen[k] = true
+					out = append(out, it)
+				}
+			}
+		}
+	}
+	return out, nil
+}
+
+// PlexRequestPIN 申请 Plex 官方网页 PIN 授权码并自动打开浏览器登录页。
+func (a *App) PlexRequestPIN() (model.PlexPINInfo, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	info, err := plex.RequestPIN(ctx)
+	if err != nil {
+		return info, err
+	}
+	if info.AuthURL != "" {
+		_ = mygo.Shell.OpenExternal(info.AuthURL)
+	}
+	return info, nil
+}
+
+// PlexPollPIN 轮询检查 Plex PIN 授权是否完成，完成时返回 authToken。
+func (a *App) PlexPollPIN(pinID int64, code string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	return plex.PollPIN(ctx, pinID, code)
 }
 
 // TestDanmakuAPI 检测在线弹幕 API 地址与密钥的连通性。

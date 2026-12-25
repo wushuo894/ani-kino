@@ -27,11 +27,12 @@ type xmlRoot struct {
 	} `xml:"d"`
 }
 
-// Options 控制生成的 ASS 弹幕样式。
+// Options 控制生成的 ASS 弹幕样式与时间偏移。
 type Options struct {
-	FontName string
-	FontSize int
-	Opacity  int // 20..100
+	FontName  string
+	FontSize  int
+	Opacity   int     // 20..100
+	OffsetSec float64 // 时间轴偏移秒数（正数推迟，负数提前）
 }
 
 // ParseXMLFile 解析本地 B站 / 弹弹Play XML 弹幕文件。
@@ -146,33 +147,37 @@ func BuildASS(comments []Comment, opts Options) string {
 	sb.WriteString("Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n")
 
 	for _, c := range comments {
+		startSec := c.TimeSec + opts.OffsetSec
+		if startSec < 0 {
+			continue
+		}
 		text := escapeASS(c.Text)
 		colorTag := assColorTag(c.Color)
 		switch c.Mode {
 		case 5: // 顶部弹幕
-			row := pickTrack(topTracks, c.TimeSec)
-			topTracks[row] = c.TimeSec + fixedDur
+			row := pickTrack(topTracks, startSec)
+			topTracks[row] = startSec + fixedDur
 			y := topPadding + row*lineHeight
 			sb.WriteString(fmt.Sprintf("Dialogue: 3,%s,%s,Danmaku,,0,0,0,,{\\an8\\pos(%d,%d)%s}%s\n",
-				formatASSTime(c.TimeSec), formatASSTime(c.TimeSec+fixedDur), playResX/2, y, colorTag, text))
+				formatASSTime(startSec), formatASSTime(startSec+fixedDur), playResX/2, y, colorTag, text))
 		case 4: // 底部弹幕
-			row := pickTrack(bottomTracks, c.TimeSec)
-			bottomTracks[row] = c.TimeSec + fixedDur
+			row := pickTrack(bottomTracks, startSec)
+			bottomTracks[row] = startSec + fixedDur
 			y := playResY - 70 - row*lineHeight
 			sb.WriteString(fmt.Sprintf("Dialogue: 3,%s,%s,Danmaku,,0,0,0,,{\\an2\\pos(%d,%d)%s}%s\n",
-				formatASSTime(c.TimeSec), formatASSTime(c.TimeSec+fixedDur), playResX/2, y, colorTag, text))
+				formatASSTime(startSec), formatASSTime(startSec+fixedDur), playResX/2, y, colorTag, text))
 		default: // 滚动弹幕
-			row := pickTrack(scrollTracks, c.TimeSec)
+			row := pickTrack(scrollTracks, startSec)
 			estWidth := utf8.RuneCountInString(c.Text) * fontSize
 			if estWidth < fontSize*2 {
 				estWidth = fontSize * 2
 			}
 			// 估算该轨道文字完全离开右边缘所需时间，避免前后重叠
 			clearTime := scrollDur * float64(estWidth+60) / float64(playResX+estWidth)
-			scrollTracks[row] = c.TimeSec + clearTime
+			scrollTracks[row] = startSec + clearTime
 			y := topPadding + row*lineHeight
 			sb.WriteString(fmt.Sprintf("Dialogue: 2,%s,%s,Danmaku,,0,0,0,,{\\move(%d,%d,%d,%d)%s}%s\n",
-				formatASSTime(c.TimeSec), formatASSTime(c.TimeSec+scrollDur),
+				formatASSTime(startSec), formatASSTime(startSec+scrollDur),
 				playResX+20, y, -estWidth-20, y, colorTag, text))
 		}
 	}

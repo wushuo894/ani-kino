@@ -86,6 +86,89 @@ func (c *Client) TestConnection(ctx context.Context) error {
 	return nil
 }
 
+// FetchEpisodeByIDToASSFile 按指定弹幕分集 ID 拉取并生成 ASS 文件（支持手动换源与时间轴偏移）。
+func (c *Client) FetchEpisodeByIDToASSFile(ctx context.Context, epID int64, outputDir string, opts Options) (string, int, error) {
+	if c.BaseURL == "" {
+		return "", 0, errors.New("未配置弹幕 API 地址")
+	}
+	if epID <= 0 {
+		return "", 0, errors.New("无效的弹幕分集 ID")
+	}
+	comments, err := c.fetchComments(ctx, epID)
+	if err != nil {
+		return "", 0, err
+	}
+	if len(comments) == 0 {
+		return "", 0, nil
+	}
+	if err := os.MkdirAll(outputDir, 0o700); err != nil {
+		return "", 0, err
+	}
+	content := BuildASS(comments, opts)
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%s|%d|%d|%d|%.2f", c.BaseURL, epID, opts.FontSize, opts.Opacity, opts.OffsetSec)))
+	outPath := filepath.Join(outputDir, "api-"+hex.EncodeToString(sum[:8])+".danmaku.ass")
+	if err := os.WriteFile(outPath, []byte(content), 0o600); err != nil {
+		return "", 0, err
+	}
+	return outPath, len(comments), nil
+}
+
+// SearchEpisodes 按关键词搜索可供手动选择的弹幕番剧与分集列表。
+func (c *Client) SearchEpisodes(ctx context.Context, sourceName, keyword string) ([]model.DanmakuSearchEpisode, error) {
+	keyword = strings.TrimSpace(keyword)
+	if c.BaseURL == "" || keyword == "" {
+		return nil, nil
+	}
+	params := url.Values{}
+	params.Set("anime", keyword)
+	endpoint := c.BaseURL + "/api/v2/search/episodes?" + params.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	c.applyHeaders(req)
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	var payload struct {
+		Animes []struct {
+			AnimeTitle string `json:"animeTitle"`
+			Episodes   []struct {
+				EpisodeID    int64  `json:"episodeId"`
+				EpisodeTitle string `json:"episodeTitle"`
+			} `json:"episodes"`
+		} `json:"animes"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		return nil, err
+	}
+	out := make([]model.DanmakuSearchEpisode, 0, 32)
+	for _, anime := range payload.Animes {
+		for _, ep := range anime.Episodes {
+			if ep.EpisodeID <= 0 {
+				continue
+			}
+			out = append(out, model.DanmakuSearchEpisode{
+				SourceName:   sourceName,
+				SourceURL:    c.BaseURL,
+				APIKey:       c.APIKey,
+				AnimeTitle:   anime.AnimeTitle,
+				EpisodeID:    ep.EpisodeID,
+				EpisodeTitle: ep.EpisodeTitle,
+			})
+			if len(out) >= 60 {
+				return out, nil
+			}
+		}
+	}
+	return out, nil
+}
+
 // FetchToASSFile 自动匹配剧集并拉取在线弹幕，转换为本地缓存 ASS 文件返回路径与弹幕条数。
 func (c *Client) FetchToASSFile(ctx context.Context, q FetchQuery, outputDir string, opts Options) (string, int, error) {
 	if c.BaseURL == "" {
@@ -98,24 +181,7 @@ func (c *Client) FetchToASSFile(ctx context.Context, q FetchQuery, outputDir str
 	if epID <= 0 {
 		return "", 0, errors.New("未匹配到对应剧集弹幕")
 	}
-
-	comments, err := c.fetchComments(ctx, epID)
-	if err != nil {
-		return "", 0, err
-	}
-	if len(comments) == 0 {
-		return "", 0, nil
-	}
-	if err := os.MkdirAll(outputDir, 0o700); err != nil {
-		return "", 0, err
-	}
-	content := BuildASS(comments, opts)
-	sum := sha256.Sum256([]byte(fmt.Sprintf("%s|%d|%d|%d", c.BaseURL, epID, opts.FontSize, opts.Opacity)))
-	outPath := filepath.Join(outputDir, "api-"+hex.EncodeToString(sum[:8])+".danmaku.ass")
-	if err := os.WriteFile(outPath, []byte(content), 0o600); err != nil {
-		return "", 0, err
-	}
-	return outPath, len(comments), nil
+	return c.FetchEpisodeByIDToASSFile(ctx, epID, outputDir, opts)
 }
 
 func (c *Client) applyHeaders(req *http.Request) {

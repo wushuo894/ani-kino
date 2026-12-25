@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { NDropdown, NIcon, NPopover, NSlider, NSwitch, useMessage } from 'naive-ui'
+import { NButton, NDropdown, NIcon, NInput, NPopover, NSlider, NSwitch, useMessage } from 'naive-ui'
 import {
   ArrowBackOutline,
   CameraOutline,
@@ -9,13 +9,17 @@ import {
   CloseOutline,
   ContractOutline,
   ExpandOutline,
+  FolderOpenOutline,
   InformationCircleOutline,
+  LayersOutline,
   ListOutline,
   MusicalNotesOutline,
   Pause,
+  PinOutline,
   Play,
   PlaySkipBackOutline,
   PlaySkipForwardOutline,
+  SearchOutline,
   SparklesOutline,
   SpeedometerOutline,
   TextOutline,
@@ -24,6 +28,7 @@ import {
 } from '@vicons/ionicons5'
 import {
   App as Backend,
+  type DanmakuSearchEpisode,
   type EpisodeItem,
   type PlayerPlaybackState,
   type PlayerPreset,
@@ -102,7 +107,13 @@ const uiVisible = ref(true)
 const showStats = ref(false)
 const showQualityPanel = ref(false)
 const showSubPanel = ref(false)
+const showDanmakuPanel = ref(false)
 const showEpisodeDrawer = ref(false)
+const alwaysOnTop = ref(false)
+const danmakuOffset = ref(0)
+const danmakuKeyword = ref('')
+const danmakuSearching = ref(false)
+const danmakuResults = ref<DanmakuSearchEpisode[]>([])
 const hoveringControls = ref(false)
 const toastText = ref('')
 const holdingSpeed = ref(false)
@@ -184,6 +195,20 @@ const hoverPreviewLabel = computed(() => {
   }
   return text
 })
+
+// 当前播放集的多版本列表（同季同集不同清晰度/字幕组）
+const currentVersions = computed<EpisodeItem[]>(() => {
+  const cur = props.episodes.find((e) => e.id === props.episodeId)
+  if (!cur) return []
+  return props.episodes.filter((e) => e.season === cur.season && e.episode === cur.episode)
+})
+
+const versionDropdownOptions = computed(() =>
+  currentVersions.value.map((ep) => ({
+    label: `${ep.versionLabel || ep.extName || ep.fileName || '默认版本'}${ep.id === props.episodeId ? ' ✓' : ''}`,
+    key: ep.id,
+  })),
+)
 
 const anime4kOptions = [
   { id: 'off', label: '关闭' },
@@ -368,6 +393,88 @@ async function handleSelectSecondarySub(trackId: number) {
   state.value.secondarySubId = trackId
   if (trackId > 0) state.value.danmakuVisible = false
   showToast(trackId === 0 ? '已关闭副字幕' : '已开启双语副字幕', 1200)
+}
+
+async function handleToggleAlwaysOnTop() {
+  const pinned = await Backend.playerToggleAlwaysOnTop().catch(() => false)
+  alwaysOnTop.value = pinned
+  showToast(pinned ? '已置顶播放窗口' : '已取消窗口置顶', 1200)
+}
+
+async function handleLoadLocalSubtitle() {
+  try {
+    const name = await Backend.playerLoadLocalSubtitle()
+    if (name) showToast(`已加载本地字幕：${name}`, 1800)
+  } catch (err: any) {
+    showToast(err?.message || '加载本地字幕失败', 1600)
+  }
+}
+
+async function handleLoadLocalDanmaku() {
+  try {
+    const cnt = await Backend.playerLoadLocalDanmaku()
+    if (cnt > 0) {
+      state.value.danmakuLoaded = true
+      state.value.danmakuVisible = true
+      state.value.danmakuCount = cnt
+      danmakuOffset.value = 0
+      showToast(`已加载本地弹幕（${cnt} 条）`, 1800)
+    }
+  } catch (err: any) {
+    showToast(err?.message || '加载本地弹幕失败', 1600)
+  }
+}
+
+async function handleSearchDanmaku() {
+  const kw = (danmakuKeyword.value || props.title.split(' · ')[0] || '').trim()
+  if (!kw) return
+  danmakuKeyword.value = kw
+  danmakuSearching.value = true
+  try {
+    danmakuResults.value = await Backend.playerSearchDanmaku(kw)
+    if (danmakuResults.value.length === 0) {
+      showToast('未搜到匹配的弹幕番剧', 1400)
+    }
+  } catch (err: any) {
+    showToast(err?.message || '搜索弹幕失败', 1800)
+  } finally {
+    danmakuSearching.value = false
+  }
+}
+
+async function handlePickRemoteDanmaku(ep: DanmakuSearchEpisode) {
+  try {
+    const cnt = await Backend.playerApplyRemoteDanmaku(ep.sourceUrl, ep.apiKey || '', ep.episodeId)
+    state.value.danmakuLoaded = cnt > 0
+    state.value.danmakuVisible = cnt > 0
+    state.value.danmakuCount = cnt
+    danmakuOffset.value = 0
+    showToast(cnt > 0 ? `已切换弹幕（${cnt} 条）` : '该分集暂无弹幕', 1600)
+  } catch (err: any) {
+    showToast(err?.message || '加载弹幕失败', 1600)
+  }
+}
+
+async function handleDanmakuOffsetChange(delta: number) {
+  const next = delta === 0 ? 0 : Math.round((danmakuOffset.value + delta) * 10) / 10
+  danmakuOffset.value = next
+  try {
+    await Backend.playerSetDanmakuOffset(next)
+    showToast(`弹幕偏移 ${next >= 0 ? '+' : ''}${next.toFixed(1)}s`, 1200)
+  } catch (err: any) {
+    showToast(err?.message || '调整弹幕偏移失败', 1500)
+  }
+}
+
+function onStageWheel(e: WheelEvent) {
+  if (showEpisodeDrawer.value || showQualityPanel.value || showSubPanel.value || showDanmakuPanel.value) return
+  if (Math.abs(e.deltaY) < 4) return
+  const step = e.deltaY < 0 ? 5 : -5
+  const nextVol = Math.min(150, Math.max(0, state.value.volume + step))
+  if (nextVol !== state.value.volume) {
+    handleVolumeChange(nextVol)
+    showToast(`音量 ${nextVol}%`, 900)
+  }
 }
 
 async function handleScreenshot() {
@@ -561,6 +668,11 @@ function handleKeydown(e: KeyboardEvent) {
       e.preventDefault()
       handleScreenshot()
       break
+    case 'm':
+    case 'M':
+      e.preventDefault()
+      handleToggleMute()
+      break
     case 'Tab':
       if (state.value.skipKind) {
         e.preventDefault()
@@ -585,6 +697,8 @@ function handleKeydown(e: KeyboardEvent) {
         showQualityPanel.value = false
       } else if (showSubPanel.value) {
         showSubPanel.value = false
+      } else if (showDanmakuPanel.value) {
+        showDanmakuPanel.value = false
       } else if (showEpisodeDrawer.value) {
         showEpisodeDrawer.value = false
       } else {
@@ -660,13 +774,13 @@ onBeforeUnmount(() => {
       <span>正在加载视频流与渲染管线...</span>
     </div>
 
-    <!-- 中央透明交互画布：直接透出底层无边框 mpv 4K HDR / Anime4K 视频画面 -->
-    <div class="video-hit-area" @click="onStageClick" />
+    <!-- 中央透明交互画布：直接透出底层原生 4K HDR / Anime4K 视频画面（滚轮调音量） -->
+    <div class="video-hit-area" @click="onStageClick" @wheel.passive="onStageWheel" />
 
     <!-- 顶部毛玻璃渐隐控制栏 -->
     <header
       class="player-top-bar"
-      :class="{ visible: uiVisible || state.paused || showEpisodeDrawer, 'mac-safe': immersiveWindow }"
+      :class="{ visible: uiVisible || state.paused || showEpisodeDrawer || showQualityPanel || showSubPanel || showDanmakuPanel, 'mac-safe': immersiveWindow }"
       @mouseenter="hoveringControls = true"
       @mouseleave="hoveringControls = false"
     >
@@ -680,6 +794,27 @@ onBeforeUnmount(() => {
 
       <div class="top-right">
         <span class="preset-badge">{{ qualitySummaryLabel }}</span>
+        <NDropdown
+          v-if="currentVersions.length > 1"
+          trigger="click"
+          placement="bottom-end"
+          :options="versionDropdownOptions"
+          @select="(id: string) => emit('switch-episode', id)"
+        >
+          <button type="button" class="top-glass-btn" title="切换视频版本">
+            <NIcon :size="15"><LayersOutline /></NIcon>
+            <span>版本</span>
+          </button>
+        </NDropdown>
+        <button
+          type="button"
+          class="top-icon-btn"
+          :class="{ active: alwaysOnTop }"
+          :title="alwaysOnTop ? '取消窗口置顶' : '窗口置顶'"
+          @click="handleToggleAlwaysOnTop"
+        >
+          <NIcon :size="16"><PinOutline /></NIcon>
+        </button>
         <button
           type="button"
           class="top-icon-btn"
@@ -731,7 +866,7 @@ onBeforeUnmount(() => {
     <!-- 底部毛玻璃现代影院控制栏 -->
     <footer
       class="player-bottom-bar"
-      :class="{ visible: uiVisible || state.paused || showEpisodeDrawer || showQualityPanel || showSubPanel }"
+      :class="{ visible: uiVisible || state.paused || showEpisodeDrawer || showQualityPanel || showSubPanel || showDanmakuPanel }"
       @mouseenter="hoveringControls = true"
       @mouseleave="hoveringControls = false"
     >
@@ -1077,6 +1212,88 @@ onBeforeUnmount(() => {
                   @update:value="(v: boolean) => applySubStylePatch({ subUseMargins: v }, v ? '字幕优先显示在黑边' : '字幕显示在画面内')"
                 />
               </div>
+
+              <div class="qp-divider" />
+              <button type="button" class="qp-action-btn" @click="handleLoadLocalSubtitle">
+                <NIcon :size="14"><FolderOpenOutline /></NIcon>
+                <span>加载本地字幕（.ass / .srt）</span>
+              </button>
+            </div>
+          </NPopover>
+
+          <NPopover
+            v-model:show="showDanmakuPanel"
+            trigger="click"
+            placement="top-end"
+            raw
+            :show-arrow="false"
+          >
+            <template #trigger>
+              <button
+                type="button"
+                class="ctrl-pill-btn"
+                :class="{ accent: state.danmakuLoaded && state.danmakuVisible }"
+                title="弹幕控制与搜索 (d 快速开关)"
+              >
+                <NIcon :size="14"><ChatbubbleEllipsesOutline /></NIcon>
+                <span>{{ state.danmakuLoaded && state.danmakuVisible ? '弹幕开' : '弹幕' }}</span>
+              </button>
+            </template>
+
+            <div class="quality-popover sub-popover">
+              <div class="qp-row">
+                <span class="qp-head" style="border: none; padding: 0">
+                  弹幕{{ state.danmakuCount > 0 ? `（${state.danmakuCount} 条）` : '' }}
+                </span>
+                <NSwitch
+                  size="small"
+                  :disabled="!state.danmakuLoaded"
+                  :value="state.danmakuVisible"
+                  @update:value="handleToggleDanmaku"
+                />
+              </div>
+
+              <div class="qp-row">
+                <span class="qp-label">时间偏移 {{ danmakuOffset >= 0 ? '+' : '' }}{{ danmakuOffset.toFixed(1) }}s</span>
+                <div class="qp-mini-group">
+                  <button type="button" class="qp-mini-btn" @click="handleDanmakuOffsetChange(-0.5)">-0.5s</button>
+                  <button type="button" class="qp-mini-btn" @click="handleDanmakuOffsetChange(0)">归零</button>
+                  <button type="button" class="qp-mini-btn" @click="handleDanmakuOffsetChange(0.5)">+0.5s</button>
+                </div>
+              </div>
+
+              <div class="qp-divider" />
+
+              <div class="qp-search-row">
+                <NInput
+                  v-model:value="danmakuKeyword"
+                  size="tiny"
+                  placeholder="搜番名手动换弹幕"
+                  @keyup.enter="handleSearchDanmaku"
+                />
+                <NButton size="tiny" type="primary" :loading="danmakuSearching" @click="handleSearchDanmaku">
+                  <template #icon><NIcon :size="13"><SearchOutline /></NIcon></template>
+                </NButton>
+              </div>
+
+              <div v-if="danmakuResults.length > 0" class="qp-track-list">
+                <button
+                  v-for="ep in danmakuResults"
+                  :key="ep.sourceUrl + ':' + ep.episodeId"
+                  type="button"
+                  class="qp-track-btn"
+                  :title="`${ep.animeTitle} · ${ep.episodeTitle} (${ep.sourceName})`"
+                  @click="handlePickRemoteDanmaku(ep)"
+                >
+                  <span>{{ ep.animeTitle }} · {{ ep.episodeTitle }}</span>
+                </button>
+              </div>
+
+              <div class="qp-divider" />
+              <button type="button" class="qp-action-btn" @click="handleLoadLocalDanmaku">
+                <NIcon :size="14"><FolderOpenOutline /></NIcon>
+                <span>加载本地弹幕（.xml）</span>
+              </button>
             </div>
           </NPopover>
 
@@ -1087,18 +1304,6 @@ onBeforeUnmount(() => {
             @click="handleScreenshot"
           >
             <NIcon :size="16"><CameraOutline /></NIcon>
-          </button>
-
-          <button
-            v-if="state.danmakuLoaded"
-            type="button"
-            class="ctrl-pill-btn"
-            :class="{ accent: state.danmakuVisible }"
-            :title="state.danmakuVisible ? '关闭弹幕 (d)' : '开启弹幕 (d)'"
-            @click="handleToggleDanmaku"
-          >
-            <NIcon :size="14"><ChatbubbleEllipsesOutline /></NIcon>
-            <span>{{ state.danmakuVisible ? '弹幕开' : '弹幕关' }}</span>
           </button>
 
           <button
@@ -1809,5 +2014,52 @@ onBeforeUnmount(() => {
   background: rgba(79, 70, 229, 0.35);
   color: #ffffff;
   font-weight: 600;
+}
+
+.qp-action-btn {
+  width: 100%;
+  height: 30px;
+  border-radius: 8px;
+  border: 1px dashed rgba(255, 255, 255, 0.2);
+  background: rgba(255, 255, 255, 0.05);
+  color: #e2e8f0;
+  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.qp-action-btn:hover {
+  background: rgba(79, 70, 229, 0.25);
+  border-color: rgba(129, 140, 248, 0.5);
+  color: #ffffff;
+}
+
+.qp-mini-group {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.qp-mini-btn {
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 5px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.07);
+  color: #e2e8f0;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.qp-mini-btn:hover {
+  background: rgba(79, 70, 229, 0.35);
+}
+
+.qp-search-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
 </style>

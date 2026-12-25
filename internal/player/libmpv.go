@@ -56,7 +56,8 @@ type PlayRequest struct {
 	EpisodeID      string
 	TargetURL      string // 本地文件路径或直链 URL
 	Subtitles      []string
-	DanmakuASSPath string // 转换后的 ASS 弹幕文件（可选）
+	Markers        []model.EpisodeMarker // 服务端片头/片尾跳过时间段（Plex Marker / Intro Skipper）
+	DanmakuASSPath string                // 转换后的 ASS 弹幕文件（可选）
 	DanmakuCount   int    // 本地弹幕条数（可选）
 	StartSec       float64
 	PresetID       string
@@ -90,6 +91,7 @@ type Manager struct {
 	danmakuTrackID   int
 	danmakuVisible   bool
 	danmakuCount     int
+	currentMarkers   []model.EpisodeMarker
 	secondarySubID   int
 	seekStepSec      int
 	holdSpeed        float64
@@ -335,6 +337,7 @@ func (m *Manager) Play(req PlayRequest) error {
 	m.danmakuTrackID = 0
 	m.danmakuVisible = false
 	m.danmakuCount = 0
+	m.currentMarkers = append([]model.EpisodeMarker(nil), req.Markers...)
 	m.secondarySubID = 0
 	m.seekStepSec = clampInt(req.Settings.SeekStepSec, 1, 60)
 	if m.seekStepSec <= 0 {
@@ -724,20 +727,43 @@ func (m *Manager) GetPlaybackState() model.PlayerPlaybackState {
 		}
 	}
 
-	if chStr := readStringProp(api, ctx, "chapter"); chStr != "" {
-		if idx, err := strconv.Atoi(strings.TrimSpace(chStr)); err == nil && idx >= 0 && idx < len(st.Chapters) {
-			kind := detectChapterSkipKind(st.Chapters[idx].Title)
-			if kind == "op" && idx+1 < len(st.Chapters) {
+	// 1. 优先匹配服务端精确 OP/ED Markers（Plex Marker / Jellyfin MediaSegments / Intro Skipper）
+	m.mu.Lock()
+	markers := m.currentMarkers
+	m.mu.Unlock()
+	for _, mk := range markers {
+		if st.PositionSec >= mk.StartSec && st.PositionSec < mk.EndSec-0.5 {
+			if mk.Type == "intro" {
 				st.SkipKind = "op"
 				st.SkipLabel = "跳过片头"
-				st.SkipTargetSec = st.Chapters[idx+1].Time
-			} else if kind == "ed" {
+				st.SkipTargetSec = mk.EndSec
+				break
+			} else if mk.Type == "credits" {
 				st.SkipKind = "ed"
 				st.SkipLabel = "跳过片尾"
-				if idx+1 < len(st.Chapters) {
+				st.SkipTargetSec = mk.EndSec
+				break
+			}
+		}
+	}
+
+	// 2. 服务端无 Marker 时回退识别本地 MKV 章节标题
+	if st.SkipKind == "" {
+		if chStr := readStringProp(api, ctx, "chapter"); chStr != "" {
+			if idx, err := strconv.Atoi(strings.TrimSpace(chStr)); err == nil && idx >= 0 && idx < len(st.Chapters) {
+				kind := detectChapterSkipKind(st.Chapters[idx].Title)
+				if kind == "op" && idx+1 < len(st.Chapters) {
+					st.SkipKind = "op"
+					st.SkipLabel = "跳过片头"
 					st.SkipTargetSec = st.Chapters[idx+1].Time
-				} else if st.DurationSec > 2 {
-					st.SkipTargetSec = st.DurationSec - 0.5
+				} else if kind == "ed" {
+					st.SkipKind = "ed"
+					st.SkipLabel = "跳过片尾"
+					if idx+1 < len(st.Chapters) {
+						st.SkipTargetSec = st.Chapters[idx+1].Time
+					} else if st.DurationSec > 2 {
+						st.SkipTargetSec = st.DurationSec - 0.5
+					}
 				}
 			}
 		}
@@ -782,7 +808,24 @@ func (m *Manager) SetProperty(name, value string) error {
 	return nil
 }
 
-// AttachDanmakuASSForEpisode 在后台异步拉取在线弹幕完成后，将其挂载到副字幕轨（secondary-sid），与主字幕和平共存。
+// LoadExternalSubtitle 播放中临时挂载本地外挂字幕文件并立即选中为主字幕。
+func (m *Manager) LoadExternalSubtitle(subPath string) error {
+	if strings.TrimSpace(subPath) == "" {
+		return errors.New("字幕路径为空")
+	}
+	return m.Command(fmt.Sprintf("sub-add %s select", quoteMPV(subPath)))
+}
+
+// SetMarkers 动态更新当前播放集的服务端片头/片尾跳过时间段。
+func (m *Manager) SetMarkers(episodeID string, markers []model.EpisodeMarker) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.playing && m.currentEpisodeID == episodeID && len(markers) > 0 {
+		m.currentMarkers = append([]model.EpisodeMarker(nil), markers...)
+	}
+}
+
+// AttachDanmakuASSForEpisode 在后台异步拉取在线弹幕或手动换源完成后，将其挂载到副字幕轨（secondary-sid），与主字幕和平共存。
 func (m *Manager) AttachDanmakuASSForEpisode(episodeID, assPath string, count int, visible bool) error {
 	if strings.TrimSpace(assPath) == "" {
 		return nil
@@ -1191,6 +1234,14 @@ func (m *Manager) discoverLibmpv(customPath string) string {
 		candidates = append(candidates,
 			filepath.Join(libDir, "libmpv.so.2"),
 			filepath.Join(libDir, "libmpv.so"),
+			// Linux 各发行版 ABI 差异大，优先复用系统包管理器安装的 libmpv2
+			"/usr/lib/x86_64-linux-gnu/libmpv.so.2",
+			"/usr/lib/aarch64-linux-gnu/libmpv.so.2",
+			"/usr/lib64/libmpv.so.2",
+			"/usr/lib/libmpv.so.2",
+			"/usr/local/lib/libmpv.so.2",
+			"/usr/lib/x86_64-linux-gnu/libmpv.so",
+			"/usr/lib/libmpv.so",
 		)
 	}
 

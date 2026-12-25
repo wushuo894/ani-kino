@@ -306,7 +306,7 @@ func (c *Client) GetPlayDetail(ctx context.Context, src model.MediaSource, ratin
 				Metadata []plexMetadata `json:"Metadata"`
 			} `json:"MediaContainer"`
 		}
-		epPath := fmt.Sprintf("/library/metadata/%s/allLeaves", url.PathEscape(ratingKey))
+		epPath := fmt.Sprintf("/library/metadata/%s/allLeaves?includeMarkers=1", url.PathEscape(ratingKey))
 		if err := c.getJSON(ctx, httpClient, src, epPath, &epResp); err == nil {
 			for _, ep := range epResp.MediaContainer.Metadata {
 				episodes = append(episodes, c.expandMediaVersions(src, item.ID, ep)...)
@@ -419,6 +419,13 @@ type plexMetadata struct {
 	Genre                []plexTag    `json:"Genre"`
 	Role                 []plexRole   `json:"Role"`
 	Media                []plexMedia  `json:"Media"`
+	Marker               []plexMarker `json:"Marker"`
+}
+
+type plexMarker struct {
+	Type            string `json:"type"`            // intro | credits
+	StartTimeOffset int64  `json:"startTimeOffset"` // 毫秒
+	EndTimeOffset   int64  `json:"endTimeOffset"`   // 毫秒
 }
 
 type plexTag struct {
@@ -582,6 +589,21 @@ func (c *Client) expandMediaVersions(src model.MediaSource, itemID string, m ple
 			}
 		}
 
+		markers := make([]model.EpisodeMarker, 0, len(m.Marker))
+		for _, mk := range m.Marker {
+			t := strings.ToLower(strings.TrimSpace(mk.Type))
+			if t != "intro" && t != "credits" {
+				continue
+			}
+			if mk.EndTimeOffset > mk.StartTimeOffset {
+				markers = append(markers, model.EpisodeMarker{
+					Type:     t,
+					StartSec: float64(mk.StartTimeOffset) / 1000.0,
+					EndSec:   float64(mk.EndTimeOffset) / 1000.0,
+				})
+			}
+		}
+
 		out = append(out, model.EpisodeItem{
 			ID:           epID,
 			ItemID:       itemID,
@@ -597,6 +619,7 @@ func (c *Client) expandMediaVersions(src model.MediaSource, itemID string, m ple
 			StreamURL:    streamURL,
 			VersionLabel: verLabel,
 			Subtitles:    subs,
+			Markers:      markers,
 			Played:       played,
 			PositionSec:  posSec,
 			DurationSec:  durSec,
@@ -669,6 +692,109 @@ func (c *Client) doRequest(ctx context.Context, httpClient *http.Client, src mod
 		return fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
 	return nil
+}
+
+// SearchItems 调用 Plex 全库搜索接口（/hubs/search）。
+func (c *Client) SearchItems(ctx context.Context, src model.MediaSource, query string) ([]model.MediaItem, error) {
+	query = strings.TrimSpace(query)
+	if query == "" {
+		return nil, nil
+	}
+	httpClient := BuildHTTPClient(src)
+	var resp struct {
+		MediaContainer struct {
+			Hub []struct {
+				Type     string         `json:"type"`
+				Metadata []plexMetadata `json:"Metadata"`
+			} `json:"Hub"`
+		} `json:"MediaContainer"`
+	}
+	reqPath := fmt.Sprintf("/hubs/search?query=%s&limit=25", url.QueryEscape(query))
+	if err := c.getJSON(ctx, httpClient, src, reqPath, &resp); err != nil {
+		return nil, err
+	}
+	out := make([]model.MediaItem, 0)
+	seen := map[string]bool{}
+	for _, hub := range resp.MediaContainer.Hub {
+		if hub.Type != "movie" && hub.Type != "show" {
+			continue
+		}
+		for _, m := range hub.Metadata {
+			if m.RatingKey == "" || seen[m.RatingKey] {
+				continue
+			}
+			seen[m.RatingKey] = true
+			out = append(out, c.convertMediaItem(src, m))
+		}
+	}
+	return out, nil
+}
+
+// RequestPIN 向 plex.tv 申请 4 位网页授权 PIN 码与登录链接。
+func RequestPIN(ctx context.Context) (model.PlexPINInfo, error) {
+	var out model.PlexPINInfo
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://plex.tv/api/v2/pins?strong=true", nil)
+	if err != nil {
+		return out, err
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", model.UserAgent())
+	req.Header.Set("X-Plex-Product", "AniKino")
+	req.Header.Set("X-Plex-Client-Identifier", "anikino-desktop")
+
+	cli := &http.Client{Timeout: 12 * time.Second}
+	resp, err := cli.Do(req)
+	if err != nil {
+		return out, fmt.Errorf("申请 Plex PIN 失败：%w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		return out, fmt.Errorf("申请 Plex PIN 失败（HTTP %d）", resp.StatusCode)
+	}
+	var payload struct {
+		ID   int64  `json:"id"`
+		Code string `json:"code"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		return out, err
+	}
+	out.ID = payload.ID
+	out.Code = payload.Code
+	out.AuthURL = fmt.Sprintf(
+		"https://app.plex.tv/auth#?clientID=anikino-desktop&code=%s&context%%5Bdevice%%5D%%5Bproduct%%5D=AniKino",
+		url.QueryEscape(payload.Code),
+	)
+	return out, nil
+}
+
+// PollPIN 轮询 plex.tv 查询用户是否已完成网页 PIN 授权，成功时返回 authToken。
+func PollPIN(ctx context.Context, pinID int64, code string) (string, error) {
+	endpoint := fmt.Sprintf("https://plex.tv/api/v2/pins/%d?code=%s", pinID, url.QueryEscape(code))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", model.UserAgent())
+	req.Header.Set("X-Plex-Product", "AniKino")
+	req.Header.Set("X-Plex-Client-Identifier", "anikino-desktop")
+
+	cli := &http.Client{Timeout: 10 * time.Second}
+	resp, err := cli.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		return "", fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	var payload struct {
+		AuthToken string `json:"authToken"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(payload.AuthToken), nil
 }
 
 func firstNonEmpty(vals ...string) string {
