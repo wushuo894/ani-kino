@@ -194,7 +194,26 @@ type DanmakuAPISource struct {
 // AppSettings 全局应用与播放器设置。
 type AppSettings struct {
 	Theme                string  `json:"theme"`                // system | dark | light
+	AccentColor          string  `json:"accentColor"`          // indigo | sakura | sky | amber | teal | violet
+	EnableMonetBg        bool    `json:"enableMonetBg"`        // 动态莫奈氛围高斯模糊底图
 	DefaultHomeSourceID  string  `json:"defaultHomeSourceId"`  // 默认首页播放源 ID（空字符串表示全部播放源聚合首页）
+	DefaultStartTab      string  `json:"defaultStartTab"`      // home | library | history | favorites
+	HomeShowHero         bool    `json:"homeShowHero"`         // 首页显示 Hero 大图轮播
+	HomeShowContinue     bool    `json:"homeShowContinue"`     // 首页显示「继续观看」
+	HomeShowSchedule     bool    `json:"homeShowSchedule"`     // 首页显示「追番时间表」
+	HomeShowMyMedia      bool    `json:"homeShowMyMedia"`      // 首页显示「我的媒体」
+	HeroAutoPlay         bool    `json:"heroAutoPlay"`         // Hero 自动轮播
+	HeroAutoPlaySec      int     `json:"heroAutoPlaySec"`      // Hero 轮播间隔秒数
+	PosterDensity        string  `json:"posterDensity"`        // compact | normal | large
+	DefaultSortBy        string  `json:"defaultSortBy"`        // updated | rating | year | title
+	ShowPosterBadges     bool    `json:"showPosterBadges"`     // 封面显示未看集数圆点 / 已看对勾
+	ShowRatingBadge      bool    `json:"showRatingBadge"`      // 封面显示社区评分角标
+	ShowOriginalTitle    bool    `json:"showOriginalTitle"`    // 卡片与详情页显示日语原名 / 副标题
+	RememberWindowBounds bool    `json:"rememberWindowBounds"` // 记住上次窗口大小与位置
+	WindowWidth          int     `json:"windowWidth"`          // 上次窗口宽度
+	WindowHeight         int     `json:"windowHeight"`         // 上次窗口高度
+	WindowX              int     `json:"windowX"`              // 上次窗口 X 坐标（-1 表示默认居中）
+	WindowY              int     `json:"windowY"`              // 上次窗口 Y 坐标（-1 表示默认居中）
 	QualityPreset        string  `json:"qualityPreset"`        // 兼容旧版字段（已拆分为独立画质开关）
 	Anime4KMode          string  `json:"anime4kMode"`          // off | fast | hq
 	Deband               bool    `json:"deband"`               // 去色带（修复暗部断层）
@@ -246,6 +265,26 @@ type AppSettings struct {
 func DefaultSettings() AppSettings {
 	return AppSettings{
 		Theme:                "system",
+		AccentColor:          "indigo",
+		EnableMonetBg:        true,
+		DefaultHomeSourceID:  "",
+		DefaultStartTab:      "home",
+		HomeShowHero:         true,
+		HomeShowContinue:     true,
+		HomeShowSchedule:     true,
+		HomeShowMyMedia:      true,
+		HeroAutoPlay:         true,
+		HeroAutoPlaySec:      8,
+		PosterDensity:        "normal",
+		DefaultSortBy:        "updated",
+		ShowPosterBadges:     true,
+		ShowRatingBadge:      true,
+		ShowOriginalTitle:    false,
+		RememberWindowBounds: true,
+		WindowWidth:          1280,
+		WindowHeight:         820,
+		WindowX:              -1,
+		WindowY:              -1,
 		QualityPreset:        "anime4k",
 		Anime4KMode:          "fast",
 		Deband:               true,

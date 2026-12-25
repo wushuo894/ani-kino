@@ -11,6 +11,7 @@ import PlayerView from './views/PlayerView.vue'
 import SettingsView from './views/SettingsView.vue'
 import SourcesView from './views/SourcesView.vue'
 import { useTheme, type ThemeMode } from './composables/useTheme'
+import { useAccent, applyAccentCssVars } from './composables/useAccent'
 import { useMonetColor } from './composables/useMonetColor'
 import {
   App as Backend,
@@ -29,44 +30,103 @@ import {
 } from './mygo'
 
 const { isDark, naiveTheme, setThemeMode } = useTheme()
+const { accentId, currentAccent, setAccentColor } = useAccent()
 const { ambientImageUrl } = useMonetColor()
 
-// 统一覆盖 Naive UI 默认 Vue 亮绿色，改为与 AniKino 剧场一致的靛蓝主题色
-const naiveThemeOverrides = computed<GlobalThemeOverrides>(() =>
-  isDark.value
+export interface UIPreferences {
+  enableMonetBg: boolean
+  homeShowHero: boolean
+  homeShowContinue: boolean
+  homeShowSchedule: boolean
+  homeShowMyMedia: boolean
+  heroAutoPlay: boolean
+  heroAutoPlaySec: number
+  posterDensity: 'compact' | 'normal' | 'large'
+  defaultSortBy: 'updated' | 'rating' | 'year' | 'title'
+  showPosterBadges: boolean
+  showRatingBadge: boolean
+  showOriginalTitle: boolean
+}
+
+const uiPrefs = ref<UIPreferences>({
+  enableMonetBg: true,
+  homeShowHero: true,
+  homeShowContinue: true,
+  homeShowSchedule: true,
+  homeShowMyMedia: true,
+  heroAutoPlay: true,
+  heroAutoPlaySec: 8,
+  posterDensity: 'normal',
+  defaultSortBy: 'updated',
+  showPosterBadges: true,
+  showRatingBadge: true,
+  showOriginalTitle: false,
+})
+
+function syncUIPrefsFromSettings(cfg: AppSettings | null | undefined) {
+  if (!cfg) return
+  setAccentColor(cfg.accentColor || 'indigo', isDark.value)
+  uiPrefs.value = {
+    enableMonetBg: cfg.enableMonetBg ?? true,
+    homeShowHero: cfg.homeShowHero ?? true,
+    homeShowContinue: cfg.homeShowContinue ?? true,
+    homeShowSchedule: cfg.homeShowSchedule ?? true,
+    homeShowMyMedia: cfg.homeShowMyMedia ?? true,
+    heroAutoPlay: cfg.heroAutoPlay ?? true,
+    heroAutoPlaySec: cfg.heroAutoPlaySec > 0 ? cfg.heroAutoPlaySec : 8,
+    posterDensity: (cfg.posterDensity as UIPreferences['posterDensity']) || 'normal',
+    defaultSortBy: (cfg.defaultSortBy as UIPreferences['defaultSortBy']) || 'updated',
+    showPosterBadges: cfg.showPosterBadges ?? true,
+    showRatingBadge: cfg.showRatingBadge ?? true,
+    showOriginalTitle: cfg.showOriginalTitle ?? false,
+  }
+}
+
+watch(
+  [isDark, accentId],
+  ([dark, id]) => {
+    applyAccentCssVars(id, dark)
+  },
+  { immediate: true },
+)
+
+// 统一覆盖 Naive UI 默认 Vue 亮绿色，随当前剧场强调色动态联动
+const naiveThemeOverrides = computed<GlobalThemeOverrides>(() => {
+  const acc = currentAccent.value
+  return isDark.value
     ? {
         common: {
-          primaryColor: '#818cf8',
-          primaryColorHover: '#a5b4fc',
-          primaryColorPressed: '#6366f1',
-          primaryColorSuppl: '#818cf8',
+          primaryColor: acc.dark,
+          primaryColorHover: acc.darkHover,
+          primaryColorPressed: acc.darkPressed,
+          primaryColorSuppl: acc.dark,
           borderRadius: '10px',
           modalColor: '#161b26',
           popoverColor: '#181e2c',
         },
         Switch: {
-          railColorActive: '#6366f1',
+          railColorActive: acc.darkPressed,
         },
         Progress: {
-          fillColor: '#818cf8',
+          fillColor: acc.dark,
         },
       }
     : {
         common: {
-          primaryColor: '#4f46e5',
-          primaryColorHover: '#6366f1',
-          primaryColorPressed: '#4338ca',
-          primaryColorSuppl: '#6366f1',
+          primaryColor: acc.light,
+          primaryColorHover: acc.lightHover,
+          primaryColorPressed: acc.lightPressed,
+          primaryColorSuppl: acc.lightHover,
           borderRadius: '10px',
         },
         Switch: {
-          railColorActive: '#4f46e5',
+          railColorActive: acc.light,
         },
         Progress: {
-          fillColor: '#4f46e5',
+          fillColor: acc.light,
         },
-      },
-)
+      }
+})
 
 // 与 ani-rss-desktop 一致：仅 macOS 启用沉浸式红绿灯标题栏
 const immersiveWindow = isMyGo() && runtime().platform === 'darwin'
@@ -349,6 +409,17 @@ async function bootstrap() {
   if (cfg?.theme === 'system' || cfg?.theme === 'dark' || cfg?.theme === 'light') {
     setThemeMode(cfg.theme as ThemeMode)
   }
+  syncUIPrefsFromSettings(cfg)
+
+  // 应用默认启动页面
+  if (
+    cfg?.defaultStartTab === 'home' ||
+    cfg?.defaultStartTab === 'library' ||
+    cfg?.defaultStartTab === 'history' ||
+    cfg?.defaultStartTab === 'favorites'
+  ) {
+    activeTab.value = cfg.defaultStartTab
+  }
 
   // 先按已配置的默认首页源瞬间恢复持久化缓存，减少启动白屏等待
   const preferredSourceId = cfg?.defaultHomeSourceId || ''
@@ -367,6 +438,9 @@ async function bootstrap() {
   }
 
   await refreshItems()
+  if (activeTab.value === 'history') {
+    await refreshWatchHistory()
+  }
 }
 
 function handleSelectTab(tab: NavTab) {
@@ -553,6 +627,7 @@ function handleFilterActor(name: string) {
 
 function handleSettingsSaved(cfg: AppSettings) {
   defaultPresetId.value = cfg.qualityPreset
+  syncUIPrefsFromSettings(cfg)
 }
 
 const mergedBrowseItems = computed<MediaItem[]>(() => {
@@ -771,9 +846,9 @@ onBeforeUnmount(() => {
           />
 
           <template v-else>
-          <!-- 仅首页与详情页启用整窗剧照高斯模糊底图；海报墙/设置等页面采用与 ani-rss 一致的柔和光晕底图 -->
+          <!-- 仅首页与详情页且开启莫奈底图时启用整窗剧照高斯模糊底图 -->
           <div
-            v-if="ambientImageUrl && (activeDetail || activeTab === 'home')"
+            v-if="uiPrefs.enableMonetBg && ambientImageUrl && (activeDetail || activeTab === 'home')"
             class="ambient-blur-layer"
             :class="isDark ? 'is-dark' : 'is-light'"
             aria-hidden="true"
@@ -816,6 +891,7 @@ onBeforeUnmount(() => {
                 :preview-item="activeDetail.preview"
                 :presets="presets"
                 :default-preset-id="defaultPresetId"
+                :show-original-title="uiPrefs.showOriginalTitle"
                 @back="handleGoBack"
                 @favorite-changed="refreshItems"
                 @filter-actor="handleFilterActor"
@@ -853,6 +929,7 @@ onBeforeUnmount(() => {
                 :continue-watching="continueWatching"
                 :shelves="homeShelves"
                 :schedule="animeSchedule"
+                :ui-prefs="uiPrefs"
                 :is-dark="isDark"
                 :loading="loadingItems"
                 :title="currentTitle"

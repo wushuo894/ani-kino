@@ -31,6 +31,7 @@ const props = defineProps<{
   previewItem?: MediaItem
   presets: PlayerPreset[]
   defaultPresetId: string
+  showOriginalTitle?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -518,6 +519,12 @@ async function openExternal(playerUrl: string) {
             <div class="logo-box">
               <img v-if="item.logoUrl" class="clear-logo" :src="item.logoUrl" :alt="item.title" />
               <h1 v-else class="fallback-title">{{ item.title }}</h1>
+              <div
+                v-if="showOriginalTitle && item.originalTitle && item.originalTitle !== item.title"
+                class="detail-original-title"
+              >
+                {{ item.originalTitle }}
+              </div>
             </div>
 
             <div class="tool-row">
@@ -1049,6 +1056,15 @@ async function openExternal(playerUrl: string) {
   filter: blur(36px) saturate(1.22);
   transform: scale(1.14);
   opacity: 0.78;
+}
+
+.detail-original-title {
+  margin-top: 6px;
+  font-size: 13px;
+  color: var(--ink-secondary);
+  opacity: 0.84;
+  text-align: center;
+  letter-spacing: 0.01em;
 }
 
 .cinema-scrim {

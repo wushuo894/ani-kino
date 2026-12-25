@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { NButton, NDropdown, NIcon, NPopover, NProgress, NSelect, NTag, useMessage } from 'naive-ui'
 import {
   AddOutline,
@@ -25,6 +25,7 @@ import ContextMenu, { type ContextMenuItem } from '../components/ContextMenu.vue
 import HorizontalShelf from '../components/HorizontalShelf.vue'
 import type { ShelfSubTab } from '../components/TopNavBar.vue'
 import { App, type ContinueWatchingItem, type MediaItem, type MediaShelf, type ScheduleDay } from '../mygo'
+import type { UIPreferences } from '../App.vue'
 import { applyMonetFromUrl } from '../composables/useMonetColor'
 import { matchMediaItem } from '../utils/search'
 
@@ -33,6 +34,7 @@ const props = defineProps<{
   continueWatching: ContinueWatchingItem[]
   shelves: MediaShelf[]
   schedule: ScheduleDay[]
+  uiPrefs?: UIPreferences
   isDark: boolean
   loading: boolean
   title: string
@@ -148,13 +150,48 @@ watch(
     pageScrollRef.value?.scrollTo({ top: 0 })
   },
 )
+const prefs = computed<UIPreferences>(() => ({
+  enableMonetBg: props.uiPrefs?.enableMonetBg ?? true,
+  homeShowHero: props.uiPrefs?.homeShowHero ?? true,
+  homeShowContinue: props.uiPrefs?.homeShowContinue ?? true,
+  homeShowSchedule: props.uiPrefs?.homeShowSchedule ?? true,
+  homeShowMyMedia: props.uiPrefs?.homeShowMyMedia ?? true,
+  heroAutoPlay: props.uiPrefs?.heroAutoPlay ?? true,
+  heroAutoPlaySec: props.uiPrefs?.heroAutoPlaySec ?? 8,
+  posterDensity: props.uiPrefs?.posterDensity ?? 'normal',
+  defaultSortBy: props.uiPrefs?.defaultSortBy ?? 'updated',
+  showPosterBadges: props.uiPrefs?.showPosterBadges ?? true,
+  showRatingBadge: props.uiPrefs?.showRatingBadge ?? true,
+  showOriginalTitle: props.uiPrefs?.showOriginalTitle ?? false,
+}))
+
 const selectedGenre = ref<string | null>(null)
 const selectedYear = ref<number | null>(null)
 const selectedMediaType = ref<string | null>(null)
-const sortBy = ref<'updated' | 'rating' | 'year' | 'title'>('updated')
+const sortBy = ref<'updated' | 'rating' | 'year' | 'title'>(prefs.value.defaultSortBy)
 const sortAsc = ref(false)
-const denseGrid = ref(true)
+const denseGrid = ref(prefs.value.posterDensity === 'compact')
 const groupByCollection = ref(false)
+
+watch(
+  () => prefs.value.defaultSortBy,
+  (val) => {
+    sortBy.value = val
+  },
+)
+
+watch(
+  () => prefs.value.posterDensity,
+  (val) => {
+    denseGrid.value = val === 'compact'
+  },
+)
+
+const posterGridDensityClass = computed(() => {
+  if (denseGrid.value) return 'dense'
+  if (prefs.value.posterDensity === 'large') return 'density-large'
+  return ''
+})
 
 const sortDropdownOptions = [
   { label: '加入日期', key: 'updated' },
@@ -344,6 +381,64 @@ function stepHero(delta: number) {
   activeSlide.value = (activeSlide.value + delta + len) % len
 }
 
+// Hero 自动轮播（鼠标悬停暂停）
+const heroHovering = ref(false)
+let heroAutoTimer: ReturnType<typeof setInterval> | null = null
+
+function clearHeroAutoTimer() {
+  if (heroAutoTimer) {
+    clearInterval(heroAutoTimer)
+    heroAutoTimer = null
+  }
+}
+
+watch(
+  () => [
+    props.mode,
+    prefs.value.homeShowHero,
+    prefs.value.heroAutoPlay,
+    prefs.value.heroAutoPlaySec,
+    heroCandidates.value.length,
+    heroHovering.value,
+    props.keyword,
+    props.actorFilter,
+  ],
+  () => {
+    clearHeroAutoTimer()
+    if (
+      props.mode !== 'home' ||
+      !prefs.value.homeShowHero ||
+      !prefs.value.heroAutoPlay ||
+      heroHovering.value ||
+      props.keyword ||
+      props.actorFilter ||
+      heroCandidates.value.length <= 1
+    ) {
+      return
+    }
+    const ms = Math.max(3, prefs.value.heroAutoPlaySec || 8) * 1000
+    heroAutoTimer = setInterval(() => {
+      stepHero(1)
+    }, ms)
+  },
+  { immediate: true },
+)
+
+onBeforeUnmount(clearHeroAutoTimer)
+
+const showHeroBlock = computed(
+  () => props.mode === 'home' && prefs.value.homeShowHero && Boolean(currentHero.value) && !props.keyword && !props.actorFilter,
+)
+const showContinueBlock = computed(
+  () => props.mode === 'home' && prefs.value.homeShowContinue && props.continueWatching.length > 0 && !props.keyword && !props.actorFilter,
+)
+const showScheduleBlock = computed(
+  () => props.mode === 'home' && prefs.value.homeShowSchedule && props.schedule.length > 0 && !props.keyword && !props.actorFilter,
+)
+const showMyMediaBlock = computed(
+  () => props.mode === 'home' && prefs.value.homeShowMyMedia && props.shelves.length > 0 && !props.keyword && !props.actorFilter,
+)
+
 // ---- 今日更新 / 追番时间表 ----
 const selectedScheduleWeekday = ref<number | null>(null)
 
@@ -472,9 +567,11 @@ function formatRelativeUpdate(ts: number): string {
     <template v-else>
       <!-- 首页专属：全屏 100vh 移轴景深 Hero Banner（延伸至继续观看背后，彻底零交界线） -->
       <section
-        v-if="mode === 'home' && currentHero && !keyword && !actorFilter"
+        v-if="showHeroBlock && currentHero"
         class="hero-stage"
         :class="isDark ? 'is-dark' : 'is-light'"
+        @mouseenter="heroHovering = true"
+        @mouseleave="heroHovering = false"
       >
         <img
           class="hero-backdrop"
@@ -540,8 +637,9 @@ function formatRelativeUpdate(ts: number): string {
 
       <!-- 首屏第一行：紧贴 Hero 下方的「继续观看」一列 16:9 横图卡片 -->
       <section
-        v-if="mode === 'home' && continueWatching.length > 0 && !keyword && !actorFilter"
-        class="shelf-section continue-first-shelf"
+        v-if="showContinueBlock"
+        class="shelf-section"
+        :class="showHeroBlock ? 'continue-first-shelf' : 'home-no-hero-top'"
       >
         <div class="section-head">
           <h3>继续观看</h3>
@@ -586,9 +684,12 @@ function formatRelativeUpdate(ts: number): string {
 
       <!-- 首页模块：「今日更新 / 追番时间表」（聚合 ANI-RSS 在追周表） -->
       <section
-        v-if="mode === 'home' && schedule.length > 0 && !keyword && !actorFilter"
+        v-if="showScheduleBlock"
         class="shelf-section schedule-section"
-        :class="{ 'continue-first-shelf': continueWatching.length === 0 }"
+        :class="{
+          'continue-first-shelf': showHeroBlock && !showContinueBlock,
+          'home-no-hero-top': !showHeroBlock && !showContinueBlock,
+        }"
       >
         <div class="schedule-head">
           <div class="schedule-title-wrap">
@@ -645,7 +746,7 @@ function formatRelativeUpdate(ts: number): string {
               <div class="schedule-top-row">
                 <span v-if="entry.updatedToday" class="schedule-new-pill">今日已更</span>
                 <span v-else-if="entry.subgroup" class="schedule-sub-pill">{{ entry.subgroup }}</span>
-                <span v-if="entry.item.rating > 0" class="schedule-rating">
+                <span v-if="prefs.showRatingBadge && entry.item.rating > 0" class="schedule-rating">
                   <NIcon :size="11"><Star /></NIcon>
                   {{ entry.item.rating.toFixed(1) }}
                 </span>
@@ -675,7 +776,14 @@ function formatRelativeUpdate(ts: number): string {
       </section>
 
       <!-- 首页第二行：「我的媒体」真实媒体库横向封面卡片 -->
-      <section v-if="mode === 'home' && shelves.length > 0 && !keyword && !actorFilter" class="shelf-section">
+      <section
+        v-if="showMyMediaBlock"
+        class="shelf-section"
+        :class="{
+          'continue-first-shelf': showHeroBlock && !showContinueBlock && !showScheduleBlock,
+          'home-no-hero-top': !showHeroBlock && !showContinueBlock && !showScheduleBlock,
+        }"
+      >
         <div class="section-head">
           <h3>我的媒体</h3>
         </div>
@@ -697,7 +805,15 @@ function formatRelativeUpdate(ts: number): string {
 
       <!-- 首页下方：按每个媒体库分排的 Full-Bleed 横向竖版海报行（电影 > / 番剧 > / 动画电影 >） -->
       <template v-if="mode === 'home' && shelves.length > 0 && !keyword && !actorFilter">
-        <section v-for="sh in shelves" :key="'row-' + sh.id" class="shelf-section poster-shelf-section">
+        <section
+          v-for="(sh, shIdx) in shelves"
+          :key="'row-' + sh.id"
+          class="shelf-section poster-shelf-section"
+          :class="{
+            'continue-first-shelf': shIdx === 0 && showHeroBlock && !showContinueBlock && !showScheduleBlock && !showMyMediaBlock,
+            'home-no-hero-top': shIdx === 0 && !showHeroBlock && !showContinueBlock && !showScheduleBlock && !showMyMediaBlock,
+          }"
+        >
           <div class="section-head clickable" @click="emit('open-shelf', sh)">
             <h3>
               {{ sh.title }}
@@ -721,15 +837,26 @@ function formatRelativeUpdate(ts: number): string {
                 />
                 <div v-else class="poster-fallback">{{ item.title.slice(0, 2) }}</div>
 
-                <span v-if="item.played" class="poster-played-badge" title="已看">
+                <span v-if="prefs.showPosterBadges && item.played" class="poster-played-badge" title="已看">
                   <NIcon :size="11"><CheckmarkOutline /></NIcon>
                 </span>
-                <span v-else-if="item.mediaType === 'series' && item.episodeCount > 0" class="poster-circle-badge">
+                <span v-else-if="prefs.showPosterBadges && item.mediaType === 'series' && item.episodeCount > 0" class="poster-circle-badge">
                   {{ item.episodeCount }}
+                </span>
+                <span v-if="prefs.showRatingBadge && item.rating > 0" class="poster-rating-pill">
+                  <NIcon :size="10"><Star /></NIcon>
+                  {{ item.rating.toFixed(1) }}
                 </span>
               </div>
               <div class="shelf-poster-info">
                 <div class="shelf-poster-title" :title="item.title">{{ item.title }}</div>
+                <div
+                  v-if="prefs.showOriginalTitle && item.originalTitle && item.originalTitle !== item.title"
+                  class="poster-orig-title"
+                  :title="item.originalTitle"
+                >
+                  {{ item.originalTitle }}
+                </div>
                 <div class="shelf-poster-year">{{ item.year || '' }}</div>
               </div>
             </article>
@@ -873,7 +1000,7 @@ function formatRelativeUpdate(ts: number): string {
             <h3>{{ groupName }}</h3>
             <span class="section-count">{{ groupItems.length }} 项目</span>
           </div>
-          <div class="poster-grid" :class="{ dense: denseGrid }">
+          <div class="poster-grid" :class="posterGridDensityClass">
             <article
               v-for="item in groupItems"
               :key="item.id"
@@ -884,15 +1011,26 @@ function formatRelativeUpdate(ts: number): string {
               <div class="poster-frame">
                 <img v-if="item.posterUrl || item.backdropUrl" :src="item.posterUrl || item.backdropUrl" :alt="item.title" loading="lazy" />
                 <div v-else class="poster-fallback">{{ item.title.slice(0, 2) }}</div>
-                <span v-if="item.played" class="poster-played-badge" title="已看">
+                <span v-if="prefs.showPosterBadges && item.played" class="poster-played-badge" title="已看">
                   <NIcon :size="11"><CheckmarkOutline /></NIcon>
                 </span>
-                <span v-else-if="item.mediaType === 'series' && item.episodeCount > 0" class="poster-circle-badge">
+                <span v-else-if="prefs.showPosterBadges && item.mediaType === 'series' && item.episodeCount > 0" class="poster-circle-badge">
                   {{ item.episodeCount }}
+                </span>
+                <span v-if="prefs.showRatingBadge && item.rating > 0" class="poster-rating-pill">
+                  <NIcon :size="10"><Star /></NIcon>
+                  {{ item.rating.toFixed(1) }}
                 </span>
               </div>
               <div class="poster-info">
                 <div class="poster-title-2line" :title="item.title">{{ item.title }}</div>
+                <div
+                  v-if="prefs.showOriginalTitle && item.originalTitle && item.originalTitle !== item.title"
+                  class="poster-orig-title"
+                  :title="item.originalTitle"
+                >
+                  {{ item.originalTitle }}
+                </div>
                 <div class="poster-sub">{{ item.year || '' }}</div>
               </div>
             </article>
@@ -926,7 +1064,7 @@ function formatRelativeUpdate(ts: number): string {
           </div>
         </div>
 
-        <div v-else class="poster-grid poster-grid-ready" :class="{ dense: mode === 'library' && denseGrid }">
+        <div v-else class="poster-grid poster-grid-ready" :class="posterGridDensityClass">
           <article
             v-for="item in filteredItems"
             :key="item.id"
@@ -943,16 +1081,27 @@ function formatRelativeUpdate(ts: number): string {
               />
               <div v-else class="poster-fallback">{{ item.title.slice(0, 2) }}</div>
 
-              <span v-if="item.played" class="poster-played-badge" title="已看">
+              <span v-if="prefs.showPosterBadges && item.played" class="poster-played-badge" title="已看">
                 <NIcon :size="11"><CheckmarkOutline /></NIcon>
               </span>
-              <span v-else-if="item.mediaType === 'series' && item.episodeCount > 0" class="poster-circle-badge">
+              <span v-else-if="prefs.showPosterBadges && item.mediaType === 'series' && item.episodeCount > 0" class="poster-circle-badge">
                 {{ item.episodeCount }}
+              </span>
+              <span v-if="prefs.showRatingBadge && item.rating > 0" class="poster-rating-pill">
+                <NIcon :size="10"><Star /></NIcon>
+                {{ item.rating.toFixed(1) }}
               </span>
             </div>
 
             <div class="poster-info">
               <div class="poster-title-2line" :title="item.title">{{ item.title }}</div>
+              <div
+                v-if="prefs.showOriginalTitle && item.originalTitle && item.originalTitle !== item.title"
+                class="poster-orig-title"
+                :title="item.originalTitle"
+              >
+                {{ item.originalTitle }}
+              </div>
               <div class="poster-sub">{{ item.year || '' }}</div>
             </div>
           </article>
@@ -2596,5 +2745,39 @@ function formatRelativeUpdate(ts: number): string {
   color: var(--ink-muted);
   background: var(--surface-card, rgba(255, 255, 255, 0.03));
   border: 1px dashed var(--border-subtle, rgba(255, 255, 255, 0.08));
+}
+
+.home-no-hero-top {
+  padding-top: 78px;
+}
+
+.poster-grid.density-large {
+  grid-template-columns: repeat(auto-fill, minmax(196px, 1fr));
+  gap: 24px 20px;
+}
+
+.poster-rating-pill {
+  position: absolute;
+  left: 7px;
+  bottom: 7px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #fbbf24;
+  background: rgba(15, 23, 42, 0.72);
+  backdrop-filter: blur(8px);
+}
+
+.poster-orig-title {
+  margin-top: 2px;
+  font-size: 11.5px;
+  color: var(--ink-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 </style>

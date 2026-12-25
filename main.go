@@ -72,11 +72,25 @@ func main() {
 	})
 
 	mygo.App.WhenReady(func() {
+		winW, winH := 1280, 820
+		winX, winY := -1, -1
+		if cfg, err := app.GetSettings(); err == nil && cfg.RememberWindowBounds {
+			if cfg.WindowWidth >= 920 && cfg.WindowWidth <= 4096 {
+				winW = cfg.WindowWidth
+			}
+			if cfg.WindowHeight >= 620 && cfg.WindowHeight <= 2560 {
+				winH = cfg.WindowHeight
+			}
+			if cfg.WindowX >= 0 && cfg.WindowY >= 0 {
+				winX, winY = cfg.WindowX, cfg.WindowY
+			}
+		}
+
 		opts := mygo.WindowOptions{
 			Title:           "AniKino",
 			URL:             "/",
-			Width:           1280,
-			Height:          820,
+			Width:           winW,
+			Height:          winH,
 			MinWidth:        920,
 			MinHeight:       620,
 			Transparent:     true,
@@ -88,10 +102,18 @@ func main() {
 			opts.TrafficLightPosition = &mygo.Point{X: 18, Y: 18}
 		}
 		window = mygo.NewWindow(opts)
+		if winX >= 0 && winY >= 0 {
+			window.SetPosition(winX, winY)
+		}
 		if runtime.GOOS != "darwin" && len(appIconPNG) > 0 {
 			_ = window.SetIcon(appIconPNG)
 		}
 		app.SetMainWindow(window)
+		window.OnClose(func(_ *mygo.CloseEvent) {
+			w, h := window.Size()
+			x, y := window.Position()
+			app.SaveWindowBounds(w, h, x, y)
+		})
 		window.OnClosed(func() { go app.StopPlayback() })
 	})
 

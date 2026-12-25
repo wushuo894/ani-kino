@@ -96,6 +96,25 @@ func (a *App) SetMainWindow(w *mygo.Window) {
 	}
 }
 
+// SaveWindowBounds 在用户开启「记住窗口大小与位置」且非全屏时持久化主窗口几何信息。
+func (a *App) SaveWindowBounds(w, h, x, y int) {
+	if a.isFullscreen.Load() || w < 920 || h < 620 {
+		return
+	}
+	cfg, err := a.store.GetSettings()
+	if err != nil || !cfg.RememberWindowBounds {
+		return
+	}
+	if cfg.WindowWidth == w && cfg.WindowHeight == h && cfg.WindowX == x && cfg.WindowY == y {
+		return
+	}
+	cfg.WindowWidth = w
+	cfg.WindowHeight = h
+	cfg.WindowX = x
+	cfg.WindowY = y
+	_ = a.store.SaveSettings(cfg)
+}
+
 func (a *App) mainWindowHandle() uintptr {
 	a.winMu.RLock()
 	w := a.mainWin

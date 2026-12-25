@@ -16,8 +16,46 @@ export interface Actor {
 export interface AppSettings {
   /** system | dark | light */
   theme: string;
+  /** indigo | sakura | sky | amber | teal | violet */
+  accentColor: string;
+  /** 动态莫奈氛围高斯模糊底图 */
+  enableMonetBg: boolean;
   /** 默认首页播放源 ID（空字符串表示全部播放源聚合首页） */
   defaultHomeSourceId: string;
+  /** home | library | history | favorites */
+  defaultStartTab: string;
+  /** 首页显示 Hero 大图轮播 */
+  homeShowHero: boolean;
+  /** 首页显示「继续观看」 */
+  homeShowContinue: boolean;
+  /** 首页显示「追番时间表」 */
+  homeShowSchedule: boolean;
+  /** 首页显示「我的媒体」 */
+  homeShowMyMedia: boolean;
+  /** Hero 自动轮播 */
+  heroAutoPlay: boolean;
+  /** Hero 轮播间隔秒数 */
+  heroAutoPlaySec: number;
+  /** compact | normal | large */
+  posterDensity: string;
+  /** updated | rating | year | title */
+  defaultSortBy: string;
+  /** 封面显示未看集数圆点 / 已看对勾 */
+  showPosterBadges: boolean;
+  /** 封面显示社区评分角标 */
+  showRatingBadge: boolean;
+  /** 卡片与详情页显示日语原名 / 副标题 */
+  showOriginalTitle: boolean;
+  /** 记住上次窗口大小与位置 */
+  rememberWindowBounds: boolean;
+  /** 上次窗口宽度 */
+  windowWidth: number;
+  /** 上次窗口高度 */
+  windowHeight: number;
+  /** 上次窗口 X 坐标（-1 表示默认居中） */
+  windowX: number;
+  /** 上次窗口 Y 坐标（-1 表示默认居中） */
+  windowY: number;
   /** 兼容旧版字段（已拆分为独立画质开关） */
   qualityPreset: string;
   /** off | fast | hq */
@@ -666,6 +704,8 @@ export const App = {
   saveSource: bind<[MediaSource], MediaSource>("App.SaveSource", (src: MediaSource) => [src]),
   /** SaveWatchProgress 保存观看进度。 */
   saveWatchProgress: bind<[WatchHistoryItem], void>("App.SaveWatchProgress", (item: WatchHistoryItem) => [item]),
+  /** SaveWindowBounds 在用户开启「记住窗口大小与位置」且非全屏时持久化主窗口几何信息。 */
+  saveWindowBounds: bind<[number, number, number, number], void>("App.SaveWindowBounds", (w: number, h: number, x: number, y: number) => [w, h, x, y]),
   /** ScanLocalSource 异步扫描指定本地播放源目录并写入 SQLite。 */
   scanLocalSource: bind<[string], void>("App.ScanLocalSource", (sourceID: string) => [sourceID]),
   /** SearchRemoteItems 调用 Emby / Jellyfin / Plex 远端服务端全库搜索接口。 */

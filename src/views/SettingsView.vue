@@ -34,6 +34,7 @@ import {
   TrashOutline,
 } from '@vicons/ionicons5'
 import { useTheme, type ThemeMode } from '../composables/useTheme'
+import { useAccent, ACCENT_PRESETS } from '../composables/useAccent'
 import {
   App,
   type AppSettings,
@@ -61,11 +62,31 @@ const emit = defineEmits<{
 
 const message = useMessage()
 const dialog = useDialog()
-const { themeMode, setThemeMode } = useTheme()
+const { isDark, themeMode, setThemeMode } = useTheme()
+const { setAccentColor } = useAccent()
 
 const DEFAULT_SETTINGS: AppSettings = {
   theme: 'system',
+  accentColor: 'indigo',
+  enableMonetBg: true,
   defaultHomeSourceId: '',
+  defaultStartTab: 'home',
+  homeShowHero: true,
+  homeShowContinue: true,
+  homeShowSchedule: true,
+  homeShowMyMedia: true,
+  heroAutoPlay: true,
+  heroAutoPlaySec: 8,
+  posterDensity: 'normal',
+  defaultSortBy: 'updated',
+  showPosterBadges: true,
+  showRatingBadge: true,
+  showOriginalTitle: false,
+  rememberWindowBounds: true,
+  windowWidth: 1280,
+  windowHeight: 820,
+  windowX: -1,
+  windowY: -1,
   qualityPreset: 'anime4k',
   anime4kMode: 'fast',
   deband: true,
@@ -241,6 +262,40 @@ function selectTheme(next: ThemeMode) {
     settings.value.theme = next
   }
 }
+
+function selectAccent(id: string) {
+  if (settings.value) {
+    settings.value.accentColor = id
+  }
+  setAccentColor(id, isDark.value)
+}
+
+const startTabOptions = [
+  { label: '影院首页', value: 'home' },
+  { label: '媒体库', value: 'library' },
+  { label: '观看记录', value: 'history' },
+  { label: '我的收藏', value: 'favorites' },
+]
+
+const heroIntervalOptions = [
+  { label: '5 秒', value: 5 },
+  { label: '8 秒', value: 8 },
+  { label: '12 秒', value: 12 },
+  { label: '15 秒', value: 15 },
+]
+
+const posterDensityOptions = [
+  { id: 'compact', label: '紧凑' },
+  { id: 'normal', label: '标准' },
+  { id: 'large', label: '大海报' },
+]
+
+const defaultSortOptions = [
+  { label: '最近入库', value: 'updated' },
+  { label: '社区评分', value: 'rating' },
+  { label: '首播年份', value: 'year' },
+  { label: '标题名称', value: 'title' },
+]
 
 const urlSchemeStatus = ref<URLSchemeStatus>({ scheme: 'anikino', registered: false })
 const registeringScheme = ref(false)
@@ -590,7 +645,39 @@ onBeforeUnmount(() => {
             </div>
           </div>
 
-          <div class="sub-heading">启动与首页</div>
+          <div class="sub-heading">强调色与氛围背景</div>
+          <div class="group-box">
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">主题强调色</div>
+                <div class="row-sub">自定义按钮、选中态与进度条高亮色彩，点击即时生效</div>
+              </div>
+              <div class="accent-swatches" role="radiogroup" aria-label="主题强调色">
+                <button
+                  v-for="acc in ACCENT_PRESETS"
+                  :key="acc.id"
+                  type="button"
+                  class="accent-swatch"
+                  :class="{ active: (settings.accentColor || 'indigo') === acc.id }"
+                  :title="acc.label"
+                  :style="{ '--swatch': isDark ? acc.dark : acc.light }"
+                  @click="selectAccent(acc.id)"
+                >
+                  <span class="swatch-dot" />
+                </button>
+              </div>
+            </div>
+
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">动态莫奈氛围底图</div>
+                <div class="row-sub">在首页与详情页底层叠加随剧照变化的柔和模糊光晕，关闭后更省电纯粹</div>
+              </div>
+              <NSwitch v-model:value="settings.enableMonetBg" />
+            </div>
+          </div>
+
+          <div class="sub-heading">启动与窗口</div>
           <div class="group-box">
             <div class="setting-row">
               <div class="row-text">
@@ -604,6 +691,142 @@ onBeforeUnmount(() => {
                   :options="defaultHomeSourceOptions"
                 />
               </div>
+            </div>
+
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">默认启动页面</div>
+                <div class="row-sub">打开 AniKino 时默认显示的顶栏标签页</div>
+              </div>
+              <div class="row-control" style="min-width: 180px">
+                <NSelect
+                  v-model:value="settings.defaultStartTab"
+                  size="small"
+                  :options="startTabOptions"
+                />
+              </div>
+            </div>
+
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">记住上次窗口大小与位置</div>
+                <div class="row-sub">关闭退出时保存当前窗口几何尺寸，下次启动自动还原</div>
+              </div>
+              <NSwitch v-model:value="settings.rememberWindowBounds" />
+            </div>
+          </div>
+
+          <div class="sub-heading">首页模块与轮播</div>
+          <div class="group-box">
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">显示 Hero 大图轮播</div>
+                <div class="row-sub">首页顶部全屏移轴剧照轮播区</div>
+              </div>
+              <NSwitch v-model:value="settings.homeShowHero" />
+            </div>
+
+            <template v-if="settings.homeShowHero">
+              <div class="setting-row">
+                <div class="row-text">
+                  <div class="row-title">Hero 自动轮播</div>
+                  <div class="row-sub">自动切换推荐剧照，鼠标悬停在剧照区域时自动暂停</div>
+                </div>
+                <NSpace size="small" align="center">
+                  <NSelect
+                    v-if="settings.heroAutoPlay"
+                    v-model:value="settings.heroAutoPlaySec"
+                    size="small"
+                    :options="heroIntervalOptions"
+                    style="width: 96px"
+                  />
+                  <NSwitch v-model:value="settings.heroAutoPlay" />
+                </NSpace>
+              </div>
+            </template>
+
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">显示「继续观看」</div>
+                <div class="row-sub">在首页顶部展示最近未看完的续播横图卡片</div>
+              </div>
+              <NSwitch v-model:value="settings.homeShowContinue" />
+            </div>
+
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">显示「追番时间表」</div>
+                <div class="row-sub">已接入 ANI-RSS 播放源时展示按周几分组的今日更新表</div>
+              </div>
+              <NSwitch v-model:value="settings.homeShowSchedule" />
+            </div>
+
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">显示「我的媒体」</div>
+                <div class="row-sub">展示各媒体库入口横向封面卡片</div>
+              </div>
+              <NSwitch v-model:value="settings.homeShowMyMedia" />
+            </div>
+          </div>
+
+          <div class="sub-heading">海报墙与展示细节</div>
+          <div class="group-box">
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">海报卡片密度</div>
+                <div class="row-sub">控制媒体库、收藏与搜索结果页的默认海报网格大小</div>
+              </div>
+              <div class="lang-segment" role="radiogroup" aria-label="海报卡片密度">
+                <button
+                  v-for="opt in posterDensityOptions"
+                  :key="opt.id"
+                  type="button"
+                  class="lang-seg-btn"
+                  :class="{ active: (settings.posterDensity || 'normal') === opt.id }"
+                  @click="settings.posterDensity = opt.id"
+                >
+                  {{ opt.label }}
+                </button>
+              </div>
+            </div>
+
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">默认排序方式</div>
+                <div class="row-sub">进入媒体库和收藏页时的默认排序规则</div>
+              </div>
+              <div class="row-control" style="min-width: 160px">
+                <NSelect
+                  v-model:value="settings.defaultSortBy"
+                  size="small"
+                  :options="defaultSortOptions"
+                />
+              </div>
+            </div>
+
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">显示集数与已看角标</div>
+                <div class="row-sub">在海报右上角显示剧集总数圆点或已看完对勾</div>
+              </div>
+              <NSwitch v-model:value="settings.showPosterBadges" />
+            </div>
+
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">显示社区评分角标</div>
+                <div class="row-sub">在海报左下角与追番时间表中展示作品评分</div>
+              </div>
+              <NSwitch v-model:value="settings.showRatingBadge" />
+            </div>
+
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">显示日语原名 / 副标题</div>
+                <div class="row-sub">在海报卡片标题下方与详情页展示作品原名，方便追番对照</div>
+              </div>
+              <NSwitch v-model:value="settings.showOriginalTitle" />
             </div>
           </div>
         </section>
@@ -2166,5 +2389,40 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+.accent-swatches {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.accent-swatch {
+  width: 28px;
+  height: 28px;
+  padding: 3px;
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background: transparent;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 0.15s ease, border-color 0.15s ease;
+}
+
+.accent-swatch:hover {
+  transform: scale(1.08);
+}
+
+.accent-swatch.active {
+  border-color: var(--swatch);
+}
+
+.accent-swatch .swatch-dot {
+  width: 100%;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--swatch);
 }
 </style>
