@@ -14,12 +14,14 @@ import (
 
 // Linux 原生单窗口视频渲染层（零 cgo，纯 Go purego 调用 GTK3 GtkOverlay + GtkGLArea，同时兼容 X11 与 Wayland）。
 const (
-	linuxGLFBOBinding    uint32 = 0x8CA6
-	linuxMPVParamInvalid int32  = 0
-	linuxMPVParamAPI     int32  = 1
-	linuxMPVParamGLInit  int32  = 2
-	linuxMPVParamGLFBO   int32  = 3
-	linuxMPVParamFlipY   int32  = 4
+	linuxGLFBOBinding              uint32 = 0x8CA6
+	linuxMPVParamInvalid           int32  = 0
+	linuxMPVParamAPI               int32  = 1
+	linuxMPVParamGLInit            int32  = 2
+	linuxMPVParamGLFBO             int32  = 3
+	linuxMPVParamFlipY             int32  = 4
+	linuxMPVParamBlockForTarget    int32  = 12
+	linuxMPVRenderUpdateFrameFlag  uint64 = 1
 )
 
 type linuxMPVRenderParam struct {
@@ -96,7 +98,9 @@ type embeddedSurface struct {
 	mpvCtx         uintptr
 	createFn       func(res *uintptr, mpv uintptr, params *linuxMPVRenderParam) int32
 	setUpdateCbFn  func(ctx uintptr, cb uintptr, cbCtx uintptr)
+	updateFn       func(ctx uintptr) uint64
 	renderFn       func(ctx uintptr, params *linuxMPVRenderParam) int32
+	reportSwapFn   func(ctx uintptr)
 	freeFn         func(ctx uintptr)
 	pendingRender  atomic.Bool
 	suspendUntilMs atomic.Int64
@@ -211,7 +215,14 @@ func initLinuxGTKRuntime() error {
 			if s != nil {
 				s.pendingRender.Store(false)
 				if !s.tornDown.Load() && s.glArea != 0 && !s.isSuspended() {
-					gtkGLAreaQueueRender(s.glArea)
+					// 若已初始化 renderCtx，先调用 mpv_render_context_update 推进内部状态机，仅当存在新帧时请求重绘
+					if s.renderCtx != 0 && s.updateFn != nil {
+						if s.updateFn(s.renderCtx)&linuxMPVRenderUpdateFrameFlag != 0 {
+							gtkGLAreaQueueRender(s.glArea)
+						}
+					} else {
+						gtkGLAreaQueueRender(s.glArea)
+					}
 				}
 			}
 			return 0
@@ -254,12 +265,17 @@ func initLinuxGTKRuntime() error {
 			linuxGlGetIntegerv(linuxGLFBOBinding, &fboID)
 			fbo := linuxMPVGLFBO{FBO: fboID, W: w, H: h}
 			flipY := int32(1)
+			blockForTarget := int32(0) // 禁止在 GTK 主线程阻塞等待目标帧时间，防止与合成器帧节奏冲突导致画面来回跳动
 			params := []linuxMPVRenderParam{
 				{Type: linuxMPVParamGLFBO, Data: unsafe.Pointer(&fbo)},
 				{Type: linuxMPVParamFlipY, Data: unsafe.Pointer(&flipY)},
+				{Type: linuxMPVParamBlockForTarget, Data: unsafe.Pointer(&blockForTarget)},
 				{Type: linuxMPVParamInvalid},
 			}
 			s.renderFn(s.renderCtx, &params[0])
+			if s.reportSwapFn != nil {
+				s.reportSwapFn(s.renderCtx)
+			}
 			return 1
 		})
 	})
@@ -274,6 +290,31 @@ func runOnGTKMainSync(fn func()) {
 	linuxMainMu.Unlock()
 	gIdleAdd(linuxIdleTrampCb, 0)
 	<-done
+}
+
+var (
+	linuxSetlocaleOnce sync.Once
+	linuxSetlocaleFn   func(category int32, locale *byte) uintptr
+)
+
+// preparePlatformForMPVCreate 在调用 mpv_create 前将进程 LC_NUMERIC 重置为 "C"。
+// Linux 下 GTK3 初始化会调用 setlocale(LC_ALL, "") 将 LC_NUMERIC 设为系统区域（如 zh_CN.UTF-8），
+// 而 libmpv 的 mpv_create 强制要求 LC_NUMERIC 必须为 "C"，否则直接返回 NULL。
+func preparePlatformForMPVCreate() {
+	linuxSetlocaleOnce.Do(func() {
+		for _, name := range []string{"libc.so.6", "libc.so"} {
+			lib, err := purego.Dlopen(name, purego.RTLD_NOW|purego.RTLD_GLOBAL)
+			if err == nil {
+				purego.RegisterLibFunc(&linuxSetlocaleFn, lib, "setlocale")
+				return
+			}
+		}
+	})
+	if linuxSetlocaleFn != nil {
+		const lcNumeric int32 = 1 // Linux glibc/musl <locale.h> LC_NUMERIC
+		cLocale := []byte("C\x00")
+		linuxSetlocaleFn(lcNumeric, &cLocale[0])
+	}
 }
 
 func prepareEmbeddedSurface(_ uintptr) (int64, *embeddedSurface, error) {
@@ -294,11 +335,15 @@ func attachEmbeddedSurface(windowHandle uintptr, libmpvPath string, mpvCtx uintp
 
 	var createFn func(res *uintptr, mpv uintptr, params *linuxMPVRenderParam) int32
 	var setUpdateCbFn func(ctx uintptr, cb uintptr, cbCtx uintptr)
+	var updateFn func(ctx uintptr) uint64
 	var renderFn func(ctx uintptr, params *linuxMPVRenderParam) int32
+	var reportSwapFn func(ctx uintptr)
 	var freeFn func(ctx uintptr)
 	purego.RegisterLibFunc(&createFn, lib, "mpv_render_context_create")
 	purego.RegisterLibFunc(&setUpdateCbFn, lib, "mpv_render_context_set_update_callback")
+	purego.RegisterLibFunc(&updateFn, lib, "mpv_render_context_update")
 	purego.RegisterLibFunc(&renderFn, lib, "mpv_render_context_render")
+	purego.RegisterLibFunc(&reportSwapFn, lib, "mpv_render_context_report_swap")
 	purego.RegisterLibFunc(&freeFn, lib, "mpv_render_context_free")
 
 	id := linuxSurfIDGen.Add(1)
@@ -308,7 +353,9 @@ func attachEmbeddedSurface(windowHandle uintptr, libmpvPath string, mpvCtx uintp
 		mpvCtx:        mpvCtx,
 		createFn:      createFn,
 		setUpdateCbFn: setUpdateCbFn,
+		updateFn:      updateFn,
 		renderFn:      renderFn,
+		reportSwapFn:  reportSwapFn,
 		freeFn:        freeFn,
 	}
 

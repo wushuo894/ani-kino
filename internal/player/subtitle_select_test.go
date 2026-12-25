@@ -36,3 +36,15 @@ func TestPickBestSubtitleID_NoFalsePositiveShortToken(t *testing.T) {
 		t.Fatalf("expected id=2 to win without 'Description' matching 'sc', got chosen=%d", chosen)
 	}
 }
+
+func TestPickBestSubtitleID_FansubJPSCAndCMN(t *testing.T) {
+	tracks := []mpvTrackItem{
+		{ID: 1, Type: "sub", Title: "日本語", Lang: "jpn", Selected: true, External: false},
+		{ID: 2, Type: "sub", Title: "[LoliHouse] EP01.jptc.ass", Lang: "cmn_Hant", Selected: false, External: true},
+		{ID: 3, Type: "sub", Title: "[LoliHouse] EP01.jpsc.ass", Lang: "zh_CN", Selected: false, External: true},
+	}
+	chosen, _ := pickBestSubtitleID(tracks, "chs,sc,zh-hans,zho,chi,zh")
+	if chosen != 3 {
+		t.Fatalf("expected jpsc/zh_CN track (id=3) to win, got chosen=%d", chosen)
+	}
+}

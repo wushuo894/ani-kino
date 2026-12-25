@@ -9,6 +9,8 @@ import (
 
 type embeddedSurface struct{}
 
+func preparePlatformForMPVCreate() {}
+
 func prepareEmbeddedSurface(_ uintptr) (int64, *embeddedSurface, error) {
 	return 0, nil, nil
 }

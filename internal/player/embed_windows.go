@@ -213,6 +213,8 @@ func pumpWinMessages(hwnd uintptr) {
 	}
 }
 
+func preparePlatformForMPVCreate() {}
+
 // prepareEmbeddedSurface 在 Windows 上创建紧贴透明主窗口正下方的 D3D11 视频宿主窗口并返回其 wid。
 func prepareEmbeddedSurface(windowHandle uintptr) (int64, *embeddedSurface, error) {
 	if windowHandle == 0 {

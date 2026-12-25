@@ -32,11 +32,7 @@ const (
 // DownloadMPVRuntime 自动下载对应平台的同进程 libmpv 动态库并解压到 runtimeDir/libmpv。
 func DownloadMPVRuntime(ctx context.Context, runtimeDir, proxyURL string, onProgress func(stage string, pct int)) error {
 	if runtime.GOOS == "linux" {
-		// Linux 各发行版 glibc / FFmpeg ABI 差异较大，跳过二进制下载并引导通过系统包管理器安装 libmpv2，继续下载着色器与字体
-		if onProgress != nil {
-			onProgress("Linux 请通过包管理器安装 libmpv（apt install libmpv2 / pacman -S mpv），继续下载着色器与字体...", 60)
-		}
-		return nil
+		return installLinuxLibmpv(ctx, onProgress)
 	}
 	libDir := filepath.Join(runtimeDir, "libmpv")
 	if err := os.MkdirAll(libDir, 0o700); err != nil {
@@ -530,4 +526,82 @@ func buildHTTPClient(proxyURL string) *http.Client {
 		Transport: tr,
 		Timeout:   5 * time.Minute,
 	}
+}
+
+// installLinuxLibmpv 在 Linux 桌面环境下通过 pkexec 调用发行版包管理器一键安装 libmpv。
+// 因各发行版 glibc / FFmpeg / libplacebo ABI 差异大，直接复用系统仓库包是最稳定的方案。
+func installLinuxLibmpv(ctx context.Context, onProgress func(stage string, pct int)) error {
+	type pmCandidate struct {
+		bin     string
+		hint    string
+		scripts []string
+	}
+	candidates := []pmCandidate{
+		{
+			bin:  "apt-get",
+			hint: "sudo apt install -y libmpv2",
+			scripts: []string{
+				"apt-get update -qq && (apt-get install -y libmpv2 || apt-get install -y libmpv1)",
+			},
+		},
+		{
+			bin:     "pacman",
+			hint:    "sudo pacman -S --needed mpv",
+			scripts: []string{"pacman -S --noconfirm --needed mpv"},
+		},
+		{
+			bin:     "dnf",
+			hint:    "sudo dnf install -y mpv-libs",
+			scripts: []string{"dnf install -y mpv-libs || dnf install -y mpv"},
+		},
+		{
+			bin:     "zypper",
+			hint:    "sudo zypper install -y libmpv2",
+			scripts: []string{"zypper --non-interactive install libmpv2 || zypper --non-interactive install mpv"},
+		},
+	}
+
+	var matched *pmCandidate
+	for i := range candidates {
+		if _, err := exec.LookPath(candidates[i].bin); err == nil {
+			matched = &candidates[i]
+			break
+		}
+	}
+	if matched == nil {
+		return errors.New("未识别到系统包管理器，请手动安装 libmpv2（或 mpv）后重试")
+	}
+
+	pkexecPath, err := exec.LookPath("pkexec")
+	if err != nil {
+		return fmt.Errorf("未检测到 pkexec 图形授权工具，请在终端执行：%s", matched.hint)
+	}
+
+	if onProgress != nil {
+		onProgress(fmt.Sprintf("请在系统弹窗中授权安装 libmpv（%s）...", matched.bin), 15)
+	}
+
+	var lastOut string
+	for _, script := range matched.scripts {
+		cmd := exec.CommandContext(ctx, pkexecPath, "sh", "-c", script)
+		out, runErr := cmd.CombinedOutput()
+		if runErr == nil {
+			if onProgress != nil {
+				onProgress("系统 libmpv 安装完成，继续准备着色器与字体...", 60)
+			}
+			return nil
+		}
+		lastOut = strings.TrimSpace(string(out))
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return context.Canceled
+		}
+	}
+
+	if lastOut != "" {
+		// 截取最后一行关键错误信息，避免弹窗过长
+		lines := strings.Split(lastOut, "\n")
+		tail := strings.TrimSpace(lines[len(lines)-1])
+		return fmt.Errorf("安装 libmpv 失败（%s），请手动在终端执行：%s", tail, matched.hint)
+	}
+	return fmt.Errorf("未完成授权或安装失败，请手动在终端执行：%s", matched.hint)
 }

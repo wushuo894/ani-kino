@@ -129,19 +129,23 @@ const naiveThemeOverrides = computed<GlobalThemeOverrides>(() => {
       }
 })
 
-// macOS 与 Windows 均启用沉浸式无标题栏（macOS 左侧避让红绿灯，Windows 右侧避让原生悬浮控制按钮）
+// macOS、Windows 与 Linux 均启用沉浸式无标题栏（macOS 左侧避让红绿灯，Windows/Linux 右侧使用自绘毛玻璃胶囊控制按钮）
 const platformName = isMyGo() ? runtime().platform : ''
 const macImmersive = platformName === 'darwin'
 const winImmersive = platformName === 'win32'
-const immersiveWindow = macImmersive || winImmersive
+const linuxImmersive = platformName === 'linux'
+const customControlsImmersive = winImmersive || linuxImmersive
+const immersiveWindow = macImmersive || customControlsImmersive
 
-// Windows 10 缺少系统原生 DWM 圆角，前端在非最大化/非全屏时启用透明圆角窗口
+// Windows 10 与 Linux 无边框透明窗口缺少系统原生圆角，前端在非最大化/非全屏时启用抗锯齿圆角窗口
 const isWin10 = ref(false)
 const isWinFullOrMax = ref(false)
-const win10Rounded = computed(() => winImmersive && isWin10.value && !isWinFullOrMax.value)
+const win10Rounded = computed(
+  () => ((winImmersive && isWin10.value) || linuxImmersive) && !isWinFullOrMax.value,
+)
 
 function syncWinMaximizedState() {
-  if (!winImmersive) return
+  if (!customControlsImmersive) return
   const full = !!document.fullscreenElement
   const nearMax =
     window.outerWidth >= window.screen.availWidth - 2 &&
@@ -915,7 +919,7 @@ async function handleDeepLinkAction(act: DeepLinkAction | null) {
 
 let stopDeepLinkListener: (() => void) | null = null
 
-if (winImmersive) {
+if (customControlsImmersive) {
   useEventListener(window, 'resize', syncWinMaximizedState)
   useEventListener(document, 'fullscreenchange', syncWinMaximizedState)
 }
@@ -923,6 +927,8 @@ if (winImmersive) {
 onMounted(async () => {
   if (winImmersive) {
     detectWindows10()
+  }
+  if (customControlsImmersive) {
     syncWinMaximizedState()
   }
   stopDeepLinkListener = events.deeplink.on((act) => {
@@ -970,7 +976,7 @@ onBeforeUnmount(() => {
           <PlayerView
             v-if="activePlayer"
             :immersive-window="macImmersive"
-            :windows-immersive="winImmersive"
+            :windows-immersive="customControlsImmersive"
             :source-id="activePlayer.sourceId"
             :item-id="activePlayer.itemId"
             :episode-id="activePlayer.episodeId"
@@ -997,7 +1003,7 @@ onBeforeUnmount(() => {
 
           <TopNavBar
             :immersive-window="macImmersive"
-            :windows-immersive="winImmersive"
+            :windows-immersive="customControlsImmersive"
             :is-dark="isDark"
             :active-tab="activeTab"
             :active-source-id="activeSourceId"

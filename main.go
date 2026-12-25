@@ -99,9 +99,10 @@ func main() {
 			Transparent:     true,
 			BackgroundColor: "transparent",
 		}
-		// macOS 与 Windows 均启用沉浸式无标题栏；
+		// macOS、Windows 与 Linux 均启用沉浸式无标题栏；
 		// Win11 使用 TitleBarHidden + HideWindowButtons 保留原生圆角阴影；
-		// Win10 改用 Frameless + DisableShadow 触发 MyGo plainTransparentFrame（DWMNCRP_DISABLED），彻底消除 Win10 非客户区白边并配合前端抗锯齿圆角。
+		// Win10 改用 Frameless + DisableShadow 触发 MyGo plainTransparentFrame（DWMNCRP_DISABLED），彻底消除 Win10 非客户区白边并配合前端抗锯齿圆角；
+		// Linux 使用 Frameless（配合 Transparent: true 在 X11 隐藏装饰，并在 KWin/COSMIC/Sway 等 Wayland 合成器下触发 announceCSD 避免强行绘制系统标题栏）。
 		if runtime.GOOS == "darwin" {
 			opts.TitleBarStyle = mygo.TitleBarHidden
 			opts.TrafficLightPosition = &mygo.Point{X: 18, Y: 18}
@@ -113,6 +114,8 @@ func main() {
 				opts.Frameless = true
 				opts.DisableShadow = true
 			}
+		} else if runtime.GOOS == "linux" {
+			opts.Frameless = true
 		}
 		window = mygo.NewWindow(opts)
 		if winX >= 0 && winY >= 0 {

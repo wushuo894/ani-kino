@@ -7,11 +7,13 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unsafe"
 
@@ -21,10 +23,11 @@ import (
 )
 
 const (
-	mpvEventNone       = 0
-	mpvEventShutdown   = 1
-	mpvEventEndFile    = 7
-	mpvEventFileLoaded = 8
+	mpvEventNone            = 0
+	mpvEventShutdown        = 1
+	mpvEventEndFile         = 7
+	mpvEventFileLoaded      = 8
+	mpvEventPlaybackRestart = 21
 )
 
 type mpvEvent struct {
@@ -102,6 +105,7 @@ type Manager struct {
 	screenshotDir    string
 	screenshotFmt    string
 	screenshotSub    bool
+	userPickedSub    atomic.Bool
 
 	downloading   bool
 	downloadStage string
@@ -192,6 +196,12 @@ func (m *Manager) DownloadAssets(proxyURL string) error {
 				m.mu.Unlock()
 				return
 			}
+			if m.discoverLibmpv("") == "" {
+				m.mu.Lock()
+				m.downloadErr = "安装完成后仍未检测到 libmpv 动态库，请确认系统已安装 libmpv2 或在设置中手动指定 libmpv.so 路径"
+				m.mu.Unlock()
+				return
+			}
 		}
 
 		if CountInstalledShaders(m.shaderDir) == 0 {
@@ -276,9 +286,14 @@ func (m *Manager) Play(req PlayRequest) error {
 
 	// 若当前已有播放，先平滑停止并卸载旧渲染层
 	m.Stop()
+	m.userPickedSub.Store(false)
+
+	// Linux 下 GTK 初始化会修改 LC_NUMERIC，需在 mpv_create 前恢复为 "C"
+	preparePlatformForMPVCreate()
 
 	ctx := api.create()
 	if ctx == 0 {
+		log.Printf("[AniKino][Player] mpv_create 返回空句柄（lib=%s）", api.libPath)
 		return errors.New("创建 libmpv 实例失败")
 	}
 
@@ -445,7 +460,7 @@ func (m *Manager) applyOptions(api *libmpvAPI, ctx uintptr, req PlayRequest, opt
 		// macOS / Linux 同进程单窗口内嵌模式：由 libmpv Render API 直接渲染至主窗口底层 OpenGL 视图
 		setOpt("vo", "libmpv")
 	}
-	setOpt("hwdec", normalizeHwdecMode(opts.HwdecMode, opts.HardwareDecode))
+	setOpt("hwdec", resolveEffectiveHwdec(opts.HwdecMode, opts.HardwareDecode))
 	setOpt("keep-open", "no")
 	setOpt("osc", "no")
 	setOpt("osd-bar", "no")
@@ -651,6 +666,8 @@ func (m *Manager) runEventLoop(api *libmpvAPI, ctx uintptr, surface *embeddedSur
 		}
 	}()
 
+	subsMounted := false
+	recheckedAfterRestart := false
 	for {
 		ev := api.waitEvent(ctx, 1.0)
 		if ev == nil {
@@ -666,7 +683,7 @@ func (m *Manager) runEventLoop(api *libmpvAPI, ctx uintptr, surface *embeddedSur
 			req.OnProgress(lastPos, lastDur)
 		}
 		if ev.EventID == mpvEventFileLoaded {
-			// 在文件加载完成后挂载外挂字幕与弹幕，避免被 loadfile replace 清空
+			// 在文件加载完成后使用 cached 模式挂载外挂字幕与弹幕，避免 auto 模式干扰或被 loadfile replace 清空
 			for _, sub := range req.Subtitles {
 				subSrc := strings.TrimSpace(sub.FilePath)
 				if subSrc == "" {
@@ -679,20 +696,46 @@ func (m *Manager) runEventLoop(api *libmpvAPI, ctx uintptr, surface *embeddedSur
 				subLang := strings.TrimSpace(sub.Language)
 				switch {
 				case subTitle != "" && subLang != "":
-					_ = api.commandString(ctx, fmt.Sprintf("sub-add %s auto %s %s", quoteMPV(subSrc), quoteMPV(subTitle), quoteMPV(subLang)))
+					_ = api.commandString(ctx, fmt.Sprintf("sub-add %s cached %s %s", quoteMPV(subSrc), quoteMPV(subTitle), quoteMPV(subLang)))
 				case subTitle != "":
-					_ = api.commandString(ctx, fmt.Sprintf("sub-add %s auto %s", quoteMPV(subSrc), quoteMPV(subTitle)))
+					_ = api.commandString(ctx, fmt.Sprintf("sub-add %s cached %s", quoteMPV(subSrc), quoteMPV(subTitle)))
 				case subLang != "":
-					_ = api.commandString(ctx, fmt.Sprintf("sub-add %s auto %s %s", quoteMPV(subSrc), quoteMPV(subLang), quoteMPV(subLang)))
+					_ = api.commandString(ctx, fmt.Sprintf("sub-add %s cached %s %s", quoteMPV(subSrc), quoteMPV(subLang), quoteMPV(subLang)))
 				default:
-					_ = api.commandString(ctx, fmt.Sprintf("sub-add %s auto", quoteMPV(subSrc)))
+					_ = api.commandString(ctx, fmt.Sprintf("sub-add %s cached", quoteMPV(subSrc)))
 				}
 			}
+			subsMounted = true
 			if strings.TrimSpace(req.DanmakuASSPath) != "" {
 				m.mountDanmakuTrackLocked(api, ctx, req.DanmakuASSPath, req.DanmakuCount, true)
 			}
 			// 外挂字幕挂载完成后统一评估所有字幕轨（覆盖内封 default=yes 非首选字幕抢占的情况）
-			if req.Settings.PreferSubtitleLang != "" {
+			if req.Settings.PreferSubtitleLang != "" && !m.userPickedSub.Load() {
+				ensureSubtitleSelected(api, ctx, req.Settings.PreferSubtitleLang)
+				// 对远程外挂字幕追加一次延迟兜底复检，避免异步流加载稍慢导致漏选（不覆盖用户手动切轨）
+				if len(req.Subtitles) > 0 {
+					prefer := req.Settings.PreferSubtitleLang
+					go func() {
+						time.Sleep(650 * time.Millisecond)
+						if m.userPickedSub.Load() {
+							return
+						}
+						m.ctxMu.RLock()
+						defer m.ctxMu.RUnlock()
+						m.mu.Lock()
+						curAPI := m.api
+						curCtx := m.activeCtx
+						m.mu.Unlock()
+						if curAPI != nil && curCtx == ctx && !m.userPickedSub.Load() {
+							ensureSubtitleSelected(curAPI, curCtx, prefer)
+						}
+					}()
+				}
+			}
+		}
+		if ev.EventID == mpvEventPlaybackRestart && subsMounted && !recheckedAfterRestart {
+			recheckedAfterRestart = true
+			if req.Settings.PreferSubtitleLang != "" && !m.userPickedSub.Load() {
 				ensureSubtitleSelected(api, ctx, req.Settings.PreferSubtitleLang)
 			}
 		}
@@ -961,6 +1004,9 @@ func (m *Manager) SetProperty(name, value string) error {
 	}
 	if code := api.setPropertyString(ctx, name, value); code < 0 {
 		return fmt.Errorf("设置属性 %s 失败（错误码 %d）", name, code)
+	}
+	if name == "sid" {
+		m.userPickedSub.Store(true)
 	}
 	return nil
 }
@@ -1237,7 +1283,7 @@ func (m *Manager) ApplyVideoOptionsLive(opts model.VideoQualityOptions) error {
 	_ = m.SetProperty("contrast", strconv.Itoa(opts.VideoContrast))
 	_ = m.SetProperty("saturation", strconv.Itoa(opts.VideoSaturation))
 	_ = m.SetProperty("gamma", strconv.Itoa(opts.VideoGamma))
-	_ = m.SetProperty("hwdec", opts.HwdecMode)
+	_ = m.SetProperty("hwdec", resolveEffectiveHwdec(opts.HwdecMode, opts.HardwareDecode))
 
 	m.mu.Lock()
 	m.currentVideoOpts = opts
@@ -1255,6 +1301,17 @@ func normalizeHwdecMode(mode string, fallbackBool bool) string {
 		}
 		return "no"
 	}
+}
+
+// resolveEffectiveHwdec 返回传递给 libmpv 的实际 hwdec 参数：
+// Linux vo=libmpv（GtkGLArea OpenGL）模式下，NVIDIA 驱动使用 cuda 零拷贝互操作容易出现前后帧乱序跳动，
+// 因此将默认的 auto-safe 自动映射为 auto-copy（依然走 GPU 硬解，规避 CUDA-GL 互操作抖动）。
+func resolveEffectiveHwdec(mode string, fallbackBool bool) string {
+	norm := normalizeHwdecMode(mode, fallbackBool)
+	if runtime.GOOS == "linux" && norm == "auto-safe" {
+		return "auto-copy"
+	}
+	return norm
 }
 
 func normalizeAspectMode(mode string) string {
@@ -1390,14 +1447,21 @@ func (m *Manager) discoverLibmpv(customPath string) string {
 	default:
 		candidates = append(candidates,
 			filepath.Join(libDir, "libmpv.so.2"),
+			filepath.Join(libDir, "libmpv.so.1"),
 			filepath.Join(libDir, "libmpv.so"),
-			// Linux 各发行版 ABI 差异大，优先复用系统包管理器安装的 libmpv2
+			// Linux 各发行版 ABI 差异大，优先复用系统包管理器安装的 libmpv2 / libmpv1
 			"/usr/lib/x86_64-linux-gnu/libmpv.so.2",
 			"/usr/lib/aarch64-linux-gnu/libmpv.so.2",
 			"/usr/lib64/libmpv.so.2",
 			"/usr/lib/libmpv.so.2",
 			"/usr/local/lib/libmpv.so.2",
+			"/usr/lib/x86_64-linux-gnu/libmpv.so.1",
+			"/usr/lib/aarch64-linux-gnu/libmpv.so.1",
+			"/usr/lib64/libmpv.so.1",
+			"/usr/lib/libmpv.so.1",
 			"/usr/lib/x86_64-linux-gnu/libmpv.so",
+			"/usr/lib/aarch64-linux-gnu/libmpv.so",
+			"/usr/lib64/libmpv.so",
 			"/usr/lib/libmpv.so",
 		)
 	}
@@ -1407,7 +1471,45 @@ func (m *Manager) discoverLibmpv(customPath string) string {
 			return c
 		}
 	}
+	if runtime.GOOS == "linux" {
+		if found := discoverLinuxLibmpvViaLdconfig(); found != "" {
+			return found
+		}
+	}
 	return ""
+}
+
+// discoverLinuxLibmpvViaLdconfig 通过 ldconfig -p 扫描系统动态库缓存，兼容非标准 multiarch 或自定义前缀路径。
+func discoverLinuxLibmpvViaLdconfig() string {
+	out, err := exec.Command("ldconfig", "-p").Output()
+	if err != nil {
+		return ""
+	}
+	var fallback string
+	for _, line := range strings.Split(string(out), "\n") {
+		if !strings.Contains(line, "libmpv.so") {
+			continue
+		}
+		idx := strings.Index(line, "=>")
+		if idx < 0 {
+			continue
+		}
+		p := strings.TrimSpace(line[idx+2:])
+		if p == "" {
+			continue
+		}
+		info, statErr := os.Stat(p)
+		if statErr != nil || info.IsDir() {
+			continue
+		}
+		if strings.Contains(filepath.Base(p), "libmpv.so.2") {
+			return p
+		}
+		if fallback == "" {
+			fallback = p
+		}
+	}
+	return fallback
 }
 
 func detectChapterSkipKind(title string) string {
@@ -1494,6 +1596,7 @@ func ensureSubtitleSelected(api *libmpvAPI, ctx uintptr, preferLang string) {
 	}
 	chosenID, currentID := pickBestSubtitleID(tracks, preferLang)
 	if chosenID > 0 && chosenID != currentID {
+		log.Printf("[AniKino][Player] 自动切换主字幕：sid %d -> %d（prefer=%q）", currentID, chosenID, preferLang)
 		_ = api.setPropertyString(ctx, "sid", strconv.Itoa(chosenID))
 	}
 }
@@ -1542,7 +1645,7 @@ func pickBestSubtitleID(tracks []mpvTrackItem, preferLang string) (chosenID int,
 }
 
 func scoreSubtitleTrack(t mpvTrackItem, preferLang string) int {
-	lang := strings.ToLower(strings.TrimSpace(t.Lang))
+	lang := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(t.Lang)), "_", "-")
 	title := strings.ToLower(strings.TrimSpace(t.Title))
 	prefs := splitLangTokens(preferLang)
 	if len(prefs) == 0 {
@@ -1580,13 +1683,20 @@ func scoreSubtitleTrack(t mpvTrackItem, preferLang string) int {
 		}
 	}
 
-	// 2. 中文/简繁/日/英语义别名兜底（兼容国内番剧常见的「简日/简体/繁日/中文/CHS/CHT」命名）
+	// 2. 中文/简繁/日/英语义别名兜底（兼容国内番剧常见的「简日/简体/繁日/中文/CHS/CHT/JPSC/SCJP/cmn」命名）
 	prefAll := strings.ToLower(preferLang)
 	wantsZH := wantsSC || wantsTC || strings.Contains(prefAll, "zho") || strings.Contains(prefAll, "chi") || strings.Contains(prefAll, "zh")
 	if wantsZH {
-		isSC := containsAny(title, "简", "chs", "hans", "gb") || matchSubtitleToken(title, "sc") || lang == "chs" || lang == "zh-hans" || lang == "zh-cn"
-		isTC := containsAny(title, "繁", "cht", "hant", "big5") || matchSubtitleToken(title, "tc") || lang == "cht" || lang == "zh-hant" || lang == "zh-tw" || lang == "zh-hk"
-		isZH := isSC || isTC || containsAny(title, "中", "双语", "双字") || lang == "zho" || lang == "chi" || lang == "zh" || strings.HasPrefix(lang, "zh-")
+		isSC := containsAny(title, "简", "chs", "hans", "gb", "jpsc", "scjp") ||
+			matchSubtitleToken(title, "sc") ||
+			lang == "chs" || lang == "zh-hans" || lang == "zh-cn" || lang == "cmn-hans"
+		isTC := containsAny(title, "繁", "cht", "hant", "big5", "jptc", "tcjp") ||
+			matchSubtitleToken(title, "tc") ||
+			lang == "cht" || lang == "zh-hant" || lang == "zh-tw" || lang == "zh-hk" || lang == "cmn-hant"
+		isZH := isSC || isTC ||
+			containsAny(title, "中", "双语", "双字", "国语") ||
+			lang == "zho" || lang == "chi" || lang == "zh" || lang == "cmn" ||
+			strings.HasPrefix(lang, "zh-") || strings.HasPrefix(lang, "cmn-")
 
 		if isZH && score == 0 {
 			score = 600
