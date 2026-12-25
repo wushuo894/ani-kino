@@ -169,7 +169,19 @@ async function handleCoverMenuSelect(key: string) {
 watch(
   () => [props.mode, props.title, props.shelfSubTab],
   () => {
+    savedScrollTop.value = 0
     pageScrollRef.value?.scrollTo({ top: 0 })
+  },
+)
+
+// 输入搜索关键词时滚回顶部，确保从详情页退出后第一时间看到顶部搜索结果
+watch(
+  () => props.keyword,
+  (kw) => {
+    if (kw.trim()) {
+      savedScrollTop.value = 0
+      pageScrollRef.value?.scrollTo({ top: 0 })
+    }
   },
 )
 const prefs = computed<UIPreferences>(() => ({

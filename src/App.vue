@@ -566,6 +566,8 @@ function handleSelectSource(sourceId: string) {
 }
 
 function findPreviewItem(itemId: string): MediaItem | undefined {
+  const fromRemote = remoteSearchItems.value.find((i) => i.id === itemId)
+  if (fromRemote) return fromRemote
   const fromShelf = shelfItems.value.find((i) => i.id === itemId)
   if (fromShelf) return fromShelf
   const fromItems = items.value.find((i) => i.id === itemId)
@@ -719,6 +721,41 @@ function mergeWithRemoteSearch(base: MediaItem[]): MediaItem[] {
   const seen = new Set(base.map((i) => `${i.sourceId}:${i.id}`))
   const extra = remoteSearchItems.value.filter((i) => !seen.has(`${i.sourceId}:${i.id}`))
   return extra.length > 0 ? [...base, ...extra] : base
+}
+
+function revealSearchResultsIfNeeded() {
+  const isNonBrowseTab =
+    activeTab.value === 'history' || activeTab.value === 'sources' || activeTab.value === 'settings'
+  if (!activeDetail.value && !isNonBrowseTab) return
+
+  const doReveal = () => {
+    activeDetail.value = null
+    if (!activeShelf.value && isNonBrowseTab) {
+      activeTab.value = 'home'
+      if (items.value.length === 0) {
+        refreshItems()
+      }
+    }
+  }
+
+  if (!activeShelf.value && activeTab.value === 'settings') {
+    guardSettingsLeave(doReveal)
+  } else {
+    doReveal()
+  }
+}
+
+function handleSearchKeywordUpdate(val: string) {
+  searchKeyword.value = val
+  if (val.trim()) {
+    revealSearchResultsIfNeeded()
+  }
+}
+
+function handleSearchSubmit() {
+  if (searchKeyword.value.trim()) {
+    revealSearchResultsIfNeeded()
+  }
 }
 
 const baseBrowseItems = computed<MediaItem[]>(() => mergeWithRemoteSearch(items.value))
@@ -974,7 +1011,8 @@ onBeforeUnmount(() => {
             @select-source="handleSelectSource"
             @update:shelf-sub-tab="(t) => (shelfSubTab = t)"
             @add-source="handleOpenAddSource"
-            @update:search-keyword="(val) => (searchKeyword = val)"
+            @update:search-keyword="handleSearchKeywordUpdate"
+            @submit-search="handleSearchSubmit"
             @back-detail="handleGoBack"
             @refresh="handleTopRefresh"
           />

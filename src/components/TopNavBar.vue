@@ -41,6 +41,7 @@ const emit = defineEmits<{
   'update:shelfSubTab': [tab: ShelfSubTab]
   'add-source': []
   'update:searchKeyword': [val: string]
+  'submit-search': []
   'back-detail': []
   refresh: []
 }>()
@@ -190,6 +191,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', handleGlobalKeydown)
           class="inline-search-input"
           placeholder="搜索番剧、声优或拼音..."
           @input="emit('update:searchKeyword', ($event.target as HTMLInputElement).value)"
+          @keydown.enter="emit('submit-search')"
           @keydown.esc="closeSearch"
         />
         <button type="button" class="inline-clear" title="关闭搜索" @click="closeSearch">

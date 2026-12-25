@@ -596,6 +596,28 @@ async function handlePickRemoteDanmaku(ep: DanmakuSearchEpisode) {
   }
 }
 
+function handleMarqueeEnter(e: MouseEvent) {
+  const btn = e.currentTarget as HTMLElement | null
+  if (!btn) return
+  const viewport = btn.querySelector('.marquee-viewport') as HTMLElement | null
+  if (!viewport) return
+  // 仅当文字实际超出可视宽度时启用跑马灯，按约 55px/s 计算恒定阅读速度
+  const overflow = viewport.scrollWidth - viewport.clientWidth
+  if (overflow > 2) {
+    const shift = overflow + 12
+    const duration = Math.max(2.4, shift / 55)
+    btn.style.setProperty('--marquee-shift', `-${shift}px`)
+    btn.style.setProperty('--marquee-duration', `${duration.toFixed(2)}s`)
+    btn.classList.add('is-marquee')
+  }
+}
+
+function handleMarqueeLeave(e: MouseEvent) {
+  const btn = e.currentTarget as HTMLElement | null
+  if (!btn) return
+  btn.classList.remove('is-marquee')
+}
+
 async function handleDanmakuOffsetChange(delta: number) {
   const next = delta === 0 ? 0 : Math.round((danmakuOffset.value + delta) * 10) / 10
   danmakuOffset.value = next
@@ -1466,7 +1488,7 @@ onBeforeUnmount(() => {
               </button>
             </template>
 
-            <div class="quality-popover sub-popover">
+            <div class="quality-popover sub-popover danmaku-popover">
               <div class="qp-row">
                 <span class="qp-head" style="border: none; padding: 0">
                   弹幕{{ state.danmakuCount > 0 ? `（${state.danmakuCount} 条）` : '' }}
@@ -1507,11 +1529,15 @@ onBeforeUnmount(() => {
                   v-for="ep in danmakuResults"
                   :key="ep.sourceUrl + ':' + ep.episodeId"
                   type="button"
-                  class="qp-track-btn"
+                  class="qp-track-btn marquee-btn"
                   :title="`${ep.animeTitle} · ${ep.episodeTitle} (${ep.sourceName})`"
+                  @mouseenter="handleMarqueeEnter"
+                  @mouseleave="handleMarqueeLeave"
                   @click="handlePickRemoteDanmaku(ep)"
                 >
-                  <span>{{ ep.animeTitle }} · {{ ep.episodeTitle }}</span>
+                  <span class="marquee-viewport">
+                    <span class="marquee-text">{{ ep.animeTitle }} · {{ ep.episodeTitle }}</span>
+                  </span>
                 </button>
               </div>
 
@@ -2281,6 +2307,53 @@ onBeforeUnmount(() => {
   width: 268px;
 }
 
+.danmaku-popover {
+  width: min(380px, calc(100vw - 36px));
+}
+
+.danmaku-popover .qp-track-list {
+  max-height: 200px;
+}
+
+.qp-track-btn.marquee-btn {
+  text-overflow: clip;
+}
+
+.marquee-viewport {
+  display: block;
+  width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.marquee-text {
+  display: inline;
+  white-space: nowrap;
+}
+
+.qp-track-btn.is-marquee .marquee-viewport {
+  text-overflow: clip;
+}
+
+.qp-track-btn.is-marquee .marquee-text {
+  display: inline-block;
+  transform: translateX(0);
+  animation: qp-marquee var(--marquee-duration, 4s) linear 0.25s infinite alternate;
+  will-change: transform;
+}
+
+@keyframes qp-marquee {
+  0%,
+  12% {
+    transform: translateX(0);
+  }
+  88%,
+  100% {
+    transform: translateX(var(--marquee-shift, 0px));
+  }
+}
+
 .qp-divider {
   height: 1px;
   background: rgba(255, 255, 255, 0.08);
@@ -2311,16 +2384,20 @@ onBeforeUnmount(() => {
   color: #cbd5e1;
 }
 
+/* 使用标准块级流代替列弹性布局，彻底避免 Windows WebView2 在 max-height 下压扁按钮行 */
 .qp-track-list {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
+  display: block;
   max-height: 120px;
   overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .qp-track-btn {
+  display: block;
   width: 100%;
+  min-height: 28px;
+  line-height: 18px;
+  box-sizing: border-box;
   text-align: left;
   padding: 5px 8px;
   border: none;
@@ -2332,6 +2409,10 @@ onBeforeUnmount(() => {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.qp-track-btn + .qp-track-btn {
+  margin-top: 3px;
 }
 
 .qp-track-btn:hover {
