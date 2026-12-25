@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useEventListener, watchDebounced } from '@vueuse/core'
 import { dateZhCN, NConfigProvider, NDialogProvider, NMessageProvider, zhCN, type GlobalThemeOverrides } from 'naive-ui'
 import { isMyGo, runtime } from 'mygo-runtime'
@@ -390,7 +390,7 @@ async function handleTopRefresh() {
   if (activeDetail.value && detailViewRef.value) {
     detailRefreshing.value = true
     try {
-      await detailViewRef.value.reload()
+      await detailViewRef.value.reload({ preserveState: true })
     } finally {
       detailRefreshing.value = false
     }
@@ -718,10 +718,18 @@ async function handlePlayerSwitchEpisode(nextEpId: string) {
 }
 
 function handlePlayerClosed() {
+  const closed = activePlayer.value
   activePlayer.value = null
   refreshWatchHistory()
   if (activeDetail.value && detailViewRef.value) {
-    detailViewRef.value.reload()
+    const focusEpisodeId =
+      closed && closed.sourceId === activeDetail.value.sourceId && closed.itemId === activeDetail.value.itemId
+        ? closed.episodeId
+        : undefined
+    // 等待 v-show="!activePlayer" 恢复显示后再刷新详情，保留当前选集/季、展开态与滚动位置
+    void nextTick(() => {
+      void detailViewRef.value?.reload({ preserveState: true, focusEpisodeId })
+    })
   } else {
     refreshItems()
   }

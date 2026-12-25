@@ -66,6 +66,7 @@ const detail = ref<PlayDetail | null>(null)
 const detailPageRef = ref<HTMLElement | null>(null)
 const episodesSectionRef = ref<HTMLElement | null>(null)
 let autoScrolledItemKey = ''
+let savedDetailScrollTop = 0
 const selectedEpisodeId = ref('')
 const activeSeason = ref<number>(1)
 const viewMode = useStorage<'row' | 'grid'>('anikino:detail-episode-view-mode', 'row')
@@ -242,6 +243,12 @@ async function loadRelated(seq: number) {
   }
 }
 
+function onDetailScroll() {
+  if (detailPageRef.value) {
+    savedDetailScrollTop = detailPageRef.value.scrollTop
+  }
+}
+
 function alignInitialPeek(force = false) {
   const itemKey = `${props.sourceId}:${props.itemId}`
   if (!force && autoScrolledItemKey === itemKey) return
@@ -255,32 +262,71 @@ function alignInitialPeek(force = false) {
   const delta = epRect.top - (pageRect.bottom - peekHeight)
   if (delta > 0) {
     pageEl.scrollTop = pageEl.scrollTop + delta
+    savedDetailScrollTop = pageEl.scrollTop
     autoScrolledItemKey = itemKey
   }
 }
 
-async function loadDetail() {
+interface LoadDetailOptions {
+  /** 保留当前已选集/季、展开状态与滚动位置（用于从播放页返回或手动刷新详情） */
+  preserveState?: boolean
+  /** 优先聚焦到指定剧集 ID（如播放页内切集后返回） */
+  focusEpisodeId?: string
+}
+
+async function loadDetail(options: LoadDetailOptions = {}) {
+  const preserveState = Boolean(options?.preserveState)
+  const focusEpisodeId = options?.focusEpisodeId?.trim() || ''
   const seq = ++loadSeq
   loading.value = true
-  mediaInfoExpanded.value = false
-  relatedMedia.value = null
+  if (!preserveState) {
+    mediaInfoExpanded.value = false
+    relatedMedia.value = null
+  } else if (detailPageRef.value && savedDetailScrollTop > 0) {
+    // 从播放页 v-show 恢复显示时，部分 WebView 会重置 scrollTop，这里立即还原
+    detailPageRef.value.scrollTop = savedDetailScrollTop
+  }
   try {
     const res = await App.getPlayDetail(props.sourceId, props.itemId)
     if (seq !== loadSeq) return
     detail.value = res
-    const preferred =
-      res.episodes.find((ep) => ep.id === res.lastEpisodeId) ??
-      res.episodes.find((ep) => ep.season > 0) ??
-      res.episodes[0] ??
-      null
-    selectedEpisodeId.value = preferred?.id ?? ''
-    activeSeason.value = preferred?.season ?? 1
-    void loadRelated(seq)
-    // 若进入时缺少 previewItem 导致首帧未能定位，此处再做一次无动画兜底定位
-    if (autoScrolledItemKey !== `${props.sourceId}:${props.itemId}`) {
-      await nextTick()
-      if (seq === loadSeq) {
-        alignInitialPeek()
+    if (preserveState) {
+      const targetEp =
+        (focusEpisodeId ? res.episodes.find((ep) => ep.id === focusEpisodeId) : null) ??
+        (selectedEpisodeId.value ? res.episodes.find((ep) => ep.id === selectedEpisodeId.value) : null) ??
+        res.episodes.find((ep) => ep.season === activeSeason.value) ??
+        res.episodes.find((ep) => ep.id === res.lastEpisodeId) ??
+        res.episodes.find((ep) => ep.season > 0) ??
+        res.episodes[0] ??
+        null
+      if (targetEp) {
+        selectedEpisodeId.value = targetEp.id
+        activeSeason.value = targetEp.season
+      }
+      if (!relatedMedia.value) {
+        void loadRelated(seq)
+      }
+      if (savedDetailScrollTop > 0) {
+        await nextTick()
+        if (seq === loadSeq && detailPageRef.value) {
+          detailPageRef.value.scrollTop = savedDetailScrollTop
+        }
+      }
+    } else {
+      const preferred =
+        res.episodes.find((ep) => ep.id === res.lastEpisodeId) ??
+        res.episodes.find((ep) => ep.season > 0) ??
+        res.episodes[0] ??
+        null
+      selectedEpisodeId.value = preferred?.id ?? ''
+      activeSeason.value = preferred?.season ?? 1
+      void loadRelated(seq)
+      // 若进入时缺少 previewItem 导致首帧未能定位，此处再做一次无动画兜底定位
+      if (autoScrolledItemKey !== `${props.sourceId}:${props.itemId}`) {
+        await nextTick()
+        if (seq === loadSeq) {
+          alignInitialPeek()
+        }
       }
     }
   } catch (err: any) {
@@ -294,6 +340,7 @@ watch(
   () => [props.sourceId, props.itemId],
   async () => {
     autoScrolledItemKey = ''
+    savedDetailScrollTop = 0
     if (detailPageRef.value) detailPageRef.value.scrollTop = 0
     await nextTick()
     alignInitialPeek()
@@ -325,7 +372,7 @@ async function handleRefreshAniRSS() {
     await App.refreshAniRSSItem(item.value.sourceId, item.value.id)
     message.success('已触发 ANI-RSS 刷新该订阅的 RSS')
     setTimeout(() => {
-      void loadDetail()
+      void loadDetail({ preserveState: true })
     }, 1800)
   } catch (err: any) {
     message.error(err?.message || '刷新 ANI-RSS 订阅失败')
@@ -811,7 +858,7 @@ async function openExternal(playerUrl: string) {
 </script>
 
 <template>
-  <div ref="detailPageRef" class="detail-page">
+  <div ref="detailPageRef" class="detail-page" @scroll.passive="onDetailScroll">
     <!-- 1:1 骨架屏（仅在无预览数据时展示，有首页预热剧照时首帧直接呈现无闪烁） -->
     <div v-if="loading && !item" class="detail-skeleton">
       <div class="sk-hero">
@@ -908,7 +955,7 @@ async function openExternal(playerUrl: string) {
                 :class="{ loading }"
                 :disabled="loading"
                 :title="loading ? '正在刷新...' : '刷新详情'"
-                @click="loadDetail"
+                @click="loadDetail({ preserveState: true })"
               >
                 <NIcon :size="18" :class="{ 'spin-icon': loading }"><RefreshOutline /></NIcon>
               </button>
