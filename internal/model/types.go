@@ -574,6 +574,26 @@ type PlayerChapter struct {
 	Time  float64 `json:"time"`
 }
 
+// DanmakuComment 表示单条供前端 Canvas 弹幕层渲染的弹幕数据。
+type DanmakuComment struct {
+	TimeSec float64 `json:"t"`
+	Mode    int     `json:"m"` // 1: 滚动, 4: 底部, 5: 顶部
+	Color   int     `json:"c"` // RGB 整型颜色
+	Text    string  `json:"text"`
+}
+
+// PlayerDanmakuPayload 返回当前播放分集的弹幕数据与渲染样式配置。
+type PlayerDanmakuPayload struct {
+	Version   int64            `json:"version"`
+	Visible   bool             `json:"visible"`
+	OffsetSec float64          `json:"offsetSec"`
+	FontSize  int              `json:"fontSize"`
+	Opacity   int              `json:"opacity"`
+	AreaPct   int              `json:"areaPct"`
+	Speed     float64          `json:"speed"`
+	Comments  []DanmakuComment `json:"comments"`
+}
+
 // PlayerPlaybackState 实时播放状态快照，供 Vue 自制播放页高频同步渲染。
 type PlayerPlaybackState struct {
 	Active        bool            `json:"active"`
@@ -615,6 +635,7 @@ type PlayerPlaybackState struct {
 	DanmakuVisible   bool            `json:"danmakuVisible"`
 	DanmakuCount     int             `json:"danmakuCount"`
 	DanmakuStatus    string          `json:"danmakuStatus"` // "idle" | "loading" | "loaded" | "empty"
+	DanmakuVersion   int64           `json:"danmakuVersion"`
 	Title            string          `json:"title"`
 	SourceID      string          `json:"sourceId"`
 	ItemID        string          `json:"itemId"`

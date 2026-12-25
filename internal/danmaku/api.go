@@ -95,6 +95,33 @@ func (c *Client) TestConnection(ctx context.Context) error {
 	return nil
 }
 
+// FetchCommentsByID 按指定弹幕分集 ID 拉取解析后的弹幕列表（供前端 Canvas 弹幕引擎渲染）。
+func (c *Client) FetchCommentsByID(ctx context.Context, epID int64) ([]Comment, error) {
+	if c.BaseURL == "" {
+		return nil, errors.New("未配置弹幕 API 地址")
+	}
+	if epID <= 0 {
+		return nil, errors.New("无效的弹幕分集 ID")
+	}
+	return c.fetchComments(ctx, epID)
+}
+
+// FetchCommentsWithID 自动匹配剧集并拉取弹幕列表，同时返回命中的弹幕分集 ID（epid）。
+func (c *Client) FetchCommentsWithID(ctx context.Context, q FetchQuery) ([]Comment, int64, error) {
+	if c.BaseURL == "" {
+		return nil, 0, errors.New("未配置弹幕 API 地址")
+	}
+	epID, err := c.resolveEpisodeID(ctx, q)
+	if err != nil {
+		return nil, 0, err
+	}
+	if epID <= 0 {
+		return nil, 0, errors.New("未匹配到对应剧集弹幕")
+	}
+	comments, err := c.fetchComments(ctx, epID)
+	return comments, epID, err
+}
+
 // FetchEpisodeByIDToASSFile 按指定弹幕分集 ID 拉取并生成 ASS 文件（支持手动换源与时间轴偏移）。
 func (c *Client) FetchEpisodeByIDToASSFile(ctx context.Context, epID int64, outputDir string, opts Options) (string, int, error) {
 	if c.BaseURL == "" {

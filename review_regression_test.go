@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/wushuo894/ani-kino/internal/danmaku"
 	"github.com/wushuo894/ani-kino/internal/model"
 	"github.com/wushuo894/ani-kino/internal/source/plex"
 	"github.com/wushuo894/ani-kino/internal/store"
@@ -42,7 +43,8 @@ func TestStaleDanmakuRequest(t *testing.T) {
 	first := a.beginDM()
 	second := a.beginDM()
 	check := func(req danmakuRequest) {
-		if err := a.applyDM(req, "file.ass", 1, "", "src", "", 1, true, 0); !errors.Is(err, context.Canceled) {
+		sample := []danmaku.Comment{{TimeSec: 1, Mode: 1, Color: 0xFFFFFF, Text: "test"}}
+		if err := a.applyDM(req, sample, "", "src", "", 1, true, 0); !errors.Is(err, context.Canceled) {
 			t.Fatalf("过期请求未取消 %v", err)
 		}
 	}

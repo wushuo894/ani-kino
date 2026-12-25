@@ -71,8 +71,8 @@ type PlayRequest struct {
 	HTTPProxy        string                // 可选 HTTP/HTTPS 代理地址（透传给 libmpv http-proxy）
 	Subtitles        []model.SubtitleTrack // 外挂字幕列表（保留标题与语言元数据）
 	Markers          []model.EpisodeMarker // 服务端片头/片尾跳过时间段（Plex Marker / Intro Skipper）
-	DanmakuASSPath   string                // 转换后的 ASS 弹幕文件（可选）
 	DanmakuCount     int                   // 本地弹幕条数（可选）
+	DanmakuVersion   int64                 // 初始弹幕版本号（可选）
 	StartSec         float64
 	PresetID         string
 	Settings         model.AppSettings
@@ -107,10 +107,11 @@ type Manager struct {
 	currentSourceID  string
 	currentItemID    string
 	currentEpisodeID string
-	danmakuTrackID   int
+	danmakuLoaded    bool
 	danmakuVisible   bool
 	danmakuCount     int
 	danmakuStatus    string
+	danmakuVersion   int64
 	currentMarkers   []model.EpisodeMarker
 	secondarySubID   int
 	seekStepSec      int
@@ -466,11 +467,12 @@ func (m *Manager) Play(req PlayRequest) error {
 	m.currentSourceID = req.SourceID
 	m.currentItemID = req.ItemID
 	m.currentEpisodeID = req.EpisodeID
-	m.danmakuTrackID = 0
-	m.danmakuVisible = false
-	m.danmakuCount = 0
-	if strings.TrimSpace(req.DanmakuASSPath) != "" {
-		m.danmakuStatus = "loading"
+	m.danmakuLoaded = req.DanmakuCount > 0
+	m.danmakuVisible = req.DanmakuCount > 0
+	m.danmakuCount = req.DanmakuCount
+	m.danmakuVersion = req.DanmakuVersion
+	if req.DanmakuCount > 0 {
+		m.danmakuStatus = "loaded"
 	} else {
 		m.danmakuStatus = "idle"
 	}
@@ -766,6 +768,10 @@ func (m *Manager) applyOptions(api *libmpvAPI, ctx uintptr, req PlayRequest, opt
 		setOpt("sid", "no")
 	}
 	setOpt("sub-auto", "fuzzy")
+	// 开启 MKV 内封字幕预读，防止跳进度（seek）落入台词/屏幕字中间时当前字幕丢失
+	setOpt("demuxer-mkv-subtitle-preroll", "yes")
+	setOpt("demuxer-mkv-subtitle-preroll-secs", "5")
+	setOpt("demuxer-mkv-subtitle-preroll-secs-index", "10")
 	setOpt("sub-scale", fmt.Sprintf("%.2f", subOpts.SubScale))
 	setOpt("sub-pos", strconv.Itoa(subOpts.SubPos))
 	setOpt("sub-ass-override", subOpts.SubASSOverride)
@@ -857,21 +863,16 @@ func (m *Manager) runEventLoop(api *libmpvAPI, ctx uintptr, surface *embeddedSur
 				subLang := strings.TrimSpace(sub.Language)
 				switch {
 				case subTitle != "" && subLang != "":
-					_ = api.commandString(ctx, fmt.Sprintf("sub-add %s cached %s %s", quoteMPV(subSrc), quoteMPV(subTitle), quoteMPV(subLang)))
+					_ = api.commandString(ctx, fmt.Sprintf("sub-add %s auto %s %s", quoteMPV(subSrc), quoteMPV(subTitle), quoteMPV(subLang)))
 				case subTitle != "":
-					_ = api.commandString(ctx, fmt.Sprintf("sub-add %s cached %s", quoteMPV(subSrc), quoteMPV(subTitle)))
+					_ = api.commandString(ctx, fmt.Sprintf("sub-add %s auto %s", quoteMPV(subSrc), quoteMPV(subTitle)))
 				case subLang != "":
-					_ = api.commandString(ctx, fmt.Sprintf("sub-add %s cached %s %s", quoteMPV(subSrc), quoteMPV(subLang), quoteMPV(subLang)))
+					_ = api.commandString(ctx, fmt.Sprintf("sub-add %s auto %s %s", quoteMPV(subSrc), quoteMPV(subLang), quoteMPV(subLang)))
 				default:
-					_ = api.commandString(ctx, fmt.Sprintf("sub-add %s cached", quoteMPV(subSrc)))
+					_ = api.commandString(ctx, fmt.Sprintf("sub-add %s auto", quoteMPV(subSrc)))
 				}
 			}
 			subsMounted = true
-			if strings.TrimSpace(req.DanmakuASSPath) != "" {
-				if err := m.mountDanmakuTrackLocked(api, ctx, req.DanmakuASSPath, req.DanmakuCount, true); err != nil {
-					m.SetDanmakuStatus(doneCh, "empty")
-				}
-			}
 			// 外挂字幕挂载完成后统一评估所有字幕轨（覆盖内封 default=yes 非首选字幕抢占的情况）
 			if req.Settings.PreferSubtitleLang != "" && !m.userPickedSub.Load() {
 				ensureSubtitleSelected(api, ctx, req.Settings.PreferSubtitleLang)
@@ -955,10 +956,11 @@ func (m *Manager) GetPlaybackState() model.PlayerPlaybackState {
 		SecondarySubID:   m.secondarySubID,
 		SeekStepSec:      m.seekStepSec,
 		HoldSpeed:        m.holdSpeed,
-		DanmakuLoaded:    m.danmakuTrackID > 0,
-		DanmakuVisible:   m.danmakuTrackID > 0 && m.danmakuVisible,
+		DanmakuLoaded:    m.danmakuLoaded,
+		DanmakuVisible:   m.danmakuLoaded && m.danmakuVisible,
 		DanmakuCount:     m.danmakuCount,
 		DanmakuStatus:    m.danmakuStatus,
+		DanmakuVersion:   m.danmakuVersion,
 		SourceID:         m.currentSourceID,
 		ItemID:           m.currentItemID,
 		EpisodeID:        m.currentEpisodeID,
@@ -1212,61 +1214,52 @@ func (m *Manager) PlaybackToken() <-chan struct{} {
 func (m *Manager) SetDanmakuStatus(token <-chan struct{}, status string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.playing && token != nil && m.activeDone == token && m.danmakuTrackID == 0 {
+	if m.playing && token != nil && m.activeDone == token && !m.danmakuLoaded {
 		m.danmakuStatus = status
 	}
 }
 
-// AttachDanmakuASSForEpisode 将身份校验和轨道操作置于同一个上下文读锁中。
-func (m *Manager) AttachDanmakuASSForEpisode(token <-chan struct{}, assPath string, count int, visible bool) error {
-	if assPath == "" || count <= 0 {
+// PublishDanmaku 发布当前播放实例的弹幕状态与版本号，由前端 Canvas 层独立渲染（完全不占用 mpv 主/副字幕轨）。
+func (m *Manager) PublishDanmaku(token <-chan struct{}, count int, visible bool, version int64) error {
+	if count <= 0 {
 		return errors.New("没有可用弹幕")
 	}
-	m.ctxMu.RLock()
-	defer m.ctxMu.RUnlock()
 	m.mu.Lock()
-	api, ctx := m.api, m.activeCtx
-	active := m.playing && api != nil && ctx != 0 && token != nil && m.activeDone == token
-	m.mu.Unlock()
-	if !active {
+	defer m.mu.Unlock()
+	if !m.playing || token == nil || m.activeDone != token {
 		return context.Canceled
 	}
-	return m.mountDanmakuTrackLocked(api, ctx, assPath, count, visible)
+	m.danmakuLoaded = true
+	m.danmakuVisible = visible
+	m.danmakuCount = count
+	m.danmakuStatus = "loaded"
+	m.danmakuVersion = version
+	return nil
 }
 
-// ToggleDanmaku 实时开关当前视频的弹幕副字幕轨显示（不影响主字幕）。
-func (m *Manager) ToggleDanmaku() (bool, error) {
-	m.ctxMu.RLock()
-	defer m.ctxMu.RUnlock()
-
+// BumpDanmakuVersion 通知前端弹幕样式或时间偏移已变更。
+func (m *Manager) BumpDanmakuVersion(token <-chan struct{}, version int64) error {
 	m.mu.Lock()
-	api := m.api
-	ctx := m.activeCtx
-	trackID := m.danmakuTrackID
-	nextVisible := !m.danmakuVisible
-	active := m.playing && api != nil && ctx != 0
-	m.mu.Unlock()
+	defer m.mu.Unlock()
+	if !m.playing || token == nil || m.activeDone != token {
+		return context.Canceled
+	}
+	m.danmakuVersion = version
+	return nil
+}
 
-	if !active || trackID <= 0 {
+// ToggleDanmaku 实时开关当前视频的 Canvas 弹幕层显示（不影响主字幕与双语副字幕）。
+func (m *Manager) ToggleDanmaku() (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.playing || !m.danmakuLoaded {
 		return false, errors.New("当前视频暂无已加载的弹幕")
 	}
-	val := "no"
-	if nextVisible {
-		val = strconv.Itoa(trackID)
-	}
-	if code := api.setPropertyString(ctx, "secondary-sid", val); code < 0 {
-		return false, fmt.Errorf("切换弹幕显示失败（错误码 %d）", code)
-	}
-	m.mu.Lock()
-	m.danmakuVisible = nextVisible
-	if nextVisible {
-		m.secondarySubID = 0
-	}
-	m.mu.Unlock()
-	return nextVisible, nil
+	m.danmakuVisible = !m.danmakuVisible
+	return m.danmakuVisible, nil
 }
 
-// SetSecondarySubtitleTrack 切换双语副字幕轨（<=0 时关闭副字幕；若开启副字幕则自动让出弹幕占用的副字幕槽）。
+// SetSecondarySubtitleTrack 切换双语副字幕轨（<=0 时关闭副字幕；与 Canvas 弹幕层互不干扰）。
 func (m *Manager) SetSecondarySubtitleTrack(trackID int) error {
 	m.ctxMu.RLock()
 	defer m.ctxMu.RUnlock()
@@ -1289,9 +1282,6 @@ func (m *Manager) SetSecondarySubtitleTrack(trackID int) error {
 	}
 	m.mu.Lock()
 	m.secondarySubID = trackID
-	if trackID > 0 {
-		m.danmakuVisible = false
-	}
 	m.mu.Unlock()
 	return nil
 }
@@ -1361,57 +1351,6 @@ func (m *Manager) TakeScreenshot(dirOverride, formatOverride string, includeSub 
 		return "", fmt.Errorf("截图失败（错误码 %d）", code)
 	}
 	return fullPath, nil
-}
-
-// mountDanmakuTrackLocked 添加轨道成功后才发布弹幕状态。
-func (m *Manager) mountDanmakuTrackLocked(api *libmpvAPI, ctx uintptr, assPath string, count int, visible bool) error {
-	// 使用 cached 模式添加轨道，避免抢占主字幕 sid
-	if api.commandString(ctx, fmt.Sprintf("sub-add %s cached Danmaku", quoteMPV(assPath))) < 0 {
-		return errors.New("添加弹幕轨道失败")
-	}
-	trackID := findDanmakuTrackID(api, ctx)
-	if trackID <= 0 {
-		return errors.New("未找到弹幕轨道")
-	}
-	if visible {
-		if api.setPropertyString(ctx, "secondary-sid", strconv.Itoa(trackID)) < 0 {
-			return errors.New("切换弹幕轨道失败")
-		}
-	} else {
-		_ = api.setPropertyString(ctx, "secondary-sid", "no")
-	}
-	m.mu.Lock()
-	m.danmakuTrackID = trackID
-	m.danmakuVisible = visible
-	m.danmakuCount = count
-	if count > 0 {
-		m.danmakuStatus = "loaded"
-	} else {
-		m.danmakuStatus = "empty"
-	}
-	m.mu.Unlock()
-	return nil
-}
-
-func findDanmakuTrackID(api *libmpvAPI, ctx uintptr) int {
-	raw := readStringProp(api, ctx, "track-list")
-	if raw == "" {
-		return 0
-	}
-	var tracks []struct {
-		ID    int    `json:"id"`
-		Type  string `json:"type"`
-		Title string `json:"title"`
-	}
-	if err := json.Unmarshal([]byte(raw), &tracks); err != nil {
-		return 0
-	}
-	for i := len(tracks) - 1; i >= 0; i-- {
-		if tracks[i].Type == "sub" && strings.EqualFold(strings.TrimSpace(tracks[i].Title), "Danmaku") {
-			return tracks[i].ID
-		}
-	}
-	return 0
 }
 
 // ApplyVideoOptionsLive 播放中实时热切换独立画质、色彩、比例与解码开关。

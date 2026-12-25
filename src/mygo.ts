@@ -248,6 +248,16 @@ export interface DanmakuAPISource {
   enabled: boolean;
 }
 
+/** DanmakuComment 表示单条供前端 Canvas 弹幕层渲染的弹幕数据。 */
+export interface DanmakuComment {
+  t: number;
+  /** 1: 滚动, 4: 底部, 5: 顶部 */
+  m: number;
+  /** RGB 整型颜色 */
+  c: number;
+  text: string;
+}
+
 /** DanmakuSearchEpisode 表示弹幕 API 搜索返回的单个可匹配分集。 */
 export interface DanmakuSearchEpisode {
   sourceName: string;
@@ -443,6 +453,18 @@ export interface PlayerChapter {
   time: number;
 }
 
+/** PlayerDanmakuPayload 返回当前播放分集的弹幕数据与渲染样式配置。 */
+export interface PlayerDanmakuPayload {
+  version: number;
+  visible: boolean;
+  offsetSec: number;
+  fontSize: number;
+  opacity: number;
+  areaPct: number;
+  speed: number;
+  comments: DanmakuComment[];
+}
+
 /** PlayerPlaybackState 实时播放状态快照，供 Vue 自制播放页高频同步渲染。 */
 export interface PlayerPlaybackState {
   active: boolean;
@@ -487,6 +509,7 @@ export interface PlayerPlaybackState {
   danmakuCount: number;
   /** "idle" | "loading" | "loaded" | "empty" */
   danmakuStatus: string;
+  danmakuVersion: number;
   title: string;
   sourceId: string;
   itemId: string;
@@ -814,6 +837,8 @@ export const App = {
   playerConvertSubtitleToSC: bind<[], string>("App.PlayerConvertSubtitleToSC", () => []),
   /** PlayerFrameStep 逐帧前进或逐帧后退一帧。 */
   playerFrameStep: bind<[boolean], void>("App.PlayerFrameStep", (forward: boolean) => [forward]),
+  /** PlayerGetDanmakuPayload 返回当前播放分集经屏蔽规则过滤后的弹幕数据与渲染样式，供前端 Canvas 弹幕层渲染。 */
+  playerGetDanmakuPayload: bind<[], PlayerDanmakuPayload>("App.PlayerGetDanmakuPayload", () => []),
   /** PlayerGetSeekThumbURL 返回当前播放视频在指定秒数处的进度条预览缩略图 URL。 */
   playerGetSeekThumbURL: bind<[number], string>("App.PlayerGetSeekThumbURL", (sec: number) => [sec]),
   /** PlayerLoadLocalDanmaku 弹出文件选择器临时挂载本地 XML 弹幕文件并立即叠加显示。 */
@@ -832,7 +857,7 @@ export const App = {
   playerSeekRelative: bind<[number], void>("App.PlayerSeekRelative", (delta: number) => [delta]),
   /** PlayerSetAudioTrack 切换指定音轨 ID。 */
   playerSetAudioTrack: bind<[number], void>("App.PlayerSetAudioTrack", (trackID: number) => [trackID]),
-  /** PlayerSetDanmakuOffset 调整当前弹幕的时间轴偏移（秒）并重新挂载。 */
+  /** PlayerSetDanmakuOffset 实时调整当前弹幕的时间轴偏移（秒），前端 Canvas 层即时生效。 */
   playerSetDanmakuOffset: bind<[number], void>("App.PlayerSetDanmakuOffset", (offsetSec: number) => [offsetSec]),
   /** PlayerSetPreset 播放中实时热切换 4 档画质/超分预设（保留兼容）。 */
   playerSetPreset: bind<[string], void>("App.PlayerSetPreset", (presetID: string) => [presetID]),

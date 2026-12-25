@@ -1,0 +1,538 @@
+<script setup lang="ts">
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import type { DanmakuComment, PlayerDanmakuPayload } from '../mygo'
+
+const props = defineProps<{
+  visible: boolean
+  paused: boolean
+  positionSec: number
+  speed: number
+  payload: PlayerDanmakuPayload | null
+}>()
+
+const canvasRef = ref<HTMLCanvasElement | null>(null)
+
+interface ActiveDanmaku {
+  text: string
+  color: string
+  mode: number
+  startTime: number
+  duration: number
+  width: number
+  row: number
+  sprite: HTMLCanvasElement
+  spriteW: number
+  spriteH: number
+  pad: number
+}
+
+const FONT_FAMILY = '"PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif'
+const MAX_ACTIVE = 140
+const MAX_POOL_SIZE = MAX_ACTIVE
+
+let rafId = 0
+let resizeObserver: ResizeObserver | null = null
+let mainCtx: CanvasRenderingContext2D | null = null
+let measureCanvas: HTMLCanvasElement | null = null
+let measureCtx: CanvasRenderingContext2D | null = null
+let cssWidth = 0
+let cssHeight = 0
+let dpr = 1
+let lastRenderedFontSize = 0
+let lastRenderedDpr = 0
+
+// 平滑时钟状态：以最近一次同步到的后端播放进度为锚点，结合 performance.now() 60fps 插值
+let syncPosSec = 0
+let syncWallMs = 0
+let lastClockSec = 0
+
+// 弹幕调度状态与离屏 Canvas 对象池（复用画布，避免高能区频繁创建销毁触发 GC）
+let sortedComments: DanmakuComment[] = []
+let cursor = 0
+let activeList: ActiveDanmaku[] = []
+const spritePool: HTMLCanvasElement[] = []
+let scrollTrackEnd: number[] = []
+let scrollTrackLast: (ActiveDanmaku | null)[] = []
+let topTrackEnd: number[] = []
+let bottomTrackEnd: number[] = []
+
+function formatColor(rgb: number): string {
+  if (!rgb || rgb <= 0) return '#FFFFFF'
+  return '#' + (rgb & 0xffffff).toString(16).padStart(6, '0')
+}
+
+function getEffectiveFontSize(): number {
+  const base = props.payload?.fontSize || 38
+  const scale = Math.max(0.52, Math.min(1.35, (cssHeight || 720) / 1080))
+  return Math.round(base * scale)
+}
+
+function getScrollDuration(): number {
+  const spd = props.payload?.speed || 1.0
+  return 10.0 / Math.max(0.5, Math.min(2.0, spd))
+}
+
+function getLayoutMetrics() {
+  const fontSize = getEffectiveFontSize()
+  const lineHeight = Math.round(fontSize * 1.28)
+  const topPadding = Math.max(16, Math.round(cssHeight * 0.03))
+  const bottomSafe = Math.max(48, Math.round(cssHeight * 0.1))
+  const areaPct = Math.max(25, Math.min(100, props.payload?.areaPct || 50))
+  const usableH = Math.max(lineHeight * 3, Math.floor((cssHeight - topPadding - bottomSafe) * (areaPct / 100)))
+  const maxScrollTracks = Math.max(3, Math.min(18, Math.floor(usableH / lineHeight)))
+  return { fontSize, lineHeight, topPadding, bottomSafe, maxScrollTracks }
+}
+
+function acquireSpriteCanvas(): HTMLCanvasElement {
+  return spritePool.pop() || document.createElement('canvas')
+}
+
+function releaseSprite(dm: ActiveDanmaku) {
+  if (dm.mode !== 4 && dm.mode !== 5 && scrollTrackLast[dm.row] === dm) {
+    scrollTrackLast[dm.row] = null
+  }
+  if (spritePool.length < MAX_POOL_SIZE) {
+    spritePool.push(dm.sprite)
+  } else {
+    dm.sprite.width = 0
+    dm.sprite.height = 0
+  }
+}
+
+function drainSpritePool() {
+  while (spritePool.length > 0) {
+    const c = spritePool.pop()!
+    c.width = 0
+    c.height = 0
+  }
+}
+
+function clearActiveList() {
+  for (let i = 0; i < activeList.length; i++) {
+    releaseSprite(activeList[i])
+  }
+  activeList.length = 0
+}
+
+// 将单条弹幕（描边 + 填充）一次性预渲染到复用的离屏画布，滚动阶段每帧仅需像素对齐的 drawImage
+function createDanmakuSprite(
+  text: string,
+  color: string,
+  fontSize: number,
+): { sprite: HTMLCanvasElement; width: number; spriteW: number; spriteH: number; pad: number } {
+  const font = `600 ${fontSize}px ${FONT_FAMILY}`
+  if (!measureCtx) {
+    measureCanvas = document.createElement('canvas')
+    measureCanvas.width = 1
+    measureCanvas.height = 1
+    measureCtx = measureCanvas.getContext('2d')
+  }
+  const mctx = measureCtx || mainCtx!
+  mctx.font = font
+  const textWidth = Math.ceil(mctx.measureText(text).width)
+  const strokeW = Math.max(2, fontSize * 0.1)
+  const pad = Math.ceil(strokeW) + 2
+  const spriteW = textWidth + pad * 2
+  const spriteH = Math.ceil(fontSize * 1.25) + pad * 2
+
+  const off = acquireSpriteCanvas()
+  const targetW = Math.max(1, Math.ceil(spriteW * dpr))
+  const targetH = Math.max(1, Math.ceil(spriteH * dpr))
+  // 若复用画布尺寸与目标一致，手动清空；尺寸不同时重设宽高会自动清空画布
+  const needClear = off.width === targetW && off.height === targetH
+  if (!needClear) {
+    off.width = targetW
+    off.height = targetH
+  }
+
+  const octx = off.getContext('2d')
+  if (octx) {
+    octx.setTransform(dpr, 0, 0, dpr, 0, 0)
+    if (needClear) {
+      octx.clearRect(0, 0, spriteW, spriteH)
+    }
+    octx.font = font
+    octx.textBaseline = 'top'
+    octx.lineJoin = 'round'
+    octx.lineWidth = strokeW
+    octx.strokeStyle = 'rgba(0, 0, 0, 0.82)'
+    octx.fillStyle = color
+    octx.strokeText(text, pad, pad)
+    octx.fillText(text, pad, pad)
+  }
+  return { sprite: off, width: textWidth, spriteW, spriteH, pad }
+}
+
+function resetTracks() {
+  const { maxScrollTracks } = getLayoutMetrics()
+  clearActiveList()
+  scrollTrackEnd = new Array(maxScrollTracks).fill(-1e9)
+  scrollTrackLast = new Array(maxScrollTracks).fill(null)
+  topTrackEnd = new Array(6).fill(-1e9)
+  bottomTrackEnd = new Array(6).fill(-1e9)
+}
+
+function findStartIndex(targetTime: number): number {
+  const offset = props.payload?.offsetSec || 0
+  let lo = 0
+  let hi = sortedComments.length
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1
+    if (sortedComments[mid].t + offset < targetTime) {
+      lo = mid + 1
+    } else {
+      hi = mid
+    }
+  }
+  return lo
+}
+
+function seekTo(nowSec: number) {
+  resetTracks()
+  // 跳进度时略微回看 0.5 秒内的弹幕，避免刚好卡点的弹幕丢失
+  cursor = findStartIndex(Math.max(0, nowSec - 0.5))
+  lastClockSec = nowSec
+}
+
+function getCurrentTimeSec(wallNowMs: number): number {
+  if (props.paused) {
+    return syncPosSec
+  }
+  const elapsedSec = Math.max(0, (wallNowMs - syncWallMs) / 1000) * (props.speed || 1.0)
+  return syncPosSec + elapsedSec
+}
+
+function pickScrollRow(nowSec: number, width: number, duration: number): number {
+  const { maxScrollTracks } = getLayoutMetrics()
+  if (scrollTrackEnd.length !== maxScrollTracks) {
+    scrollTrackEnd = new Array(maxScrollTracks).fill(-1e9)
+    scrollTrackLast = new Array(maxScrollTracks).fill(null)
+  }
+
+  const gap = 28
+  const speedCur = (cssWidth + width) / duration
+  let bestRow = 0
+  let bestFreeAt = Infinity
+
+  for (let i = 0; i < maxScrollTracks; i++) {
+    const prev = scrollTrackLast[i]
+    if (!prev || nowSec >= prev.startTime + prev.duration) {
+      return i
+    }
+    const prevElapsed = nowSec - prev.startTime
+    const prevSpeed = (cssWidth + prev.width) / prev.duration
+    const prevRight = cssWidth - prevSpeed * prevElapsed + prev.width
+    // 1. 前一条弹幕的尾部必须已经完全进入屏幕右侧并留出间距
+    if (prevRight + gap <= cssWidth) {
+      // 2. 校验后续飞行过程中当前弹幕不会追尾撞上前一条弹幕
+      const prevRemain = prev.startTime + prev.duration - nowSec
+      const curArriveLeft = cssWidth / speedCur
+      if (curArriveLeft >= prevRemain) {
+        return i
+      }
+    }
+    if (scrollTrackEnd[i] < bestFreeAt) {
+      bestFreeAt = scrollTrackEnd[i]
+      bestRow = i
+    }
+  }
+  return bestRow
+}
+
+function pickFixedRow(tracks: number[], nowSec: number): number {
+  let bestIdx = 0
+  let earliest = tracks[0]
+  for (let i = 0; i < tracks.length; i++) {
+    if (tracks[i] <= nowSec) return i
+    if (tracks[i] < earliest) {
+      earliest = tracks[i]
+      bestIdx = i
+    }
+  }
+  return bestIdx
+}
+
+function clearCanvas() {
+  if (!mainCtx || cssWidth <= 0 || cssHeight <= 0) return
+  mainCtx.clearRect(0, 0, cssWidth, cssHeight)
+}
+
+function stopLoop() {
+  if (rafId) {
+    window.cancelAnimationFrame(rafId)
+    rafId = 0
+  }
+}
+
+function canAnimate(): boolean {
+  return Boolean(props.visible && !props.paused && props.payload && sortedComments.length > 0)
+}
+
+function startLoop() {
+  if (rafId || !canAnimate()) return
+  rafId = window.requestAnimationFrame(tick)
+}
+
+function drawFrame(wallNowMs: number) {
+  const ctx = mainCtx
+  if (!ctx || cssWidth <= 0 || cssHeight <= 0) return
+
+  if (!props.visible || !props.payload || sortedComments.length === 0) {
+    if (activeList.length > 0) clearActiveList()
+    clearCanvas()
+    return
+  }
+
+  const { fontSize, lineHeight, topPadding, bottomSafe } = getLayoutMetrics()
+  // 窗口缩放或字号变化时重建离屏位图，保证清晰度与轨道高度一致
+  if (lastRenderedFontSize !== fontSize || lastRenderedDpr !== dpr) {
+    lastRenderedFontSize = fontSize
+    lastRenderedDpr = dpr
+    seekTo(getCurrentTimeSec(wallNowMs))
+  }
+
+  const nowSec = getCurrentTimeSec(wallNowMs)
+  if (Math.abs(nowSec - lastClockSec) > 1.2 || nowSec < lastClockSec - 0.2) {
+    seekTo(nowSec)
+  }
+  lastClockSec = nowSec
+
+  const scrollDur = getScrollDuration()
+  const fixedDur = 4.5
+  const offset = props.payload.offsetSec || 0
+
+  ctx.clearRect(0, 0, cssWidth, cssHeight)
+  ctx.globalAlpha = Math.max(0.2, Math.min(1, (props.payload.opacity || 80) / 100))
+
+  // 从游标发射到达当前时间点的弹幕
+  let emitted = 0
+  while (cursor < sortedComments.length) {
+    const item = sortedComments[cursor]
+    const startSec = item.t + offset
+    if (startSec > nowSec) break
+    cursor++
+
+    const dur = item.m === 4 || item.m === 5 ? fixedDur : scrollDur
+    if (nowSec - startSec >= dur) continue
+    // 高密度弹幕池保护：避免单屏瞬间爆量造成卡顿或完全遮挡画面
+    if (activeList.length >= MAX_ACTIVE || emitted >= 24) continue
+    emitted++
+
+    const color = formatColor(item.c)
+    const { sprite, width, spriteW, spriteH, pad } = createDanmakuSprite(item.text, color, fontSize)
+    let row = 0
+    if (item.m === 5) {
+      row = pickFixedRow(topTrackEnd, nowSec)
+      topTrackEnd[row] = startSec + dur
+    } else if (item.m === 4) {
+      row = pickFixedRow(bottomTrackEnd, nowSec)
+      bottomTrackEnd[row] = startSec + dur
+    } else {
+      row = pickScrollRow(nowSec, width, dur)
+      const clearTime = dur * ((width + 36) / (cssWidth + width))
+      scrollTrackEnd[row] = startSec + clearTime
+    }
+
+    const dm: ActiveDanmaku = {
+      text: item.text,
+      color,
+      mode: item.m,
+      startTime: startSec,
+      duration: dur,
+      width,
+      row,
+      sprite,
+      spriteW,
+      spriteH,
+      pad,
+    }
+    if (item.m !== 4 && item.m !== 5) {
+      scrollTrackLast[row] = dm
+    }
+    activeList.push(dm)
+  }
+
+  // 像素对齐绘制：避免亚像素重采样，走最快 1:1 像素拷贝路径
+  const invDpr = 1 / dpr
+  let writeIdx = 0
+  for (let i = 0; i < activeList.length; i++) {
+    const dm = activeList[i]
+    const elapsed = nowSec - dm.startTime
+    if (elapsed < 0 || elapsed >= dm.duration) {
+      releaseSprite(dm)
+      continue
+    }
+
+    activeList[writeIdx++] = dm
+
+    let x = 0
+    let y = 0
+    if (dm.mode === 5) {
+      x = (cssWidth - dm.width) * 0.5
+      y = topPadding + dm.row * lineHeight
+    } else if (dm.mode === 4) {
+      x = (cssWidth - dm.width) * 0.5
+      y = cssHeight - bottomSafe - (dm.row + 1) * lineHeight
+    } else {
+      const progress = elapsed / dm.duration
+      x = cssWidth - (cssWidth + dm.width) * progress
+      y = topPadding + dm.row * lineHeight
+    }
+
+    const drawX = Math.round((x - dm.pad) * dpr) * invDpr
+    const drawY = Math.round((y - dm.pad) * dpr) * invDpr
+    ctx.drawImage(dm.sprite, drawX, drawY, dm.spriteW, dm.spriteH)
+  }
+  activeList.length = writeIdx
+}
+
+function tick(wallNowMs: number) {
+  rafId = 0
+  drawFrame(wallNowMs)
+  if (canAnimate()) {
+    rafId = window.requestAnimationFrame(tick)
+  }
+}
+
+function syncLoopAndRedraw() {
+  if (!props.visible || !props.payload || sortedComments.length === 0) {
+    stopLoop()
+    clearActiveList()
+    clearCanvas()
+    return
+  }
+  if (props.paused) {
+    // 暂停态渲染单帧冻结画面后立刻停掉 rAF，实现 0% 待机开销
+    stopLoop()
+    drawFrame(performance.now())
+    return
+  }
+  startLoop()
+}
+
+function resizeCanvas() {
+  const canvas = canvasRef.value
+  if (!canvas) return
+  const rect = canvas.getBoundingClientRect()
+  if (rect.width <= 0 || rect.height <= 0) return
+  cssWidth = rect.width
+  cssHeight = rect.height
+  dpr = Math.min(window.devicePixelRatio || 1, 2)
+  canvas.width = Math.round(cssWidth * dpr)
+  canvas.height = Math.round(cssHeight * dpr)
+  if (mainCtx) {
+    mainCtx.setTransform(dpr, 0, 0, dpr, 0, 0)
+  }
+  if (props.paused && props.visible && sortedComments.length > 0) {
+    drawFrame(performance.now())
+  }
+}
+
+// 同步后端播放进度
+watch(
+  () => props.positionSec,
+  (nextPos) => {
+    const nowMs = performance.now()
+    const estimated = getCurrentTimeSec(nowMs)
+    const drift = Math.abs(nextPos - estimated)
+    syncPosSec = nextPos
+    syncWallMs = nowMs
+    // 若与插值时钟偏差超过 0.45s（拖动进度条/快进快退/切集），立即重新对齐轨道
+    if (drift > 0.45) {
+      seekTo(nextPos)
+      if (props.paused && props.visible && sortedComments.length > 0) {
+        drawFrame(nowMs)
+      }
+    }
+  },
+)
+
+watch(
+  () => props.paused,
+  () => {
+    syncPosSec = props.positionSec
+    syncWallMs = performance.now()
+    syncLoopAndRedraw()
+  },
+)
+
+watch(
+  () => props.speed,
+  () => {
+    syncPosSec = props.positionSec
+    syncWallMs = performance.now()
+  },
+)
+
+watch(
+  () => props.payload,
+  (nextPayload) => {
+    // 直接引用后端已按时间排序的弹幕数组，避免冗余拷贝
+    sortedComments = nextPayload?.comments ?? []
+    syncPosSec = props.positionSec
+    syncWallMs = performance.now()
+    seekTo(props.positionSec)
+    syncLoopAndRedraw()
+  },
+  { immediate: true },
+)
+
+watch(
+  () => props.visible,
+  () => {
+    syncPosSec = props.positionSec
+    syncWallMs = performance.now()
+    if (props.visible) {
+      seekTo(props.positionSec)
+    }
+    syncLoopAndRedraw()
+  },
+)
+
+onMounted(() => {
+  const canvas = canvasRef.value
+  if (canvas) {
+    mainCtx = canvas.getContext('2d', { alpha: true, desynchronized: true }) || canvas.getContext('2d')
+  }
+  resizeCanvas()
+  if (canvas && typeof ResizeObserver !== 'undefined') {
+    resizeObserver = new ResizeObserver(() => resizeCanvas())
+    resizeObserver.observe(canvas)
+  }
+  syncPosSec = props.positionSec
+  syncWallMs = performance.now()
+  syncLoopAndRedraw()
+})
+
+onBeforeUnmount(() => {
+  stopLoop()
+  clearActiveList()
+  drainSpritePool()
+  if (measureCanvas) {
+    measureCanvas.width = 0
+    measureCanvas.height = 0
+    measureCanvas = null
+    measureCtx = null
+  }
+  mainCtx = null
+  if (resizeObserver) {
+    resizeObserver.disconnect()
+    resizeObserver = null
+  }
+})
+</script>
+
+<template>
+  <canvas ref="canvasRef" class="danmaku-canvas" aria-hidden="true" />
+</template>
+
+<style scoped>
+.danmaku-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 5;
+}
+</style>

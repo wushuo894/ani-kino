@@ -109,6 +109,27 @@ func ConvertXMLToASSFile(xmlPath, outputDir string, opts Options) (string, int, 
 	return outPath, len(comments), nil
 }
 
+// FilterComments 按屏蔽类型与屏蔽词规则过滤弹幕，供前端 Canvas 渲染或 ASS 生成复用。
+func FilterComments(comments []Comment, opts Options) []Comment {
+	if len(comments) == 0 {
+		return nil
+	}
+	matcher := compileKeywordFilter(opts.BlockKeywords)
+	out := make([]Comment, 0, len(comments))
+	for _, c := range comments {
+		if (c.Mode == 5 && opts.BlockTop) ||
+			(c.Mode == 4 && opts.BlockBottom) ||
+			(c.Mode != 4 && c.Mode != 5 && opts.BlockScroll) {
+			continue
+		}
+		if matcher != nil && matcher(c.Text) {
+			continue
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
 // BuildASS 生成带防重叠轨道调度的 ASS 字幕脚本。
 func BuildASS(comments []Comment, opts Options) string {
 	fontName := opts.FontName

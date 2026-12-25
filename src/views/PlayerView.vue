@@ -37,9 +37,11 @@ import {
   App as Backend,
   type DanmakuSearchEpisode,
   type EpisodeItem,
+  type PlayerDanmakuPayload,
   type PlayerPlaybackState,
   type PlayerPreset,
 } from '../mygo'
+import DanmakuCanvas from '../components/DanmakuCanvas.vue'
 import WinControlsCapsule from '../components/WinControlsCapsule.vue'
 
 const props = defineProps<{
@@ -101,6 +103,7 @@ const state = ref<PlayerPlaybackState>({
   danmakuVisible: false,
   danmakuCount: 0,
   danmakuStatus: 'idle',
+  danmakuVersion: 0,
   title: props.title,
   sourceId: props.sourceId,
   itemId: props.itemId,
@@ -130,6 +133,21 @@ const danmakuSearching = ref(false)
 const danmakuApplying = ref(false)
 const danmakuApplyingKey = ref('')
 const danmakuResults = ref<DanmakuSearchEpisode[]>([])
+const danmakuPayload = ref<PlayerDanmakuPayload | null>(null)
+let loadedDanmakuVersion = 0
+let danmakuPayloadFetchSeq = 0
+
+async function refreshDanmakuPayload(expectedVersion?: number) {
+  const seq = ++danmakuPayloadFetchSeq
+  try {
+    const payload = await Backend.playerGetDanmakuPayload()
+    if (seq !== danmakuPayloadFetchSeq) return
+    danmakuPayload.value = payload
+    loadedDanmakuVersion = payload.version || expectedVersion || loadedDanmakuVersion
+  } catch {
+    // 忽略瞬时拉取失败，下次轮询会重试
+  }
+}
 
 // 弹幕综合状态：区分 loading / on / off / empty 四态，方便按钮图标与面板直观反馈
 const danmakuBusy = computed(
@@ -441,6 +459,17 @@ async function pollState() {
     lastDanmakuEpID = curEpID
     lastDanmakuStatus = nextDmStatus
 
+    // 按版本号按需拉取前端 Canvas 弹幕数据，避免每次 500ms 轮询重复传输全量弹幕
+    if (!next.danmakuLoaded || next.danmakuCount <= 0) {
+      if (danmakuPayload.value !== null) {
+        danmakuPayload.value = null
+        loadedDanmakuVersion = 0
+      }
+    } else if (next.danmakuVersion > 0 && next.danmakuVersion !== loadedDanmakuVersion) {
+      loadedDanmakuVersion = next.danmakuVersion
+      void refreshDanmakuPayload(next.danmakuVersion)
+    }
+
     state.value = next
     if ('mediaSession' in navigator) {
       navigator.mediaSession.playbackState = next.paused ? 'paused' : 'playing'
@@ -628,7 +657,6 @@ async function applySubStylePatch(
 async function handleSelectSecondarySub(trackId: number) {
   await Backend.playerSetSecondarySubtitleTrack(trackId).catch(() => {})
   state.value.secondarySubId = trackId
-  if (trackId > 0) state.value.danmakuVisible = false
   showToast(trackId === 0 ? '已关闭副字幕' : '已开启双语副字幕', 1200)
 }
 
@@ -658,6 +686,7 @@ async function handleLoadLocalDanmaku() {
       state.value.danmakuCount = cnt
       state.value.danmakuStatus = 'loaded'
       danmakuOffset.value = 0
+      void refreshDanmakuPayload()
       showToast(`已加载本地弹幕（${cnt} 条）`, 1800)
     }
   } catch (err: any) {
@@ -755,6 +784,7 @@ async function handlePickRemoteDanmaku(ep: DanmakuSearchEpisode) {
     state.value.danmakuCount = cnt
     state.value.danmakuStatus = cnt > 0 ? 'loaded' : 'empty'
     danmakuOffset.value = 0
+    if (cnt > 0) void refreshDanmakuPayload()
     showToast(cnt > 0 ? `已切换弹幕（${cnt} 条）` : '该分集暂无弹幕', 1600)
   } catch (err: any) {
     showToast(err?.message || '加载弹幕失败', 1600)
@@ -769,6 +799,7 @@ async function handleDanmakuOffsetChange(delta: number) {
   danmakuOffset.value = next
   try {
     await Backend.playerSetDanmakuOffset(next)
+    void refreshDanmakuPayload()
     showToast(`弹幕偏移 ${next >= 0 ? '+' : ''}${next.toFixed(1)}s`, 1200)
   } catch (err: any) {
     showToast(err?.message || '调整弹幕偏移失败', 1500)
@@ -1102,6 +1133,15 @@ onBeforeUnmount(() => {
       <div class="boot-spinner" />
       <span>正在加载视频流与渲染管线...</span>
     </div>
+
+    <!-- 独立 Canvas 弹幕渲染层：与 mpv 主/副字幕彻底隔离，支持 60fps 滚动、彩色、顶部/底部与实时偏移 -->
+    <DanmakuCanvas
+      :visible="state.danmakuLoaded && state.danmakuVisible"
+      :paused="state.paused"
+      :position-sec="state.positionSec"
+      :speed="state.speed"
+      :payload="danmakuPayload"
+    />
 
     <!-- 中央透明交互画布：直接透出底层原生 4K HDR / Anime4K 视频画面（滚轮调音量） -->
     <div class="video-hit-area" @click="onStageClick" @wheel.passive="onStageWheel" />

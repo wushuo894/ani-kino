@@ -81,6 +81,8 @@ type App struct {
 	curDmAPIKey   string
 	curDmAPIEp    int64
 	curDmOffset   float64
+	curDmComments []danmaku.Comment
+	curDmVersion  int64
 	dmAnchors     map[string]danmakuAnchor
 
 	updMu       sync.Mutex
@@ -1953,16 +1955,16 @@ func (a *App) playEpisode(seq uint64, sourceID, itemID, episodeID, presetID stri
 		title = fmt.Sprintf("%s · %s", item.Title, ep.EpisodeTitle)
 	}
 
-	// 若存在本地 XML 弹幕且已开启弹幕功能，转换为 ASS 交给 libass 副字幕轨渲染
-	danmakuASS := ""
-	danmakuCount := 0
-	dmDir := filepath.Join(a.paths.CacheDir, "danmaku")
-
+	// 若存在本地 XML 弹幕且已开启弹幕功能，解析为内存弹幕列表供前端 Canvas 弹幕层渲染
+	var localDanmaku []danmaku.Comment
+	var localDanmakuVer int64
 	if cfg.DanmakuEnabled && ep.DanmakuPath != "" {
-		if assPath, cnt, dmErr := danmaku.ConvertXMLToASSFile(ep.DanmakuPath, dmDir, buildDanmakuOptions(cfg, 0)); dmErr == nil {
-			danmakuASS = assPath
-			danmakuCount = cnt
-
+		if parsed, dmErr := danmaku.ParseXMLFile(ep.DanmakuPath); dmErr == nil && len(parsed) > 0 {
+			localDanmaku = parsed
+			a.dmMu.Lock()
+			a.curDmVersion++
+			localDanmakuVer = a.curDmVersion
+			a.dmMu.Unlock()
 		}
 	}
 
@@ -2058,8 +2060,10 @@ func (a *App) playEpisode(seq uint64, sourceID, itemID, episodeID, presetID stri
 			a.curDmEpisode = ep.Episode
 			a.curDmEpIndex = curEpIndex
 			a.curDmXML = ""
-			if danmakuASS != "" {
+			a.curDmComments = nil
+			if len(localDanmaku) > 0 {
 				a.curDmXML = ep.DanmakuPath
+				a.curDmComments = localDanmaku
 			}
 			a.curDmAPIURL = ""
 			a.curDmAPIKey = ""
@@ -2080,8 +2084,8 @@ func (a *App) playEpisode(seq uint64, sourceID, itemID, episodeID, presetID stri
 		HTTPProxy:        mpvHTTPProxy,
 		Subtitles:        subs,
 		Markers:          ep.Markers,
-		DanmakuASSPath:   danmakuASS,
-		DanmakuCount:     danmakuCount,
+		DanmakuCount:     len(localDanmaku),
+		DanmakuVersion:   localDanmakuVer,
 		StartSec:         startSec,
 		PresetID:         presetID,
 		Settings:         cfg,
@@ -2160,8 +2164,8 @@ func (a *App) playEpisode(seq uint64, sourceID, itemID, episodeID, presetID stri
 			}
 		}
 
-		// 若无本地弹幕且已开启在线弹幕 API，在后台优先按同季弹幕锚点推导 epid，再按顺序尝试所有已启用弹幕源并动态挂载到副字幕轨，绝不阻塞首帧出画
-		if cfg.DanmakuEnabled && danmakuASS == "" && cfg.DanmakuAPIEnabled {
+		// 若无本地弹幕且已开启在线弹幕 API，在后台优先按同季弹幕锚点推导 epid，再按顺序尝试所有已启用弹幕源并推送至前端 Canvas 弹幕层
+		if cfg.DanmakuEnabled && len(localDanmaku) == 0 && cfg.DanmakuAPIEnabled {
 			apiSources := collectEnabledDanmakuSources(cfg)
 			anchor, hasAnchor := a.lookupDanmakuAnchor(item.SourceID, item.ID, ep.Season)
 			derivedID, canDerive := int64(0), false
@@ -2170,17 +2174,16 @@ func (a *App) playEpisode(seq uint64, sourceID, itemID, episodeID, presetID stri
 			}
 			if len(apiSources) > 0 || canDerive {
 				query := buildDanmakuFetchQuery(item, *ep)
-				dmOpts := buildDanmakuOptions(cfg, 0)
 				a.setDMStatus(autoDM, "loading")
 				go func() {
 					// 1. 若同季曾手动选中或成功匹配过弹幕，利用 epid 连续特性直接按偏移推导拉取
 					if canDerive {
 						ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 						cli := danmaku.NewClient(anchor.SourceURL, anchor.APIKey)
-						assPath, cnt, err := cli.FetchEpisodeByIDToASSFile(ctx, derivedID, dmDir, dmOpts)
+						comments, err := cli.FetchCommentsByID(ctx, derivedID)
 						cancel()
-						if err == nil && assPath != "" && cnt > 0 {
-							if err := a.applyDM(autoDM, assPath, cnt, "", anchor.SourceURL, anchor.APIKey, derivedID, anchor.Manual, 0); err != nil {
+						if err == nil && len(comments) > 0 {
+							if err := a.applyDM(autoDM, comments, "", anchor.SourceURL, anchor.APIKey, derivedID, anchor.Manual, 0); err != nil {
 								a.setDMStatus(autoDM, "empty")
 							}
 							return
@@ -2191,10 +2194,10 @@ func (a *App) playEpisode(seq uint64, sourceID, itemID, episodeID, presetID stri
 					for _, src := range apiSources {
 						ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 						cli := danmaku.NewClient(src.URL, src.APIKey)
-						assPath, cnt, matchedEpID, err := cli.FetchToASSFileWithID(ctx, query, dmDir, dmOpts)
+						comments, matchedEpID, err := cli.FetchCommentsWithID(ctx, query)
 						cancel()
-						if err == nil && assPath != "" && cnt > 0 {
-							if err := a.applyDM(autoDM, assPath, cnt, "", src.URL, src.APIKey, matchedEpID, false, 0); err != nil {
+						if err == nil && len(comments) > 0 {
+							if err := a.applyDM(autoDM, comments, "", src.URL, src.APIKey, matchedEpID, false, 0); err != nil {
 								a.setDMStatus(autoDM, "empty")
 							}
 							return
@@ -2649,21 +2652,74 @@ func (a *App) setDMStatus(req danmakuRequest, status string) {
 	}
 }
 
-// applyDM 在同一个临界区校验请求、挂载轨道并记录来源；网络请求在锁外完成。
-func (a *App) applyDM(req danmakuRequest, path string, count int, xml, src, key string, id int64, manual bool, offset float64) error {
+// applyDM 在同一个临界区校验请求、发布弹幕数据至 Canvas 渲染层并记录来源；网络请求在锁外完成。
+func (a *App) applyDM(req danmakuRequest, comments []danmaku.Comment, xml, src, key string, id int64, manual bool, offset float64) error {
 	a.dmMu.Lock()
 	defer a.dmMu.Unlock()
 	if req != a.dmRequest || req.token == nil {
 		return context.Canceled
 	}
-	if err := a.player.AttachDanmakuASSForEpisode(req.token, path, count, true); err != nil {
+	nextVer := a.curDmVersion + 1
+	if err := a.player.PublishDanmaku(req.token, len(comments), true, nextVer); err != nil {
 		return err
 	}
+	a.curDmVersion = nextVer
+	a.curDmComments = comments
 	a.curDmXML, a.curDmAPIURL, a.curDmAPIKey, a.curDmAPIEp, a.curDmOffset = xml, src, key, id, offset
 	if id > 0 {
 		a.saveAnchorLocked(a.curDmSourceID, a.curDmItemID, danmakuAnchor{SourceURL: src, APIKey: key, EpisodeID: id, Season: a.curDmSeason, Episode: a.curDmEpisode, EpIndex: a.curDmEpIndex, Manual: manual})
 	}
 	return nil
+}
+
+// PlayerGetDanmakuPayload 返回当前播放分集经屏蔽规则过滤后的弹幕数据与渲染样式，供前端 Canvas 弹幕层渲染。
+func (a *App) PlayerGetDanmakuPayload() model.PlayerDanmakuPayload {
+	cfg, _ := a.GetSettings()
+	opts := buildDanmakuOptions(cfg, 0)
+	st := a.player.GetPlaybackState()
+
+	a.dmMu.Lock()
+	ver := a.curDmVersion
+	offset := a.curDmOffset
+	raw := a.curDmComments
+	a.dmMu.Unlock()
+
+	filtered := danmaku.FilterComments(raw, opts)
+	items := make([]model.DanmakuComment, len(filtered))
+	for i, c := range filtered {
+		items[i] = model.DanmakuComment{
+			TimeSec: c.TimeSec,
+			Mode:    c.Mode,
+			Color:   c.Color,
+			Text:    c.Text,
+		}
+	}
+	fontSize := opts.FontSize
+	if fontSize < 24 || fontSize > 64 {
+		fontSize = 38
+	}
+	opacity := opts.Opacity
+	if opacity < 20 || opacity > 100 {
+		opacity = 80
+	}
+	areaPct := opts.AreaPct
+	if areaPct < 25 || areaPct > 100 {
+		areaPct = 50
+	}
+	speed := opts.Speed
+	if speed < 0.5 || speed > 2.0 {
+		speed = 1.0
+	}
+	return model.PlayerDanmakuPayload{
+		Version:   ver,
+		Visible:   st.DanmakuVisible,
+		OffsetSec: offset,
+		FontSize:  fontSize,
+		Opacity:   opacity,
+		AreaPct:   areaPct,
+		Speed:     speed,
+		Comments:  items,
+	}
 }
 
 // PlayerLoadLocalDanmaku 弹出文件选择器临时挂载本地 XML 弹幕文件并立即叠加显示。
@@ -2678,16 +2734,17 @@ func (a *App) PlayerLoadLocalDanmaku() (int, error) {
 	if err != nil || len(picked) == 0 {
 		return 0, err
 	}
-	cfg, _ := a.GetSettings()
-	dmDir := filepath.Join(a.paths.CacheDir, "danmaku")
-	assPath, cnt, err := danmaku.ConvertXMLToASSFile(picked[0], dmDir, buildDanmakuOptions(cfg, 0))
+	comments, err := danmaku.ParseXMLFile(picked[0])
 	if err != nil {
 		return 0, err
 	}
-	if err := a.applyDM(req, assPath, cnt, picked[0], "", "", 0, false, 0); err != nil {
+	if len(comments) == 0 {
+		return 0, errors.New("所选 XML 文件中未解析到有效弹幕")
+	}
+	if err := a.applyDM(req, comments, picked[0], "", "", 0, false, 0); err != nil {
 		return 0, err
 	}
-	return cnt, nil
+	return len(comments), nil
 }
 
 // PlayerSearchDanmaku 聚合所有已启用的在线弹幕源按关键词搜索番剧与分集列表。
@@ -2718,53 +2775,35 @@ func (a *App) PlayerSearchDanmaku(keyword string) ([]model.DanmakuSearchEpisode,
 func (a *App) PlayerApplyRemoteDanmaku(sourceURL, apiKey string, episodeID int64) (int, error) {
 	req := a.beginDM()
 	defer a.setDMStatus(req, "empty")
-	cfg, _ := a.GetSettings()
-	dmDir := filepath.Join(a.paths.CacheDir, "danmaku")
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	defer cancel()
 	cli := danmaku.NewClient(sourceURL, apiKey)
-	assPath, cnt, err := cli.FetchEpisodeByIDToASSFile(ctx, episodeID, dmDir, buildDanmakuOptions(cfg, 0))
+	comments, err := cli.FetchCommentsByID(ctx, episodeID)
 	if err != nil {
 		return 0, err
 	}
-	if err := a.applyDM(req, assPath, cnt, "", sourceURL, apiKey, episodeID, true, 0); err != nil {
+	if len(comments) == 0 {
+		return 0, errors.New("该分集暂无可用弹幕")
+	}
+	if err := a.applyDM(req, comments, "", sourceURL, apiKey, episodeID, true, 0); err != nil {
 		return 0, err
 	}
-	return cnt, nil
+	return len(comments), nil
 }
 
-// PlayerSetDanmakuOffset 调整当前弹幕的时间轴偏移（秒）并重新挂载。
+// PlayerSetDanmakuOffset 实时调整当前弹幕的时间轴偏移（秒），前端 Canvas 层即时生效。
 func (a *App) PlayerSetDanmakuOffset(offsetSec float64) error {
 	a.dmMu.Lock()
-	a.dmRequest.seq++
-	req := a.dmRequest
-	xmlPath := a.curDmXML
-	apiURL := a.curDmAPIURL
-	apiKey := a.curDmAPIKey
-	apiEp := a.curDmAPIEp
-	a.dmMu.Unlock()
-
-	cfg, _ := a.GetSettings()
-	dmDir := filepath.Join(a.paths.CacheDir, "danmaku")
-	opts := buildDanmakuOptions(cfg, offsetSec)
-	var (
-		assPath string
-		cnt     int
-		err     error
-	)
-	if xmlPath != "" {
-		assPath, cnt, err = danmaku.ConvertXMLToASSFile(xmlPath, dmDir, opts)
-	} else if apiURL != "" && apiEp > 0 {
-		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
-		defer cancel()
-		assPath, cnt, err = danmaku.NewClient(apiURL, apiKey).FetchEpisodeByIDToASSFile(ctx, apiEp, dmDir, opts)
-	} else {
+	if len(a.curDmComments) == 0 || a.dmRequest.token == nil {
+		a.dmMu.Unlock()
 		return errors.New("请先通过「搜索弹幕」或「加载本地弹幕」挂载弹幕后再调整偏移")
 	}
-	if err != nil {
-		return err
-	}
-	return a.applyDM(req, assPath, cnt, xmlPath, apiURL, apiKey, apiEp, false, offsetSec)
+	a.curDmOffset = offsetSec
+	a.curDmVersion++
+	ver := a.curDmVersion
+	tok := a.dmRequest.token
+	a.dmMu.Unlock()
+	return a.player.BumpDanmakuVersion(tok, ver)
 }
 
 // PlayerToggleAlwaysOnTop 切换主窗口置顶状态并返回切换后的布尔值。
@@ -3612,10 +3651,8 @@ func (a *App) HandleOpenFiles(paths []string) {
 	if xmlPath != "" && a.player.GetPlaybackState().Active {
 		req := a.beginDM()
 		defer a.setDMStatus(req, "empty")
-		cfg, _ := a.GetSettings()
-		dmDir := filepath.Join(a.paths.CacheDir, "danmaku")
-		if assPath, cnt, err := danmaku.ConvertXMLToASSFile(xmlPath, dmDir, buildDanmakuOptions(cfg, 0)); err == nil && cnt > 0 {
-			_ = a.applyDM(req, assPath, cnt, xmlPath, "", "", 0, false, 0)
+		if comments, err := danmaku.ParseXMLFile(xmlPath); err == nil && len(comments) > 0 {
+			_ = a.applyDM(req, comments, xmlPath, "", "", 0, false, 0)
 		}
 	}
 }
@@ -3694,6 +3731,7 @@ func (a *App) PlayDirectURL(rawURL, title, subURL string, startSec float64, pres
 			a.curDmSeason, a.curDmEpisode, a.curDmEpIndex = 0, 0, -1
 			a.curDmEpID = "direct"
 			a.curDmXML = ""
+			a.curDmComments = nil
 			a.curDmAPIURL = ""
 			a.curDmAPIKey = ""
 			a.curDmAPIEp = 0
