@@ -124,6 +124,10 @@ export interface AppSettings {
   autoPlayNext: boolean;
   /** 自动/提示跳过 OP/ED */
   skipIntroEnabled: boolean;
+  /** 检测到片头时自动跳过 */
+  autoSkipIntro: boolean;
+  /** 检测到片尾时自动跳过 */
+  autoSkipCredits: boolean;
   /** 是否启用弹幕叠加 */
   danmakuEnabled: boolean;
   /** 是否启用在线弹幕 API */
@@ -138,6 +142,24 @@ export interface AppSettings {
   danmakuOpacity: number;
   /** 弹幕字号（24-60） */
   danmakuFontSize: number;
+  /** 弹幕显示区域百分比（25/50/75/100） */
+  danmakuAreaPct: number;
+  /** 弹幕滚动速度倍率（0.5..2.0） */
+  danmakuSpeed: number;
+  /** 屏蔽顶部弹幕 */
+  danmakuBlockTop: boolean;
+  /** 屏蔽底部弹幕 */
+  danmakuBlockBottom: boolean;
+  /** 屏蔽滚动弹幕 */
+  danmakuBlockScroll: boolean;
+  /** 弹幕屏蔽词（每行一个，支持 /regex/） */
+  danmakuBlockKeywords: string;
+  /** Bangumi 个人 Access Token */
+  bangumiToken: string;
+  /** 播完自动同步 Bangumi 进度点格子 */
+  bangumiAutoSync: boolean;
+  /** 播放器自定义快捷键映射 */
+  keybindings: Record<string, string>;
   /** 截图保存目录（留空默认桌面） */
   screenshotDir: string;
   /** png | webp | jpg */
@@ -162,6 +184,14 @@ export interface AppUpdateStatus {
   total: number;
   progressPct: number;
   error: string;
+}
+
+/** BangumiUser 描述已连接的 Bangumi 账号信息。 */
+export interface BangumiUser {
+  id: number;
+  username: string;
+  nickname: string;
+  avatar: string;
 }
 
 /** ContinueWatchingItem 首页继续观看与观看历史列表项。 */
@@ -355,6 +385,12 @@ export interface PlayerPlaybackState {
   volume: number;
   speed: number;
   subDelay: number;
+  audioDelay: number;
+  /** -1 表示未设置 */
+  abLoopA: number;
+  /** -1 表示未设置 */
+  abLoopB: number;
+  miniMode: boolean;
   presetId: string;
   anime4kMode: string;
   deband: boolean;
@@ -612,6 +648,8 @@ export const App = {
   getUpdateStatus: bind<[], AppUpdateStatus>("App.GetUpdateStatus", () => []),
   /** HandleDeepLink 处理来自系统的 anikino:// 唤起请求，将主窗口前置并通知前端执行。 */
   handleDeepLink: bind<[string], void>("App.HandleDeepLink", (rawURL: string) => [rawURL]),
+  /** HandleOpenFiles 处理系统右键「打开方式」或直接拖入窗口的视频、.strm、外挂字幕或 XML 弹幕文件。 */
+  handleOpenFiles: bind<[string[]], void>("App.HandleOpenFiles", (paths: string[]) => [paths]),
   /** ImportConfigBackup 从 JSON 备份文件恢复播放源、全局设置与本地收藏。 */
   importConfigBackup: bind<[], string>("App.ImportConfigBackup", () => []),
   /** InstallAppUpdate 异步下载并安装 mygo.Updater 发现的新版本，实时更新下载进度。 */
@@ -646,14 +684,24 @@ export const App = {
   playDirectURL: bind<[string, string, string, number, string], void>("App.PlayDirectURL", (rawURL: string, title: string, subURL: string, startSec: number, presetID: string) => [rawURL, title, subURL, startSec, presetID]),
   /** PlayEpisode 调起独立原生 libmpv 窗口播放指定剧集（兼容本地与 Emby/Jellyfin）。 */
   playEpisode: bind<[string, string, string, string], void>("App.PlayEpisode", (sourceID: string, itemID: string, episodeID: string, presetID: string) => [sourceID, itemID, episodeID, presetID]),
+  /** PlayerAddAudioDelay 微调音频时间轴延迟（秒，解决蓝牙耳机音画不同步）。 */
+  playerAddAudioDelay: bind<[number], void>("App.PlayerAddAudioDelay", (delta: number) => [delta]),
   /** PlayerAddSubDelay 微调字幕时间轴延迟（秒）。 */
   playerAddSubDelay: bind<[number], void>("App.PlayerAddSubDelay", (delta: number) => [delta]),
   /** PlayerApplyRemoteDanmaku 手动选中指定在线弹幕分集并立即加载叠加。 */
   playerApplyRemoteDanmaku: bind<[string, string, number], number>("App.PlayerApplyRemoteDanmaku", (sourceURL: string, apiKey: string, episodeID: number) => [sourceURL, apiKey, episodeID]),
+  /** PlayerConvertSubtitleToSC 将当前激活的外挂繁体字幕实时转换为简体字幕并热挂载。 */
+  playerConvertSubtitleToSC: bind<[], string>("App.PlayerConvertSubtitleToSC", () => []),
+  /** PlayerFrameStep 逐帧前进或逐帧后退一帧。 */
+  playerFrameStep: bind<[boolean], void>("App.PlayerFrameStep", (forward: boolean) => [forward]),
+  /** PlayerGetSeekThumbURL 返回当前播放视频在指定秒数处的进度条预览缩略图 URL。 */
+  playerGetSeekThumbURL: bind<[number], string>("App.PlayerGetSeekThumbURL", (sec: number) => [sec]),
   /** PlayerLoadLocalDanmaku 弹出文件选择器临时挂载本地 XML 弹幕文件并立即叠加显示。 */
   playerLoadLocalDanmaku: bind<[], number>("App.PlayerLoadLocalDanmaku", () => []),
   /** PlayerLoadLocalSubtitle 弹出文件选择器临时挂载本地外挂字幕文件（.ass/.srt/.vtt/.sup）。 */
   playerLoadLocalSubtitle: bind<[], string>("App.PlayerLoadLocalSubtitle", () => []),
+  /** PlayerResetAudioDelay 重置音频延迟为 0。 */
+  playerResetAudioDelay: bind<[], void>("App.PlayerResetAudioDelay", () => []),
   /** PlayerScreenshot 对当前播放画面一键截图并按设置目录与格式保存，返回保存路径。 */
   playerScreenshot: bind<[], string>("App.PlayerScreenshot", () => []),
   /** PlayerSearchDanmaku 聚合所有已启用的在线弹幕源按关键词搜索番剧与分集列表。 */
@@ -680,12 +728,16 @@ export const App = {
   playerSetVideoOptions: bind<[VideoQualityOptions], void>("App.PlayerSetVideoOptions", (opts: VideoQualityOptions) => [opts]),
   /** PlayerSetVolume 设置音量（0 ~ 150），若开启记忆音量则自动保存。 */
   playerSetVolume: bind<[number], void>("App.PlayerSetVolume", (vol: number) => [vol]),
+  /** PlayerToggleABLoop 依次循环切换 A 点 -> B 点 -> 清除 A-B 循环。 */
+  playerToggleABLoop: bind<[], void>("App.PlayerToggleABLoop", () => []),
   /** PlayerToggleAlwaysOnTop 切换主窗口置顶状态并返回切换后的布尔值。 */
   playerToggleAlwaysOnTop: bind<[], boolean>("App.PlayerToggleAlwaysOnTop", () => []),
   /** PlayerToggleDanmaku 实时开关当前播放的弹幕显示。 */
   playerToggleDanmaku: bind<[], boolean>("App.PlayerToggleDanmaku", () => []),
   /** PlayerToggleFullscreen 切换主窗口全屏（先暂停 OpenGL 重绘避免争锁，再异步触发系统全屏动画）。 */
   playerToggleFullscreen: bind<[], void>("App.PlayerToggleFullscreen", () => []),
+  /** PlayerToggleMiniMode 切换极简迷你置顶浮窗模式（缩小并置顶；再次调用恢复原窗口尺寸与置顶态）。 */
+  playerToggleMiniMode: bind<[], boolean>("App.PlayerToggleMiniMode", () => []),
   /** PlayerToggleMute 切换静音，若开启记忆音量则同步记录静音状态。 */
   playerToggleMute: bind<[], void>("App.PlayerToggleMute", () => []),
   /** PlayerTogglePause 切换播放 / 暂停。 */
@@ -694,6 +746,8 @@ export const App = {
   plexPollPIN: bind<[number, string], string>("App.PlexPollPIN", (pinID: number, code: string) => [pinID, code]),
   /** PlexRequestPIN 申请 Plex 官方网页 PIN 授权码并自动打开浏览器登录页。 */
   plexRequestPIN: bind<[], PlexPINInfo>("App.PlexRequestPIN", () => []),
+  /** RefreshAniRSSItem 在详情页一键触发 ANI-RSS 刷新指定订阅。 */
+  refreshAniRSSItem: bind<[string, string], void>("App.RefreshAniRSSItem", (sourceID: string, itemID: string) => [sourceID, itemID]),
   /** RegisterURLScheme 手动重新将当前应用注册为 anikino:// 协议默认处理程序。 */
   registerURLScheme: bind<[], void>("App.RegisterURLScheme", () => []),
   /** RelaunchApp 安装更新完成后立即重启应用。 */
@@ -718,6 +772,10 @@ export const App = {
   shutdown: bind<[], void>("App.Shutdown", () => []),
   /** StopPlayback 停止当前播放并卸载主窗口底层视频层。 */
   stopPlayback: bind<[], void>("App.StopPlayback", () => []),
+  /** SyncBangumiEpisode 手动将指定番剧的某一集同步到 Bangumi 标记为「看过」。 */
+  syncBangumiEpisode: bind<[string, string, number], string>("App.SyncBangumiEpisode", (title: string, originalTitle: string, episode: number) => [title, originalTitle, episode]),
+  /** TestBangumiToken 验证 Bangumi Personal Access Token 并返回用户信息。 */
+  testBangumiToken: bind<[string], BangumiUser | null>("App.TestBangumiToken", (token: string) => [token]),
   /** TestDanmakuAPI 检测在线弹幕 API 地址与密钥的连通性。 */
   testDanmakuAPI: bind<[string, string], void>("App.TestDanmakuAPI", (apiURL: string, apiKey: string) => [apiURL, apiKey]),
   /** TestSourceConnection 测试播放源连通性与认证凭据。 */

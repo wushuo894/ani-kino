@@ -3,6 +3,12 @@
   "identifier": "io.github.wushuo894.ani-kino",
   "version": "0.1.0",
   "urlSchemes": ["anikino"],
+  "fileAssociations": [
+    {
+      "name": "AniKino 视频文件",
+      "ext": ["mkv", "mp4", "webm", "mov", "avi", "ts", "m2ts", "flv", "m4v", "strm"]
+    }
+  ],
   "icon": "resources/icon.png",
   "macos": {
     "icon": "resources/AppIcon.icon"

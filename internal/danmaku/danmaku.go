@@ -6,6 +6,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -27,12 +28,18 @@ type xmlRoot struct {
 	} `xml:"d"`
 }
 
-// Options 控制生成的 ASS 弹幕样式与时间偏移。
+// Options 控制生成的 ASS 弹幕样式、过滤规则与时间偏移。
 type Options struct {
-	FontName  string
-	FontSize  int
-	Opacity   int     // 20..100
-	OffsetSec float64 // 时间轴偏移秒数（正数推迟，负数提前）
+	FontName      string
+	FontSize      int
+	Opacity       int     // 20..100
+	OffsetSec     float64 // 时间轴偏移秒数（正数推迟，负数提前）
+	AreaPct       int     // 显示区域百分比（25/50/75/100，默认 50 不挡字幕）
+	Speed         float64 // 滚动速度倍率（0.5..2.0，默认 1.0）
+	BlockTop      bool    // 屏蔽顶部弹幕
+	BlockBottom   bool    // 屏蔽底部弹幕
+	BlockScroll   bool    // 屏蔽滚动弹幕
+	BlockKeywords string  // 屏蔽词（每行一个，/pattern/ 视为正则）
 }
 
 // ParseXMLFile 解析本地 B站 / 弹弹Play XML 弹幕文件。
@@ -123,15 +130,33 @@ func BuildASS(comments []Comment, opts Options) string {
 	const (
 		playResX   = 1920
 		playResY   = 1080
-		scrollDur  = 10.0
 		fixedDur   = 4.5
-		maxTracks  = 14
 		topPadding = 24
 	)
+	speed := opts.Speed
+	if speed < 0.5 || speed > 2.0 {
+		speed = 1.0
+	}
+	scrollDur := 10.0 / speed
+
+	areaPct := opts.AreaPct
+	if areaPct < 25 || areaPct > 100 {
+		areaPct = 50
+	}
 	lineHeight := fontSize + 10
+	usableH := (playResY - topPadding - 40) * areaPct / 100
+	maxTracks := usableH / lineHeight
+	if maxTracks < 3 {
+		maxTracks = 3
+	}
+	if maxTracks > 18 {
+		maxTracks = 18
+	}
 	scrollTracks := make([]float64, maxTracks)
 	topTracks := make([]float64, 6)
 	bottomTracks := make([]float64, 6)
+
+	matcher := compileKeywordFilter(opts.BlockKeywords)
 
 	var sb strings.Builder
 	sb.WriteString("[Script Info]\n")
@@ -149,6 +174,12 @@ func BuildASS(comments []Comment, opts Options) string {
 	for _, c := range comments {
 		startSec := c.TimeSec + opts.OffsetSec
 		if startSec < 0 {
+			continue
+		}
+		if (c.Mode == 5 && opts.BlockTop) || (c.Mode == 4 && opts.BlockBottom) || (c.Mode != 4 && c.Mode != 5 && opts.BlockScroll) {
+			continue
+		}
+		if matcher != nil && matcher(c.Text) {
 			continue
 		}
 		text := escapeASS(c.Text)
@@ -230,4 +261,42 @@ func escapeASS(s string) string {
 	s = strings.ReplaceAll(s, "\r", "")
 	s = strings.ReplaceAll(s, "\n", `\N`)
 	return s
+}
+
+func compileKeywordFilter(raw string) func(string) bool {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	var plains []string
+	var regexps []*regexp.Regexp
+	for _, line := range strings.Split(raw, "\n") {
+		s := strings.TrimSpace(line)
+		if s == "" {
+			continue
+		}
+		if len(s) >= 2 && strings.HasPrefix(s, "/") && strings.HasSuffix(s, "/") {
+			if re, err := regexp.Compile("(?i)" + s[1:len(s)-1]); err == nil {
+				regexps = append(regexps, re)
+				continue
+			}
+		}
+		plains = append(plains, strings.ToLower(s))
+	}
+	if len(plains) == 0 && len(regexps) == 0 {
+		return nil
+	}
+	return func(text string) bool {
+		low := strings.ToLower(text)
+		for _, kw := range plains {
+			if strings.Contains(low, kw) {
+				return true
+			}
+		}
+		for _, re := range regexps {
+			if re.MatchString(text) {
+				return true
+			}
+		}
+		return false
+	}
 }

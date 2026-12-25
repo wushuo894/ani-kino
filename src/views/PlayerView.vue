@@ -11,6 +11,7 @@ import {
   ExpandOutline,
   FolderOpenOutline,
   InformationCircleOutline,
+  LanguageOutline,
   LayersOutline,
   ListOutline,
   MusicalNotesOutline,
@@ -19,6 +20,7 @@ import {
   Play,
   PlaySkipBackOutline,
   PlaySkipForwardOutline,
+  RepeatOutline,
   SearchOutline,
   SparklesOutline,
   SpeedometerOutline,
@@ -63,6 +65,10 @@ const state = ref<PlayerPlaybackState>({
   volume: 100,
   speed: 1.0,
   subDelay: 0,
+  audioDelay: 0,
+  abLoopA: -1,
+  abLoopB: -1,
+  miniMode: false,
   presetId: props.initialPresetId || 'anime4k',
   anime4kMode: 'fast',
   deband: true,
@@ -125,12 +131,44 @@ let hideTimer: ReturnType<typeof setTimeout> | null = null
 let pollTimer: ReturnType<typeof setInterval> | null = null
 let lastStageClick = 0
 
-// 进度条拖拽与悬停预览状态
+// 进度条拖拽与悬停预览状态（含缩略图抽帧预览）
 const seekBarRef = ref<HTMLElement | null>(null)
 const draggingSeek = ref(false)
 const dragPct = ref(0)
 const hoverSeek = ref(false)
 const hoverPct = ref(0)
+const hoverThumbUrl = ref('')
+const hoverThumbFailed = ref(false)
+let lastThumbBucket = -1
+
+// 自动跳过 OP/ED 与自定义快捷键配置
+const autoSkipIntro = ref(false)
+const autoSkipCredits = ref(false)
+let lastAutoSkippedKey = ''
+const convertingSub = ref(false)
+
+const DEFAULT_KEYBINDINGS: Record<string, string> = {
+  togglePause: 'Space',
+  seekBack: 'ArrowLeft',
+  seekForward: 'ArrowRight',
+  volumeUp: 'ArrowUp',
+  volumeDown: 'ArrowDown',
+  toggleMute: 'KeyM',
+  toggleFull: 'KeyF',
+  screenshot: 'KeyS',
+  toggleDanmaku: 'KeyD',
+  prevEpisode: 'KeyP',
+  nextEpisode: 'KeyN',
+  frameBack: 'Comma',
+  frameForward: 'Period',
+  abLoop: 'KeyL',
+  toggleMini: 'KeyI',
+  subDelayMinus: 'BracketLeft',
+  subDelayPlus: 'BracketRight',
+  audioDelayMinus: 'Minus',
+  audioDelayPlus: 'Equal',
+}
+const keybindings = ref<Record<string, string>>({ ...DEFAULT_KEYBINDINGS })
 
 // 去重后的单集列表（按 season:episode 保留主版本用于选集抽屉与上下集切换）
 const uniqueEpisodes = computed<EpisodeItem[]>(() => {
@@ -306,8 +344,109 @@ async function pollState() {
       return
     }
     state.value = next
+    if ('mediaSession' in navigator) {
+      navigator.mediaSession.playbackState = next.paused ? 'paused' : 'playing'
+    }
+    // 自动跳过片头 / 片尾（同一集同类型仅自动触发一次）
+    if (next.skipKind) {
+      const skipKey = `${next.episodeId || props.episodeId}:${next.skipKind}`
+      const shouldAuto =
+        (next.skipKind === 'op' && autoSkipIntro.value) ||
+        (next.skipKind === 'ed' && autoSkipCredits.value)
+      if (shouldAuto && lastAutoSkippedKey !== skipKey) {
+        lastAutoSkippedKey = skipKey
+        void handleSkipOpEd()
+      }
+    }
   } catch {
     // 忽略单次轮询抖动
+  }
+}
+
+async function handleAudioDelay(delta: number) {
+  await Backend.playerAddAudioDelay(delta).catch(() => {})
+  const next = Number(((state.value.audioDelay || 0) + delta).toFixed(3))
+  state.value.audioDelay = next
+  showToast(`音频延迟 ${Math.round(next * 1000)}ms`, 1200)
+}
+
+async function handleResetAudioDelay() {
+  await Backend.playerResetAudioDelay().catch(() => {})
+  state.value.audioDelay = 0
+  showToast('音频延迟已重置', 1000)
+}
+
+async function handleToggleABLoop() {
+  await Backend.playerToggleABLoop().catch(() => {})
+  setTimeout(async () => {
+    await pollState()
+    if (state.value.abLoopA >= 0 && state.value.abLoopB >= 0) {
+      showToast(`A-B 循环：${formatClock(state.value.abLoopA)} → ${formatClock(state.value.abLoopB)}`, 1600)
+    } else if (state.value.abLoopA >= 0) {
+      showToast(`已标记 A 点：${formatClock(state.value.abLoopA)}`, 1400)
+    } else {
+      showToast('已清除 A-B 循环', 1200)
+    }
+  }, 120)
+}
+
+async function handleFrameStep(forward: boolean) {
+  await Backend.playerFrameStep(forward).catch(() => {})
+  state.value.paused = true
+  showToast(forward ? '下一帧 →' : '← 上一帧', 800)
+}
+
+async function handleToggleMiniMode() {
+  const mini = await Backend.playerToggleMiniMode().catch(() => false)
+  state.value.miniMode = mini
+  alwaysOnTop.value = mini
+  showToast(mini ? '已进入迷你置顶浮窗' : '已退出迷你浮窗', 1200)
+}
+
+async function handleConvertSubToSC() {
+  convertingSub.value = true
+  try {
+    await Backend.playerConvertSubtitleToSC()
+    showToast('外挂字幕已转为简体并加载', 1600)
+    await pollState()
+  } catch (err: any) {
+    message.warning(err?.message || '繁转简失败')
+  } finally {
+    convertingSub.value = false
+  }
+}
+
+function setupMediaSession() {
+  if (!('mediaSession' in navigator)) return
+  try {
+    const curEp = props.episodes.find((e) => e.id === (state.value.episodeId || props.episodeId))
+    navigator.mediaSession.metadata = new MediaMetadata({
+      title: state.value.title || props.title || 'AniKino',
+      artist: 'AniKino',
+      artwork: curEp?.thumbUrl ? [{ src: curEp.thumbUrl }] : [],
+    })
+    navigator.mediaSession.setActionHandler('play', () => {
+      if (state.value.paused) void handleTogglePause()
+    })
+    navigator.mediaSession.setActionHandler('pause', () => {
+      if (!state.value.paused) void handleTogglePause()
+    })
+    navigator.mediaSession.setActionHandler('previoustrack', () => {
+      if (prevEpisode.value) emit('switch-episode', prevEpisode.value.id)
+    })
+    navigator.mediaSession.setActionHandler('nexttrack', () => {
+      if (nextEpisode.value) emit('switch-episode', nextEpisode.value.id)
+    })
+    navigator.mediaSession.setActionHandler('seekbackward', () => {
+      const step = state.value.seekStepSec || 5
+      Backend.playerSeekRelative(-step).catch(() => {})
+    })
+    navigator.mediaSession.setActionHandler('seekforward', () => {
+      const step = state.value.seekStepSec || 5
+      Backend.playerSeekRelative(step).catch(() => {})
+    })
+  } catch {
+    // 忽略不支持 MediaSession 的环境
   }
 }
 
@@ -590,6 +729,22 @@ async function onSeekDragUp(e: MouseEvent) {
 function onSeekHoverMove(e: MouseEvent) {
   hoverSeek.value = true
   hoverPct.value = calcSeekPct(e.clientX)
+  const dur = state.value.durationSec
+  if (dur > 0) {
+    const sec = Math.floor(hoverPct.value * dur)
+    const bucket = Math.floor(sec / 5) * 5
+    if (bucket !== lastThumbBucket) {
+      lastThumbBucket = bucket
+      Backend.playerGetSeekThumbURL(bucket)
+        .then((u) => {
+          if (u) {
+            hoverThumbFailed.value = false
+            hoverThumbUrl.value = u
+          }
+        })
+        .catch(() => {})
+    }
+  }
 }
 
 function onStageClick() {
@@ -607,109 +762,115 @@ function onStageClick() {
   }
 }
 
+function matchKey(e: KeyboardEvent, action: string): boolean {
+  const code = keybindings.value[action] || DEFAULT_KEYBINDINGS[action]
+  return Boolean(code && e.code === code)
+}
+
 function handleKeydown(e: KeyboardEvent) {
   if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return
-  switch (e.key) {
-    case ' ':
-      e.preventDefault()
-      handleTogglePause()
-      break
-    case 'ArrowLeft': {
-      e.preventDefault()
-      wakeUI()
-      const step = state.value.seekStepSec || 5
-      Backend.playerSeekRelative(-step).catch(() => {})
-      showToast(`快退 ${step} 秒`, 1000)
-      break
+  if (e.key === 'Escape') {
+    e.preventDefault()
+    if (showQualityPanel.value) {
+      showQualityPanel.value = false
+    } else if (showSubPanel.value) {
+      showSubPanel.value = false
+    } else if (showDanmakuPanel.value) {
+      showDanmakuPanel.value = false
+    } else if (showEpisodeDrawer.value) {
+      showEpisodeDrawer.value = false
+    } else if (state.value.miniMode) {
+      void handleToggleMiniMode()
+    } else {
+      handleClose()
     }
-    case 'ArrowRight': {
-      e.preventDefault()
-      wakeUI()
-      if (e.repeat) break
-      rightHoldTriggered = false
-      if (rightHoldTimer) clearTimeout(rightHoldTimer)
-      rightHoldTimer = setTimeout(() => {
-        rightHoldTriggered = true
-        speedBeforeHold = state.value.speed || 1.0
-        const target = state.value.holdSpeed || 2.0
-        holdingSpeed.value = true
-        Backend.playerSetSpeed(target).catch(() => {})
-        showToast(`临时倍速 ${target}x`, 60000)
-      }, 260)
-      break
-    }
-    case 'ArrowUp':
-      e.preventDefault()
-      handleVolumeChange(Math.min(150, state.value.volume + 5))
-      showToast(`音量 ${Math.min(150, state.value.volume)}%`, 1000)
-      break
-    case 'ArrowDown':
-      e.preventDefault()
-      handleVolumeChange(Math.max(0, state.value.volume - 5))
-      showToast(`音量 ${Math.max(0, state.value.volume)}%`, 1000)
-      break
-    case 'f':
-    case 'F':
-      e.preventDefault()
-      handleToggleFullscreen()
-      break
-    case 'i':
-    case 'I':
-      e.preventDefault()
-      showStats.value = !showStats.value
-      break
-    case 'd':
-    case 'D':
-      e.preventDefault()
-      handleToggleDanmaku()
-      break
-    case 's':
-    case 'S':
-      e.preventDefault()
-      handleScreenshot()
-      break
-    case 'm':
-    case 'M':
-      e.preventDefault()
-      handleToggleMute()
-      break
-    case 'Tab':
-      if (state.value.skipKind) {
-        e.preventDefault()
-        handleSkipOpEd()
-      }
-      break
-    case 'z':
-    case 'Z':
-      e.preventDefault()
-      Backend.playerAddSubDelay(-0.1).catch(() => {})
-      showToast(`字幕延迟 ${(state.value.subDelay - 0.1).toFixed(1)}s`, 1200)
-      break
-    case 'x':
-    case 'X':
-      e.preventDefault()
-      Backend.playerAddSubDelay(0.1).catch(() => {})
-      showToast(`字幕延迟 ${(state.value.subDelay + 0.1).toFixed(1)}s`, 1200)
-      break
-    case 'Escape':
-      e.preventDefault()
-      if (showQualityPanel.value) {
-        showQualityPanel.value = false
-      } else if (showSubPanel.value) {
-        showSubPanel.value = false
-      } else if (showDanmakuPanel.value) {
-        showDanmakuPanel.value = false
-      } else if (showEpisodeDrawer.value) {
-        showEpisodeDrawer.value = false
-      } else {
-        handleClose()
-      }
-      break
+    return
+  }
+  if (e.key === 'Tab' && state.value.skipKind) {
+    e.preventDefault()
+    handleSkipOpEd()
+    return
+  }
+  if (matchKey(e, 'togglePause')) {
+    e.preventDefault()
+    handleTogglePause()
+  } else if (matchKey(e, 'seekBack')) {
+    e.preventDefault()
+    wakeUI()
+    const step = state.value.seekStepSec || 5
+    Backend.playerSeekRelative(-step).catch(() => {})
+    showToast(`快退 ${step} 秒`, 1000)
+  } else if (matchKey(e, 'seekForward')) {
+    e.preventDefault()
+    wakeUI()
+    if (e.repeat) return
+    rightHoldTriggered = false
+    if (rightHoldTimer) clearTimeout(rightHoldTimer)
+    rightHoldTimer = setTimeout(() => {
+      rightHoldTriggered = true
+      speedBeforeHold = state.value.speed || 1.0
+      const target = state.value.holdSpeed || 2.0
+      holdingSpeed.value = true
+      Backend.playerSetSpeed(target).catch(() => {})
+      showToast(`临时倍速 ${target}x`, 60000)
+    }, 260)
+  } else if (matchKey(e, 'volumeUp')) {
+    e.preventDefault()
+    handleVolumeChange(Math.min(150, state.value.volume + 5))
+    showToast(`音量 ${Math.min(150, state.value.volume)}%`, 1000)
+  } else if (matchKey(e, 'volumeDown')) {
+    e.preventDefault()
+    handleVolumeChange(Math.max(0, state.value.volume - 5))
+    showToast(`音量 ${Math.max(0, state.value.volume)}%`, 1000)
+  } else if (matchKey(e, 'toggleFull')) {
+    e.preventDefault()
+    handleToggleFullscreen()
+  } else if (matchKey(e, 'toggleDanmaku')) {
+    e.preventDefault()
+    handleToggleDanmaku()
+  } else if (matchKey(e, 'screenshot')) {
+    e.preventDefault()
+    handleScreenshot()
+  } else if (matchKey(e, 'toggleMute')) {
+    e.preventDefault()
+    handleToggleMute()
+  } else if (matchKey(e, 'frameBack')) {
+    e.preventDefault()
+    void handleFrameStep(false)
+  } else if (matchKey(e, 'frameForward')) {
+    e.preventDefault()
+    void handleFrameStep(true)
+  } else if (matchKey(e, 'abLoop')) {
+    e.preventDefault()
+    void handleToggleABLoop()
+  } else if (matchKey(e, 'toggleMini')) {
+    e.preventDefault()
+    void handleToggleMiniMode()
+  } else if (matchKey(e, 'prevEpisode') && prevEpisode.value) {
+    e.preventDefault()
+    emit('switch-episode', prevEpisode.value.id)
+  } else if (matchKey(e, 'nextEpisode') && nextEpisode.value) {
+    e.preventDefault()
+    emit('switch-episode', nextEpisode.value.id)
+  } else if (matchKey(e, 'subDelayMinus') || e.key === 'z' || e.key === 'Z') {
+    e.preventDefault()
+    Backend.playerAddSubDelay(-0.1).catch(() => {})
+    showToast(`字幕延迟 ${(state.value.subDelay - 0.1).toFixed(1)}s`, 1200)
+  } else if (matchKey(e, 'subDelayPlus') || e.key === 'x' || e.key === 'X') {
+    e.preventDefault()
+    Backend.playerAddSubDelay(0.1).catch(() => {})
+    showToast(`字幕延迟 ${(state.value.subDelay + 0.1).toFixed(1)}s`, 1200)
+  } else if (matchKey(e, 'audioDelayMinus')) {
+    e.preventDefault()
+    void handleAudioDelay(-0.05)
+  } else if (matchKey(e, 'audioDelayPlus')) {
+    e.preventDefault()
+    void handleAudioDelay(0.05)
   }
 }
 
 function handleKeyup(e: KeyboardEvent) {
-  if (e.key !== 'ArrowRight') return
+  if (!matchKey(e, 'seekForward')) return
   if (rightHoldTimer) {
     clearTimeout(rightHoldTimer)
     rightHoldTimer = null
@@ -736,6 +897,16 @@ watch(
 
 onMounted(() => {
   wakeUI()
+  setupMediaSession()
+  Backend.getSettings()
+    .then((cfg) => {
+      autoSkipIntro.value = Boolean(cfg.autoSkipIntro)
+      autoSkipCredits.value = Boolean(cfg.autoSkipCredits)
+      if (cfg.keybindings && Object.keys(cfg.keybindings).length > 0) {
+        keybindings.value = { ...DEFAULT_KEYBINDINGS, ...cfg.keybindings }
+      }
+    })
+    .catch(() => {})
   window.addEventListener('keydown', handleKeydown)
   window.addEventListener('keyup', handleKeyup)
   pollTimer = setInterval(pollState, 500)
@@ -748,6 +919,9 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  if (state.value.miniMode) {
+    Backend.playerToggleMiniMode().catch(() => {})
+  }
   window.removeEventListener('keydown', handleKeydown)
   window.removeEventListener('keyup', handleKeyup)
   window.removeEventListener('mousemove', onSeekDragMove)
@@ -806,6 +980,27 @@ onBeforeUnmount(() => {
             <span>版本</span>
           </button>
         </NDropdown>
+        <button
+          type="button"
+          class="top-icon-btn"
+          :class="{ active: state.abLoopA >= 0 }"
+          :title="state.abLoopB >= 0 ? '清除 A-B 循环 (L)' : state.abLoopA >= 0 ? '标记 B 点 (L)' : 'A-B 区间循环 (L)'"
+          @click="handleToggleABLoop"
+        >
+          <NIcon :size="16"><RepeatOutline /></NIcon>
+        </button>
+        <button
+          type="button"
+          class="top-icon-btn"
+          :class="{ active: state.miniMode }"
+          :title="state.miniMode ? '退出迷你浮窗 (I)' : '迷你置顶浮窗 (I)'"
+          @click="handleToggleMiniMode"
+        >
+          <NIcon :size="16">
+            <ExpandOutline v-if="state.miniMode" />
+            <ContractOutline v-else />
+          </NIcon>
+        </button>
         <button
           type="button"
           class="top-icon-btn"
@@ -881,9 +1076,17 @@ onBeforeUnmount(() => {
         <div
           v-if="(hoverSeek || draggingSeek) && state.durationSec > 0"
           class="seek-preview-tip"
-          :style="{ left: `${Math.min(94, Math.max(6, (draggingSeek ? dragPct : hoverPct) * 100))}%` }"
+          :class="{ 'has-thumb': Boolean(hoverThumbUrl && !hoverThumbFailed) }"
+          :style="{ left: `${Math.min(92, Math.max(8, (draggingSeek ? dragPct : hoverPct) * 100))}%` }"
         >
-          {{ hoverPreviewLabel }}
+          <img
+            v-if="hoverThumbUrl && !hoverThumbFailed"
+            :src="hoverThumbUrl"
+            alt=""
+            class="seek-preview-thumb"
+            @error="hoverThumbFailed = true"
+          />
+          <span class="seek-preview-label">{{ hoverPreviewLabel }}</span>
         </div>
 
         <div class="seek-track" :class="{ expanded: hoverSeek || draggingSeek }">
@@ -1214,6 +1417,20 @@ onBeforeUnmount(() => {
               </div>
 
               <div class="qp-divider" />
+              <div class="qp-row">
+                <span class="qp-label">音频延迟 {{ Math.round((state.audioDelay || 0) * 1000) }}ms</span>
+                <div class="qp-seg">
+                  <button type="button" class="qp-seg-btn" @click="handleAudioDelay(-0.05)">-50ms</button>
+                  <button type="button" class="qp-seg-btn" @click="handleResetAudioDelay">0</button>
+                  <button type="button" class="qp-seg-btn" @click="handleAudioDelay(0.05)">+50ms</button>
+                </div>
+              </div>
+
+              <div class="qp-divider" />
+              <button type="button" class="qp-action-btn" :disabled="convertingSub" @click="handleConvertSubToSC">
+                <NIcon :size="14"><LanguageOutline /></NIcon>
+                <span>{{ convertingSub ? '正在繁转简...' : '外挂字幕一键繁 → 简' }}</span>
+              </button>
               <button type="button" class="qp-action-btn" @click="handleLoadLocalSubtitle">
                 <NIcon :size="14"><FolderOpenOutline /></NIcon>
                 <span>加载本地字幕（.ass / .srt）</span>
@@ -1624,6 +1841,29 @@ onBeforeUnmount(() => {
   font-weight: 600;
   white-space: nowrap;
   pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+}
+
+.seek-preview-tip.has-thumb {
+  padding: 5px 5px 6px;
+  border-radius: 10px;
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.52);
+}
+
+.seek-preview-thumb {
+  width: 176px;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  border-radius: 6px;
+  display: block;
+  background: #000;
+}
+
+.seek-preview-label {
+  line-height: 1.2;
 }
 
 .seek-track {

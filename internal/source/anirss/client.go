@@ -324,6 +324,25 @@ func (c *Client) ListShelfItems(ctx context.Context, src model.MediaSource, shel
 	return out, nil
 }
 
+// RefreshAni 触发 ANI-RSS 后端立即刷新指定订阅的 RSS。
+func (c *Client) RefreshAni(ctx context.Context, src model.MediaSource, aniID string) error {
+	if strings.TrimSpace(aniID) == "" {
+		return errors.New("订阅 ID 不能为空")
+	}
+	var raw apiResult[any]
+	if err := c.postJSON(ctx, src, "/api/refreshAni", map[string]string{"id": aniID}, &raw); err != nil {
+		return err
+	}
+	if raw.Code != 200 {
+		msg := strings.TrimSpace(raw.Message)
+		if msg == "" {
+			msg = "刷新 ANI-RSS 订阅失败"
+		}
+		return errors.New(msg)
+	}
+	return nil
+}
+
 // ListSchedule 拉取 ANI-RSS 在追番剧的每周更新时间表（周一至周日），并标注今日已更新状态。
 func (c *Client) ListSchedule(ctx context.Context, src model.MediaSource, now time.Time) ([]model.ScheduleDay, error) {
 	list, err := c.fetchListAni(ctx, src)

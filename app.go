@@ -23,6 +23,7 @@ import (
 
 	"github.com/egoist/mygo"
 
+	"github.com/wushuo894/ani-kino/internal/bangumi"
 	secret "github.com/wushuo894/ani-kino/internal/crypto"
 	"github.com/wushuo894/ani-kino/internal/danmaku"
 	"github.com/wushuo894/ani-kino/internal/logger"
@@ -35,6 +36,7 @@ import (
 	"github.com/wushuo894/ani-kino/internal/source/plex"
 	"github.com/wushuo894/ani-kino/internal/store"
 	"github.com/wushuo894/ani-kino/internal/stream"
+	"github.com/wushuo894/ani-kino/internal/subtitle"
 )
 
 // App 是通过 MyGo 绑定暴露给 Vue 前端的本机服务。
@@ -44,14 +46,21 @@ type App struct {
 	store  *store.Store
 	stream *stream.Server
 	player *player.Manager
-	emby   *emby.Client
-	plex   *plex.Client
-	anirss *anirss.Client
+	emby    *emby.Client
+	plex    *plex.Client
+	anirss  *anirss.Client
+	bangumi *bangumi.Client
 
 	winMu        sync.RWMutex
 	mainWin      *mygo.Window
 	isFullscreen atomic.Bool
 	alwaysOnTop  atomic.Bool
+	miniMode     atomic.Bool
+	miniPrevW    int
+	miniPrevH    int
+	miniPrevX    int
+	miniPrevY    int
+	miniPrevTop  bool
 
 	dmMu        sync.Mutex
 	curDmEpID   string
@@ -157,6 +166,7 @@ func newApp() (*App, error) {
 		emby:         emby.NewClient(srv.RemoteImageURL),
 		plex:         plex.NewClient(srv.RemoteImageURL),
 		anirss:       anirss.NewClient(srv.RemoteImageURL),
+		bangumi:      bangumi.NewClient(),
 		scanProgress: make(map[string]model.ScanProgress),
 		remoteCounts: make(map[string]int),
 	}, nil
@@ -1222,10 +1232,7 @@ func (a *App) PlayEpisode(sourceID, itemID, episodeID, presetID string) error {
 	a.dmMu.Unlock()
 
 	if cfg.DanmakuEnabled && ep.DanmakuPath != "" {
-		if assPath, cnt, dmErr := danmaku.ConvertXMLToASSFile(ep.DanmakuPath, dmDir, danmaku.Options{
-			FontSize: cfg.DanmakuFontSize,
-			Opacity:  cfg.DanmakuOpacity,
-		}); dmErr == nil {
+		if assPath, cnt, dmErr := danmaku.ConvertXMLToASSFile(ep.DanmakuPath, dmDir, buildDanmakuOptions(cfg, 0)); dmErr == nil {
 			danmakuASS = assPath
 			danmakuCount = cnt
 			a.dmMu.Lock()
@@ -1274,9 +1281,22 @@ func (a *App) PlayEpisode(sourceID, itemID, episodeID, presetID string) error {
 		Settings:       cfg,
 		WindowHandle:   a.mainWindowHandle(),
 		OnFinished: func(posSec, durSec float64, naturalEnd bool) {
+			completed := false
 			if posSec > 0 {
-				completed := naturalEnd || (durSec > 0 && posSec/durSec >= 0.9)
+				completed = naturalEnd || (durSec > 0 && posSec/durSec >= 0.85)
 				_ = a.store.UpsertWatchHistory(makeHistorySnapshot(posSec, durSec, completed))
+			}
+			// 播完（自然结束或进度 >= 85%）且开启 Bangumi 自动点格子时，异步同步进度
+			if completed && cfg.BangumiAutoSync && strings.TrimSpace(cfg.BangumiToken) != "" {
+				go func(tok, t, ot string, epNum float64) {
+					ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+					defer cancel()
+					if msg, err := a.bangumi.SyncEpisodeWatched(ctx, tok, t, ot, epNum); err == nil {
+						log.Printf("[AniKino] %s", msg)
+					} else {
+						log.Printf("[AniKino] Bangumi 自动点格子失败：%v", err)
+					}
+				}(cfg.BangumiToken, item.Title, item.OriginalTitle, ep.Episode)
 			}
 			// 单集正常播完且开启自动连播时，自动衔接下一集（含跨季衔接）
 			if naturalEnd && cfg.AutoPlayNext {
@@ -1320,10 +1340,7 @@ func (a *App) PlayEpisode(sourceID, itemID, episodeID, presetID string) error {
 					MediaType:    item.MediaType,
 				}
 				epIDCopy := ep.ID
-				dmOpts := danmaku.Options{
-					FontSize: cfg.DanmakuFontSize,
-					Opacity:  cfg.DanmakuOpacity,
-				}
+				dmOpts := buildDanmakuOptions(cfg, 0)
 				go func() {
 					for _, src := range apiSources {
 						ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
@@ -1365,6 +1382,7 @@ func (a *App) StopPlayback() {
 func (a *App) GetPlaybackState() model.PlayerPlaybackState {
 	st := a.player.GetPlaybackState()
 	st.Fullscreen = a.isFullscreen.Load()
+	st.MiniMode = a.miniMode.Load()
 	return st
 }
 
@@ -1486,6 +1504,136 @@ func (a *App) PlayerAddSubDelay(delta float64) error {
 	return a.player.Command(fmt.Sprintf("add sub-delay %.2f", delta))
 }
 
+// PlayerAddAudioDelay 微调音频时间轴延迟（秒，解决蓝牙耳机音画不同步）。
+func (a *App) PlayerAddAudioDelay(delta float64) error {
+	return a.player.Command(fmt.Sprintf("add audio-delay %.3f", delta))
+}
+
+// PlayerResetAudioDelay 重置音频延迟为 0。
+func (a *App) PlayerResetAudioDelay() error {
+	return a.player.SetProperty("audio-delay", "0")
+}
+
+// PlayerToggleABLoop 依次循环切换 A 点 -> B 点 -> 清除 A-B 循环。
+func (a *App) PlayerToggleABLoop() error {
+	return a.player.Command("ab-loop")
+}
+
+// PlayerFrameStep 逐帧前进或逐帧后退一帧。
+func (a *App) PlayerFrameStep(forward bool) error {
+	if forward {
+		return a.player.Command("frame-step")
+	}
+	return a.player.Command("frame-back-step")
+}
+
+// PlayerToggleMiniMode 切换极简迷你置顶浮窗模式（缩小并置顶；再次调用恢复原窗口尺寸与置顶态）。
+func (a *App) PlayerToggleMiniMode() bool {
+	a.winMu.Lock()
+	w := a.mainWin
+	if w == nil || w.IsDestroyed() || a.isFullscreen.Load() {
+		a.winMu.Unlock()
+		return false
+	}
+	entering := !a.miniMode.Load()
+	if entering {
+		a.miniPrevW, a.miniPrevH = w.Size()
+		a.miniPrevX, a.miniPrevY = w.Position()
+		a.miniPrevTop = a.alwaysOnTop.Load()
+		a.miniMode.Store(true)
+		a.alwaysOnTop.Store(true)
+		a.winMu.Unlock()
+		w.SetAlwaysOnTop(true)
+		w.SetSize(520, 294)
+		return true
+	}
+	prevW, prevH := a.miniPrevW, a.miniPrevH
+	prevX, prevY := a.miniPrevX, a.miniPrevY
+	prevTop := a.miniPrevTop
+	a.miniMode.Store(false)
+	a.alwaysOnTop.Store(prevTop)
+	a.winMu.Unlock()
+	w.SetAlwaysOnTop(prevTop)
+	if prevW >= 920 && prevH >= 620 {
+		w.SetSize(prevW, prevH)
+		if prevX >= 0 && prevY >= 0 {
+			w.SetPosition(prevX, prevY)
+		}
+	}
+	return false
+}
+
+// PlayerConvertSubtitleToSC 将当前激活的外挂繁体字幕实时转换为简体字幕并热挂载。
+func (a *App) PlayerConvertSubtitleToSC() (string, error) {
+	subPath := a.player.CurrentSubtitleFile()
+	if subPath == "" {
+		return "", errors.New("请先选中一条外挂字幕轨（内封字幕不支持直接转换）")
+	}
+	outPath, err := subtitle.ConvertFileToSimplified(subPath, filepath.Join(a.paths.CacheDir, "subtitles"))
+	if err != nil {
+		return "", err
+	}
+	if err := a.player.LoadExternalSubtitle(outPath); err != nil {
+		return "", err
+	}
+	return filepath.Base(outPath), nil
+}
+
+// PlayerGetSeekThumbURL 返回当前播放视频在指定秒数处的进度条预览缩略图 URL。
+func (a *App) PlayerGetSeekThumbURL(sec int) string {
+	if a.stream == nil || sec < 0 {
+		return ""
+	}
+	target := a.player.CurrentTargetURL()
+	if target == "" {
+		return ""
+	}
+	return a.stream.SeekThumbURL(target, sec)
+}
+
+// TestBangumiToken 验证 Bangumi Personal Access Token 并返回用户信息。
+func (a *App) TestBangumiToken(token string) (*model.BangumiUser, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	return a.bangumi.GetMe(ctx, token)
+}
+
+// SyncBangumiEpisode 手动将指定番剧的某一集同步到 Bangumi 标记为「看过」。
+func (a *App) SyncBangumiEpisode(title, originalTitle string, episode float64) (string, error) {
+	cfg, err := a.GetSettings()
+	if err != nil {
+		return "", err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	return a.bangumi.SyncEpisodeWatched(ctx, cfg.BangumiToken, title, originalTitle, episode)
+}
+
+// RefreshAniRSSItem 在详情页一键触发 ANI-RSS 刷新指定订阅。
+func (a *App) RefreshAniRSSItem(sourceID, itemID string) error {
+	src, err := a.store.GetSource(sourceID)
+	if err != nil || src == nil || src.Type != model.SourceAniRSS {
+		return errors.New("当前作品不属于 ANI-RSS 播放源")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	return a.anirss.RefreshAni(ctx, *src, itemID)
+}
+
+func buildDanmakuOptions(cfg model.AppSettings, offsetSec float64) danmaku.Options {
+	return danmaku.Options{
+		FontSize:      cfg.DanmakuFontSize,
+		Opacity:       cfg.DanmakuOpacity,
+		OffsetSec:     offsetSec,
+		AreaPct:       cfg.DanmakuAreaPct,
+		Speed:         cfg.DanmakuSpeed,
+		BlockTop:      cfg.DanmakuBlockTop,
+		BlockBottom:   cfg.DanmakuBlockBottom,
+		BlockScroll:   cfg.DanmakuBlockScroll,
+		BlockKeywords: cfg.DanmakuBlockKeywords,
+	}
+}
+
 // PlayerToggleDanmaku 实时开关当前播放的弹幕显示。
 func (a *App) PlayerToggleDanmaku() (bool, error) {
 	return a.player.ToggleDanmaku()
@@ -1519,10 +1667,7 @@ func (a *App) PlayerLoadLocalDanmaku() (int, error) {
 	}
 	cfg, _ := a.GetSettings()
 	dmDir := filepath.Join(a.paths.CacheDir, "danmaku")
-	assPath, cnt, err := danmaku.ConvertXMLToASSFile(picked[0], dmDir, danmaku.Options{
-		FontSize: cfg.DanmakuFontSize,
-		Opacity:  cfg.DanmakuOpacity,
-	})
+	assPath, cnt, err := danmaku.ConvertXMLToASSFile(picked[0], dmDir, buildDanmakuOptions(cfg, 0))
 	if err != nil {
 		return 0, err
 	}
@@ -1571,10 +1716,7 @@ func (a *App) PlayerApplyRemoteDanmaku(sourceURL, apiKey string, episodeID int64
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	defer cancel()
 	cli := danmaku.NewClient(sourceURL, apiKey)
-	assPath, cnt, err := cli.FetchEpisodeByIDToASSFile(ctx, episodeID, dmDir, danmaku.Options{
-		FontSize: cfg.DanmakuFontSize,
-		Opacity:  cfg.DanmakuOpacity,
-	})
+	assPath, cnt, err := cli.FetchEpisodeByIDToASSFile(ctx, episodeID, dmDir, buildDanmakuOptions(cfg, 0))
 	if err != nil {
 		return 0, err
 	}
@@ -1606,11 +1748,7 @@ func (a *App) PlayerSetDanmakuOffset(offsetSec float64) error {
 
 	cfg, _ := a.GetSettings()
 	dmDir := filepath.Join(a.paths.CacheDir, "danmaku")
-	opts := danmaku.Options{
-		FontSize:  cfg.DanmakuFontSize,
-		Opacity:   cfg.DanmakuOpacity,
-		OffsetSec: offsetSec,
-	}
+	opts := buildDanmakuOptions(cfg, offsetSec)
 	var (
 		assPath string
 		cnt     int
@@ -2308,6 +2446,73 @@ func ParseDeepLink(rawURL string) (*model.DeepLinkAction, error) {
 		}
 	}
 	return act, nil
+}
+
+// HandleOpenFiles 处理系统右键「打开方式」或直接拖入窗口的视频、.strm、外挂字幕或 XML 弹幕文件。
+func (a *App) HandleOpenFiles(paths []string) {
+	if len(paths) == 0 {
+		return
+	}
+	videoExts := map[string]bool{
+		".mkv": true, ".mp4": true, ".webm": true, ".mov": true,
+		".avi": true, ".ts": true, ".m2ts": true, ".flv": true, ".m4v": true, ".strm": true,
+	}
+	subExts := map[string]bool{
+		".ass": true, ".ssa": true, ".srt": true, ".sup": true, ".vtt": true,
+	}
+	var videoPath, subPath, xmlPath string
+	for _, p := range paths {
+		clean := strings.TrimSpace(p)
+		if clean == "" {
+			continue
+		}
+		ext := strings.ToLower(filepath.Ext(clean))
+		switch {
+		case videoExts[ext] && videoPath == "":
+			videoPath = clean
+		case subExts[ext] && subPath == "":
+			subPath = clean
+		case ext == ".xml" && xmlPath == "":
+			xmlPath = clean
+		}
+	}
+
+	if videoPath != "" {
+		target := videoPath
+		if strings.EqualFold(filepath.Ext(target), ".strm") {
+			if resolved, err := local.ResolveSTRMTarget(target); err == nil {
+				target = resolved
+			}
+		}
+		title := strings.TrimSuffix(filepath.Base(videoPath), filepath.Ext(videoPath))
+		q := url.Values{}
+		q.Set("url", target)
+		q.Set("title", title)
+		if subPath != "" {
+			q.Set("sub", subPath)
+		}
+		a.HandleDeepLink("anikino://play?" + q.Encode())
+		return
+	}
+
+	if subPath != "" && a.player.GetPlaybackState().Active {
+		_ = a.player.LoadExternalSubtitle(subPath)
+		return
+	}
+
+	if xmlPath != "" && a.player.GetPlaybackState().Active {
+		cfg, _ := a.GetSettings()
+		dmDir := filepath.Join(a.paths.CacheDir, "danmaku")
+		if assPath, cnt, err := danmaku.ConvertXMLToASSFile(xmlPath, dmDir, buildDanmakuOptions(cfg, 0)); err == nil && cnt > 0 {
+			a.dmMu.Lock()
+			epID := a.curDmEpID
+			a.curDmXML = xmlPath
+			a.curDmAPIURL = ""
+			a.curDmOffset = 0
+			a.dmMu.Unlock()
+			_ = a.player.AttachDanmakuASSForEpisode(epID, assPath, cnt, true)
+		}
+	}
 }
 
 // HandleDeepLink 处理来自系统的 anikino:// 唤起请求，将主窗口前置并通知前端执行。

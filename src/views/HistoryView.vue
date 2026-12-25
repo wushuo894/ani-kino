@@ -1,11 +1,52 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import { NButton, NIcon, NProgress, NTag, useDialog, useMessage } from 'naive-ui'
 import { PlayOutline, TrashOutline } from '@vicons/ionicons5'
 import { App, type ContinueWatchingItem } from '../mygo'
 
-defineProps<{
+const props = defineProps<{
   records: ContinueWatchingItem[]
 }>()
+
+const watchStats = computed(() => {
+  const list = props.records || []
+  let totalSec = 0
+  let completedCount = 0
+  const itemSet = new Set<string>()
+  const now = new Date()
+  const dayBuckets: { label: string; count: number }[] = []
+  for (let i = 6; i >= 0; i--) {
+    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i)
+    dayBuckets.push({
+      label: i === 0 ? '今' : `${d.getMonth() + 1}/${d.getDate()}`,
+      count: 0,
+    })
+  }
+  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
+  for (const r of list) {
+    totalSec += r.completed && r.durationSec > 0 ? r.durationSec : r.positionSec || 0
+    if (r.completed) completedCount++
+    itemSet.add(`${r.item.sourceId}:${r.item.id}`)
+    if (r.updatedAt > 0) {
+      const ts = r.updatedAt > 1e12 ? r.updatedAt : r.updatedAt * 1000
+      const diffDays = Math.floor((todayStart - new Date(ts).setHours(0, 0, 0, 0)) / 86400000)
+      if (diffDays >= 0 && diffDays < 7) {
+        dayBuckets[6 - diffDays].count++
+      }
+    }
+  }
+  const maxDayCount = Math.max(1, ...dayBuckets.map((b) => b.count))
+  const hours = totalSec / 3600
+  const totalLabel = hours >= 1 ? `${hours.toFixed(1)} 小时` : `${Math.max(1, Math.round(totalSec / 60))} 分钟`
+  return {
+    totalLabel: totalSec > 0 ? totalLabel : '0 分钟',
+    recordCount: list.length,
+    completedCount,
+    uniqueWorks: itemSet.size,
+    dayBuckets,
+    maxDayCount,
+  }
+})
 
 const emit = defineEmits<{
   'open-detail': [sourceId: string, itemId: string]
@@ -66,7 +107,38 @@ async function handleClearAll() {
       暂无观看记录，播放任意番剧或电影后会自动在此显示续播进度。
     </div>
 
-    <div v-else class="history-grid">
+    <template v-else>
+      <!-- 观影统计面板 -->
+      <section class="stats-overview">
+        <div class="stat-tile">
+          <div class="stat-label">累计观影时长</div>
+          <div class="stat-value accent">{{ watchStats.totalLabel }}</div>
+        </div>
+        <div class="stat-tile">
+          <div class="stat-label">观看作品数</div>
+          <div class="stat-value">{{ watchStats.uniqueWorks }} 部</div>
+        </div>
+        <div class="stat-tile">
+          <div class="stat-label">已完成 / 总记录</div>
+          <div class="stat-value">{{ watchStats.completedCount }} / {{ watchStats.recordCount }}</div>
+        </div>
+        <div class="stat-tile chart-tile">
+          <div class="stat-label">近 7 天活跃</div>
+          <div class="mini-bars">
+            <div v-for="b in watchStats.dayBuckets" :key="b.label" class="mini-bar-col" :title="`${b.label}：${b.count} 条`">
+              <div class="mini-bar-track">
+                <div
+                  class="mini-bar-fill"
+                  :style="{ height: `${Math.max(10, Math.round((b.count / watchStats.maxDayCount) * 100))}%`, opacity: b.count > 0 ? 1 : 0.2 }"
+                />
+              </div>
+              <span class="mini-bar-day">{{ b.label }}</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <div class="history-grid">
       <article v-for="rec in records" :key="rec.historyId" class="history-card">
         <div class="thumb-box" @click="emit('open-detail', rec.item.sourceId, rec.item.id)">
           <img
@@ -124,7 +196,8 @@ async function handleClearAll() {
           </div>
         </div>
       </article>
-    </div>
+      </div>
+    </template>
   </div>
 </template>
 
@@ -278,6 +351,82 @@ async function handleClearAll() {
   align-items: center;
   justify-content: space-between;
   font-size: 11.5px;
+  color: var(--ink-muted);
+}
+
+.stats-overview {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+  margin-bottom: 22px;
+}
+
+@media (max-width: 960px) {
+  .stats-overview {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.stat-tile {
+  padding: 16px 18px;
+  border-radius: 14px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.stat-label {
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.stat-value {
+  font-size: 22px;
+  font-weight: 700;
+  color: var(--ink-primary);
+  letter-spacing: -0.02em;
+}
+
+.stat-value.accent {
+  color: var(--accent);
+}
+
+.mini-bars {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 6px;
+  height: 44px;
+}
+
+.mini-bar-col {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  height: 100%;
+}
+
+.mini-bar-track {
+  flex: 1;
+  width: 100%;
+  max-width: 14px;
+  display: flex;
+  align-items: flex-end;
+}
+
+.mini-bar-fill {
+  width: 100%;
+  border-radius: 4px;
+  background: var(--accent);
+}
+
+.mini-bar-day {
+  font-size: 10px;
   color: var(--ink-muted);
 }
 </style>

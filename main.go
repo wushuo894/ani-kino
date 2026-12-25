@@ -56,6 +56,9 @@ func main() {
 	mygo.App.OnOpenURL(func(rawURL string) {
 		app.HandleDeepLink(rawURL)
 	})
+	mygo.App.OnOpenFile(func(path string) {
+		app.HandleOpenFiles([]string{path})
+	})
 
 	var window *mygo.Window
 	mygo.App.OnSecondInstance(func(_ []string, _ string) {
@@ -109,6 +112,11 @@ func main() {
 			_ = window.SetIcon(appIconPNG)
 		}
 		app.SetMainWindow(window)
+		window.OnFileDrop(func(e *mygo.FileDropEvent) {
+			if e != nil && len(e.Paths) > 0 {
+				app.HandleOpenFiles(e.Paths)
+			}
+		})
 		window.OnClose(func(_ *mygo.CloseEvent) {
 			w, h := window.Size()
 			x, y := window.Position()

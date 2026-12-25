@@ -246,16 +246,27 @@ type AppSettings struct {
 	SubPos               int     `json:"subPos"`               // 字幕垂直位置（0..100，默认 100 底部）
 	SubASSOverride       string  `json:"subAssOverride"`       // no | yes | force
 	SubUseMargins        bool    `json:"subUseMargins"`        // 字幕优先显示在黑边区域
-	AutoPlayNext         bool    `json:"autoPlayNext"`         // 播完自动连播下一集
-	SkipIntroEnabled     bool    `json:"skipIntroEnabled"`     // 自动/提示跳过 OP/ED
+	AutoPlayNext         bool               `json:"autoPlayNext"`         // 播完自动连播下一集
+	SkipIntroEnabled     bool               `json:"skipIntroEnabled"`     // 自动/提示跳过 OP/ED
+	AutoSkipIntro        bool               `json:"autoSkipIntro"`        // 检测到片头时自动跳过
+	AutoSkipCredits      bool               `json:"autoSkipCredits"`      // 检测到片尾时自动跳过
 	DanmakuEnabled       bool               `json:"danmakuEnabled"`       // 是否启用弹幕叠加
 	DanmakuAPIEnabled    bool               `json:"danmakuApiEnabled"`    // 是否启用在线弹幕 API
 	DanmakuAPISources    []DanmakuAPISource `json:"danmakuApiSources"`    // 多个在线弹幕 API 源（按顺序优先匹配）
 	DanmakuAPIURL        string             `json:"danmakuApiUrl"`        // 兼容旧版单源地址
 	DanmakuAPIKey        string             `json:"danmakuApiKey"`        // 兼容旧版单源密钥
-	DanmakuOpacity       int     `json:"danmakuOpacity"`       // 弹幕不透明度（20-100）
-	DanmakuFontSize      int     `json:"danmakuFontSize"`      // 弹幕字号（24-60）
-	ScreenshotDir        string  `json:"screenshotDir"`        // 截图保存目录（留空默认桌面）
+	DanmakuOpacity       int                `json:"danmakuOpacity"`       // 弹幕不透明度（20-100）
+	DanmakuFontSize      int                `json:"danmakuFontSize"`      // 弹幕字号（24-60）
+	DanmakuAreaPct       int                `json:"danmakuAreaPct"`       // 弹幕显示区域百分比（25/50/75/100）
+	DanmakuSpeed         float64            `json:"danmakuSpeed"`         // 弹幕滚动速度倍率（0.5..2.0）
+	DanmakuBlockTop      bool               `json:"danmakuBlockTop"`      // 屏蔽顶部弹幕
+	DanmakuBlockBottom   bool               `json:"danmakuBlockBottom"`   // 屏蔽底部弹幕
+	DanmakuBlockScroll   bool               `json:"danmakuBlockScroll"`   // 屏蔽滚动弹幕
+	DanmakuBlockKeywords string             `json:"danmakuBlockKeywords"` // 弹幕屏蔽词（每行一个，支持 /regex/）
+	BangumiToken         string             `json:"bangumiToken"`         // Bangumi 个人 Access Token
+	BangumiAutoSync      bool               `json:"bangumiAutoSync"`      // 播完自动同步 Bangumi 进度点格子
+	Keybindings          map[string]string  `json:"keybindings"`          // 播放器自定义快捷键映射
+	ScreenshotDir        string             `json:"screenshotDir"`        // 截图保存目录（留空默认桌面）
 	ScreenshotFormat     string  `json:"screenshotFormat"`     // png | webp | jpg
 	ScreenshotIncludeSub bool    `json:"screenshotIncludeSub"` // 截图是否包含字幕与弹幕
 	DownloadProxy        string  `json:"downloadProxy"`        // 内核与着色器下载代理
@@ -318,6 +329,8 @@ func DefaultSettings() AppSettings {
 		SubUseMargins:        true,
 		AutoPlayNext:         true,
 		SkipIntroEnabled:     true,
+		AutoSkipIntro:        false,
+		AutoSkipCredits:      false,
 		DanmakuEnabled:       true,
 		DanmakuAPIEnabled:    false,
 		DanmakuAPISources:    []DanmakuAPISource{},
@@ -325,6 +338,15 @@ func DefaultSettings() AppSettings {
 		DanmakuAPIKey:        "",
 		DanmakuOpacity:       80,
 		DanmakuFontSize:      38,
+		DanmakuAreaPct:       50,
+		DanmakuSpeed:         1.0,
+		DanmakuBlockTop:      false,
+		DanmakuBlockBottom:   false,
+		DanmakuBlockScroll:   false,
+		DanmakuBlockKeywords: "",
+		BangumiToken:         "",
+		BangumiAutoSync:      false,
+		Keybindings:          DefaultKeybindings(),
 		ScreenshotDir:        "",
 		ScreenshotFormat:     "png",
 		ScreenshotIncludeSub: true,
@@ -469,8 +491,12 @@ type PlayerPlaybackState struct {
 	DurationSec   float64         `json:"durationSec"`
 	CacheEndSec   float64         `json:"cacheEndSec"`
 	Volume        int             `json:"volume"`
-	Speed         float64         `json:"speed"`
+	Speed            float64         `json:"speed"`
 	SubDelay         float64         `json:"subDelay"`
+	AudioDelay       float64         `json:"audioDelay"`
+	ABLoopA          float64         `json:"abLoopA"` // -1 表示未设置
+	ABLoopB          float64         `json:"abLoopB"` // -1 表示未设置
+	MiniMode         bool            `json:"miniMode"`
 	PresetID         string          `json:"presetId"`
 	Anime4KMode      string          `json:"anime4kMode"`
 	Deband           bool            `json:"deband"`
@@ -548,4 +574,37 @@ type ScheduleDay struct {
 	Label   string         `json:"label"`
 	IsToday bool           `json:"isToday"`
 	Items   []ScheduleItem `json:"items"`
+}
+
+// BangumiUser 描述已连接的 Bangumi 账号信息。
+type BangumiUser struct {
+	ID       int64  `json:"id"`
+	Username string `json:"username"`
+	Nickname string `json:"nickname"`
+	Avatar   string `json:"avatar"`
+}
+
+// DefaultKeybindings 返回播放器默认快捷键映射表。
+func DefaultKeybindings() map[string]string {
+	return map[string]string{
+		"togglePause":     "Space",
+		"seekBack":        "ArrowLeft",
+		"seekForward":     "ArrowRight",
+		"volumeUp":        "ArrowUp",
+		"volumeDown":      "ArrowDown",
+		"toggleMute":      "KeyM",
+		"toggleFull":      "KeyF",
+		"screenshot":      "KeyS",
+		"toggleDanmaku":   "KeyD",
+		"prevEpisode":     "KeyP",
+		"nextEpisode":     "KeyN",
+		"frameBack":       "Comma",
+		"frameForward":    "Period",
+		"abLoop":          "KeyL",
+		"toggleMini":      "KeyI",
+		"subDelayMinus":   "BracketLeft",
+		"subDelayPlus":    "BracketRight",
+		"audioDelayMinus": "Minus",
+		"audioDelayPlus":  "Equal",
+	}
 }

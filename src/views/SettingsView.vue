@@ -121,6 +121,8 @@ const DEFAULT_SETTINGS: AppSettings = {
   subUseMargins: true,
   autoPlayNext: true,
   skipIntroEnabled: true,
+  autoSkipIntro: false,
+  autoSkipCredits: false,
   danmakuEnabled: true,
   danmakuApiEnabled: false,
   danmakuApiSources: [],
@@ -128,6 +130,35 @@ const DEFAULT_SETTINGS: AppSettings = {
   danmakuApiKey: '',
   danmakuOpacity: 80,
   danmakuFontSize: 38,
+  danmakuAreaPct: 50,
+  danmakuSpeed: 1.0,
+  danmakuBlockTop: false,
+  danmakuBlockBottom: false,
+  danmakuBlockScroll: false,
+  danmakuBlockKeywords: '',
+  bangumiToken: '',
+  bangumiAutoSync: false,
+  keybindings: {
+    togglePause: 'Space',
+    seekBack: 'ArrowLeft',
+    seekForward: 'ArrowRight',
+    volumeUp: 'ArrowUp',
+    volumeDown: 'ArrowDown',
+    toggleMute: 'KeyM',
+    toggleFull: 'KeyF',
+    screenshot: 'KeyS',
+    toggleDanmaku: 'KeyD',
+    prevEpisode: 'KeyP',
+    nextEpisode: 'KeyN',
+    frameBack: 'Comma',
+    frameForward: 'Period',
+    abLoop: 'KeyL',
+    toggleMini: 'KeyI',
+    subDelayMinus: 'BracketLeft',
+    subDelayPlus: 'BracketRight',
+    audioDelayMinus: 'Minus',
+    audioDelayPlus: 'Equal',
+  },
   screenshotDir: '',
   screenshotFormat: 'png',
   screenshotIncludeSub: true,
@@ -299,6 +330,95 @@ const defaultSortOptions = [
 
 const urlSchemeStatus = ref<URLSchemeStatus>({ scheme: 'anikino', registered: false })
 const registeringScheme = ref(false)
+const testingBangumi = ref(false)
+const bangumiUserLabel = ref('')
+const recordingKeyAction = ref('')
+
+const danmakuAreaOptions = [
+  { id: 25, label: '1/4 屏' },
+  { id: 50, label: '半屏（防挡字幕）' },
+  { id: 75, label: '3/4 屏' },
+  { id: 100, label: '全屏' },
+]
+
+const keybindingItems = [
+  { action: 'togglePause', label: '播放 / 暂停' },
+  { action: 'seekBack', label: '快退' },
+  { action: 'seekForward', label: '快进（长按倍速）' },
+  { action: 'volumeUp', label: '增大音量' },
+  { action: 'volumeDown', label: '减小音量' },
+  { action: 'toggleMute', label: '静音切换' },
+  { action: 'toggleFull', label: '全屏切换' },
+  { action: 'screenshot', label: '一键截图' },
+  { action: 'toggleDanmaku', label: '弹幕开关' },
+  { action: 'prevEpisode', label: '上一集' },
+  { action: 'nextEpisode', label: '下一集' },
+  { action: 'frameBack', label: '逐帧后退' },
+  { action: 'frameForward', label: '逐帧前进' },
+  { action: 'abLoop', label: 'A-B 区间循环' },
+  { action: 'toggleMini', label: '迷你置顶浮窗' },
+  { action: 'subDelayMinus', label: '字幕延迟 -0.1s' },
+  { action: 'subDelayPlus', label: '字幕延迟 +0.1s' },
+  { action: 'audioDelayMinus', label: '音频延迟 -50ms' },
+  { action: 'audioDelayPlus', label: '音频延迟 +50ms' },
+]
+
+function formatKeyCode(code: string): string {
+  if (!code) return '未设置'
+  return code
+    .replace(/^Key/, '')
+    .replace(/^Digit/, '')
+    .replace('ArrowLeft', '←')
+    .replace('ArrowRight', '→')
+    .replace('ArrowUp', '↑')
+    .replace('ArrowDown', '↓')
+    .replace('BracketLeft', '[')
+    .replace('BracketRight', ']')
+    .replace('Comma', ',')
+    .replace('Period', '.')
+    .replace('Minus', '-')
+    .replace('Equal', '=')
+}
+
+function startRecordKey(action: string) {
+  recordingKeyAction.value = action
+  const onKey = (e: KeyboardEvent) => {
+    e.preventDefault()
+    e.stopPropagation()
+    window.removeEventListener('keydown', onKey, true)
+    if (e.key !== 'Escape' && e.code) {
+      if (!settings.value.keybindings) {
+        settings.value.keybindings = { ...DEFAULT_SETTINGS.keybindings }
+      }
+      settings.value.keybindings[action] = e.code
+    }
+    recordingKeyAction.value = ''
+  }
+  window.addEventListener('keydown', onKey, true)
+}
+
+function resetKeybindings() {
+  settings.value.keybindings = { ...DEFAULT_SETTINGS.keybindings }
+  message.info('已恢复默认快捷键，点击保存生效')
+}
+
+async function handleTestBangumi() {
+  if (!settings.value.bangumiToken?.trim()) {
+    message.warning('请先输入 Bangumi Personal Access Token')
+    return
+  }
+  testingBangumi.value = true
+  try {
+    const user = await App.testBangumiToken(settings.value.bangumiToken)
+    bangumiUserLabel.value = user ? `${user.nickname || user.username} (@${user.username})` : ''
+    message.success(`Bangumi 连接成功：${bangumiUserLabel.value}`)
+  } catch (err: any) {
+    bangumiUserLabel.value = ''
+    message.error(err?.message || 'Bangumi Token 验证失败')
+  } finally {
+    testingBangumi.value = false
+  }
+}
 const savedSnapshot = ref('')
 const isDirty = computed(() => Boolean(savedSnapshot.value && JSON.stringify(settings.value) !== savedSnapshot.value))
 
@@ -1450,7 +1570,122 @@ onBeforeUnmount(() => {
                   <NInputNumber v-model:value="settings.danmakuFontSize" size="small" :min="24" :max="60" :step="2" style="width: 96px" />
                 </NSpace>
               </div>
+
+              <div class="setting-row">
+                <div class="row-text">
+                  <div class="row-title">弹幕显示区域</div>
+                  <div class="row-sub">限制弹幕占用屏幕高度，推荐「半屏」避免遮挡底部字幕</div>
+                </div>
+                <div class="lang-segment" role="radiogroup" aria-label="弹幕显示区域">
+                  <button
+                    v-for="opt in danmakuAreaOptions"
+                    :key="opt.id"
+                    type="button"
+                    class="lang-seg-btn"
+                    :class="{ active: (settings.danmakuAreaPct || 50) === opt.id }"
+                    @click="settings.danmakuAreaPct = opt.id"
+                  >
+                    {{ opt.label }}
+                  </button>
+                </div>
+              </div>
+
+              <div class="setting-row">
+                <div class="row-text">
+                  <div class="row-title">弹幕滚动速度（倍率）</div>
+                  <div class="row-sub">范围 0.5x ~ 2.0x，默认 1.0x</div>
+                </div>
+                <NInputNumber v-model:value="settings.danmakuSpeed" size="small" :min="0.5" :max="2.0" :step="0.1" style="width: 110px" />
+              </div>
+
+              <div class="setting-row">
+                <div class="row-text">
+                  <div class="row-title">分类屏蔽弹幕</div>
+                  <div class="row-sub">独立隐藏顶部、底部或滚动弹幕</div>
+                </div>
+                <NSpace size="medium" align="center">
+                  <label class="dm-check-label">
+                    <NSwitch v-model:value="settings.danmakuBlockTop" size="small" />
+                    <span>屏蔽顶部</span>
+                  </label>
+                  <label class="dm-check-label">
+                    <NSwitch v-model:value="settings.danmakuBlockBottom" size="small" />
+                    <span>屏蔽底部</span>
+                  </label>
+                  <label class="dm-check-label">
+                    <NSwitch v-model:value="settings.danmakuBlockScroll" size="small" />
+                    <span>屏蔽滚动</span>
+                  </label>
+                </NSpace>
+              </div>
+
+              <div class="setting-row" style="align-items: flex-start">
+                <div class="row-text">
+                  <div class="row-title">弹幕屏蔽词 / 正则过滤</div>
+                  <div class="row-sub">每行一个屏蔽词；用 /pattern/ 包裹可启用正则表达式匹配</div>
+                </div>
+                <div class="row-control wide">
+                  <NInput
+                    v-model:value="settings.danmakuBlockKeywords"
+                    type="textarea"
+                    :autosize="{ minRows: 2, maxRows: 4 }"
+                    size="small"
+                    placeholder="例如：剧透&#10;/^打卡|第一$/"
+                  />
+                </div>
+              </div>
             </template>
+          </div>
+
+          <div class="sub-heading">片头 / 片尾自动跳过与 Bangumi 追番同步</div>
+          <div class="group-box">
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">自动跳过片头（OP）</div>
+                <div class="row-sub">检测到服务端 Marker 或章节片头时自动秒跳，无需手动点击</div>
+              </div>
+              <NSwitch v-model:value="settings.autoSkipIntro" />
+            </div>
+
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">自动跳过片尾（ED）</div>
+                <div class="row-sub">检测到片尾时自动跳至片尾结束 / 衔接下一集</div>
+              </div>
+              <NSwitch v-model:value="settings.autoSkipCredits" />
+            </div>
+
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">
+                  Bangumi Personal Access Token
+                  <span v-if="bangumiUserLabel" class="about-version-pill" style="margin-left: 8px">
+                    {{ bangumiUserLabel }}
+                  </span>
+                </div>
+                <div class="row-sub">在 next.bgm.tv/demo/access-token 生成，用于播完自动点格子与详情页手动同步</div>
+              </div>
+              <div class="row-control wide">
+                <NInput
+                  v-model:value="settings.bangumiToken"
+                  type="password"
+                  show-password-on="click"
+                  size="small"
+                  placeholder="粘贴 Bangumi Access Token"
+                />
+                <NButton size="small" secondary :loading="testingBangumi" @click="handleTestBangumi">
+                  测试
+                </NButton>
+              </div>
+            </div>
+
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">播完自动同步 Bangumi 进度</div>
+                <div class="row-sub">单集自然播完或播放进度达到 85% 时自动在 Bangumi 标记该集为「看过」</div>
+              </div>
+              <NSwitch v-model:value="settings.bangumiAutoSync" />
+            </div>
           </div>
 
           <div class="sub-heading">一键截图（播放中按 s 键）</div>
@@ -1502,11 +1737,25 @@ onBeforeUnmount(() => {
             <p>播放页常用快捷键速查、本地图片缓存与数据目录管理</p>
           </div>
 
-          <div class="sub-heading">播放页快捷键</div>
+          <div class="sub-heading" style="display: flex; justify-content: space-between; align-items: center">
+            <span>播放页快捷键自定义（点击按键后按下新键录入，Esc 取消）</span>
+            <NButton size="tiny" secondary @click="resetKeybindings">恢复默认</NButton>
+          </div>
           <div class="group-box">
-            <div v-for="sc in shortcuts" :key="sc.keys" class="setting-row compact">
-              <span class="row-title">{{ sc.desc }}</span>
-              <kbd class="keycap">{{ sc.keys }}</kbd>
+            <div v-for="kb in keybindingItems" :key="kb.action" class="setting-row compact">
+              <span class="row-title">{{ kb.label }}</span>
+              <button
+                type="button"
+                class="keycap-btn"
+                :class="{ recording: recordingKeyAction === kb.action }"
+                @click="startRecordKey(kb.action)"
+              >
+                {{
+                  recordingKeyAction === kb.action
+                    ? '请按键...'
+                    : formatKeyCode(settings.keybindings?.[kb.action] || DEFAULT_SETTINGS.keybindings?.[kb.action] || '')
+                }}
+              </button>
             </div>
           </div>
 
@@ -2531,5 +2780,38 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   gap: 8px;
+}
+
+.dm-check-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--ink-secondary);
+  cursor: pointer;
+}
+
+.keycap-btn {
+  min-width: 78px;
+  padding: 4px 12px;
+  border-radius: 7px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+  font-size: 12px;
+  font-weight: 600;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  cursor: pointer;
+}
+
+.keycap-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.keycap-btn.recording {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 </style>

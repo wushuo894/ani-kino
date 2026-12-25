@@ -8,8 +8,10 @@ import {
   ChevronDownCircleOutline,
   ChevronDownOutline,
   CloseCircleOutline,
+  CloudDownloadOutline,
   CopyOutline,
   DocumentTextOutline,
+  GlobeOutline,
   GridOutline,
   Heart,
   HeartOutline,
@@ -19,6 +21,7 @@ import {
   RefreshOutline,
   SparklesOutline,
   Star,
+  SyncOutline,
 } from '@vicons/ionicons5'
 import ContextMenu, { type ContextMenuItem } from '../components/ContextMenu.vue'
 import { App, type EpisodeItem, type MediaItem, type PlayDetail, type PlayerPreset } from '../mygo'
@@ -125,6 +128,46 @@ defineExpose({ reload: loadDetail })
 
 const item = computed(() => detail.value?.item ?? props.previewItem ?? null)
 const backdropLowRes = ref(false)
+const refreshingAniRSS = ref(false)
+const syncingBangumi = ref(false)
+
+async function handleRefreshAniRSS() {
+  if (!item.value || item.value.sourceType !== 'anirss') return
+  refreshingAniRSS.value = true
+  try {
+    await App.refreshAniRSSItem(item.value.sourceId, item.value.id)
+    message.success('已触发 ANI-RSS 刷新该订阅的 RSS')
+    setTimeout(() => {
+      void loadDetail()
+    }, 1800)
+  } catch (err: any) {
+    message.error(err?.message || '刷新 ANI-RSS 订阅失败')
+  } finally {
+    refreshingAniRSS.value = false
+  }
+}
+
+async function handleManualSyncBangumi() {
+  if (!item.value) return
+  syncingBangumi.value = true
+  try {
+    const targetEp =
+      episodes.value.find((e) => e.id === detail.value?.lastEpisodeId) ??
+      episodes.value[episodes.value.length - 1]
+    const epNum = targetEp?.episode || 1
+    const msg = await App.syncBangumiEpisode(item.value.title, item.value.originalTitle || '', epNum)
+    message.success(msg || '已同步至 Bangumi')
+  } catch (err: any) {
+    message.error(err?.message || '同步 Bangumi 失败，请先在设置中配置 Bangumi Token')
+  } finally {
+    syncingBangumi.value = false
+  }
+}
+
+function openBangumiSearch() {
+  if (!item.value) return
+  App.openExternalURL(`https://bgm.tv/subject_search/${encodeURIComponent(item.value.title)}?cat=2`)
+}
 
 watch(
   item,
@@ -563,6 +606,38 @@ async function openExternal(playerUrl: string) {
                 @click="loadDetail"
               >
                 <NIcon :size="18" :class="{ 'spin-icon': loading }"><RefreshOutline /></NIcon>
+              </button>
+
+              <button
+                v-if="item.sourceType === 'anirss'"
+                type="button"
+                class="tool-circle"
+                :class="{ loading: refreshingAniRSS }"
+                :disabled="refreshingAniRSS"
+                title="通知 ANI-RSS 立即刷新此订阅 RSS"
+                @click="handleRefreshAniRSS"
+              >
+                <NIcon :size="18" :class="{ 'spin-icon': refreshingAniRSS }"><CloudDownloadOutline /></NIcon>
+              </button>
+
+              <button
+                type="button"
+                class="tool-circle"
+                :class="{ loading: syncingBangumi }"
+                :disabled="syncingBangumi"
+                title="手动同步当前进度到 Bangumi 点格子"
+                @click="handleManualSyncBangumi"
+              >
+                <NIcon :size="18" :class="{ 'spin-icon': syncingBangumi }"><SyncOutline /></NIcon>
+              </button>
+
+              <button
+                type="button"
+                class="tool-circle"
+                title="前往 Bangumi 查看条目"
+                @click="openBangumiSearch"
+              >
+                <NIcon :size="18"><GlobeOutline /></NIcon>
               </button>
             </div>
 

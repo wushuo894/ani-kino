@@ -675,6 +675,19 @@ func (m *Manager) GetPlaybackState() model.PlayerPlaybackState {
 		st.Speed = sp
 	}
 	st.SubDelay = readFloatProp(api, ctx, "sub-delay")
+	st.AudioDelay = readFloatProp(api, ctx, "audio-delay")
+	st.ABLoopA = -1
+	st.ABLoopB = -1
+	if aStr := strings.TrimSpace(readStringProp(api, ctx, "ab-loop-a")); aStr != "" && aStr != "no" {
+		if v, err := strconv.ParseFloat(aStr, 64); err == nil && v >= 0 {
+			st.ABLoopA = v
+		}
+	}
+	if bStr := strings.TrimSpace(readStringProp(api, ctx, "ab-loop-b")); bStr != "" && bStr != "no" {
+		if v, err := strconv.ParseFloat(bStr, 64); err == nil && v >= 0 {
+			st.ABLoopB = v
+		}
+	}
 	st.VideoCodec = readStringProp(api, ctx, "video-codec")
 	st.HwdecCurrent = readStringProp(api, ctx, "hwdec-current")
 	st.VideoWidth = int(readFloatProp(api, ctx, "width"))
@@ -770,6 +783,53 @@ func (m *Manager) GetPlaybackState() model.PlayerPlaybackState {
 	}
 
 	return st
+}
+
+// CurrentSubtitleFile 返回当前激活的外挂字幕本地路径或 URL（内封字幕返回空）。
+func (m *Manager) CurrentSubtitleFile() string {
+	m.ctxMu.RLock()
+	defer m.ctxMu.RUnlock()
+	m.mu.Lock()
+	api := m.api
+	ctx := m.activeCtx
+	m.mu.Unlock()
+	if api == nil || ctx == 0 {
+		return ""
+	}
+	raw := readStringProp(api, ctx, "track-list")
+	if raw == "" {
+		return ""
+	}
+	var tracks []struct {
+		Type             string `json:"type"`
+		Selected         bool   `json:"selected"`
+		External         bool   `json:"external"`
+		ExternalFilename string `json:"external-filename"`
+		Title            string `json:"title"`
+	}
+	if json.Unmarshal([]byte(raw), &tracks) != nil {
+		return ""
+	}
+	for _, t := range tracks {
+		if t.Type == "sub" && t.Selected && t.External && !strings.EqualFold(strings.TrimSpace(t.Title), "Danmaku") {
+			return t.ExternalFilename
+		}
+	}
+	return ""
+}
+
+// CurrentTargetURL 返回当前正在播放的视频文件路径或直链地址。
+func (m *Manager) CurrentTargetURL() string {
+	m.ctxMu.RLock()
+	defer m.ctxMu.RUnlock()
+	m.mu.Lock()
+	api := m.api
+	ctx := m.activeCtx
+	m.mu.Unlock()
+	if api == nil || ctx == 0 {
+		return ""
+	}
+	return readStringProp(api, ctx, "path")
 }
 
 // Command 直接向同进程 libmpv 发送控制命令字符串。

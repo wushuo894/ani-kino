@@ -168,6 +168,20 @@ const prefs = computed<UIPreferences>(() => ({
 const selectedGenre = ref<string | null>(null)
 const selectedYear = ref<number | null>(null)
 const selectedMediaType = ref<string | null>(null)
+const selectedWatched = ref<'all' | 'unwatched' | 'watched'>('all')
+const selectedMinRating = ref<number | null>(null)
+
+const watchedFilterOptions = [
+  { label: '全部状态', value: 'all' },
+  { label: '仅看未看', value: 'unwatched' },
+  { label: '仅看已看', value: 'watched' },
+]
+
+const minRatingOptions = [
+  { label: '7.0 分以上', value: 7 },
+  { label: '8.0 分以上', value: 8 },
+  { label: '9.0 分以上', value: 9 },
+]
 const sortBy = ref<'updated' | 'rating' | 'year' | 'title'>(prefs.value.defaultSortBy)
 const sortAsc = ref(false)
 const denseGrid = ref(prefs.value.posterDensity === 'compact')
@@ -310,6 +324,14 @@ const filteredItems = computed(() => {
   }
   if (selectedYear.value) {
     list = list.filter((it) => it.year === selectedYear.value)
+  }
+  if (selectedWatched.value === 'watched') {
+    list = list.filter((it) => it.played)
+  } else if (selectedWatched.value === 'unwatched') {
+    list = list.filter((it) => !it.played)
+  }
+  if (selectedMinRating.value) {
+    list = list.filter((it) => (it.rating || 0) >= selectedMinRating.value!)
   }
   if (props.keyword.trim()) {
     list = list.filter((it) => matchMediaItem(it, props.keyword))
@@ -908,8 +930,8 @@ function formatRelativeUpdate(ts: number): string {
               <button
                 type="button"
                 class="lib-icon-btn"
-                :class="{ active: !!selectedGenre || !!selectedYear }"
-                title="按类型与年份筛选"
+                :class="{ active: !!selectedGenre || !!selectedYear || selectedWatched !== 'all' || !!selectedMinRating }"
+                title="多维筛选（类型 / 年份 / 状态 / 评分）"
               >
                 <NIcon :size="15"><FunnelOutline /></NIcon>
               </button>
@@ -937,12 +959,37 @@ function formatRelativeUpdate(ts: number): string {
                   style="width: 150px"
                 />
               </div>
+              <div class="filter-pop-row">
+                <span>状态</span>
+                <NSelect
+                  v-model:value="selectedWatched"
+                  size="small"
+                  :options="watchedFilterOptions"
+                  style="width: 150px"
+                />
+              </div>
+              <div class="filter-pop-row">
+                <span>评分</span>
+                <NSelect
+                  v-model:value="selectedMinRating"
+                  size="small"
+                  clearable
+                  placeholder="不限评分"
+                  :options="minRatingOptions"
+                  style="width: 150px"
+                />
+              </div>
               <NButton
-                v-if="selectedGenre || selectedYear"
+                v-if="selectedGenre || selectedYear || selectedWatched !== 'all' || selectedMinRating"
                 size="tiny"
                 quaternary
                 block
-                @click="selectedGenre = null; selectedYear = null"
+                @click="
+                  selectedGenre = null;
+                  selectedYear = null;
+                  selectedWatched = 'all';
+                  selectedMinRating = null
+                "
               >
                 重置筛选
               </NButton>

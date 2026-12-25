@@ -1,6 +1,7 @@
 package stream
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -10,8 +11,11 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/wushuo894/ani-kino/internal/model"
 	"github.com/wushuo894/ani-kino/internal/source/emby"
@@ -45,6 +49,7 @@ func Start(st *store.Store, cacheDir string) (*Server, error) {
 	mux.HandleFunc("/stream/video/", s.handleVideo)
 	mux.HandleFunc("/stream/file", s.handleFile)
 	mux.HandleFunc("/stream/remote-image", s.handleRemoteImage)
+	mux.HandleFunc("/stream/seek-thumb", s.handleSeekThumb)
 
 	s.httpSrv = &http.Server{Handler: withCORS(mux)}
 	go func() {
@@ -81,6 +86,75 @@ func (s *Server) VideoURL(episodeID string) string {
 		return ""
 	}
 	return fmt.Sprintf("%s/stream/video/%s", s.baseURL, url.PathEscape(episodeID))
+}
+
+// SeekThumbURL 返回指定视频在 sec 秒处的进度条预览缩略图代理 URL（按 5 秒网格量化缓存）。
+func (s *Server) SeekThumbURL(target string, sec int) string {
+	if strings.TrimSpace(target) == "" || sec < 0 {
+		return ""
+	}
+	quantized := (sec / 5) * 5
+	encoded := base64.RawURLEncoding.EncodeToString([]byte(target))
+	return fmt.Sprintf("%s/stream/seek-thumb?t=%d&p=%s", s.baseURL, quantized, url.QueryEscape(encoded))
+}
+
+func (s *Server) handleSeekThumb(w http.ResponseWriter, r *http.Request) {
+	secStr := r.URL.Query().Get("t")
+	encoded := r.URL.Query().Get("p")
+	sec, err := strconv.Atoi(secStr)
+	if err != nil || sec < 0 || encoded == "" {
+		http.NotFound(w, r)
+		return
+	}
+	rawTarget, err := base64.RawURLEncoding.DecodeString(encoded)
+	if err != nil || len(rawTarget) == 0 {
+		http.Error(w, "invalid target", http.StatusBadRequest)
+		return
+	}
+	target := string(rawTarget)
+	ffmpegBin, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+
+	thumbDir := filepath.Join(s.cacheDir, "seek-thumbs")
+	_ = os.MkdirAll(thumbDir, 0o700)
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%s@%d", target, sec)))
+	outPath := filepath.Join(thumbDir, hex.EncodeToString(sum[:12])+".jpg")
+
+	if info, statErr := os.Stat(outPath); statErr == nil && info.Size() > 0 {
+		w.Header().Set("Content-Type", "image/jpeg")
+		w.Header().Set("Cache-Control", "public, max-age=86400")
+		serveLocalFile(w, r, outPath)
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
+	defer cancel()
+	tmpPath := outPath + ".tmp.jpg"
+	cmd := exec.CommandContext(ctx, ffmpegBin,
+		"-hide_banner", "-loglevel", "error", "-y",
+		"-ss", strconv.Itoa(sec),
+		"-i", target,
+		"-frames:v", "1",
+		"-vf", "scale=240:-2",
+		"-q:v", "5",
+		tmpPath,
+	)
+	if runErr := cmd.Run(); runErr != nil {
+		_ = os.Remove(tmpPath)
+		http.NotFound(w, r)
+		return
+	}
+	if renameErr := os.Rename(tmpPath, outPath); renameErr != nil {
+		_ = os.Remove(tmpPath)
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "image/jpeg")
+	w.Header().Set("Cache-Control", "public, max-age=86400")
+	serveLocalFile(w, r, outPath)
 }
 
 // RemoteImageURL 将远端图片地址包装为带磁盘缓存的本地代理 URL。
