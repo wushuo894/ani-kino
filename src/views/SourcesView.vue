@@ -4,8 +4,8 @@ import {
   NButton,
   NIcon,
   NInput,
-  NPopconfirm,
   NSwitch,
+  useDialog,
   useMessage,
 } from 'naive-ui'
 import {
@@ -36,6 +36,7 @@ const emit = defineEmits<{
 }>()
 
 const message = useMessage()
+const dialog = useDialog()
 const showModal = ref(false)
 const saving = ref(false)
 const testing = ref(false)
@@ -150,6 +151,16 @@ async function handleSave() {
   } finally {
     saving.value = false
   }
+}
+
+function confirmDelete(src: MediaSource) {
+  dialog.warning({
+    title: '删除播放源',
+    content: `确定删除播放源「${src.name}」？本地刮削索引与登录凭据将被一并移除。`,
+    positiveText: '删除',
+    negativeText: '取消',
+    onPositiveClick: () => handleDelete(src.id),
+  })
 }
 
 async function handleDelete(id: string) {
@@ -298,14 +309,14 @@ defineExpose({ openCreate })
                 <NIcon :size="15"><CreateOutline /></NIcon>
               </button>
 
-              <NPopconfirm @positive-click="handleDelete(src.id)">
-                <template #trigger>
-                  <button type="button" class="card-icon-btn danger" title="删除播放源">
-                    <NIcon :size="15"><TrashOutline /></NIcon>
-                  </button>
-                </template>
-                确定删除播放源「{{ src.name }}」？
-              </NPopconfirm>
+              <button
+                type="button"
+                class="card-icon-btn danger"
+                title="删除播放源"
+                @click="confirmDelete(src)"
+              >
+                <NIcon :size="15"><TrashOutline /></NIcon>
+              </button>
             </div>
           </div>
 

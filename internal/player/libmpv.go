@@ -83,12 +83,19 @@ type Manager struct {
 	currentTitle     string
 	currentPreset    string
 	currentVideoOpts model.VideoQualityOptions
+	currentSubOpts   model.SubtitleStyleOptions
 	currentSourceID  string
 	currentItemID    string
 	currentEpisodeID string
 	danmakuTrackID   int
 	danmakuVisible   bool
 	danmakuCount     int
+	secondarySubID   int
+	seekStepSec      int
+	holdSpeed        float64
+	screenshotDir    string
+	screenshotFmt    string
+	screenshotSub    bool
 
 	downloading   bool
 	downloadStage string
@@ -265,14 +272,32 @@ func (m *Manager) Play(req PlayRequest) error {
 	}
 
 	preset := ResolvePreset(req.PresetID)
+	hwMode := normalizeHwdecMode(req.Settings.HwdecMode, req.Settings.HardwareDecode)
 	videoOpts := model.VideoQualityOptions{
 		Anime4KMode:      req.Settings.Anime4KMode,
 		Deband:           req.Settings.Deband,
 		HDRToneMapping:   req.Settings.HDRToneMapping,
 		HighQualityScale: req.Settings.HighQualityScale,
-		HardwareDecode:   req.Settings.HardwareDecode,
+		HardwareDecode:   hwMode != "no",
+		HwdecMode:        hwMode,
+		Interpolation:    req.Settings.Interpolation,
+		ICCProfileAuto:   req.Settings.ICCProfileAuto,
+		AspectMode:       normalizeAspectMode(req.Settings.AspectMode),
+		VideoBrightness:  clampInt(req.Settings.VideoBrightness, -50, 50),
+		VideoContrast:    clampInt(req.Settings.VideoContrast, -50, 50),
+		VideoSaturation:  clampInt(req.Settings.VideoSaturation, -50, 50),
+		VideoGamma:       clampInt(req.Settings.VideoGamma, -50, 50),
 	}
-	m.applyOptions(api, ctx, req, videoOpts)
+	subOpts := model.SubtitleStyleOptions{
+		SubScale:       clampFloat(req.Settings.SubScale, 0.5, 2.0, 1.0),
+		SubPos:         clampInt(req.Settings.SubPos, 0, 100),
+		SubASSOverride: normalizeASSOverride(req.Settings.SubASSOverride),
+		SubUseMargins:  req.Settings.SubUseMargins,
+	}
+	if req.Settings.SubPos == 0 && req.Settings.SubScale == 0 {
+		subOpts.SubPos = 100
+	}
+	m.applyOptions(api, ctx, req, videoOpts, subOpts)
 
 	if code := api.initialize(ctx); code < 0 {
 		api.terminateDestroy(ctx)
@@ -303,12 +328,22 @@ func (m *Manager) Play(req PlayRequest) error {
 	m.currentTitle = req.Title
 	m.currentPreset = preset.ID
 	m.currentVideoOpts = videoOpts
+	m.currentSubOpts = subOpts
 	m.currentSourceID = req.SourceID
 	m.currentItemID = req.ItemID
 	m.currentEpisodeID = req.EpisodeID
 	m.danmakuTrackID = 0
 	m.danmakuVisible = false
 	m.danmakuCount = 0
+	m.secondarySubID = 0
+	m.seekStepSec = clampInt(req.Settings.SeekStepSec, 1, 60)
+	if m.seekStepSec <= 0 {
+		m.seekStepSec = 5
+	}
+	m.holdSpeed = clampFloat(req.Settings.HoldSpeed, 1.5, 4.0, 2.0)
+	m.screenshotDir = strings.TrimSpace(req.Settings.ScreenshotDir)
+	m.screenshotFmt = normalizeScreenshotFormat(req.Settings.ScreenshotFormat)
+	m.screenshotSub = req.Settings.ScreenshotIncludeSub
 	m.mu.Unlock()
 	m.ctxMu.Unlock()
 
@@ -361,25 +396,21 @@ func (m *Manager) Stop() {
 	}
 }
 
-func (m *Manager) applyOptions(api *libmpvAPI, ctx uintptr, req PlayRequest, opts model.VideoQualityOptions) {
+func (m *Manager) applyOptions(api *libmpvAPI, ctx uintptr, req PlayRequest, opts model.VideoQualityOptions, subOpts model.SubtitleStyleOptions) {
 	setOpt := func(k, v string) {
 		_ = api.setOptionString(ctx, k, v)
 	}
 
 	// 同进程单窗口内嵌模式：由 libmpv Render API 直接渲染至主窗口底层 OpenGL 视图
 	setOpt("vo", "libmpv")
-	if opts.HardwareDecode {
-		setOpt("hwdec", "auto-safe")
-	} else {
-		setOpt("hwdec", "no")
-	}
+	setOpt("hwdec", normalizeHwdecMode(opts.HwdecMode, opts.HardwareDecode))
 	setOpt("keep-open", "no")
 	setOpt("osc", "no")
 	setOpt("osd-bar", "no")
 	setOpt("osd-level", "0")
 	setOpt("user-agent", model.UserAgent())
 
-	// 独立画质开关：HDR 动态色调映射 / 去色带 / 高质量缩放 / Anime4K 超分
+	// 独立画质开关：HDR 动态色调映射 / 去色带 / 高质量缩放 / 补帧 / ICC / 填充 / 色彩 / Anime4K 超分
 	if opts.HDRToneMapping {
 		setOpt("hdr-compute-peak", "yes")
 		setOpt("tone-mapping", "spline")
@@ -402,6 +433,33 @@ func (m *Manager) applyOptions(api *libmpvAPI, ctx uintptr, req PlayRequest, opt
 		setOpt("cscale", "bilinear")
 		setOpt("dscale", "bilinear")
 	}
+	if opts.Interpolation {
+		setOpt("video-sync", "display-resample")
+		setOpt("interpolation", "yes")
+		setOpt("tscale", "oversample")
+	} else {
+		setOpt("interpolation", "no")
+	}
+	if opts.ICCProfileAuto {
+		setOpt("icc-profile-auto", "yes")
+	} else {
+		setOpt("icc-profile-auto", "no")
+	}
+	switch normalizeAspectMode(opts.AspectMode) {
+	case "fill":
+		setOpt("keepaspect", "yes")
+		setOpt("panscan", "1.0")
+	case "stretch":
+		setOpt("keepaspect", "no")
+		setOpt("panscan", "0.0")
+	default:
+		setOpt("keepaspect", "yes")
+		setOpt("panscan", "0.0")
+	}
+	setOpt("brightness", strconv.Itoa(opts.VideoBrightness))
+	setOpt("contrast", strconv.Itoa(opts.VideoContrast))
+	setOpt("saturation", strconv.Itoa(opts.VideoSaturation))
+	setOpt("gamma", strconv.Itoa(opts.VideoGamma))
 
 	shaders := ResolveAnime4KShaders(m.shaderDir, opts.Anime4KMode)
 	if len(shaders) > 0 {
@@ -412,17 +470,33 @@ func (m *Manager) applyOptions(api *libmpvAPI, ctx uintptr, req PlayRequest, opt
 		setOpt("glsl-shaders", strings.Join(shaders, sep))
 	}
 
+	// 音频、倍速与记忆音量
 	if req.Settings.AudioNormalize {
 		setOpt("audio-normalize-downmix", "yes")
 	}
 	if req.Settings.AudioPassthrough {
 		setOpt("audio-spdif", "ac3,eac3,dts-hd,truehd")
 	}
+	if req.Settings.AudioPitchCorrection {
+		setOpt("audio-pitch-correction", "yes")
+	} else {
+		setOpt("audio-pitch-correction", "no")
+	}
 	maxVol := req.Settings.MaxVolume
 	if maxVol < 100 {
 		maxVol = 150
 	}
 	setOpt("volume-max", strconv.Itoa(maxVol))
+	if req.Settings.RememberVolume {
+		vol := clampInt(req.Settings.LastVolume, 0, maxVol)
+		setOpt("volume", strconv.Itoa(vol))
+		if req.Settings.LastMuted {
+			setOpt("mute", "yes")
+		}
+	}
+	if sp := clampFloat(req.Settings.DefaultSpeed, 0.5, 2.0, 1.0); sp != 1.0 {
+		setOpt("speed", fmt.Sprintf("%.2f", sp))
+	}
 
 	cacheMB := req.Settings.DemuxerCacheMB
 	if cacheMB < 64 {
@@ -431,6 +505,7 @@ func (m *Manager) applyOptions(api *libmpvAPI, ctx uintptr, req PlayRequest, opt
 	setOpt("cache", "yes")
 	setOpt("demuxer-max-bytes", fmt.Sprintf("%dMiB", cacheMB))
 
+	// 字幕字体、语言与外观参数
 	if HasFallbackFont(m.fontDir) {
 		setOpt("sub-fonts-dir", m.fontDir)
 		setOpt("sub-font", "Noto Sans CJK SC")
@@ -444,6 +519,17 @@ func (m *Manager) applyOptions(api *libmpvAPI, ctx uintptr, req PlayRequest, opt
 		setOpt("sid", "no")
 	}
 	setOpt("sub-auto", "fuzzy")
+	setOpt("sub-scale", fmt.Sprintf("%.2f", subOpts.SubScale))
+	setOpt("sub-pos", strconv.Itoa(subOpts.SubPos))
+	setOpt("sub-ass-override", subOpts.SubASSOverride)
+	if subOpts.SubUseMargins {
+		setOpt("sub-use-margins", "yes")
+		setOpt("sub-ass-force-margins", "yes")
+	} else {
+		setOpt("sub-use-margins", "no")
+		setOpt("sub-ass-force-margins", "no")
+	}
+	setOpt("screenshot-format", normalizeScreenshotFormat(req.Settings.ScreenshotFormat))
 	if req.StartSec > 5 {
 		setOpt("start", fmt.Sprintf("%.1f", req.StartSec))
 	}
@@ -542,6 +628,21 @@ func (m *Manager) GetPlaybackState() model.PlayerPlaybackState {
 		HDRToneMapping:   m.currentVideoOpts.HDRToneMapping,
 		HighQualityScale: m.currentVideoOpts.HighQualityScale,
 		HardwareDecode:   m.currentVideoOpts.HardwareDecode,
+		HwdecMode:        m.currentVideoOpts.HwdecMode,
+		Interpolation:    m.currentVideoOpts.Interpolation,
+		ICCProfileAuto:   m.currentVideoOpts.ICCProfileAuto,
+		AspectMode:       m.currentVideoOpts.AspectMode,
+		VideoBrightness:  m.currentVideoOpts.VideoBrightness,
+		VideoContrast:    m.currentVideoOpts.VideoContrast,
+		VideoSaturation:  m.currentVideoOpts.VideoSaturation,
+		VideoGamma:       m.currentVideoOpts.VideoGamma,
+		SubScale:         m.currentSubOpts.SubScale,
+		SubPos:           m.currentSubOpts.SubPos,
+		SubASSOverride:   m.currentSubOpts.SubASSOverride,
+		SubUseMargins:    m.currentSubOpts.SubUseMargins,
+		SecondarySubID:   m.secondarySubID,
+		SeekStepSec:      m.seekStepSec,
+		HoldSpeed:        m.holdSpeed,
 		DanmakuLoaded:    m.danmakuTrackID > 0,
 		DanmakuVisible:   m.danmakuTrackID > 0 && m.danmakuVisible,
 		DanmakuCount:     m.danmakuCount,
@@ -726,8 +827,108 @@ func (m *Manager) ToggleDanmaku() (bool, error) {
 	}
 	m.mu.Lock()
 	m.danmakuVisible = nextVisible
+	if nextVisible {
+		m.secondarySubID = 0
+	}
 	m.mu.Unlock()
 	return nextVisible, nil
+}
+
+// SetSecondarySubtitleTrack 切换双语副字幕轨（<=0 时关闭副字幕；若开启副字幕则自动让出弹幕占用的副字幕槽）。
+func (m *Manager) SetSecondarySubtitleTrack(trackID int) error {
+	m.ctxMu.RLock()
+	defer m.ctxMu.RUnlock()
+
+	m.mu.Lock()
+	api := m.api
+	ctx := m.activeCtx
+	active := m.playing && api != nil && ctx != 0
+	m.mu.Unlock()
+	if !active {
+		return errors.New("当前未在播放")
+	}
+
+	val := "no"
+	if trackID > 0 {
+		val = strconv.Itoa(trackID)
+	}
+	if code := api.setPropertyString(ctx, "secondary-sid", val); code < 0 {
+		return fmt.Errorf("切换副字幕失败（错误码 %d）", code)
+	}
+	m.mu.Lock()
+	m.secondarySubID = trackID
+	if trackID > 0 {
+		m.danmakuVisible = false
+	}
+	m.mu.Unlock()
+	return nil
+}
+
+// ApplySubtitleStyleLive 播放中实时热调整字幕缩放、位置、ASS 覆盖与黑边显示。
+func (m *Manager) ApplySubtitleStyleLive(opts model.SubtitleStyleOptions) error {
+	opts.SubScale = clampFloat(opts.SubScale, 0.5, 2.0, 1.0)
+	opts.SubPos = clampInt(opts.SubPos, 0, 100)
+	opts.SubASSOverride = normalizeASSOverride(opts.SubASSOverride)
+
+	_ = m.SetProperty("sub-scale", fmt.Sprintf("%.2f", opts.SubScale))
+	_ = m.SetProperty("sub-pos", strconv.Itoa(opts.SubPos))
+	_ = m.SetProperty("sub-ass-override", opts.SubASSOverride)
+	if opts.SubUseMargins {
+		_ = m.SetProperty("sub-use-margins", "yes")
+		_ = m.SetProperty("sub-ass-force-margins", "yes")
+	} else {
+		_ = m.SetProperty("sub-use-margins", "no")
+		_ = m.SetProperty("sub-ass-force-margins", "no")
+	}
+
+	m.mu.Lock()
+	m.currentSubOpts = opts
+	m.mu.Unlock()
+	return nil
+}
+
+// TakeScreenshot 对当前播放画面执行一键截图并返回保存后的绝对路径。
+func (m *Manager) TakeScreenshot(dirOverride, formatOverride string, includeSub bool) (string, error) {
+	m.ctxMu.RLock()
+	defer m.ctxMu.RUnlock()
+
+	m.mu.Lock()
+	api := m.api
+	ctx := m.activeCtx
+	active := m.playing && api != nil && ctx != 0
+	dir := strings.TrimSpace(dirOverride)
+	if dir == "" {
+		dir = m.screenshotDir
+	}
+	ext := normalizeScreenshotFormat(formatOverride)
+	if formatOverride == "" {
+		ext = m.screenshotFmt
+	}
+	m.mu.Unlock()
+
+	if !active {
+		return "", errors.New("当前未在播放")
+	}
+	if dir == "" {
+		if home, err := os.UserHomeDir(); err == nil {
+			dir = filepath.Join(home, "Desktop")
+		} else {
+			dir = os.TempDir()
+		}
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", fmt.Errorf("创建截图目录失败：%w", err)
+	}
+	fileName := fmt.Sprintf("AniKino_%s.%s", time.Now().Format("20060102_150405"), ext)
+	fullPath := filepath.Join(dir, fileName)
+	mode := "video"
+	if includeSub {
+		mode = "subtitles"
+	}
+	if code := api.commandString(ctx, fmt.Sprintf("screenshot-to-file %s %s", quoteMPV(fullPath), mode)); code < 0 {
+		return "", fmt.Errorf("截图失败（错误码 %d）", code)
+	}
+	return fullPath, nil
 }
 
 func (m *Manager) mountDanmakuTrackLocked(api *libmpvAPI, ctx uintptr, assPath string, count int, visible bool) {
@@ -770,8 +971,16 @@ func findDanmakuTrackID(api *libmpvAPI, ctx uintptr) int {
 	return 0
 }
 
-// ApplyVideoOptionsLive 播放中实时热切换独立画质与解码开关。
+// ApplyVideoOptionsLive 播放中实时热切换独立画质、色彩、比例与解码开关。
 func (m *Manager) ApplyVideoOptionsLive(opts model.VideoQualityOptions) error {
+	opts.HwdecMode = normalizeHwdecMode(opts.HwdecMode, opts.HardwareDecode)
+	opts.HardwareDecode = opts.HwdecMode != "no"
+	opts.AspectMode = normalizeAspectMode(opts.AspectMode)
+	opts.VideoBrightness = clampInt(opts.VideoBrightness, -50, 50)
+	opts.VideoContrast = clampInt(opts.VideoContrast, -50, 50)
+	opts.VideoSaturation = clampInt(opts.VideoSaturation, -50, 50)
+	opts.VideoGamma = clampInt(opts.VideoGamma, -50, 50)
+
 	shaders := ResolveAnime4KShaders(m.shaderDir, opts.Anime4KMode)
 	sep := ":"
 	if runtime.GOOS == "windows" {
@@ -801,16 +1010,104 @@ func (m *Manager) ApplyVideoOptionsLive(opts model.VideoQualityOptions) error {
 		_ = m.SetProperty("cscale", "bilinear")
 		_ = m.SetProperty("dscale", "bilinear")
 	}
-	if opts.HardwareDecode {
-		_ = m.SetProperty("hwdec", "auto-safe")
+	if opts.Interpolation {
+		_ = m.SetProperty("video-sync", "display-resample")
+		_ = m.SetProperty("interpolation", "yes")
+		_ = m.SetProperty("tscale", "oversample")
 	} else {
-		_ = m.SetProperty("hwdec", "no")
+		_ = m.SetProperty("interpolation", "no")
 	}
+	if opts.ICCProfileAuto {
+		_ = m.SetProperty("icc-profile-auto", "yes")
+	} else {
+		_ = m.SetProperty("icc-profile-auto", "no")
+	}
+	switch opts.AspectMode {
+	case "fill":
+		_ = m.SetProperty("keepaspect", "yes")
+		_ = m.SetProperty("panscan", "1.0")
+	case "stretch":
+		_ = m.SetProperty("keepaspect", "no")
+		_ = m.SetProperty("panscan", "0.0")
+	default:
+		_ = m.SetProperty("keepaspect", "yes")
+		_ = m.SetProperty("panscan", "0.0")
+	}
+	_ = m.SetProperty("brightness", strconv.Itoa(opts.VideoBrightness))
+	_ = m.SetProperty("contrast", strconv.Itoa(opts.VideoContrast))
+	_ = m.SetProperty("saturation", strconv.Itoa(opts.VideoSaturation))
+	_ = m.SetProperty("gamma", strconv.Itoa(opts.VideoGamma))
+	_ = m.SetProperty("hwdec", opts.HwdecMode)
 
 	m.mu.Lock()
 	m.currentVideoOpts = opts
 	m.mu.Unlock()
 	return nil
+}
+
+func normalizeHwdecMode(mode string, fallbackBool bool) string {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "auto-safe", "auto-copy", "no":
+		return strings.ToLower(strings.TrimSpace(mode))
+	default:
+		if fallbackBool {
+			return "auto-safe"
+		}
+		return "no"
+	}
+}
+
+func normalizeAspectMode(mode string) string {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "fill", "stretch":
+		return strings.ToLower(strings.TrimSpace(mode))
+	default:
+		return "auto"
+	}
+}
+
+func normalizeASSOverride(mode string) string {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "yes", "force":
+		return strings.ToLower(strings.TrimSpace(mode))
+	default:
+		return "no"
+	}
+}
+
+func normalizeScreenshotFormat(fmtName string) string {
+	switch strings.ToLower(strings.TrimSpace(fmtName)) {
+	case "webp", "jpg", "jpeg":
+		if strings.ToLower(strings.TrimSpace(fmtName)) == "jpeg" {
+			return "jpg"
+		}
+		return strings.ToLower(strings.TrimSpace(fmtName))
+	default:
+		return "png"
+	}
+}
+
+func clampInt(v, minV, maxV int) int {
+	if v < minV {
+		return minV
+	}
+	if v > maxV {
+		return maxV
+	}
+	return v
+}
+
+func clampFloat(v, minV, maxV, def float64) float64 {
+	if v <= 0 {
+		return def
+	}
+	if v < minV {
+		return minV
+	}
+	if v > maxV {
+		return maxV
+	}
+	return v
 }
 
 // ApplyPresetLive 播放中实时热切换 4 档画质/超分预设。

@@ -5,19 +5,22 @@ import {
   NIcon,
   NInput,
   NInputNumber,
-  NPopconfirm,
   NProgress,
+  NSlider,
   NSpace,
   NSwitch,
+  useDialog,
   useMessage,
 } from 'naive-ui'
 import {
   CheckmarkCircleOutline,
   CloudDownloadOutline,
   ColorPaletteOutline,
+  CopyOutline,
   DesktopOutline,
   FolderOpenOutline,
   HardwareChipOutline,
+  InformationCircleOutline,
   KeypadOutline,
   MoonOutline,
   PlayCircleOutline,
@@ -30,7 +33,7 @@ import { useTheme, type ThemeMode } from '../composables/useTheme'
 import { App, type AppSettings, type ImageCacheStats, type PlayerPreset, type PlayerRuntimeStatus } from '../mygo'
 import { formatFileSize } from '../utils/externalPlayer'
 
-type SettingGroup = 'appearance' | 'engine' | 'playback' | 'system'
+type SettingGroup = 'appearance' | 'engine' | 'playback' | 'system' | 'about'
 
 const props = defineProps<{
   presets: PlayerPreset[]
@@ -42,6 +45,7 @@ const emit = defineEmits<{
 }>()
 
 const message = useMessage()
+const dialog = useDialog()
 const { themeMode, setThemeMode } = useTheme()
 
 const DEFAULT_SETTINGS: AppSettings = {
@@ -52,13 +56,32 @@ const DEFAULT_SETTINGS: AppSettings = {
   hdrToneMapping: true,
   highQualityScale: true,
   hardwareDecode: true,
+  hwdecMode: 'auto-safe',
+  interpolation: false,
+  iccProfileAuto: true,
+  aspectMode: 'auto',
+  videoBrightness: 0,
+  videoContrast: 0,
+  videoSaturation: 0,
+  videoGamma: 0,
   libmpvPath: '',
   audioNormalize: true,
   audioPassthrough: false,
+  audioPitchCorrection: true,
   maxVolume: 150,
+  rememberVolume: true,
+  lastVolume: 100,
+  lastMuted: false,
+  defaultSpeed: 1.0,
+  seekStepSec: 5,
+  holdSpeed: 2.0,
   demuxerCacheMb: 256,
   preferAudioLang: 'jpn,ja,jp',
   preferSubtitleLang: 'chs,sc,zh-hans,zho,chi,zh',
+  subScale: 1.0,
+  subPos: 100,
+  subAssOverride: 'no',
+  subUseMargins: true,
   autoPlayNext: true,
   skipIntroEnabled: true,
   danmakuEnabled: true,
@@ -67,6 +90,9 @@ const DEFAULT_SETTINGS: AppSettings = {
   danmakuApiKey: '',
   danmakuOpacity: 80,
   danmakuFontSize: 38,
+  screenshotDir: '',
+  screenshotFormat: 'png',
+  screenshotIncludeSub: true,
   downloadProxy: '',
 }
 
@@ -76,10 +102,39 @@ const anime4kOptions = [
   { id: 'hq', label: '高清' },
 ]
 
+const hwdecOptions = [
+  { id: 'auto-safe', label: '自动安全' },
+  { id: 'auto-copy', label: '显存拷贝' },
+  { id: 'no', label: '软解' },
+]
+
+const aspectOptions = [
+  { id: 'auto', label: '原比例' },
+  { id: 'fill', label: '裁剪铺满' },
+  { id: 'stretch', label: '拉伸' },
+]
+
+const defaultSpeedOptions = [0.75, 1.0, 1.25, 1.5, 2.0]
+const seekStepOptions = [5, 10, 15, 30]
+const holdSpeedOptions = [2.0, 2.5, 3.0]
+
+const subOverrideOptions = [
+  { id: 'no', label: '保留特效' },
+  { id: 'yes', label: '温和覆盖' },
+  { id: 'force', label: '强制统一' },
+]
+
+const screenshotFormatOptions = [
+  { id: 'png', label: 'PNG' },
+  { id: 'webp', label: 'WebP' },
+  { id: 'jpg', label: 'JPG' },
+]
+
 const activeGroup = ref<SettingGroup>('appearance')
 const settings = ref<AppSettings>({ ...DEFAULT_SETTINGS })
 const status = ref<PlayerRuntimeStatus | null>(null)
 const cacheStats = ref<ImageCacheStats>({ fileCount: 0, totalSize: 0 })
+const appVersion = ref('0.1.0')
 const saving = ref(false)
 const clearingCache = ref(false)
 const clearingAssets = ref(false)
@@ -91,6 +146,7 @@ const navGroups: { id: SettingGroup; label: string; icon: any }[] = [
   { id: 'engine', label: '内核与画质', icon: HardwareChipOutline },
   { id: 'playback', label: '播放与弹幕', icon: PlayCircleOutline },
   { id: 'system', label: '快捷键与缓存', icon: KeypadOutline },
+  { id: 'about', label: '关于', icon: InformationCircleOutline },
 ]
 
 const themeOptions: { id: ThemeMode; label: string; desc: string; icon: any }[] = [
@@ -103,10 +159,11 @@ const shortcuts = [
   { keys: 'Space', desc: '暂停 / 继续播放' },
   { keys: 'f', desc: '进入 / 退出全屏播放' },
   { keys: 'Tab', desc: '片头 / 片尾阶段一键跳过' },
-  { keys: 'i', desc: '呼出实时播放统计浮层（硬解 / 编码 / 分辨率 / 帧率）' },
+  { keys: 's', desc: '一键保存当前播放画面截图' },
   { keys: 'd', desc: '快速开启 / 关闭当前视频弹幕' },
+  { keys: 'i', desc: '呼出实时播放统计浮层（硬解 / 编码 / 分辨率 / 帧率）' },
   { keys: 'z / x', desc: '字幕时间轴延迟微调（±0.1s）' },
-  { keys: '← / →', desc: '快退 / 快进 5 秒播放进度' },
+  { keys: '← / →', desc: '按自定义步长快退 / 快进（长按 → 临时倍速快进）' },
   { keys: '↑ / ↓', desc: '调节播放音量大小' },
 ]
 
@@ -169,10 +226,11 @@ function selectTheme(next: ThemeMode) {
 }
 
 async function loadAll() {
-  const [cfgRes, stRes, csRes] = await Promise.allSettled([
+  const [cfgRes, stRes, csRes, verRes] = await Promise.allSettled([
     App.getSettings(),
     App.getPlayerStatus(),
     App.getImageCacheStats(),
+    App.getAppVersion(),
   ])
   if (cfgRes.status === 'fulfilled' && cfgRes.value) {
     settings.value = { ...DEFAULT_SETTINGS, ...cfgRes.value }
@@ -186,6 +244,20 @@ async function loadAll() {
   if (csRes.status === 'fulfilled' && csRes.value) {
     cacheStats.value = csRes.value
   }
+  if (verRes.status === 'fulfilled' && verRes.value) {
+    appVersion.value = verRes.value
+  }
+}
+
+async function handleCopyAppInfo() {
+  const lines = [
+    `AniKino v${appVersion.value}`,
+    `播放内核：${status.value?.libmpvReady ? status.value.libmpvVersion || 'libmpv 已就绪' : '未下载'}`,
+    `超分着色器：${status.value?.shadersReady ? `${status.value.shaderCount} 个 GLSL` : '未安装'}`,
+    `字幕字体：${status.value?.fontReady ? '思源黑体已就绪' : '未下载'}`,
+  ]
+  await App.copyText(lines.join('\n'))
+  message.success('已复制版本与环境信息')
 }
 
 async function handleSave() {
@@ -203,6 +275,16 @@ async function handleSave() {
   } finally {
     saving.value = false
   }
+}
+
+function confirmClearCache() {
+  dialog.warning({
+    title: '清理图片缓存',
+    content: `确定清理全部 ${cacheStats.value.fileCount} 张本地缓存图片？清理后浏览时将重新拉取。`,
+    positiveText: '清理',
+    negativeText: '取消',
+    onPositiveClick: () => handleClearCache(),
+  })
 }
 
 async function handleClearCache() {
@@ -224,6 +306,21 @@ async function pickLibmpv() {
   if (picked) {
     settings.value.libmpvPath = picked
   }
+}
+
+async function pickScreenshotDir() {
+  if (!settings.value) return
+  const picked = await App.pickScreenshotDirectory()
+  if (picked) {
+    settings.value.screenshotDir = picked
+  }
+}
+
+function resetVideoColors() {
+  settings.value.videoBrightness = 0
+  settings.value.videoContrast = 0
+  settings.value.videoSaturation = 0
+  settings.value.videoGamma = 0
 }
 
 async function startDownloadAssets() {
@@ -265,6 +362,16 @@ async function handleTestDanmakuApi() {
   } finally {
     testingDanmakuApi.value = false
   }
+}
+
+function confirmClearAssets() {
+  dialog.warning({
+    title: '删除内核与资源',
+    content: '确定删除已下载的内置播放内核、Anime4K 超分着色器与兜底字体？删除后需重新下载才能播放。',
+    positiveText: '删除',
+    negativeText: '取消',
+    onPositiveClick: () => handleClearAssets(),
+  })
 }
 
 async function handleClearAssets() {
@@ -351,7 +458,7 @@ onBeforeUnmount(() => {
         <section v-else-if="activeGroup === 'engine'" class="setting-pane">
           <div class="pane-head">
             <h2>内核与画质</h2>
-            <p>管理内置播放引擎、Anime4K 超分着色器与默认 4 档画质预设</p>
+            <p>管理内置播放引擎、Anime4K 超分着色器与画质解码开关</p>
           </div>
 
           <!-- 运行时状态卡 -->
@@ -359,10 +466,6 @@ onBeforeUnmount(() => {
             <div class="runtime-panel">
               <div class="runtime-header">
                 <div class="runtime-title-wrap">
-                  <span
-                    class="runtime-status-dot"
-                    :class="status?.libmpvReady && status?.shadersReady && status?.fontReady ? 'ready' : 'pending'"
-                  />
                   <div>
                     <div class="runtime-heading">内置播放引擎与资源</div>
                     <div class="runtime-sub" :title="status?.libmpvPath || ''">
@@ -399,52 +502,37 @@ onBeforeUnmount(() => {
                     取消
                   </button>
 
-                  <NPopconfirm
+                  <button
                     v-else-if="status?.libmpvReady || status?.shadersReady || status?.fontReady"
-                    @positive-click="handleClearAssets"
+                    type="button"
+                    class="runtime-btn danger"
+                    :disabled="clearingAssets"
+                    title="删除已下载的内核与资源"
+                    @click="confirmClearAssets"
                   >
-                    <template #trigger>
-                      <button
-                        type="button"
-                        class="runtime-btn danger"
-                        :disabled="clearingAssets"
-                        title="删除已下载的内核与资源"
-                      >
-                        <NIcon :size="14"><TrashOutline /></NIcon>
-                        <span>删除</span>
-                      </button>
-                    </template>
-                    确定删除已下载的内置播放内核、超分着色器与兜底字体？
-                  </NPopconfirm>
+                    <NIcon :size="14"><TrashOutline /></NIcon>
+                    <span>删除</span>
+                  </button>
                 </div>
               </div>
 
               <div class="runtime-metrics">
                 <div class="metric-tile" :class="{ ready: status?.libmpvReady }">
-                  <div class="metric-label">
-                    <span class="metric-dot" />
-                    <span>播放内核</span>
-                  </div>
+                  <div class="metric-label">播放内核</div>
                   <div class="metric-val">
                     {{ status?.libmpvReady ? status.libmpvVersion || '已就绪' : '未下载' }}
                   </div>
                 </div>
 
                 <div class="metric-tile" :class="{ ready: status?.shadersReady }">
-                  <div class="metric-label">
-                    <span class="metric-dot" />
-                    <span>超分着色器</span>
-                  </div>
+                  <div class="metric-label">超分着色器</div>
                   <div class="metric-val">
                     {{ status?.shadersReady ? `${status.shaderCount} 个 GLSL` : '未安装' }}
                   </div>
                 </div>
 
                 <div class="metric-tile" :class="{ ready: status?.fontReady }">
-                  <div class="metric-label">
-                    <span class="metric-dot" />
-                    <span>字幕兜底字体</span>
-                  </div>
+                  <div class="metric-label">字幕兜底字体</div>
                   <div class="metric-val">
                     {{ status?.fontReady ? '思源黑体' : '未下载' }}
                   </div>
@@ -527,10 +615,100 @@ onBeforeUnmount(() => {
 
             <div class="setting-row">
               <div class="row-text">
-                <div class="row-title">硬件解码</div>
-                <div class="row-sub">优先使用系统硬件加速解码降低功耗；极少数冷门片源异常时可关闭切软解</div>
+                <div class="row-title">补帧平滑 / 防抖动（Interpolation）</div>
+                <div class="row-sub">开启显示同步与时间插值，显著改善 24fps 横移镜头在 60/120Hz 屏上的抖动</div>
               </div>
-              <NSwitch v-model:value="settings.hardwareDecode" />
+              <NSwitch v-model:value="settings.interpolation" />
+            </div>
+
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">ICC 广色域自动色彩管理</div>
+                <div class="row-sub">自动读取系统屏幕 ICC 配置文件，防止 P3 广色域屏幕下动漫过饱和</div>
+              </div>
+              <NSwitch v-model:value="settings.iccProfileAuto" />
+            </div>
+
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">硬件解码模式</div>
+                <div class="row-sub">自动安全最省电；显存拷贝兼容更多自定义滤镜；极少数冷门片源异常时切软解</div>
+              </div>
+              <div class="lang-segment" role="radiogroup" aria-label="硬件解码模式">
+                <button
+                  v-for="opt in hwdecOptions"
+                  :key="opt.id"
+                  type="button"
+                  class="lang-seg-btn"
+                  :class="{ active: (settings.hwdecMode || (settings.hardwareDecode ? 'auto-safe' : 'no')) === opt.id }"
+                  @click="settings.hwdecMode = opt.id; settings.hardwareDecode = opt.id !== 'no'"
+                >
+                  {{ opt.label }}
+                </button>
+              </div>
+            </div>
+
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">默认画面填充模式</div>
+                <div class="row-sub">控制宽屏或 4:3 片源的窗口适配方式（播放中可随时热切）</div>
+              </div>
+              <div class="lang-segment" role="radiogroup" aria-label="画面填充模式">
+                <button
+                  v-for="opt in aspectOptions"
+                  :key="opt.id"
+                  type="button"
+                  class="lang-seg-btn"
+                  :class="{ active: (settings.aspectMode || 'auto') === opt.id }"
+                  @click="settings.aspectMode = opt.id"
+                >
+                  {{ opt.label }}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div class="sub-heading-row">
+            <span class="sub-heading" style="margin: 0">默认画面色彩微调</span>
+            <button
+              v-if="settings.videoBrightness || settings.videoContrast || settings.videoSaturation || settings.videoGamma"
+              type="button"
+              class="reset-link-btn"
+              @click="resetVideoColors"
+            >
+              重置默认
+            </button>
+          </div>
+          <div class="group-box">
+            <div class="color-slider-grid">
+              <div class="color-item">
+                <div class="color-item-head">
+                  <span>亮度</span>
+                  <span class="color-val">{{ settings.videoBrightness }}</span>
+                </div>
+                <NSlider v-model:value="settings.videoBrightness" :min="-50" :max="50" :step="1" :tooltip="false" />
+              </div>
+              <div class="color-item">
+                <div class="color-item-head">
+                  <span>对比度</span>
+                  <span class="color-val">{{ settings.videoContrast }}</span>
+                </div>
+                <NSlider v-model:value="settings.videoContrast" :min="-50" :max="50" :step="1" :tooltip="false" />
+              </div>
+              <div class="color-item">
+                <div class="color-item-head">
+                  <span>饱和度</span>
+                  <span class="color-val">{{ settings.videoSaturation }}</span>
+                </div>
+                <NSlider v-model:value="settings.videoSaturation" :min="-50" :max="50" :step="1" :tooltip="false" />
+              </div>
+              <div class="color-item">
+                <div class="color-item-head">
+                  <span>伽马（Gamma）</span>
+                  <span class="color-val">{{ settings.videoGamma }}</span>
+                </div>
+                <NSlider v-model:value="settings.videoGamma" :min="-50" :max="50" :step="1" :tooltip="false" />
+              </div>
             </div>
           </div>
         </section>
@@ -539,10 +717,10 @@ onBeforeUnmount(() => {
         <section v-else-if="activeGroup === 'playback'" class="setting-pane">
           <div class="pane-head">
             <h2>播放与弹幕</h2>
-            <p>配置音频直通、高码率内存缓冲、番剧智能跳过与 ASS 弹幕叠加</p>
+            <p>配置音频、倍速操控、字幕外观、在线弹幕 API 与一键截图</p>
           </div>
 
-          <div class="sub-heading">音频与缓冲</div>
+          <div class="sub-heading">音频、倍速与操控</div>
           <div class="group-box">
             <div class="setting-row">
               <div class="row-text">
@@ -562,6 +740,79 @@ onBeforeUnmount(() => {
 
             <div class="setting-row">
               <div class="row-text">
+                <div class="row-title">倍速音调校正</div>
+                <div class="row-sub">加速或减速播放时保持人声原始音调不变声</div>
+              </div>
+              <NSwitch v-model:value="settings.audioPitchCorrection" />
+            </div>
+
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">记忆上次音量与静音状态</div>
+                <div class="row-sub">自动保存退出前的音量，下次开播沿用</div>
+              </div>
+              <NSwitch v-model:value="settings.rememberVolume" />
+            </div>
+
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">默认播放倍速</div>
+                <div class="row-sub">每次开始播放新剧集时的初始速度</div>
+              </div>
+              <div class="lang-segment" role="radiogroup" aria-label="默认播放倍速">
+                <button
+                  v-for="sp in defaultSpeedOptions"
+                  :key="sp"
+                  type="button"
+                  class="lang-seg-btn"
+                  :class="{ active: Math.abs((settings.defaultSpeed || 1) - sp) < 0.05 }"
+                  @click="settings.defaultSpeed = sp"
+                >
+                  {{ sp }}x
+                </button>
+              </div>
+            </div>
+
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">快进 / 快退步长</div>
+                <div class="row-sub">按左右方向键单次跳转的秒数</div>
+              </div>
+              <div class="lang-segment" role="radiogroup" aria-label="快进快退步长">
+                <button
+                  v-for="sec in seekStepOptions"
+                  :key="sec"
+                  type="button"
+                  class="lang-seg-btn"
+                  :class="{ active: (settings.seekStepSec || 5) === sec }"
+                  @click="settings.seekStepSec = sec"
+                >
+                  {{ sec }}s
+                </button>
+              </div>
+            </div>
+
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">长按 → 临时倍速</div>
+                <div class="row-sub">播放中按住右方向键触发临时快进，松开自动恢复</div>
+              </div>
+              <div class="lang-segment" role="radiogroup" aria-label="长按临时倍速">
+                <button
+                  v-for="sp in holdSpeedOptions"
+                  :key="sp"
+                  type="button"
+                  class="lang-seg-btn"
+                  :class="{ active: Math.abs((settings.holdSpeed || 2) - sp) < 0.05 }"
+                  @click="settings.holdSpeed = sp"
+                >
+                  {{ sp }}x
+                </button>
+              </div>
+            </div>
+
+            <div class="setting-row">
+              <div class="row-text">
                 <div class="row-title">最大音量上限（%）</div>
                 <div class="row-sub">允许软件增益超过 100% 应对低音量片源</div>
               </div>
@@ -577,7 +828,7 @@ onBeforeUnmount(() => {
             </div>
           </div>
 
-          <div class="sub-heading">番剧偏好与语言</div>
+          <div class="sub-heading">番剧偏好与字幕外观</div>
           <div class="group-box">
             <div class="setting-row">
               <div class="row-text">
@@ -631,6 +882,44 @@ onBeforeUnmount(() => {
                   {{ p.label }}
                 </button>
               </div>
+            </div>
+
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">字幕缩放与垂直位置</div>
+                <div class="row-sub">调整字幕大小倍率（0.5 ~ 2.0）与距顶部百分比（100 为底部）</div>
+              </div>
+              <NSpace size="small">
+                <NInputNumber v-model:value="settings.subScale" size="small" :min="0.5" :max="2.0" :step="0.1" style="width: 96px" />
+                <NInputNumber v-model:value="settings.subPos" size="small" :min="0" :max="100" :step="5" style="width: 96px" />
+              </NSpace>
+            </div>
+
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">ASS 字幕样式覆盖</div>
+                <div class="row-sub">保留特效适合番剧特效字幕；强制统一可解决异常字号或遮挡画面</div>
+              </div>
+              <div class="lang-segment" role="radiogroup" aria-label="ASS 字幕样式覆盖">
+                <button
+                  v-for="opt in subOverrideOptions"
+                  :key="opt.id"
+                  type="button"
+                  class="lang-seg-btn"
+                  :class="{ active: (settings.subAssOverride || 'no') === opt.id }"
+                  @click="settings.subAssOverride = opt.id"
+                >
+                  {{ opt.label }}
+                </button>
+              </div>
+            </div>
+
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">字幕优先显示在黑边区域</div>
+                <div class="row-sub">宽屏电影存在上下黑边时将字幕排布到黑边内，不遮挡正片</div>
+              </div>
+              <NSwitch v-model:value="settings.subUseMargins" />
             </div>
           </div>
 
@@ -705,16 +994,57 @@ onBeforeUnmount(() => {
               </div>
             </template>
           </div>
+
+          <div class="sub-heading">一键截图（播放中按 s 键）</div>
+          <div class="group-box">
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">截图保存目录</div>
+                <div class="row-sub">留空则默认保存到系统桌面</div>
+              </div>
+              <div class="row-control wide">
+                <NInput v-model:value="settings.screenshotDir" size="small" placeholder="默认桌面" />
+                <NButton size="small" secondary @click="pickScreenshotDir">浏览</NButton>
+              </div>
+            </div>
+
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">截图格式</div>
+                <div class="row-sub">PNG 无损最清晰，WebP / JPG 体积更小</div>
+              </div>
+              <div class="lang-segment" role="radiogroup" aria-label="截图格式">
+                <button
+                  v-for="opt in screenshotFormatOptions"
+                  :key="opt.id"
+                  type="button"
+                  class="lang-seg-btn"
+                  :class="{ active: (settings.screenshotFormat || 'png') === opt.id }"
+                  @click="settings.screenshotFormat = opt.id"
+                >
+                  {{ opt.label }}
+                </button>
+              </div>
+            </div>
+
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">截图包含字幕与弹幕</div>
+                <div class="row-sub">关闭则只截取纯净视频画面（适合截壁纸）</div>
+              </div>
+              <NSwitch v-model:value="settings.screenshotIncludeSub" />
+            </div>
+          </div>
         </section>
 
         <!-- 4. 快捷键与缓存 -->
-        <section v-else class="setting-pane">
+        <section v-else-if="activeGroup === 'system'" class="setting-pane">
           <div class="pane-head">
             <h2>快捷键与缓存</h2>
-            <p>独立播放窗常用快捷键速查、本地图片缓存与数据目录管理</p>
+            <p>播放页常用快捷键速查、本地图片缓存与数据目录管理</p>
           </div>
 
-          <div class="sub-heading">独立播放窗快捷键（libmpv）</div>
+          <div class="sub-heading">播放页快捷键</div>
           <div class="group-box">
             <div v-for="sc in shortcuts" :key="sc.keys" class="setting-row compact">
               <span class="row-title">{{ sc.desc }}</span>
@@ -731,7 +1061,7 @@ onBeforeUnmount(() => {
                   当前已缓存 {{ cacheStats.fileCount }} 张图片，共占用 {{ formatFileSize(cacheStats.totalSize) || '0 B' }}
                 </div>
               </div>
-              <NButton size="small" secondary :loading="clearingCache" @click="handleClearCache">
+              <NButton size="small" secondary :loading="clearingCache" @click="confirmClearCache">
                 <template #icon>
                   <NIcon><TrashOutline /></NIcon>
                 </template>
@@ -763,6 +1093,71 @@ onBeforeUnmount(() => {
                 </template>
                 打开日志
               </NButton>
+            </div>
+          </div>
+        </section>
+
+        <!-- 5. 关于 -->
+        <section v-else class="setting-pane">
+          <div class="about-hero">
+            <div class="about-app-icon">
+              <img src="/favicon.svg" alt="AniKino" draggable="false" />
+            </div>
+            <div class="about-title-row">
+              <h2>AniKino</h2>
+              <span class="about-version-pill">v{{ appVersion }}</span>
+            </div>
+            <p class="about-tagline">多源影院级桌面媒体库与播放器</p>
+          </div>
+
+          <div class="sub-heading">运行环境</div>
+          <div class="group-box">
+            <div class="setting-row compact">
+              <span class="row-title">应用版本</span>
+              <span class="about-val">v{{ appVersion }}</span>
+            </div>
+            <div class="setting-row compact">
+              <span class="row-title">内置播放内核</span>
+              <span class="about-val">
+                {{ status?.libmpvReady ? status.libmpvVersion || 'libmpv 已就绪' : '未下载' }}
+              </span>
+            </div>
+            <div class="setting-row compact">
+              <span class="row-title">超分着色器</span>
+              <span class="about-val">
+                {{ status?.shadersReady ? `Anime4K · ${status.shaderCount} 个 GLSL` : '未安装' }}
+              </span>
+            </div>
+            <div class="setting-row compact">
+              <span class="row-title">支持播放源</span>
+              <span class="about-val">Emby · Jellyfin · 本地刮削目录</span>
+            </div>
+          </div>
+
+          <div class="sub-heading">致谢与诊断</div>
+          <div class="group-box">
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">核心开源技术</div>
+                <div class="row-sub">libmpv · Anime4K · MyGo · Vue 3 · Naive UI</div>
+              </div>
+              <NButton size="small" secondary @click="handleCopyAppInfo">
+                <template #icon>
+                  <NIcon><CopyOutline /></NIcon>
+                </template>
+                复制环境信息
+              </NButton>
+            </div>
+
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">本地配置与日志目录</div>
+                <div class="row-sub">快速定位应用数据、凭据与运行日志</div>
+              </div>
+              <NSpace size="small">
+                <NButton size="small" secondary @click="App.openDataDirectory()">数据目录</NButton>
+                <NButton size="small" secondary @click="App.openLogDirectory()">日志目录</NButton>
+              </NSpace>
             </div>
           </div>
         </section>
@@ -1202,5 +1597,119 @@ onBeforeUnmount(() => {
   background: var(--bg-nav-hover);
   border: 1px solid var(--border-subtle);
   flex-shrink: 0;
+}
+
+.about-hero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  padding: 28px 20px 24px;
+  margin-bottom: 18px;
+  border-radius: 16px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+}
+
+.about-app-icon {
+  width: 76px;
+  height: 76px;
+  border-radius: 20px;
+  background: linear-gradient(180deg, #6366f1 0%, #4338ca 100%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 10px 26px rgba(79, 70, 229, 0.32);
+  margin-bottom: 14px;
+}
+
+.about-app-icon img {
+  width: 60px;
+  height: 60px;
+  display: block;
+}
+
+.about-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.about-title-row h2 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--ink-primary);
+}
+
+.about-version-pill {
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+}
+
+.about-tagline {
+  margin: 6px 0 0;
+  font-size: 13px;
+  color: var(--ink-muted);
+}
+
+.about-val {
+  font-size: 12.5px;
+  color: var(--ink-secondary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+.sub-heading-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 18px 0 8px;
+}
+
+.reset-link-btn {
+  border: none;
+  background: transparent;
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 2px 6px;
+  border-radius: 6px;
+}
+
+.reset-link-btn:hover {
+  background: var(--accent-soft);
+}
+
+.color-slider-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px 24px;
+  padding: 16px 18px;
+}
+
+.color-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.color-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12.5px;
+  color: var(--ink-secondary);
+}
+
+.color-val {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  color: var(--ink-primary);
 }
 </style>

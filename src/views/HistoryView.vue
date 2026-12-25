@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { NButton, NIcon, NPopconfirm, NProgress, NTag, useMessage } from 'naive-ui'
+import { NButton, NIcon, NProgress, NTag, useDialog, useMessage } from 'naive-ui'
 import { PlayOutline, TrashOutline } from '@vicons/ionicons5'
 import { App, type ContinueWatchingItem } from '../mygo'
 
@@ -14,6 +14,7 @@ const emit = defineEmits<{
 }>()
 
 const message = useMessage()
+const dialog = useDialog()
 
 function formatDuration(sec: number): string {
   if (!sec || sec <= 0) return '00:00'
@@ -27,6 +28,16 @@ async function handleRemove(id: string) {
   await App.deleteWatchHistory(id)
   message.success('已移除记录')
   emit('updated')
+}
+
+function confirmClearAll() {
+  dialog.warning({
+    title: '清空观看记录',
+    content: '确定清空全部本机观看记录？此操作仅清理本机记录，不会影响 Emby / Jellyfin 服务端进度。',
+    positiveText: '清空',
+    negativeText: '取消',
+    onPositiveClick: () => handleClearAll(),
+  })
 }
 
 async function handleClearAll() {
@@ -43,17 +54,12 @@ async function handleClearAll() {
         <h2>观看记录</h2>
         <p>本机播放产生的观影记录，清理仅影响本机，不会改动服务端进度</p>
       </div>
-      <NPopconfirm v-if="records.length > 0" @positive-click="handleClearAll">
-        <template #trigger>
-          <NButton secondary type="error" round size="small">
-            <template #icon>
-              <NIcon><TrashOutline /></NIcon>
-            </template>
-            清空记录
-          </NButton>
+      <NButton v-if="records.length > 0" secondary type="error" round size="small" @click="confirmClearAll">
+        <template #icon>
+          <NIcon><TrashOutline /></NIcon>
         </template>
-        确定清空全部本机观看记录？（不会影响 Emby / Jellyfin 服务端进度）
-      </NPopconfirm>
+        清空记录
+      </NButton>
     </div>
 
     <div v-if="records.length === 0" class="empty-tip">

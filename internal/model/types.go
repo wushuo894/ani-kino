@@ -157,65 +157,125 @@ type WatchHistoryItem struct {
 
 // AppSettings 全局应用与播放器设置。
 type AppSettings struct {
-	Theme              string `json:"theme"`              // system | dark | light
-	QualityPreset      string `json:"qualityPreset"`      // 兼容旧版字段（已拆分为独立画质开关）
-	Anime4KMode        string `json:"anime4kMode"`        // off | fast | hq
-	Deband             bool   `json:"deband"`             // 去色带（修复暗部断层）
-	HDRToneMapping     bool   `json:"hdrToneMapping"`     // HDR 动态色调映射优化
-	HighQualityScale   bool   `json:"highQualityScale"`   // 高质量缩放（ewa_lanczossharp）
-	HardwareDecode     bool   `json:"hardwareDecode"`     // 硬件解码（auto-safe / no）
-	LibmpvPath         string `json:"libmpvPath"`         // 自定义或自动下载的 libmpv 路径
-	AudioNormalize     bool   `json:"audioNormalize"`     // 多声道混音标准化
-	AudioPassthrough   bool   `json:"audioPassthrough"`   // 源码直通（TrueHD/DTS/AC3）
-	MaxVolume          int    `json:"maxVolume"`          // 最大音量上限（默认 150）
-	DemuxerCacheMB     int    `json:"demuxerCacheMb"`     // 高码率缓冲（MB）
-	PreferAudioLang    string `json:"preferAudioLang"`    // 首选音轨语言（默认 jpn,ja）
-	PreferSubtitleLang string `json:"preferSubtitleLang"` // 首选字幕语言（默认 zho,chi,chs,sc）
-	AutoPlayNext       bool   `json:"autoPlayNext"`       // 播完自动连播下一集
-	SkipIntroEnabled   bool   `json:"skipIntroEnabled"`   // 自动/提示跳过 OP/ED
-	DanmakuEnabled     bool   `json:"danmakuEnabled"`     // 是否启用弹幕叠加
-	DanmakuAPIEnabled  bool   `json:"danmakuApiEnabled"`  // 是否启用在线弹幕 API
-	DanmakuAPIURL      string `json:"danmakuApiUrl"`      // 在线弹幕 API 基础地址（兼容弹弹Play / 自建 danmaku-api）
-	DanmakuAPIKey      string `json:"danmakuApiKey"`      // 在线弹幕 API 密钥 / Token（可选）
-	DanmakuOpacity     int    `json:"danmakuOpacity"`     // 弹幕不透明度（20-100）
-	DanmakuFontSize    int    `json:"danmakuFontSize"`    // 弹幕字号（24-60）
-	DownloadProxy      string `json:"downloadProxy"`      // 内核与着色器下载代理
+	Theme                string  `json:"theme"`                // system | dark | light
+	QualityPreset        string  `json:"qualityPreset"`        // 兼容旧版字段（已拆分为独立画质开关）
+	Anime4KMode          string  `json:"anime4kMode"`          // off | fast | hq
+	Deband               bool    `json:"deband"`               // 去色带（修复暗部断层）
+	HDRToneMapping       bool    `json:"hdrToneMapping"`       // HDR 动态色调映射优化
+	HighQualityScale     bool    `json:"highQualityScale"`     // 高质量缩放（ewa_lanczossharp）
+	HardwareDecode       bool    `json:"hardwareDecode"`       // 兼容旧版布尔字段
+	HwdecMode            string  `json:"hwdecMode"`            // auto-safe | auto-copy | no
+	Interpolation        bool    `json:"interpolation"`        // 补帧平滑 / 防抖动（display-resample + oversample）
+	ICCProfileAuto       bool    `json:"iccProfileAuto"`       // ICC 广色域自动色彩管理
+	AspectMode           string  `json:"aspectMode"`           // auto | fill | stretch
+	VideoBrightness      int     `json:"videoBrightness"`      // 画面亮度微调（-50..50）
+	VideoContrast        int     `json:"videoContrast"`        // 画面对比度微调（-50..50）
+	VideoSaturation      int     `json:"videoSaturation"`      // 画面饱和度微调（-50..50）
+	VideoGamma           int     `json:"videoGamma"`           // 画面伽马微调（-50..50）
+	LibmpvPath           string  `json:"libmpvPath"`           // 自定义或自动下载的 libmpv 路径
+	AudioNormalize       bool    `json:"audioNormalize"`       // 多声道混音标准化
+	AudioPassthrough     bool    `json:"audioPassthrough"`     // 源码直通（TrueHD/DTS/AC3）
+	AudioPitchCorrection bool    `json:"audioPitchCorrection"` // 倍速播放保持原声调不变声
+	MaxVolume            int     `json:"maxVolume"`            // 最大音量上限（默认 150）
+	RememberVolume       bool    `json:"rememberVolume"`       // 记忆上次退出时的音量与静音状态
+	LastVolume           int     `json:"lastVolume"`           // 上次记忆音量（0..MaxVolume）
+	LastMuted            bool    `json:"lastMuted"`            // 上次记忆静音状态
+	DefaultSpeed         float64 `json:"defaultSpeed"`         // 默认播放倍速（0.5..2.0）
+	SeekStepSec          int     `json:"seekStepSec"`          // 方向键快进/快退步长（秒）
+	HoldSpeed            float64 `json:"holdSpeed"`            // 长按右方向键临时倍速（2.0 / 2.5 / 3.0）
+	DemuxerCacheMB       int     `json:"demuxerCacheMb"`       // 高码率缓冲（MB）
+	PreferAudioLang      string  `json:"preferAudioLang"`      // 首选音轨语言（默认 jpn,ja）
+	PreferSubtitleLang   string  `json:"preferSubtitleLang"`   // 首选字幕语言（默认 chs,sc...）
+	SubScale             float64 `json:"subScale"`             // 字幕缩放倍率（0.5..2.0）
+	SubPos               int     `json:"subPos"`               // 字幕垂直位置（0..100，默认 100 底部）
+	SubASSOverride       string  `json:"subAssOverride"`       // no | yes | force
+	SubUseMargins        bool    `json:"subUseMargins"`        // 字幕优先显示在黑边区域
+	AutoPlayNext         bool    `json:"autoPlayNext"`         // 播完自动连播下一集
+	SkipIntroEnabled     bool    `json:"skipIntroEnabled"`     // 自动/提示跳过 OP/ED
+	DanmakuEnabled       bool    `json:"danmakuEnabled"`       // 是否启用弹幕叠加
+	DanmakuAPIEnabled    bool    `json:"danmakuApiEnabled"`    // 是否启用在线弹幕 API
+	DanmakuAPIURL        string  `json:"danmakuApiUrl"`        // 在线弹幕 API 基础地址（兼容弹弹Play / 自建 danmaku-api）
+	DanmakuAPIKey        string  `json:"danmakuApiKey"`        // 在线弹幕 API 密钥 / Token（可选）
+	DanmakuOpacity       int     `json:"danmakuOpacity"`       // 弹幕不透明度（20-100）
+	DanmakuFontSize      int     `json:"danmakuFontSize"`      // 弹幕字号（24-60）
+	ScreenshotDir        string  `json:"screenshotDir"`        // 截图保存目录（留空默认桌面）
+	ScreenshotFormat     string  `json:"screenshotFormat"`     // png | webp | jpg
+	ScreenshotIncludeSub bool    `json:"screenshotIncludeSub"` // 截图是否包含字幕与弹幕
+	DownloadProxy        string  `json:"downloadProxy"`        // 内核与着色器下载代理
 }
 
 // DefaultSettings 返回默认应用设置。
 func DefaultSettings() AppSettings {
 	return AppSettings{
-		Theme:              "system",
-		QualityPreset:      "anime4k",
-		Anime4KMode:        "fast",
-		Deband:             true,
-		HDRToneMapping:     true,
-		HighQualityScale:   true,
-		HardwareDecode:     true,
-		AudioNormalize:     true,
-		AudioPassthrough:   false,
-		MaxVolume:          150,
-		DemuxerCacheMB:     256,
-		PreferAudioLang:    "jpn,ja,jp",
-		PreferSubtitleLang: "chs,sc,zh-hans,zho,chi,zh",
-		AutoPlayNext:       true,
-		SkipIntroEnabled:   true,
-		DanmakuEnabled:     true,
-		DanmakuAPIEnabled:  false,
-		DanmakuAPIURL:      "",
-		DanmakuAPIKey:      "",
-		DanmakuOpacity:     80,
-		DanmakuFontSize:    38,
+		Theme:                "system",
+		QualityPreset:        "anime4k",
+		Anime4KMode:          "fast",
+		Deband:               true,
+		HDRToneMapping:       true,
+		HighQualityScale:     true,
+		HardwareDecode:       true,
+		HwdecMode:            "auto-safe",
+		Interpolation:        false,
+		ICCProfileAuto:       true,
+		AspectMode:           "auto",
+		VideoBrightness:      0,
+		VideoContrast:        0,
+		VideoSaturation:      0,
+		VideoGamma:           0,
+		AudioNormalize:       true,
+		AudioPassthrough:     false,
+		AudioPitchCorrection: true,
+		MaxVolume:            150,
+		RememberVolume:       true,
+		LastVolume:           100,
+		LastMuted:            false,
+		DefaultSpeed:         1.0,
+		SeekStepSec:          5,
+		HoldSpeed:            2.0,
+		DemuxerCacheMB:       256,
+		PreferAudioLang:      "jpn,ja,jp",
+		PreferSubtitleLang:   "chs,sc,zh-hans,zho,chi,zh",
+		SubScale:             1.0,
+		SubPos:               100,
+		SubASSOverride:       "no",
+		SubUseMargins:        true,
+		AutoPlayNext:         true,
+		SkipIntroEnabled:     true,
+		DanmakuEnabled:       true,
+		DanmakuAPIEnabled:    false,
+		DanmakuAPIURL:        "",
+		DanmakuAPIKey:        "",
+		DanmakuOpacity:       80,
+		DanmakuFontSize:      38,
+		ScreenshotDir:        "",
+		ScreenshotFormat:     "png",
+		ScreenshotIncludeSub: true,
 	}
 }
 
-// VideoQualityOptions 播放画质与解码独立开关组。
+// VideoQualityOptions 播放画质、色彩与解码独立开关组（支持播放中实时热切换）。
 type VideoQualityOptions struct {
 	Anime4KMode      string `json:"anime4kMode"`      // off | fast | hq
 	Deband           bool   `json:"deband"`           // 去色带
 	HDRToneMapping   bool   `json:"hdrToneMapping"`   // HDR 动态色调映射
 	HighQualityScale bool   `json:"highQualityScale"` // 高质量缩放
-	HardwareDecode   bool   `json:"hardwareDecode"`   // 硬件解码
+	HardwareDecode   bool   `json:"hardwareDecode"`   // 兼容旧字段
+	HwdecMode        string `json:"hwdecMode"`        // auto-safe | auto-copy | no
+	Interpolation    bool   `json:"interpolation"`    // 补帧平滑
+	ICCProfileAuto   bool   `json:"iccProfileAuto"`   // ICC 自动校色
+	AspectMode       string `json:"aspectMode"`       // auto | fill | stretch
+	VideoBrightness  int    `json:"videoBrightness"`  // -50..50
+	VideoContrast    int    `json:"videoContrast"`    // -50..50
+	VideoSaturation  int    `json:"videoSaturation"`  // -50..50
+	VideoGamma       int    `json:"videoGamma"`       // -50..50
+}
+
+// SubtitleStyleOptions 字幕外观与排布实时参数。
+type SubtitleStyleOptions struct {
+	SubScale       float64 `json:"subScale"`       // 0.5..2.0
+	SubPos         int     `json:"subPos"`         // 0..100
+	SubASSOverride string  `json:"subAssOverride"` // no | yes | force
+	SubUseMargins  bool    `json:"subUseMargins"`  // 优先黑边
 }
 
 // PlayerPreset 画质与超分预设描述。
@@ -307,6 +367,21 @@ type PlayerPlaybackState struct {
 	HDRToneMapping   bool            `json:"hdrToneMapping"`
 	HighQualityScale bool            `json:"highQualityScale"`
 	HardwareDecode   bool            `json:"hardwareDecode"`
+	HwdecMode        string          `json:"hwdecMode"`
+	Interpolation    bool            `json:"interpolation"`
+	ICCProfileAuto   bool            `json:"iccProfileAuto"`
+	AspectMode       string          `json:"aspectMode"`
+	VideoBrightness  int             `json:"videoBrightness"`
+	VideoContrast    int             `json:"videoContrast"`
+	VideoSaturation  int             `json:"videoSaturation"`
+	VideoGamma       int             `json:"videoGamma"`
+	SubScale         float64         `json:"subScale"`
+	SubPos           int             `json:"subPos"`
+	SubASSOverride   string          `json:"subAssOverride"`
+	SubUseMargins    bool            `json:"subUseMargins"`
+	SecondarySubID   int             `json:"secondarySubId"`
+	SeekStepSec      int             `json:"seekStepSec"`
+	HoldSpeed        float64         `json:"holdSpeed"`
 	DanmakuLoaded    bool            `json:"danmakuLoaded"`
 	DanmakuVisible   bool            `json:"danmakuVisible"`
 	DanmakuCount     int             `json:"danmakuCount"`

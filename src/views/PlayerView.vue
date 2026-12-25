@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { NDropdown, NIcon, NPopover, NSlider, NSwitch, useMessage } from 'naive-ui'
 import {
   ArrowBackOutline,
+  CameraOutline,
   ChatbubbleEllipsesOutline,
   CheckmarkOutline,
   CloseOutline,
@@ -63,6 +64,21 @@ const state = ref<PlayerPlaybackState>({
   hdrToneMapping: true,
   highQualityScale: true,
   hardwareDecode: true,
+  hwdecMode: 'auto-safe',
+  interpolation: false,
+  iccProfileAuto: true,
+  aspectMode: 'auto',
+  videoBrightness: 0,
+  videoContrast: 0,
+  videoSaturation: 0,
+  videoGamma: 0,
+  subScale: 1.0,
+  subPos: 100,
+  subAssOverride: 'no',
+  subUseMargins: true,
+  secondarySubId: 0,
+  seekStepSec: 5,
+  holdSpeed: 2.0,
   danmakuLoaded: false,
   danmakuVisible: false,
   danmakuCount: 0,
@@ -85,9 +101,14 @@ const state = ref<PlayerPlaybackState>({
 const uiVisible = ref(true)
 const showStats = ref(false)
 const showQualityPanel = ref(false)
+const showSubPanel = ref(false)
 const showEpisodeDrawer = ref(false)
 const hoveringControls = ref(false)
 const toastText = ref('')
+const holdingSpeed = ref(false)
+let speedBeforeHold = 1.0
+let rightHoldTimer: ReturnType<typeof setTimeout> | null = null
+let rightHoldTriggered = false
 let toastTimer: ReturnType<typeof setTimeout> | null = null
 let hideTimer: ReturnType<typeof setTimeout> | null = null
 let pollTimer: ReturnType<typeof setInterval> | null = null
@@ -168,6 +189,24 @@ const anime4kOptions = [
   { id: 'off', label: '关闭' },
   { id: 'fast', label: '轻量' },
   { id: 'hq', label: '高清' },
+]
+
+const hwdecOptions = [
+  { id: 'auto-safe', label: '安全' },
+  { id: 'auto-copy', label: '拷贝' },
+  { id: 'no', label: '软解' },
+]
+
+const aspectOptions = [
+  { id: 'auto', label: '原比例' },
+  { id: 'fill', label: '铺满' },
+  { id: 'stretch', label: '拉伸' },
+]
+
+const subOverrideOptions = [
+  { id: 'no', label: '保留' },
+  { id: 'yes', label: '温和' },
+  { id: 'force', label: '强制' },
 ]
 
 const qualitySummaryLabel = computed(() => {
@@ -272,24 +311,73 @@ async function applyVideoOptionPatch(
     deband: boolean
     hdrToneMapping: boolean
     highQualityScale: boolean
-    hardwareDecode: boolean
+    hwdecMode: string
+    interpolation: boolean
+    iccProfileAuto: boolean
+    aspectMode: string
+    videoBrightness: number
+    videoContrast: number
+    videoSaturation: number
+    videoGamma: number
   }>,
-  toastMsg: string,
+  toastMsg?: string,
 ) {
+  const hwMode = patch.hwdecMode ?? state.value.hwdecMode ?? (state.value.hardwareDecode ? 'auto-safe' : 'no')
   const next = {
     anime4kMode: patch.anime4kMode ?? state.value.anime4kMode ?? 'off',
     deband: patch.deband ?? state.value.deband,
     hdrToneMapping: patch.hdrToneMapping ?? state.value.hdrToneMapping,
     highQualityScale: patch.highQualityScale ?? state.value.highQualityScale,
-    hardwareDecode: patch.hardwareDecode ?? state.value.hardwareDecode,
+    hardwareDecode: hwMode !== 'no',
+    hwdecMode: hwMode,
+    interpolation: patch.interpolation ?? state.value.interpolation,
+    iccProfileAuto: patch.iccProfileAuto ?? state.value.iccProfileAuto,
+    aspectMode: patch.aspectMode ?? state.value.aspectMode ?? 'auto',
+    videoBrightness: patch.videoBrightness ?? state.value.videoBrightness ?? 0,
+    videoContrast: patch.videoContrast ?? state.value.videoContrast ?? 0,
+    videoSaturation: patch.videoSaturation ?? state.value.videoSaturation ?? 0,
+    videoGamma: patch.videoGamma ?? state.value.videoGamma ?? 0,
   }
-  state.value.anime4kMode = next.anime4kMode
-  state.value.deband = next.deband
-  state.value.hdrToneMapping = next.hdrToneMapping
-  state.value.highQualityScale = next.highQualityScale
-  state.value.hardwareDecode = next.hardwareDecode
+  Object.assign(state.value, next)
   await Backend.playerSetVideoOptions(next).catch(() => {})
-  showToast(toastMsg, 1200)
+  if (toastMsg) showToast(toastMsg, 1200)
+}
+
+async function applySubStylePatch(
+  patch: Partial<{
+    subScale: number
+    subPos: number
+    subAssOverride: string
+    subUseMargins: boolean
+  }>,
+  toastMsg?: string,
+) {
+  const next = {
+    subScale: patch.subScale ?? state.value.subScale ?? 1.0,
+    subPos: patch.subPos ?? state.value.subPos ?? 100,
+    subAssOverride: patch.subAssOverride ?? state.value.subAssOverride ?? 'no',
+    subUseMargins: patch.subUseMargins ?? state.value.subUseMargins ?? true,
+  }
+  Object.assign(state.value, next)
+  await Backend.playerSetSubtitleStyle(next).catch(() => {})
+  if (toastMsg) showToast(toastMsg, 1200)
+}
+
+async function handleSelectSecondarySub(trackId: number) {
+  await Backend.playerSetSecondarySubtitleTrack(trackId).catch(() => {})
+  state.value.secondarySubId = trackId
+  if (trackId > 0) state.value.danmakuVisible = false
+  showToast(trackId === 0 ? '已关闭副字幕' : '已开启双语副字幕', 1200)
+}
+
+async function handleScreenshot() {
+  try {
+    const savedPath = await Backend.playerScreenshot()
+    const name = savedPath.split(/[/\\]/).pop() || savedPath
+    showToast(`截图已保存：${name}`, 2000)
+  } catch (err: any) {
+    showToast(err?.message || '截图失败', 1600)
+  }
 }
 
 async function handleSelectSpeed(key: string) {
@@ -419,18 +507,30 @@ function handleKeydown(e: KeyboardEvent) {
       e.preventDefault()
       handleTogglePause()
       break
-    case 'ArrowLeft':
+    case 'ArrowLeft': {
       e.preventDefault()
       wakeUI()
-      Backend.playerSeekRelative(-5).catch(() => {})
-      showToast('快退 5 秒', 1000)
+      const step = state.value.seekStepSec || 5
+      Backend.playerSeekRelative(-step).catch(() => {})
+      showToast(`快退 ${step} 秒`, 1000)
       break
-    case 'ArrowRight':
+    }
+    case 'ArrowRight': {
       e.preventDefault()
       wakeUI()
-      Backend.playerSeekRelative(5).catch(() => {})
-      showToast('快进 5 秒', 1000)
+      if (e.repeat) break
+      rightHoldTriggered = false
+      if (rightHoldTimer) clearTimeout(rightHoldTimer)
+      rightHoldTimer = setTimeout(() => {
+        rightHoldTriggered = true
+        speedBeforeHold = state.value.speed || 1.0
+        const target = state.value.holdSpeed || 2.0
+        holdingSpeed.value = true
+        Backend.playerSetSpeed(target).catch(() => {})
+        showToast(`临时倍速 ${target}x`, 60000)
+      }, 260)
       break
+    }
     case 'ArrowUp':
       e.preventDefault()
       handleVolumeChange(Math.min(150, state.value.volume + 5))
@@ -456,6 +556,11 @@ function handleKeydown(e: KeyboardEvent) {
       e.preventDefault()
       handleToggleDanmaku()
       break
+    case 's':
+    case 'S':
+      e.preventDefault()
+      handleScreenshot()
+      break
     case 'Tab':
       if (state.value.skipKind) {
         e.preventDefault()
@@ -478,12 +583,33 @@ function handleKeydown(e: KeyboardEvent) {
       e.preventDefault()
       if (showQualityPanel.value) {
         showQualityPanel.value = false
+      } else if (showSubPanel.value) {
+        showSubPanel.value = false
       } else if (showEpisodeDrawer.value) {
         showEpisodeDrawer.value = false
       } else {
         handleClose()
       }
       break
+  }
+}
+
+function handleKeyup(e: KeyboardEvent) {
+  if (e.key !== 'ArrowRight') return
+  if (rightHoldTimer) {
+    clearTimeout(rightHoldTimer)
+    rightHoldTimer = null
+  }
+  if (rightHoldTriggered) {
+    rightHoldTriggered = false
+    holdingSpeed.value = false
+    Backend.playerSetSpeed(speedBeforeHold).catch(() => {})
+    state.value.speed = speedBeforeHold
+    showToast(`恢复 ${speedBeforeHold}x`, 800)
+  } else {
+    const step = state.value.seekStepSec || 5
+    Backend.playerSeekRelative(step).catch(() => {})
+    showToast(`快进 ${step} 秒`, 1000)
   }
 }
 
@@ -497,6 +623,7 @@ watch(
 onMounted(() => {
   wakeUI()
   window.addEventListener('keydown', handleKeydown)
+  window.addEventListener('keyup', handleKeyup)
   pollTimer = setInterval(pollState, 500)
   // 首次延迟 350ms 待视频流初始化后立即拉一次
   setTimeout(() => {
@@ -508,8 +635,10 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', handleKeydown)
+  window.removeEventListener('keyup', handleKeyup)
   window.removeEventListener('mousemove', onSeekDragMove)
   window.removeEventListener('mouseup', onSeekDragUp)
+  if (rightHoldTimer) clearTimeout(rightHoldTimer)
   if (pollTimer) clearInterval(pollTimer)
   if (hideTimer) clearTimeout(hideTimer)
   if (toastTimer) clearTimeout(toastTimer)
@@ -602,7 +731,7 @@ onBeforeUnmount(() => {
     <!-- 底部毛玻璃现代影院控制栏 -->
     <footer
       class="player-bottom-bar"
-      :class="{ visible: uiVisible || state.paused || showEpisodeDrawer || showQualityPanel }"
+      :class="{ visible: uiVisible || state.paused || showEpisodeDrawer || showQualityPanel || showSubPanel }"
       @mouseenter="hoveringControls = true"
       @mouseleave="hoveringControls = false"
     >
@@ -759,12 +888,83 @@ onBeforeUnmount(() => {
               </div>
 
               <div class="qp-row">
-                <span class="qp-label">硬件解码</span>
+                <span class="qp-label">补帧平滑</span>
                 <NSwitch
                   size="small"
-                  :value="state.hardwareDecode"
-                  @update:value="(v: boolean) => applyVideoOptionPatch({ hardwareDecode: v }, v ? '已切换硬件解码' : '已切换软件解码')"
+                  :value="state.interpolation"
+                  @update:value="(v: boolean) => applyVideoOptionPatch({ interpolation: v }, v ? '已开启补帧平滑' : '已关闭补帧平滑')"
                 />
+              </div>
+
+              <div class="qp-row">
+                <span class="qp-label">ICC 自动校色</span>
+                <NSwitch
+                  size="small"
+                  :value="state.iccProfileAuto"
+                  @update:value="(v: boolean) => applyVideoOptionPatch({ iccProfileAuto: v }, v ? '已开启 ICC 校色' : '已关闭 ICC 校色')"
+                />
+              </div>
+
+              <div class="qp-row col">
+                <span class="qp-label">硬件解码</span>
+                <div class="qp-segment">
+                  <button
+                    v-for="opt in hwdecOptions"
+                    :key="opt.id"
+                    type="button"
+                    class="qp-seg-btn"
+                    :class="{ active: (state.hwdecMode || 'auto-safe') === opt.id }"
+                    @click="applyVideoOptionPatch({ hwdecMode: opt.id }, `硬件解码：${opt.label}`)"
+                  >
+                    {{ opt.label }}
+                  </button>
+                </div>
+              </div>
+
+              <div class="qp-row col">
+                <span class="qp-label">画面填充</span>
+                <div class="qp-segment">
+                  <button
+                    v-for="opt in aspectOptions"
+                    :key="opt.id"
+                    type="button"
+                    class="qp-seg-btn"
+                    :class="{ active: (state.aspectMode || 'auto') === opt.id }"
+                    @click="applyVideoOptionPatch({ aspectMode: opt.id }, `画面填充：${opt.label}`)"
+                  >
+                    {{ opt.label }}
+                  </button>
+                </div>
+              </div>
+
+              <div class="qp-divider" />
+
+              <div class="qp-row">
+                <span class="qp-label">色彩微调</span>
+                <button
+                  v-if="state.videoBrightness || state.videoContrast || state.videoSaturation || state.videoGamma"
+                  type="button"
+                  class="qp-reset-btn"
+                  @click="applyVideoOptionPatch({ videoBrightness: 0, videoContrast: 0, videoSaturation: 0, videoGamma: 0 }, '已重置画面色彩')"
+                >
+                  重置
+                </button>
+              </div>
+              <div class="qp-slider-row">
+                <span>亮度 {{ state.videoBrightness }}</span>
+                <NSlider :value="state.videoBrightness" :min="-50" :max="50" :step="1" :tooltip="false" @update:value="(v: number) => applyVideoOptionPatch({ videoBrightness: v })" />
+              </div>
+              <div class="qp-slider-row">
+                <span>对比 {{ state.videoContrast }}</span>
+                <NSlider :value="state.videoContrast" :min="-50" :max="50" :step="1" :tooltip="false" @update:value="(v: number) => applyVideoOptionPatch({ videoContrast: v })" />
+              </div>
+              <div class="qp-slider-row">
+                <span>饱和 {{ state.videoSaturation }}</span>
+                <NSlider :value="state.videoSaturation" :min="-50" :max="50" :step="1" :tooltip="false" @update:value="(v: number) => applyVideoOptionPatch({ videoSaturation: v })" />
+              </div>
+              <div class="qp-slider-row">
+                <span>伽马 {{ state.videoGamma }}</span>
+                <NSlider :value="state.videoGamma" :min="-50" :max="50" :step="1" :tooltip="false" @update:value="(v: number) => applyVideoOptionPatch({ videoGamma: v })" />
               </div>
             </div>
           </NPopover>
@@ -783,12 +983,111 @@ onBeforeUnmount(() => {
             </button>
           </NDropdown>
 
-          <NDropdown trigger="click" placement="top" :options="subOptions" @select="handleSelectSub">
-            <button type="button" class="ctrl-pill-btn">
-              <NIcon :size="14"><TextOutline /></NIcon>
-              <span>字幕</span>
-            </button>
-          </NDropdown>
+          <NPopover
+            v-model:show="showSubPanel"
+            trigger="click"
+            placement="top-end"
+            raw
+            :show-arrow="false"
+          >
+            <template #trigger>
+              <button type="button" class="ctrl-pill-btn">
+                <NIcon :size="14"><TextOutline /></NIcon>
+                <span>字幕</span>
+              </button>
+            </template>
+
+            <div class="quality-popover sub-popover">
+              <div class="qp-head">主字幕</div>
+              <div class="qp-track-list">
+                <button
+                  type="button"
+                  class="qp-track-btn"
+                  :class="{ active: !subTracks.some((t) => t.selected) }"
+                  @click="handleSelectSub('0')"
+                >
+                  <span>关闭主字幕</span>
+                </button>
+                <button
+                  v-for="t in subTracks"
+                  :key="'pri-' + t.id"
+                  type="button"
+                  class="qp-track-btn"
+                  :class="{ active: t.selected }"
+                  @click="handleSelectSub(String(t.id))"
+                >
+                  <span>{{ t.title || t.lang || '字幕 ' + t.id }}{{ t.external ? ' · 外挂' : '' }}</span>
+                </button>
+              </div>
+
+              <template v-if="subTracks.length > 1">
+                <div class="qp-divider" />
+                <div class="qp-head">双语副字幕</div>
+                <div class="qp-track-list">
+                  <button
+                    type="button"
+                    class="qp-track-btn"
+                    :class="{ active: !state.secondarySubId }"
+                    @click="handleSelectSecondarySub(0)"
+                  >
+                    <span>关闭副字幕</span>
+                  </button>
+                  <button
+                    v-for="t in subTracks"
+                    :key="'sec-' + t.id"
+                    type="button"
+                    class="qp-track-btn"
+                    :class="{ active: state.secondarySubId === t.id }"
+                    @click="handleSelectSecondarySub(t.id)"
+                  >
+                    <span>{{ t.title || t.lang || '字幕 ' + t.id }}</span>
+                  </button>
+                </div>
+              </template>
+
+              <div class="qp-divider" />
+              <div class="qp-slider-row">
+                <span>字号 {{ state.subScale.toFixed(1) }}x</span>
+                <NSlider :value="state.subScale" :min="0.5" :max="2.0" :step="0.1" :tooltip="false" @update:value="(v: number) => applySubStylePatch({ subScale: v })" />
+              </div>
+              <div class="qp-slider-row">
+                <span>位置 {{ state.subPos }}%</span>
+                <NSlider :value="state.subPos" :min="0" :max="100" :step="5" :tooltip="false" @update:value="(v: number) => applySubStylePatch({ subPos: v })" />
+              </div>
+              <div class="qp-row col">
+                <span class="qp-label">ASS 样式覆盖</span>
+                <div class="qp-segment">
+                  <button
+                    v-for="opt in subOverrideOptions"
+                    :key="opt.id"
+                    type="button"
+                    class="qp-seg-btn"
+                    :class="{ active: (state.subAssOverride || 'no') === opt.id }"
+                    @click="applySubStylePatch({ subAssOverride: opt.id }, `ASS 覆盖：${opt.label}`)"
+                  >
+                    {{ opt.label }}
+                  </button>
+                </div>
+              </div>
+              <div class="qp-row">
+                <span class="qp-label">优先黑边显示</span>
+                <NSwitch
+                  size="small"
+                  :value="state.subUseMargins"
+                  @update:value="(v: boolean) => applySubStylePatch({ subUseMargins: v }, v ? '字幕优先显示在黑边' : '字幕显示在画面内')"
+                />
+              </div>
+            </div>
+          </NPopover>
+
+          <button
+            type="button"
+            class="ctrl-icon-btn"
+            title="一键截图 (s)"
+            @click="handleScreenshot"
+          >
+            <NIcon :size="16"><CameraOutline /></NIcon>
+          </button>
 
           <button
             v-if="state.danmakuLoaded"
@@ -1435,6 +1734,79 @@ onBeforeUnmount(() => {
 
 .qp-seg-btn.active {
   background: #4f46e5;
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.quality-popover {
+  max-height: 74vh;
+  overflow-y: auto;
+}
+
+.sub-popover {
+  width: 268px;
+}
+
+.qp-divider {
+  height: 1px;
+  background: rgba(255, 255, 255, 0.08);
+  margin: 2px 0;
+}
+
+.qp-reset-btn {
+  border: none;
+  background: transparent;
+  color: #818cf8;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 2px 6px;
+  border-radius: 5px;
+}
+
+.qp-reset-btn:hover {
+  background: rgba(129, 140, 248, 0.16);
+}
+
+.qp-slider-row {
+  display: grid;
+  grid-template-columns: 64px 1fr;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.5px;
+  color: #cbd5e1;
+}
+
+.qp-track-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  max-height: 120px;
+  overflow-y: auto;
+}
+
+.qp-track-btn {
+  width: 100%;
+  text-align: left;
+  padding: 5px 8px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: #cbd5e1;
+  font-size: 12px;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.qp-track-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: #ffffff;
+}
+
+.qp-track-btn.active {
+  background: rgba(79, 70, 229, 0.35);
   color: #ffffff;
   font-weight: 600;
 }

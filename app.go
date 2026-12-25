@@ -964,17 +964,36 @@ func (a *App) PlayerSeekRelative(delta float64) error {
 	return a.player.Command(fmt.Sprintf("seek %.2f relative", delta))
 }
 
-// PlayerSetVolume 设置音量（0 ~ 150）。
+// PlayerSetVolume 设置音量（0 ~ 150），若开启记忆音量则自动保存。
 func (a *App) PlayerSetVolume(vol int) error {
 	if vol < 0 {
 		vol = 0
 	}
-	return a.player.SetProperty("volume", fmt.Sprintf("%d", vol))
+	if err := a.player.SetProperty("volume", fmt.Sprintf("%d", vol)); err != nil {
+		return err
+	}
+	go func(v int) {
+		if cfg, err := a.store.GetSettings(); err == nil && cfg.RememberVolume {
+			cfg.LastVolume = v
+			_ = a.store.SaveSettings(cfg)
+		}
+	}(vol)
+	return nil
 }
 
-// PlayerToggleMute 切换静音。
+// PlayerToggleMute 切换静音，若开启记忆音量则同步记录静音状态。
 func (a *App) PlayerToggleMute() error {
-	return a.player.Command("cycle mute")
+	if err := a.player.Command("cycle mute"); err != nil {
+		return err
+	}
+	go func() {
+		st := a.player.GetPlaybackState()
+		if cfg, err := a.store.GetSettings(); err == nil && cfg.RememberVolume {
+			cfg.LastMuted = st.Muted
+			_ = a.store.SaveSettings(cfg)
+		}
+	}()
+	return nil
 }
 
 // PlayerSetSpeed 设置播放倍速。
@@ -998,6 +1017,48 @@ func (a *App) PlayerSetSubtitleTrack(trackID int) error {
 	return a.player.SetProperty("sid", fmt.Sprintf("%d", trackID))
 }
 
+// PlayerSetSecondarySubtitleTrack 切换双语副字幕轨 ID（<= 0 时关闭副字幕）。
+func (a *App) PlayerSetSecondarySubtitleTrack(trackID int) error {
+	return a.player.SetSecondarySubtitleTrack(trackID)
+}
+
+// PlayerSetSubtitleStyle 播放中实时热调整字幕缩放、垂直位置、ASS 覆盖与黑边显示，并同步持久化。
+func (a *App) PlayerSetSubtitleStyle(opts model.SubtitleStyleOptions) error {
+	if err := a.player.ApplySubtitleStyleLive(opts); err != nil {
+		return err
+	}
+	if cfg, err := a.store.GetSettings(); err == nil {
+		cfg.SubScale = opts.SubScale
+		cfg.SubPos = opts.SubPos
+		cfg.SubASSOverride = opts.SubASSOverride
+		cfg.SubUseMargins = opts.SubUseMargins
+		_ = a.store.SaveSettings(cfg)
+	}
+	return nil
+}
+
+// PlayerScreenshot 对当前播放画面一键截图并按设置目录与格式保存，返回保存路径。
+func (a *App) PlayerScreenshot() (string, error) {
+	cfg, err := a.store.GetSettings()
+	if err != nil {
+		cfg = model.DefaultSettings()
+	}
+	return a.player.TakeScreenshot(cfg.ScreenshotDir, cfg.ScreenshotFormat, cfg.ScreenshotIncludeSub)
+}
+
+// PickScreenshotDirectory 打开系统目录选择器设置截图保存位置。
+func (a *App) PickScreenshotDirectory() (string, error) {
+	entries, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+		Title:                      "选择截图保存目录",
+		Directory:                  true,
+		TreatPackagesAsDirectories: true,
+	})
+	if err != nil || len(entries) == 0 {
+		return "", err
+	}
+	return entries[0], nil
+}
+
 // PlayerAddSubDelay 微调字幕时间轴延迟（秒）。
 func (a *App) PlayerAddSubDelay(delta float64) error {
 	return a.player.Command(fmt.Sprintf("add sub-delay %.2f", delta))
@@ -1015,7 +1076,7 @@ func (a *App) TestDanmakuAPI(apiURL, apiKey string) error {
 	return danmaku.NewClient(apiURL, apiKey).TestConnection(ctx)
 }
 
-// PlayerSetVideoOptions 播放中实时热切换独立画质与解码开关，并同步保存为全局默认设置。
+// PlayerSetVideoOptions 播放中实时热切换独立画质、色彩、比例与解码开关，并同步保存为全局默认设置。
 func (a *App) PlayerSetVideoOptions(opts model.VideoQualityOptions) error {
 	if err := a.player.ApplyVideoOptionsLive(opts); err != nil {
 		return err
@@ -1025,7 +1086,15 @@ func (a *App) PlayerSetVideoOptions(opts model.VideoQualityOptions) error {
 		cfg.Deband = opts.Deband
 		cfg.HDRToneMapping = opts.HDRToneMapping
 		cfg.HighQualityScale = opts.HighQualityScale
-		cfg.HardwareDecode = opts.HardwareDecode
+		cfg.HwdecMode = opts.HwdecMode
+		cfg.HardwareDecode = opts.HwdecMode != "no"
+		cfg.Interpolation = opts.Interpolation
+		cfg.ICCProfileAuto = opts.ICCProfileAuto
+		cfg.AspectMode = opts.AspectMode
+		cfg.VideoBrightness = opts.VideoBrightness
+		cfg.VideoContrast = opts.VideoContrast
+		cfg.VideoSaturation = opts.VideoSaturation
+		cfg.VideoGamma = opts.VideoGamma
 		_ = a.store.SaveSettings(cfg)
 	}
 	return nil

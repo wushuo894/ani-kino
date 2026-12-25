@@ -121,3 +121,17 @@ img {
   width: 0;
   height: 0;
 }
+
+/* 全站确认弹窗与模态框统一无动画、利落圆角 */
+.n-modal-mask,
+.n-modal-body-wrapper,
+.n-modal-container .n-dialog,
+.n-modal-container .n-modal {
+  transition: none !important;
+  animation: none !important;
+}
+
+.n-dialog {
+  border-radius: 16px !important;
+  border: 1px solid var(--border-subtle) !important;
+}

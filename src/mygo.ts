@@ -26,22 +26,60 @@ export interface AppSettings {
   hdrToneMapping: boolean;
   /** 高质量缩放（ewa_lanczossharp） */
   highQualityScale: boolean;
-  /** 硬件解码（auto-safe / no） */
+  /** 兼容旧版布尔字段 */
   hardwareDecode: boolean;
+  /** auto-safe | auto-copy | no */
+  hwdecMode: string;
+  /** 补帧平滑 / 防抖动（display-resample + oversample） */
+  interpolation: boolean;
+  /** ICC 广色域自动色彩管理 */
+  iccProfileAuto: boolean;
+  /** auto | fill | stretch */
+  aspectMode: string;
+  /** 画面亮度微调（-50..50） */
+  videoBrightness: number;
+  /** 画面对比度微调（-50..50） */
+  videoContrast: number;
+  /** 画面饱和度微调（-50..50） */
+  videoSaturation: number;
+  /** 画面伽马微调（-50..50） */
+  videoGamma: number;
   /** 自定义或自动下载的 libmpv 路径 */
   libmpvPath: string;
   /** 多声道混音标准化 */
   audioNormalize: boolean;
   /** 源码直通（TrueHD/DTS/AC3） */
   audioPassthrough: boolean;
+  /** 倍速播放保持原声调不变声 */
+  audioPitchCorrection: boolean;
   /** 最大音量上限（默认 150） */
   maxVolume: number;
+  /** 记忆上次退出时的音量与静音状态 */
+  rememberVolume: boolean;
+  /** 上次记忆音量（0..MaxVolume） */
+  lastVolume: number;
+  /** 上次记忆静音状态 */
+  lastMuted: boolean;
+  /** 默认播放倍速（0.5..2.0） */
+  defaultSpeed: number;
+  /** 方向键快进/快退步长（秒） */
+  seekStepSec: number;
+  /** 长按右方向键临时倍速（2.0 / 2.5 / 3.0） */
+  holdSpeed: number;
   /** 高码率缓冲（MB） */
   demuxerCacheMb: number;
   /** 首选音轨语言（默认 jpn,ja） */
   preferAudioLang: string;
-  /** 首选字幕语言（默认 zho,chi,chs,sc） */
+  /** 首选字幕语言（默认 chs,sc...） */
   preferSubtitleLang: string;
+  /** 字幕缩放倍率（0.5..2.0） */
+  subScale: number;
+  /** 字幕垂直位置（0..100，默认 100 底部） */
+  subPos: number;
+  /** no | yes | force */
+  subAssOverride: string;
+  /** 字幕优先显示在黑边区域 */
+  subUseMargins: boolean;
   /** 播完自动连播下一集 */
   autoPlayNext: boolean;
   /** 自动/提示跳过 OP/ED */
@@ -58,6 +96,12 @@ export interface AppSettings {
   danmakuOpacity: number;
   /** 弹幕字号（24-60） */
   danmakuFontSize: number;
+  /** 截图保存目录（留空默认桌面） */
+  screenshotDir: string;
+  /** png | webp | jpg */
+  screenshotFormat: string;
+  /** 截图是否包含字幕与弹幕 */
+  screenshotIncludeSub: boolean;
   /** 内核与着色器下载代理 */
   downloadProxy: string;
 }
@@ -206,6 +250,21 @@ export interface PlayerPlaybackState {
   hdrToneMapping: boolean;
   highQualityScale: boolean;
   hardwareDecode: boolean;
+  hwdecMode: string;
+  interpolation: boolean;
+  iccProfileAuto: boolean;
+  aspectMode: string;
+  videoBrightness: number;
+  videoContrast: number;
+  videoSaturation: number;
+  videoGamma: number;
+  subScale: number;
+  subPos: number;
+  subAssOverride: string;
+  subUseMargins: boolean;
+  secondarySubId: number;
+  seekStepSec: number;
+  holdSpeed: number;
   danmakuLoaded: boolean;
   danmakuVisible: boolean;
   danmakuCount: number;
@@ -278,6 +337,18 @@ export interface ScanProgress {
   lastError: string;
 }
 
+/** SubtitleStyleOptions 字幕外观与排布实时参数。 */
+export interface SubtitleStyleOptions {
+  /** 0.5..2.0 */
+  subScale: number;
+  /** 0..100 */
+  subPos: number;
+  /** no | yes | force */
+  subAssOverride: string;
+  /** 优先黑边 */
+  subUseMargins: boolean;
+}
+
 /** SubtitleTrack 字幕轨信息（外挂字幕）。 */
 export interface SubtitleTrack {
   title: string;
@@ -287,7 +358,7 @@ export interface SubtitleTrack {
   url: string;
 }
 
-/** VideoQualityOptions 播放画质与解码独立开关组。 */
+/** VideoQualityOptions 播放画质、色彩与解码独立开关组（支持播放中实时热切换）。 */
 export interface VideoQualityOptions {
   /** off | fast | hq */
   anime4kMode: string;
@@ -297,8 +368,24 @@ export interface VideoQualityOptions {
   hdrToneMapping: boolean;
   /** 高质量缩放 */
   highQualityScale: boolean;
-  /** 硬件解码 */
+  /** 兼容旧字段 */
   hardwareDecode: boolean;
+  /** auto-safe | auto-copy | no */
+  hwdecMode: string;
+  /** 补帧平滑 */
+  interpolation: boolean;
+  /** ICC 自动校色 */
+  iccProfileAuto: boolean;
+  /** auto | fill | stretch */
+  aspectMode: string;
+  /** -50..50 */
+  videoBrightness: number;
+  /** -50..50 */
+  videoContrast: number;
+  /** -50..50 */
+  videoSaturation: number;
+  /** -50..50 */
+  videoGamma: number;
 }
 
 /** WatchHistoryItem 观看历史记录（含轻量化作品与单集快照，支持跨本地与远端源的独立本机历史展示）。 */
@@ -387,10 +474,14 @@ export const App = {
   pickLibmpvFile: bind<[], string>("App.PickLibmpvFile", () => []),
   /** PickLocalDirectory 打开系统目录选择器。 */
   pickLocalDirectory: bind<[], string>("App.PickLocalDirectory", () => []),
+  /** PickScreenshotDirectory 打开系统目录选择器设置截图保存位置。 */
+  pickScreenshotDirectory: bind<[], string>("App.PickScreenshotDirectory", () => []),
   /** PlayEpisode 调起独立原生 libmpv 窗口播放指定剧集（兼容本地与 Emby/Jellyfin）。 */
   playEpisode: bind<[string, string, string, string], void>("App.PlayEpisode", (sourceID: string, itemID: string, episodeID: string, presetID: string) => [sourceID, itemID, episodeID, presetID]),
   /** PlayerAddSubDelay 微调字幕时间轴延迟（秒）。 */
   playerAddSubDelay: bind<[number], void>("App.PlayerAddSubDelay", (delta: number) => [delta]),
+  /** PlayerScreenshot 对当前播放画面一键截图并按设置目录与格式保存，返回保存路径。 */
+  playerScreenshot: bind<[], string>("App.PlayerScreenshot", () => []),
   /** PlayerSeek 跳转到指定绝对秒数。 */
   playerSeek: bind<[number], void>("App.PlayerSeek", (sec: number) => [sec]),
   /** PlayerSeekRelative 相对当前进度快进或快退指定秒数。 */
@@ -399,19 +490,23 @@ export const App = {
   playerSetAudioTrack: bind<[number], void>("App.PlayerSetAudioTrack", (trackID: number) => [trackID]),
   /** PlayerSetPreset 播放中实时热切换 4 档画质/超分预设（保留兼容）。 */
   playerSetPreset: bind<[string], void>("App.PlayerSetPreset", (presetID: string) => [presetID]),
+  /** PlayerSetSecondarySubtitleTrack 切换双语副字幕轨 ID（<= 0 时关闭副字幕）。 */
+  playerSetSecondarySubtitleTrack: bind<[number], void>("App.PlayerSetSecondarySubtitleTrack", (trackID: number) => [trackID]),
   /** PlayerSetSpeed 设置播放倍速。 */
   playerSetSpeed: bind<[number], void>("App.PlayerSetSpeed", (speed: number) => [speed]),
+  /** PlayerSetSubtitleStyle 播放中实时热调整字幕缩放、垂直位置、ASS 覆盖与黑边显示，并同步持久化。 */
+  playerSetSubtitleStyle: bind<[SubtitleStyleOptions], void>("App.PlayerSetSubtitleStyle", (opts: SubtitleStyleOptions) => [opts]),
   /** PlayerSetSubtitleTrack 切换指定字幕轨 ID（<= 0 时关闭字幕）。 */
   playerSetSubtitleTrack: bind<[number], void>("App.PlayerSetSubtitleTrack", (trackID: number) => [trackID]),
-  /** PlayerSetVideoOptions 播放中实时热切换独立画质与解码开关，并同步保存为全局默认设置。 */
+  /** PlayerSetVideoOptions 播放中实时热切换独立画质、色彩、比例与解码开关，并同步保存为全局默认设置。 */
   playerSetVideoOptions: bind<[VideoQualityOptions], void>("App.PlayerSetVideoOptions", (opts: VideoQualityOptions) => [opts]),
-  /** PlayerSetVolume 设置音量（0 ~ 150）。 */
+  /** PlayerSetVolume 设置音量（0 ~ 150），若开启记忆音量则自动保存。 */
   playerSetVolume: bind<[number], void>("App.PlayerSetVolume", (vol: number) => [vol]),
   /** PlayerToggleDanmaku 实时开关当前播放的弹幕显示。 */
   playerToggleDanmaku: bind<[], boolean>("App.PlayerToggleDanmaku", () => []),
   /** PlayerToggleFullscreen 切换主窗口全屏（先暂停 OpenGL 重绘避免争锁，再异步触发系统全屏动画）。 */
   playerToggleFullscreen: bind<[], void>("App.PlayerToggleFullscreen", () => []),
-  /** PlayerToggleMute 切换静音。 */
+  /** PlayerToggleMute 切换静音，若开启记忆音量则同步记录静音状态。 */
   playerToggleMute: bind<[], void>("App.PlayerToggleMute", () => []),
   /** PlayerTogglePause 切换播放 / 暂停。 */
   playerTogglePause: bind<[], void>("App.PlayerTogglePause", () => []),
