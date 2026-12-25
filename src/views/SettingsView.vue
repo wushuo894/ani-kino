@@ -552,9 +552,11 @@ async function handleExportBackup() {
 
 async function handleImportBackup() {
   try {
-    const summary = await App.importConfigBackup()
+    // 取消选择时摘要为空，部分成功时保留具体警告并刷新已恢复的内容。
+    const { summary, partial } = await App.importConfigBackup()
     if (summary) {
-      message.success(summary)
+      if (partial) message.warning(summary, { duration: 8000 })
+      else message.success(summary)
       await loadAll()
       emit('settings-saved', settings.value)
     }

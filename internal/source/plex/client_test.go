@@ -73,3 +73,30 @@ func TestPlexClient_AuthShelvesAndDetail(t *testing.T) {
 		t.Fatalf("SetPlayed failed: err=%v scrobbled=%v", err, scrobbled)
 	}
 }
+
+// 捕获周期与停止请求，确认服务端错误不会被吞掉。
+func TestProgressStatesAndErrors(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if q.Get("key") != "42" || q.Get("time") != "12500" {
+			t.Errorf("进度参数错误：%s", r.URL.Path)
+		}
+		switch q.Get("state") {
+		case "playing":
+			w.WriteHeader(500)
+		case "stopped":
+			w.WriteHeader(204)
+		default:
+			t.Error("未知播放状态")
+		}
+	}))
+	defer srv.Close()
+	c := NewClient(nil)
+	src := model.MediaSource{Type: model.SourcePlex, URL: srv.URL, Token: "test"}
+	if err := c.ReportPlaying(context.Background(), src, "42::1", 12.5); err == nil {
+		t.Fatal("未返回 HTTP 500")
+	}
+	if err := c.ReportProgress(context.Background(), src, "42::1", 12.5, 60, false); err != nil {
+		t.Fatal(err)
+	}
+}

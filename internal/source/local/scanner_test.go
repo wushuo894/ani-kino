@@ -121,3 +121,14 @@ func TestScanDirs_AbortsOnInaccessibleRoot(t *testing.T) {
 		t.Fatalf("expected error when any root dir is inaccessible, got nil")
 	}
 }
+
+// 验证部分目录可正常读取时，损坏的作品元数据仍阻止全量替换。
+func TestScanDirsRejectsPartialMetadata(t *testing.T) {
+	good, bad := t.TempDir(), t.TempDir()
+	mustWrite(t, filepath.Join(good, "movie.nfo"), "<movie><title>ok</title></movie>")
+	mustWrite(t, filepath.Join(good, "movie.mp4"), "video")
+	mustWrite(t, filepath.Join(bad, "tvshow.nfo"), "<tvshow>")
+	if _, err := ScanDirs("s", []string{good, bad}, nil); err == nil {
+		t.Fatal("损坏的 NFO 未阻止扫描")
+	}
+}

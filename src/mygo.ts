@@ -313,6 +313,12 @@ export interface ImageCacheStats {
   totalSize: number;
 }
 
+/** ImportResult 供界面区分取消、部分恢复和完整恢复。 */
+export interface ImportResult {
+  summary: string;
+  partial: boolean;
+}
+
 /** MediaItem 媒体库主条目（番剧或电影）。 */
 export interface MediaItem {
   id: string;
@@ -675,7 +681,7 @@ export const App = {
   /** HandleOpenFiles 处理系统右键「打开方式」或直接拖入窗口的视频、.strm、外挂字幕或 XML 弹幕文件。 */
   handleOpenFiles: bind<[string[]], void>("App.HandleOpenFiles", (paths: string[]) => [paths]),
   /** ImportConfigBackup 从 JSON 备份文件恢复播放源、全局设置与本地收藏。 */
-  importConfigBackup: bind<[], string>("App.ImportConfigBackup", () => []),
+  importConfigBackup: bind<[], ImportResult>("App.ImportConfigBackup", () => []),
   /** InstallAppUpdate 异步下载并安装 mygo.Updater 发现的新版本，实时更新下载进度。 */
   installAppUpdate: bind<[], void>("App.InstallAppUpdate", () => []),
   /** ListAnimeSchedule 返回首页「今日更新 / 追番时间表」（聚合 ANI-RSS 在追番剧按周一至周日分组）。 */

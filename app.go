@@ -44,11 +44,11 @@ import (
 
 // App 是通过 MyGo 绑定暴露给 Vue 前端的本机服务。
 type App struct {
-	paths  *paths.AppPaths
-	logger *logger.FileLogger
-	store  *store.Store
-	stream *stream.Server
-	player *player.Manager
+	paths   *paths.AppPaths
+	logger  *logger.FileLogger
+	store   *store.Store
+	stream  *stream.Server
+	player  *player.Manager
 	emby    *emby.Client
 	plex    *plex.Client
 	anirss  *anirss.Client
@@ -72,12 +72,11 @@ type App struct {
 	curDmAPIKey string
 	curDmAPIEp  int64
 	curDmOffset float64
-	playSeq     atomic.Uint64 // 递增起播序号，快速连续切集时自动丢弃过时请求防止乱序覆盖
 
-	updMu        sync.Mutex
-	updStatus    model.AppUpdateStatus
-	pendingUpd   *mygo.Update
-	cancelUpdDL  context.CancelFunc
+	updMu       sync.Mutex
+	updStatus   model.AppUpdateStatus
+	pendingUpd  *mygo.Update
+	cancelUpdDL context.CancelFunc
 
 	dlMu            sync.Mutex
 	pendingDeepLink *model.DeepLinkAction
@@ -183,7 +182,9 @@ func newApp() (*App, error) {
 // Shutdown 释放流服务、播放器与数据库连接。
 func (a *App) Shutdown() {
 	if a.player != nil {
-		a.player.Stop()
+		if err := a.player.Stop(); err != nil {
+			log.Printf("[AniKino] 停止播放失败：%v", err)
+		}
 	}
 	if a.stream != nil {
 		_ = a.stream.Close()
@@ -410,6 +411,10 @@ func (a *App) ScanLocalSource(sourceID string) error {
 
 		a.scanMu.Lock()
 		defer a.scanMu.Unlock()
+		// 部分挂载点掉线时，其他根目录仍可能扫描到有效作品。
+		if scanErr == nil && len(src.LocalPaths) > 1 {
+			scanErr = a.checkScannedRoots(sourceID, src.LocalPaths, res.Items)
+		}
 		if scanErr != nil {
 			a.scanProgress[sourceID] = model.ScanProgress{
 				SourceID:  sourceID,
@@ -441,6 +446,27 @@ func (a *App) ScanLocalSource(sourceID string) error {
 			Message:  fmt.Sprintf("扫描完成，共入库 %d 部作品 / %d 集", len(res.Items), epCount),
 		}
 	}()
+	return nil
+}
+
+// checkScannedRoots 拒绝用空结果覆盖曾经有作品的根目录。
+func (a *App) checkScannedRoots(sourceID string, roots []string, items []model.MediaItem) error {
+	found := make(map[int]bool)
+	for _, it := range items {
+		found[matchLocalRootIndex(it.DirPath, roots)] = true
+	}
+	if len(found) == len(roots) {
+		return nil
+	}
+	old, err := a.store.ListLocalItems(sourceID)
+	if err != nil {
+		return err
+	}
+	for _, it := range old {
+		if i := matchLocalRootIndex(it.DirPath, roots); i >= 0 && !found[i] {
+			return fmt.Errorf("目录 %s 未扫描到原有作品，已保留索引，请检查挂载状态", roots[i])
+		}
+	}
 	return nil
 }
 
@@ -1360,14 +1386,27 @@ func (a *App) PickLibmpvFile() (string, error) {
 
 // PlayEpisode 调起独立原生 libmpv 窗口播放指定剧集（兼容本地与 Emby/Jellyfin）。
 func (a *App) PlayEpisode(sourceID, itemID, episodeID, presetID string) error {
-	seq := a.playSeq.Add(1)
+	return a.playEpisode(a.player.BeginPlayback(), sourceID, itemID, episodeID, presetID)
+}
+
+// playEpisode 自动连播复用原会话，防止迟到的请求覆盖用户的新选择。
+func (a *App) playEpisode(seq uint64, sourceID, itemID, episodeID, presetID string) (playbackErr error) {
+	if !a.player.IsCurrent(seq) {
+		return context.Canceled
+	}
+	// 成功时由播放器注册实例并清除过渡态，避免误清下一次自动连播。
+	defer func() {
+		if playbackErr != nil {
+			a.player.EndTransition(seq)
+		}
+	}()
 	detail, err := a.GetPlayDetail(sourceID, itemID)
 	if err != nil {
 		return err
 	}
 	// 若拉取详情期间用户又切到了更新的一集，直接放弃本次过时请求
-	if a.playSeq.Load() != seq {
-		return nil
+	if !a.player.IsCurrent(seq) {
+		return context.Canceled
 	}
 	if episodeID == "" && detail.LastEpisodeID != "" {
 		episodeID = detail.LastEpisodeID
@@ -1434,22 +1473,12 @@ func (a *App) PlayEpisode(sourceID, itemID, episodeID, presetID string) error {
 	danmakuASS := ""
 	danmakuCount := 0
 	dmDir := filepath.Join(a.paths.CacheDir, "danmaku")
-	a.dmMu.Lock()
-	a.curDmEpID = ep.ID
-	a.curDmXML = ""
-	a.curDmAPIURL = ""
-	a.curDmAPIKey = ""
-	a.curDmAPIEp = 0
-	a.curDmOffset = 0
-	a.dmMu.Unlock()
 
 	if cfg.DanmakuEnabled && ep.DanmakuPath != "" {
 		if assPath, cnt, dmErr := danmaku.ConvertXMLToASSFile(ep.DanmakuPath, dmDir, buildDanmakuOptions(cfg, 0)); dmErr == nil {
 			danmakuASS = assPath
 			danmakuCount = cnt
-			a.dmMu.Lock()
-			a.curDmXML = ep.DanmakuPath
-			a.dmMu.Unlock()
+
 		}
 	}
 
@@ -1481,11 +1510,13 @@ func (a *App) PlayEpisode(sourceID, itemID, episodeID, presetID string) error {
 	nextAutoEp := findNextEpisodeInSlice(allEpisodes, ep.ID)
 
 	// 再次确认未被更新的切集请求抢占，避免过时请求覆盖当前播放
-	if a.playSeq.Load() != seq {
-		return nil
+	if !a.player.IsCurrent(seq) {
+		return context.Canceled
 	}
 
 	// 定期节流保存观看进度（本地源每 10 秒落盘，远端源每 15 秒异步上报），防止闪退或强退丢失进度
+	// 结束上报排在最后一次周期上报之后，避免远端进度倒退。
+	var reports sync.WaitGroup
 	var progressMu sync.Mutex
 	var lastSavedAt time.Time
 	var lastSavedPos float64
@@ -1509,21 +1540,45 @@ func (a *App) PlayEpisode(sourceID, itemID, episodeID, presetID string) error {
 		if isRemoteHistorySource(item.SourceType) && playSrc.ID != "" {
 			srcCopy := playSrc
 			epID := ep.ID
-			go func(p, d float64) {
+			reports.Add(1)
+			go func(p float64) {
+				defer reports.Done()
 				ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 				defer cancel()
 				if srcCopy.Type == model.SourceEmby || srcCopy.Type == model.SourceJellyfin {
 					_ = a.emby.ReportPlaybackProgress(ctx, srcCopy, epID, p)
 				} else if srcCopy.Type == model.SourcePlex {
-					_ = a.plex.ReportProgress(ctx, srcCopy, epID, p, d, false)
+					if err := a.plex.ReportPlaying(ctx, srcCopy, epID, p); err != nil {
+						log.Printf("[AniKino] Plex 周期上报失败：%v", err)
+					}
 				}
-			}(posSec, durSec)
+			}(posSec)
 		} else {
 			_ = a.store.UpsertWatchHistory(makeHistorySnapshot(posSec, durSec, false))
 		}
 	}
 
 	playErr := a.player.Play(player.PlayRequest{
+		Session: seq,
+		OnStarted: func() {
+			// 只有正式起播的请求才能修改当前弹幕与观看记录。
+			a.dmMu.Lock()
+			a.curDmEpID = ep.ID
+			a.curDmXML = ""
+			if danmakuASS != "" {
+				a.curDmXML = ep.DanmakuPath
+			}
+			a.curDmAPIURL = ""
+			a.curDmAPIKey = ""
+			a.curDmAPIEp = 0
+			a.curDmOffset = 0
+			a.dmMu.Unlock()
+			// 本地/ANI-RSS 源开播即记录一条本机观看记录；Emby/Jellyfin/Plex 由服务端记录并在结束时上报
+			if !isRemoteHistorySource(item.SourceType) {
+				_ = a.store.UpsertWatchHistory(makeHistorySnapshot(startSec, ep.DurationSec, false))
+			}
+
+		},
 		Title:            title,
 		SourceID:         item.SourceID,
 		ItemID:           item.ID,
@@ -1548,12 +1603,15 @@ func (a *App) PlayEpisode(sourceID, itemID, episodeID, presetID string) error {
 					srcCopy := playSrc
 					epID := ep.ID
 					go func() {
+						reports.Wait()
 						ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 						defer cancel()
 						if srcCopy.Type == model.SourceEmby || srcCopy.Type == model.SourceJellyfin {
 							_ = a.emby.ReportPlaybackStopped(ctx, srcCopy, epID, posSec, durSec, completed)
 						} else if srcCopy.Type == model.SourcePlex {
-							_ = a.plex.ReportProgress(ctx, srcCopy, epID, posSec, durSec, completed)
+							if err := a.plex.ReportProgress(ctx, srcCopy, epID, posSec, durSec, completed); err != nil {
+								log.Printf("[AniKino] Plex 结束上报失败：%v", err)
+							}
 						}
 					}()
 				} else {
@@ -1575,22 +1633,14 @@ func (a *App) PlayEpisode(sourceID, itemID, episodeID, presetID string) error {
 			// 单集正常播完且开启自动连播时，自动衔接下一集（含跨季衔接）
 			if naturalEnd && cfg.AutoPlayNext && nextAutoEp != nil {
 				go func(nextID string) {
-					if err := a.PlayEpisode(item.SourceID, item.ID, nextID, presetID); err != nil {
+					if err := a.playEpisode(seq, item.SourceID, item.ID, nextID, presetID); err != nil && !errors.Is(err, context.Canceled) {
 						log.Printf("[AniKino][Player] 自动连播下一集失败：%v", err)
-						a.player.SetTransitioning(false)
 					}
 				}(nextAutoEp.ID)
-			} else {
-				a.player.SetTransitioning(false)
 			}
 		},
 	})
 	if playErr == nil {
-		// 本地/ANI-RSS 源开播即记录一条本机观看记录；Emby/Jellyfin/Plex 由服务端记录并在结束时上报
-		if !isRemoteHistorySource(item.SourceType) {
-			_ = a.store.UpsertWatchHistory(makeHistorySnapshot(startSec, ep.DurationSec, false))
-		}
-
 		// 若开启下一集静默预热，延迟 8 秒待当前集首帧稳态播放后后台预热下一集首分片与在线弹幕
 		if cfg.PrefetchNextEpisode {
 			if nextEp := findNextEpisodeInSlice(allEpisodes, ep.ID); nextEp != nil {
@@ -1665,7 +1715,9 @@ func findNextEpisodeInSlice(eps []model.EpisodeItem, currentEpID string) *model.
 
 // StopPlayback 停止当前播放并卸载主窗口底层视频层。
 func (a *App) StopPlayback() {
-	a.player.Stop()
+	if err := a.player.Stop(); err != nil {
+		log.Printf("[AniKino] 停止播放失败：%v", err)
+	}
 }
 
 // GetPlaybackState 返回当前实时播放状态（进度、缓冲、音轨、字幕、章节、跳过片头/片尾信息）。
@@ -2561,30 +2613,36 @@ func (a *App) ExportConfigBackup() (string, error) {
 }
 
 // ImportConfigBackup 从 JSON 备份文件恢复播放源、全局设置与本地收藏。
-func (a *App) ImportConfigBackup() (string, error) {
+func (a *App) ImportConfigBackup() (model.ImportResult, error) {
 	picked, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 		Title:     "选择 AniKino 配置备份文件（.json）",
 		Directory: false,
 	})
 	if err != nil || len(picked) == 0 {
-		return "", err
+		return model.ImportResult{}, err
 	}
 	raw, err := os.ReadFile(picked[0])
 	if err != nil {
-		return "", fmt.Errorf("读取备份文件失败：%w", err)
+		return model.ImportResult{}, fmt.Errorf("读取备份文件失败：%w", err)
 	}
 	var backup model.ConfigBackup
 	if err := json.Unmarshal(raw, &backup); err != nil {
-		return "", fmt.Errorf("备份文件格式无效：%w", err)
+		return model.ImportResult{}, fmt.Errorf("备份文件格式无效：%w", err)
 	}
 	if backup.SchemaVersion <= 0 {
-		return "", errors.New("不是有效的 AniKino 配置备份文件")
+		return model.ImportResult{}, errors.New("不是有效的 AniKino 配置备份文件")
 	}
+	return a.restoreBackup(backup)
+}
+
+// restoreBackup 统计实际写入结果，空白或损坏的记录不计为成功。
+func (a *App) restoreBackup(backup model.ConfigBackup) (model.ImportResult, error) {
 	importedSources := 0
 	failedSources := 0
 	var firstErr error
 	for _, src := range backup.Sources {
 		if strings.TrimSpace(src.Name) == "" {
+			failedSources++
 			continue
 		}
 		if src.ID == "" {
@@ -2613,37 +2671,49 @@ func (a *App) ImportConfigBackup() (string, error) {
 	importedFavs := 0
 	failedFavs := 0
 	for _, fav := range backup.Favorites {
-		if fav.SourceID != "" && fav.ItemID != "" {
-			if err := a.store.UpsertFavorite(fav.SourceID, fav.ItemID, fav.CreatedAt); err != nil {
-				failedFavs++
-				if firstErr == nil {
-					firstErr = fmt.Errorf("恢复收藏失败：%w", err)
-				}
-				log.Printf("[AniKino] 导入收藏 %s/%s 失败：%v", fav.SourceID, fav.ItemID, err)
-				continue
+		if strings.TrimSpace(fav.SourceID) == "" || strings.TrimSpace(fav.ItemID) == "" {
+			failedFavs++
+			continue
+		}
+		if err := a.store.UpsertFavorite(fav.SourceID, fav.ItemID, fav.CreatedAt); err != nil {
+			failedFavs++
+			if firstErr == nil {
+				firstErr = fmt.Errorf("恢复收藏失败：%w", err)
 			}
-			importedFavs++
+			log.Printf("[AniKino] 导入收藏 %s/%s 失败：%v", fav.SourceID, fav.ItemID, err)
+			continue
 		}
+		importedFavs++
 	}
-	if importedSources == 0 && importedFavs == 0 && firstErr != nil {
-		return "", firstErr
+	settingsSaved := backup.Settings.Theme != "" && !settingsFailed
+	if importedSources == 0 && importedFavs == 0 && !settingsSaved {
+		if firstErr == nil {
+			firstErr = errors.New("备份中没有可恢复的有效记录或全局设置")
+		}
+		return model.ImportResult{}, firstErr
 	}
-	summary := fmt.Sprintf("已恢复 %d 个播放源、%d 条收藏与全局设置", importedSources, importedFavs)
-	if failedSources > 0 || failedFavs > 0 || settingsFailed {
-		var warns []string
-		if failedSources > 0 {
-			warns = append(warns, fmt.Sprintf("%d 个播放源失败", failedSources))
-		}
-		if settingsFailed {
-			warns = append(warns, "全局设置写入失败")
-		}
-		if failedFavs > 0 {
-			warns = append(warns, fmt.Sprintf("%d 条收藏失败", failedFavs))
-		}
-		summary = fmt.Sprintf("部分恢复完成（%d 个播放源、%d 条收藏；存在失败：%s）", importedSources, importedFavs, strings.Join(warns, "、"))
+	// 只有真正写入的设置才能显示为已恢复。
+	summary := fmt.Sprintf("已恢复 %d 个播放源、%d 条收藏", importedSources, importedFavs)
+	if settingsSaved {
+		summary += "与全局设置"
+	}
+	var warnings []string
+	if failedSources > 0 {
+		warnings = append(warnings, fmt.Sprintf("%d 个播放源无效或写入失败", failedSources))
+	}
+	if failedFavs > 0 {
+		warnings = append(warnings, fmt.Sprintf("%d 条收藏无效或写入失败", failedFavs))
+	}
+	if settingsFailed {
+		warnings = append(warnings, "全局设置写入失败")
+	} else if !settingsSaved {
+		warnings = append(warnings, "缺少有效的全局设置，保留原设置")
+	}
+	if len(warnings) > 0 {
+		summary += "；" + strings.Join(warnings, "、")
 	}
 	log.Printf("[AniKino] 配置导入完成：%s", summary)
-	return summary, nil
+	return model.ImportResult{Summary: summary, Partial: len(warnings) > 0}, nil
 }
 
 // ExportDiagnosticsZip 打包运行环境信息、脱敏设置摘要与应用日志为诊断 zip 包。
@@ -2944,6 +3014,9 @@ func (a *App) ConsumePendingDeepLink() *model.DeepLinkAction {
 
 // PlayDirectURL 直接通过内置 libmpv 播放任意视频流 URL 或本地文件路径（供 anikino://play 协议使用）。
 func (a *App) PlayDirectURL(rawURL, title, subURL string, startSec float64, presetID string) error {
+	// 直链、文件打开和普通切集共用同一个取消序号。
+	seq := a.player.BeginPlayback()
+	defer a.player.EndTransition(seq)
 	target := strings.TrimSpace(rawURL)
 	if target == "" {
 		return errors.New("播放地址不能为空")
@@ -2970,18 +3043,21 @@ func (a *App) PlayDirectURL(rawURL, title, subURL string, startSec float64, pres
 		subs = append(subs, model.SubtitleTrack{URL: s, Title: filepath.Base(s)})
 	}
 
-	a.dmMu.Lock()
-	a.curDmEpID = "direct"
-	a.curDmXML = ""
-	a.curDmAPIURL = ""
-	a.curDmAPIKey = ""
-	a.curDmAPIEp = 0
-	a.curDmOffset = 0
-	a.dmMu.Unlock()
-
 	target, mpvHTTPProxy := a.resolvePlayTargetAndProxy(target, cfg, model.MediaSource{})
 
 	return a.player.Play(player.PlayRequest{
+		Session: seq,
+		OnStarted: func() {
+			a.dmMu.Lock()
+			a.curDmEpID = "direct"
+			a.curDmXML = ""
+			a.curDmAPIURL = ""
+			a.curDmAPIKey = ""
+			a.curDmAPIEp = 0
+			a.curDmOffset = 0
+			a.dmMu.Unlock()
+
+		},
 		Title:        title,
 		SourceID:     "direct",
 		ItemID:       "direct",

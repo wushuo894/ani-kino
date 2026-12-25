@@ -429,8 +429,22 @@ func (c *Client) ClearWatchRecord(ctx context.Context, src model.MediaSource, ra
 	return c.SetPlayed(ctx, src, realKey, false)
 }
 
-// ReportProgress 播放结束时向 Plex 上报进度并在播完时标记已看。
+// ReportPlaying 播放过程中只更新进度，不发送停止状态。
+func (c *Client) ReportPlaying(ctx context.Context, src model.MediaSource, key string, pos float64) error {
+	return c.reportPosition(ctx, src, key, pos, "playing")
+}
+
+// ReportProgress 结束播放时同时尝试保存进度和已看状态，并返回各自的错误。
 func (c *Client) ReportProgress(ctx context.Context, src model.MediaSource, ratingKey string, posSec, durSec float64, completed bool) error {
+	err := c.reportPosition(ctx, src, ratingKey, posSec, "stopped")
+	if completed && ratingKey != "" {
+		return errors.Join(err, c.SetPlayed(ctx, src, strings.SplitN(ratingKey, "::", 2)[0], true))
+	}
+	return err
+}
+
+// reportPosition 保留 Plex 的毫秒时间单位，向调用方传递网络及 HTTP 错误。
+func (c *Client) reportPosition(ctx context.Context, src model.MediaSource, ratingKey string, posSec float64, state string) error {
 	httpClient := BuildHTTPClient(src)
 	realKey := strings.SplitN(ratingKey, "::", 2)[0]
 	if realKey == "" {
@@ -440,12 +454,8 @@ func (c *Client) ReportProgress(ctx context.Context, src model.MediaSource, rati
 	if ms < 0 {
 		ms = 0
 	}
-	progressPath := fmt.Sprintf("/:/progress?identifier=com.plexapp.plugins.library&key=%s&time=%d&state=stopped", url.QueryEscape(realKey), ms)
-	_ = c.doRequest(ctx, httpClient, src, http.MethodGet, progressPath)
-	if completed {
-		return c.SetPlayed(ctx, src, realKey, true)
-	}
-	return nil
+	progressPath := fmt.Sprintf("/:/progress?identifier=com.plexapp.plugins.library&key=%s&time=%d&state=%s", url.QueryEscape(realKey), ms, state)
+	return c.doRequest(ctx, httpClient, src, http.MethodGet, progressPath)
 }
 
 type plexSection struct {

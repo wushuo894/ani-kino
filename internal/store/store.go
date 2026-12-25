@@ -325,12 +325,18 @@ func (s *Store) ReplaceLocalLibrary(sourceID string, items []model.MediaItem, ep
 	if err != nil {
 		return err
 	}
-	defer func() {
-		if err != nil {
-			_ = tx.Rollback()
-		}
-	}()
+	defer tx.Rollback()
 
+	// 挂载点掉线后可能仍是可读空目录，事务内禁止清空已有索引。
+	if len(items) == 0 {
+		var exists bool
+		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM local_items WHERE source_id = ?)", sourceID).Scan(&exists); err != nil {
+			return err
+		}
+		if exists {
+			return errors.New("未扫描到作品，已保留原索引，请检查挂载状态和 NFO 文件")
+		}
+	}
 	if _, err = tx.Exec(`DELETE FROM local_items WHERE source_id = ?`, sourceID); err != nil {
 		return err
 	}

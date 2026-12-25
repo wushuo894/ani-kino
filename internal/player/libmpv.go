@@ -61,19 +61,21 @@ type libmpvAPI struct {
 
 // PlayRequest 描述一次单窗口同进程内嵌播放请求。
 type PlayRequest struct {
-	Title          string
-	SourceID       string
-	ItemID         string
-	EpisodeID      string
-	TargetURL      string                // 本地文件路径或直链 URL
-	HTTPProxy      string                // 可选 HTTP/HTTPS 代理地址（透传给 libmpv http-proxy）
-	Subtitles      []model.SubtitleTrack // 外挂字幕列表（保留标题与语言元数据）
-	Markers        []model.EpisodeMarker // 服务端片头/片尾跳过时间段（Plex Marker / Intro Skipper）
-	DanmakuASSPath string                // 转换后的 ASS 弹幕文件（可选）
-	DanmakuCount   int    // 本地弹幕条数（可选）
-	StartSec       float64
-	PresetID       string
-	Settings       model.AppSettings
+	Session          uint64 // 自动连播沿用原会话，手动起播和停止使旧会话失效。
+	OnStarted        func() // 注册成功后、启动事件循环前写入初始记录。
+	Title            string
+	SourceID         string
+	ItemID           string
+	EpisodeID        string
+	TargetURL        string                // 本地文件路径或直链 URL
+	HTTPProxy        string                // 可选 HTTP/HTTPS 代理地址（透传给 libmpv http-proxy）
+	Subtitles        []model.SubtitleTrack // 外挂字幕列表（保留标题与语言元数据）
+	Markers          []model.EpisodeMarker // 服务端片头/片尾跳过时间段（Plex Marker / Intro Skipper）
+	DanmakuASSPath   string                // 转换后的 ASS 弹幕文件（可选）
+	DanmakuCount     int                   // 本地弹幕条数（可选）
+	StartSec         float64
+	PresetID         string
+	Settings         model.AppSettings
 	WindowHandle     uintptr // 主窗口原生句柄（macOS NSWindow* / Windows HWND）
 	WillAutoPlayNext bool    // 自然播完后是否即将自动衔接下一集（避免过渡期间轮询误关播放页）
 	OnProgress       func(posSec, durSec float64)
@@ -88,6 +90,7 @@ type Manager struct {
 	cacheDir   string
 	logDir     string
 
+	session          uint64     // 受 mu 保护，与实例注册、停止操作同步。
 	playMu           sync.Mutex // 串行化 Play 生命周期，杜绝并发起播导致渲染层重叠
 	mu               sync.Mutex
 	ctxMu            sync.RWMutex // 保护 activeCtx 并发读写与销毁，杜绝悬空指针崩溃
@@ -258,7 +261,9 @@ func (m *Manager) CancelDownload() {
 // ClearDownloadedAssets 删除应用内置下载的 libmpv 动态库、超分着色器与兜底字体。
 func (m *Manager) ClearDownloadedAssets() error {
 	m.CancelDownload()
-	m.Stop()
+	if err := m.Stop(); err != nil {
+		return err
+	}
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -288,7 +293,19 @@ func (m *Manager) ClearDownloadedAssets() error {
 func (m *Manager) Play(req PlayRequest) error {
 	m.playMu.Lock()
 	defer m.playMu.Unlock()
+	// 排队期间可能已退出或切换到了其他播放请求。
+	if !m.IsCurrent(req.Session) {
+		return context.Canceled
+	}
 
+	// 若当前已有播放，先等待旧上下文与底层渲染层彻底卸载完成；若超时未释放则中止起播，杜绝渲染层重叠
+	if err := m.stopAndWait(6 * time.Second); err != nil {
+		log.Printf("[AniKino][Player] 等待旧播放实例释放超时：%v", err)
+		return err
+	}
+	if !m.IsCurrent(req.Session) {
+		return context.Canceled
+	}
 	log.Printf("[AniKino][Player] 开始起播：title=%q source=%s hwnd=0x%x", req.Title, req.SourceID, req.WindowHandle)
 	api, err := m.ensureLoaded(req.Settings.LibmpvPath)
 	if err != nil {
@@ -297,11 +314,6 @@ func (m *Manager) Play(req PlayRequest) error {
 	}
 	log.Printf("[AniKino][Player] 已加载 libmpv：%s", api.libPath)
 
-	// 若当前已有播放，先等待旧上下文与底层渲染层彻底卸载完成；若超时未释放则中止起播，杜绝渲染层重叠
-	if err := m.stopAndWait(6 * time.Second); err != nil {
-		log.Printf("[AniKino][Player] 等待旧播放实例释放超时：%v", err)
-		return err
-	}
 	m.userPickedSub.Store(false)
 
 	// Linux 下 GTK 初始化会修改 LC_NUMERIC，需在 mpv_create 前恢复为 "C"
@@ -370,8 +382,8 @@ func (m *Manager) Play(req PlayRequest) error {
 		}
 	}
 
-	if code := api.commandString(ctx, fmt.Sprintf("loadfile %s replace", quoteMPV(req.TargetURL))); code < 0 {
-		log.Printf("[AniKino][Player] loadfile 失败（错误码 %d）", code)
+	// 初始化和挂载可能耗时，取消后只销毁本次未发布的实例。
+	discard := func() {
 		if wid != 0 {
 			api.terminateDestroy(ctx)
 			surface.Detach()
@@ -379,12 +391,27 @@ func (m *Manager) Play(req PlayRequest) error {
 			surface.Detach()
 			api.terminateDestroy(ctx)
 		}
+	}
+	if !m.IsCurrent(req.Session) {
+		discard()
+		return context.Canceled
+	}
+	if code := api.commandString(ctx, fmt.Sprintf("loadfile %s replace", quoteMPV(req.TargetURL))); code < 0 {
+		log.Printf("[AniKino][Player] loadfile 失败（错误码 %d）", code)
+		discard()
 		return fmt.Errorf("加载视频失败（错误码 %d）", code)
 	}
 
 	doneCh := make(chan struct{})
 	m.ctxMu.Lock()
 	m.mu.Lock()
+	// 最后一次校验与发布处于同一个临界区，避免退出与起播交错。
+	if m.session != req.Session {
+		m.mu.Unlock()
+		m.ctxMu.Unlock()
+		discard()
+		return context.Canceled
+	}
 	m.activeCtx = ctx
 	m.activeSurface = surface
 	m.activeDone = doneCh
@@ -414,6 +441,9 @@ func (m *Manager) Play(req PlayRequest) error {
 	m.mu.Unlock()
 	m.ctxMu.Unlock()
 
+	if req.OnStarted != nil {
+		req.OnStarted()
+	}
 	go m.runEventLoop(api, ctx, surface, wid != 0, doneCh, req)
 	return nil
 }
@@ -438,72 +468,91 @@ func (m *Manager) EndWindowTransition() {
 	}
 }
 
-// SetTransitioning 控制自动连播切集期间的过渡状态（确保后端准备下一集时前端不会误关播放页）。
-func (m *Manager) SetTransitioning(v bool) {
+// BeginPlayback 为手动请求分配会话，自动连播不能自行创建新会话。
+func (m *Manager) BeginPlayback() uint64 {
 	m.mu.Lock()
-	m.transitioning = v
+	defer m.mu.Unlock()
+	m.session++
+	m.transitioning = m.playing || m.transitioning
+	return m.session
+}
+
+// IsCurrent 检查异步请求是否仍属于用户当前选择。
+func (m *Manager) IsCurrent(session uint64) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return session == m.session
+}
+
+// EndTransition 仅允许当前请求清理自己的过渡状态。
+func (m *Manager) EndTransition(session uint64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.session == session {
+		m.transitioning = false
+	}
+}
+
+// Stop 同时取消准备中的请求并捕获待停止的实例，避免误停之后的新播放。
+func (m *Manager) Stop() error {
+	m.mu.Lock()
+	m.session++
+	m.transitioning = false
+	done := m.markStoppedLocked()
 	m.mu.Unlock()
+	return m.waitForStop(done, 6*time.Second)
 }
 
-// Stop 停止当前播放并等待旧上下文与底层视图彻底卸载完成。
-func (m *Manager) Stop() {
-	m.SetTransitioning(false)
-	_ = m.stopAndWait(6 * time.Second)
-}
-
-func (m *Manager) stopAndWait(timeout time.Duration) error {
-	m.ctxMu.RLock()
-	m.mu.Lock()
-	api := m.api
-	ctx := m.activeCtx
-	doneCh := m.activeDone
-	if ctx != 0 {
+// markStoppedLocked 在持有 mu 时标记主动停止，保留结束回调的完成信号。
+func (m *Manager) markStoppedLocked() chan struct{} {
+	if m.activeCtx != 0 {
 		m.stoppedManually = true
 	}
+	return m.activeDone
+}
+
+// stopAndWait 仅停止上一实例，保留正在准备的播放会话。
+func (m *Manager) stopAndWait(timeout time.Duration) error {
+	m.mu.Lock()
+	done := m.markStoppedLocked()
 	m.mu.Unlock()
+	return m.waitForStop(done, timeout)
+}
 
-	if api != nil && ctx != 0 {
-		_ = api.commandString(ctx, "quit")
-	}
-	m.ctxMu.RUnlock()
-
-	if doneCh == nil {
+// waitForStop 让锁等待、原生命令和回调共享时限；超时不会绕过销毁流程。
+func (m *Manager) waitForStop(done chan struct{}, timeout time.Duration) error {
+	if done == nil {
 		return nil
 	}
-
-	firstWait := 2 * time.Second
-	if timeout < firstWait {
-		firstWait = timeout
-	}
-	select {
-	case <-doneCh:
-		return nil
-	case <-time.After(firstWait):
-		// 若 2 秒内未退出，补发一次 quit 并在剩余时间内继续等待
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	// 通过完成通道识别实例，防止迟到的 quit 命中复用相同地址的新句柄。
+	quit := func() {
 		m.ctxMu.RLock()
+		defer m.ctxMu.RUnlock()
 		m.mu.Lock()
-		curAPI := m.api
-		curCtx := m.activeCtx
+		api, ctx, same := m.api, m.activeCtx, m.activeDone == done
 		m.mu.Unlock()
-		if curAPI != nil && curCtx != 0 && curCtx == ctx {
-			log.Printf("[AniKino][Player] 旧播放实例超过 2 秒未退出，补发 quit 继续等待释放")
-			_ = curAPI.commandString(curCtx, "quit")
+		if same && ctx != 0 && api != nil {
+			_ = api.commandString(ctx, "quit")
 		}
-		m.ctxMu.RUnlock()
 	}
-
-	remain := timeout - firstWait
-	if remain <= 0 {
-		return errors.New("上一播放实例仍在释放中，请稍后重试")
-	}
-	select {
-	case <-doneCh:
-		return nil
-	case <-time.After(remain):
-		return errors.New("上一播放实例释放超时，请稍后重试")
+	go quit()
+	retry := time.NewTimer(2 * time.Second)
+	defer retry.Stop()
+	for {
+		select {
+		case <-done:
+			return nil
+		case <-retry.C:
+			go quit()
+		case <-timer.C:
+			return errors.New("上一播放实例释放超时，请稍后重试")
+		}
 	}
 }
 
+// applyOptions 在初始化前设置播放器和渲染参数。
 func (m *Manager) applyOptions(api *libmpvAPI, ctx uintptr, req PlayRequest, opts model.VideoQualityOptions, subOpts model.SubtitleStyleOptions, wid int64) {
 	setOpt := func(k, v string) {
 		_ = api.setOptionString(ctx, k, v)
@@ -698,10 +747,9 @@ func (m *Manager) runEventLoop(api *libmpvAPI, ctx uintptr, surface *embeddedSur
 		if m.activeCtx == ctx {
 			m.activeCtx = 0
 			m.activeSurface = nil
-			m.activeDone = nil
 			m.playing = false
 			// 若即将自然播完自动连播下一集，在释放锁前直接置为过渡态，彻底消灭与前端轮询的竞态窗口
-			if !manual && naturalEnd && req.WillAutoPlayNext {
+			if !manual && naturalEnd && req.WillAutoPlayNext && m.session == req.Session {
 				m.transitioning = true
 			}
 			m.currentTitle = ""
@@ -718,14 +766,19 @@ func (m *Manager) runEventLoop(api *libmpvAPI, ctx uintptr, surface *embeddedSur
 		}
 		m.ctxMu.Unlock()
 
-		close(doneCh)
-
 		if manual {
 			naturalEnd = false
 		}
 		if req.OnFinished != nil {
 			req.OnFinished(lastPos, lastDur, naturalEnd)
 		}
+		// 旧集的最终进度落盘后，才允许下一集写入同一作品的记录。
+		m.mu.Lock()
+		if m.activeDone == doneCh {
+			m.activeDone = nil
+		}
+		close(doneCh)
+		m.mu.Unlock()
 	}()
 
 	subsMounted := false
@@ -858,12 +911,12 @@ func (m *Manager) GetPlaybackState() model.PlayerPlaybackState {
 		DanmakuVisible:   m.danmakuTrackID > 0 && m.danmakuVisible,
 		DanmakuCount:     m.danmakuCount,
 		SourceID:         m.currentSourceID,
-		ItemID:    m.currentItemID,
-		EpisodeID: m.currentEpisodeID,
-		Volume:    100,
-		Speed:     1.0,
-		Tracks:    []model.PlayerTrack{},
-		Chapters:  []model.PlayerChapter{},
+		ItemID:           m.currentItemID,
+		EpisodeID:        m.currentEpisodeID,
+		Volume:           100,
+		Speed:            1.0,
+		Tracks:           []model.PlayerTrack{},
+		Chapters:         []model.PlayerChapter{},
 	}
 	m.mu.Unlock()
 

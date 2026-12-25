@@ -464,6 +464,12 @@ type AppUpdateStatus struct {
 	Error          string `json:"error"`
 }
 
+// ImportResult 供界面区分取消、部分恢复和完整恢复。
+type ImportResult struct {
+	Summary string `json:"summary"`
+	Partial bool   `json:"partial"`
+}
+
 // ConfigBackup 完整配置备份 JSON 结构（播放源、全局设置与本地收藏）。
 type ConfigBackup struct {
 	SchemaVersion int              `json:"schemaVersion"`

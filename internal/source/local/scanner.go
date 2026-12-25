@@ -4,9 +4,9 @@ import (
 	"crypto/sha1"
 	"encoding/hex"
 	"encoding/xml"
-	"io/fs"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -36,10 +36,10 @@ var (
 
 // tvshowNFO 兼容 Kodi / Emby / ani-rss 写入的剧集主 NFO。
 type tvshowNFO struct {
-	Title         string   `xml:"title"`
-	OriginalTitle string   `xml:"originaltitle"`
-	Plot          string   `xml:"plot"`
-	Rating        string   `xml:"rating"`
+	Title         string `xml:"title"`
+	OriginalTitle string `xml:"originaltitle"`
+	Plot          string `xml:"plot"`
+	Rating        string `xml:"rating"`
 	Ratings       []struct {
 		Value string `xml:"value"`
 	} `xml:"ratings>rating"`
@@ -123,16 +123,11 @@ func ScanDirs(sourceID string, rootDirs []string, onProgress func(scanned, items
 		return nil, fmt.Errorf("未配置有效的本地扫描目录")
 	}
 
-	var walkErrCount int
-	var firstWalkErr error
+	// 任一目录读取失败都不能用部分结果替换完整索引。
 	for _, root := range validRoots {
-		_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
+		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
 			if walkErr != nil {
-				walkErrCount++
-				if firstWalkErr == nil {
-					firstWalkErr = walkErr
-				}
-				return nil
+				return walkErr
 			}
 			if !d.IsDir() {
 				return nil
@@ -145,9 +140,16 @@ func ScanDirs(sourceID string, rootDirs []string, onProgress func(scanned, items
 
 			// 1. 优先识别番剧 / 剧集目录（包含 tvshow.nfo）
 			tvNFOPath := filepath.Join(path, "tvshow.nfo")
-			if fileExists(tvNFOPath) && !visitedMediaDirs[path] {
+			hasSeries, err := metadataExists(tvNFOPath)
+			if err != nil {
+				return err
+			}
+			if hasSeries && !visitedMediaDirs[path] {
 				visitedMediaDirs[path] = true
-				item, eps := parseSeriesDir(sourceID, path, tvNFOPath)
+				item, eps, err := parseSeriesDir(sourceID, path, tvNFOPath)
+				if err != nil {
+					return err
+				}
 				if item != nil && len(eps) > 0 {
 					res.Items = append(res.Items, *item)
 					res.Episodes[item.ID] = eps
@@ -161,7 +163,10 @@ func ScanDirs(sourceID string, rootDirs []string, onProgress func(scanned, items
 
 			// 2. 识别电影 / 剧场版目录（包含 movie.nfo 或与视频同名的 .nfo）
 			if !visitedMediaDirs[path] {
-				item, eps := parseMovieDir(sourceID, path)
+				item, eps, err := parseMovieDir(sourceID, path)
+				if err != nil {
+					return err
+				}
 				if item != nil && len(eps) > 0 {
 					visitedMediaDirs[path] = true
 					res.Items = append(res.Items, *item)
@@ -175,20 +180,31 @@ func ScanDirs(sourceID string, rootDirs []string, onProgress func(scanned, items
 			}
 			return nil
 		})
-	}
-
-	// 若扫描期间发生 IO/权限错误且未发现任何有效作品，保护现有索引不被清空
-	if len(res.Items) == 0 && walkErrCount > 0 {
-		return nil, fmt.Errorf("扫描目录时发生 %d 处读取异常（如：%v），已中止更新以保护现有媒体库索引", walkErrCount, firstWalkErr)
+		if err != nil {
+			return nil, fmt.Errorf("扫描不完整，已保留原媒体库：%w", err)
+		}
 	}
 
 	return res, nil
 }
 
-func parseSeriesDir(sourceID, dirPath, nfoPath string) (*model.MediaItem, []model.EpisodeItem) {
+// metadataExists 仅把不存在的元数据当作未刮削，权限和 I/O 错误向上传递。
+func metadataExists(path string) (bool, error) {
+	info, err := os.Stat(path)
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return !info.IsDir(), nil
+}
+
+// parseSeriesDir 收集剧集，遍历失败时丢弃本次不完整结果。
+func parseSeriesDir(sourceID, dirPath, nfoPath string) (*model.MediaItem, []model.EpisodeItem, error) {
 	var meta tvshowNFO
 	if err := readXMLFile(nfoPath, &meta); err != nil {
-		return nil, nil
+		return nil, nil, fmt.Errorf("无法解析 %s：%w", nfoPath, err)
 	}
 
 	title := strings.TrimSpace(meta.Title)
@@ -225,9 +241,9 @@ func parseSeriesDir(sourceID, dirPath, nfoPath string) (*model.MediaItem, []mode
 	// 收集当前目录与子目录（如 Season 01 / Specials）中的视频文件
 	seasonTitles := map[int]string{}
 	eps := make([]model.EpisodeItem, 0)
-	_ = filepath.WalkDir(dirPath, func(p string, d fs.DirEntry, err error) error {
+	walkErr := filepath.WalkDir(dirPath, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
-			return nil
+			return err
 		}
 		if d.IsDir() {
 			if p != dirPath && (strings.HasPrefix(d.Name(), ".") || d.Name() == "@eaDir") {
@@ -250,13 +266,16 @@ func parseSeriesDir(sourceID, dirPath, nfoPath string) (*model.MediaItem, []mode
 		}
 		info, statErr := d.Info()
 		if statErr != nil {
-			return nil
+			return statErr
 		}
 		ep := buildEpisode(itemID, dirPath, p, info, seasonTitles)
 		eps = append(eps, ep)
 		return nil
 	})
 
+	if walkErr != nil {
+		return nil, nil, walkErr
+	}
 	sort.Slice(eps, func(i, j int) bool {
 		if eps[i].Season != eps[j].Season {
 			return eps[i].Season < eps[j].Season
@@ -269,13 +288,14 @@ func parseSeriesDir(sourceID, dirPath, nfoPath string) (*model.MediaItem, []mode
 
 	item.EpisodeCount = len(eps)
 	item.TotalEpisodes = len(eps)
-	return item, eps
+	return item, eps, nil
 }
 
-func parseMovieDir(sourceID, dirPath string) (*model.MediaItem, []model.EpisodeItem) {
+// parseMovieDir 区分未刮削目录和读盘失败，后者须中止本次扫描。
+func parseMovieDir(sourceID, dirPath string) (*model.MediaItem, []model.EpisodeItem, error) {
 	entries, err := os.ReadDir(dirPath)
 	if err != nil {
-		return nil, nil
+		return nil, nil, err
 	}
 
 	videos := make([]os.DirEntry, 0)
@@ -288,24 +308,32 @@ func parseMovieDir(sourceID, dirPath string) (*model.MediaItem, []model.EpisodeI
 		}
 	}
 	if len(videos) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 
 	// 查找 movie.nfo 或与首个视频同名的 .nfo（无 NFO 则跳过）
 	nfoPath := filepath.Join(dirPath, "movie.nfo")
-	if !fileExists(nfoPath) {
+	found, err := metadataExists(nfoPath)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !found {
 		base := strings.TrimSuffix(videos[0].Name(), filepath.Ext(videos[0].Name()))
 		candidate := filepath.Join(dirPath, base+".nfo")
-		if fileExists(candidate) {
+		found, err = metadataExists(candidate)
+		if err != nil {
+			return nil, nil, err
+		}
+		if found {
 			nfoPath = candidate
 		} else {
-			return nil, nil
+			return nil, nil, nil
 		}
 	}
 
 	var meta tvshowNFO
 	if err := readXMLFile(nfoPath, &meta); err != nil {
-		return nil, nil
+		return nil, nil, fmt.Errorf("无法解析 %s：%w", nfoPath, err)
 	}
 
 	title := strings.TrimSpace(meta.Title)
@@ -342,7 +370,7 @@ func parseMovieDir(sourceID, dirPath string) (*model.MediaItem, []model.EpisodeI
 	for idx, v := range videos {
 		info, statErr := v.Info()
 		if statErr != nil {
-			continue
+			return nil, nil, statErr
 		}
 		vPath := filepath.Join(dirPath, v.Name())
 		ext := strings.ToLower(filepath.Ext(v.Name()))
@@ -370,7 +398,7 @@ func parseMovieDir(sourceID, dirPath string) (*model.MediaItem, []model.EpisodeI
 	}
 	item.EpisodeCount = len(eps)
 	item.TotalEpisodes = len(eps)
-	return item, eps
+	return item, eps, nil
 }
 
 func buildEpisode(itemID, seriesDir, videoPath string, info fs.FileInfo, seasonTitles map[int]string) model.EpisodeItem {
