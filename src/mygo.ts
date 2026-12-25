@@ -16,6 +16,8 @@ export interface Actor {
 export interface AppSettings {
   /** system | dark | light */
   theme: string;
+  /** 默认首页播放源 ID（空字符串表示全部播放源聚合首页） */
+  defaultHomeSourceId: string;
   /** 兼容旧版字段（已拆分为独立画质开关） */
   qualityPreset: string;
   /** off | fast | hq */
@@ -538,7 +540,7 @@ export const App = {
   consumePendingDeepLink: bind<[], DeepLinkAction | null>("App.ConsumePendingDeepLink", () => []),
   /** CopyText 写入系统剪贴板。 */
   copyText: bind<[string], void>("App.CopyText", (text: string) => [text]),
-  /** DeleteSource 删除播放源。 */
+  /** DeleteSource 删除播放源；若该源被设为默认首页则自动回退到全部播放源。 */
   deleteSource: bind<[string], void>("App.DeleteSource", (sourceID: string) => [sourceID]),
   /** DeleteWatchHistory 删除单条本机观看记录。 */
   deleteWatchHistory: bind<[string], void>("App.DeleteWatchHistory", (historyID: string) => [historyID]),

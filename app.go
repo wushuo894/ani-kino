@@ -310,9 +310,16 @@ func (a *App) TestSourceConnection(src model.MediaSource) (model.MediaSource, er
 	return src, errors.New("不支持的播放源类型")
 }
 
-// DeleteSource 删除播放源。
+// DeleteSource 删除播放源；若该源被设为默认首页则自动回退到全部播放源。
 func (a *App) DeleteSource(sourceID string) error {
-	return a.store.DeleteSource(sourceID)
+	if err := a.store.DeleteSource(sourceID); err != nil {
+		return err
+	}
+	if cfg, err := a.store.GetSettings(); err == nil && cfg.DefaultHomeSourceID == sourceID {
+		cfg.DefaultHomeSourceID = ""
+		_ = a.store.SaveSettings(cfg)
+	}
+	return nil
 }
 
 // PickLocalDirectory 打开系统目录选择器。

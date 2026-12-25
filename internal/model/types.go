@@ -194,6 +194,7 @@ type DanmakuAPISource struct {
 // AppSettings 全局应用与播放器设置。
 type AppSettings struct {
 	Theme                string  `json:"theme"`                // system | dark | light
+	DefaultHomeSourceID  string  `json:"defaultHomeSourceId"`  // 默认首页播放源 ID（空字符串表示全部播放源聚合首页）
 	QualityPreset        string  `json:"qualityPreset"`        // 兼容旧版字段（已拆分为独立画质开关）
 	Anime4KMode          string  `json:"anime4kMode"`          // off | fast | hq
 	Deband               bool    `json:"deband"`               // 去色带（修复暗部断层）

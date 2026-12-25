@@ -283,8 +283,13 @@ const backLabel = computed(() => {
 async function refreshSources() {
   try {
     sources.value = await Backend.listSources()
+    // 若当前选中的播放源已被删除，自动回退到全部播放源
+    if (activeSourceId.value && !sources.value.some((s) => s.id === activeSourceId.value)) {
+      activeSourceId.value = ''
+    }
   } catch {
     sources.value = []
+    activeSourceId.value = ''
   }
 }
 
@@ -344,9 +349,23 @@ async function bootstrap() {
   if (cfg?.theme === 'system' || cfg?.theme === 'dark' || cfg?.theme === 'light') {
     setThemeMode(cfg.theme as ThemeMode)
   }
-  // 先瞬间恢复持久化首页缓存（已自动重映射本次流服务端口），再后台静默刷新最新数据
-  applyHomeCache(activeSourceId.value)
+
+  // 先按已配置的默认首页源瞬间恢复持久化缓存，减少启动白屏等待
+  const preferredSourceId = cfg?.defaultHomeSourceId || ''
+  activeSourceId.value = preferredSourceId
+  applyHomeCache(preferredSourceId)
+
   await refreshSources()
+
+  // 校验默认首页源是否仍存在；若已删除则回退到全部播放源并清理失效配置
+  if (preferredSourceId && !sources.value.some((s) => s.id === preferredSourceId)) {
+    activeSourceId.value = ''
+    applyHomeCache('')
+    if (cfg) {
+      Backend.saveSettings({ ...cfg, defaultHomeSourceId: '' }).catch(() => {})
+    }
+  }
+
   await refreshItems()
 }
 
@@ -822,6 +841,7 @@ onBeforeUnmount(() => {
                 v-else-if="activeTab === 'settings'"
                 key="tab:settings"
                 :presets="presets"
+                :sources="sources"
                 @settings-saved="handleSettingsSaved"
                 @status-updated="(st) => (playerStatus = st)"
                 @check-updates="handleCheckUpdates(false)"

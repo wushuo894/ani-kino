@@ -6,6 +6,7 @@ import {
   NInput,
   NInputNumber,
   NProgress,
+  NSelect,
   NSlider,
   NSpace,
   NSwitch,
@@ -38,6 +39,7 @@ import {
   type AppSettings,
   type DanmakuAPISource,
   type ImageCacheStats,
+  type MediaSource,
   type PlayerPreset,
   type PlayerRuntimeStatus,
   type URLSchemeStatus,
@@ -48,6 +50,7 @@ type SettingGroup = 'appearance' | 'engine' | 'playback' | 'system' | 'about'
 
 const props = defineProps<{
   presets: PlayerPreset[]
+  sources: MediaSource[]
 }>()
 
 const emit = defineEmits<{
@@ -62,6 +65,7 @@ const { themeMode, setThemeMode } = useTheme()
 
 const DEFAULT_SETTINGS: AppSettings = {
   theme: 'system',
+  defaultHomeSourceId: '',
   qualityPreset: 'anime4k',
   anime4kMode: 'fast',
   deband: true,
@@ -241,6 +245,22 @@ function selectTheme(next: ThemeMode) {
 const urlSchemeStatus = ref<URLSchemeStatus>({ scheme: 'anikino', registered: false })
 const registeringScheme = ref(false)
 
+const sourceTypeLabels: Record<string, string> = {
+  emby: 'Emby',
+  jellyfin: 'Jellyfin',
+  plex: 'Plex',
+  anirss: 'ANI-RSS',
+  local: '本地目录',
+}
+
+const defaultHomeSourceOptions = computed(() => [
+  { label: '全部播放源（聚合首页）', value: '' },
+  ...props.sources.map((s) => ({
+    label: `${s.name} · ${sourceTypeLabels[s.type] || s.type}`,
+    value: s.id,
+  })),
+])
+
 async function loadAll() {
   const [cfgRes, stRes, csRes, verRes, schemeRes] = await Promise.allSettled([
     App.getSettings(),
@@ -250,7 +270,12 @@ async function loadAll() {
     App.getURLSchemeStatus(),
   ])
   if (cfgRes.status === 'fulfilled' && cfgRes.value) {
-    settings.value = { ...DEFAULT_SETTINGS, ...cfgRes.value }
+    const merged = { ...DEFAULT_SETTINGS, ...cfgRes.value }
+    // 若已保存的默认首页源已被删除，界面自动回退为全部播放源
+    if (merged.defaultHomeSourceId && !props.sources.some((s) => s.id === merged.defaultHomeSourceId)) {
+      merged.defaultHomeSourceId = ''
+    }
+    settings.value = merged
   } else if (cfgRes.status === 'rejected') {
     message.error(cfgRes.reason?.message || '读取设置失败，已展示默认配置')
   }
@@ -562,6 +587,23 @@ onBeforeUnmount(() => {
               </div>
               <div class="tile-title">{{ opt.label }}</div>
               <div class="tile-desc">{{ opt.desc }}</div>
+            </div>
+          </div>
+
+          <div class="sub-heading">启动与首页</div>
+          <div class="group-box">
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">默认首页播放源</div>
+                <div class="row-sub">启动应用时默认进入的播放源首页；若该播放源被删除，将自动回退到全部播放源</div>
+              </div>
+              <div class="row-control" style="min-width: 240px">
+                <NSelect
+                  v-model:value="settings.defaultHomeSourceId"
+                  size="small"
+                  :options="defaultHomeSourceOptions"
+                />
+              </div>
             </div>
           </div>
         </section>
