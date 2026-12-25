@@ -123,6 +123,8 @@ const state = ref<PlayerPlaybackState>({
 })
 
 const uiVisible = ref(true)
+const skipBtnVisible = ref(false)
+const hoveringSkipBtn = ref(false)
 const showStats = ref(false)
 const showQualityPanel = ref(false)
 const showChapterPanel = ref(false)
@@ -454,6 +456,41 @@ function wakeUI() {
   uiVisible.value = true
   stopHideUI()
   startHideUI()
+}
+
+const { start: startHideSkipBtn, stop: stopHideSkipBtn } = useTimeoutFn(
+  () => {
+    if (!hoveringSkipBtn.value && !state.value.paused) {
+      skipBtnVisible.value = false
+    }
+  },
+  6000,
+  { immediate: false },
+)
+
+watch(
+  () => `${state.value.episodeId || props.episodeId}:${state.value.skipKind}`,
+  () => {
+    if (state.value.skipKind) {
+      skipBtnVisible.value = true
+      startHideSkipBtn()
+    } else {
+      stopHideSkipBtn()
+      skipBtnVisible.value = false
+    }
+  },
+)
+
+function onSkipBtnEnter() {
+  hoveringSkipBtn.value = true
+  stopHideSkipBtn()
+}
+
+function onSkipBtnLeave() {
+  hoveringSkipBtn.value = false
+  if (state.value.skipKind) {
+    startHideSkipBtn()
+  }
 }
 
 const { start: startRightHold, stop: stopRightHold } = useTimeoutFn(
@@ -1309,12 +1346,17 @@ onBeforeUnmount(() => {
     <!-- 顶部居中 Toast 提示胶囊 -->
     <div v-if="toastText" class="player-toast">{{ toastText }}</div>
 
-    <!-- 右下角「跳过片头 / 跳过片尾」独立悬浮胶囊按钮 -->
+    <!-- 右下角「跳过片头 / 跳过片尾」独立悬浮胶囊按钮（出现 6 秒无操作自动渐隐，移动鼠标或暂停时重新浮现） -->
     <button
       v-if="state.skipKind"
       type="button"
       class="skip-floating-btn"
-      :class="{ raised: uiVisible || state.paused }"
+      :class="{
+        visible: skipBtnVisible || uiVisible || state.paused || hoveringSkipBtn,
+        raised: uiVisible || state.paused,
+      }"
+      @mouseenter="onSkipBtnEnter"
+      @mouseleave="onSkipBtnLeave"
       @click.stop="handleSkipOpEd"
     >
       <span>{{ state.skipLabel }}</span>
@@ -2178,14 +2220,23 @@ onBeforeUnmount(() => {
   gap: 8px;
   cursor: pointer;
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
-  transition: bottom 0.22s ease, background 0.15s ease, color 0.15s ease, transform 0.15s ease;
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(6px);
+  transition: opacity 0.25s ease, bottom 0.22s ease, background 0.15s ease, color 0.15s ease, transform 0.22s ease;
+}
+
+.skip-floating-btn.visible {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateY(0);
 }
 
 .skip-floating-btn.raised {
   bottom: 118px;
 }
 
-.skip-floating-btn:hover {
+.skip-floating-btn.visible:hover {
   background: #ffffff;
   color: #0f172a;
   transform: translateY(-1px);
@@ -2626,14 +2677,16 @@ onBeforeUnmount(() => {
 
 .drawer-ep-item {
   width: 100%;
+  box-sizing: border-box;
   padding: 9px 10px;
   border-radius: 10px;
   border: 1px solid transparent;
   background: transparent;
   color: rgba(241, 245, 249, 0.86);
   font-size: 12.5px;
+  line-height: 1.4;
   display: flex;
-  align-items: center;
+  align-items: baseline;
   gap: 8px;
   text-align: left;
   cursor: pointer;
@@ -2651,8 +2704,11 @@ onBeforeUnmount(() => {
 }
 
 .drawer-ep-num {
+  min-width: 38px;
   font-size: 11px;
   font-weight: 700;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
   color: #a5b4fc;
   flex-shrink: 0;
 }
@@ -2660,12 +2716,14 @@ onBeforeUnmount(() => {
 .drawer-ep-title {
   flex: 1;
   min-width: 0;
+  line-height: 1.4;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .drawer-ep-done {
+  align-self: center;
   color: #94a3b8;
   flex-shrink: 0;
 }
@@ -2791,7 +2849,7 @@ onBeforeUnmount(() => {
 
 .chapter-item-btn {
   display: flex;
-  align-items: center;
+  align-items: baseline;
   gap: 8px;
   width: 100%;
   box-sizing: border-box;
@@ -2819,6 +2877,7 @@ onBeforeUnmount(() => {
 }
 
 .chapter-idx {
+  min-width: 20px;
   flex-shrink: 0;
   font-size: 11px;
   color: #94a3b8;

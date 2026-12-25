@@ -25,7 +25,7 @@
   --status-offline: #94a3b8;
 
   color-scheme: light;
-  font-family: Inter, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif;
+  font-family: Inter, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif;
 }
 
 :root[data-appearance="dark"] {
@@ -112,6 +112,14 @@ img {
   height: min(26px, var(--desktop-titlebar-height));
   z-index: 200;
   pointer-events: auto;
+}
+
+/* 全站表单与按钮继承根字体栈，避免 Windows WebView2 按钮退回 Segoe UI 导致中英文基线错位与字下垂 */
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
 }
 
 /* 全站隐藏滚动条，保持沉浸式影院画布整洁 */
