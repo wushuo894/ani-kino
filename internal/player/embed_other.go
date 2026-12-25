@@ -9,6 +9,10 @@ import (
 
 type embeddedSurface struct{}
 
+func prepareEmbeddedSurface(_ uintptr) (int64, *embeddedSurface, error) {
+	return 0, nil, nil
+}
+
 func attachEmbeddedSurface(windowHandle uintptr, libmpvPath string, mpvCtx uintptr) (*embeddedSurface, error) {
 	return nil, errors.New("当前平台暂未实现原生子视图嵌入")
 }

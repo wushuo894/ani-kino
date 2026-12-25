@@ -321,6 +321,10 @@ func runOnMainSync(fn func()) {
 	dispatchSyncF(mainQueueAddr, nil, mainSyncTramp)
 }
 
+func prepareEmbeddedSurface(_ uintptr) (int64, *embeddedSurface, error) {
+	return 0, nil, nil
+}
+
 func attachEmbeddedSurface(windowHandle uintptr, libmpvPath string, mpvCtx uintptr) (*embeddedSurface, error) {
 	if windowHandle == 0 || mpvCtx == 0 {
 		return nil, fmt.Errorf("无效的窗口或 libmpv 句柄")

@@ -162,7 +162,7 @@ func newApp() (*App, error) {
 		logger:       fl,
 		store:        st,
 		stream:       srv,
-		player:       player.NewManager(p.RuntimeDir, p.ShaderDir, p.FontDir, p.CacheDir),
+		player:       player.NewManager(p.RuntimeDir, p.ShaderDir, p.FontDir, p.CacheDir, p.LogDir),
 		emby:         emby.NewClient(srv.RemoteImageURL),
 		plex:         plex.NewClient(srv.RemoteImageURL),
 		anirss:       anirss.NewClient(srv.RemoteImageURL),
@@ -2387,6 +2387,42 @@ func (a *App) ExportDiagnosticsZip() (string, error) {
 	}
 	log.Printf("[AniKino] 已导出诊断包：%s", savePath)
 	return savePath, nil
+}
+
+// WindowMinimize 最小化主窗口（供 Windows 沉浸式胶囊控制按钮调用）。
+func (a *App) WindowMinimize() {
+	a.winMu.RLock()
+	w := a.mainWin
+	a.winMu.RUnlock()
+	if w != nil && !w.IsDestroyed() {
+		w.Minimize()
+	}
+}
+
+// WindowToggleMaximize 切换主窗口最大化/还原状态，返回切换后是否处于最大化。
+func (a *App) WindowToggleMaximize() bool {
+	a.winMu.RLock()
+	w := a.mainWin
+	a.winMu.RUnlock()
+	if w == nil || w.IsDestroyed() {
+		return false
+	}
+	if w.IsMaximized() {
+		w.Unmaximize()
+		return false
+	}
+	w.Maximize()
+	return true
+}
+
+// WindowClose 关闭主窗口。
+func (a *App) WindowClose() {
+	a.winMu.RLock()
+	w := a.mainWin
+	a.winMu.RUnlock()
+	if w != nil && !w.IsDestroyed() {
+		w.Close()
+	}
 }
 
 // GetAppVersion 返回当前应用版本号。

@@ -147,6 +147,7 @@ func (s *Server) handleSeekThumb(w http.ResponseWriter, r *http.Request) {
 		"-q:v", "5",
 		tmpPath,
 	)
+	hideCommandWindow(cmd)
 	if runErr := cmd.Run(); runErr != nil {
 		_ = os.Remove(tmpPath)
 		http.NotFound(w, r)

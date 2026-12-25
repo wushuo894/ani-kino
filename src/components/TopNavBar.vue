@@ -17,12 +17,14 @@ import {
   TimeOutline,
 } from '@vicons/ionicons5'
 import type { MediaSource, PlayerRuntimeStatus } from '../mygo'
+import WinControlsCapsule from './WinControlsCapsule.vue'
 
 export type NavTab = 'home' | 'library' | 'favorites' | 'history' | 'sources' | 'settings'
 export type ShelfSubTab = 'all' | 'continue' | 'favorites' | 'genres' | 'collections'
 
 const props = defineProps<{
   immersiveWindow: boolean
+  windowsImmersive?: boolean
   isDark: boolean
   activeTab: NavTab
   activeSourceId: string
@@ -145,7 +147,10 @@ onBeforeUnmount(() => window.removeEventListener('keydown', handleGlobalKeydown)
 </script>
 
 <template>
-  <header class="top-nav-shell" :class="{ 'mac-immersive': immersiveWindow, 'is-dark': isDark }">
+  <header
+    class="top-nav-shell"
+    :class="{ 'mac-immersive': immersiveWindow, 'win-immersive': windowsImmersive, 'is-dark': isDark }"
+  >
     <!-- 左侧：具体媒体库态（圆返回钮 + 库名）/ 详情页返回胶囊 / 播放源下拉胶囊 -->
     <div class="nav-left">
       <template v-if="inShelfView">
@@ -352,6 +357,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', handleGlobalKeydown)
           设置（{{ playerStatus?.libmpvReady ? 'libmpv 已就绪' : '配置 libmpv' }}）
         </NTooltip>
       </template>
+
+      <WinControlsCapsule v-if="windowsImmersive" :dark="isDark" />
     </div>
   </header>
 </template>

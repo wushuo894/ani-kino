@@ -1,7 +1,6 @@
 package logger
 
 import (
-	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -10,11 +9,30 @@ import (
 
 const maxLogFileBytes = 5 << 20 // 5MB 单文件轮转
 
-// FileLogger 负责将应用日志同时输出到标准错误与用户日志目录下的 anikino.log。
+// FileLogger 负责将应用日志可靠写入用户日志目录下的 anikino.log，同时尽力输出到 stderr。
 type FileLogger struct {
 	mu   sync.Mutex
 	file *os.File
 	path string
+}
+
+// safeMultiWriter 优先写入日志文件，避免 Windows GUI 程序下 os.Stderr 无效句柄导致 io.MultiWriter 短路丢日志。
+type safeMultiWriter struct {
+	mu     sync.Mutex
+	file   *os.File
+	stderr *os.File
+}
+
+func (w *safeMultiWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.file != nil {
+		_, _ = w.file.Write(p)
+	}
+	if w.stderr != nil {
+		_, _ = w.stderr.Write(p)
+	}
+	return len(p), nil
 }
 
 // Init 初始化应用文件日志并接管标准库 log 默认输出。
@@ -35,7 +53,7 @@ func Init(logDir string) (*FileLogger, error) {
 		path: logPath,
 	}
 	log.SetFlags(log.LstdFlags | log.Lshortfile)
-	log.SetOutput(io.MultiWriter(os.Stderr, f))
+	log.SetOutput(&safeMultiWriter{file: f, stderr: os.Stderr})
 	log.Printf("[AniKino] 日志初始化完成：%s", logPath)
 	return fl, nil
 }
@@ -51,6 +69,7 @@ func (l *FileLogger) Close() error {
 		return nil
 	}
 	log.SetOutput(os.Stderr)
+	_ = l.file.Sync()
 	err := l.file.Close()
 	l.file = nil
 	return err

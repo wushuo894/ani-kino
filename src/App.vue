@@ -128,8 +128,11 @@ const naiveThemeOverrides = computed<GlobalThemeOverrides>(() => {
       }
 })
 
-// 与 ani-rss-desktop 一致：仅 macOS 启用沉浸式红绿灯标题栏
-const immersiveWindow = isMyGo() && runtime().platform === 'darwin'
+// macOS 与 Windows 均启用沉浸式无标题栏（macOS 左侧避让红绿灯，Windows 右侧避让原生悬浮控制按钮）
+const platformName = isMyGo() ? runtime().platform : ''
+const macImmersive = platformName === 'darwin'
+const winImmersive = platformName === 'win32'
+const immersiveWindow = macImmersive || winImmersive
 
 const activeTab = ref<NavTab>('home')
 const activeSourceId = ref('')
@@ -878,7 +881,8 @@ onBeforeUnmount(() => {
           <!-- Vue 自制透明影院播放页（覆盖在无边框 mpv 视频窗口正上方） -->
           <PlayerView
             v-if="activePlayer"
-            :immersive-window="immersiveWindow"
+            :immersive-window="macImmersive"
+            :windows-immersive="winImmersive"
             :source-id="activePlayer.sourceId"
             :item-id="activePlayer.itemId"
             :episode-id="activePlayer.episodeId"
@@ -903,7 +907,8 @@ onBeforeUnmount(() => {
           </div>
 
           <TopNavBar
-            :immersive-window="immersiveWindow"
+            :immersive-window="macImmersive"
+            :windows-immersive="winImmersive"
             :is-dark="isDark"
             :active-tab="activeTab"
             :active-source-id="activeSourceId"

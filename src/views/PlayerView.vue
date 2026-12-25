@@ -35,9 +35,11 @@ import {
   type PlayerPlaybackState,
   type PlayerPreset,
 } from '../mygo'
+import WinControlsCapsule from '../components/WinControlsCapsule.vue'
 
 const props = defineProps<{
   immersiveWindow: boolean
+  windowsImmersive?: boolean
   sourceId: string
   itemId: string
   episodeId: string
@@ -954,7 +956,11 @@ onBeforeUnmount(() => {
     <!-- 顶部毛玻璃渐隐控制栏 -->
     <header
       class="player-top-bar"
-      :class="{ visible: uiVisible || state.paused || showEpisodeDrawer || showQualityPanel || showSubPanel || showDanmakuPanel, 'mac-safe': immersiveWindow }"
+      :class="{
+        visible: uiVisible || state.paused || showEpisodeDrawer || showQualityPanel || showSubPanel || showDanmakuPanel,
+        'mac-safe': immersiveWindow,
+        'win-safe': windowsImmersive,
+      }"
       @mouseenter="hoveringControls = true"
       @mouseleave="hoveringControls = false"
     >
@@ -1029,6 +1035,8 @@ onBeforeUnmount(() => {
           <NIcon :size="16"><ListOutline /></NIcon>
           <span>选集</span>
         </button>
+
+        <WinControlsCapsule v-if="windowsImmersive && !state.fullscreen" player-mode />
       </div>
     </header>
 

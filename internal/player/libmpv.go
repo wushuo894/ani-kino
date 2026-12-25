@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -73,6 +74,7 @@ type Manager struct {
 	shaderDir  string
 	fontDir    string
 	cacheDir   string
+	logDir     string
 
 	mu               sync.Mutex
 	ctxMu            sync.RWMutex // 保护 activeCtx 并发读写与销毁，杜绝悬空指针崩溃
@@ -108,12 +110,13 @@ type Manager struct {
 }
 
 // NewManager 创建播放器管理器。
-func NewManager(runtimeDir, shaderDir, fontDir, cacheDir string) *Manager {
+func NewManager(runtimeDir, shaderDir, fontDir, cacheDir, logDir string) *Manager {
 	return &Manager{
 		runtimeDir:    runtimeDir,
 		shaderDir:     shaderDir,
 		fontDir:       fontDir,
 		cacheDir:      cacheDir,
+		logDir:        logDir,
 		currentPreset: "anime4k",
 	}
 }
@@ -262,10 +265,13 @@ func (m *Manager) ClearDownloadedAssets() error {
 
 // Play 在主窗口底层原生视频视图中启动同进程 libmpv 渲染播放。
 func (m *Manager) Play(req PlayRequest) error {
+	log.Printf("[AniKino][Player] 开始起播：title=%q source=%s hwnd=0x%x", req.Title, req.SourceID, req.WindowHandle)
 	api, err := m.ensureLoaded(req.Settings.LibmpvPath)
 	if err != nil {
+		log.Printf("[AniKino][Player] 加载 libmpv 失败：%v", err)
 		return err
 	}
+	log.Printf("[AniKino][Player] 已加载 libmpv：%s", api.libPath)
 
 	// 若当前已有播放，先平滑停止并卸载旧渲染层
 	m.Stop()
@@ -301,23 +307,46 @@ func (m *Manager) Play(req PlayRequest) error {
 	if req.Settings.SubPos == 0 && req.Settings.SubScale == 0 {
 		subOpts.SubPos = 100
 	}
-	m.applyOptions(api, ctx, req, videoOpts, subOpts)
-
-	if code := api.initialize(ctx); code < 0 {
-		api.terminateDestroy(ctx)
-		return fmt.Errorf("初始化 libmpv 失败（错误码 %d）", code)
-	}
-
-	// 将 libmpv Render API 挂载到 AniKino 主窗口的底层原生 OpenGL 视图（透明 WKWebView 正下方）
-	surface, err := attachEmbeddedSurface(req.WindowHandle, api.libPath, ctx)
+	// 平台预处理：Windows 下创建紧贴透明主窗口正下方的 D3D11 视频宿主窗口并返回 wid；
+	// macOS / Linux 返回 wid=0，继续走 vo=libmpv Render API 同窗口挂载。
+	wid, preSurface, err := prepareEmbeddedSurface(req.WindowHandle)
 	if err != nil {
+		log.Printf("[AniKino][Player] 准备原生视频宿主失败：%v", err)
 		api.terminateDestroy(ctx)
 		return err
 	}
 
-	if code := api.commandString(ctx, fmt.Sprintf("loadfile %s replace", quoteMPV(req.TargetURL))); code < 0 {
-		surface.Detach()
+	m.applyOptions(api, ctx, req, videoOpts, subOpts, wid)
+
+	if code := api.initialize(ctx); code < 0 {
+		log.Printf("[AniKino][Player] mpv_initialize 失败（错误码 %d）", code)
 		api.terminateDestroy(ctx)
+		if preSurface != nil {
+			preSurface.Detach()
+		}
+		return fmt.Errorf("初始化 libmpv 失败（错误码 %d）", code)
+	}
+
+	surface := preSurface
+	if wid == 0 {
+		// 将 libmpv Render API 挂载到 AniKino 主窗口的底层原生 OpenGL 视图（透明 WKWebView/WebKitGTK 正下方）
+		surface, err = attachEmbeddedSurface(req.WindowHandle, api.libPath, ctx)
+		if err != nil {
+			log.Printf("[AniKino][Player] 挂载原生视频视图失败：%v", err)
+			api.terminateDestroy(ctx)
+			return err
+		}
+	}
+
+	if code := api.commandString(ctx, fmt.Sprintf("loadfile %s replace", quoteMPV(req.TargetURL))); code < 0 {
+		log.Printf("[AniKino][Player] loadfile 失败（错误码 %d）", code)
+		if wid != 0 {
+			api.terminateDestroy(ctx)
+			surface.Detach()
+		} else {
+			surface.Detach()
+			api.terminateDestroy(ctx)
+		}
 		return fmt.Errorf("加载视频失败（错误码 %d）", code)
 	}
 
@@ -352,7 +381,7 @@ func (m *Manager) Play(req PlayRequest) error {
 	m.mu.Unlock()
 	m.ctxMu.Unlock()
 
-	go m.runEventLoop(api, ctx, surface, doneCh, req)
+	go m.runEventLoop(api, ctx, surface, wid != 0, doneCh, req)
 	return nil
 }
 
@@ -401,13 +430,20 @@ func (m *Manager) Stop() {
 	}
 }
 
-func (m *Manager) applyOptions(api *libmpvAPI, ctx uintptr, req PlayRequest, opts model.VideoQualityOptions, subOpts model.SubtitleStyleOptions) {
+func (m *Manager) applyOptions(api *libmpvAPI, ctx uintptr, req PlayRequest, opts model.VideoQualityOptions, subOpts model.SubtitleStyleOptions, wid int64) {
 	setOpt := func(k, v string) {
 		_ = api.setOptionString(ctx, k, v)
 	}
 
-	// 同进程单窗口内嵌模式：由 libmpv Render API 直接渲染至主窗口底层 OpenGL 视图
-	setOpt("vo", "libmpv")
+	if wid != 0 {
+		// Windows 原生 D3D11 wid 模式：满血开启 d3d11va 硬件解码、Anime4K 与 HDR，且避免与透明 WebView2 冲突
+		setOpt("vo", "gpu-next")
+		setOpt("gpu-api", "d3d11")
+		setOpt("wid", strconv.FormatInt(wid, 10))
+	} else {
+		// macOS / Linux 同进程单窗口内嵌模式：由 libmpv Render API 直接渲染至主窗口底层 OpenGL 视图
+		setOpt("vo", "libmpv")
+	}
 	setOpt("hwdec", normalizeHwdecMode(opts.HwdecMode, opts.HardwareDecode))
 	setOpt("keep-open", "no")
 	setOpt("osc", "no")
@@ -519,6 +555,10 @@ func (m *Manager) applyOptions(api *libmpvAPI, ctx uintptr, req PlayRequest, opt
 		readAheadSec = 120
 	}
 	setOpt("cache", "yes")
+	if m.logDir != "" {
+		setOpt("log-file", filepath.Join(m.logDir, "mpv.log"))
+		setOpt("msg-level", "all=warn,cplayer=info,vo=v,vd=info")
+	}
 	setOpt("demuxer-max-bytes", fmt.Sprintf("%dMiB", cacheMB))
 	setOpt("demuxer-max-back-bytes", fmt.Sprintf("%dMiB", backMB))
 	setOpt("cache-secs", strconv.Itoa(readAheadSec))
@@ -569,7 +609,7 @@ func (m *Manager) applyOptions(api *libmpvAPI, ctx uintptr, req PlayRequest, opt
 	}
 }
 
-func (m *Manager) runEventLoop(api *libmpvAPI, ctx uintptr, surface *embeddedSurface, doneCh chan struct{}, req PlayRequest) {
+func (m *Manager) runEventLoop(api *libmpvAPI, ctx uintptr, surface *embeddedSurface, useWID bool, doneCh chan struct{}, req PlayRequest) {
 	var lastPos, lastDur float64
 	naturalEnd := false
 	defer func() {
@@ -586,9 +626,14 @@ func (m *Manager) runEventLoop(api *libmpvAPI, ctx uintptr, surface *embeddedSur
 		}
 		m.mu.Unlock()
 
-		// 2. 必须先释放 mpv_render_context 并卸载 GLView，再销毁 mpv_handle
-		surface.Detach()
-		api.terminateDestroy(ctx)
+		// 2. wid 模式须先销毁 mpv_handle 再销毁宿主 HWND；Render API 模式须先释放 mpv_render_context 再销毁 mpv_handle
+		if useWID {
+			api.terminateDestroy(ctx)
+			surface.Detach()
+		} else {
+			surface.Detach()
+			api.terminateDestroy(ctx)
+		}
 		m.ctxMu.Unlock()
 
 		close(doneCh)

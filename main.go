@@ -99,10 +99,14 @@ func main() {
 			Transparent:     true,
 			BackgroundColor: "transparent",
 		}
-		// 仅 macOS 启用沉浸式标题栏，红绿灯位置与 ani-rss-desktop 保持一致。
-		if runtime.GOOS == "darwin" {
+		// macOS 与 Windows 均启用沉浸式无标题栏；Windows 隐藏原生控制按钮，改由前端毛玻璃胶囊绘制（同时保留 Win11 原生圆角阴影与缩放边框）
+		if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
 			opts.TitleBarStyle = mygo.TitleBarHidden
-			opts.TrafficLightPosition = &mygo.Point{X: 18, Y: 18}
+			if runtime.GOOS == "darwin" {
+				opts.TrafficLightPosition = &mygo.Point{X: 18, Y: 18}
+			} else {
+				opts.HideWindowButtons = true
+			}
 		}
 		window = mygo.NewWindow(opts)
 		if winX >= 0 && winY >= 0 {

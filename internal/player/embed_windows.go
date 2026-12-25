@@ -4,365 +4,268 @@ package player
 
 import (
 	"fmt"
+	"log"
 	"runtime"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
 )
 
-// Windows 原生单窗口视频渲染层（零 cgo，通过 user32 / gdi32 / opengl32 在主窗口底层创建 WGL 上下文供 libmpv Render API 渲染）。
+// Windows 原生视频渲染宿主层（零 cgo）：
+// 在透明 WebView2 主窗口正下方创建无边框、不占任务栏、不抢焦点的底层视频宿主窗口（WS_POPUP + WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE），
+// 交由 libmpv 原生 wid + vo=gpu-next + gpu-api=d3d11 渲染（满血支持 d3d11va 硬件解码、Anime4K 与 HDR），
+// 并 60Hz 同步对齐主窗口客户区位置、尺寸、Z 序与最小化状态，彻底解决 WebView2 透明合成吞掉 WGL 子窗口与二次进入闪退问题。
 var (
+	kernel32DLL = syscall.NewLazyDLL("kernel32.dll")
 	user32DLL   = syscall.NewLazyDLL("user32.dll")
-	gdi32DLL    = syscall.NewLazyDLL("gdi32.dll")
-	opengl32DLL = syscall.NewLazyDLL("opengl32.dll")
 
-	procGetClientRect       = user32DLL.NewProc("GetClientRect")
-	procGetDC               = user32DLL.NewProc("GetDC")
-	procReleaseDC           = user32DLL.NewProc("ReleaseDC")
-	procCreateWindowExW     = user32DLL.NewProc("CreateWindowExW")
-	procDestroyWindow       = user32DLL.NewProc("DestroyWindow")
-	procSetWindowPos        = user32DLL.NewProc("SetWindowPos")
-	procChoosePixelFormat   = gdi32DLL.NewProc("ChoosePixelFormat")
-	procSetPixelFormat      = gdi32DLL.NewProc("SetPixelFormat")
-	procSwapBuffers         = gdi32DLL.NewProc("SwapBuffers")
-	procWglCreateContext    = opengl32DLL.NewProc("wglCreateContext")
-	procWglDeleteContext    = opengl32DLL.NewProc("wglDeleteContext")
-	procWglMakeCurrent      = opengl32DLL.NewProc("wglMakeCurrent")
-	procWglGetProcAddress   = opengl32DLL.NewProc("wglGetProcAddress")
-	procWinGlGetIntegerv    = opengl32DLL.NewProc("glGetIntegerv")
+	procGetModuleHandleW = kernel32DLL.NewProc("GetModuleHandleW")
+	procRegisterClassExW = user32DLL.NewProc("RegisterClassExW")
+	procDefWindowProcW   = user32DLL.NewProc("DefWindowProcW")
+	procPeekMessageW     = user32DLL.NewProc("PeekMessageW")
+	procTranslateMessage = user32DLL.NewProc("TranslateMessage")
+	procDispatchMessageW = user32DLL.NewProc("DispatchMessageW")
+	procGetClientRect    = user32DLL.NewProc("GetClientRect")
+	procClientToScreen   = user32DLL.NewProc("ClientToScreen")
+	procIsIconic         = user32DLL.NewProc("IsIconic")
+	procIsWindowVisible  = user32DLL.NewProc("IsWindowVisible")
+	procCreateWindowExW  = user32DLL.NewProc("CreateWindowExW")
+	procDestroyWindow    = user32DLL.NewProc("DestroyWindow")
+	procSetWindowPos     = user32DLL.NewProc("SetWindowPos")
+	procShowWindow       = user32DLL.NewProc("ShowWindow")
 )
 
 const (
-	wsChild            = 0x40000000
-	wsVisible          = 0x10000000
-	wsClipSiblings     = 0x04000000
-	wsClipChildren     = 0x02000000
-	wsExTransparent    = 0x00000020
-	hwndBottom         = 1
-	swpNoActivate      = 0x0010
-	pfdDrawToWindow    = 0x00000004
-	pfdSupportOpenGL   = 0x00000020
-	pfdDoubleBuffer    = 0x00000001
-	pfdTypeRGBA        = 0
-	pfdMainPlane       = 0
-	winGLFBOBinding    = 0x8CA6
-	winMPVParamInvalid = 0
-	winMPVParamAPI     = 1
-	winMPVParamGLInit  = 2
-	winMPVParamGLFBO   = 3
-	winMPVParamFlipY   = 4
+	csHRedraw       = 0x0002
+	csVRedraw       = 0x0001
+	wsPopup         = 0x80000000
+	wsVisible       = 0x10000000
+	wsClipSiblings  = 0x04000000
+	wsClipChildren  = 0x02000000
+	wsExToolWindow  = 0x00000080
+	wsExNoActivate  = 0x08000000
+	swpNoActivate   = 0x0010
+	swpShowWindow   = 0x0040
+	swpNoZOrder     = 0x0004
+	swHide          = 0
+	swShowNA        = 8
+	pmRemove        = 0x0001
+	colorWindowText = 8
 )
 
 type winRect struct {
 	Left, Top, Right, Bottom int32
 }
 
-type pixelFormatDescriptor struct {
-	Size           uint16
-	Version        uint16
-	Flags          uint32
-	PixelType      byte
-	ColorBits      byte
-	RedBits        byte
-	RedShift       byte
-	GreenBits      byte
-	GreenShift     byte
-	BlueBits       byte
-	BlueShift      byte
-	AlphaBits      byte
-	AlphaShift     byte
-	AccumBits      byte
-	AccumRedBits   byte
-	AccumGreenBits byte
-	AccumBlueBits  byte
-	AccumAlphaBits byte
-	DepthBits      byte
-	StencilBits    byte
-	AuxBuffers     byte
-	LayerType      byte
-	Reserved       byte
-	LayerMask      uint32
-	VisibleMask    uint32
-	DamageMask     uint32
+type winPoint struct {
+	X, Y int32
 }
 
-type winMPVRenderParam struct {
-	Type int32
-	_    int32
-	Data unsafe.Pointer
+type winMsg struct {
+	HWND    uintptr
+	Message uint32
+	WParam  uintptr
+	LParam  uintptr
+	Time    uint32
+	Pt      winPoint
 }
 
-type winMPVGLInitParams struct {
-	GetProcAddress    uintptr
-	GetProcAddressCtx unsafe.Pointer
-}
-
-type winMPVGLFBO struct {
-	FBO            int32
-	W              int32
-	H              int32
-	InternalFormat int32
+type wndClassExW struct {
+	Size       uint32
+	Style      uint32
+	WndProc    uintptr
+	ClsExtra   int32
+	WndExtra   int32
+	Instance   uintptr
+	Icon       uintptr
+	Cursor     uintptr
+	Background uintptr
+	MenuName   *uint16
+	ClassName  *uint16
+	IconSm     uintptr
 }
 
 type embeddedSurface struct {
-	parentHWND     uintptr
-	childHWND      uintptr
-	hdc            uintptr
-	hglrc          uintptr
-	renderCtx      uintptr
-	setUpdateCbFn  uintptr
-	renderFn       uintptr
-	freeFn         uintptr
-	renderCh       chan struct{}
-	stopCh         chan struct{}
-	loopDone       chan struct{}
-	suspendUntilMs atomic.Int64
-	tornDown       atomic.Bool
+	parentHWND uintptr
+	videoHWND  uintptr
+	stopCh     chan struct{}
+	loopDone   chan struct{}
+	tornDown   atomic.Bool
 }
 
 var (
-	winProcCallback  = syscall.NewCallback(winGetGLProc)
-	winUpdateCb      = syscall.NewCallback(winOnMPVUpdate)
-	winActiveSurface atomic.Pointer[embeddedSurface]
+	winWndProcCb      = syscall.NewCallback(winSurfaceWndProc)
+	winRegisterOnce   sync.Once
+	winSurfaceClsName = "AniKinoVideoHostClass"
 )
 
-func winGetGLProc(_ uintptr, namePtr uintptr) uintptr {
-	name := goStringFromPtr(namePtr)
-	if name == "" {
-		return 0
-	}
-	cname, err := syscall.BytePtrFromString(name)
-	if err != nil {
-		return 0
-	}
-	addr, _, _ := procWglGetProcAddress.Call(uintptr(unsafe.Pointer(cname)))
-	if addr > 3 && addr != ^uintptr(0) {
-		return addr
-	}
-	proc := opengl32DLL.NewProc(name)
-	if proc.Find() == nil {
-		return proc.Addr()
-	}
-	return 0
+func winSurfaceWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
+	ret, _, _ := procDefWindowProcW.Call(hwnd, uintptr(msg), wParam, lParam)
+	return ret
 }
 
-func winOnMPVUpdate(_ uintptr) uintptr {
-	if s := winActiveSurface.Load(); s != nil {
-		s.signalRender()
-	}
-	return 0
+func ensureSurfaceClassRegistered() error {
+	var regErr error
+	winRegisterOnce.Do(func() {
+		hInst, _, _ := procGetModuleHandleW.Call(0)
+		clsName, _ := syscall.UTF16PtrFromString(winSurfaceClsName)
+		wc := wndClassExW{
+			Size:       uint32(unsafe.Sizeof(wndClassExW{})),
+			Style:      csHRedraw | csVRedraw,
+			WndProc:    winWndProcCb,
+			Instance:   hInst,
+			Background: colorWindowText + 1, // 纯黑背景，首帧加载前不闪白
+			ClassName:  clsName,
+		}
+		atom, _, err := procRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc)))
+		if atom == 0 {
+			if errno, ok := err.(syscall.Errno); !ok || errno != 1410 {
+				regErr = fmt.Errorf("RegisterClassExW 失败：%v", err)
+			}
+		}
+	})
+	return regErr
 }
 
-func attachEmbeddedSurface(windowHandle uintptr, libmpvPath string, mpvCtx uintptr) (*embeddedSurface, error) {
-	if windowHandle == 0 || mpvCtx == 0 {
-		return nil, fmt.Errorf("无效的 Windows 窗口或 libmpv 句柄")
+func getClientScreenBounds(parentHWND uintptr) (x, y, w, h int32, visible bool) {
+	iconic, _, _ := procIsIconic.Call(parentHWND)
+	vis, _, _ := procIsWindowVisible.Call(parentHWND)
+	if iconic != 0 || vis == 0 {
+		return 0, 0, 0, 0, false
 	}
-	dll := syscall.NewLazyDLL(libmpvPath)
-	createProc := dll.NewProc("mpv_render_context_create")
-	setCbProc := dll.NewProc("mpv_render_context_set_update_callback")
-	renderProc := dll.NewProc("mpv_render_context_render")
-	freeProc := dll.NewProc("mpv_render_context_free")
-	if err := createProc.Find(); err != nil {
-		return nil, fmt.Errorf("未找到 mpv_render_context_create：%w", err)
-	}
-
 	var rc winRect
-	_, _, _ = procGetClientRect.Call(windowHandle, uintptr(unsafe.Pointer(&rc)))
-	w := rc.Right - rc.Left
-	h := rc.Bottom - rc.Top
-	if w <= 0 {
-		w = 1280
+	_, _, _ = procGetClientRect.Call(parentHWND, uintptr(unsafe.Pointer(&rc)))
+	w = rc.Right - rc.Left
+	h = rc.Bottom - rc.Top
+	if w <= 0 || h <= 0 {
+		return 0, 0, 0, 0, false
 	}
-	if h <= 0 {
-		h = 720
-	}
+	pt := winPoint{X: rc.Left, Y: rc.Top}
+	_, _, _ = procClientToScreen.Call(parentHWND, uintptr(unsafe.Pointer(&pt)))
+	return pt.X, pt.Y, w, h, true
+}
 
-	clsName, _ := syscall.UTF16PtrFromString("STATIC")
-	titleName, _ := syscall.UTF16PtrFromString("AniKinoVideoSurface")
-	child, _, err := procCreateWindowExW.Call(
-		wsExTransparent,
-		uintptr(unsafe.Pointer(clsName)),
-		uintptr(unsafe.Pointer(titleName)),
-		wsChild|wsVisible|wsClipSiblings|wsClipChildren,
-		0, 0, uintptr(w), uintptr(h),
-		windowHandle, 0, 0, 0,
-	)
-	if child == 0 {
-		return nil, fmt.Errorf("创建 Windows 视频子窗口失败：%v", err)
+func pumpWinMessages(hwnd uintptr) {
+	var m winMsg
+	for i := 0; i < 16; i++ {
+		ret, _, _ := procPeekMessageW.Call(uintptr(unsafe.Pointer(&m)), hwnd, 0, 0, pmRemove)
+		if ret == 0 {
+			break
+		}
+		_, _, _ = procTranslateMessage.Call(uintptr(unsafe.Pointer(&m)))
+		_, _, _ = procDispatchMessageW.Call(uintptr(unsafe.Pointer(&m)))
 	}
-	// 置底，使上层透明 WebView2（Vue 播放页）位于视频层之上
-	_, _, _ = procSetWindowPos.Call(child, hwndBottom, 0, 0, uintptr(w), uintptr(h), swpNoActivate)
+}
+
+// prepareEmbeddedSurface 在 Windows 上创建紧贴透明主窗口正下方的 D3D11 视频宿主窗口并返回其 wid。
+func prepareEmbeddedSurface(windowHandle uintptr) (int64, *embeddedSurface, error) {
+	if windowHandle == 0 {
+		return 0, nil, fmt.Errorf("无效的 Windows 主窗口句柄")
+	}
+	if err := ensureSurfaceClassRegistered(); err != nil {
+		return 0, nil, err
+	}
 
 	s := &embeddedSurface{
-		parentHWND:    windowHandle,
-		childHWND:     child,
-		setUpdateCbFn: setCbProc.Addr(),
-		renderFn:      renderProc.Addr(),
-		freeFn:        freeProc.Addr(),
-		renderCh:      make(chan struct{}, 1),
-		stopCh:        make(chan struct{}),
-		loopDone:      make(chan struct{}),
+		parentHWND: windowHandle,
+		stopCh:     make(chan struct{}),
+		loopDone:   make(chan struct{}),
 	}
 
-	initErrCh := make(chan error, 1)
-	go s.renderLoop(createProc.Addr(), mpvCtx, initErrCh)
-	if initErr := <-initErrCh; initErr != nil {
-		_, _, _ = procDestroyWindow.Call(child)
-		return nil, initErr
+	readyCh := make(chan error, 1)
+	go s.hostLoop(readyCh)
+	if err := <-readyCh; err != nil {
+		log.Printf("[AniKino][WinD3D] 创建底层视频宿主窗口失败：%v", err)
+		return 0, nil, err
 	}
-	return s, nil
+	log.Printf("[AniKino][WinD3D] 底层视频宿主窗口已就绪：parent=0x%x videoHWND=0x%x", windowHandle, s.videoHWND)
+	return int64(s.videoHWND), s, nil
 }
 
-func (s *embeddedSurface) BeginTransition(maxDur time.Duration) {
-	if s == nil || s.tornDown.Load() {
-		return
-	}
-	until := time.Now().Add(maxDur).UnixMilli()
-	s.suspendUntilMs.Store(until)
-	go func(expected int64) {
-		time.Sleep(maxDur + 30*time.Millisecond)
-		if s.suspendUntilMs.CompareAndSwap(expected, 0) {
-			s.signalRender()
-		}
-	}(until)
+// attachEmbeddedSurface 在 Windows wid 模式下不需要创建 OpenGL mpv_render_context。
+func attachEmbeddedSurface(_ uintptr, _ string, _ uintptr) (*embeddedSurface, error) {
+	return nil, nil
 }
 
-func (s *embeddedSurface) EndTransition() {
-	if s == nil || s.tornDown.Load() {
-		return
-	}
-	s.suspendUntilMs.Store(0)
-	s.signalRender()
-}
-
-func (s *embeddedSurface) signalRender() {
-	if s == nil || s.tornDown.Load() {
-		return
-	}
-	until := s.suspendUntilMs.Load()
-	if until > 0 && time.Now().UnixMilli() < until {
-		return
-	}
-	select {
-	case s.renderCh <- struct{}{}:
-	default:
-	}
-}
-
-func (s *embeddedSurface) renderLoop(createAddr, mpvCtx uintptr, initErrCh chan<- error) {
+func (s *embeddedSurface) hostLoop(readyCh chan<- error) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	defer close(s.loopDone)
 
-	hdc, _, _ := procGetDC.Call(s.childHWND)
-	if hdc == 0 {
-		initErrCh <- fmt.Errorf("获取 Windows 设备上下文（DC）失败")
-		return
+	x, y, w, h, vis := getClientScreenBounds(s.parentHWND)
+	if w <= 0 || h <= 0 {
+		w, h = 1280, 720
 	}
-	s.hdc = hdc
 
-	pfd := pixelFormatDescriptor{
-		Size:      uint16(unsafe.Sizeof(pixelFormatDescriptor{})),
-		Version:   1,
-		Flags:     pfdDrawToWindow | pfdSupportOpenGL | pfdDoubleBuffer,
-		PixelType: pfdTypeRGBA,
-		ColorBits: 32,
-		AlphaBits: 8,
-		DepthBits: 24,
-		LayerType: pfdMainPlane,
-	}
-	pf, _, _ := procChoosePixelFormat.Call(hdc, uintptr(unsafe.Pointer(&pfd)))
-	if pf == 0 {
-		_, _, _ = procReleaseDC.Call(s.childHWND, hdc)
-		initErrCh <- fmt.Errorf("ChoosePixelFormat 失败")
+	hInst, _, _ := procGetModuleHandleW.Call(0)
+	clsName, _ := syscall.UTF16PtrFromString(winSurfaceClsName)
+	titleName, _ := syscall.UTF16PtrFromString("AniKinoVideoHost")
+	videoHWND, _, err := procCreateWindowExW.Call(
+		wsExToolWindow|wsExNoActivate,
+		uintptr(unsafe.Pointer(clsName)),
+		uintptr(unsafe.Pointer(titleName)),
+		wsPopup|wsVisible|wsClipSiblings|wsClipChildren,
+		uintptr(x), uintptr(y), uintptr(w), uintptr(h),
+		0, 0, hInst, 0,
+	)
+	if videoHWND == 0 {
+		readyCh <- fmt.Errorf("CreateWindowExW 失败：%v", err)
 		return
 	}
-	ok, _, _ := procSetPixelFormat.Call(hdc, pf, uintptr(unsafe.Pointer(&pfd)))
-	if ok == 0 {
-		_, _, _ = procReleaseDC.Call(s.childHWND, hdc)
-		initErrCh <- fmt.Errorf("SetPixelFormat 失败")
-		return
+	s.videoHWND = videoHWND
+	if vis {
+		// 精准垫在透明主窗口 parentHWND 的正下方一层，透明 WebView2 控制栏直接浮在视频上方
+		_, _, _ = procSetWindowPos.Call(videoHWND, s.parentHWND, uintptr(x), uintptr(y), uintptr(w), uintptr(h), swpNoActivate|swpShowWindow)
 	}
-	hglrc, _, _ := procWglCreateContext.Call(hdc)
-	if hglrc == 0 {
-		_, _, _ = procReleaseDC.Call(s.childHWND, hdc)
-		initErrCh <- fmt.Errorf("wglCreateContext 失败")
-		return
-	}
-	s.hglrc = hglrc
-	_, _, _ = procWglMakeCurrent.Call(hdc, hglrc)
+	readyCh <- nil
 
-	apiType := []byte("opengl\x00")
-	glInit := winMPVGLInitParams{GetProcAddress: winProcCallback}
-	params := []winMPVRenderParam{
-		{Type: winMPVParamAPI, Data: unsafe.Pointer(&apiType[0])},
-		{Type: winMPVParamGLInit, Data: unsafe.Pointer(&glInit)},
-		{Type: winMPVParamInvalid},
-	}
-	var rctx uintptr
-	rc, _, _ := syscall.SyscallN(createAddr, uintptr(unsafe.Pointer(&rctx)), mpvCtx, uintptr(unsafe.Pointer(&params[0])))
-	if int32(rc) < 0 || rctx == 0 {
-		_, _, _ = procWglMakeCurrent.Call(0, 0)
-		_, _, _ = procWglDeleteContext.Call(hglrc)
-		_, _, _ = procReleaseDC.Call(s.childHWND, hdc)
-		initErrCh <- fmt.Errorf("创建 Windows libmpv OpenGL 上下文失败（错误码 %d）", int32(rc))
-		return
-	}
-	s.renderCtx = rctx
-	winActiveSurface.Store(s)
-	_, _, _ = syscall.SyscallN(s.setUpdateCbFn, rctx, winUpdateCb, 0)
-	initErrCh <- nil
+	ticker := time.NewTicker(16 * time.Millisecond)
+	defer ticker.Stop()
 
-	var lastW, lastH int32
+	lastX, lastY, lastW, lastH := x, y, w, h
+	lastVis := vis
+	syncCounter := 0
 	for {
 		select {
 		case <-s.stopCh:
-			_, _, _ = syscall.SyscallN(s.setUpdateCbFn, rctx, 0, 0)
-			_, _, _ = syscall.SyscallN(s.freeFn, rctx)
-			_, _, _ = procWglMakeCurrent.Call(0, 0)
-			_, _, _ = procWglDeleteContext.Call(hglrc)
-			_, _, _ = procReleaseDC.Call(s.childHWND, hdc)
+			_, _, _ = procDestroyWindow.Call(videoHWND)
+			s.videoHWND = 0
+			log.Printf("[AniKino][WinD3D] 底层视频宿主窗口已销毁")
 			return
-		case <-s.renderCh:
-			if s.tornDown.Load() {
+		case <-ticker.C:
+			pumpWinMessages(videoHWND)
+			nx, ny, nw, nh, nvis := getClientScreenBounds(s.parentHWND)
+			if !nvis {
+				if lastVis {
+					_, _, _ = procShowWindow.Call(videoHWND, swHide)
+					lastVis = false
+				}
 				continue
 			}
-			var rect winRect
-			_, _, _ = procGetClientRect.Call(s.parentHWND, uintptr(unsafe.Pointer(&rect)))
-			w := rect.Right - rect.Left
-			h := rect.Bottom - rect.Top
-			if w <= 0 || h <= 0 {
+			syncCounter++
+			if !lastVis {
+				_, _, _ = procShowWindow.Call(videoHWND, swShowNA)
+				_, _, _ = procSetWindowPos.Call(videoHWND, s.parentHWND, uintptr(nx), uintptr(ny), uintptr(nw), uintptr(nh), swpNoActivate)
+				lastX, lastY, lastW, lastH, lastVis = nx, ny, nw, nh, true
 				continue
 			}
-			if w != lastW || h != lastH {
-				lastW, lastH = w, h
-				_, _, _ = procSetWindowPos.Call(s.childHWND, hwndBottom, 0, 0, uintptr(w), uintptr(h), swpNoActivate)
+			if nx != lastX || ny != lastY || nw != lastW || nh != lastH || syncCounter%15 == 0 {
+				lastX, lastY, lastW, lastH = nx, ny, nw, nh
+				_, _, _ = procSetWindowPos.Call(videoHWND, s.parentHWND, uintptr(nx), uintptr(ny), uintptr(nw), uintptr(nh), swpNoActivate)
 			}
-			var fboID int32
-			_, _, _ = procWinGlGetIntegerv.Call(winGLFBOBinding, uintptr(unsafe.Pointer(&fboID)))
-			fbo := winMPVGLFBO{FBO: fboID, W: w, H: h}
-			flipY := int32(1)
-			rParams := []winMPVRenderParam{
-				{Type: winMPVParamGLFBO, Data: unsafe.Pointer(&fbo)},
-				{Type: winMPVParamFlipY, Data: unsafe.Pointer(&flipY)},
-				{Type: winMPVParamInvalid},
-			}
-			_, _, _ = syscall.SyscallN(s.renderFn, rctx, uintptr(unsafe.Pointer(&rParams[0])))
-			_, _, _ = procSwapBuffers.Call(hdc)
 		}
 	}
 }
+
+func (s *embeddedSurface) BeginTransition(_ time.Duration) {}
+func (s *embeddedSurface) EndTransition()                  {}
 
 func (s *embeddedSurface) Detach() {
 	if s == nil || !s.tornDown.CompareAndSwap(false, true) {
 		return
 	}
-	winActiveSurface.CompareAndSwap(s, nil)
 	close(s.stopCh)
 	<-s.loopDone
-	if s.childHWND != 0 {
-		_, _, _ = procDestroyWindow.Call(s.childHWND)
-		s.childHWND = 0
-	}
 }

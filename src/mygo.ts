@@ -792,6 +792,12 @@ export const App = {
   testSourceConnection: bind<[MediaSource], MediaSource>("App.TestSourceConnection", (src: MediaSource) => [src]),
   /** ToggleFavorite 切换作品收藏状态（Emby / Jellyfin 同步调用服务端收藏接口）。 */
   toggleFavorite: bind<[string, string], boolean>("App.ToggleFavorite", (sourceID: string, itemID: string) => [sourceID, itemID]),
+  /** WindowClose 关闭主窗口。 */
+  windowClose: bind<[], void>("App.WindowClose", () => []),
+  /** WindowMinimize 最小化主窗口（供 Windows 沉浸式胶囊控制按钮调用）。 */
+  windowMinimize: bind<[], void>("App.WindowMinimize", () => []),
+  /** WindowToggleMaximize 切换主窗口最大化/还原状态，返回切换后是否处于最大化。 */
+  windowToggleMaximize: bind<[], boolean>("App.WindowToggleMaximize", () => []),
 } as const;
 
 // ---- Events ----
