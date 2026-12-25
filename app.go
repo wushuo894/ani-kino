@@ -10,16 +10,18 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/plugins/updater"
 
 	secret "github.com/wushuo894/ani-kino/internal/crypto"
 	"github.com/wushuo894/ani-kino/internal/danmaku"
@@ -27,6 +29,7 @@ import (
 	"github.com/wushuo894/ani-kino/internal/model"
 	"github.com/wushuo894/ani-kino/internal/paths"
 	"github.com/wushuo894/ani-kino/internal/player"
+	"github.com/wushuo894/ani-kino/internal/source/anirss"
 	"github.com/wushuo894/ani-kino/internal/source/emby"
 	"github.com/wushuo894/ani-kino/internal/source/local"
 	"github.com/wushuo894/ani-kino/internal/source/plex"
@@ -43,6 +46,7 @@ type App struct {
 	player *player.Manager
 	emby   *emby.Client
 	plex   *plex.Client
+	anirss *anirss.Client
 
 	winMu        sync.RWMutex
 	mainWin      *mygo.Window
@@ -56,6 +60,14 @@ type App struct {
 	curDmAPIKey string
 	curDmAPIEp  int64
 	curDmOffset float64
+
+	updMu        sync.Mutex
+	updStatus    model.AppUpdateStatus
+	pendingUpd   *mygo.Update
+	cancelUpdDL  context.CancelFunc
+
+	dlMu            sync.Mutex
+	pendingDeepLink *model.DeepLinkAction
 
 	scanMu       sync.Mutex
 	scanProgress map[string]model.ScanProgress
@@ -125,6 +137,7 @@ func newApp() (*App, error) {
 		player:       player.NewManager(p.RuntimeDir, p.ShaderDir, p.FontDir),
 		emby:         emby.NewClient(srv.RemoteImageURL),
 		plex:         plex.NewClient(srv.RemoteImageURL),
+		anirss:       anirss.NewClient(srv.RemoteImageURL),
 		scanProgress: make(map[string]model.ScanProgress),
 		remoteCounts: make(map[string]int),
 	}, nil
@@ -161,9 +174,13 @@ func (a *App) ListSources() ([]model.MediaSource, error) {
 		if prog, ok := a.scanProgress[list[i].ID]; ok && prog.Running {
 			list[i].Scanning = true
 		}
-		if list[i].Type == model.SourceEmby || list[i].Type == model.SourceJellyfin || list[i].Type == model.SourcePlex {
-			list[i].Online = list[i].Token != "" || list[i].APIKey != ""
-			if list[i].Type != model.SourcePlex {
+		if list[i].Type == model.SourceEmby || list[i].Type == model.SourceJellyfin || list[i].Type == model.SourcePlex || list[i].Type == model.SourceAniRSS {
+			if list[i].Type == model.SourceAniRSS {
+				list[i].Online = strings.TrimSpace(list[i].APIKey) != ""
+			} else {
+				list[i].Online = list[i].Token != "" || list[i].APIKey != ""
+			}
+			if list[i].Type == model.SourceEmby || list[i].Type == model.SourceJellyfin {
 				list[i].AvatarURL = a.emby.BuildAvatarURL(list[i])
 			}
 			a.countMu.RLock()
@@ -173,9 +190,12 @@ func (a *App) ListSources() ([]model.MediaSource, error) {
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				var fetched int
 				var fetchErr error
-				if list[i].Type == model.SourcePlex {
+				switch list[i].Type {
+				case model.SourcePlex:
 					fetched, fetchErr = a.plex.CountItems(ctx, list[i])
-				} else {
+				case model.SourceAniRSS:
+					fetched, fetchErr = a.anirss.CountItems(ctx, list[i])
+				default:
 					fetched, fetchErr = a.emby.CountItems(ctx, list[i])
 				}
 				if fetchErr == nil {
@@ -220,6 +240,12 @@ func (a *App) SaveSource(src model.MediaSource) (model.MediaSource, error) {
 		if err := a.plex.Authenticate(ctx, &src); err != nil {
 			return src, err
 		}
+	} else if src.Type == model.SourceAniRSS {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		if err := a.anirss.Authenticate(ctx, &src); err != nil {
+			return src, err
+		}
 	}
 	if src.ID == "" {
 		src.ID = newID()
@@ -233,6 +259,8 @@ func (a *App) SaveSource(src model.MediaSource) (model.MediaSource, error) {
 	}
 	if saved.Type == model.SourceEmby || saved.Type == model.SourceJellyfin || saved.Type == model.SourcePlex {
 		saved.Online = saved.Token != "" || saved.APIKey != ""
+	} else if saved.Type == model.SourceAniRSS {
+		saved.Online = strings.TrimSpace(saved.APIKey) != ""
 	}
 	return *saved, nil
 }
@@ -265,6 +293,15 @@ func (a *App) TestSourceConnection(src model.MediaSource) (model.MediaSource, er
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		if err := a.plex.Authenticate(ctx, &src); err != nil {
+			return src, err
+		}
+		src.Online = true
+		return src, nil
+	}
+	if src.Type == model.SourceAniRSS {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		if err := a.anirss.Authenticate(ctx, &src); err != nil {
 			return src, err
 		}
 		src.Online = true
@@ -392,6 +429,11 @@ func (a *App) ListItems(sourceID string) ([]model.MediaItem, error) {
 			defer cancel()
 			return a.plex.ListItems(ctx, *src)
 		}
+		if src.Type == model.SourceAniRSS {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			return a.anirss.ListItems(ctx, *src)
+		}
 		items, err := a.store.ListLocalItems(sourceID)
 		if err != nil {
 			return nil, err
@@ -426,9 +468,76 @@ func (a *App) ListItems(sourceID string) ([]model.MediaItem, error) {
 			if err == nil {
 				items = append(items, remoteItems...)
 			}
+		} else if src.Type == model.SourceAniRSS {
+			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+			remoteItems, err := a.anirss.ListItems(ctx, src)
+			cancel()
+			if err == nil {
+				items = append(items, remoteItems...)
+			}
 		}
 	}
 	return items, nil
+}
+
+// ListAnimeSchedule 返回首页「今日更新 / 追番时间表」（聚合 ANI-RSS 在追番剧按周一至周日分组）。
+func (a *App) ListAnimeSchedule(sourceID string) ([]model.ScheduleDay, error) {
+	var targets []model.MediaSource
+	if sourceID != "" {
+		src, err := a.store.GetSource(sourceID)
+		if err != nil || src == nil || src.Type != model.SourceAniRSS {
+			return []model.ScheduleDay{}, nil
+		}
+		targets = append(targets, *src)
+	} else {
+		sources, err := a.store.ListSources()
+		if err != nil {
+			return []model.ScheduleDay{}, nil
+		}
+		for _, s := range sources {
+			if s.Type == model.SourceAniRSS {
+				targets = append(targets, s)
+			}
+		}
+	}
+	if len(targets) == 0 {
+		return []model.ScheduleDay{}, nil
+	}
+
+	now := time.Now()
+	if len(targets) == 1 {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		days, err := a.anirss.ListSchedule(ctx, targets[0], now)
+		if err != nil || len(days) == 0 {
+			return []model.ScheduleDay{}, nil
+		}
+		return days, nil
+	}
+
+	// 多个 ANI-RSS 实例时按星期合并
+	var merged []model.ScheduleDay
+	for _, src := range targets {
+		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+		days, err := a.anirss.ListSchedule(ctx, src, now)
+		cancel()
+		if err != nil || len(days) == 0 {
+			continue
+		}
+		if len(merged) == 0 {
+			merged = days
+			continue
+		}
+		for i := range merged {
+			if i < len(days) {
+				merged[i].Items = append(merged[i].Items, days[i].Items...)
+			}
+		}
+	}
+	if merged == nil {
+		return []model.ScheduleDay{}, nil
+	}
+	return merged, nil
 }
 
 // ListHomeShelves 返回首页按媒体库分排展示的横向海报货架（Emby/Jellyfin/Plex 真实媒体库 + 本地源按添加的目录拆分媒体库）。
@@ -506,6 +615,11 @@ func (a *App) ListHomeShelves(sourceID string) ([]model.MediaShelf, error) {
 			defer cancel()
 			return a.plex.ListShelves(ctx, *src, 24)
 		}
+		if src.Type == model.SourceAniRSS {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			return a.anirss.ListShelves(ctx, *src, 24)
+		}
 		appendLocalSourceShelves(*src)
 		return shelves, nil
 	}
@@ -522,6 +636,13 @@ func (a *App) ListHomeShelves(sourceID string) ([]model.MediaShelf, error) {
 		} else if src.Type == model.SourcePlex {
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			remoteShelves, err := a.plex.ListShelves(ctx, src, 24)
+			cancel()
+			if err == nil {
+				shelves = append(shelves, remoteShelves...)
+			}
+		} else if src.Type == model.SourceAniRSS {
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			remoteShelves, err := a.anirss.ListShelves(ctx, src, 24)
 			cancel()
 			if err == nil {
 				shelves = append(shelves, remoteShelves...)
@@ -660,6 +781,11 @@ func (a *App) ListShelfItems(sourceID, shelfID string) ([]model.MediaItem, error
 			defer cancel()
 			return a.plex.ListShelfItems(ctx, *src, shelfID)
 		}
+		if src.Type == model.SourceAniRSS {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			return a.anirss.ListShelfItems(ctx, *src, shelfID)
+		}
 	}
 	return a.ListItems(sourceID)
 }
@@ -669,16 +795,19 @@ func (a *App) GetPlayDetail(sourceID, itemID string) (model.PlayDetail, error) {
 	var detail model.PlayDetail
 	if sourceID != "" {
 		if src, err := a.store.GetSource(sourceID); err == nil && src != nil {
-			if src.Type == model.SourceEmby || src.Type == model.SourceJellyfin || src.Type == model.SourcePlex {
+			if src.Type == model.SourceEmby || src.Type == model.SourceJellyfin || src.Type == model.SourcePlex || src.Type == model.SourceAniRSS {
 				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 				defer cancel()
 				var (
 					res *model.PlayDetail
 					err error
 				)
-				if src.Type == model.SourcePlex {
+				switch src.Type {
+				case model.SourcePlex:
 					res, err = a.plex.GetPlayDetail(ctx, *src, itemID)
-				} else {
+				case model.SourceAniRSS:
+					res, err = a.anirss.GetPlayDetail(ctx, *src, itemID)
+				default:
 					res, err = a.emby.GetPlayDetail(ctx, *src, itemID)
 				}
 				if err != nil {
@@ -1514,6 +1643,10 @@ func (a *App) SearchRemoteItems(sourceID, keyword string) ([]model.MediaItem, er
 			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 			found, err = a.plex.SearchItems(ctx, src, keyword)
 			cancel()
+		} else if src.Type == model.SourceAniRSS {
+			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+			found, err = a.anirss.SearchItems(ctx, src, keyword)
+			cancel()
 		} else {
 			continue
 		}
@@ -1681,9 +1814,217 @@ func (a *App) CopyText(text string) {
 	mygo.Clipboard.WriteText(text)
 }
 
-// CheckForUpdates 手动触发 MyGo 自动更新检查弹窗。
-func (a *App) CheckForUpdates() {
-	updater.CheckForUpdates()
+// GetUpdateStatus 返回当前应用更新状态快照（供自定义 Vue 更新弹窗实时轮询）。
+func (a *App) GetUpdateStatus() model.AppUpdateStatus {
+	a.updMu.Lock()
+	st := a.updStatus
+	a.updMu.Unlock()
+	if st.State == "" {
+		st.State = "idle"
+	}
+	st.CurrentVersion = a.GetAppVersion()
+	st.BuiltinEnabled = mygo.Updater.Enabled()
+	return st
+}
+
+// CheckForUpdates 使用 mygo.Updater 检查新版本；若当前为未签名开发构建，自动回退查询 GitHub Releases。
+func (a *App) CheckForUpdates() model.AppUpdateStatus {
+	curVer := a.GetAppVersion()
+	builtin := mygo.Updater.Enabled()
+
+	a.updMu.Lock()
+	a.updStatus = model.AppUpdateStatus{
+		State:          "checking",
+		BuiltinEnabled: builtin,
+		CurrentVersion: curVer,
+		ReleaseURL:     "https://github.com/wushuo894/ani-kino/releases/latest",
+	}
+	a.pendingUpd = nil
+	a.updMu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	if builtin {
+		up, err := mygo.Updater.Check(ctx)
+		a.updMu.Lock()
+		defer a.updMu.Unlock()
+		if err != nil {
+			a.updStatus.State = "error"
+			a.updStatus.Error = fmt.Sprintf("检查更新失败：%v", err)
+			return a.updStatus
+		}
+		if up == nil {
+			a.updStatus.State = "uptodate"
+			a.updStatus.LatestVersion = curVer
+			return a.updStatus
+		}
+		a.pendingUpd = up
+		a.updStatus.State = "available"
+		a.updStatus.LatestVersion = strings.TrimPrefix(up.Version, "v")
+		a.updStatus.ReleaseNotes = strings.TrimSpace(up.Notes)
+		if !up.Date.IsZero() {
+			a.updStatus.PublishedAt = up.Date.Format("2006-01-02")
+		}
+		return a.updStatus
+	}
+
+	// 开发版 / 未启用签名更新的构建：回退探测 GitHub Releases API，仍可在自定义弹窗中查看版本动态
+	latest, notes, pubDate, htmlURL, err := fetchLatestGitHubRelease(ctx)
+	a.updMu.Lock()
+	defer a.updMu.Unlock()
+	if err != nil {
+		a.updStatus.State = "error"
+		a.updStatus.Error = err.Error()
+		return a.updStatus
+	}
+	if htmlURL != "" {
+		a.updStatus.ReleaseURL = htmlURL
+	}
+	a.updStatus.LatestVersion = latest
+	a.updStatus.ReleaseNotes = notes
+	a.updStatus.PublishedAt = pubDate
+	if latest != "" && compareSemver(latest, curVer) > 0 {
+		a.updStatus.State = "available"
+	} else {
+		a.updStatus.State = "uptodate"
+	}
+	return a.updStatus
+}
+
+// InstallAppUpdate 异步下载并安装 mygo.Updater 发现的新版本，实时更新下载进度。
+func (a *App) InstallAppUpdate() error {
+	a.updMu.Lock()
+	up := a.pendingUpd
+	if up == nil {
+		a.updMu.Unlock()
+		return errors.New("当前构建不支持应用内一键安装，请点击前往 GitHub 下载安装包")
+	}
+	if a.updStatus.State == "downloading" {
+		a.updMu.Unlock()
+		return nil
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	a.cancelUpdDL = cancel
+	a.updStatus.State = "downloading"
+	a.updStatus.Downloaded = 0
+	a.updStatus.Total = 0
+	a.updStatus.ProgressPct = 0
+	a.updStatus.Error = ""
+	a.updMu.Unlock()
+
+	go func() {
+		defer cancel()
+		err := up.Install(ctx, func(downloaded, total int64) {
+			pct := 0
+			if total > 0 {
+				pct = int(downloaded * 100 / total)
+				if pct > 100 {
+					pct = 100
+				}
+			}
+			a.updMu.Lock()
+			a.updStatus.Downloaded = downloaded
+			a.updStatus.Total = total
+			a.updStatus.ProgressPct = pct
+			a.updMu.Unlock()
+		})
+		a.updMu.Lock()
+		a.cancelUpdDL = nil
+		if err != nil {
+			if errors.Is(err, context.Canceled) {
+				a.updStatus.State = "available"
+				a.updStatus.Error = ""
+			} else {
+				a.updStatus.State = "error"
+				a.updStatus.Error = fmt.Sprintf("下载或安装更新失败：%v", err)
+			}
+		} else {
+			a.updStatus.State = "ready"
+			a.updStatus.ProgressPct = 100
+		}
+		a.updMu.Unlock()
+	}()
+	return nil
+}
+
+// CancelAppUpdate 取消正在进行的应用更新下载。
+func (a *App) CancelAppUpdate() {
+	a.updMu.Lock()
+	cancel := a.cancelUpdDL
+	a.updMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+// RelaunchApp 安装更新完成后立即重启应用。
+func (a *App) RelaunchApp() {
+	a.Shutdown()
+	mygo.App.Relaunch()
+}
+
+func fetchLatestGitHubRelease(ctx context.Context) (version, notes, pubDate, htmlURL string, err error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.github.com/repos/wushuo894/ani-kino/releases/latest", nil)
+	if err != nil {
+		return "", "", "", "", err
+	}
+	req.Header.Set("User-Agent", model.UserAgent())
+	req.Header.Set("Accept", "application/vnd.github+json")
+	cli := &http.Client{Timeout: 10 * time.Second}
+	resp, err := cli.Do(req)
+	if err != nil {
+		return "", "", "", "", fmt.Errorf("无法连接 GitHub Releases：%w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return "", "", "", "https://github.com/wushuo894/ani-kino/releases", nil
+	}
+	if resp.StatusCode >= 400 {
+		return "", "", "", "", fmt.Errorf("查询发行版本失败（HTTP %d）", resp.StatusCode)
+	}
+	var rel struct {
+		TagName     string `json:"tag_name"`
+		Body        string `json:"body"`
+		PublishedAt string `json:"published_at"`
+		HTMLURL     string `json:"html_url"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&rel); err != nil {
+		return "", "", "", "", err
+	}
+	ver := strings.TrimPrefix(strings.TrimSpace(rel.TagName), "v")
+	dateStr := ""
+	if len(rel.PublishedAt) >= 10 {
+		dateStr = rel.PublishedAt[:10]
+	}
+	return ver, strings.TrimSpace(rel.Body), dateStr, rel.HTMLURL, nil
+}
+
+func compareSemver(a, b string) int {
+	clean := func(s string) [3]int {
+		s = strings.TrimPrefix(strings.TrimSpace(s), "v")
+		if idx := strings.IndexByte(s, '-'); idx >= 0 {
+			s = s[:idx]
+		}
+		parts := strings.Split(s, ".")
+		var out [3]int
+		for i := 0; i < 3 && i < len(parts); i++ {
+			var n int
+			_, _ = fmt.Sscanf(parts[i], "%d", &n)
+			out[i] = n
+		}
+		return out
+	}
+	va, vb := clean(a), clean(b)
+	for i := 0; i < 3; i++ {
+		if va[i] > vb[i] {
+			return 1
+		}
+		if va[i] < vb[i] {
+			return -1
+		}
+	}
+	return 0
 }
 
 // ExportConfigBackup 将播放源配置、全局设置与本地收藏一键导出为 JSON 备份文件。
@@ -1875,6 +2216,162 @@ func (a *App) GetStreamBaseURL() string {
 		return ""
 	}
 	return a.stream.BaseURL()
+}
+
+// ---- anikino:// 自定义 URL Scheme 唤起与直链播放 ----
+
+// ParseDeepLink 解析 anikino:// 协议链接：
+//   - anikino://play?url=<视频直链或本地路径>&title=<标题>&sub=<外挂字幕>&pos=<起始秒数>
+//   - anikino://open?source=<sourceId或anirss>&item=<itemId>&episode=<集数>&autoplay=1
+func ParseDeepLink(rawURL string) (*model.DeepLinkAction, error) {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return nil, fmt.Errorf("无效的协议链接：%w", err)
+	}
+	if !strings.EqualFold(u.Scheme, "anikino") {
+		return nil, fmt.Errorf("不支持的协议：%s", u.Scheme)
+	}
+	host := strings.ToLower(strings.TrimSpace(u.Host))
+	if host == "" {
+		host = strings.ToLower(strings.Trim(u.Path, "/"))
+	}
+	q := u.Query()
+	act := &model.DeepLinkAction{
+		RawURL: rawURL,
+		Action: host,
+		URL:    strings.TrimSpace(q.Get("url")),
+		Title:  strings.TrimSpace(q.Get("title")),
+		SubURL: strings.TrimSpace(q.Get("sub")),
+		Source: strings.TrimSpace(q.Get("source")),
+		ItemID: strings.TrimSpace(q.Get("item")),
+	}
+	if posStr := strings.TrimSpace(q.Get("pos")); posStr != "" {
+		if v, err := strconv.ParseFloat(posStr, 64); err == nil && v > 0 {
+			act.StartSec = v
+		}
+	}
+	if epStr := strings.TrimSpace(q.Get("episode")); epStr != "" {
+		if v, err := strconv.ParseFloat(epStr, 64); err == nil && v > 0 {
+			act.Episode = v
+		}
+	}
+	auto := strings.ToLower(strings.TrimSpace(q.Get("autoplay")))
+	act.Autoplay = auto == "1" || auto == "true" || auto == "yes"
+
+	switch act.Action {
+	case "play":
+		if act.URL == "" {
+			return nil, errors.New("anikino://play 缺少 url 参数")
+		}
+	case "open":
+		if act.ItemID == "" && act.Source == "" {
+			return nil, errors.New("anikino://open 缺少 source 或 item 参数")
+		}
+	default:
+		// 若省略 host 但携带了 url 参数，按 play 处理
+		if act.URL != "" {
+			act.Action = "play"
+		} else {
+			return nil, fmt.Errorf("未知的协议动作：%s", act.Action)
+		}
+	}
+	return act, nil
+}
+
+// HandleDeepLink 处理来自系统的 anikino:// 唤起请求，将主窗口前置并通知前端执行。
+func (a *App) HandleDeepLink(rawURL string) {
+	act, err := ParseDeepLink(rawURL)
+	if err != nil {
+		log.Printf("[AniKino] 忽略无效的协议唤起 %q：%v", rawURL, err)
+		return
+	}
+	log.Printf("[AniKino] 收到协议唤起：action=%s source=%s item=%s", act.Action, act.Source, act.ItemID)
+
+	a.dlMu.Lock()
+	a.pendingDeepLink = act
+	a.dlMu.Unlock()
+
+	a.winMu.RLock()
+	w := a.mainWin
+	a.winMu.RUnlock()
+	if w != nil && !w.IsDestroyed() {
+		w.Show()
+		w.Focus()
+		_ = deepLinkEvent.Emit(w, *act)
+	}
+}
+
+// ConsumePendingDeepLink 消费并清空待处理的协议唤起请求（用于冷启动时前端挂载后主动拉取）。
+func (a *App) ConsumePendingDeepLink() *model.DeepLinkAction {
+	a.dlMu.Lock()
+	defer a.dlMu.Unlock()
+	act := a.pendingDeepLink
+	a.pendingDeepLink = nil
+	return act
+}
+
+// PlayDirectURL 直接通过内置 libmpv 播放任意视频流 URL 或本地文件路径（供 anikino://play 协议使用）。
+func (a *App) PlayDirectURL(rawURL, title, subURL string, startSec float64, presetID string) error {
+	target := strings.TrimSpace(rawURL)
+	if target == "" {
+		return errors.New("播放地址不能为空")
+	}
+	cfg, err := a.store.GetSettings()
+	if err != nil {
+		cfg = model.DefaultSettings()
+	}
+	if presetID == "" {
+		presetID = cfg.QualityPreset
+	}
+	if strings.TrimSpace(title) == "" {
+		if u, err := url.Parse(target); err == nil && u.Path != "" {
+			title = filepath.Base(u.Path)
+		} else {
+			title = filepath.Base(target)
+		}
+		if title == "" || title == "." || title == "/" {
+			title = "外部直链播放"
+		}
+	}
+	var subs []string
+	if s := strings.TrimSpace(subURL); s != "" {
+		subs = append(subs, s)
+	}
+
+	a.dmMu.Lock()
+	a.curDmEpID = "direct"
+	a.curDmXML = ""
+	a.curDmAPIURL = ""
+	a.curDmAPIKey = ""
+	a.curDmAPIEp = 0
+	a.curDmOffset = 0
+	a.dmMu.Unlock()
+
+	return a.player.Play(player.PlayRequest{
+		Title:        title,
+		SourceID:     "direct",
+		ItemID:       "direct",
+		EpisodeID:    "direct",
+		TargetURL:    target,
+		Subtitles:    subs,
+		StartSec:     startSec,
+		PresetID:     presetID,
+		Settings:     cfg,
+		WindowHandle: a.mainWindowHandle(),
+	})
+}
+
+// GetURLSchemeStatus 查询 anikino:// 自定义协议在当前系统的注册状态。
+func (a *App) GetURLSchemeStatus() model.URLSchemeStatus {
+	return model.URLSchemeStatus{
+		Scheme:     "anikino",
+		Registered: mygo.App.IsURLSchemeRegistered("anikino"),
+	}
+}
+
+// RegisterURLScheme 手动重新将当前应用注册为 anikino:// 协议默认处理程序。
+func (a *App) RegisterURLScheme() error {
+	return mygo.App.RegisterURLScheme("anikino")
 }
 
 func newID() string {

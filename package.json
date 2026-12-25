@@ -1,5 +1,6 @@
 {
   "name": "ani-kino",
+  "license": "CC-BY-NC-ND-4.0",
   "private": true,
   "type": "module",
   "scripts": {

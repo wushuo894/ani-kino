@@ -40,6 +40,7 @@ import {
   type ImageCacheStats,
   type PlayerPreset,
   type PlayerRuntimeStatus,
+  type URLSchemeStatus,
 } from '../mygo'
 import { formatFileSize } from '../utils/externalPlayer'
 
@@ -52,6 +53,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   'settings-saved': [cfg: AppSettings]
   'status-updated': [status: PlayerRuntimeStatus]
+  'check-updates': []
 }>()
 
 const message = useMessage()
@@ -236,12 +238,16 @@ function selectTheme(next: ThemeMode) {
   }
 }
 
+const urlSchemeStatus = ref<URLSchemeStatus>({ scheme: 'anikino', registered: false })
+const registeringScheme = ref(false)
+
 async function loadAll() {
-  const [cfgRes, stRes, csRes, verRes] = await Promise.allSettled([
+  const [cfgRes, stRes, csRes, verRes, schemeRes] = await Promise.allSettled([
     App.getSettings(),
     App.getPlayerStatus(),
     App.getImageCacheStats(),
     App.getAppVersion(),
+    App.getURLSchemeStatus(),
   ])
   if (cfgRes.status === 'fulfilled' && cfgRes.value) {
     settings.value = { ...DEFAULT_SETTINGS, ...cfgRes.value }
@@ -258,6 +264,27 @@ async function loadAll() {
   if (verRes.status === 'fulfilled' && verRes.value) {
     appVersion.value = verRes.value
   }
+  if (schemeRes.status === 'fulfilled' && schemeRes.value) {
+    urlSchemeStatus.value = schemeRes.value
+  }
+}
+
+async function handleRegisterScheme() {
+  registeringScheme.value = true
+  try {
+    await App.registerURLScheme()
+    urlSchemeStatus.value = await App.getURLSchemeStatus()
+    message.success('已注册 anikino:// 自定义协议')
+  } catch (err: any) {
+    message.error(err?.message || '注册协议失败')
+  } finally {
+    registeringScheme.value = false
+  }
+}
+
+async function handleCopySchemeExample() {
+  await App.copyText('anikino://play?url={url}&title={title}')
+  message.success('已复制 anikino:// 唤起模板')
 }
 
 async function handleCopyAppInfo() {
@@ -303,7 +330,7 @@ async function handleExportDiagnostics() {
 }
 
 function handleCheckUpdates() {
-  App.checkForUpdates().catch(() => {})
+  emit('check-updates')
 }
 
 async function handleSave() {
@@ -1245,6 +1272,34 @@ onBeforeUnmount(() => {
               </NSpace>
             </div>
           </div>
+
+          <div class="sub-heading">外部协议唤起（URL Scheme）</div>
+          <div class="group-box">
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">
+                  anikino:// 协议关联
+                  <span class="about-version-pill" style="margin-left: 8px">
+                    {{ urlSchemeStatus.registered ? '已注册' : '未注册' }}
+                  </span>
+                </div>
+                <div class="row-sub">
+                  支持从 ANI-RSS、浏览器或外置播放器链接一键唤起 AniKino 播放（支持 play 直链与 open 订阅唤起）
+                </div>
+              </div>
+              <NSpace size="small">
+                <NButton size="small" secondary @click="handleCopySchemeExample">
+                  <template #icon>
+                    <NIcon><CopyOutline /></NIcon>
+                  </template>
+                  复制模板
+                </NButton>
+                <NButton size="small" secondary :loading="registeringScheme" @click="handleRegisterScheme">
+                  重新注册
+                </NButton>
+              </NSpace>
+            </div>
+          </div>
         </section>
 
         <!-- 5. 关于 -->
@@ -1258,6 +1313,23 @@ onBeforeUnmount(() => {
               <span class="about-version-pill">v{{ appVersion }}</span>
             </div>
             <p class="about-tagline">多源影院级桌面媒体库与播放器</p>
+          </div>
+
+          <div class="afdian-card">
+            <div class="afdian-copy">
+              <div class="afdian-title">支持 AniKino 持续维护</div>
+              <div class="afdian-desc">
+                如果 AniKino 为你的追番与观影体验带来了便利，欢迎通过爱发电请作者喝杯咖啡。
+              </div>
+            </div>
+            <button
+              type="button"
+              class="afdian-cta"
+              title="前往爱发电支持"
+              @click="App.openExternalURL('https://ifdian.net/a/wushuo894')"
+            >
+              <img src="/support_aifadian.svg" alt="在爱发电支持我" draggable="false" />
+            </button>
           </div>
 
           <div class="sub-heading">运行环境</div>
@@ -1847,6 +1919,58 @@ onBeforeUnmount(() => {
 
 .about-link-btn:hover {
   text-decoration: underline;
+}
+
+.afdian-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  padding: 16px 20px;
+  margin-bottom: 18px;
+  border-radius: 16px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+}
+
+.afdian-copy {
+  min-width: 0;
+  flex: 1;
+}
+
+.afdian-title {
+  font-size: 14.5px;
+  font-weight: 700;
+  color: var(--ink-primary);
+}
+
+.afdian-desc {
+  margin-top: 4px;
+  font-size: 12.5px;
+  color: var(--ink-muted);
+  line-height: 1.55;
+}
+
+.afdian-cta {
+  border: none;
+  background: transparent;
+  padding: 0;
+  flex-shrink: 0;
+  cursor: pointer;
+  border-radius: 10px;
+  overflow: hidden;
+  transition: transform 0.16s ease, opacity 0.16s ease;
+}
+
+.afdian-cta:hover {
+  transform: translateY(-1px);
+  opacity: 0.92;
+}
+
+.afdian-cta img {
+  display: block;
+  height: 44px;
+  width: auto;
 }
 
 .sub-heading-row {

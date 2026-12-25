@@ -52,11 +52,12 @@ const sourceTypeCards = [
   { value: 'emby', label: 'Emby', badge: 'EM', color: '#52b54b', desc: '媒体服务器' },
   { value: 'jellyfin', label: 'Jellyfin', badge: 'JF', color: '#aa5cc3', desc: '开源媒体库' },
   { value: 'plex', label: 'Plex', badge: 'PX', color: '#e5a00d', desc: 'Token 接入', disabled: false },
+  { value: 'anirss', label: 'ANI-RSS', badge: 'AR', color: '#6366f1', desc: 'API Key 接入' },
   { value: 'local', label: '本地目录', badge: '本', color: '#38bdf8', desc: '读取刮削文件' },
 ]
 
 function getTypeMeta(type: string) {
-  return sourceTypeCards.find((t) => t.value === type) ?? sourceTypeCards[3]
+  return sourceTypeCards.find((t) => t.value === type) ?? sourceTypeCards[sourceTypeCards.length - 1]
 }
 
 function emptyForm(): MediaSource {
@@ -263,7 +264,7 @@ defineExpose({ openCreate })
             <h2>播放源管理</h2>
             <span v-if="sources.length > 0" class="header-count">{{ sources.length }} 个已配置</span>
           </div>
-          <p>统一管理 Emby / Jellyfin / Plex 远端媒体服务器与本地刮削目录</p>
+          <p>统一管理 Emby / Jellyfin / Plex / ANI-RSS 远端服务与本地刮削目录</p>
         </div>
         <NButton type="primary" round @click="openCreate">
           <template #icon>
@@ -279,10 +280,10 @@ defineExpose({ openCreate })
           <NIcon :size="28"><ServerOutline /></NIcon>
         </div>
         <h3>还没有配置播放源</h3>
-        <p>连接你的 Emby / Jellyfin 媒体服务器，或添加本地已刮削的番剧与电影目录，即可开始观影。</p>
+        <p>连接你的 Emby / Jellyfin / Plex / ANI-RSS 服务，或添加本地已刮削的番剧与电影目录，即可开始观影。</p>
         <div class="empty-badges">
           <span
-            v-for="t in sourceTypeCards.slice(0, 3)"
+            v-for="t in sourceTypeCards"
             :key="t.value"
             class="empty-type-pill"
           >
@@ -447,7 +448,7 @@ defineExpose({ openCreate })
                 <label class="field-label">服务器地址</label>
                 <NInput
                   v-model:value="form.url"
-                  placeholder="http://192.168.1.2:8096"
+                  :placeholder="form.type === 'anirss' ? 'http://127.0.0.1:7789' : 'http://192.168.1.2:8096'"
                 >
                   <template #prefix>
                     <NIcon :size="14" style="opacity: 0.55"><GlobeOutline /></NIcon>
@@ -490,7 +491,46 @@ defineExpose({ openCreate })
               />
             </div>
 
-            <!-- 3C. Emby / Jellyfin 认证方式切换 -->
+            <!-- 3C. ANI-RSS 仅支持 API Key 认证 -->
+            <template v-else-if="form.type === 'anirss'">
+              <div class="field-group">
+                <label class="field-label">ANI-RSS API Key</label>
+                <NInput
+                  v-model:value="form.apiKey"
+                  type="password"
+                  show-password-on="click"
+                  placeholder="在 ANI-RSS「设置 → 登录设置」中生成的 API Key"
+                />
+              </div>
+
+              <div class="advanced-box">
+                <button
+                  type="button"
+                  class="advanced-toggle"
+                  :class="{ open: showAdvanced }"
+                  @click="showAdvanced = !showAdvanced"
+                >
+                  <span>高级网络选项（代理 / 自签名证书）</span>
+                  <NIcon :size="14" class="adv-arrow"><ChevronDownOutline /></NIcon>
+                </button>
+
+                <div v-if="showAdvanced" class="advanced-body">
+                  <div class="field-group">
+                    <label class="field-label">HTTP / SOCKS5 代理（可选）</label>
+                    <NInput v-model:value="form.proxyUrl" placeholder="http://127.0.0.1:7890" />
+                  </div>
+                  <div class="tls-row">
+                    <div>
+                      <div class="tls-title">允许自签名 HTTPS 证书</div>
+                      <div class="tls-desc">内网自签或未受信任证书时开启</div>
+                    </div>
+                    <NSwitch v-model:value="form.skipTlsVerify" />
+                  </div>
+                </div>
+              </div>
+            </template>
+
+            <!-- 3D. Emby / Jellyfin 认证方式切换 -->
             <template v-else>
               <div class="field-group">
                 <div class="auth-head">

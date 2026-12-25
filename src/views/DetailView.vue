@@ -123,14 +123,22 @@ onMounted(loadDetail)
 defineExpose({ reload: loadDetail })
 
 const item = computed(() => detail.value?.item ?? props.previewItem ?? null)
+const backdropLowRes = ref(false)
 
 watch(
   item,
   (val) => {
+    backdropLowRes.value = Boolean(val && !val.backdropUrl)
     if (val) applyMonetFromUrl(val.backdropUrl || val.posterUrl)
   },
   { immediate: true },
 )
+
+function handleDetailBackdropLoad(e: Event) {
+  const img = e.target as HTMLImageElement | null
+  if (!img || !img.naturalWidth || !img.naturalHeight) return
+  backdropLowRes.value = img.naturalWidth < img.naturalHeight || img.naturalWidth < 900
+}
 const episodes = computed(() => detail.value?.episodes ?? [])
 
 // 按 (season, episode) 聚合多版本文件，避免同一集在剧集墙重复出现多张卡片
@@ -487,8 +495,10 @@ async function openExternal(playerUrl: string) {
       <div v-if="item.backdropUrl || item.posterUrl" class="cinema-fixed-bg" aria-hidden="true">
         <img
           class="cinema-backdrop"
+          :class="{ 'is-ambient': backdropLowRes }"
           :src="item.backdropUrl || item.posterUrl"
           :alt="item.title"
+          @load="handleDetailBackdropLoad"
         />
         <div class="cinema-scrim" />
       </div>
@@ -1032,6 +1042,13 @@ async function openExternal(playerUrl: string) {
   height: 100%;
   object-fit: cover;
   object-position: center 20%;
+  transition: filter 0.35s ease, transform 0.35s ease, opacity 0.35s ease;
+}
+
+.cinema-backdrop.is-ambient {
+  filter: blur(36px) saturate(1.22);
+  transform: scale(1.14);
+  opacity: 0.78;
 }
 
 .cinema-scrim {

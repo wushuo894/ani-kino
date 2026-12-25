@@ -88,6 +88,8 @@ function sourceBadgeMeta(type: string) {
       return { label: 'JF', typeName: 'Jellyfin', color: '#aa5cc3' }
     case 'plex':
       return { label: 'PX', typeName: 'Plex', color: '#e5a00d' }
+    case 'anirss':
+      return { label: 'AR', typeName: 'ANI-RSS', color: '#6366f1' }
     default:
       return { label: '本', typeName: '本地', color: '#38bdf8' }
   }

@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { dateZhCN, NConfigProvider, NDialogProvider, NMessageProvider, zhCN, type GlobalThemeOverrides } from 'naive-ui'
 import { isMyGo, runtime } from 'mygo-runtime'
 import TopNavBar, { type NavTab, type ShelfSubTab } from './components/TopNavBar.vue'
+import UpdateModal from './components/UpdateModal.vue'
 import DetailView from './views/DetailView.vue'
 import HistoryView from './views/HistoryView.vue'
 import HomeView from './views/HomeView.vue'
@@ -13,14 +14,18 @@ import { useTheme, type ThemeMode } from './composables/useTheme'
 import { useMonetColor } from './composables/useMonetColor'
 import {
   App as Backend,
+  events,
   type AppSettings,
+  type AppUpdateStatus,
   type ContinueWatchingItem,
+  type DeepLinkAction,
   type EpisodeItem,
   type MediaItem,
   type MediaShelf,
   type MediaSource,
   type PlayerPreset,
   type PlayerRuntimeStatus,
+  type ScheduleDay,
 } from './mygo'
 
 const { isDark, naiveTheme, setThemeMode } = useTheme()
@@ -103,6 +108,7 @@ let remoteSearchTimer: ReturnType<typeof setTimeout> | null = null
 const continueWatching = ref<ContinueWatchingItem[]>([])
 const watchHistory = ref<ContinueWatchingItem[]>([])
 const homeShelves = ref<MediaShelf[]>([])
+const animeSchedule = ref<ScheduleDay[]>([])
 const loadingItems = ref(false)
 const streamBaseURL = ref('')
 const presets = ref<PlayerPreset[]>([])
@@ -114,6 +120,7 @@ interface HomeCacheSnapshot {
   items: MediaItem[]
   continueWatching: ContinueWatchingItem[]
   homeShelves: MediaShelf[]
+  animeSchedule?: ScheduleDay[]
   savedAt: number
 }
 
@@ -150,6 +157,13 @@ function readHomeCache(sourceId: string): HomeCacheSnapshot | null {
         coverUrl: remapLocalURL(sh.coverUrl, base),
         items: (sh.items || []).map((it) => remapMediaItem(it, base)),
       })),
+      animeSchedule: (parsed.animeSchedule || []).map((day) => ({
+        ...day,
+        items: (day.items || []).map((si) => ({
+          ...si,
+          item: remapMediaItem(si.item, base),
+        })),
+      })),
       savedAt: parsed.savedAt || 0,
     }
   } catch {
@@ -162,6 +176,7 @@ function writeHomeCache(
   list: MediaItem[],
   cw: ContinueWatchingItem[],
   shelves: MediaShelf[],
+  schedule: ScheduleDay[],
 ) {
   const key = HOME_CACHE_PREFIX + (sourceId || 'all')
   try {
@@ -173,6 +188,7 @@ function writeHomeCache(
       items: list.slice(0, 60),
       continueWatching: cw.slice(0, 24),
       homeShelves: shelves,
+      animeSchedule: schedule,
       savedAt: Date.now(),
     }
     localStorage.setItem(key, JSON.stringify(payload))
@@ -200,10 +216,25 @@ function applyHomeCache(sourceId: string): boolean {
   items.value = cached.items
   continueWatching.value = cached.continueWatching
   homeShelves.value = cached.homeShelves
+  animeSchedule.value = cached.animeSchedule || []
   return true
 }
 const playerStatus = ref<PlayerRuntimeStatus | null>(null)
 const defaultPresetId = ref('anime4k')
+const showUpdateModal = ref(false)
+const updateStatus = ref<AppUpdateStatus>({
+  state: 'idle',
+  builtinEnabled: false,
+  currentVersion: '0.1.0',
+  latestVersion: '',
+  releaseNotes: '',
+  publishedAt: '',
+  releaseUrl: 'https://github.com/wushuo894/ani-kino/releases/latest',
+  downloaded: 0,
+  total: 0,
+  progressPct: 0,
+  error: '',
+})
 const sourcesViewRef = ref<InstanceType<typeof SourcesView> | null>(null)
 const detailViewRef = ref<InstanceType<typeof DetailView> | null>(null)
 const detailRefreshing = ref(false)
@@ -274,16 +305,18 @@ async function refreshItems() {
   const sid = activeSourceId.value
   loadingItems.value = true
   try {
-    const [list, cw, shelves] = await Promise.all([
+    const [list, cw, shelves, schedule] = await Promise.all([
       Backend.listItems(sid),
       Backend.listContinueWatching(sid, 24).catch(() => []),
       Backend.listHomeShelves(sid).catch(() => []),
+      Backend.listAnimeSchedule(sid).catch(() => []),
     ])
     if (sid !== activeSourceId.value) return
     items.value = list
     continueWatching.value = cw
     homeShelves.value = shelves
-    writeHomeCache(sid, list, cw, shelves)
+    animeSchedule.value = schedule
+    writeHomeCache(sid, list, cw, shelves, schedule)
   } catch {
     if (sid === activeSourceId.value && items.value.length === 0 && homeShelves.value.length === 0) {
       items.value = []
@@ -531,7 +564,163 @@ watch(searchKeyword, (val) => {
   }, 320)
 })
 
-onMounted(bootstrap)
+async function handleCheckUpdates(silent = false) {
+  if (!silent) {
+    updateStatus.value = { ...updateStatus.value, state: 'checking', error: '' }
+    showUpdateModal.value = true
+  }
+  try {
+    const st = await Backend.checkForUpdates()
+    updateStatus.value = st
+    if (silent && st.state === 'available') {
+      showUpdateModal.value = true
+    }
+  } catch (err: any) {
+    if (!silent) {
+      updateStatus.value = {
+        ...updateStatus.value,
+        state: 'error',
+        error: err?.message || '检查更新失败',
+      }
+    }
+  }
+}
+
+async function handleDeepLinkAction(act: DeepLinkAction | null) {
+  if (!act) return
+  if (act.action === 'play' && act.url) {
+    try {
+      const presetId = defaultPresetId.value || 'anime4k'
+      await Backend.playDirectURL(act.url, act.title || '', act.subUrl || '', act.startSec || 0, presetId)
+      const displayTitle = act.title || '外部直链播放'
+      activeDetail.value = null
+      activePlayer.value = {
+        sourceId: 'direct',
+        itemId: 'direct',
+        episodeId: 'direct',
+        title: displayTitle,
+        episodes: [
+          {
+            id: 'direct',
+            itemId: 'direct',
+            season: 1,
+            seasonTitle: '外部唤起',
+            episode: 1,
+            episodeTitle: displayTitle,
+            overview: '',
+            aired: '',
+            runtime: '',
+            filePath: '',
+            fileName: displayTitle,
+            extName: '',
+            fileSize: 0,
+            thumbPath: '',
+            thumbUrl: '',
+            streamUrl: act.url,
+            versionLabel: '',
+            danmakuPath: '',
+            subtitles: [],
+            played: false,
+            positionSec: act.startSec || 0,
+            durationSec: 0,
+            lastModify: 0,
+          },
+        ],
+        presetId,
+      }
+    } catch {
+      // 忽略无效直链错误
+    }
+    return
+  }
+
+  if (act.action === 'open') {
+    if (sources.value.length === 0) {
+      try {
+        sources.value = await Backend.listSources()
+      } catch {
+        // 忽略
+      }
+    }
+    const targetSrc =
+      sources.value.find((s) => s.id === act.source) ??
+      sources.value.find((s) => s.type.toLowerCase() === act.source.toLowerCase()) ??
+      sources.value[0]
+    if (!targetSrc) return
+
+    activeSourceId.value = targetSrc.id
+    if (!act.itemId) {
+      activeDetail.value = null
+      activeTab.value = 'home'
+      refreshItems()
+      return
+    }
+
+    if (act.autoplay || act.episode > 0) {
+      try {
+        const detail = await Backend.getPlayDetail(targetSrc.id, act.itemId)
+        if (detail.episodes && detail.episodes.length > 0) {
+          let targetEp = detail.episodes[0]
+          if (act.episode > 0) {
+            targetEp = detail.episodes.find((e) => Math.abs(e.episode - act.episode) < 0.01) ?? targetEp
+          } else if (detail.lastEpisodeId) {
+            targetEp = detail.episodes.find((e) => e.id === detail.lastEpisodeId) ?? targetEp
+          }
+          const presetId = defaultPresetId.value || 'anime4k'
+          await Backend.playEpisode(targetSrc.id, act.itemId, targetEp.id, presetId)
+          const fullTitle =
+            targetEp.episodeTitle && targetEp.episodeTitle !== detail.item.title
+              ? `${detail.item.title} · ${targetEp.episodeTitle}`
+              : detail.item.title
+          activeDetail.value = { sourceId: targetSrc.id, itemId: act.itemId, preview: detail.item }
+          activePlayer.value = {
+            sourceId: targetSrc.id,
+            itemId: act.itemId,
+            episodeId: targetEp.id,
+            title: fullTitle,
+            episodes: detail.episodes,
+            presetId,
+          }
+          return
+        }
+      } catch {
+        // 拉取失败则回退到详情页展示
+      }
+    }
+
+    activePlayer.value = null
+    activeDetail.value = { sourceId: targetSrc.id, itemId: act.itemId }
+  }
+}
+
+let stopDeepLinkListener: (() => void) | null = null
+
+onMounted(async () => {
+  stopDeepLinkListener = events.deeplink.on((act) => {
+    void handleDeepLinkAction(act)
+  })
+  await bootstrap()
+  // 消费冷启动期间到达的 anikino:// 协议唤起请求
+  try {
+    const pending = await Backend.consumePendingDeepLink()
+    if (pending) {
+      await handleDeepLinkAction(pending)
+    }
+  } catch {
+    // 忽略非桌面预览环境错误
+  }
+  // 启动后延迟静默检查一次更新，仅当有新版本时才弹出自定义更新窗
+  setTimeout(() => {
+    handleCheckUpdates(true)
+  }, 3500)
+})
+
+onBeforeUnmount(() => {
+  if (stopDeepLinkListener) {
+    stopDeepLinkListener()
+    stopDeepLinkListener = null
+  }
+})
 </script>
 
 <template>
@@ -635,6 +824,7 @@ onMounted(bootstrap)
                 :presets="presets"
                 @settings-saved="handleSettingsSaved"
                 @status-updated="(st) => (playerStatus = st)"
+                @check-updates="handleCheckUpdates(false)"
               />
               <HomeView
                 v-else
@@ -642,6 +832,7 @@ onMounted(bootstrap)
                 :items="mergedBrowseItems"
                 :continue-watching="continueWatching"
                 :shelves="homeShelves"
+                :schedule="animeSchedule"
                 :is-dark="isDark"
                 :loading="loadingItems"
                 :title="currentTitle"
@@ -661,6 +852,11 @@ onMounted(bootstrap)
           </main>
           </template>
         </div>
+        <UpdateModal
+          v-model:show="showUpdateModal"
+          :status="updateStatus"
+          @status-change="(st) => (updateStatus = st)"
+        />
       </NDialogProvider>
     </NMessageProvider>
   </NConfigProvider>

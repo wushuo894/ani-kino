@@ -24,7 +24,7 @@ import {
 import ContextMenu, { type ContextMenuItem } from '../components/ContextMenu.vue'
 import HorizontalShelf from '../components/HorizontalShelf.vue'
 import type { ShelfSubTab } from '../components/TopNavBar.vue'
-import { App, type ContinueWatchingItem, type MediaItem, type MediaShelf } from '../mygo'
+import { App, type ContinueWatchingItem, type MediaItem, type MediaShelf, type ScheduleDay } from '../mygo'
 import { applyMonetFromUrl } from '../composables/useMonetColor'
 import { matchMediaItem } from '../utils/search'
 
@@ -32,6 +32,7 @@ const props = defineProps<{
   items: MediaItem[]
   continueWatching: ContinueWatchingItem[]
   shelves: MediaShelf[]
+  schedule: ScheduleDay[]
   isDark: boolean
   loading: boolean
   title: string
@@ -305,19 +306,33 @@ const collectionGroups = computed(() => {
 })
 
 const heroCandidates = computed(() => {
-  const withBackdrop = filteredItems.value.filter((it) => it.backdropUrl || it.posterUrl)
-  return withBackdrop.slice(0, 8)
+  // 优先挑选拥有横版高清剧照（backdropUrl）的作品，避免竖版封面强行横铺导致发糊
+  const withBackdrop = filteredItems.value.filter((it) => Boolean(it.backdropUrl))
+  if (withBackdrop.length > 0) {
+    return withBackdrop.slice(0, 8)
+  }
+  return filteredItems.value.filter((it) => Boolean(it.posterUrl)).slice(0, 8)
 })
 
 const currentHero = computed(() => heroCandidates.value[activeSlide.value] ?? null)
+const heroLowRes = ref(false)
 
 watch(
   currentHero,
   (hero) => {
+    // 若缺少横版 backdropUrl，默认直接启用氛围模糊底图 + 右侧高清海报双栏排版
+    heroLowRes.value = Boolean(hero && !hero.backdropUrl)
     applyMonetFromUrl(hero?.backdropUrl || hero?.posterUrl)
   },
   { immediate: true },
 )
+
+function handleHeroBackdropLoad(e: Event) {
+  const img = e.target as HTMLImageElement | null
+  if (!img || !img.naturalWidth || !img.naturalHeight) return
+  // 检测竖图或宽度不足 900px 的低清背景图，自动降级为氛围模糊底图
+  heroLowRes.value = img.naturalWidth < img.naturalHeight || img.naturalWidth < 900
+}
 
 watch(heroCandidates, (list) => {
   if (activeSlide.value >= list.length) activeSlide.value = 0
@@ -327,6 +342,58 @@ function stepHero(delta: number) {
   const len = heroCandidates.value.length
   if (len <= 1) return
   activeSlide.value = (activeSlide.value + delta + len) % len
+}
+
+// ---- 今日更新 / 追番时间表 ----
+const selectedScheduleWeekday = ref<number | null>(null)
+
+watch(
+  () => props.schedule,
+  (days) => {
+    if (!days || days.length === 0) {
+      selectedScheduleWeekday.value = null
+      return
+    }
+    if (selectedScheduleWeekday.value !== null && days.some((d) => d.weekday === selectedScheduleWeekday.value)) {
+      return
+    }
+    const today = days.find((d) => d.isToday)
+    selectedScheduleWeekday.value = today ? today.weekday : days[0].weekday
+  },
+  { immediate: true },
+)
+
+const activeScheduleDay = computed<ScheduleDay | null>(() => {
+  if (!props.schedule || props.schedule.length === 0) return null
+  return (
+    props.schedule.find((d) => d.weekday === selectedScheduleWeekday.value) ??
+    props.schedule.find((d) => d.isToday) ??
+    props.schedule[0]
+  )
+})
+
+const scheduleSummaryText = computed(() => {
+  const day = activeScheduleDay.value
+  if (!day) return ''
+  const total = day.items.length
+  if (day.isToday) {
+    const updated = day.items.filter((x) => x.updatedToday).length
+    if (total === 0) return '今日暂无更新'
+    return updated > 0 ? `今日 ${total} 部 · ${updated} 部已更新` : `今日共 ${total} 部`
+  }
+  return total > 0 ? `${day.label}共 ${total} 部` : `${day.label}暂无更新`
+})
+
+function formatRelativeUpdate(ts: number): string {
+  if (!ts || ts <= 0) return ''
+  const diffMin = Math.floor((Date.now() - ts) / 60000)
+  if (diffMin < 1) return '刚刚更新'
+  if (diffMin < 60) return `${diffMin} 分钟前`
+  const diffHour = Math.floor(diffMin / 60)
+  if (diffHour < 24) return `${diffHour} 小时前`
+  const diffDay = Math.floor(diffHour / 24)
+  if (diffDay < 7) return `${diffDay} 天前`
+  return ''
 }
 </script>
 
@@ -411,10 +478,21 @@ function stepHero(delta: number) {
       >
         <img
           class="hero-backdrop"
+          :class="{ 'is-ambient': heroLowRes }"
           :src="currentHero.backdropUrl || currentHero.posterUrl"
           :alt="currentHero.title"
+          @load="handleHeroBackdropLoad"
         />
         <div class="hero-scrim" />
+
+        <!-- 竖图或低清背景降级时，右侧清晰展示原比例高清海报 -->
+        <div
+          v-if="heroLowRes && currentHero.posterUrl"
+          class="hero-poster-showcase"
+          @click="emit('open-detail', currentHero.sourceId, currentHero.id)"
+        >
+          <img :src="currentHero.posterUrl" :alt="currentHero.title" />
+        </div>
 
         <button v-if="heroCandidates.length > 1" type="button" class="hero-arrow left" @click="stepHero(-1)">
           <NIcon :size="20"><ChevronBackOutline /></NIcon>
@@ -504,6 +582,96 @@ function stepHero(delta: number) {
             </div>
           </article>
         </HorizontalShelf>
+      </section>
+
+      <!-- 首页模块：「今日更新 / 追番时间表」（聚合 ANI-RSS 在追周表） -->
+      <section
+        v-if="mode === 'home' && schedule.length > 0 && !keyword && !actorFilter"
+        class="shelf-section schedule-section"
+        :class="{ 'continue-first-shelf': continueWatching.length === 0 }"
+      >
+        <div class="schedule-head">
+          <div class="schedule-title-wrap">
+            <h3>追番时间表</h3>
+            <span v-if="scheduleSummaryText" class="schedule-summary-pill">{{ scheduleSummaryText }}</span>
+          </div>
+          <div class="schedule-day-tabs" role="tablist" aria-label="星期切换">
+            <button
+              v-for="day in schedule"
+              :key="day.weekday"
+              type="button"
+              role="tab"
+              class="schedule-day-btn"
+              :class="{
+                active: activeScheduleDay?.weekday === day.weekday,
+                today: day.isToday,
+                empty: day.items.length === 0,
+              }"
+              @click="selectedScheduleWeekday = day.weekday"
+            >
+              <span>{{ day.isToday ? '今日' : day.label }}</span>
+              <span v-if="day.items.length > 0" class="day-count">{{ day.items.length }}</span>
+            </button>
+          </div>
+        </div>
+
+        <HorizontalShelf v-if="activeScheduleDay && activeScheduleDay.items.length > 0" :item-count="activeScheduleDay.items.length">
+          <article
+            v-for="entry in activeScheduleDay.items"
+            :key="entry.item.sourceId + ':' + entry.item.id"
+            class="schedule-card"
+            :class="{ 'is-updated': entry.updatedToday }"
+            @click="emit('open-detail', entry.item.sourceId, entry.item.id)"
+            @contextmenu.prevent="openCoverMenu($event, entry.item)"
+          >
+            <div class="schedule-poster">
+              <img
+                v-if="entry.item.posterUrl || entry.item.backdropUrl"
+                :src="entry.item.posterUrl || entry.item.backdropUrl"
+                :alt="entry.item.title"
+                loading="lazy"
+              />
+              <div v-else class="poster-fallback">{{ entry.item.title.slice(0, 2) }}</div>
+              <button
+                type="button"
+                class="schedule-play-btn"
+                title="立即播放"
+                @click.stop="emit('quick-play', entry.item.sourceId, entry.item.id, '')"
+              >
+                <NIcon :size="14"><PlayOutline /></NIcon>
+              </button>
+            </div>
+            <div class="schedule-meta">
+              <div class="schedule-top-row">
+                <span v-if="entry.updatedToday" class="schedule-new-pill">今日已更</span>
+                <span v-else-if="entry.subgroup" class="schedule-sub-pill">{{ entry.subgroup }}</span>
+                <span v-if="entry.item.rating > 0" class="schedule-rating">
+                  <NIcon :size="11"><Star /></NIcon>
+                  {{ entry.item.rating.toFixed(1) }}
+                </span>
+              </div>
+              <div class="schedule-item-title" :title="entry.item.title">{{ entry.item.title }}</div>
+              <div class="schedule-ep-line">
+                <span>
+                  {{
+                    entry.totalEpisode > 0
+                      ? `第 ${entry.currentEpisode} / ${entry.totalEpisode} 集`
+                      : entry.currentEpisode > 0
+                        ? `更新至第 ${entry.currentEpisode} 集`
+                        : '等待更新'
+                  }}
+                </span>
+                <span v-if="entry.updatedToday && entry.lastDownloadTime > 0" class="schedule-time-dot">
+                  · {{ formatRelativeUpdate(entry.lastDownloadTime) }}
+                </span>
+              </div>
+            </div>
+          </article>
+        </HorizontalShelf>
+
+        <div v-else class="schedule-empty-bar">
+          {{ activeScheduleDay?.label || '当日' }}暂无在追番剧更新
+        </div>
       </section>
 
       <!-- 首页第二行：「我的媒体」真实媒体库横向封面卡片 -->
@@ -1054,6 +1222,46 @@ function stepHero(delta: number) {
     rgba(0, 0, 0, 0.14) 86%,
     transparent 100%
   );
+  transition: filter 0.35s ease, transform 0.35s ease, opacity 0.35s ease;
+}
+
+.hero-backdrop.is-ambient {
+  filter: blur(36px) saturate(1.22);
+  transform: scale(1.14);
+  opacity: 0.78;
+}
+
+.hero-poster-showcase {
+  position: absolute;
+  right: 88px;
+  bottom: 248px;
+  z-index: 4;
+  width: 210px;
+  aspect-ratio: 2 / 3;
+  border-radius: 16px;
+  overflow: hidden;
+  cursor: pointer;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: 0 24px 56px rgba(0, 0, 0, 0.46);
+  transition: transform 0.22s ease, box-shadow 0.22s ease;
+}
+
+.hero-poster-showcase:hover {
+  transform: translateY(-4px) scale(1.02);
+  box-shadow: 0 30px 64px rgba(0, 0, 0, 0.56);
+}
+
+.hero-poster-showcase img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+@media (max-width: 960px) {
+  .hero-poster-showcase {
+    display: none;
+  }
 }
 
 /* 深色模式：柔和深炭雾化；浅色模式：彻底去掉黑色暗角，改用柔和亮白雾化 */
@@ -2158,5 +2366,235 @@ function stepHero(delta: number) {
   color: var(--ink-muted);
   display: flex;
   gap: 5px;
+}
+
+/* ---- 今日更新 / 追番时间表 ---- */
+.schedule-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+
+.schedule-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.schedule-title-wrap h3 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: var(--ink-primary);
+}
+
+.schedule-summary-pill {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--accent);
+  background: var(--accent-soft);
+  padding: 2px 10px;
+  border-radius: 999px;
+}
+
+.schedule-day-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 999px;
+  background: var(--surface-subtle, rgba(255, 255, 255, 0.05));
+  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
+}
+
+.schedule-day-btn {
+  border: none;
+  background: transparent;
+  color: var(--ink-secondary);
+  font-size: 12.5px;
+  font-weight: 500;
+  padding: 5px 11px;
+  border-radius: 999px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  transition: background 0.16s ease, color 0.16s ease;
+}
+
+.schedule-day-btn.empty {
+  opacity: 0.55;
+}
+
+.schedule-day-btn:hover {
+  color: var(--ink-primary);
+  background: rgba(129, 140, 248, 0.12);
+}
+
+.schedule-day-btn.active {
+  background: var(--accent);
+  color: #ffffff;
+  opacity: 1;
+}
+
+.schedule-day-btn .day-count {
+  font-size: 11px;
+  opacity: 0.78;
+}
+
+.schedule-day-btn.active .day-count {
+  opacity: 0.92;
+}
+
+.schedule-card {
+  flex: 0 0 286px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px;
+  border-radius: 14px;
+  background: var(--surface-card, rgba(255, 255, 255, 0.04));
+  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
+  cursor: pointer;
+  transition: transform 0.18s ease, border-color 0.18s ease, background 0.18s ease;
+}
+
+.schedule-card:hover {
+  transform: translateY(-2px);
+  border-color: rgba(129, 140, 248, 0.42);
+  background: var(--surface-hover, rgba(255, 255, 255, 0.07));
+}
+
+.schedule-card.is-updated {
+  border-color: rgba(129, 140, 248, 0.34);
+}
+
+.schedule-poster {
+  position: relative;
+  flex: 0 0 64px;
+  width: 64px;
+  height: 92px;
+  border-radius: 9px;
+  overflow: hidden;
+  background: rgba(15, 23, 42, 0.45);
+}
+
+.schedule-poster img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.schedule-play-btn {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: 30px;
+  height: 30px;
+  border-radius: 999px;
+  border: none;
+  background: rgba(15, 23, 42, 0.78);
+  color: #fff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.16s ease, transform 0.16s ease, background 0.16s ease;
+}
+
+.schedule-card:hover .schedule-play-btn {
+  opacity: 1;
+}
+
+.schedule-play-btn:hover {
+  background: var(--accent);
+  transform: scale(1.06);
+}
+
+.schedule-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.schedule-top-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.schedule-new-pill {
+  font-size: 11px;
+  font-weight: 600;
+  color: #ffffff;
+  background: var(--accent);
+  padding: 1px 7px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.schedule-sub-pill {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ink-secondary);
+  background: rgba(129, 140, 248, 0.12);
+  padding: 1px 7px;
+  border-radius: 999px;
+  max-width: 130px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.schedule-rating {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #fbbf24;
+  flex-shrink: 0;
+}
+
+.schedule-item-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink-primary);
+  line-height: 1.35;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.schedule-ep-line {
+  font-size: 12px;
+  color: var(--ink-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.schedule-time-dot {
+  color: var(--accent);
+  font-weight: 500;
+}
+
+.schedule-empty-bar {
+  padding: 18px 20px;
+  border-radius: 12px;
+  font-size: 13px;
+  color: var(--ink-muted);
+  background: var(--surface-card, rgba(255, 255, 255, 0.03));
+  border: 1px dashed var(--border-subtle, rgba(255, 255, 255, 0.08));
 }
 </style>

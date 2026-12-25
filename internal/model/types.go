@@ -6,6 +6,7 @@ const (
 	SourceEmby     = "emby"
 	SourceJellyfin = "jellyfin"
 	SourcePlex     = "plex"
+	SourceAniRSS   = "anirss"
 )
 
 // MediaType 媒体类型。
@@ -366,6 +367,21 @@ type FavoriteRecord struct {
 	CreatedAt int64  `json:"createdAt"`
 }
 
+// AppUpdateStatus 描述自定义应用更新弹窗的实时状态快照。
+type AppUpdateStatus struct {
+	State          string `json:"state"` // idle | checking | available | uptodate | downloading | ready | error
+	BuiltinEnabled bool   `json:"builtinEnabled"`
+	CurrentVersion string `json:"currentVersion"`
+	LatestVersion  string `json:"latestVersion"`
+	ReleaseNotes   string `json:"releaseNotes"`
+	PublishedAt    string `json:"publishedAt"`
+	ReleaseURL     string `json:"releaseUrl"`
+	Downloaded     int64  `json:"downloaded"`
+	Total          int64  `json:"total"`
+	ProgressPct    int    `json:"progressPct"`
+	Error          string `json:"error"`
+}
+
 // ConfigBackup 完整配置备份 JSON 结构（播放源、全局设置与本地收藏）。
 type ConfigBackup struct {
 	SchemaVersion int              `json:"schemaVersion"`
@@ -453,4 +469,43 @@ type PlayerPlaybackState struct {
 	SkipKind      string          `json:"skipKind"`      // "" | "op" | "ed"
 	SkipLabel     string          `json:"skipLabel"`     // "跳过片头" | "跳过片尾"
 	SkipTargetSec float64         `json:"skipTargetSec"` // 跳转目标秒数（片尾无下一章时为 0）
+}
+
+// DeepLinkAction 描述一次 anikino:// 自定义协议唤起动作。
+type DeepLinkAction struct {
+	RawURL   string  `json:"rawUrl"`
+	Action   string  `json:"action"`   // "play" | "open"
+	URL      string  `json:"url"`      // 直接播放的视频流或本地文件路径
+	Title    string  `json:"title"`    // 可选播放标题
+	SubURL   string  `json:"subUrl"`   // 可选外挂字幕地址
+	StartSec float64 `json:"startSec"` // 可选起播秒数
+	Source   string  `json:"source"`   // 播放源 ID 或类型（如 "anirss"）
+	ItemID   string  `json:"itemId"`   // 作品 / 订阅 ID
+	Episode  float64 `json:"episode"`  // 可选目标集数
+	Autoplay bool    `json:"autoplay"` // 是否自动起播
+}
+
+// URLSchemeStatus 描述 anikino:// 协议在当前系统的注册状态。
+type URLSchemeStatus struct {
+	Scheme     string `json:"scheme"`
+	Registered bool   `json:"registered"`
+}
+
+// ScheduleItem 追番时间表中的单部在追番剧条目。
+type ScheduleItem struct {
+	Item             MediaItem `json:"item"`
+	Subgroup         string    `json:"subgroup"`
+	CurrentEpisode   int       `json:"currentEpisode"`
+	TotalEpisode     int       `json:"totalEpisode"`
+	Enable           bool      `json:"enable"`
+	UpdatedToday     bool      `json:"updatedToday"`
+	LastDownloadTime int64     `json:"lastDownloadTime"`
+}
+
+// ScheduleDay 追番时间表按星期分组的一天数据（0=周日 ~ 6=周六）。
+type ScheduleDay struct {
+	Weekday int            `json:"weekday"`
+	Label   string         `json:"label"`
+	IsToday bool           `json:"isToday"`
+	Items   []ScheduleItem `json:"items"`
 }

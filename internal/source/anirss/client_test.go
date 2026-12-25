@@ -1,0 +1,188 @@
+package anirss
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"testing"
+	"time"
+
+	"github.com/wushuo894/ani-kino/internal/model"
+)
+
+func TestAniRSSClient_ListAndPlayDetail(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// 校验 API Key 鉴权
+		if r.Header.Get("x-api-key") != "my-api-key" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+
+		switch r.URL.Path {
+		case "/api/listAni":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 200,
+				"data": map[string]any{
+					"total": 2,
+					"weekList": []map[string]any{
+						{
+							"weekLabel": "周五",
+							"items": []map[string]any{
+								{
+									"id":                   "ani-001",
+									"title":                "葬送的芙莉莲",
+									"jpTitle":              "葬送のフリーレン",
+									"releaseDate":          "2023-09-29",
+									"season":               1,
+									"cover":                "cover/frieren.jpg",
+									"subgroup":             "LoliHouse",
+									"enable":               true,
+									"ova":                  false,
+									"score":                9.2,
+									"currentEpisodeNumber": 28,
+									"totalEpisodeNumber":   28,
+									"lastDownloadTime":     1735000000000,
+								},
+								{
+									"id":                   "ani-002",
+									"title":                "剧场版测试",
+									"releaseDate":          "2024-05-01",
+									"season":               1,
+									"image":                "https://example.com/movie.jpg",
+									"enable":               false,
+									"ova":                  true,
+									"score":                8.5,
+									"currentEpisodeNumber": 1,
+									"totalEpisodeNumber":   1,
+									"lastDownloadTime":     1734000000000,
+								},
+							},
+						},
+					},
+				},
+			})
+		case "/api/playDetail":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 200,
+				"data": map[string]any{
+					"ani": map[string]any{
+						"id":                 "ani-001",
+						"title":              "葬送的芙莉莲",
+						"jpTitle":            "葬送のフリーレン",
+						"season":             1,
+						"totalEpisodeNumber": 28,
+					},
+					"title":       "葬送的芙莉莲",
+					"plot":        "打倒魔王之后的旅途",
+					"rating":      9.3,
+					"year":        2023,
+					"premiered":   "2023-09-29",
+					"runtime":     24,
+					"season":      1,
+					"seasonTitle": "第 1 季",
+					"genres":      []string{"奇幻", "冒险"},
+					"poster":      "/data/frieren/poster.jpg",
+					"backdrop":    "/data/frieren/fanart.jpg",
+					"items": []map[string]any{
+						{
+							"title":        "S01E01",
+							"filename":     "/data/frieren/S01E01.mkv",
+							"name":         "S01E01.mkv",
+							"episode":      1,
+							"formatSize":   "1.2 GB",
+							"extName":      "mkv",
+							"episodeTitle": "冒险的终点",
+							"thumb":        "/data/frieren/S01E01-thumb.jpg",
+						},
+					},
+				},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	client := NewClient(func(sourceID, rawURL string) string {
+		return "proxy://" + sourceID + "?" + rawURL
+	})
+
+	// 1. 测试 API Key 认证与拉取列表
+	src := model.MediaSource{
+		ID:     "src-anirss",
+		Name:   "我的 ANI-RSS",
+		Type:   model.SourceAniRSS,
+		URL:    srv.URL,
+		APIKey: "my-api-key",
+	}
+	if err := client.TestConnection(context.Background(), src); err != nil {
+		t.Fatalf("TestConnection failed: %v", err)
+	}
+
+	items, err := client.ListItems(context.Background(), src)
+	if err != nil {
+		t.Fatalf("ListItems failed: %v", err)
+	}
+	if len(items) != 2 {
+		t.Fatalf("expected 2 items, got %d", len(items))
+	}
+	if items[0].Title != "葬送的芙莉莲" || items[0].Year != 2023 {
+		t.Fatalf("unexpected first item: %+v", items[0])
+	}
+
+	// 2. 测试货架分组
+	shelves, err := client.ListShelves(context.Background(), src, 12)
+	if err != nil {
+		t.Fatalf("ListShelves failed: %v", err)
+	}
+	if len(shelves) != 4 {
+		t.Fatalf("expected 4 shelves (recent/watching/ova/all), got %d", len(shelves))
+	}
+
+	// 2.5 测试追番时间表（仅包含启用且非 OVA 的番剧）
+	schedule, err := client.ListSchedule(context.Background(), src, time.UnixMilli(1735010000000))
+	if err != nil {
+		t.Fatalf("ListSchedule failed: %v", err)
+	}
+	if len(schedule) != 7 {
+		t.Fatalf("expected 7 schedule days, got %d", len(schedule))
+	}
+	// 周五位于索引 4（周一=0..周五=4）
+	if len(schedule[4].Items) != 1 || schedule[4].Items[0].Item.ID != "ani-001" || !schedule[4].Items[0].UpdatedToday {
+		t.Fatalf("unexpected Friday schedule: %+v", schedule[4])
+	}
+
+	// 3. 测试播放详情与流地址编码
+	detail, err := client.GetPlayDetail(context.Background(), src, "ani-001")
+	if err != nil {
+		t.Fatalf("GetPlayDetail failed: %v", err)
+	}
+	if len(detail.Episodes) != 1 {
+		t.Fatalf("expected 1 episode, got %d", len(detail.Episodes))
+	}
+	ep := detail.Episodes[0]
+	u, err := url.Parse(ep.StreamURL)
+	if err != nil {
+		t.Fatalf("invalid stream url: %v", err)
+	}
+	if u.Query().Get("s") != "my-api-key" {
+		t.Fatalf("expected auth query s=my-api-key, got %q", u.Query().Get("s"))
+	}
+	decodedPath, err := base64.StdEncoding.DecodeString(u.Query().Get("filename"))
+	if err != nil || string(decodedPath) != "/data/frieren/S01E01.mkv" {
+		t.Fatalf("unexpected decoded filename: %q (err=%v)", string(decodedPath), err)
+	}
+
+	// 4. 测试缺少 API Key 时拒绝认证
+	srcNoKey := model.MediaSource{
+		ID:   "src-anirss-nokey",
+		Type: model.SourceAniRSS,
+		URL:  srv.URL,
+	}
+	if err := client.Authenticate(context.Background(), &srcNoKey); err == nil {
+		t.Fatal("expected error when API Key is empty")
+	}
+}

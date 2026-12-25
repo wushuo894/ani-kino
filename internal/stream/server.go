@@ -162,6 +162,11 @@ func (s *Server) handleRemoteImage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.Header.Set("User-Agent", model.UserAgent())
+	if src.Type == model.SourceAniRSS {
+		if key := strings.TrimSpace(src.APIKey); key != "" {
+			req.Header.Set("x-api-key", key)
+		}
+	}
 	resp, err := httpClient.Do(req)
 	if err != nil || resp.StatusCode >= 400 {
 		if resp != nil {

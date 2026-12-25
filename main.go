@@ -8,11 +8,15 @@ import (
 
 	"github.com/egoist/mygo"
 	_ "github.com/egoist/mygo/locales/zh-Hans"
-	"github.com/egoist/mygo/plugins/updater"
+
+	"github.com/wushuo894/ani-kino/internal/model"
 )
 
 //go:embed resources/icon.png
 var appIconPNG []byte
+
+// deepLinkEvent 向前端广播 anikino:// 自定义协议唤起事件。
+var deepLinkEvent = mygo.NewEvent[model.DeepLinkAction]("deeplink")
 
 func main() {
 	// 支持 `go tool mygo generate` 自动生成前端 src/mygo.ts 强类型绑定。
@@ -28,9 +32,6 @@ func main() {
 		return
 	}
 	mygo.App.SetLanguages("zh-Hans")
-	mygo.Use(updater.New(updater.Options{
-		Icon: appIconPNG,
-	}))
 
 	app, err := newApp()
 	if err != nil {
@@ -47,6 +48,14 @@ func main() {
 		return
 	}
 	mygo.Bind(app)
+
+	// 注册 anikino:// 自定义协议，支持从 ANI-RSS 或浏览器一键唤起播放
+	if err := mygo.App.RegisterURLScheme("anikino"); err != nil {
+		log.Printf("[AniKino] 注册 anikino:// 协议失败：%v", err)
+	}
+	mygo.App.OnOpenURL(func(rawURL string) {
+		app.HandleDeepLink(rawURL)
+	})
 
 	var window *mygo.Window
 	mygo.App.OnSecondInstance(func(_ []string, _ string) {
