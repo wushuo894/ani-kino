@@ -525,22 +525,84 @@ const heroCandidates = computed(() => {
 
 const currentHero = computed(() => heroCandidates.value[activeSlide.value] ?? null)
 const heroLowRes = ref(false)
+// 双层交叉淡入淡出背景槽位，切换 Hero 剧照时预加载后平滑过渡（零硬切闪烁）
+const heroBgSlots = ref<[string, string]>(['', ''])
+const heroBgLowRes = ref<[boolean, boolean]>([false, false])
+const activeHeroBgSlot = ref<0 | 1>(0)
+let heroBgSwitchSeq = 0
+
+function setHeroBackdrop(src: string, fallbackLowRes: boolean) {
+  const curSlot = activeHeroBgSlot.value
+  const curSrc = heroBgSlots.value[curSlot]
+  if (!src) {
+    heroBgSwitchSeq++
+    heroBgSlots.value = ['', '']
+    heroBgLowRes.value = [false, false]
+    heroLowRes.value = false
+    return
+  }
+  // 首次加载或与当前一致：直接写入当前槽位，无多余延迟
+  if (!curSrc || curSrc === src) {
+    const nextSlots: [string, string] = [...heroBgSlots.value] as [string, string]
+    const nextLow: [boolean, boolean] = [...heroBgLowRes.value] as [boolean, boolean]
+    nextSlots[curSlot] = src
+    nextLow[curSlot] = fallbackLowRes
+    heroBgSlots.value = nextSlots
+    heroBgLowRes.value = nextLow
+    heroLowRes.value = fallbackLowRes
+    return
+  }
+
+  const seq = ++heroBgSwitchSeq
+  const nextSlot: 0 | 1 = curSlot === 0 ? 1 : 0
+  const commit = (lowRes: boolean) => {
+    if (seq !== heroBgSwitchSeq) return
+    const nextSlots: [string, string] = [...heroBgSlots.value] as [string, string]
+    const nextLow: [boolean, boolean] = [...heroBgLowRes.value] as [boolean, boolean]
+    nextSlots[nextSlot] = src
+    nextLow[nextSlot] = lowRes
+    heroBgSlots.value = nextSlots
+    heroBgLowRes.value = nextLow
+    heroLowRes.value = lowRes
+    requestAnimationFrame(() => {
+      if (seq !== heroBgSwitchSeq) return
+      activeHeroBgSlot.value = nextSlot
+    })
+  }
+
+  const preloader = new Image()
+  preloader.onload = () => {
+    const low =
+      preloader.naturalWidth > 0 && preloader.naturalHeight > 0
+        ? preloader.naturalWidth < preloader.naturalHeight || preloader.naturalWidth < 900
+        : fallbackLowRes
+    commit(low)
+  }
+  preloader.onerror = () => commit(fallbackLowRes)
+  preloader.src = src
+}
 
 watch(
   currentHero,
   (hero) => {
-    // 若缺少横版 backdropUrl，默认直接启用氛围模糊底图 + 右侧高清海报双栏排版
-    heroLowRes.value = Boolean(hero && !hero.backdropUrl)
-    applyMonetFromUrl(hero?.backdropUrl || hero?.posterUrl)
+    const src = hero?.backdropUrl || hero?.posterUrl || ''
+    const fallbackLowRes = Boolean(hero && !hero.backdropUrl)
+    setHeroBackdrop(src, fallbackLowRes)
+    applyMonetFromUrl(src)
   },
   { immediate: true },
 )
 
-function handleHeroBackdropLoad(e: Event) {
+function handleHeroBackdropLoad(e: Event, slotIdx: 0 | 1) {
   const img = e.target as HTMLImageElement | null
   if (!img || !img.naturalWidth || !img.naturalHeight) return
-  // 检测竖图或宽度不足 900px 的低清背景图，自动降级为氛围模糊底图
-  heroLowRes.value = img.naturalWidth < img.naturalHeight || img.naturalWidth < 900
+  const low = img.naturalWidth < img.naturalHeight || img.naturalWidth < 900
+  const nextLow: [boolean, boolean] = [...heroBgLowRes.value] as [boolean, boolean]
+  nextLow[slotIdx] = low
+  heroBgLowRes.value = nextLow
+  if (slotIdx === activeHeroBgSlot.value) {
+    heroLowRes.value = low
+  }
 }
 
 watch(heroCandidates, (list) => {
@@ -746,11 +808,20 @@ function formatRelativeUpdate(ts: number): string {
         @mouseleave="heroHovering = false"
       >
         <img
+          v-if="heroBgSlots[0]"
           class="hero-backdrop"
-          :class="{ 'is-ambient': heroLowRes }"
-          :src="currentHero.backdropUrl || currentHero.posterUrl"
+          :class="{ 'is-active': activeHeroBgSlot === 0, 'is-ambient': heroBgLowRes[0] }"
+          :src="heroBgSlots[0]"
           :alt="currentHero.title"
-          @load="handleHeroBackdropLoad"
+          @load="handleHeroBackdropLoad($event, 0)"
+        />
+        <img
+          v-if="heroBgSlots[1]"
+          class="hero-backdrop"
+          :class="{ 'is-active': activeHeroBgSlot === 1, 'is-ambient': heroBgLowRes[1] }"
+          :src="heroBgSlots[1]"
+          :alt="currentHero.title"
+          @load="handleHeroBackdropLoad($event, 1)"
         />
         <div class="hero-scrim" />
 
@@ -770,29 +841,31 @@ function formatRelativeUpdate(ts: number): string {
           <NIcon :size="20"><ChevronForwardOutline /></NIcon>
         </button>
 
-        <div class="hero-content">
-          <img v-if="currentHero.logoUrl" class="hero-logo" :src="currentHero.logoUrl" :alt="currentHero.title" />
-          <h1 v-else class="hero-title">{{ currentHero.title }}</h1>
+        <Transition name="hero-content-fade" mode="out-in">
+          <div :key="currentHero.sourceId + ':' + currentHero.id" class="hero-content">
+            <img v-if="currentHero.logoUrl" class="hero-logo" :src="currentHero.logoUrl" :alt="currentHero.title" />
+            <h1 v-else class="hero-title">{{ currentHero.title }}</h1>
 
-          <div class="hero-meta">
-            <span v-if="currentHero.year">{{ currentHero.year }}</span>
-            <span v-if="currentHero.rating > 0" class="hero-rating">
-              <NIcon :size="14" color="#f59e0b"><Star /></NIcon>
-              {{ currentHero.rating.toFixed(1) }}
-            </span>
-            <span v-if="currentHero.genres.length">{{ currentHero.genres.slice(0, 3).join(' · ') }}</span>
-            <span v-if="currentHero.episodeCount > 0">{{ currentHero.episodeCount }} 集</span>
+            <div class="hero-meta">
+              <span v-if="currentHero.year">{{ currentHero.year }}</span>
+              <span v-if="currentHero.rating > 0" class="hero-rating">
+                <NIcon :size="14" color="#f59e0b"><Star /></NIcon>
+                {{ currentHero.rating.toFixed(1) }}
+              </span>
+              <span v-if="currentHero.genres.length">{{ currentHero.genres.slice(0, 3).join(' · ') }}</span>
+              <span v-if="currentHero.episodeCount > 0">{{ currentHero.episodeCount }} 集</span>
+            </div>
+
+            <p v-if="currentHero.plot" class="hero-plot">{{ currentHero.plot }}</p>
+
+            <div class="hero-actions">
+              <button type="button" class="hero-play-btn" @click="emit('open-detail', currentHero.sourceId, currentHero.id)">
+                <NIcon :size="18"><PlayOutline /></NIcon>
+                进入剧场详情
+              </button>
+            </div>
           </div>
-
-          <p v-if="currentHero.plot" class="hero-plot">{{ currentHero.plot }}</p>
-
-          <div class="hero-actions">
-            <button type="button" class="hero-play-btn" @click="emit('open-detail', currentHero.sourceId, currentHero.id)">
-              <NIcon :size="18"><PlayOutline /></NIcon>
-              进入剧场详情
-            </button>
-          </div>
-        </div>
+        </Transition>
 
         <!-- 轮播横条指示器：居中位于 Hero 最底部 -->
         <div v-if="heroCandidates.length > 1" class="hero-dots-center">
@@ -1599,13 +1672,36 @@ function formatRelativeUpdate(ts: number): string {
     rgba(0, 0, 0, 0.14) 86%,
     transparent 100%
   );
-  transition: filter 0.35s ease, transform 0.35s ease, opacity 0.35s ease;
+  opacity: 0;
+  transition: opacity 0.85s ease, filter 0.35s ease, transform 0.35s ease;
+}
+
+.hero-backdrop.is-active {
+  opacity: 1;
 }
 
 .hero-backdrop.is-ambient {
   filter: blur(36px) saturate(1.22);
   transform: scale(1.14);
+}
+
+.hero-backdrop.is-active.is-ambient {
   opacity: 0.78;
+}
+
+.hero-content-fade-enter-active,
+.hero-content-fade-leave-active {
+  transition: opacity 0.32s ease, transform 0.32s ease;
+}
+
+.hero-content-fade-enter-from {
+  opacity: 0;
+  transform: translateY(8px);
+}
+
+.hero-content-fade-leave-to {
+  opacity: 0;
+  transform: translateY(-6px);
 }
 
 .hero-poster-showcase {
