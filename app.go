@@ -29,6 +29,7 @@ import (
 	"github.com/wushuo894/ani-kino/internal/danmaku"
 	"github.com/wushuo894/ani-kino/internal/logger"
 	"github.com/wushuo894/ani-kino/internal/model"
+	"github.com/wushuo894/ani-kino/internal/netproxy"
 	"github.com/wushuo894/ani-kino/internal/paths"
 	"github.com/wushuo894/ani-kino/internal/player"
 	"github.com/wushuo894/ani-kino/internal/source/anirss"
@@ -156,6 +157,10 @@ func newApp() (*App, error) {
 		_ = st.Close()
 		_ = fl.Close()
 		return nil, fmt.Errorf("启动本地流服务失败：%w", err)
+	}
+
+	if cfg, err := st.GetSettings(); err == nil {
+		netproxy.Configure(cfg)
 	}
 
 	return &App{
@@ -1326,7 +1331,7 @@ func (a *App) GetPlayerStatus() model.PlayerRuntimeStatus {
 // DownloadPlayerAssets 一键下载 Anime4K 超分着色器包。
 func (a *App) DownloadPlayerAssets() error {
 	cfg, _ := a.store.GetSettings()
-	return a.player.DownloadAssets(cfg.DownloadProxy)
+	return a.player.DownloadAssets(netproxy.EffectiveDownloadProxy(cfg))
 }
 
 // CancelPlayerDownload 取消下载任务。
@@ -1413,9 +1418,7 @@ func (a *App) PlayEpisode(sourceID, itemID, episodeID, presetID string) error {
 		}
 		target = resolved
 	}
-	if cfg.MultiThreadStream && (strings.HasPrefix(target, "http://") || strings.HasPrefix(target, "https://")) {
-		target = a.stream.RegisterRangeProxy(target, cfg.MultiThreadConns, playSrc)
-	}
+	target, mpvHTTPProxy := a.resolvePlayTargetAndProxy(target, cfg, playSrc)
 
 	title := item.Title
 	if ep.EpisodeTitle != "" && ep.EpisodeTitle != item.Title {
@@ -1476,6 +1479,7 @@ func (a *App) PlayEpisode(sourceID, itemID, episodeID, presetID string) error {
 		ItemID:         item.ID,
 		EpisodeID:      ep.ID,
 		TargetURL:      target,
+		HTTPProxy:      mpvHTTPProxy,
 		Subtitles:      subs,
 		Markers:        ep.Markers,
 		DanmakuASSPath: danmakuASS,
@@ -2183,7 +2187,38 @@ func collectEnabledDanmakuSources(cfg model.AppSettings) []model.DanmakuAPISourc
 
 // SaveSettings 保存全局应用与播放器设置。
 func (a *App) SaveSettings(cfg model.AppSettings) error {
-	return a.store.SaveSettings(cfg)
+	if err := a.store.SaveSettings(cfg); err != nil {
+		return err
+	}
+	netproxy.Configure(cfg)
+	return nil
+}
+
+// TestProxy 测试指定代理地址连通性并返回响应延迟（毫秒）。
+func (a *App) TestProxy(proxyURL string) (int64, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	return netproxy.TestConnectivity(ctx, proxyURL)
+}
+
+// resolvePlayTargetAndProxy 根据多线程预读与代理配置，决定直连透传 http-proxy 给 libmpv 还是经本地代理转发（支持 SOCKS5）。
+func (a *App) resolvePlayTargetAndProxy(target string, cfg model.AppSettings, src model.MediaSource) (string, string) {
+	isHTTP := strings.HasPrefix(target, "http://") || strings.HasPrefix(target, "https://")
+	if !isHTTP {
+		return target, ""
+	}
+	if cfg.MultiThreadStream {
+		return a.stream.RegisterRangeProxy(target, cfg.MultiThreadConns, src), ""
+	}
+	proxyURL, isSocks := netproxy.ResolveForStream(target, src.ProxyURL)
+	if proxyURL == "" {
+		return target, ""
+	}
+	if isSocks {
+		// libmpv 原生 http-proxy 不支持 SOCKS5，经由内置 Go 本地代理单路透传
+		return a.stream.RegisterRangeProxy(target, 1, src), ""
+	}
+	return target, proxyURL
 }
 
 // OpenLogDirectory 打开日志目录。
@@ -2851,9 +2886,7 @@ func (a *App) PlayDirectURL(rawURL, title, subURL string, startSec float64, pres
 	a.curDmOffset = 0
 	a.dmMu.Unlock()
 
-	if cfg.MultiThreadStream && (strings.HasPrefix(target, "http://") || strings.HasPrefix(target, "https://")) {
-		target = a.stream.RegisterRangeProxy(target, cfg.MultiThreadConns, model.MediaSource{})
-	}
+	target, mpvHTTPProxy := a.resolvePlayTargetAndProxy(target, cfg, model.MediaSource{})
 
 	return a.player.Play(player.PlayRequest{
 		Title:        title,
@@ -2861,6 +2894,7 @@ func (a *App) PlayDirectURL(rawURL, title, subURL string, startSec float64, pres
 		ItemID:       "direct",
 		EpisodeID:    "direct",
 		TargetURL:    target,
+		HTTPProxy:    mpvHTTPProxy,
 		Subtitles:    subs,
 		StartSec:     startSec,
 		PresetID:     presetID,

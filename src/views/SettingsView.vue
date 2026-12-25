@@ -168,6 +168,10 @@ const DEFAULT_SETTINGS: AppSettings = {
   screenshotFormat: 'png',
   screenshotIncludeSub: true,
   downloadProxy: '',
+  proxyEnabled: false,
+  proxyUrl: '',
+  proxyNoProxy: '',
+  proxyForMpv: false,
 }
 
 const anime4kOptions = [
@@ -218,13 +222,14 @@ const saving = ref(false)
 const clearingCache = ref(false)
 const clearingAssets = ref(false)
 const testingDanmakuId = ref('')
+const testingProxy = ref(false)
 let pollTimer: ReturnType<typeof setInterval> | null = null
 
 const navGroups: { id: SettingGroup; label: string; icon: any }[] = [
   { id: 'appearance', label: '外观主题', icon: ColorPaletteOutline },
   { id: 'engine', label: '内核与画质', icon: HardwareChipOutline },
   { id: 'playback', label: '播放与弹幕', icon: PlayCircleOutline },
-  { id: 'system', label: '快捷键与缓存', icon: KeypadOutline },
+  { id: 'system', label: '网络与系统', icon: KeypadOutline },
   { id: 'about', label: '关于', icon: InformationCircleOutline },
 ]
 
@@ -564,6 +569,23 @@ async function handleExportDiagnostics() {
 
 function handleCheckUpdates() {
   emit('check-updates')
+}
+
+async function handleTestProxy() {
+  const addr = (settings.value.proxyUrl || '').trim()
+  if (!addr) {
+    message.warning('请先填写代理服务器地址')
+    return
+  }
+  testingProxy.value = true
+  try {
+    const ms = await App.testProxy(addr)
+    message.success(`代理连通正常（延迟 ${ms} ms）`)
+  } catch (err: any) {
+    message.error(err?.message || '代理连接失败')
+  } finally {
+    testingProxy.value = false
+  }
 }
 
 async function handleSave(): Promise<boolean> {
@@ -1115,7 +1137,7 @@ onBeforeUnmount(() => {
             <div class="setting-row">
               <div class="row-text">
                 <div class="row-title">资源下载代理</div>
-                <div class="row-sub">下载内核、超分着色器与字体时使用（可选）</div>
+                <div class="row-sub">仅下载内核、着色器与字体时使用；若已开启全局程序代理则优先走全局代理</div>
               </div>
               <div class="row-control wide">
                 <NInput v-model:value="settings.downloadProxy" size="small" placeholder="http://127.0.0.1:7890" />
@@ -1814,11 +1836,69 @@ onBeforeUnmount(() => {
           </div>
         </section>
 
-        <!-- 4. 快捷键与缓存 -->
+        <!-- 4. 网络与系统 -->
         <section v-else-if="activeGroup === 'system'" class="setting-pane">
           <div class="pane-head">
-            <h2>快捷键与缓存</h2>
-            <p>播放页常用快捷键速查、本地图片缓存与数据目录管理</p>
+            <h2>网络与系统</h2>
+            <p>程序全局代理与播放器代理透传、快捷键定制、缓存与数据目录管理</p>
+          </div>
+
+          <div class="sub-heading">程序网络代理</div>
+          <div class="setting-card">
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">启用程序全局代理</div>
+                <div class="row-sub">统一作用于媒体源默认连接、封面拉取、弹幕、Bangumi、更新检查与内核下载（单源独立代理优先）</div>
+              </div>
+              <NSwitch v-model:value="settings.proxyEnabled" />
+            </div>
+
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">代理服务器地址</div>
+                <div class="row-sub">支持 HTTP / HTTPS / SOCKS5 协议（例如 http://127.0.0.1:7890 或 socks5://127.0.0.1:7891）</div>
+              </div>
+              <div class="row-control wide" style="display: flex; gap: 8px; align-items: center">
+                <NInput
+                  v-model:value="settings.proxyUrl"
+                  size="small"
+                  placeholder="http://127.0.0.1:7890"
+                  style="flex: 1"
+                />
+                <NButton
+                  size="small"
+                  secondary
+                  round
+                  :loading="testingProxy"
+                  :disabled="!settings.proxyUrl?.trim()"
+                  @click="handleTestProxy"
+                >
+                  测试
+                </NButton>
+              </div>
+            </div>
+
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">视频播放（libmpv）使用代理</div>
+                <div class="row-sub">HTTP/HTTPS 代理直接透传给 mpv；SOCKS5 自动经内置本地代理转发（局域网地址默认直连）</div>
+              </div>
+              <NSwitch v-model:value="settings.proxyForMpv" :disabled="!settings.proxyEnabled" />
+            </div>
+
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">不走代理列表（No Proxy）</div>
+                <div class="row-sub">逗号分隔，已内置 localhost / 127.x / 192.168.x / 10.x / 172.16-31.x 自动直连</div>
+              </div>
+              <div class="row-control wide">
+                <NInput
+                  v-model:value="settings.proxyNoProxy"
+                  size="small"
+                  placeholder=".local, my-nas.org, 100.64.0.0/10"
+                />
+              </div>
+            </div>
           </div>
 
           <div class="sub-heading" style="display: flex; justify-content: space-between; align-items: center">

@@ -176,8 +176,16 @@ export interface AppSettings {
   screenshotFormat: string;
   /** 截图是否包含字幕与弹幕 */
   screenshotIncludeSub: boolean;
-  /** 内核与着色器下载代理 */
+  /** 内核与着色器下载代理（兼容旧版，全局代理开启时优先走全局代理） */
   downloadProxy: string;
+  /** 启用程序全局代理 */
+  proxyEnabled: boolean;
+  /** 全局代理地址（支持 http:// / https:// / socks5://） */
+  proxyUrl: string;
+  /** 不走代理的域名或网段列表（逗号/换行分隔，内置局域网直连） */
+  proxyNoProxy: string;
+  /** 视频播放（libmpv）也使用代理 */
+  proxyForMpv: boolean;
 }
 
 /** AppUpdateStatus 描述自定义应用更新弹窗的实时状态快照。 */
@@ -333,6 +341,12 @@ export interface MediaItem {
   favorite: boolean;
   played: boolean;
   updatedAt: number;
+  dateAdded?: number;
+  lastEpisodeAddedAt?: number;
+  lastPlayedAt?: number;
+  criticRating?: number;
+  officialRating?: string;
+  director?: string;
 }
 
 /** MediaShelf 首页按媒体库（电影 / 番剧 / 动画电影 / 电视剧等）分组的横向海报货架。 */
@@ -788,6 +802,8 @@ export const App = {
   testBangumiToken: bind<[string], BangumiUser | null>("App.TestBangumiToken", (token: string) => [token]),
   /** TestDanmakuAPI 检测在线弹幕 API 地址与密钥的连通性。 */
   testDanmakuAPI: bind<[string, string], void>("App.TestDanmakuAPI", (apiURL: string, apiKey: string) => [apiURL, apiKey]),
+  /** TestProxy 测试指定代理地址连通性并返回响应延迟（毫秒）。 */
+  testProxy: bind<[string], number>("App.TestProxy", (proxyURL: string) => [proxyURL]),
   /** TestSourceConnection 测试播放源连通性与认证凭据。 */
   testSourceConnection: bind<[MediaSource], MediaSource>("App.TestSourceConnection", (src: MediaSource) => [src]),
   /** ToggleFavorite 切换作品收藏状态：Emby / Jellyfin 纯走服务端接口，其余源走本地存储。 */

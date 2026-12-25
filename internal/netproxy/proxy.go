@@ -1,0 +1,261 @@
+package netproxy
+
+import (
+	"context"
+	"fmt"
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/wushuo894/ani-kino/internal/model"
+)
+
+type runtimeConfig struct {
+	enabled  bool
+	proxyURL string
+	noProxy  []string
+	forMPV   bool
+}
+
+var (
+	mu  sync.RWMutex
+	cfg runtimeConfig
+)
+
+// Configure 根据应用设置更新全局运行时代理状态。
+func Configure(s model.AppSettings) {
+	proxyStr := strings.TrimSpace(s.ProxyURL)
+	enabled := s.ProxyEnabled && proxyStr != ""
+	// 兼容旧版仅填写 DownloadProxy 的用户：未显式启用全局代理时不强行接管全局流量
+	rules := parseNoProxyList(s.ProxyNoProxy)
+
+	mu.Lock()
+	cfg = runtimeConfig{
+		enabled:  enabled,
+		proxyURL: proxyStr,
+		noProxy:  rules,
+		forMPV:   s.ProxyForMPV,
+	}
+	mu.Unlock()
+
+	// 同步刷新 Go 默认 HTTP Transport，覆盖未自定义 Transport 的网络请求
+	if dt, ok := http.DefaultTransport.(*http.Transport); ok {
+		dt.Proxy = ProxyFunc("")
+	}
+}
+
+// EffectiveDownloadProxy 返回资源下载（libmpv/着色器/字体）应使用的代理地址：
+// 优先采用全局代理（启用时），其次回退到专用 DownloadProxy。
+func EffectiveDownloadProxy(s model.AppSettings) string {
+	if s.ProxyEnabled && strings.TrimSpace(s.ProxyURL) != "" {
+		return strings.TrimSpace(s.ProxyURL)
+	}
+	return strings.TrimSpace(s.DownloadProxy)
+}
+
+// ProxyFunc 返回带局域网自动直连与自定义 NoProxy 绕过的标准 http.Transport.Proxy 函数。
+// 当 overrideURL 非空时优先使用该代理（例如单播放源独立配置的代理），否则使用全局代理或系统环境变量。
+func ProxyFunc(overrideURL string) func(*http.Request) (*url.URL, error) {
+	overrideURL = strings.TrimSpace(overrideURL)
+	return func(req *http.Request) (*url.URL, error) {
+		if req == nil || req.URL == nil {
+			return nil, nil
+		}
+		host := req.URL.Hostname()
+		if overrideURL != "" {
+			if isLoopbackHost(host) {
+				return nil, nil
+			}
+			u, err := parseProxyURL(overrideURL)
+			if err != nil {
+				return nil, nil
+			}
+			return u, nil
+		}
+
+		mu.RLock()
+		c := cfg
+		mu.RUnlock()
+
+		if c.enabled && c.proxyURL != "" {
+			if shouldBypassWithRules(host, c.noProxy) {
+				return nil, nil
+			}
+			u, err := parseProxyURL(c.proxyURL)
+			if err != nil {
+				return nil, nil
+			}
+			return u, nil
+		}
+		return http.ProxyFromEnvironment(req)
+	}
+}
+
+// ResolveForStream 为视频播放流解析应使用的代理地址及协议类型。
+// 当 sourceProxy 非空时优先遵循单源配置；否则仅在开启全局代理与「mpv 使用代理」开关且目标不在绕过列表时生效。
+func ResolveForStream(rawURL, sourceProxy string) (proxyURL string, isSocks bool) {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return "", false
+	}
+	host := u.Hostname()
+	if isLoopbackHost(host) {
+		return "", false
+	}
+
+	sourceProxy = strings.TrimSpace(sourceProxy)
+	if sourceProxy != "" {
+		if parsed, pErr := parseProxyURL(sourceProxy); pErr == nil {
+			return parsed.String(), isSocksScheme(parsed.Scheme)
+		}
+		return "", false
+	}
+
+	mu.RLock()
+	c := cfg
+	mu.RUnlock()
+
+	if !c.enabled || !c.forMPV || c.proxyURL == "" {
+		return "", false
+	}
+	if shouldBypassWithRules(host, c.noProxy) {
+		return "", false
+	}
+	parsed, err := parseProxyURL(c.proxyURL)
+	if err != nil {
+		return "", false
+	}
+	return parsed.String(), isSocksScheme(parsed.Scheme)
+}
+
+// ShouldBypass 判断给定主机名或 IP 是否应直连绕过全局代理（内置局域网/回环地址 + 自定义规则）。
+func ShouldBypass(host string) bool {
+	mu.RLock()
+	rules := cfg.noProxy
+	mu.RUnlock()
+	return shouldBypassWithRules(host, rules)
+}
+
+// TestConnectivity 测试指定代理地址的连通性并返回耗时（毫秒）。
+func TestConnectivity(ctx context.Context, rawProxy string) (int64, error) {
+	parsed, err := parseProxyURL(rawProxy)
+	if err != nil {
+		return 0, fmt.Errorf("代理地址格式无效：%w", err)
+	}
+	tr := &http.Transport{
+		Proxy:                 http.ProxyURL(parsed),
+		ResponseHeaderTimeout: 8 * time.Second,
+	}
+	defer tr.CloseIdleConnections()
+	cli := &http.Client{Transport: tr, Timeout: 10 * time.Second}
+
+	start := time.Now()
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, "https://api.github.com", nil)
+	if err != nil {
+		return 0, err
+	}
+	req.Header.Set("User-Agent", model.UserAgent())
+	resp, err := cli.Do(req)
+	if err != nil {
+		return 0, fmt.Errorf("代理连接失败：%w", err)
+	}
+	defer resp.Body.Close()
+	return time.Since(start).Milliseconds(), nil
+}
+
+func parseProxyURL(raw string) (*url.URL, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, fmt.Errorf("代理地址为空")
+	}
+	if !strings.Contains(raw, "://") {
+		raw = "http://" + raw
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return nil, fmt.Errorf("无法解析代理地址 %q", raw)
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "http", "https", "socks5", "socks5h":
+		return u, nil
+	default:
+		return nil, fmt.Errorf("不支持的代理协议 %q（仅支持 http / https / socks5）", u.Scheme)
+	}
+}
+
+func isSocksScheme(scheme string) bool {
+	s := strings.ToLower(scheme)
+	return s == "socks5" || s == "socks5h"
+}
+
+func parseNoProxyList(raw string) []string {
+	raw = strings.ReplaceAll(raw, "\r\n", "\n")
+	raw = strings.ReplaceAll(raw, ";", ",")
+	raw = strings.ReplaceAll(raw, "\n", ",")
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		p = strings.ToLower(strings.TrimSpace(p))
+		if p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func isLoopbackHost(host string) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	if h == "" || h == "localhost" || strings.HasSuffix(h, ".localhost") {
+		return true
+	}
+	if ip := net.ParseIP(h); ip != nil && ip.IsLoopback() {
+		return true
+	}
+	return false
+}
+
+func shouldBypassWithRules(host string, rules []string) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	if h == "" {
+		return true
+	}
+	if isLoopbackHost(h) || strings.HasSuffix(h, ".local") || strings.HasSuffix(h, ".lan") {
+		return true
+	}
+	if ip := net.ParseIP(h); ip != nil {
+		if ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
+			return true
+		}
+		for _, r := range rules {
+			if r == "*" {
+				return true
+			}
+			if strings.Contains(r, "/") {
+				if _, ipNet, err := net.ParseCIDR(r); err == nil && ipNet.Contains(ip) {
+					return true
+				}
+			} else if r == h {
+				return true
+			}
+		}
+		return false
+	}
+
+	for _, r := range rules {
+		if r == "*" {
+			return true
+		}
+		clean := strings.TrimPrefix(r, "*.")
+		clean = strings.TrimPrefix(clean, ".")
+		if clean == "" {
+			continue
+		}
+		if h == clean || strings.HasSuffix(h, "."+clean) {
+			return true
+		}
+	}
+	return false
+}

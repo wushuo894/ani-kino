@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,6 +18,7 @@ import (
 	"time"
 
 	"github.com/wushuo894/ani-kino/internal/model"
+	"github.com/wushuo894/ani-kino/internal/netproxy"
 )
 
 const (
@@ -524,12 +524,7 @@ func extractGLSLFromZip(zipPath, targetDir string) (int, error) {
 
 func buildHTTPClient(proxyURL string) *http.Client {
 	tr := &http.Transport{
-		Proxy: http.ProxyFromEnvironment,
-	}
-	if strings.TrimSpace(proxyURL) != "" {
-		if parsed, err := url.Parse(strings.TrimSpace(proxyURL)); err == nil {
-			tr.Proxy = http.ProxyURL(parsed)
-		}
+		Proxy: netproxy.ProxyFunc(proxyURL),
 	}
 	return &http.Client{
 		Transport: tr,

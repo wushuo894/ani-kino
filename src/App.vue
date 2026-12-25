@@ -199,9 +199,7 @@ const shelfCache = new Map<string, MediaItem[]>()
 const actorFilter = ref('')
 const searchKeyword = ref('')
 
-const homeViewKey = computed(() =>
-  activeShelf.value ? `shelf:${activeShelf.value.id}` : `tab:${activeTab.value}:${activeSourceId.value}`,
-)
+const homeViewKey = computed(() => `tab:${activeTab.value}:${activeSourceId.value}`)
 
 const sources = ref<MediaSource[]>([])
 const items = ref<MediaItem[]>([])
@@ -591,7 +589,6 @@ async function handleOpenShelf(shelf: MediaShelf, forceRefresh = false) {
   actorFilter.value = ''
   activeShelf.value = shelf
   shelfSubTab.value = 'all'
-  activeTab.value = 'library'
 
   const cacheKey = `${shelf.sourceId}:${shelf.id}`
   if (!forceRefresh && shelfCache.has(cacheKey)) {
@@ -632,7 +629,6 @@ function handleGoBack() {
     activeShelf.value = null
     shelfItems.value = []
     shelfSubTab.value = 'all'
-    activeTab.value = 'home'
   }
 }
 
@@ -717,14 +713,16 @@ function handleSettingsSaved(cfg: AppSettings) {
   syncUIPrefsFromSettings(cfg)
 }
 
-const mergedBrowseItems = computed<MediaItem[]>(() => {
-  const base = activeShelf.value ? shelfItems.value : items.value
+function mergeWithRemoteSearch(base: MediaItem[]): MediaItem[] {
   const kw = searchKeyword.value.trim()
   if (!kw || remoteSearchItems.value.length === 0) return base
   const seen = new Set(base.map((i) => `${i.sourceId}:${i.id}`))
   const extra = remoteSearchItems.value.filter((i) => !seen.has(`${i.sourceId}:${i.id}`))
   return extra.length > 0 ? [...base, ...extra] : base
-})
+}
+
+const baseBrowseItems = computed<MediaItem[]>(() => mergeWithRemoteSearch(items.value))
+const shelfBrowseItems = computed<MediaItem[]>(() => mergeWithRemoteSearch(shelfItems.value))
 
 watch(searchKeyword, (val) => {
   if (remoteSearchTimer) clearTimeout(remoteSearchTimer)
@@ -944,7 +942,8 @@ onBeforeUnmount(() => {
             @switch-episode="handlePlayerSwitchEpisode"
           />
 
-          <template v-else>
+          <!-- 主界面保持挂载（进入播放器或详情页时仅隐藏），避免返回二级媒体库时丢失排序、筛选与滚动位置 -->
+          <div v-show="!activePlayer" class="app-browse-host">
           <!-- 仅首页与详情页且开启莫奈底图时启用整窗剧照高斯模糊底图 -->
           <div
             v-if="uiPrefs.enableMonetBg && ambientImageUrl && (activeDetail || activeTab === 'home')"
@@ -981,11 +980,96 @@ onBeforeUnmount(() => {
           />
 
           <main class="app-main">
-            <Transition name="page-fade" mode="out-in">
+            <div v-show="!activeDetail && !activeShelf" class="main-tab-layer">
+              <Transition name="page-fade" mode="out-in">
+                <HistoryView
+                  v-if="activeTab === 'history'"
+                  key="tab:history"
+                  :records="watchHistory"
+                  :active-source-id="activeSourceId"
+                  :sources="sources"
+                  @open-detail="handleOpenDetail"
+                  @quick-play="handleQuickPlay"
+                  @updated="refreshWatchHistory"
+                />
+                <SourcesView
+                  v-else-if="activeTab === 'sources'"
+                  ref="sourcesViewRef"
+                  key="tab:sources"
+                  :sources="sources"
+                  @updated="clearAllHomeCache(); refreshSources().then(refreshItems)"
+                  @open-source="handleSelectSource"
+                />
+                <SettingsView
+                  v-else-if="activeTab === 'settings'"
+                  ref="settingsViewRef"
+                  key="tab:settings"
+                  :presets="presets"
+                  :sources="sources"
+                  @settings-saved="handleSettingsSaved"
+                  @status-updated="(st) => (playerStatus = st)"
+                  @check-updates="handleCheckUpdates(false)"
+                />
+                <HomeView
+                  v-else
+                  :key="homeViewKey"
+                  :visible="!activeDetail && !activeShelf && !activePlayer"
+                  :items="baseBrowseItems"
+                  :continue-watching="continueWatching"
+                  :shelves="homeShelves"
+                  :schedule="animeSchedule"
+                  :ui-prefs="uiPrefs"
+                  :is-dark="isDark"
+                  :loading="loadingItems"
+                  :title="currentTitle"
+                  :keyword="searchKeyword"
+                  :mode="activeTab === 'favorites' ? 'favorites' : activeTab === 'library' ? 'library' : 'home'"
+                  :shelf-sub-tab="shelfSubTab"
+                  :actor-filter="actorFilter"
+                  @open-detail="handleOpenDetail"
+                  @open-shelf="handleOpenShelf"
+                  @quick-play="handleQuickPlay"
+                  @add-source="handleOpenAddSource"
+                  @clear-actor="actorFilter = ''"
+                  @switch-tab="(tab) => (activeTab = tab)"
+                  @refresh="refreshItems()"
+                />
+              </Transition>
+            </div>
+
+            <!-- 独立二级媒体库覆盖层：进入媒体库时不销毁首页，进入详情页时不销毁二级媒体库 -->
+            <div v-if="activeShelf" v-show="!activeDetail" class="shelf-overlay-layer">
+              <HomeView
+                :key="'shelf:' + activeShelf.id"
+                :visible="!activeDetail && !activePlayer"
+                :items="shelfBrowseItems"
+                :continue-watching="continueWatching"
+                :shelves="homeShelves"
+                :schedule="animeSchedule"
+                :ui-prefs="uiPrefs"
+                :is-dark="isDark"
+                :loading="loadingItems"
+                :title="activeShelf.title"
+                :keyword="searchKeyword"
+                mode="library"
+                :shelf-sub-tab="shelfSubTab"
+                actor-filter=""
+                @open-detail="handleOpenDetail"
+                @open-shelf="handleOpenShelf"
+                @quick-play="handleQuickPlay"
+                @add-source="handleOpenAddSource"
+                @clear-actor="actorFilter = ''"
+                @switch-tab="(tab) => (activeTab = tab)"
+                @refresh="handleOpenShelf(activeShelf, true)"
+              />
+            </div>
+
+            <Transition name="page-fade">
               <DetailView
                 v-if="activeDetail"
                 ref="detailViewRef"
                 :key="'detail:' + activeDetail.sourceId + ':' + activeDetail.itemId"
+                class="detail-overlay-layer"
                 :source-id="activeDetail.sourceId"
                 :item-id="activeDetail.itemId"
                 :preview-item="activeDetail.preview"
@@ -997,60 +1081,9 @@ onBeforeUnmount(() => {
                 @filter-actor="handleFilterActor"
                 @play-started="handlePlayStarted"
               />
-              <HistoryView
-                v-else-if="activeTab === 'history'"
-                key="tab:history"
-                :records="watchHistory"
-                :active-source-id="activeSourceId"
-                :sources="sources"
-                @open-detail="handleOpenDetail"
-                @quick-play="handleQuickPlay"
-                @updated="refreshWatchHistory"
-              />
-              <SourcesView
-                v-else-if="activeTab === 'sources'"
-                ref="sourcesViewRef"
-                key="tab:sources"
-                :sources="sources"
-                @updated="clearAllHomeCache(); refreshSources().then(refreshItems)"
-                @open-source="handleSelectSource"
-              />
-              <SettingsView
-                v-else-if="activeTab === 'settings'"
-                ref="settingsViewRef"
-                key="tab:settings"
-                :presets="presets"
-                :sources="sources"
-                @settings-saved="handleSettingsSaved"
-                @status-updated="(st) => (playerStatus = st)"
-                @check-updates="handleCheckUpdates(false)"
-              />
-              <HomeView
-                v-else
-                :key="homeViewKey"
-                :items="mergedBrowseItems"
-                :continue-watching="continueWatching"
-                :shelves="homeShelves"
-                :schedule="animeSchedule"
-                :ui-prefs="uiPrefs"
-                :is-dark="isDark"
-                :loading="loadingItems"
-                :title="currentTitle"
-                :keyword="searchKeyword"
-                :mode="activeTab === 'favorites' ? 'favorites' : activeTab === 'library' ? 'library' : 'home'"
-                :shelf-sub-tab="shelfSubTab"
-                :actor-filter="actorFilter"
-                @open-detail="handleOpenDetail"
-                @open-shelf="handleOpenShelf"
-                @quick-play="handleQuickPlay"
-                @add-source="handleOpenAddSource"
-                @clear-actor="actorFilter = ''"
-                @switch-tab="(tab) => (activeTab = tab)"
-                @refresh="activeShelf ? handleOpenShelf(activeShelf, true) : refreshItems()"
-              />
             </Transition>
           </main>
-          </template>
+          </div>
         </div>
         <UpdateModal
           v-model:show="showUpdateModal"
@@ -1169,6 +1202,12 @@ onBeforeUnmount(() => {
   background: rgba(10, 13, 19, 0.64);
 }
 
+.app-browse-host {
+  position: relative;
+  width: 100%;
+  height: 100%;
+}
+
 .app-main {
   position: absolute;
   inset: 0;
@@ -1176,6 +1215,23 @@ onBeforeUnmount(() => {
   width: 100%;
   height: 100%;
   overflow: hidden;
+}
+
+.main-tab-layer,
+.shelf-overlay-layer,
+.detail-overlay-layer {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.shelf-overlay-layer {
+  z-index: 2;
+}
+
+.detail-overlay-layer {
+  z-index: 4;
 }
 
 /* 页面平滑淡入微缩放转场，消除首页与详情页切换时的跳变闪烁 */

@@ -72,9 +72,15 @@ type MediaItem struct {
 	LogoURL       string   `json:"logoUrl"`
 	TotalEpisodes int      `json:"totalEpisodes"`
 	EpisodeCount  int      `json:"episodeCount"`
-	Favorite      bool     `json:"favorite"`
-	Played        bool     `json:"played"`
-	UpdatedAt     int64    `json:"updatedAt"`
+	Favorite           bool     `json:"favorite"`
+	Played             bool     `json:"played"`
+	UpdatedAt          int64    `json:"updatedAt"`
+	DateAdded          int64    `json:"dateAdded,omitempty"`
+	LastEpisodeAddedAt int64    `json:"lastEpisodeAddedAt,omitempty"`
+	LastPlayedAt       int64    `json:"lastPlayedAt,omitempty"`
+	CriticRating       float64  `json:"criticRating,omitempty"`
+	OfficialRating     string   `json:"officialRating,omitempty"`
+	Director           string   `json:"director,omitempty"`
 }
 
 // SubtitleTrack 字幕轨信息（外挂字幕）。
@@ -274,7 +280,11 @@ type AppSettings struct {
 	ScreenshotDir        string             `json:"screenshotDir"`        // 截图保存目录（留空默认桌面）
 	ScreenshotFormat     string  `json:"screenshotFormat"`     // png | webp | jpg
 	ScreenshotIncludeSub bool    `json:"screenshotIncludeSub"` // 截图是否包含字幕与弹幕
-	DownloadProxy        string  `json:"downloadProxy"`        // 内核与着色器下载代理
+	DownloadProxy        string  `json:"downloadProxy"`        // 内核与着色器下载代理（兼容旧版，全局代理开启时优先走全局代理）
+	ProxyEnabled         bool    `json:"proxyEnabled"`         // 启用程序全局代理
+	ProxyURL             string  `json:"proxyUrl"`             // 全局代理地址（支持 http:// / https:// / socks5://）
+	ProxyNoProxy         string  `json:"proxyNoProxy"`         // 不走代理的域名或网段列表（逗号/换行分隔，内置局域网直连）
+	ProxyForMPV          bool    `json:"proxyForMpv"`          // 视频播放（libmpv）也使用代理
 }
 
 // DefaultSettings 返回默认应用设置。

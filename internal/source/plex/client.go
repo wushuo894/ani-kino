@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/wushuo894/ani-kino/internal/model"
+	"github.com/wushuo894/ani-kino/internal/netproxy"
 )
 
 // ImageURLRewriter 将远端 Plex 图片 URL 改写为本地磁盘缓存代理地址。
@@ -30,15 +31,11 @@ func NewClient(rewriter ImageURLRewriter) *Client {
 	return &Client{rewriteImage: rewriter}
 }
 
-// BuildHTTPClient 构造支持自签名证书放行与代理的 HTTP 客户端。
+// BuildHTTPClient 构造支持自签名证书放行与全局/单源代理的 HTTP 客户端。
 func BuildHTTPClient(src model.MediaSource) *http.Client {
 	tr := &http.Transport{
+		Proxy:           netproxy.ProxyFunc(src.ProxyURL),
 		TLSClientConfig: &tls.Config{InsecureSkipVerify: src.SkipTLSVerify}, //nolint:gosec
-	}
-	if strings.TrimSpace(src.ProxyURL) != "" {
-		if pu, err := url.Parse(strings.TrimSpace(src.ProxyURL)); err == nil {
-			tr.Proxy = http.ProxyURL(pu)
-		}
 	}
 	return &http.Client{
 		Transport: tr,
@@ -491,6 +488,7 @@ type plexMetadata struct {
 	ViewOffset           int64        `json:"viewOffset"`
 	ViewCount            int          `json:"viewCount"`
 	AddedAt              int64        `json:"addedAt"`
+	UpdatedAt            int64        `json:"updatedAt"`
 	LastViewedAt         int64        `json:"lastViewedAt"`
 	ViewedAt             int64        `json:"viewedAt"`
 	Index                int          `json:"index"`
@@ -504,6 +502,7 @@ type plexMetadata struct {
 	LeafCount            int          `json:"leafCount"`
 	ViewedLeafCount      int          `json:"viewedLeafCount"`
 	Genre                []plexTag    `json:"Genre"`
+	Director             []plexTag    `json:"Director"`
 	Role                 []plexRole   `json:"Role"`
 	Media                []plexMedia  `json:"Media"`
 	Marker               []plexMarker `json:"Marker"`
@@ -586,26 +585,42 @@ func (c *Client) convertMediaItem(src model.MediaSource, m plexMetadata) model.M
 	}
 	played := m.ViewCount > 0 || (m.LeafCount > 0 && m.ViewedLeafCount >= m.LeafCount)
 
+	director := ""
+	if len(m.Director) > 0 {
+		director = m.Director[0].Tag
+	}
+	dateAdded := m.AddedAt * 1000
+	lastEpAdded := m.UpdatedAt * 1000
+	if lastEpAdded == 0 {
+		lastEpAdded = dateAdded
+	}
+
 	return model.MediaItem{
-		ID:            m.RatingKey,
-		SourceID:      src.ID,
-		SourceType:    model.SourcePlex,
-		MediaType:     mediaType,
-		Title:         m.Title,
-		OriginalTitle: m.OriginalTitle,
-		Plot:          m.Summary,
-		Year:          m.Year,
-		Premiered:     m.OriginallyAvailable,
-		Rating:        score,
-		Genres:        genres,
-		Actors:        actors,
-		PosterURL:     c.buildImageURL(src, m.Thumb, 480),
-		BackdropURL:   c.buildImageURL(src, m.Art, 1280),
-		TotalEpisodes: m.LeafCount,
-		EpisodeCount:  m.LeafCount,
-		Played:        played,
-		Runtime:       int(m.Duration / 60000),
-		UpdatedAt:     m.AddedAt * 1000,
+		ID:                 m.RatingKey,
+		SourceID:           src.ID,
+		SourceType:         model.SourcePlex,
+		MediaType:          mediaType,
+		Title:              m.Title,
+		OriginalTitle:      m.OriginalTitle,
+		Plot:               m.Summary,
+		Year:               m.Year,
+		Premiered:          m.OriginallyAvailable,
+		Rating:             score,
+		Genres:             genres,
+		Actors:             actors,
+		PosterURL:          c.buildImageURL(src, m.Thumb, 480),
+		BackdropURL:        c.buildImageURL(src, m.Art, 1280),
+		TotalEpisodes:      m.LeafCount,
+		EpisodeCount:       m.LeafCount,
+		Played:             played,
+		Runtime:            int(m.Duration / 60000),
+		UpdatedAt:          dateAdded,
+		DateAdded:          dateAdded,
+		LastEpisodeAddedAt: lastEpAdded,
+		LastPlayedAt:       m.LastViewedAt * 1000,
+		CriticRating:       m.Rating,
+		OfficialRating:     m.ContentRating,
+		Director:           director,
 	}
 }
 

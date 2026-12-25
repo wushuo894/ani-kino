@@ -56,6 +56,7 @@ type PlayRequest struct {
 	ItemID         string
 	EpisodeID      string
 	TargetURL      string // 本地文件路径或直链 URL
+	HTTPProxy      string // 可选 HTTP/HTTPS 代理地址（透传给 libmpv http-proxy）
 	Subtitles      []string
 	Markers        []model.EpisodeMarker // 服务端片头/片尾跳过时间段（Plex Marker / Intro Skipper）
 	DanmakuASSPath string                // 转换后的 ASS 弹幕文件（可选）
@@ -450,6 +451,10 @@ func (m *Manager) applyOptions(api *libmpvAPI, ctx uintptr, req PlayRequest, opt
 	setOpt("osd-bar", "no")
 	setOpt("osd-level", "0")
 	setOpt("user-agent", model.UserAgent())
+	if hp := strings.TrimSpace(req.HTTPProxy); hp != "" {
+		setOpt("http-proxy", hp)
+		log.Printf("[AniKino][Player] 已启用 libmpv HTTP 代理：%s", hp)
+	}
 
 	// 独立画质开关：HDR 动态色调映射 / 去色带 / 高质量缩放 / 补帧 / ICC / 填充 / 色彩 / Anime4K 超分
 	if opts.HDRToneMapping {

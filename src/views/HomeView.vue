@@ -42,6 +42,7 @@ const props = defineProps<{
   mode: 'home' | 'library' | 'favorites'
   shelfSubTab?: ShelfSubTab
   actorFilter?: string
+  visible?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -56,7 +57,28 @@ const emit = defineEmits<{
 
 const message = useMessage()
 const pageScrollRef = ref<HTMLElement | null>(null)
+const savedScrollTop = ref(0)
 const activeSlide = ref(0)
+
+function handlePageScroll() {
+  if (props.visible === false) return
+  if (pageScrollRef.value) {
+    savedScrollTop.value = pageScrollRef.value.scrollTop
+  }
+}
+
+watch(
+  () => props.visible,
+  (vis) => {
+    if (vis) {
+      requestAnimationFrame(() => {
+        if (pageScrollRef.value) {
+          pageScrollRef.value.scrollTop = savedScrollTop.value
+        }
+      })
+    }
+  },
+)
 
 // 封面右键上下文菜单状态
 const ctxMenuShow = ref(false)
@@ -182,8 +204,24 @@ const minRatingOptions = [
   { label: '8.0 分以上', value: 8 },
   { label: '9.0 分以上', value: 9 },
 ]
-const sortBy = ref<'updated' | 'rating' | 'year' | 'title'>(prefs.value.defaultSortBy)
+type LibrarySortKey =
+  | 'rating'
+  | 'lastEpisodeAdded'
+  | 'updated'
+  | 'premiered'
+  | 'officialRating'
+  | 'director'
+  | 'year'
+  | 'criticRating'
+  | 'lastPlayed'
+  | 'runtime'
+  | 'title'
+  | 'random'
+
+const sortBy = ref<LibrarySortKey>(prefs.value.defaultSortBy)
 const sortAsc = ref(false)
+const sortMenuOpen = ref(false)
+const randomSeed = ref(1)
 const denseGrid = ref(prefs.value.posterDensity === 'compact')
 const groupByCollection = ref(false)
 
@@ -207,16 +245,49 @@ const posterGridDensityClass = computed(() => {
   return ''
 })
 
-const sortDropdownOptions = [
+const sortDropdownOptions: { label: string; key: LibrarySortKey; defaultAsc?: boolean }[] = [
+  { label: 'IMDb / 社区评分', key: 'rating' },
+  { label: '上次添加集日期', key: 'lastEpisodeAdded' },
   { label: '加入日期', key: 'updated' },
-  { label: '首播年份', key: 'year' },
-  { label: '社区评分', key: 'rating' },
-  { label: '标题名称', key: 'title' },
+  { label: '发行日期', key: 'premiered' },
+  { label: '家长分级', key: 'officialRating', defaultAsc: true },
+  { label: '导演', key: 'director', defaultAsc: true },
+  { label: '年份', key: 'year' },
+  { label: '影评人评分', key: 'criticRating' },
+  { label: '播放日期', key: 'lastPlayed' },
+  { label: '播放时长', key: 'runtime' },
+  { label: '标题', key: 'title', defaultAsc: true },
+  { label: '随机', key: 'random' },
 ]
 
 const currentSortLabel = computed(
   () => sortDropdownOptions.find((o) => o.key === sortBy.value)?.label ?? '加入日期',
 )
+
+function handleSelectSort(opt: { key: LibrarySortKey; defaultAsc?: boolean }) {
+  if (opt.key === 'random') {
+    sortBy.value = 'random'
+    randomSeed.value = Math.floor(Math.random() * 1_000_000) + 1
+    sortMenuOpen.value = false
+    return
+  }
+  if (sortBy.value === opt.key) {
+    sortAsc.value = !sortAsc.value
+  } else {
+    sortBy.value = opt.key
+    sortAsc.value = Boolean(opt.defaultAsc)
+  }
+  sortMenuOpen.value = false
+}
+
+function stableHash(str: string, seed: number): number {
+  let h = seed ^ 0x811c9dc5
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i)
+    h = Math.imul(h, 0x01000193)
+  }
+  return h >>> 0
+}
 
 function pickRandomItem() {
   const list = filteredItems.value
@@ -338,11 +409,36 @@ const filteredItems = computed(() => {
   }
 
   const dir = sortAsc.value ? 1 : -1
+  const key = sortBy.value
+  const seed = randomSeed.value
   return [...list].sort((a, b) => {
-    if (sortBy.value === 'rating') return ((a.rating || 0) - (b.rating || 0)) * dir
-    if (sortBy.value === 'year') return ((a.year || 0) - (b.year || 0)) * dir
-    if (sortBy.value === 'title') return a.title.localeCompare(b.title, 'zh-CN') * (sortAsc.value ? 1 : -1)
-    return ((a.updatedAt || 0) - (b.updatedAt || 0)) * dir
+    switch (key) {
+      case 'random':
+        return stableHash(a.sourceId + ':' + a.id, seed) - stableHash(b.sourceId + ':' + b.id, seed)
+      case 'rating':
+        return ((a.rating || 0) - (b.rating || 0)) * dir
+      case 'criticRating':
+        return ((a.criticRating || 0) - (b.criticRating || 0)) * dir
+      case 'lastEpisodeAdded':
+        return ((a.lastEpisodeAddedAt || a.updatedAt || 0) - (b.lastEpisodeAddedAt || b.updatedAt || 0)) * dir
+      case 'updated':
+        return ((a.dateAdded || a.updatedAt || 0) - (b.dateAdded || b.updatedAt || 0)) * dir
+      case 'premiered':
+        return (a.premiered || '').localeCompare(b.premiered || '') * dir
+      case 'year':
+        return ((a.year || 0) - (b.year || 0)) * dir
+      case 'lastPlayed':
+        return ((a.lastPlayedAt || 0) - (b.lastPlayedAt || 0)) * dir
+      case 'runtime':
+        return ((a.runtime || 0) - (b.runtime || 0)) * dir
+      case 'officialRating':
+        return (a.officialRating || 'ZZZ').localeCompare(b.officialRating || 'ZZZ') * dir
+      case 'director':
+        return (a.director || 'ZZZ').localeCompare(b.director || 'ZZZ', 'zh-CN') * dir
+      case 'title':
+      default:
+        return a.title.localeCompare(b.title, 'zh-CN') * dir
+    }
   })
 })
 
@@ -515,7 +611,7 @@ function formatRelativeUpdate(ts: number): string {
 </script>
 
 <template>
-  <div ref="pageScrollRef" class="home-page">
+  <div ref="pageScrollRef" class="home-page" @scroll.passive="handlePageScroll">
     <!-- 演职员反查提示条 -->
     <div v-if="actorFilter" class="actor-filter-bar">
       <span>正在筛选演职员 / 声优相关作品：</span>
@@ -890,20 +986,51 @@ function formatRelativeUpdate(ts: number): string {
       <section v-if="mode === 'library'" class="lib-toolbar">
         <div class="lib-toolbar-left">
           <div class="sort-capsule">
-            <NDropdown
+            <NPopover
+              v-model:show="sortMenuOpen"
+              raw
               trigger="click"
-              :options="sortDropdownOptions"
-              @select="(k: any) => (sortBy = k)"
+              placement="bottom-start"
+              :show-arrow="false"
+              :offset="8"
+              :style="{ padding: 0, background: 'transparent', boxShadow: 'none' }"
             >
-              <button type="button" class="sort-trigger">
-                <NIcon :size="14"><ReorderThreeOutline /></NIcon>
-                <span>{{ currentSortLabel }}</span>
-              </button>
-            </NDropdown>
+              <template #trigger>
+                <button type="button" class="sort-trigger">
+                  <NIcon :size="14"><ReorderThreeOutline /></NIcon>
+                  <span>{{ currentSortLabel }}</span>
+                </button>
+              </template>
+              <div class="sort-popover">
+                <div class="sort-pop-title">排序：</div>
+                <button
+                  v-for="opt in sortDropdownOptions"
+                  :key="opt.key"
+                  type="button"
+                  class="sort-pop-item"
+                  :class="{ active: sortBy === opt.key }"
+                  @click="handleSelectSort(opt)"
+                >
+                  <span class="sort-pop-check">
+                    <NIcon v-if="sortBy === opt.key" :size="14"><CheckmarkOutline /></NIcon>
+                  </span>
+                  <span class="sort-pop-label">{{ opt.label }}</span>
+                  <span class="sort-pop-dir">
+                    <template v-if="sortBy === opt.key && opt.key !== 'random'">
+                      <NIcon :size="13">
+                        <ArrowUpOutline v-if="sortAsc" />
+                        <ArrowDownOutline v-else />
+                      </NIcon>
+                    </template>
+                  </span>
+                </button>
+              </div>
+            </NPopover>
             <button
+              v-if="sortBy !== 'random'"
               type="button"
               class="sort-dir-btn"
-              :title="sortAsc ? '升序' : '降序'"
+              :title="sortAsc ? '当前升序，点击切换降序' : '当前降序，点击切换升序'"
               @click="sortAsc = !sortAsc"
             >
               <NIcon :size="13">
@@ -2413,6 +2540,83 @@ function formatRelativeUpdate(ts: number): string {
   flex-direction: column;
   gap: 10px;
   padding: 4px 2px;
+}
+
+.sort-popover {
+  position: relative;
+  width: 224px;
+  padding: 8px;
+  border-radius: 16px;
+  isolation: isolate;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  user-select: none;
+  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.34);
+  color: var(--ink-primary);
+}
+
+.sort-popover::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: 16px;
+  clip-path: inset(0 round 16px);
+  background: color-mix(in srgb, var(--bg-surface-strong) 84%, transparent);
+  border: 1px solid var(--border-strong);
+  backdrop-filter: blur(26px) saturate(160%);
+  -webkit-backdrop-filter: blur(26px) saturate(160%);
+  pointer-events: none;
+}
+
+.sort-pop-title {
+  padding: 4px 10px 6px;
+  text-align: center;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+
+.sort-pop-item {
+  width: 100%;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 10px;
+  border: none;
+  background: transparent;
+  color: var(--ink-primary);
+  font-size: 13px;
+  display: grid;
+  grid-template-columns: 18px 1fr 16px;
+  align-items: center;
+  gap: 8px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.14s ease;
+}
+
+.sort-pop-item:hover {
+  background: var(--bg-nav-hover);
+}
+
+.sort-pop-item.active {
+  background: var(--accent-soft);
+  font-weight: 600;
+}
+
+.sort-pop-check,
+.sort-pop-dir {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--accent);
+}
+
+.sort-pop-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .filter-pop-row {

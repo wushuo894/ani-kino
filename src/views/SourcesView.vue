@@ -1104,6 +1104,7 @@ defineExpose({ openCreate })
 }
 
 .src-modal-head {
+  flex-shrink: 0;
   padding: 18px 22px 14px;
   display: flex;
   align-items: flex-start;
@@ -1144,11 +1145,19 @@ defineExpose({ openCreate })
 }
 
 .src-modal-body {
-  padding: 18px 22px;
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 18px 22px 20px;
   overflow-y: auto;
+  overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 15px;
+}
+
+/* 防止弹性列布局在弹窗高度受限时把内部表单项压扁而不是触发滚动 */
+.src-modal-body > * {
+  flex-shrink: 0;
 }
 
 .field-group {
@@ -1338,6 +1347,7 @@ defineExpose({ openCreate })
 }
 
 .src-modal-foot {
+  flex-shrink: 0;
   padding: 14px 22px 16px;
   border-top: 1px solid var(--border-subtle);
   display: flex;

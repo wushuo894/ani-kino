@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/wushuo894/ani-kino/internal/model"
+	"github.com/wushuo894/ani-kino/internal/netproxy"
 )
 
 // ImageURLRewriter 将远端图片 URL 包装为本地磁盘缓存代理 URL。
@@ -30,18 +31,13 @@ func NewClient(rewriteImg ImageURLRewriter) *Client {
 	return &Client{rewriteImg: rewriteImg}
 }
 
-// BuildHTTPClient 构造支持自签名 HTTPS 放行与 HTTP/SOCKS5 代理的客户端。
+// BuildHTTPClient 构造支持自签名 HTTPS 放行与全局/单源 HTTP/SOCKS5 代理的客户端。
 func BuildHTTPClient(src model.MediaSource) *http.Client {
 	tr := &http.Transport{
-		Proxy: http.ProxyFromEnvironment,
+		Proxy: netproxy.ProxyFunc(src.ProxyURL),
 		TLSClientConfig: &tls.Config{
 			InsecureSkipVerify: src.SkipTLSVerify, //nolint:gosec // 用户显式勾选允许内网自签名证书
 		},
-	}
-	if strings.TrimSpace(src.ProxyURL) != "" {
-		if parsed, err := url.Parse(strings.TrimSpace(src.ProxyURL)); err == nil {
-			tr.Proxy = http.ProxyURL(parsed)
-		}
 	}
 	return &http.Client{
 		Transport: tr,
@@ -187,7 +183,7 @@ func (c *Client) ListItems(ctx context.Context, src model.MediaSource) ([]model.
 	}
 	httpClient := BuildHTTPClient(src)
 	path := fmt.Sprintf(
-		"/Users/%s/Items?IncludeItemTypes=Series,Movie&Recursive=true&Fields=Overview,Genres,ProductionYear,PremiereDate,RunTimeTicks,CommunityRating,People,OriginalTitle,RecursiveItemCount,UserData&SortBy=DateLastContentAdded,DateCreated,SortName&SortOrder=Descending&Limit=200",
+		"/Users/%s/Items?IncludeItemTypes=Series,Movie&Recursive=true&Fields=Overview,Genres,ProductionYear,PremiereDate,RunTimeTicks,CommunityRating,CriticRating,OfficialRating,DateCreated,DateLastMediaAdded,People,OriginalTitle,RecursiveItemCount,UserData&SortBy=DateLastContentAdded,DateCreated,SortName&SortOrder=Descending&Limit=200",
 		url.PathEscape(src.UserID),
 	)
 
@@ -425,6 +421,11 @@ func (c *Client) convertContinueItem(src model.MediaSource, token string, it emb
 		updatedAt = time.Now().UnixMilli()
 	}
 
+	seasonVal := 0
+	if it.ParentIndexNumber != nil {
+		seasonVal = *it.ParentIndexNumber
+	}
+
 	return model.ContinueWatchingItem{
 		HistoryID: "remote:" + src.ID + ":" + it.ID,
 		Item: model.MediaItem{
@@ -437,7 +438,7 @@ func (c *Client) convertContinueItem(src model.MediaSource, token string, it emb
 			PosterURL:   thumbURL,
 		},
 		EpisodeID:    it.ID,
-		Season:       it.ParentIndexNumber,
+		Season:       seasonVal,
 		Episode:      float64(it.IndexNumber),
 		EpisodeTitle: it.Name,
 		PositionSec:  posSec,
@@ -502,13 +503,13 @@ func (c *Client) ListShelves(ctx context.Context, src model.MediaSource, perShel
 
 		// 优先使用 Emby / Jellyfin 官方 /Items/Latest?GroupItems=true，按「最新一集更新/入库时间」自动把追更番剧顶到最前
 		latestPath := fmt.Sprintf(
-			"/Users/%s/Items/Latest?ParentId=%s&GroupItems=true&IncludeItemTypes=Series,Movie&Fields=Overview,Genres,ProductionYear,PremiereDate,RunTimeTicks,CommunityRating,People,OriginalTitle,RecursiveItemCount,UserData&Limit=%d",
+			"/Users/%s/Items/Latest?ParentId=%s&GroupItems=true&IncludeItemTypes=Series,Movie&Fields=Overview,Genres,ProductionYear,PremiereDate,RunTimeTicks,CommunityRating,CriticRating,OfficialRating,DateCreated,DateLastMediaAdded,People,OriginalTitle,RecursiveItemCount,UserData&Limit=%d",
 			url.PathEscape(src.UserID), url.QueryEscape(v.ID), perShelfLimit,
 		)
 		var latestItems []embyItem
 		if err := c.getJSON(ctx, httpClient, src, latestPath, &latestItems); err != nil || len(latestItems) == 0 {
 			fallbackPath := fmt.Sprintf(
-				"/Users/%s/Items?ParentId=%s&IncludeItemTypes=Series,Movie&Recursive=true&Fields=Overview,Genres,ProductionYear,PremiereDate,RunTimeTicks,CommunityRating,People,OriginalTitle,RecursiveItemCount,UserData&SortBy=DateLastContentAdded,DateCreated,SortName&SortOrder=Descending&Limit=%d",
+				"/Users/%s/Items?ParentId=%s&IncludeItemTypes=Series,Movie&Recursive=true&Fields=Overview,Genres,ProductionYear,PremiereDate,RunTimeTicks,CommunityRating,CriticRating,OfficialRating,DateCreated,DateLastMediaAdded,People,OriginalTitle,RecursiveItemCount,UserData&SortBy=DateLastContentAdded,DateCreated,SortName&SortOrder=Descending&Limit=%d",
 				url.PathEscape(src.UserID), url.QueryEscape(v.ID), perShelfLimit,
 			)
 			var itemsResp struct {
@@ -544,7 +545,7 @@ func (c *Client) ListShelfItems(ctx context.Context, src model.MediaSource, pare
 	}
 	httpClient := BuildHTTPClient(src)
 	reqPath := fmt.Sprintf(
-		"/Users/%s/Items?ParentId=%s&IncludeItemTypes=Series,Movie&Recursive=true&Fields=Overview,Genres,ProductionYear,PremiereDate,RunTimeTicks,CommunityRating,People,OriginalTitle,RecursiveItemCount,UserData&SortBy=DateCreated,SortName&SortOrder=Descending&Limit=500",
+		"/Users/%s/Items?ParentId=%s&IncludeItemTypes=Series,Movie&Recursive=true&Fields=Overview,Genres,ProductionYear,PremiereDate,RunTimeTicks,CommunityRating,CriticRating,OfficialRating,DateCreated,DateLastMediaAdded,People,OriginalTitle,RecursiveItemCount,UserData&SortBy=DateCreated,SortName&SortOrder=Descending&Limit=500",
 		url.PathEscape(src.UserID), url.QueryEscape(parentID),
 	)
 	var resp struct {
@@ -826,9 +827,13 @@ func (c *Client) convertMediaItem(src model.MediaSource, it embyItem) model.Medi
 	runtimeMin := int(it.RunTimeTicks / 600_000_000)
 
 	actors := make([]model.Actor, 0, len(it.People))
+	director := ""
 	for _, p := range it.People {
 		if p.Name == "" {
 			continue
+		}
+		if director == "" && strings.EqualFold(p.Type, "Director") {
+			director = p.Name
 		}
 		thumb := ""
 		if p.PrimaryImageTag != "" && p.ID != "" {
@@ -863,35 +868,60 @@ func (c *Client) convertMediaItem(src model.MediaSource, it embyItem) model.Medi
 			src.URL, url.PathEscape(it.ID), url.QueryEscape(tag), token))
 	}
 
+	dateAdded := parseEmbyTimestamp(it.DateCreated)
+	lastEpAdded := parseEmbyTimestamp(it.DateLastMediaAdded)
+	if lastEpAdded == 0 {
+		lastEpAdded = dateAdded
+	}
+	lastPlayed := parseEmbyTimestamp(it.UserData.LastPlayedDate)
+	updatedAt := lastEpAdded
+	if updatedAt == 0 {
+		updatedAt = dateAdded
+	}
+
 	return model.MediaItem{
-		ID:            it.ID,
-		SourceID:      src.ID,
-		SourceType:    src.Type,
-		MediaType:     mediaType,
-		Title:         it.Name,
-		OriginalTitle: it.OriginalTitle,
-		Plot:          it.Overview,
-		Rating:        it.CommunityRating,
-		Year:          it.ProductionYear,
-		Premiered:     premiered,
-		Runtime:       runtimeMin,
-		Genres:        nonNilStrings(it.Genres),
-		Actors:        actors,
-		PosterURL:     posterURL,
-		BackdropURL:   backdropURL,
-		LogoURL:       logoURL,
-		TotalEpisodes: it.RecursiveItemCount,
-		EpisodeCount:  it.RecursiveItemCount,
-		Favorite:      it.UserData.IsFavorite,
-		Played:        it.UserData.Played,
-		UpdatedAt:     time.Now().UnixMilli(),
+		ID:                 it.ID,
+		SourceID:           src.ID,
+		SourceType:         src.Type,
+		MediaType:          mediaType,
+		Title:              it.Name,
+		OriginalTitle:      it.OriginalTitle,
+		Plot:               it.Overview,
+		Rating:             it.CommunityRating,
+		Year:               it.ProductionYear,
+		Premiered:          premiered,
+		Runtime:            runtimeMin,
+		Genres:             nonNilStrings(it.Genres),
+		Actors:             actors,
+		PosterURL:          posterURL,
+		BackdropURL:        backdropURL,
+		LogoURL:            logoURL,
+		TotalEpisodes:      it.RecursiveItemCount,
+		EpisodeCount:       it.RecursiveItemCount,
+		Favorite:           it.UserData.IsFavorite,
+		Played:             it.UserData.Played,
+		UpdatedAt:          updatedAt,
+		DateAdded:          dateAdded,
+		LastEpisodeAddedAt: lastEpAdded,
+		LastPlayedAt:       lastPlayed,
+		CriticRating:       it.CriticRating,
+		OfficialRating:     it.OfficialRating,
+		Director:           director,
 	}
 }
 
 func (c *Client) expandEpisodeVersions(src model.MediaSource, itemID string, ep embyItem) []model.EpisodeItem {
-	season := ep.ParentIndexNumber
-	if season <= 0 && !strings.EqualFold(ep.Type, "Movie") {
+	// 严格保留 S00 特别篇（ParentIndexNumber == 0），避免与 S01E01 冲突被误合并为多版本
+	season := 1
+	if strings.EqualFold(ep.Type, "Movie") {
 		season = 1
+	} else if ep.ParentIndexNumber != nil {
+		season = *ep.ParentIndexNumber
+		if season < 0 {
+			season = 0
+		}
+	} else if strings.Contains(strings.ToLower(ep.SeasonName), "special") || strings.Contains(ep.SeasonName, "特别") {
+		season = 0
 	}
 	epNum := float64(ep.IndexNumber)
 	if epNum <= 0 {
@@ -915,6 +945,8 @@ func (c *Client) expandEpisodeVersions(src model.MediaSource, itemID string, ep 
 	if seasonTitle == "" {
 		if strings.EqualFold(ep.Type, "Movie") {
 			seasonTitle = "正片"
+		} else if season == 0 {
+			seasonTitle = "特别篇"
 		} else {
 			seasonTitle = fmt.Sprintf("第 %d 季", season)
 		}
@@ -1074,10 +1106,14 @@ type embyItem struct {
 	Overview                string            `json:"Overview"`
 	ProductionYear          int               `json:"ProductionYear"`
 	PremiereDate            string            `json:"PremiereDate"`
+	DateCreated             string            `json:"DateCreated"`
+	DateLastMediaAdded      string            `json:"DateLastMediaAdded"`
 	RunTimeTicks            int64             `json:"RunTimeTicks"`
 	CommunityRating         float64           `json:"CommunityRating"`
+	CriticRating            float64           `json:"CriticRating"`
+	OfficialRating          string            `json:"OfficialRating"`
 	Genres                  []string          `json:"Genres"`
-	ParentIndexNumber       int               `json:"ParentIndexNumber"`
+	ParentIndexNumber       *int              `json:"ParentIndexNumber"`
 	IndexNumber             int               `json:"IndexNumber"`
 	SeasonName              string            `json:"SeasonName"`
 	Path                    string            `json:"Path"`

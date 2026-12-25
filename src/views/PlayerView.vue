@@ -2266,8 +2266,15 @@ onBeforeUnmount(() => {
 }
 
 .quality-popover {
-  max-height: 74vh;
+  max-height: min(74vh, calc(100vh - 130px));
   overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* 禁止列弹性容器在小窗受限时压扁字幕列表/选项行，统一由外层面板平滑滚动 */
+.quality-popover > *,
+.qp-track-list > * {
+  flex-shrink: 0;
 }
 
 .sub-popover {

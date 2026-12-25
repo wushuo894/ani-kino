@@ -81,3 +81,29 @@ func TestEmbyClient_AuthListAndDetail(t *testing.T) {
 		t.Fatalf("expected 2 multi-version episodes, got err=%v count=%d", err, len(detail.Episodes))
 	}
 }
+
+func TestExpandSpecialsSeasonZero(t *testing.T) {
+	client := NewClient(nil)
+	src := model.MediaSource{ID: "src-emby", Type: model.SourceEmby, URL: "http://example.com", Token: "tok"}
+	s0, s1 := 0, 1
+	epS00 := client.expandEpisodeVersions(src, "series-1", embyItem{
+		ID:                "ep-sp-1",
+		Type:              "Episode",
+		Name:              "特别篇 OVA",
+		ParentIndexNumber: &s0,
+		IndexNumber:       1,
+	})
+	epS01 := client.expandEpisodeVersions(src, "series-1", embyItem{
+		ID:                "ep-1",
+		Type:              "Episode",
+		Name:              "第一话",
+		ParentIndexNumber: &s1,
+		IndexNumber:       1,
+	})
+	if len(epS00) != 1 || epS00[0].Season != 0 || epS00[0].SeasonTitle != "特别篇" {
+		t.Fatalf("expected S00E01 to keep season=0 特别篇, got %+v", epS00)
+	}
+	if len(epS01) != 1 || epS01[0].Season != 1 {
+		t.Fatalf("expected S01E01 to keep season=1, got %+v", epS01)
+	}
+}
