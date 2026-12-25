@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import {
   NButton,
   NIcon,
@@ -46,7 +46,17 @@ const plexPinCode = ref('')
 const plexPinPolling = ref(false)
 let plexPinTimer: ReturnType<typeof setInterval> | null = null
 const scanMap = reactive<Record<string, ScanProgress>>({})
+const failedAvatars = reactive<Record<string, boolean>>({})
 let pollTimer: ReturnType<typeof setInterval> | null = null
+
+watch(
+  () => props.sources.map((s) => `${s.id}:${s.avatarUrl || ''}`).join('|'),
+  () => {
+    for (const k of Object.keys(failedAvatars)) {
+      delete failedAvatars[k]
+    }
+  },
+)
 
 const sourceTypeCards = [
   { value: 'emby', label: 'Emby', badge: 'EM', color: '#52b54b', desc: '媒体服务器' },
@@ -306,10 +316,11 @@ defineExpose({ openCreate })
             <div class="card-identity" @click="emit('open-source', src.id)">
               <div class="card-avatar-wrap">
                 <img
-                  v-if="src.avatarUrl"
+                  v-if="src.avatarUrl && !failedAvatars[src.id]"
                   :src="src.avatarUrl"
                   :alt="src.name"
                   class="card-avatar-img"
+                  @error="failedAvatars[src.id] = true"
                 />
                 <span
                   v-else
@@ -437,10 +448,10 @@ defineExpose({ openCreate })
             <!-- 2. 名称与基础信息 -->
             <div class="field-row" :class="{ 'two-col': form.type !== 'local' }">
               <div class="field-group">
-                <label class="field-label">显示名称</label>
+                <label class="field-label">显示名称（可选）</label>
                 <NInput
                   v-model:value="form.name"
-                  placeholder="例如：家庭 Emby / 本地番剧"
+                  placeholder="留空则自动按地址或目录命名"
                 />
               </div>
 

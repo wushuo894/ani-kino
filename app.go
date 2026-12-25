@@ -162,7 +162,7 @@ func newApp() (*App, error) {
 		logger:       fl,
 		store:        st,
 		stream:       srv,
-		player:       player.NewManager(p.RuntimeDir, p.ShaderDir, p.FontDir),
+		player:       player.NewManager(p.RuntimeDir, p.ShaderDir, p.FontDir, p.CacheDir),
 		emby:         emby.NewClient(srv.RemoteImageURL),
 		plex:         plex.NewClient(srv.RemoteImageURL),
 		anirss:       anirss.NewClient(srv.RemoteImageURL),
@@ -241,12 +241,8 @@ func (a *App) ListSources() ([]model.MediaSource, error) {
 	return list, nil
 }
 
-// SaveSource 新增或更新播放源，返回保存后的实体。
+// SaveSource 新增或更新播放源，返回保存后的实体；未填写名称时自动按地址或目录推导默认名称。
 func (a *App) SaveSource(src model.MediaSource) (model.MediaSource, error) {
-	src.Name = strings.TrimSpace(src.Name)
-	if src.Name == "" {
-		return src, errors.New("请填写播放源名称")
-	}
 	if src.Type == "" {
 		src.Type = model.SourceLocal
 	}
@@ -255,6 +251,10 @@ func (a *App) SaveSource(src model.MediaSource) (model.MediaSource, error) {
 	}
 	if src.Type != model.SourceLocal && strings.TrimSpace(src.URL) == "" {
 		return src, errors.New("请填写播放源服务器地址")
+	}
+	src.Name = strings.TrimSpace(src.Name)
+	if src.Name == "" {
+		src.Name = deriveDefaultSourceName(src)
 	}
 	// Emby / Jellyfin / Plex 保存前自动完成一次认证以持久化 Token 与标识
 	if src.Type == model.SourceEmby || src.Type == model.SourceJellyfin {
@@ -1202,6 +1202,10 @@ func (a *App) PlayEpisode(sourceID, itemID, episodeID, presetID string) error {
 		}
 	}
 
+	var playSrc model.MediaSource
+	if loadedSrc, srcErr := a.store.GetSource(item.SourceID); srcErr == nil && loadedSrc != nil {
+		playSrc = *loadedSrc
+	}
 	target := ep.FilePath
 	if item.SourceType != model.SourceLocal || target == "" {
 		target = ep.StreamURL
@@ -1211,6 +1215,9 @@ func (a *App) PlayEpisode(sourceID, itemID, episodeID, presetID string) error {
 			return resolveErr
 		}
 		target = resolved
+	}
+	if cfg.MultiThreadStream && (strings.HasPrefix(target, "http://") || strings.HasPrefix(target, "https://")) {
+		target = a.stream.RegisterRangeProxy(target, cfg.MultiThreadConns, playSrc)
 	}
 
 	title := item.Title
@@ -1311,6 +1318,17 @@ func (a *App) PlayEpisode(sourceID, itemID, episodeID, presetID string) error {
 	if playErr == nil {
 		// 开播成功即记录一条本机观看记录，避免用户中途直接关闭程序时遗漏记录
 		_ = a.store.UpsertWatchHistory(makeHistorySnapshot(startSec, ep.DurationSec, false))
+
+		// 若开启下一集静默预热，延迟 8 秒待当前集首帧稳态播放后后台预热下一集首分片与在线弹幕
+		if cfg.PrefetchNextEpisode {
+			if nextEp := findNextEpisodeInSlice(allEpisodes, ep.ID); nextEp != nil {
+				nextCopy := *nextEp
+				itemCopy := item
+				cfgCopy := cfg
+				srcCopy := playSrc
+				go a.prefetchNextEpisodeAsync(itemCopy, nextCopy, cfgCopy, srcCopy)
+			}
+		}
 
 		// 若为 Emby/Jellyfin 源且未携带服务端 Marker，异步尝试拉取 Intro Skipper / MediaSegments
 		if len(ep.Markers) == 0 && (item.SourceType == model.SourceEmby || item.SourceType == model.SourceJellyfin) {
@@ -2584,6 +2602,10 @@ func (a *App) PlayDirectURL(rawURL, title, subURL string, startSec float64, pres
 	a.curDmOffset = 0
 	a.dmMu.Unlock()
 
+	if cfg.MultiThreadStream && (strings.HasPrefix(target, "http://") || strings.HasPrefix(target, "https://")) {
+		target = a.stream.RegisterRangeProxy(target, cfg.MultiThreadConns, model.MediaSource{})
+	}
+
 	return a.player.Play(player.PlayRequest{
 		Title:        title,
 		SourceID:     "direct",
@@ -2609,6 +2631,85 @@ func (a *App) GetURLSchemeStatus() model.URLSchemeStatus {
 // RegisterURLScheme 手动重新将当前应用注册为 anikino:// 协议默认处理程序。
 func (a *App) RegisterURLScheme() error {
 	return mygo.App.RegisterURLScheme("anikino")
+}
+
+// prefetchNextEpisodeAsync 在当前集稳定播放后后台静默预热下一集（解析 .strm、预热多线程首分片与弹幕）。
+func (a *App) prefetchNextEpisodeAsync(item model.MediaItem, nextEp model.EpisodeItem, cfg model.AppSettings, src model.MediaSource) {
+	time.Sleep(8 * time.Second)
+	st := a.player.GetPlaybackState()
+	if !st.Active || st.ItemID != item.ID {
+		return
+	}
+
+	nextTarget := nextEp.FilePath
+	if item.SourceType != model.SourceLocal || nextTarget == "" {
+		nextTarget = nextEp.StreamURL
+	} else if strings.EqualFold(filepath.Ext(nextTarget), ".strm") {
+		if resolved, err := local.ResolveSTRMTarget(nextTarget); err == nil {
+			nextTarget = resolved
+		}
+	}
+	if cfg.MultiThreadStream && (strings.HasPrefix(nextTarget, "http://") || strings.HasPrefix(nextTarget, "https://")) {
+		proxyURL := a.stream.RegisterRangeProxy(nextTarget, cfg.MultiThreadConns, src)
+		a.stream.WarmupRangeProxy(proxyURL)
+	}
+
+	// 若开启了在线弹幕且下一集无本地 XML，提前缓存下一集弹幕 ASS
+	if cfg.DanmakuEnabled && cfg.DanmakuAPIEnabled && nextEp.DanmakuPath == "" {
+		enabledSources := collectEnabledDanmakuSources(cfg)
+		if len(enabledSources) > 0 {
+			dmDir := filepath.Join(a.paths.CacheDir, "danmaku")
+			dmOpts := buildDanmakuOptions(cfg, 0)
+			query := danmaku.FetchQuery{
+				Title:        item.Title,
+				EpisodeTitle: nextEp.EpisodeTitle,
+				Season:       nextEp.Season,
+				Episode:      nextEp.Episode,
+				FileName:     filepath.Base(nextEp.FilePath),
+				MediaType:    item.MediaType,
+			}
+			for _, dmSrc := range enabledSources {
+				ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+				cli := danmaku.NewClient(dmSrc.URL, dmSrc.APIKey)
+				_, cnt, err := cli.FetchToASSFile(ctx, query, dmDir, dmOpts)
+				cancel()
+				if err == nil && cnt > 0 {
+					break
+				}
+			}
+		}
+	}
+}
+
+func deriveDefaultSourceName(src model.MediaSource) string {
+	if src.Type == model.SourceLocal {
+		if len(src.LocalPaths) > 0 {
+			base := filepath.Base(filepath.Clean(src.LocalPaths[0]))
+			if base != "" && base != "." && base != string(filepath.Separator) {
+				return base
+			}
+		}
+		return "本地媒体库"
+	}
+	typeLabel := map[string]string{
+		model.SourceEmby:     "Emby",
+		model.SourceJellyfin: "Jellyfin",
+		model.SourcePlex:     "Plex",
+		model.SourceAniRSS:   "ANI-RSS",
+	}[src.Type]
+	if typeLabel == "" {
+		typeLabel = "媒体源"
+	}
+	raw := strings.TrimSpace(src.URL)
+	if raw != "" {
+		if !strings.Contains(raw, "://") {
+			raw = "http://" + raw
+		}
+		if u, err := url.Parse(raw); err == nil && u.Hostname() != "" {
+			return fmt.Sprintf("%s (%s)", typeLabel, u.Hostname())
+		}
+	}
+	return typeLabel
 }
 
 func newID() string {

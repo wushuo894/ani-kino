@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/wushuo894/ani-kino/internal/model"
@@ -29,6 +30,9 @@ type Server struct {
 	ln       net.Listener
 	httpSrv  *http.Server
 	baseURL  string
+
+	proxyMu       sync.RWMutex
+	proxySessions map[string]*rangeProxySession
 }
 
 // Start 启动本地回环流媒体与图片缓存 HTTP 服务。
@@ -50,6 +54,7 @@ func Start(st *store.Store, cacheDir string) (*Server, error) {
 	mux.HandleFunc("/stream/file", s.handleFile)
 	mux.HandleFunc("/stream/remote-image", s.handleRemoteImage)
 	mux.HandleFunc("/stream/seek-thumb", s.handleSeekThumb)
+	mux.HandleFunc("/stream/proxy-range", s.handleProxyRange)
 
 	s.httpSrv = &http.Server{Handler: withCORS(mux)}
 	go func() {

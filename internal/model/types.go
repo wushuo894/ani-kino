@@ -239,7 +239,12 @@ type AppSettings struct {
 	DefaultSpeed         float64 `json:"defaultSpeed"`         // 默认播放倍速（0.5..2.0）
 	SeekStepSec          int     `json:"seekStepSec"`          // 方向键快进/快退步长（秒）
 	HoldSpeed            float64 `json:"holdSpeed"`            // 长按右方向键临时倍速（2.0 / 2.5 / 3.0）
-	DemuxerCacheMB       int     `json:"demuxerCacheMb"`       // 高码率缓冲（MB）
+	DemuxerCacheMB       int                `json:"demuxerCacheMb"`       // 高码率缓冲（MB）
+	CacheMode            string             `json:"cacheMode"`            // memory | disk（磁盘缓存适合 4K Remux）
+	CacheReadAheadSec    int                `json:"cacheReadAheadSec"`    // 前向预读秒数（60/120/300/600）
+	PrefetchNextEpisode  bool               `json:"prefetchNextEpisode"`  // 播放中后台静默预热下一集
+	MultiThreadStream    bool               `json:"multiThreadStream"`    // 本地 HTTP Range 多线程分片预读代理
+	MultiThreadConns     int                `json:"multiThreadConns"`     // 多线程分片预读并发数（2..8）
 	PreferAudioLang      string  `json:"preferAudioLang"`      // 首选音轨语言（默认 jpn,ja）
 	PreferSubtitleLang   string  `json:"preferSubtitleLang"`   // 首选字幕语言（默认 chs,sc...）
 	SubScale             float64 `json:"subScale"`             // 字幕缩放倍率（0.5..2.0）
@@ -321,6 +326,11 @@ func DefaultSettings() AppSettings {
 		SeekStepSec:          5,
 		HoldSpeed:            2.0,
 		DemuxerCacheMB:       256,
+		CacheMode:            "memory",
+		CacheReadAheadSec:    120,
+		PrefetchNextEpisode:  true,
+		MultiThreadStream:    false,
+		MultiThreadConns:     4,
 		PreferAudioLang:      "jpn,ja,jp",
 		PreferSubtitleLang:   "chs,sc,zh-hans,zho,chi,zh",
 		SubScale:             1.0,

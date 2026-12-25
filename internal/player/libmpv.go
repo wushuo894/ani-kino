@@ -72,6 +72,7 @@ type Manager struct {
 	runtimeDir string
 	shaderDir  string
 	fontDir    string
+	cacheDir   string
 
 	mu               sync.Mutex
 	ctxMu            sync.RWMutex // 保护 activeCtx 并发读写与销毁，杜绝悬空指针崩溃
@@ -107,11 +108,12 @@ type Manager struct {
 }
 
 // NewManager 创建播放器管理器。
-func NewManager(runtimeDir, shaderDir, fontDir string) *Manager {
+func NewManager(runtimeDir, shaderDir, fontDir, cacheDir string) *Manager {
 	return &Manager{
 		runtimeDir:    runtimeDir,
 		shaderDir:     shaderDir,
 		fontDir:       fontDir,
+		cacheDir:      cacheDir,
 		currentPreset: "anime4k",
 	}
 }
@@ -505,8 +507,37 @@ func (m *Manager) applyOptions(api *libmpvAPI, ctx uintptr, req PlayRequest, opt
 	if cacheMB < 64 {
 		cacheMB = 256
 	}
+	backMB := cacheMB / 3
+	if backMB < 64 {
+		backMB = 64
+	}
+	if backMB > 512 {
+		backMB = 512
+	}
+	readAheadSec := req.Settings.CacheReadAheadSec
+	if readAheadSec < 30 {
+		readAheadSec = 120
+	}
 	setOpt("cache", "yes")
 	setOpt("demuxer-max-bytes", fmt.Sprintf("%dMiB", cacheMB))
+	setOpt("demuxer-max-back-bytes", fmt.Sprintf("%dMiB", backMB))
+	setOpt("cache-secs", strconv.Itoa(readAheadSec))
+	setOpt("demuxer-readahead-secs", strconv.Itoa(readAheadSec))
+	if req.Settings.CacheMode == "disk" && m.cacheDir != "" {
+		mpvCacheDir := filepath.Join(m.cacheDir, "mpv-cache")
+		if os.MkdirAll(mpvCacheDir, 0o700) == nil {
+			setOpt("cache-on-disk", "yes")
+			setOpt("demuxer-cache-dir", mpvCacheDir)
+		}
+	} else {
+		setOpt("cache-on-disk", "no")
+	}
+	// 远端流弱网/网盘断流自愈与强制可拖动
+	if strings.HasPrefix(req.TargetURL, "http://") || strings.HasPrefix(req.TargetURL, "https://") {
+		setOpt("force-seekable", "yes")
+		setOpt("network-timeout", "30")
+		setOpt("stream-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_delay_max=5")
+	}
 
 	// 字幕字体、语言与外观参数
 	if HasFallbackFont(m.fontDir) {

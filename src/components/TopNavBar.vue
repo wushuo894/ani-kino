@@ -73,10 +73,17 @@ const currentSource = computed(() =>
 )
 
 const avatarFailed = ref(false)
+const listAvatarFailed = ref<Record<string, boolean>>({})
 watch(
   () => currentSource.value?.avatarUrl,
   () => {
     avatarFailed.value = false
+  },
+)
+watch(
+  () => props.sources.map((s) => `${s.id}:${s.avatarUrl || ''}`).join('|'),
+  () => {
+    listAvatarFailed.value = {}
   },
 )
 
@@ -220,10 +227,11 @@ onBeforeUnmount(() => window.removeEventListener('keydown', handleGlobalKeydown)
             @click="handlePickSource(src.id)"
           >
             <img
-              v-if="src.avatarUrl"
+              v-if="src.avatarUrl && !listAvatarFailed[src.id]"
               :src="src.avatarUrl"
               :alt="src.name"
               class="pop-avatar"
+              @error="listAvatarFailed[src.id] = true"
             />
             <span
               v-else

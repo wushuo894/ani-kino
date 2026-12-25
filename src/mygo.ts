@@ -108,6 +108,16 @@ export interface AppSettings {
   holdSpeed: number;
   /** 高码率缓冲（MB） */
   demuxerCacheMb: number;
+  /** memory | disk（磁盘缓存适合 4K Remux） */
+  cacheMode: string;
+  /** 前向预读秒数（60/120/300/600） */
+  cacheReadAheadSec: number;
+  /** 播放中后台静默预热下一集 */
+  prefetchNextEpisode: boolean;
+  /** 本地 HTTP Range 多线程分片预读代理 */
+  multiThreadStream: boolean;
+  /** 多线程分片预读并发数（2..8） */
+  multiThreadConns: number;
   /** 首选音轨语言（默认 jpn,ja） */
   preferAudioLang: string;
   /** 首选字幕语言（默认 chs,sc...） */
@@ -754,7 +764,7 @@ export const App = {
   relaunchApp: bind<[], void>("App.RelaunchApp", () => []),
   /** SaveSettings 保存全局应用与播放器设置。 */
   saveSettings: bind<[AppSettings], void>("App.SaveSettings", (cfg: AppSettings) => [cfg]),
-  /** SaveSource 新增或更新播放源，返回保存后的实体。 */
+  /** SaveSource 新增或更新播放源，返回保存后的实体；未填写名称时自动按地址或目录推导默认名称。 */
   saveSource: bind<[MediaSource], MediaSource>("App.SaveSource", (src: MediaSource) => [src]),
   /** SaveWatchProgress 保存观看进度。 */
   saveWatchProgress: bind<[WatchHistoryItem], void>("App.SaveWatchProgress", (item: WatchHistoryItem) => [item]),

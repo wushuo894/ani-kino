@@ -113,6 +113,11 @@ const DEFAULT_SETTINGS: AppSettings = {
   seekStepSec: 5,
   holdSpeed: 2.0,
   demuxerCacheMb: 256,
+  cacheMode: 'memory',
+  cacheReadAheadSec: 120,
+  prefetchNextEpisode: true,
+  multiThreadStream: false,
+  multiThreadConns: 4,
   preferAudioLang: 'jpn,ja,jp',
   preferSubtitleLang: 'chs,sc,zh-hans,zho,chi,zh',
   subScale: 1.0,
@@ -344,6 +349,25 @@ const danmakuAreaOptions = [
   { id: 50, label: '半屏（防挡字幕）' },
   { id: 75, label: '3/4 屏' },
   { id: 100, label: '全屏' },
+]
+
+const cacheModeOptions = [
+  { id: 'memory', label: '内存缓存' },
+  { id: 'disk', label: '磁盘缓存（适合 4K 原盘）' },
+]
+
+const cacheReadAheadOptions = [
+  { label: '60 秒', value: 60 },
+  { label: '2 分钟', value: 120 },
+  { label: '5 分钟', value: 300 },
+  { label: '10 分钟', value: 600 },
+]
+
+const multiThreadConnsOptions = [
+  { label: '2 线程', value: 2 },
+  { label: '4 线程（推荐）', value: 4 },
+  { label: '6 线程', value: 6 },
+  { label: '8 线程', value: 8 },
 ]
 
 const keybindingItems = [
@@ -1350,13 +1374,68 @@ onBeforeUnmount(() => {
               </div>
               <NInputNumber v-model:value="settings.maxVolume" size="small" :min="100" :max="200" :step="10" style="width: 118px" />
             </div>
+          </div>
+
+          <div class="sub-heading">预缓存与网络加速</div>
+          <div class="group-box">
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">播放缓存模式</div>
+                <div class="row-sub">内存模式读写最快；磁盘模式将大缓冲落盘并在退出后自动清理，适合 4K Remux 蓝光原盘</div>
+              </div>
+              <div class="lang-segment" role="radiogroup" aria-label="播放缓存模式">
+                <button
+                  v-for="opt in cacheModeOptions"
+                  :key="opt.id"
+                  type="button"
+                  class="lang-seg-btn"
+                  :class="{ active: (settings.cacheMode || 'memory') === opt.id }"
+                  @click="settings.cacheMode = opt.id"
+                >
+                  {{ opt.label }}
+                </button>
+              </div>
+            </div>
 
             <div class="setting-row">
               <div class="row-text">
-                <div class="row-title">高码率内存缓冲（MB）</div>
-                <div class="row-sub">4K 原盘或远端高码率播放时减少拖拽卡顿</div>
+                <div class="row-title">双向缓冲上限（MB）与前向预读时长</div>
+                <div class="row-sub">自动分配 1/3 作为后向回退缓存，按左方向键回看零重新拉流</div>
               </div>
-              <NInputNumber v-model:value="settings.demuxerCacheMb" size="small" :min="64" :max="2048" :step="64" style="width: 118px" />
+              <NSpace size="small" align="center">
+                <NInputNumber v-model:value="settings.demuxerCacheMb" size="small" :min="64" :max="4096" :step="64" style="width: 108px" />
+                <NSelect
+                  v-model:value="settings.cacheReadAheadSec"
+                  size="small"
+                  :options="cacheReadAheadOptions"
+                  style="width: 104px"
+                />
+              </NSpace>
+            </div>
+
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">下一集静默预热</div>
+                <div class="row-sub">当前集稳定播放后在后台提前预热下一集直链、首分片与在线弹幕，切集更流畅</div>
+              </div>
+              <NSwitch v-model:value="settings.prefetchNextEpisode" />
+            </div>
+
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">多线程分片预读代理（HTTP Range）</div>
+                <div class="row-sub">专治公网 Emby / 网盘 .strm 单连接限速，本地并发预读 2MB 分片并滑窗缓存</div>
+              </div>
+              <NSpace size="small" align="center">
+                <NSelect
+                  v-if="settings.multiThreadStream"
+                  v-model:value="settings.multiThreadConns"
+                  size="small"
+                  :options="multiThreadConnsOptions"
+                  style="width: 126px"
+                />
+                <NSwitch v-model:value="settings.multiThreadStream" />
+              </NSpace>
             </div>
           </div>
 
