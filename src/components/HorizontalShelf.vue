@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { nextTick, ref, watch } from 'vue'
+import { useResizeObserver } from '@vueuse/core'
 import { NIcon } from 'naive-ui'
 import { ChevronBackOutline, ChevronForwardOutline } from '@vicons/ionicons5'
 
@@ -38,14 +39,7 @@ watch(
   { immediate: true },
 )
 
-onMounted(() => {
-  window.addEventListener('resize', updateEdges)
-  nextTick(updateEdges)
-})
-
-onBeforeUnmount(() => {
-  window.removeEventListener('resize', updateEdges)
-})
+useResizeObserver(trackRef, updateEdges)
 </script>
 
 <template>

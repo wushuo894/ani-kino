@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useCopy } from '../composables/useCopy'
 import {
   NButton,
   NIcon,
@@ -520,9 +521,12 @@ async function handleRegisterScheme() {
   }
 }
 
+const { copyText } = useCopy()
+
 async function handleCopySchemeExample() {
-  await App.copyText('anikino://play?url={url}&title={title}')
-  message.success('已复制 anikino:// 唤起模板')
+  const ok = await copyText('anikino://play?url={url}&title={title}')
+  if (ok) message.success('已复制 anikino:// 唤起模板')
+  else message.error('复制失败')
 }
 
 async function handleCopyAppInfo() {
@@ -532,8 +536,9 @@ async function handleCopyAppInfo() {
     `超分着色器：${status.value?.shadersReady ? `${status.value.shaderCount} 个 GLSL` : '未安装'}`,
     `字幕字体：${status.value?.fontReady ? '思源黑体已就绪' : '未下载'}`,
   ]
-  await App.copyText(lines.join('\n'))
-  message.success('已复制版本与环境信息')
+  const ok = await copyText(lines.join('\n'))
+  if (ok) message.success('已复制版本与环境信息')
+  else message.error('复制失败')
 }
 
 async function handleExportBackup() {

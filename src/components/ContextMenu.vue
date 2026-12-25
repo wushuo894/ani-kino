@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, type Component } from 'vue'
+import { computed, nextTick, ref, watch, type Component } from 'vue'
+import { onClickOutside, onKeyStroke, useEventListener } from '@vueuse/core'
 import { NIcon } from 'naive-ui'
 
 export interface ContextMenuItem {
@@ -70,29 +71,15 @@ function handleItemClick(item: ContextMenuItem) {
   emit('select', item.key)
 }
 
-function handleGlobalKeydown(e: KeyboardEvent) {
-  if (e.key === 'Escape') close()
-}
-
-function handleGlobalPointerDown(e: MouseEvent) {
-  if (!props.show) return
-  if (menuRef.value && menuRef.value.contains(e.target as Node)) return
-  close()
-}
-
-onMounted(() => {
-  window.addEventListener('keydown', handleGlobalKeydown)
-  window.addEventListener('mousedown', handleGlobalPointerDown, true)
-  window.addEventListener('wheel', close, { passive: true })
-  window.addEventListener('resize', close)
+onClickOutside(menuRef, () => {
+  if (props.show) close()
 })
-
-onBeforeUnmount(() => {
-  window.removeEventListener('keydown', handleGlobalKeydown)
-  window.removeEventListener('mousedown', handleGlobalPointerDown, true)
-  window.removeEventListener('wheel', close)
-  window.removeEventListener('resize', close)
+onKeyStroke('Escape', () => {
+  if (props.show) close()
 })
+useEventListener(window, ['wheel', 'resize'], () => {
+  if (props.show) close()
+}, { passive: true })
 
 const menuStyle = computed(() => ({
   left: `${posX.value}px`,

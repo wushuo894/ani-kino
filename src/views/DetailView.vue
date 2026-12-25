@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { useStorage } from '@vueuse/core'
+import { useCopy } from '../composables/useCopy'
 import { NDropdown, NIcon, NModal, NSkeleton, useMessage } from 'naive-ui'
 import {
   CheckmarkCircle,
@@ -55,11 +57,12 @@ const emit = defineEmits<{
 }>()
 
 const message = useMessage()
+const { copyText } = useCopy()
 const loading = ref(true)
 const detail = ref<PlayDetail | null>(null)
 const selectedEpisodeId = ref('')
 const activeSeason = ref<number>(1)
-const viewMode = ref<'row' | 'grid'>('row')
+const viewMode = useStorage<'row' | 'grid'>('anikino:detail-episode-view-mode', 'row')
 const showPlotModal = ref(false)
 const mediaInfoExpanded = ref(false)
 const currentPresetId = ref(props.defaultPresetId || 'anime4k')
@@ -496,10 +499,14 @@ function handleEpisodeMenuSelect(key: string) {
   else if (key === 'copy-path') handleCopy(ep.filePath, '文件路径')
 }
 
-function handleCopy(text: string, label: string) {
+async function handleCopy(text: string, label: string) {
   if (!text) return
-  App.copyText(text)
-  message.success(`已复制${label}`)
+  const ok = await copyText(text)
+  if (ok) {
+    message.success(`已复制${label}`)
+  } else {
+    message.error(`复制${label}失败`)
+  }
 }
 
 async function openExternal(playerUrl: string) {

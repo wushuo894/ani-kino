@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useEventListener, watchDebounced } from '@vueuse/core'
 import { dateZhCN, NConfigProvider, NDialogProvider, NMessageProvider, zhCN, type GlobalThemeOverrides } from 'naive-ui'
 import { isMyGo, runtime } from 'mygo-runtime'
 import TopNavBar, { type NavTab, type ShelfSubTab } from './components/TopNavBar.vue'
@@ -204,7 +205,6 @@ const homeViewKey = computed(() => `tab:${activeTab.value}:${activeSourceId.valu
 const sources = ref<MediaSource[]>([])
 const items = ref<MediaItem[]>([])
 const remoteSearchItems = ref<MediaItem[]>([])
-let remoteSearchTimer: ReturnType<typeof setTimeout> | null = null
 const continueWatching = ref<ContinueWatchingItem[]>([])
 const watchHistory = ref<ContinueWatchingItem[]>([])
 const homeShelves = ref<MediaShelf[]>([])
@@ -762,13 +762,16 @@ const baseBrowseItems = computed<MediaItem[]>(() => mergeWithRemoteSearch(items.
 const shelfBrowseItems = computed<MediaItem[]>(() => mergeWithRemoteSearch(shelfItems.value))
 
 watch(searchKeyword, (val) => {
-  if (remoteSearchTimer) clearTimeout(remoteSearchTimer)
-  const kw = val.trim()
-  if (!kw) {
+  if (!val.trim()) {
     remoteSearchItems.value = []
-    return
   }
-  remoteSearchTimer = setTimeout(async () => {
+})
+
+watchDebounced(
+  searchKeyword,
+  async (val) => {
+    const kw = val.trim()
+    if (!kw) return
     try {
       const found = await Backend.searchRemoteItems(activeSourceId.value, kw)
       if (searchKeyword.value.trim() === kw) {
@@ -777,8 +780,9 @@ watch(searchKeyword, (val) => {
     } catch {
       // 忽略单次远端搜索错误，保留本地内存过滤结果
     }
-  }, 320)
-})
+  },
+  { debounce: 320 },
+)
 
 async function handleCheckUpdates(silent = false) {
   if (!silent) {
@@ -911,12 +915,15 @@ async function handleDeepLinkAction(act: DeepLinkAction | null) {
 
 let stopDeepLinkListener: (() => void) | null = null
 
+if (winImmersive) {
+  useEventListener(window, 'resize', syncWinMaximizedState)
+  useEventListener(document, 'fullscreenchange', syncWinMaximizedState)
+}
+
 onMounted(async () => {
   if (winImmersive) {
     detectWindows10()
     syncWinMaximizedState()
-    window.addEventListener('resize', syncWinMaximizedState)
-    document.addEventListener('fullscreenchange', syncWinMaximizedState)
   }
   stopDeepLinkListener = events.deeplink.on((act) => {
     void handleDeepLinkAction(act)
@@ -938,10 +945,6 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
-  if (winImmersive) {
-    window.removeEventListener('resize', syncWinMaximizedState)
-    document.removeEventListener('fullscreenchange', syncWinMaximizedState)
-  }
   if (stopDeepLinkListener) {
     stopDeepLinkListener()
     stopDeepLinkListener = null

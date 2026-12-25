@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { onKeyStroke } from '@vueuse/core'
 import {
   NButton,
   NIcon,
@@ -109,13 +110,9 @@ function openEdit(src: MediaSource) {
   showModal.value = true
 }
 
-function handleEscClose(e: KeyboardEvent) {
-  if (e.key === 'Escape' && showModal.value) {
-    showModal.value = false
-  }
-}
-
-onMounted(() => window.addEventListener('keydown', handleEscClose))
+onKeyStroke('Escape', () => {
+  if (showModal.value) showModal.value = false
+})
 
 async function addLocalDir() {
   try {
@@ -258,7 +255,6 @@ function startPoll(sourceId: string) {
 }
 
 onBeforeUnmount(() => {
-  window.removeEventListener('keydown', handleEscClose)
   if (pollTimer) clearInterval(pollTimer)
 })
 

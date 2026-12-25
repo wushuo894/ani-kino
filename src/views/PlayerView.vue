@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useEventListener, useIntervalFn, useTimeoutFn } from '@vueuse/core'
 import { NButton, NDropdown, NIcon, NInput, NPopover, NSlider, NSwitch, useMessage } from 'naive-ui'
 import {
   ArrowBackOutline,
   CameraOutline,
   ChatbubbleEllipsesOutline,
   CheckmarkOutline,
+  ChevronDownOutline,
   CloseOutline,
   ContractOutline,
   ExpandOutline,
@@ -126,11 +128,7 @@ const hoveringControls = ref(false)
 const toastText = ref('')
 const holdingSpeed = ref(false)
 let speedBeforeHold = 1.0
-let rightHoldTimer: ReturnType<typeof setTimeout> | null = null
 let rightHoldTriggered = false
-let toastTimer: ReturnType<typeof setTimeout> | null = null
-let hideTimer: ReturnType<typeof setTimeout> | null = null
-let pollTimer: ReturnType<typeof setInterval> | null = null
 let lastStageClick = 0
 
 // 进度条拖拽与悬停预览状态（含缩略图抽帧预览）
@@ -320,23 +318,50 @@ function formatClock(sec: number): string {
   return h > 0 ? `${h}:${pad(m)}:${pad(r)}` : `${pad(m)}:${pad(r)}`
 }
 
+const toastDelayMs = ref(1800)
+const { start: startToastHide, stop: stopToastHide } = useTimeoutFn(
+  () => {
+    toastText.value = ''
+  },
+  toastDelayMs,
+  { immediate: false },
+)
+
 function showToast(msg: string, ms = 1800) {
   toastText.value = msg
-  if (toastTimer) clearTimeout(toastTimer)
-  toastTimer = setTimeout(() => {
-    toastText.value = ''
-  }, ms)
+  stopToastHide()
+  toastDelayMs.value = ms
+  startToastHide()
 }
 
-function wakeUI() {
-  uiVisible.value = true
-  if (hideTimer) clearTimeout(hideTimer)
-  hideTimer = setTimeout(() => {
+const { start: startHideUI, stop: stopHideUI } = useTimeoutFn(
+  () => {
     if (!state.value.paused && !hoveringControls.value && !draggingSeek.value && !showEpisodeDrawer.value) {
       uiVisible.value = false
     }
-  }, 2400)
+  },
+  2400,
+  { immediate: false },
+)
+
+function wakeUI() {
+  uiVisible.value = true
+  stopHideUI()
+  startHideUI()
 }
+
+const { start: startRightHold, stop: stopRightHold } = useTimeoutFn(
+  () => {
+    rightHoldTriggered = true
+    speedBeforeHold = state.value.speed || 1.0
+    const target = state.value.holdSpeed || 2.0
+    holdingSpeed.value = true
+    Backend.playerSetSpeed(target).catch(() => {})
+    showToast(`临时倍速 ${target}x`, 60000)
+  },
+  260,
+  { immediate: false },
+)
 
 async function pollState() {
   try {
@@ -566,6 +591,44 @@ async function handleLoadLocalDanmaku() {
   }
 }
 
+interface DanmakuAnimeGroup {
+  key: string
+  animeTitle: string
+  sourceName: string
+  episodes: DanmakuSearchEpisode[]
+}
+
+const expandedDanmakuGroups = ref<Record<string, boolean>>({})
+const selectedDanmakuKey = ref('')
+
+// 按番剧标题 + 来源分组，消除每行重复番名前缀
+const danmakuGroups = computed<DanmakuAnimeGroup[]>(() => {
+  const map = new Map<string, DanmakuAnimeGroup>()
+  for (const ep of danmakuResults.value) {
+    const title = (ep.animeTitle || '未命名番剧').trim()
+    const key = `${ep.sourceUrl}|${title}`
+    let grp = map.get(key)
+    if (!grp) {
+      grp = {
+        key,
+        animeTitle: title,
+        sourceName: ep.sourceName || '',
+        episodes: [],
+      }
+      map.set(key, grp)
+    }
+    grp.episodes.push(ep)
+  }
+  return Array.from(map.values())
+})
+
+function toggleDanmakuGroup(key: string) {
+  expandedDanmakuGroups.value = {
+    ...expandedDanmakuGroups.value,
+    [key]: !expandedDanmakuGroups.value[key],
+  }
+}
+
 async function handleSearchDanmaku() {
   const kw = (danmakuKeyword.value || props.title.split(' · ')[0] || '').trim()
   if (!kw) return
@@ -573,6 +636,14 @@ async function handleSearchDanmaku() {
   danmakuSearching.value = true
   try {
     danmakuResults.value = await Backend.playerSearchDanmaku(kw)
+    const nextExpanded: Record<string, boolean> = {}
+    const groups = danmakuGroups.value
+    // 结果总条数不多时全部展开；多季/多源结果较多时默认仅展开第一组，其余点击即开
+    const expandAll = danmakuResults.value.length <= 24 || groups.length === 1
+    groups.forEach((g, idx) => {
+      nextExpanded[g.key] = expandAll || idx === 0
+    })
+    expandedDanmakuGroups.value = nextExpanded
     if (danmakuResults.value.length === 0) {
       showToast('未搜到匹配的弹幕番剧', 1400)
     }
@@ -586,6 +657,7 @@ async function handleSearchDanmaku() {
 async function handlePickRemoteDanmaku(ep: DanmakuSearchEpisode) {
   try {
     const cnt = await Backend.playerApplyRemoteDanmaku(ep.sourceUrl, ep.apiKey || '', ep.episodeId)
+    selectedDanmakuKey.value = `${ep.sourceUrl}:${ep.episodeId}`
     state.value.danmakuLoaded = cnt > 0
     state.value.danmakuVisible = cnt > 0
     state.value.danmakuCount = cnt
@@ -594,28 +666,6 @@ async function handlePickRemoteDanmaku(ep: DanmakuSearchEpisode) {
   } catch (err: any) {
     showToast(err?.message || '加载弹幕失败', 1600)
   }
-}
-
-function handleMarqueeEnter(e: MouseEvent) {
-  const btn = e.currentTarget as HTMLElement | null
-  if (!btn) return
-  const viewport = btn.querySelector('.marquee-viewport') as HTMLElement | null
-  if (!viewport) return
-  // 仅当文字实际超出可视宽度时启用跑马灯，按约 55px/s 计算恒定阅读速度
-  const overflow = viewport.scrollWidth - viewport.clientWidth
-  if (overflow > 2) {
-    const shift = overflow + 12
-    const duration = Math.max(2.4, shift / 55)
-    btn.style.setProperty('--marquee-shift', `-${shift}px`)
-    btn.style.setProperty('--marquee-duration', `${duration.toFixed(2)}s`)
-    btn.classList.add('is-marquee')
-  }
-}
-
-function handleMarqueeLeave(e: MouseEvent) {
-  const btn = e.currentTarget as HTMLElement | null
-  if (!btn) return
-  btn.classList.remove('is-marquee')
 }
 
 async function handleDanmakuOffsetChange(delta: number) {
@@ -829,15 +879,8 @@ function handleKeydown(e: KeyboardEvent) {
     wakeUI()
     if (e.repeat) return
     rightHoldTriggered = false
-    if (rightHoldTimer) clearTimeout(rightHoldTimer)
-    rightHoldTimer = setTimeout(() => {
-      rightHoldTriggered = true
-      speedBeforeHold = state.value.speed || 1.0
-      const target = state.value.holdSpeed || 2.0
-      holdingSpeed.value = true
-      Backend.playerSetSpeed(target).catch(() => {})
-      showToast(`临时倍速 ${target}x`, 60000)
-    }, 260)
+    stopRightHold()
+    startRightHold()
   } else if (matchKey(e, 'volumeUp')) {
     e.preventDefault()
     handleVolumeChange(Math.min(150, state.value.volume + 5))
@@ -895,10 +938,7 @@ function handleKeydown(e: KeyboardEvent) {
 
 function handleKeyup(e: KeyboardEvent) {
   if (!matchKey(e, 'seekForward')) return
-  if (rightHoldTimer) {
-    clearTimeout(rightHoldTimer)
-    rightHoldTimer = null
-  }
+  stopRightHold()
   if (rightHoldTriggered) {
     rightHoldTriggered = false
     holdingSpeed.value = false
@@ -919,6 +959,10 @@ watch(
   },
 )
 
+useEventListener(window, 'keydown', handleKeydown)
+useEventListener(window, 'keyup', handleKeyup)
+useIntervalFn(pollState, 500)
+
 onMounted(() => {
   wakeUI()
   setupMediaSession()
@@ -931,9 +975,6 @@ onMounted(() => {
       }
     })
     .catch(() => {})
-  window.addEventListener('keydown', handleKeydown)
-  window.addEventListener('keyup', handleKeyup)
-  pollTimer = setInterval(pollState, 500)
   // 首次延迟 350ms 待视频流初始化后立即拉一次
   setTimeout(() => {
     pollState().catch(() => {
@@ -946,14 +987,8 @@ onBeforeUnmount(() => {
   if (state.value.miniMode) {
     Backend.playerToggleMiniMode().catch(() => {})
   }
-  window.removeEventListener('keydown', handleKeydown)
-  window.removeEventListener('keyup', handleKeyup)
   window.removeEventListener('mousemove', onSeekDragMove)
   window.removeEventListener('mouseup', onSeekDragUp)
-  if (rightHoldTimer) clearTimeout(rightHoldTimer)
-  if (pollTimer) clearInterval(pollTimer)
-  if (hideTimer) clearTimeout(hideTimer)
-  if (toastTimer) clearTimeout(toastTimer)
 })
 </script>
 
@@ -1524,21 +1559,38 @@ onBeforeUnmount(() => {
                 </NButton>
               </div>
 
-              <div v-if="danmakuResults.length > 0" class="qp-track-list">
-                <button
-                  v-for="ep in danmakuResults"
-                  :key="ep.sourceUrl + ':' + ep.episodeId"
-                  type="button"
-                  class="qp-track-btn marquee-btn"
-                  :title="`${ep.animeTitle} · ${ep.episodeTitle} (${ep.sourceName})`"
-                  @mouseenter="handleMarqueeEnter"
-                  @mouseleave="handleMarqueeLeave"
-                  @click="handlePickRemoteDanmaku(ep)"
-                >
-                  <span class="marquee-viewport">
-                    <span class="marquee-text">{{ ep.animeTitle }} · {{ ep.episodeTitle }}</span>
-                  </span>
-                </button>
+              <div v-if="danmakuGroups.length > 0" class="dm-group-list">
+                <div v-for="grp in danmakuGroups" :key="grp.key" class="dm-group">
+                  <button
+                    type="button"
+                    class="dm-group-head"
+                    :class="{ expanded: !!expandedDanmakuGroups[grp.key] }"
+                    @click="toggleDanmakuGroup(grp.key)"
+                  >
+                    <div class="dm-group-title-wrap">
+                      <span class="dm-group-title">{{ grp.animeTitle }}</span>
+                      <span class="dm-group-meta">
+                        <span v-if="grp.sourceName" class="dm-source-badge">{{ grp.sourceName }}</span>
+                        <span class="dm-count-text">{{ grp.episodes.length }} 集</span>
+                      </span>
+                    </div>
+                    <NIcon :size="14" class="dm-group-chevron"><ChevronDownOutline /></NIcon>
+                  </button>
+
+                  <div v-if="expandedDanmakuGroups[grp.key]" class="dm-group-eps">
+                    <button
+                      v-for="ep in grp.episodes"
+                      :key="ep.sourceUrl + ':' + ep.episodeId"
+                      type="button"
+                      class="dm-ep-btn"
+                      :class="{ active: selectedDanmakuKey === ep.sourceUrl + ':' + ep.episodeId }"
+                      :title="`${ep.animeTitle} · ${ep.episodeTitle}`"
+                      @click="handlePickRemoteDanmaku(ep)"
+                    >
+                      {{ ep.episodeTitle || `第 ${ep.episodeId} 集` }}
+                    </button>
+                  </div>
+                </div>
               </div>
 
               <div class="qp-divider" />
@@ -2311,47 +2363,136 @@ onBeforeUnmount(() => {
   width: min(380px, calc(100vw - 36px));
 }
 
-.danmaku-popover .qp-track-list {
-  max-height: 200px;
+/* 弹幕搜索按番剧分组列表（块级流，避免 Windows WebView2 压扁行高） */
+.dm-group-list {
+  display: block;
+  max-height: 280px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
-.qp-track-btn.marquee-btn {
-  text-overflow: clip;
+.dm-group {
+  display: block;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  overflow: hidden;
 }
 
-.marquee-viewport {
+.dm-group + .dm-group {
+  margin-top: 8px;
+}
+
+.dm-group-head {
+  width: 100%;
+  box-sizing: border-box;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border: none;
+  background: transparent;
+  color: #f1f5f9;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+
+.dm-group-head:hover {
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.dm-group-title-wrap {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.dm-group-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: #f8fafc;
+  white-space: normal;
+  word-break: break-word;
+}
+
+.dm-group-meta {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 11px;
+  color: #94a3b8;
+}
+
+.dm-source-badge {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(129, 140, 248, 0.16);
+  color: #c7d2fe;
+  font-size: 10.5px;
+  line-height: 1.4;
+}
+
+.dm-count-text {
+  color: #94a3b8;
+}
+
+.dm-group-chevron {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: #94a3b8;
+  transform: rotate(-90deg);
+  transition: transform 0.16s ease, color 0.16s ease;
+}
+
+.dm-group-head.expanded .dm-group-chevron {
+  transform: rotate(0deg);
+  color: #e2e8f0;
+}
+
+.dm-group-eps {
+  display: block;
+  padding: 4px 6px 6px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.dm-ep-btn {
   display: block;
   width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  box-sizing: border-box;
+  padding: 6px 8px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: #cbd5e1;
+  font-size: 12px;
+  line-height: 1.4;
+  text-align: left;
+  white-space: normal;
+  word-break: break-word;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease;
 }
 
-.marquee-text {
-  display: inline;
-  white-space: nowrap;
+.dm-ep-btn + .dm-ep-btn {
+  margin-top: 2px;
 }
 
-.qp-track-btn.is-marquee .marquee-viewport {
-  text-overflow: clip;
+.dm-ep-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: #ffffff;
 }
 
-.qp-track-btn.is-marquee .marquee-text {
-  display: inline-block;
-  transform: translateX(0);
-  animation: qp-marquee var(--marquee-duration, 4s) linear 0.25s infinite alternate;
-  will-change: transform;
-}
-
-@keyframes qp-marquee {
-  0%,
-  12% {
-    transform: translateX(0);
-  }
-  88%,
-  100% {
-    transform: translateX(var(--marquee-shift, 0px));
-  }
+.dm-ep-btn.active {
+  background: rgba(79, 70, 229, 0.35);
+  color: #ffffff;
+  font-weight: 600;
 }
 
 .qp-divider {

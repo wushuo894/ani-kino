@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, ref } from 'vue'
+import { useEventListener } from '@vueuse/core'
 import { NIcon, NTooltip } from 'naive-ui'
 import {
   ArrowBackOutline,
@@ -79,15 +80,12 @@ function closeSearch() {
   searchOpen.value = false
 }
 
-function handleGlobalKeydown(e: KeyboardEvent) {
+useEventListener(window, 'keydown', (e: KeyboardEvent) => {
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
     e.preventDefault()
     openSearch()
   }
-}
-
-onMounted(() => window.addEventListener('keydown', handleGlobalKeydown))
-onBeforeUnmount(() => window.removeEventListener('keydown', handleGlobalKeydown))
+})
 </script>
 
 <template>

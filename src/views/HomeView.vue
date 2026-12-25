@@ -27,6 +27,7 @@ import type { ShelfSubTab } from '../components/TopNavBar.vue'
 import { App, type ContinueWatchingItem, type MediaItem, type MediaShelf, type ScheduleDay } from '../mygo'
 import type { UIPreferences } from '../App.vue'
 import { applyMonetFromUrl } from '../composables/useMonetColor'
+import { useCopy } from '../composables/useCopy'
 import { matchMediaItem } from '../utils/search'
 
 const props = defineProps<{
@@ -56,6 +57,7 @@ const emit = defineEmits<{
 }>()
 
 const message = useMessage()
+const { copyText } = useCopy()
 const pageScrollRef = ref<HTMLElement | null>(null)
 const savedScrollTop = ref(0)
 const activeSlide = ref(0)
@@ -160,8 +162,9 @@ async function handleCoverMenuSelect(key: string) {
       message.error(err?.message || '切换收藏失败')
     }
   } else if (key === 'copy-title') {
-    App.copyText(it.title)
-    message.success('已复制标题')
+    const ok = await copyText(it.title)
+    if (ok) message.success('已复制标题')
+    else message.error('复制失败')
   }
 }
 

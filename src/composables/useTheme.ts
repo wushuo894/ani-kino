@@ -1,19 +1,13 @@
-import { computed, ref, watchEffect } from 'vue'
+import { computed, watchEffect } from 'vue'
+import { usePreferredDark, useStorage } from '@vueuse/core'
 import { darkTheme } from 'naive-ui'
 
 export type ThemeMode = 'system' | 'dark' | 'light'
 
 const STORAGE_KEY = 'ani-kino-theme'
 
-const mode = ref<ThemeMode>((localStorage.getItem(STORAGE_KEY) as ThemeMode) || 'dark')
-const systemDark = ref(window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? true)
-
-const media = window.matchMedia?.('(prefers-color-scheme: dark)')
-if (media) {
-  media.addEventListener('change', (e) => {
-    systemDark.value = e.matches
-  })
-}
+const mode = useStorage<ThemeMode>(STORAGE_KEY, 'dark')
+const systemDark = usePreferredDark()
 
 export function useTheme() {
   const isDark = computed(() => {
@@ -26,7 +20,6 @@ export function useTheme() {
 
   const setThemeMode = (next: ThemeMode) => {
     mode.value = next
-    localStorage.setItem(STORAGE_KEY, next)
   }
 
   const cycleThemeMode = () => {
