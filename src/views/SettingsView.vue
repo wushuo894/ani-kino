@@ -299,6 +299,8 @@ const defaultSortOptions = [
 
 const urlSchemeStatus = ref<URLSchemeStatus>({ scheme: 'anikino', registered: false })
 const registeringScheme = ref(false)
+const savedSnapshot = ref('')
+const isDirty = computed(() => Boolean(savedSnapshot.value && JSON.stringify(settings.value) !== savedSnapshot.value))
 
 const sourceTypeLabels: Record<string, string> = {
   emby: 'Emby',
@@ -331,7 +333,9 @@ async function loadAll() {
       merged.defaultHomeSourceId = ''
     }
     settings.value = merged
+    savedSnapshot.value = JSON.stringify(settings.value)
   } else if (cfgRes.status === 'rejected') {
+    savedSnapshot.value = JSON.stringify(settings.value)
     message.error(cfgRes.reason?.message || '读取设置失败，已展示默认配置')
   }
   if (stRes.status === 'fulfilled' && stRes.value) {
@@ -413,22 +417,46 @@ function handleCheckUpdates() {
   emit('check-updates')
 }
 
-async function handleSave() {
-  if (!settings.value) return
+async function handleSave(): Promise<boolean> {
+  if (!settings.value) return true
   saving.value = true
   try {
     await App.saveSettings(settings.value)
+    savedSnapshot.value = JSON.stringify(settings.value)
     const st = await App.getPlayerStatus()
     status.value = st
     emit('settings-saved', settings.value)
     emit('status-updated', st)
     message.success('设置已保存')
+    return true
   } catch (err: any) {
     message.error(err?.message || '保存设置失败')
+    return false
   } finally {
     saving.value = false
   }
 }
+
+function handleDiscard() {
+  if (!savedSnapshot.value) return
+  try {
+    const prev = JSON.parse(savedSnapshot.value) as AppSettings
+    settings.value = { ...DEFAULT_SETTINGS, ...prev }
+    if (prev.theme === 'system' || prev.theme === 'dark' || prev.theme === 'light') {
+      setThemeMode(prev.theme as ThemeMode)
+    }
+    setAccentColor(prev.accentColor || 'indigo', isDark.value)
+    message.info('已放弃未保存的更改')
+  } catch {
+    // 忽略解析异常
+  }
+}
+
+defineExpose({
+  isDirty,
+  save: handleSave,
+  discard: handleDiscard,
+})
 
 function confirmClearCache() {
   dialog.warning({
@@ -610,8 +638,10 @@ onBeforeUnmount(() => {
             <template #icon>
               <NIcon><SaveOutline /></NIcon>
             </template>
-            保存设置
+            {{ isDirty ? '保存更改' : '保存设置' }}
+            <span v-if="isDirty" class="dirty-dot" />
           </NButton>
+          <div v-if="isDirty" class="nav-dirty-hint">有未保存的更改</div>
         </div>
       </aside>
 
@@ -1671,6 +1701,25 @@ onBeforeUnmount(() => {
         </section>
       </div>
     </div>
+
+    <!-- 底部未保存更改悬浮提示条 -->
+    <div v-if="isDirty" class="unsaved-bar" role="status" aria-live="polite">
+      <div class="unsaved-bar-text">
+        <span class="unsaved-bar-dot" />
+        <span>检测到未保存的设置更改</span>
+      </div>
+      <div class="unsaved-bar-actions">
+        <NButton size="small" secondary round :disabled="saving" @click="handleDiscard">
+          放弃更改
+        </NButton>
+        <NButton size="small" type="primary" round :loading="saving" @click="handleSave">
+          <template #icon>
+            <NIcon><SaveOutline /></NIcon>
+          </template>
+          保存设置
+        </NButton>
+      </div>
+    </div>
   </div>
 </template>
 
@@ -2424,5 +2473,63 @@ onBeforeUnmount(() => {
   height: 100%;
   border-radius: 999px;
   background: var(--swatch);
+}
+
+.dirty-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: #fde047;
+  margin-left: 6px;
+}
+
+.nav-dirty-hint {
+  margin-top: 8px;
+  text-align: center;
+  font-size: 11.5px;
+  color: var(--accent);
+  font-weight: 500;
+}
+
+.unsaved-bar {
+  position: fixed;
+  left: 50%;
+  bottom: 24px;
+  transform: translateX(-50%);
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  padding: 10px 14px 10px 18px;
+  border-radius: 999px;
+  background: var(--bg-surface-strong);
+  border: 1px solid var(--accent-border);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.32);
+  backdrop-filter: blur(18px);
+}
+
+.unsaved-bar-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink-primary);
+  white-space: nowrap;
+}
+
+.unsaved-bar-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--accent);
+}
+
+.unsaved-bar-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
 }
 </style>

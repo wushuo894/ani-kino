@@ -297,7 +297,47 @@ const updateStatus = ref<AppUpdateStatus>({
 })
 const sourcesViewRef = ref<InstanceType<typeof SourcesView> | null>(null)
 const detailViewRef = ref<InstanceType<typeof DetailView> | null>(null)
+const settingsViewRef = ref<InstanceType<typeof SettingsView> | null>(null)
 const detailRefreshing = ref(false)
+const showUnsavedSettingsModal = ref(false)
+const unsavedSaving = ref(false)
+let pendingLeaveAction: (() => void) | null = null
+
+function guardSettingsLeave(action: () => void) {
+  if (activeTab.value === 'settings' && settingsViewRef.value?.isDirty) {
+    pendingLeaveAction = action
+    showUnsavedSettingsModal.value = true
+    return
+  }
+  action()
+}
+
+function handleStayInSettings() {
+  showUnsavedSettingsModal.value = false
+  pendingLeaveAction = null
+}
+
+function handleDiscardAndLeave() {
+  settingsViewRef.value?.discard()
+  showUnsavedSettingsModal.value = false
+  const fn = pendingLeaveAction
+  pendingLeaveAction = null
+  fn?.()
+}
+
+async function handleSaveAndLeave() {
+  unsavedSaving.value = true
+  try {
+    const ok = await settingsViewRef.value?.save()
+    if (!ok) return
+    showUnsavedSettingsModal.value = false
+    const fn = pendingLeaveAction
+    pendingLeaveAction = null
+    fn?.()
+  } finally {
+    unsavedSaving.value = false
+  }
+}
 
 const isRefreshing = computed(() => loadingItems.value || detailRefreshing.value)
 
@@ -444,40 +484,45 @@ async function bootstrap() {
 }
 
 function handleSelectTab(tab: NavTab) {
-  activeDetail.value = null
-  activeShelf.value = null
-  shelfItems.value = []
-  shelfSubTab.value = 'all'
-  actorFilter.value = ''
-  activeTab.value = tab
-  if (tab === 'history') {
-    refreshWatchHistory()
-  } else if (tab === 'home' || tab === 'library' || tab === 'favorites') {
-    refreshItems()
-  }
+  if (tab === activeTab.value && !activeDetail.value && !activeShelf.value) return
+  guardSettingsLeave(() => {
+    activeDetail.value = null
+    activeShelf.value = null
+    shelfItems.value = []
+    shelfSubTab.value = 'all'
+    actorFilter.value = ''
+    activeTab.value = tab
+    if (tab === 'history') {
+      refreshWatchHistory()
+    } else if (tab === 'home' || tab === 'library' || tab === 'favorites') {
+      refreshItems()
+    }
+  })
 }
 
 function handleSelectSource(sourceId: string) {
-  activeDetail.value = null
-  activeShelf.value = null
-  shelfItems.value = []
-  shelfCache.clear()
-  shelfSubTab.value = 'all'
-  activeSourceId.value = sourceId
-  actorFilter.value = ''
-  if (activeTab.value === 'sources' || activeTab.value === 'settings') {
-    activeTab.value = 'home'
-  }
-  // 切换源时优先恢复该源缓存，无缓存时清空旧源内容展示骨架屏
-  if (!applyHomeCache(sourceId)) {
-    items.value = []
-    continueWatching.value = []
-    homeShelves.value = []
-  }
-  refreshItems()
-  if (activeTab.value === 'history') {
-    refreshWatchHistory()
-  }
+  guardSettingsLeave(() => {
+    activeDetail.value = null
+    activeShelf.value = null
+    shelfItems.value = []
+    shelfCache.clear()
+    shelfSubTab.value = 'all'
+    activeSourceId.value = sourceId
+    actorFilter.value = ''
+    if (activeTab.value === 'sources' || activeTab.value === 'settings') {
+      activeTab.value = 'home'
+    }
+    // 切换源时优先恢复该源缓存，无缓存时清空旧源内容展示骨架屏
+    if (!applyHomeCache(sourceId)) {
+      items.value = []
+      continueWatching.value = []
+      homeShelves.value = []
+    }
+    refreshItems()
+    if (activeTab.value === 'history') {
+      refreshWatchHistory()
+    }
+  })
 }
 
 function findPreviewItem(itemId: string): MediaItem | undefined {
@@ -915,6 +960,7 @@ onBeforeUnmount(() => {
               />
               <SettingsView
                 v-else-if="activeTab === 'settings'"
+                ref="settingsViewRef"
                 key="tab:settings"
                 :presets="presets"
                 :sources="sources"
@@ -954,6 +1000,29 @@ onBeforeUnmount(() => {
           :status="updateStatus"
           @status-change="(st) => (updateStatus = st)"
         />
+
+        <!-- 离开设置页未保存确认弹窗（无动画居中毛玻璃风格） -->
+        <div
+          v-if="showUnsavedSettingsModal"
+          class="unsaved-modal-mask"
+          @mousedown.self="handleStayInSettings"
+        >
+          <div class="unsaved-modal-card" role="dialog" aria-modal="true">
+            <h3 class="unsaved-modal-title">有未保存的设置更改</h3>
+            <p class="unsaved-modal-desc">你对偏好设置做了修改但尚未保存，离开前是否保存这些更改？</p>
+            <div class="unsaved-modal-actions">
+              <button type="button" class="unsaved-btn ghost" :disabled="unsavedSaving" @click="handleStayInSettings">
+                取消
+              </button>
+              <button type="button" class="unsaved-btn danger" :disabled="unsavedSaving" @click="handleDiscardAndLeave">
+                放弃更改
+              </button>
+              <button type="button" class="unsaved-btn primary" :disabled="unsavedSaving" @click="handleSaveAndLeave">
+                {{ unsavedSaving ? '保存中...' : '保存并离开' }}
+              </button>
+            </div>
+          </div>
+        </div>
       </NDialogProvider>
     </NMessageProvider>
   </NConfigProvider>
@@ -1053,5 +1122,89 @@ onBeforeUnmount(() => {
 .page-fade-leave-to {
   opacity: 0;
   transform: scale(1.006);
+}
+
+.unsaved-modal-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 3000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(6, 10, 18, 0.56);
+  backdrop-filter: blur(8px);
+}
+
+.unsaved-modal-card {
+  width: 400px;
+  max-width: calc(100vw - 36px);
+  padding: 22px 24px 20px;
+  border-radius: 16px;
+  background: var(--bg-surface-strong);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.42);
+}
+
+.unsaved-modal-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--ink-primary);
+}
+
+.unsaved-modal-desc {
+  margin: 10px 0 20px;
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--ink-secondary);
+}
+
+.unsaved-modal-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.unsaved-btn {
+  border: none;
+  border-radius: 999px;
+  padding: 7px 15px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.unsaved-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.unsaved-btn.ghost {
+  background: transparent;
+  color: var(--ink-secondary);
+}
+
+.unsaved-btn.ghost:hover:not(:disabled) {
+  background: var(--bg-nav-hover);
+  color: var(--ink-primary);
+}
+
+.unsaved-btn.danger {
+  background: rgba(239, 68, 68, 0.14);
+  color: #f87171;
+}
+
+.unsaved-btn.danger:hover:not(:disabled) {
+  background: rgba(239, 68, 68, 0.22);
+}
+
+.unsaved-btn.primary {
+  background: var(--accent);
+  color: #ffffff;
+}
+
+.unsaved-btn.primary:hover:not(:disabled) {
+  filter: brightness(1.08);
 }
 </style>
