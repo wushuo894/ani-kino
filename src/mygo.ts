@@ -712,8 +712,8 @@ export const App = {
   clearImageCache: bind<[], void>("App.ClearImageCache", () => []),
   /** ClearPlayerAssets 删除已下载的内置播放内核、超分着色器与兜底字体。 */
   clearPlayerAssets: bind<[], void>("App.ClearPlayerAssets", () => []),
-  /** ClearWatchHistory 清空指定播放源（为空时清空全部）的观看记录（服务端源同步逐条清除服务端记录）。 */
-  clearWatchHistory: bind<[string], void>("App.ClearWatchHistory", (sourceID: string) => [sourceID]),
+  /** ClearWatchHistory 只操作确认框列出的远端源；空列表明确表示仅清理本机。 */
+  clearWatchHistory: bind<[string, string[]], void>("App.ClearWatchHistory", (sourceID: string, remoteIDs: string[]) => [sourceID, remoteIDs]),
   /** ConsumePendingDeepLink 消费并清空待处理的协议唤起请求（用于冷启动时前端挂载后主动拉取）。 */
   consumePendingDeepLink: bind<[], DeepLinkAction | null>("App.ConsumePendingDeepLink", () => []),
   /** CopyText 写入系统剪贴板。 */

@@ -41,7 +41,7 @@ type mpvEvent struct {
 	EventID       int32
 	Error         int32
 	ReplyUserdata uint64
-	Data          uintptr
+	Data          unsafe.Pointer
 }
 
 type libmpvAPI struct {
@@ -53,8 +53,8 @@ type libmpvAPI struct {
 	setOptionString   func(ctx uintptr, name, data string) int32
 	setPropertyString func(ctx uintptr, name, data string) int32
 	commandString     func(ctx uintptr, args string) int32
-	getPropertyString func(ctx uintptr, name string) uintptr
-	free              func(data uintptr)
+	getPropertyString func(ctx uintptr, name string) *byte
+	free              func(data *byte)
 	waitEvent         func(ctx uintptr, timeout float64) *mpvEvent
 	terminateDestroy  func(ctx uintptr)
 }
@@ -868,7 +868,9 @@ func (m *Manager) runEventLoop(api *libmpvAPI, ctx uintptr, surface *embeddedSur
 			}
 			subsMounted = true
 			if strings.TrimSpace(req.DanmakuASSPath) != "" {
-				m.mountDanmakuTrackLocked(api, ctx, req.DanmakuASSPath, req.DanmakuCount, true)
+				if err := m.mountDanmakuTrackLocked(api, ctx, req.DanmakuASSPath, req.DanmakuCount, true); err != nil {
+					m.SetDanmakuStatus(doneCh, "empty")
+				}
 			}
 			// 外挂字幕挂载完成后统一评估所有字幕轨（覆盖内封 default=yes 非首选字幕抢占的情况）
 			if req.Settings.PreferSubtitleLang != "" && !m.userPickedSub.Load() {
@@ -902,8 +904,8 @@ func (m *Manager) runEventLoop(api *libmpvAPI, ctx uintptr, surface *embeddedSur
 		}
 		if ev.EventID == mpvEventEndFile {
 			// 通过 mpv_event_end_file.reason 精确判断是否为正常 EOF 结束，避免网络断线/异常中断误触发自动连播
-			if ev.Data != 0 {
-				ef := (*mpvEndFileData)(unsafe.Pointer(ev.Data))
+			if ev.Data != nil {
+				ef := (*mpvEndFileData)(ev.Data)
 				if ef.Reason == mpvEndFileReasonEOF {
 					naturalEnd = true
 				} else if ef.Reason != 2 && ef.Reason != 3 {
@@ -1196,34 +1198,40 @@ func (m *Manager) SetMarkers(episodeID string, markers []model.EpisodeMarker) {
 	}
 }
 
-// SetDanmakuStatus 更新当前播放分集的弹幕加载状态（idle / loading / loaded / empty）。
-func (m *Manager) SetDanmakuStatus(episodeID, status string) {
+// PlaybackToken 每次真正起播都有独立完成信号，包括同一集重播和直链。
+func (m *Manager) PlaybackToken() <-chan struct{} {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if !m.playing || m.currentEpisodeID != episodeID {
-		return
+	if !m.playing {
+		return nil
 	}
-	m.danmakuStatus = status
+	return m.activeDone
 }
 
-// AttachDanmakuASSForEpisode 在后台异步拉取在线弹幕或手动换源完成后，将其挂载到副字幕轨（secondary-sid），与主字幕和平共存。
-func (m *Manager) AttachDanmakuASSForEpisode(episodeID, assPath string, count int, visible bool) error {
-	if strings.TrimSpace(assPath) == "" {
-		return nil
+// SetDanmakuStatus 只允许当前播放实例更新弹幕提示。
+func (m *Manager) SetDanmakuStatus(token <-chan struct{}, status string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.playing && token != nil && m.activeDone == token && m.danmakuTrackID == 0 {
+		m.danmakuStatus = status
+	}
+}
+
+// AttachDanmakuASSForEpisode 将身份校验和轨道操作置于同一个上下文读锁中。
+func (m *Manager) AttachDanmakuASSForEpisode(token <-chan struct{}, assPath string, count int, visible bool) error {
+	if assPath == "" || count <= 0 {
+		return errors.New("没有可用弹幕")
 	}
 	m.ctxMu.RLock()
 	defer m.ctxMu.RUnlock()
-
 	m.mu.Lock()
-	api := m.api
-	ctx := m.activeCtx
-	active := m.playing && api != nil && ctx != 0 && m.currentEpisodeID == episodeID
+	api, ctx := m.api, m.activeCtx
+	active := m.playing && api != nil && ctx != 0 && token != nil && m.activeDone == token
 	m.mu.Unlock()
 	if !active {
-		return nil
+		return context.Canceled
 	}
-	m.mountDanmakuTrackLocked(api, ctx, assPath, count, visible)
-	return nil
+	return m.mountDanmakuTrackLocked(api, ctx, assPath, count, visible)
 }
 
 // ToggleDanmaku 实时开关当前视频的弹幕副字幕轨显示（不影响主字幕）。
@@ -1355,15 +1363,20 @@ func (m *Manager) TakeScreenshot(dirOverride, formatOverride string, includeSub 
 	return fullPath, nil
 }
 
-func (m *Manager) mountDanmakuTrackLocked(api *libmpvAPI, ctx uintptr, assPath string, count int, visible bool) {
+// mountDanmakuTrackLocked 添加轨道成功后才发布弹幕状态。
+func (m *Manager) mountDanmakuTrackLocked(api *libmpvAPI, ctx uintptr, assPath string, count int, visible bool) error {
 	// 使用 cached 模式添加轨道，避免抢占主字幕 sid
-	_ = api.commandString(ctx, fmt.Sprintf("sub-add %s cached Danmaku", quoteMPV(assPath)))
+	if api.commandString(ctx, fmt.Sprintf("sub-add %s cached Danmaku", quoteMPV(assPath))) < 0 {
+		return errors.New("添加弹幕轨道失败")
+	}
 	trackID := findDanmakuTrackID(api, ctx)
 	if trackID <= 0 {
-		return
+		return errors.New("未找到弹幕轨道")
 	}
 	if visible {
-		_ = api.setPropertyString(ctx, "secondary-sid", strconv.Itoa(trackID))
+		if api.setPropertyString(ctx, "secondary-sid", strconv.Itoa(trackID)) < 0 {
+			return errors.New("切换弹幕轨道失败")
+		}
 	} else {
 		_ = api.setPropertyString(ctx, "secondary-sid", "no")
 	}
@@ -1377,6 +1390,7 @@ func (m *Manager) mountDanmakuTrackLocked(api *libmpvAPI, ctx uintptr, assPath s
 		m.danmakuStatus = "empty"
 	}
 	m.mu.Unlock()
+	return nil
 }
 
 func findDanmakuTrackID(api *libmpvAPI, ctx uintptr) int {
@@ -1721,7 +1735,7 @@ func detectChapterSkipKind(title string) string {
 
 func readStringProp(api *libmpvAPI, ctx uintptr, name string) string {
 	ptr := api.getPropertyString(ctx, name)
-	if ptr == 0 {
+	if ptr == nil {
 		return ""
 	}
 	defer api.free(ptr)
@@ -1737,13 +1751,14 @@ func readFloatProp(api *libmpvAPI, ctx uintptr, name string) float64 {
 	return v
 }
 
-func goStringFromPtr(ptr uintptr) string {
-	if ptr == 0 {
+// goStringFromPtr 在原生字符串释放前复制内容，用指针偏移保留地址类型。
+func goStringFromPtr(ptr *byte) string {
+	if ptr == nil {
 		return ""
 	}
 	var bytes []byte
 	for i := uintptr(0); ; i++ {
-		b := *(*byte)(unsafe.Pointer(ptr + i))
+		b := *(*byte)(unsafe.Add(unsafe.Pointer(ptr), i))
 		if b == 0 {
 			break
 		}

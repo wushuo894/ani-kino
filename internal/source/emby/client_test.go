@@ -107,3 +107,23 @@ func TestExpandSpecialsSeasonZero(t *testing.T) {
 		t.Fatalf("expected S01E01 to keep season=1, got %+v", epS01)
 	}
 }
+
+// 同一剧集的不同分集不能因按作品聚合而被遗漏。
+func TestHistoryTargetsPages(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/Users/u/Items/Resume" {
+			w.Write([]byte(`{"Items":[{"Id":"1"}]}`))
+			return
+		}
+		if r.URL.Query().Get("StartIndex") == "0" {
+			w.Write([]byte(`{"TotalRecordCount":2,"Items":[{"Id":"1","SeriesId":"s"}]}`))
+			return
+		}
+		w.Write([]byte(`{"TotalRecordCount":2,"Items":[{"Id":"2","SeriesId":"s"}]}`))
+	}))
+	defer srv.Close()
+	ids, err := NewClient(nil).HistoryTargets(context.Background(), model.MediaSource{URL: srv.URL, UserID: "u", Token: "t"})
+	if err != nil || len(ids) != 2 || ids[1] != "2" {
+		t.Fatalf("分页目标异常 %v %v", ids, err)
+	}
+}

@@ -46,10 +46,10 @@ import (
 
 // App 是通过 MyGo 绑定暴露给 Vue 前端的本机服务。
 type App struct {
-	paths   *paths.AppPaths
-	logger  *logger.FileLogger
-	store   *store.Store
-	stream  *stream.Server
+	paths    *paths.AppPaths
+	logger   *logger.FileLogger
+	store    *store.Store
+	stream   *stream.Server
 	player   *player.Manager
 	registry *source.Registry
 	emby     *emby.Client
@@ -69,6 +69,7 @@ type App struct {
 	miniPrevTop  bool
 
 	dmMu          sync.Mutex
+	dmRequest     danmakuRequest
 	curDmSourceID string
 	curDmItemID   string
 	curDmEpID     string
@@ -383,13 +384,20 @@ func (a *App) ScanLocalSource(sourceID string) error {
 		// 先读取已有索引，用于增量跳过、保留手动锁定元数据与冷却期过滤
 		existingByID := map[string]model.MediaItem{}
 		existingEpsByID := map[string][]model.EpisodeItem{}
-		if prevItems, err := a.store.ListLocalItems(sourceID); err == nil {
-			for _, it := range prevItems {
-				existingByID[it.ID] = it
-				if eps, epErr := a.store.ListLocalEpisodes(it.ID); epErr == nil {
-					existingEpsByID[it.ID] = eps
-				}
+		// 旧索引读取失败时终止扫描，避免误覆盖手动识别结果。
+		prevItems, readErr := a.store.ListLocalItems(sourceID)
+		for _, it := range prevItems {
+			if readErr != nil {
+				break
 			}
+			existingByID[it.ID] = it
+			existingEpsByID[it.ID], readErr = a.store.ListLocalEpisodes(it.ID)
+		}
+		if readErr != nil {
+			a.scanMu.Lock()
+			a.scanProgress[sourceID] = model.ScanProgress{SourceID: sourceID, LastError: readErr.Error(), Message: "无法读取旧索引"}
+			a.scanMu.Unlock()
+			return
 		}
 
 		res, scanErr := local.ScanDirsWithOptions(sourceID, src.LocalPaths, local.ScanOptions{
@@ -423,6 +431,29 @@ func (a *App) ScanLocalSource(sourceID string) error {
 			return
 		}
 
+		// 统一新旧 ID 后优先保留手动锁定数据，NFO 回写不能清除已下载的图片。
+		preserveLocalIDs(res, existingEpsByID)
+		dirCounts := map[string]int{}
+		for i, it := range res.Items {
+			dirCounts[it.DirPath]++
+			prev, ok := existingByID[it.ID]
+			if !ok {
+				continue
+			}
+			if prev.MetadataLocked {
+				res.Items[i] = mergePreservedMetadata(prev, it)
+				res.Episodes[it.ID] = mergePreservedEpisodes(existingEpsByID[it.ID], res.Episodes[it.ID])
+			} else if it.ScrapeStatus == "nfo" && it.TMDBID > 0 && it.TMDBID == prev.TMDBID {
+				if it.PosterPath == "" {
+					res.Items[i].PosterPath = prev.PosterPath
+				}
+				if it.BackdropPath == "" {
+					res.Items[i].BackdropPath = prev.BackdropPath
+				}
+				res.Episodes[it.ID] = mergePreservedEpisodes(existingEpsByID[it.ID], res.Episodes[it.ID])
+			}
+		}
+		scrapeFailures := 0
 		// 若开启在线刮削，对无 NFO 且未命中增量跳过的条目启动多线程 TMDB 刮削
 		scrapedMatched := 0
 		if enableScrape && len(res.Items) > 0 {
@@ -434,16 +465,11 @@ func (a *App) ScanLocalSource(sourceID string) error {
 			for i := range res.Items {
 				it := res.Items[i]
 				// 1. 已有本地 NFO 直接跳过在线刮削
-				if it.ScrapeStatus == "nfo" {
+				if it.ScrapeStatus == "nfo" || it.MetadataLocked {
 					continue
 				}
 				// 2. 已有手动锁定元数据：保留人工修正元数据，仅刷新最新本地文件与字幕列表
 				if prev, ok := existingByID[it.ID]; ok {
-					if prev.MetadataLocked {
-						res.Items[i] = mergePreservedMetadata(prev, it)
-						res.Episodes[it.ID] = mergePreservedEpisodes(existingEpsByID[it.ID], res.Episodes[it.ID])
-						continue
-					}
 					// 3. 开启跳过已有元数据且指纹未变：已刮削成功或未命中仍在 7 天冷却期内，直接复用
 					if cfg.ScrapeSkipExisting && prev.Fingerprint != "" && prev.Fingerprint == it.Fingerprint {
 						if prev.ScrapeStatus == "scraped" ||
@@ -458,6 +484,7 @@ func (a *App) ScanLocalSource(sourceID string) error {
 				hint := res.ScrapeHints[it.ID]
 				tasks = append(tasks, scraper.ScrapeTask{
 					Item:       it,
+					SkipNFO:    dirCounts[it.DirPath] > 1,
 					Episodes:   res.Episodes[it.ID],
 					CleanTitle: hint.CleanTitle,
 					HintYear:   hint.HintYear,
@@ -494,6 +521,20 @@ func (a *App) ScanLocalSource(sourceID string) error {
 				for k, out := range outcomes {
 					idx := taskItemIdx[k]
 					if out.Err != nil {
+						scrapeFailures++
+					}
+					// 查询失败或暂时未命中时复用旧元数据，清空指纹供下次重试。
+					it := res.Items[idx]
+					if prev, ok := existingByID[it.ID]; ok && !out.Matched && prev.ScrapeStatus == "scraped" {
+						res.Items[idx] = mergePreservedMetadata(prev, it)
+						res.Items[idx].Fingerprint = ""
+						res.Episodes[it.ID] = mergePreservedEpisodes(existingEpsByID[it.ID], res.Episodes[it.ID])
+						if out.Err != nil {
+							log.Printf("[AniKino] 刮削失败，保留旧元数据：%v", out.Err)
+						}
+						continue
+					}
+					if out.Err != nil {
 						log.Printf("[AniKino][Scraper] 刮削 %q 失败：%v", out.Item.Title, out.Err)
 						continue
 					}
@@ -525,6 +566,9 @@ func (a *App) ScanLocalSource(sourceID string) error {
 		if scrapedMatched > 0 {
 			msg = fmt.Sprintf("扫描完成，共入库 %d 部作品 / %d 集（新刮削 %d 部）", len(res.Items), epCount, scrapedMatched)
 		}
+		if scrapeFailures > 0 {
+			msg += fmt.Sprintf("，%d 部刮削或写入失败", scrapeFailures)
+		}
 		a.scanProgress[sourceID] = model.ScanProgress{
 			SourceID: sourceID,
 			Running:  false,
@@ -553,6 +597,49 @@ func (a *App) newScraperEngine(cfg model.AppSettings) *scraper.Engine {
 	return scraper.NewEngine(tmdbCli)
 }
 
+// preserveLocalIDs 路径唯一匹配时沿用历史作品和单集 ID，兼容旧版无 NFO 索引。
+func preserveLocalIDs(res *local.ScanResult, old map[string][]model.EpisodeItem) {
+	owners := map[string]string{}
+	used := map[string]bool{}
+	for id, eps := range old {
+		for _, ep := range eps {
+			owners[ep.FilePath] = id
+		}
+	}
+	for _, it := range res.Items {
+		used[it.ID] = true
+	}
+	for i, it := range res.Items {
+		eps := res.Episodes[it.ID]
+		var id string
+		for _, ep := range eps {
+			prev := owners[ep.FilePath]
+			if prev == "" {
+				continue
+			}
+			if id != "" && id != prev {
+				id = ""
+				break
+			}
+			id = prev
+		}
+		if id == "" || used[id] {
+			continue
+		}
+		used[id] = true
+		res.Items[i].ID = id
+		res.ScrapeHints[id] = res.ScrapeHints[it.ID]
+		delete(res.ScrapeHints, it.ID)
+		for j := range eps {
+			eps[j].ItemID = id
+			eps[j].ID = local.EpisodeID(id, eps[j].FilePath)
+		}
+		res.Episodes[id] = eps
+		delete(res.Episodes, it.ID)
+	}
+}
+
+// mergePreservedMetadata 保留已识别资料，同时更新文件统计。
 func mergePreservedMetadata(prev, scanned model.MediaItem) model.MediaItem {
 	merged := prev
 	merged.DirPath = scanned.DirPath
@@ -669,8 +756,18 @@ func (a *App) ManualScrapeLocalItem(sourceID, itemID string, tmdbID int, mediaTy
 	if err != nil {
 		return model.PlayDetail{}, err
 	}
+	// 手动识别严格遵循本次勾选，避免隐式覆盖共享目录的元数据。
+	cfg.ScrapeWriteNFO = writeNFO
 	if writeNFO {
-		cfg.ScrapeWriteNFO = true
+		all, err := a.store.ListLocalItems(item.SourceID)
+		if err != nil {
+			return model.PlayDetail{}, err
+		}
+		for _, other := range all {
+			if other.ID != item.ID && other.DirPath == item.DirPath {
+				return model.PlayDetail{}, errors.New("多部作品共用目录，请取消写入 NFO 后重试")
+			}
+		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 	defer cancel()
@@ -1586,57 +1683,70 @@ func (a *App) DeleteWatchHistory(historyID string) error {
 	return a.store.DeleteWatchHistory(historyID)
 }
 
-// ClearWatchHistory 清空指定播放源（为空时清空全部）的观看记录（服务端源同步逐条清除服务端记录）。
-func (a *App) ClearWatchHistory(sourceID string) error {
-	clearRemoteSource := func(src model.MediaSource) error {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		var (
-			records []model.ContinueWatchingItem
-			err     error
-		)
-		if src.Type == model.SourceEmby || src.Type == model.SourceJellyfin {
-			records, err = a.emby.ListHistory(ctx, src, 100)
-		} else if src.Type == model.SourcePlex {
-			records, err = a.plex.ListHistory(ctx, src, 100)
-		} else {
-			return nil
+// ClearWatchHistory 只操作确认框列出的远端源；空列表明确表示仅清理本机。
+func (a *App) ClearWatchHistory(sourceID string, remoteIDs []string) error {
+	// 先取得全部目标，远端不可用时不先删除本机数据。
+	type plan struct {
+		src model.MediaSource
+		ids []string
+	}
+	var plans []plan
+	seen := map[string]bool{}
+	for _, id := range remoteIDs {
+		if seen[id] {
+			continue
 		}
+		seen[id] = true
+		src, err := a.store.GetSource(id)
 		if err != nil {
 			return err
 		}
-		for _, r := range records {
-			targetID := r.EpisodeID
-			if targetID == "" {
-				targetID = r.Item.ID
-			}
-			if src.Type == model.SourceEmby || src.Type == model.SourceJellyfin {
-				_ = a.emby.ClearWatchRecord(ctx, src, targetID)
-			} else if src.Type == model.SourcePlex {
-				_ = a.plex.ClearWatchRecord(ctx, src, targetID)
-			}
+		if src == nil || !isRemoteHistorySource(src.Type) || (sourceID != "" && sourceID != id) {
+			return errors.New("播放源已变化，请重新确认")
 		}
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		var ids []string
+		if src.Type == model.SourcePlex {
+			ids, err = a.plex.HistoryTargets(ctx, *src)
+		} else {
+			ids, err = a.emby.HistoryTargets(ctx, *src)
+		}
+		cancel()
+		if err != nil {
+			return fmt.Errorf("读取 %s 的观看记录失败：%w", src.Name, err)
+		}
+		plans = append(plans, plan{*src, ids})
+	}
+	if sourceID != "" && len(plans) == 0 {
+		src, err := a.store.GetSource(sourceID)
+		if err != nil {
+			return err
+		}
+		if src == nil || isRemoteHistorySource(src.Type) {
+			return errors.New("请重新确认要清理的远端播放源")
+		}
+	}
+	cleared := 0
+	for _, p := range plans {
+		for _, id := range p.ids {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			var err error
+			if p.src.Type == model.SourcePlex {
+				err = a.plex.ClearWatchRecord(ctx, p.src, id)
+			} else {
+				err = a.emby.ClearWatchRecord(ctx, p.src, id)
+			}
+			cancel()
+			if err != nil {
+				return fmt.Errorf("已处理 %d 条，清理 %s 失败：%w", cleared, p.src.Name, err)
+			}
+			cleared++
+		}
+	}
+	if sourceID != "" && len(plans) > 0 {
 		return nil
 	}
-
-	if sourceID != "" {
-		src, err := a.store.GetSource(sourceID)
-		if err == nil && src != nil && isRemoteHistorySource(src.Type) {
-			return clearRemoteSource(*src)
-		}
-		return a.store.ClearWatchHistoryBySource(sourceID)
-	}
-
-	if err := a.store.ClearWatchHistory(); err != nil {
-		return err
-	}
-	sources, _ := a.store.ListSources()
-	for _, src := range sources {
-		if isRemoteHistorySource(src.Type) {
-			_ = clearRemoteSource(src)
-		}
-	}
-	return nil
+	return a.store.ClearWatchHistoryBySource(sourceID)
 }
 
 func (a *App) hydrateItemURLs(item *model.MediaItem) {
@@ -1933,11 +2043,14 @@ func (a *App) playEpisode(seq uint64, sourceID, itemID, episodeID, presetID stri
 		}
 	}
 
+	var autoDM danmakuRequest
 	playErr := a.player.Play(player.PlayRequest{
 		Session: seq,
 		OnStarted: func() {
 			// 只有正式起播的请求才能修改当前弹幕与观看记录。
 			a.dmMu.Lock()
+			a.dmRequest = danmakuRequest{token: a.player.PlaybackToken()}
+			autoDM = a.dmRequest
 			a.curDmSourceID = item.SourceID
 			a.curDmItemID = item.ID
 			a.curDmEpID = ep.ID
@@ -2057,36 +2170,9 @@ func (a *App) playEpisode(seq uint64, sourceID, itemID, episodeID, presetID stri
 			}
 			if len(apiSources) > 0 || canDerive {
 				query := buildDanmakuFetchQuery(item, *ep)
-				epIDCopy := ep.ID
-				sourceIDCopy := item.SourceID
-				itemIDCopy := item.ID
-				seasonCopy := ep.Season
-				epNumCopy := ep.Episode
-				epIdxCopy := curEpIndex
 				dmOpts := buildDanmakuOptions(cfg, 0)
-				a.player.SetDanmakuStatus(epIDCopy, "loading")
+				a.setDMStatus(autoDM, "loading")
 				go func() {
-					recordMatched := func(srcURL, apiKey string, matchedEpID int64, manual bool) {
-						a.dmMu.Lock()
-						if a.curDmEpID == epIDCopy {
-							a.curDmXML = ""
-							a.curDmAPIURL = srcURL
-							a.curDmAPIKey = apiKey
-							a.curDmAPIEp = matchedEpID
-							a.curDmOffset = 0
-						}
-						a.dmMu.Unlock()
-						a.saveDanmakuAnchor(sourceIDCopy, itemIDCopy, danmakuAnchor{
-							SourceURL: srcURL,
-							APIKey:    apiKey,
-							EpisodeID: matchedEpID,
-							Season:    seasonCopy,
-							Episode:   epNumCopy,
-							EpIndex:   epIdxCopy,
-							Manual:    manual,
-						})
-					}
-
 					// 1. 若同季曾手动选中或成功匹配过弹幕，利用 epid 连续特性直接按偏移推导拉取
 					if canDerive {
 						ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
@@ -2094,8 +2180,9 @@ func (a *App) playEpisode(seq uint64, sourceID, itemID, episodeID, presetID stri
 						assPath, cnt, err := cli.FetchEpisodeByIDToASSFile(ctx, derivedID, dmDir, dmOpts)
 						cancel()
 						if err == nil && assPath != "" && cnt > 0 {
-							recordMatched(anchor.SourceURL, anchor.APIKey, derivedID, anchor.Manual)
-							_ = a.player.AttachDanmakuASSForEpisode(epIDCopy, assPath, cnt, true)
+							if err := a.applyDM(autoDM, assPath, cnt, "", anchor.SourceURL, anchor.APIKey, derivedID, anchor.Manual, 0); err != nil {
+								a.setDMStatus(autoDM, "empty")
+							}
 							return
 						}
 					}
@@ -2107,12 +2194,13 @@ func (a *App) playEpisode(seq uint64, sourceID, itemID, episodeID, presetID stri
 						assPath, cnt, matchedEpID, err := cli.FetchToASSFileWithID(ctx, query, dmDir, dmOpts)
 						cancel()
 						if err == nil && assPath != "" && cnt > 0 {
-							recordMatched(src.URL, src.APIKey, matchedEpID, false)
-							_ = a.player.AttachDanmakuASSForEpisode(epIDCopy, assPath, cnt, true)
+							if err := a.applyDM(autoDM, assPath, cnt, "", src.URL, src.APIKey, matchedEpID, false, 0); err != nil {
+								a.setDMStatus(autoDM, "empty")
+							}
 							return
 						}
 					}
-					a.player.SetDanmakuStatus(epIDCopy, "empty")
+					a.setDMStatus(autoDM, "empty")
 				}()
 			}
 		}
@@ -2137,13 +2225,18 @@ func danmakuAnchorKey(sourceID, itemID string, season int) string {
 }
 
 func (a *App) saveDanmakuAnchor(sourceID, itemID string, anchor danmakuAnchor) {
+	a.dmMu.Lock()
+	defer a.dmMu.Unlock()
+	a.saveAnchorLocked(sourceID, itemID, anchor)
+}
+
+// saveAnchorLocked 和挂载状态一起更新锚点，防止迟到的自动匹配覆盖手动结果。
+func (a *App) saveAnchorLocked(sourceID, itemID string, anchor danmakuAnchor) {
 	if strings.TrimSpace(sourceID) == "" || strings.TrimSpace(itemID) == "" ||
 		strings.TrimSpace(anchor.SourceURL) == "" || anchor.EpisodeID <= 0 {
 		return
 	}
 	key := danmakuAnchorKey(sourceID, itemID, anchor.Season)
-	a.dmMu.Lock()
-	defer a.dmMu.Unlock()
 	if a.dmAnchors == nil {
 		a.dmAnchors = make(map[string]danmakuAnchor)
 	}
@@ -2533,8 +2626,50 @@ func (a *App) PlayerLoadLocalSubtitle() (string, error) {
 	return filepath.Base(picked[0]), nil
 }
 
+// danmakuRequest 同时区分播放实例和同一集内的多次手动操作。
+type danmakuRequest struct {
+	token <-chan struct{}
+	seq   uint64
+}
+
+// beginDM 手动请求优先，先使旧请求失效再执行网络或文件操作。
+func (a *App) beginDM() danmakuRequest {
+	a.dmMu.Lock()
+	defer a.dmMu.Unlock()
+	a.dmRequest.seq++
+	return a.dmRequest
+}
+
+// setDMStatus 过期任务不能更新加载提示。
+func (a *App) setDMStatus(req danmakuRequest, status string) {
+	a.dmMu.Lock()
+	defer a.dmMu.Unlock()
+	if req == a.dmRequest {
+		a.player.SetDanmakuStatus(req.token, status)
+	}
+}
+
+// applyDM 在同一个临界区校验请求、挂载轨道并记录来源；网络请求在锁外完成。
+func (a *App) applyDM(req danmakuRequest, path string, count int, xml, src, key string, id int64, manual bool, offset float64) error {
+	a.dmMu.Lock()
+	defer a.dmMu.Unlock()
+	if req != a.dmRequest || req.token == nil {
+		return context.Canceled
+	}
+	if err := a.player.AttachDanmakuASSForEpisode(req.token, path, count, true); err != nil {
+		return err
+	}
+	a.curDmXML, a.curDmAPIURL, a.curDmAPIKey, a.curDmAPIEp, a.curDmOffset = xml, src, key, id, offset
+	if id > 0 {
+		a.saveAnchorLocked(a.curDmSourceID, a.curDmItemID, danmakuAnchor{SourceURL: src, APIKey: key, EpisodeID: id, Season: a.curDmSeason, Episode: a.curDmEpisode, EpIndex: a.curDmEpIndex, Manual: manual})
+	}
+	return nil
+}
+
 // PlayerLoadLocalDanmaku 弹出文件选择器临时挂载本地 XML 弹幕文件并立即叠加显示。
 func (a *App) PlayerLoadLocalDanmaku() (int, error) {
+	req := a.beginDM()
+	defer a.setDMStatus(req, "empty")
 	picked, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 		Title:     "选择本地 XML 弹幕文件",
 		Directory: false,
@@ -2549,15 +2684,7 @@ func (a *App) PlayerLoadLocalDanmaku() (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	st := a.player.GetPlaybackState()
-	a.dmMu.Lock()
-	a.curDmEpID = st.EpisodeID
-	a.curDmXML = picked[0]
-	a.curDmAPIURL = ""
-	a.curDmAPIEp = 0
-	a.curDmOffset = 0
-	a.dmMu.Unlock()
-	if err := a.player.AttachDanmakuASSForEpisode(st.EpisodeID, assPath, cnt, true); err != nil {
+	if err := a.applyDM(req, assPath, cnt, picked[0], "", "", 0, false, 0); err != nil {
 		return 0, err
 	}
 	return cnt, nil
@@ -2589,6 +2716,8 @@ func (a *App) PlayerSearchDanmaku(keyword string) ([]model.DanmakuSearchEpisode,
 
 // PlayerApplyRemoteDanmaku 手动选中指定在线弹幕分集并立即加载叠加。
 func (a *App) PlayerApplyRemoteDanmaku(sourceURL, apiKey string, episodeID int64) (int, error) {
+	req := a.beginDM()
+	defer a.setDMStatus(req, "empty")
 	cfg, _ := a.GetSettings()
 	dmDir := filepath.Join(a.paths.CacheDir, "danmaku")
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
@@ -2598,37 +2727,7 @@ func (a *App) PlayerApplyRemoteDanmaku(sourceURL, apiKey string, episodeID int64
 	if err != nil {
 		return 0, err
 	}
-	st := a.player.GetPlaybackState()
-	a.dmMu.Lock()
-	a.curDmEpID = st.EpisodeID
-	a.curDmXML = ""
-	a.curDmAPIURL = sourceURL
-	a.curDmAPIKey = apiKey
-	a.curDmAPIEp = episodeID
-	a.curDmOffset = 0
-	srcID := a.curDmSourceID
-	itID := a.curDmItemID
-	season := a.curDmSeason
-	epNum := a.curDmEpisode
-	epIdx := a.curDmEpIndex
-	a.dmMu.Unlock()
-	if srcID == "" {
-		srcID = st.SourceID
-	}
-	if itID == "" {
-		itID = st.ItemID
-	}
-	// 记录用户手动选择的弹幕锚点，切到下一集或同季其他集时可直接基于 epid+delta 推导
-	a.saveDanmakuAnchor(srcID, itID, danmakuAnchor{
-		SourceURL: sourceURL,
-		APIKey:    apiKey,
-		EpisodeID: episodeID,
-		Season:    season,
-		Episode:   epNum,
-		EpIndex:   epIdx,
-		Manual:    true,
-	})
-	if err := a.player.AttachDanmakuASSForEpisode(st.EpisodeID, assPath, cnt, true); err != nil {
+	if err := a.applyDM(req, assPath, cnt, "", sourceURL, apiKey, episodeID, true, 0); err != nil {
 		return 0, err
 	}
 	return cnt, nil
@@ -2637,12 +2736,12 @@ func (a *App) PlayerApplyRemoteDanmaku(sourceURL, apiKey string, episodeID int64
 // PlayerSetDanmakuOffset 调整当前弹幕的时间轴偏移（秒）并重新挂载。
 func (a *App) PlayerSetDanmakuOffset(offsetSec float64) error {
 	a.dmMu.Lock()
-	epID := a.curDmEpID
+	a.dmRequest.seq++
+	req := a.dmRequest
 	xmlPath := a.curDmXML
 	apiURL := a.curDmAPIURL
 	apiKey := a.curDmAPIKey
 	apiEp := a.curDmAPIEp
-	a.curDmOffset = offsetSec
 	a.dmMu.Unlock()
 
 	cfg, _ := a.GetSettings()
@@ -2665,7 +2764,7 @@ func (a *App) PlayerSetDanmakuOffset(offsetSec float64) error {
 	if err != nil {
 		return err
 	}
-	return a.player.AttachDanmakuASSForEpisode(epID, assPath, cnt, true)
+	return a.applyDM(req, assPath, cnt, xmlPath, apiURL, apiKey, apiEp, false, offsetSec)
 }
 
 // PlayerToggleAlwaysOnTop 切换主窗口置顶状态并返回切换后的布尔值。
@@ -3511,16 +3610,12 @@ func (a *App) HandleOpenFiles(paths []string) {
 	}
 
 	if xmlPath != "" && a.player.GetPlaybackState().Active {
+		req := a.beginDM()
+		defer a.setDMStatus(req, "empty")
 		cfg, _ := a.GetSettings()
 		dmDir := filepath.Join(a.paths.CacheDir, "danmaku")
 		if assPath, cnt, err := danmaku.ConvertXMLToASSFile(xmlPath, dmDir, buildDanmakuOptions(cfg, 0)); err == nil && cnt > 0 {
-			a.dmMu.Lock()
-			epID := a.curDmEpID
-			a.curDmXML = xmlPath
-			a.curDmAPIURL = ""
-			a.curDmOffset = 0
-			a.dmMu.Unlock()
-			_ = a.player.AttachDanmakuASSForEpisode(epID, assPath, cnt, true)
+			_ = a.applyDM(req, assPath, cnt, xmlPath, "", "", 0, false, 0)
 		}
 	}
 }
@@ -3594,6 +3689,9 @@ func (a *App) PlayDirectURL(rawURL, title, subURL string, startSec float64, pres
 		Session: seq,
 		OnStarted: func() {
 			a.dmMu.Lock()
+			a.dmRequest = danmakuRequest{token: a.player.PlaybackToken()}
+			a.curDmSourceID, a.curDmItemID = "", ""
+			a.curDmSeason, a.curDmEpisode, a.curDmEpIndex = 0, 0, -1
 			a.curDmEpID = "direct"
 			a.curDmXML = ""
 			a.curDmAPIURL = ""

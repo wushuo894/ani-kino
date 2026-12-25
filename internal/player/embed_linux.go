@@ -14,14 +14,14 @@ import (
 
 // Linux 原生单窗口视频渲染层（零 cgo，纯 Go purego 调用 GTK3 GtkOverlay + GtkGLArea，同时兼容 X11 与 Wayland）。
 const (
-	linuxGLFBOBinding              uint32 = 0x8CA6
-	linuxMPVParamInvalid           int32  = 0
-	linuxMPVParamAPI               int32  = 1
-	linuxMPVParamGLInit            int32  = 2
-	linuxMPVParamGLFBO             int32  = 3
-	linuxMPVParamFlipY             int32  = 4
-	linuxMPVParamBlockForTarget    int32  = 12
-	linuxMPVRenderUpdateFrameFlag  uint64 = 1
+	linuxGLFBOBinding             uint32 = 0x8CA6
+	linuxMPVParamInvalid          int32  = 0
+	linuxMPVParamAPI              int32  = 1
+	linuxMPVParamGLInit           int32  = 2
+	linuxMPVParamGLFBO            int32  = 3
+	linuxMPVParamFlipY            int32  = 4
+	linuxMPVParamBlockForTarget   int32  = 12
+	linuxMPVRenderUpdateFrameFlag uint64 = 1
 )
 
 type linuxMPVRenderParam struct {
@@ -74,17 +74,17 @@ var (
 	glxGetProcAddressARB    func(name *byte) uintptr
 	linuxGLHandle           uintptr
 
-	linuxGLProcCb     uintptr
-	linuxMPVUpdateCb  uintptr
-	linuxRenderSigCb  uintptr
-	linuxIdleTrampCb  uintptr
-	linuxQueueIdleCb  uintptr
-	linuxMainMu       sync.Mutex
-	linuxMainTask     func()
-	linuxMainDoneCh   chan struct{}
-	linuxSurfMu       sync.RWMutex
-	linuxSurfaces     = map[uintptr]*embeddedSurface{}
-	linuxSurfIDGen    atomic.Uintptr
+	linuxGLProcCb    uintptr
+	linuxMPVUpdateCb uintptr
+	linuxRenderSigCb uintptr
+	linuxIdleTrampCb uintptr
+	linuxQueueIdleCb uintptr
+	linuxMainMu      sync.Mutex
+	linuxMainTask    func()
+	linuxMainDoneCh  chan struct{}
+	linuxSurfMu      sync.RWMutex
+	linuxSurfaces    = map[uintptr]*embeddedSurface{}
+	linuxSurfIDGen   atomic.Uintptr
 )
 
 type embeddedSurface struct {
@@ -168,7 +168,7 @@ func initLinuxGTKRuntime() error {
 		purego.RegisterLibFunc(&gtkWidgetGetAllocHeight, gtkLib, "gtk_widget_get_allocated_height")
 		purego.RegisterLibFunc(&gtkWidgetGetScaleFactor, gtkLib, "gtk_widget_get_scale_factor")
 
-		linuxGLProcCb = purego.NewCallback(func(_ uintptr, namePtr uintptr) uintptr {
+		linuxGLProcCb = purego.NewCallback(func(_ uintptr, namePtr *byte) uintptr {
 			name := goStringFromPtr(namePtr)
 			if name == "" {
 				return 0

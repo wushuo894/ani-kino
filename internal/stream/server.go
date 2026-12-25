@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -172,38 +173,71 @@ func (s *Server) RemoteImageURL(sourceID, rawURL string) string {
 	return fmt.Sprintf("%s/stream/remote-image?src=%s&u=%s", s.baseURL, url.QueryEscape(sourceID), url.QueryEscape(encoded))
 }
 
-// CacheStats 返回本地图片缓存文件数与总字节大小。
-func (s *Server) CacheStats() (int, int64) {
-	entries, err := os.ReadDir(s.cacheDir)
-	if err != nil {
-		return 0, 0
+// isTMDBImage 只允许读取专用缓存目录下的普通图片，拒绝链接和子目录。
+func (s *Server) isTMDBImage(path string) bool {
+	dir := filepath.Join(s.cacheDir, "tmdb")
+	if s.cacheDir == "" || filepath.Dir(path) != dir {
+		return false
 	}
-	var count int
-	var total int64
-	for _, e := range entries {
-		if e.IsDir() {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".jpg", ".jpeg", ".png", ".webp", ".avif":
+	default:
+		return false
+	}
+	parent, err := os.Lstat(dir)
+	if err != nil || !parent.IsDir() {
+		return false
+	}
+	info, err := os.Lstat(path)
+	return err == nil && info.Mode().IsRegular()
+}
+
+// visitImages 仅遍历图片和 TMDB 缓存，避免影响弹幕等其他子目录。
+func (s *Server) visitImages(visit func(string, os.FileInfo) error) error {
+	var errs []error
+	for _, dir := range []string{s.cacheDir, filepath.Join(s.cacheDir, "tmdb")} {
+		info, err := os.Lstat(dir)
+		if os.IsNotExist(err) {
 			continue
 		}
-		if info, err := e.Info(); err == nil {
-			count++
-			total += info.Size()
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() {
+			continue
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return err
+		}
+		for _, e := range entries {
+			path := filepath.Join(dir, e.Name())
+			if dir != s.cacheDir && !s.isTMDBImage(path) {
+				continue
+			}
+			fi, err := e.Info()
+			if err != nil || !fi.Mode().IsRegular() {
+				continue
+			}
+			if err := visit(path, fi); err != nil && !os.IsNotExist(err) {
+				errs = append(errs, err)
+			}
 		}
 	}
+	return errors.Join(errs...)
+}
+
+// CacheStats 统计本机所有图片缓存。
+func (s *Server) CacheStats() (int, int64) {
+	var count int
+	var total int64
+	_ = s.visitImages(func(_ string, fi os.FileInfo) error { count++; total += fi.Size(); return nil })
 	return count, total
 }
 
-// ClearCache 清空本地图片缓存目录。
+// ClearCache 按照与统计相同的范围清理图片。
 func (s *Server) ClearCache() error {
-	entries, err := os.ReadDir(s.cacheDir)
-	if err != nil {
-		return err
-	}
-	for _, e := range entries {
-		if !e.IsDir() {
-			_ = os.Remove(filepath.Join(s.cacheDir, e.Name()))
-		}
-	}
-	return nil
+	return s.visitImages(func(path string, _ os.FileInfo) error { return os.Remove(path) })
 }
 
 func (s *Server) handleRemoteImage(w http.ResponseWriter, r *http.Request) {
@@ -310,6 +344,12 @@ func (s *Server) handleFile(w http.ResponseWriter, r *http.Request) {
 
 // isAllowedPath 校验请求路径是否位于已配置的本地播放源目录内，防止任意文件读取。
 func (s *Server) isAllowedPath(target string) bool {
+	if s.isTMDBImage(target) {
+		return true
+	}
+	if s.store == nil {
+		return false
+	}
 	sources, err := s.store.ListSources()
 	if err != nil {
 		return false

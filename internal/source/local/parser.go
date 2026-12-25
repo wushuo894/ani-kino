@@ -41,20 +41,20 @@ var (
 
 	// 文件名季集提取
 	reParseSxxExx = regexp.MustCompile(`(?i)(?:^|[\s._\-\[\(])S(\d{1,2})[\s._\-]?E(\d{1,3}(?:\.\d)?)(?:v\d)?(?:$|[\s._\-\]\)])`)
-	reNumXNum    = regexp.MustCompile(`(?i)(?:^|[\s._\-\[\(])(\d{1,2})x(\d{1,3})(?:$|[\s._\-\]\)])`)
-	reEPOnly     = regexp.MustCompile(`(?i)(?:^|[\s._\-\[\(])(?:EP|E)[\s._\-]?(\d{1,3}(?:\.\d)?)(?:v\d)?(?:$|[\s._\-\]\)])`)
-	reCNSeason   = regexp.MustCompile(`第\s*(\d{1,2})\s*季`)
-	reCNEpisode  = regexp.MustCompile(`第\s*(\d{1,3}(?:\.\d)?)\s*[集话話回]`)
-	reBracketEp  = regexp.MustCompile(`[\[\(【](\d{1,3}(?:\.\d)?)(?:v\d)?[\]\)】]`)
-	reDashEp     = regexp.MustCompile(`\s-\s*(\d{1,3}(?:\.\d)?)(?:v\d)?(?:$|[\s.\[\(])`)
-	reSpecialTag = regexp.MustCompile(`(?i)(?:^|[\s._\-\[\(])(?:sp|ova|oad|ncop|nced|pv|cm|menu|special|特典|番外)\d*(?:$|[\s._\-\]\)])`)
+	reNumXNum     = regexp.MustCompile(`(?i)(?:^|[\s._\-\[\(])(\d{1,2})x(\d{1,3})(?:$|[\s._\-\]\)])`)
+	reEPOnly      = regexp.MustCompile(`(?i)(?:^|[\s._\-\[\(])(?:EP|E)[\s._\-]?(\d{1,3}(?:\.\d)?)(?:v\d)?(?:$|[\s._\-\]\)])`)
+	reCNSeason    = regexp.MustCompile(`第\s*(\d{1,2})\s*季`)
+	reCNEpisode   = regexp.MustCompile(`第\s*(\d{1,3}(?:\.\d)?)\s*[集话話回]`)
+	reBracketEp   = regexp.MustCompile(`[\[\(【](\d{1,3}(?:\.\d)?)(?:v\d)?[\]\)】]`)
+	reDashEp      = regexp.MustCompile(`\s-\s*(\d{1,3}(?:\.\d)?)(?:v\d)?(?:$|[\s.\[\(])`)
+	reSpecialTag  = regexp.MustCompile(`(?i)(?:^|[\s._\-\[\(])(?:sp|ova|oad|ncop|nced|pv|cm|menu|special|特典|番外)\d*(?:$|[\s._\-\]\)])`)
 
 	// 字幕组前缀（方括号/中文方括号包裹在最开头）
 	reLeadingGroup = regexp.MustCompile(`^(?:\[[^\]]{1,48}\]|【[^】]{1,48}】)[\s._\-]*`)
 	// 末尾或中间常见编码/分辨率/音轨/来源/字幕标签（从第一个技术词开始截断）
-	reTechCutoff = regexp.MustCompile(`(?i)(?:^|[\s._\-\[\(])(?:2160p|1080p|1080i|720p|480p|4k|uhd|hdr10\+?|hdr|dovi|dv|remux|bluray|bdrip|bdmv|webrip|web-dl|webdl|hdtv|dvdrip|x264|x265|h\.?264|h\.?265|hevc|avc|av1|10bit|8bit|hi10p|flac|aac|ac3|eac3|ddp|dts|truehd|atmos|chs|cht|jpsc|jptc|scjp|tcjp|gb|big5|简日|繁日|简中|繁中|双语|双字|内封|内嵌|外挂)(?:$|[\s._\-\]\)])`)
-	reTrailingBr = regexp.MustCompile(`[\[\(【][^\]\)】]*[\]\)】]\s*$`)
-	rePureYear   = regexp.MustCompile(`^(?:19|20)\d{2}$`)
+	reTechCutoff  = regexp.MustCompile(`(?i)(?:^|[\s._\-\[\(])(?:2160p|1080p|1080i|720p|480p|4k|uhd|hdr10\+?|hdr|dovi|dv|remux|bluray|bdrip|bdmv|webrip|web-dl|webdl|hdtv|dvdrip|x264|x265|h\.?264|h\.?265|hevc|avc|av1|10bit|8bit|hi10p|flac|aac|ac3|eac3|ddp|dts|truehd|atmos|chs|cht|jpsc|jptc|scjp|tcjp|gb|big5|简日|繁日|简中|繁中|双语|双字|内封|内嵌|外挂)(?:$|[\s._\-\]\)])`)
+	reTrailingBr  = regexp.MustCompile(`[\[\(【][^\]\)】]*[\]\)】]\s*$`)
+	rePureYear    = regexp.MustCompile(`^(?:19|20)\d{2}$`)
 	reSingleAlpha = regexp.MustCompile(`^[A-Za-z0-9#]$`)
 )
 
@@ -447,7 +447,7 @@ func parseUnscrapedDir(sourceID, dirPath string) (
 
 	// 情况 A：包含季子目录（如 X/某番 (2026)/Season 1/...）→ 整个 dirPath 为剧集根目录
 	if len(seasonSubDirs) > 0 {
-		itemID := hashID(sourceID, "series", dirPath)
+		itemID := hashID(sourceID, dirPath)
 		eps := make([]model.EpisodeItem, 0)
 		var latestMod int64
 		walkErr := filepath.WalkDir(dirPath, func(p string, d fs.DirEntry, wErr error) error {
@@ -529,7 +529,7 @@ func parseUnscrapedDir(sourceID, dirPath string) (
 	isSeriesByFiles := (len(directVideos) >= 2 && seasonEpHits >= 2) ||
 		(len(directVideos) == 1 && ParseMediaName(strings.TrimSuffix(videoNames[0], filepath.Ext(videoNames[0]))).HasSeasonEp)
 	if isSeriesByFiles {
-		itemID := hashID(sourceID, "series", dirPath)
+		itemID := hashID(sourceID, dirPath)
 		eps := make([]model.EpisodeItem, 0, len(directVideos))
 		var latestMod int64
 		for _, v := range directVideos {
@@ -606,7 +606,10 @@ func parseUnscrapedDir(sourceID, dirPath string) (
 		if IsGroupingDirName(dirName) {
 			idAnchor = filepath.Join(dirPath, directVideos[0].Name())
 		}
-		itemID := hashID(sourceID, "movie", idAnchor)
+		itemID := hashID(sourceID, dirPath)
+		if idAnchor != dirPath {
+			itemID = hashID(sourceID, "movie", idAnchor)
+		}
 		eps := make([]model.EpisodeItem, 0, len(directVideos))
 		var latestMod int64
 		for _, v := range directVideos {

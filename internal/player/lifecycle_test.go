@@ -46,7 +46,7 @@ func TestFinishBeforeNextPlayback(t *testing.T) {
 	m := &Manager{activeDone: done, activeCtx: 1}
 	api := &libmpvAPI{
 		waitEvent:         func(uintptr, float64) *mpvEvent { return &mpvEvent{EventID: mpvEventShutdown} },
-		getPropertyString: func(uintptr, string) uintptr { return 0 },
+		getPropertyString: func(uintptr, string) *byte { return nil },
 		terminateDestroy:  func(uintptr) {},
 	}
 	m.runEventLoop(api, 1, nil, false, done, PlayRequest{OnFinished: func(float64, float64, bool) {

@@ -417,6 +417,60 @@ func (c *Client) SetPlayed(ctx context.Context, src model.MediaSource, ratingKey
 	return c.doRequest(ctx, httpClient, src, http.MethodGet, reqPath)
 }
 
+// HistoryTargets 分页收集原始单集标识，先读取再删除，避免列表收缩导致跳页。
+func (c *Client) HistoryTargets(ctx context.Context, src model.MediaSource) ([]string, error) {
+	paths := []string{"/library/onDeck?", "/status/sessions/history/all?sort=viewedAt:desc&"}
+	client := BuildHTTPClient(src)
+	const limit = 100
+	seen := map[string]bool{}
+	var ids []string
+	for _, prefix := range paths {
+		previous := ""
+		for start := 0; ; {
+			var page struct {
+				MediaContainer struct {
+					Metadata  []plexMetadata
+					TotalSize int
+				}
+			}
+			path := fmt.Sprintf("%sX-Plex-Container-Start=%d&X-Plex-Container-Size=%d", prefix, start, limit)
+			if err := c.getJSON(ctx, client, src, path, &page); err != nil {
+				return nil, err
+			}
+			items, total := page.MediaContainer.Metadata, page.MediaContainer.TotalSize
+			if len(items) == 0 {
+				if start < total {
+					return nil, errors.New("服务端未返回完整观看记录")
+				}
+				break
+			}
+			var keys []string
+			for _, it := range items {
+				id := it.RatingKey
+				if id == "" {
+					return nil, errors.New("观看记录缺少媒体标识")
+				}
+				keys = append(keys, id)
+				if !seen[id] {
+					seen[id] = true
+					ids = append(ids, id)
+				}
+			}
+			start += len(items)
+			if total > 0 && start >= total || total == 0 && len(items) < limit {
+				break
+			}
+			// 服务端忽略分页参数时停止，不能把不完整列表报告为成功。
+			signature := strings.Join(keys, "\x00")
+			if signature == previous {
+				return nil, errors.New("服务端返回重复的观看记录分页")
+			}
+			previous = signature
+		}
+	}
+	return ids, nil
+}
+
 // ClearWatchRecord 清除 Plex 服务端单条条目的续播进度与已看状态。
 func (c *Client) ClearWatchRecord(ctx context.Context, src model.MediaSource, ratingKey string) error {
 	httpClient := BuildHTTPClient(src)
@@ -425,8 +479,8 @@ func (c *Client) ClearWatchRecord(ctx context.Context, src model.MediaSource, ra
 		return errors.New("无效的 Plex ratingKey")
 	}
 	progressPath := fmt.Sprintf("/:/progress?identifier=com.plexapp.plugins.library&key=%s&time=0&state=stopped", url.QueryEscape(realKey))
-	_ = c.doRequest(ctx, httpClient, src, http.MethodGet, progressPath)
-	return c.SetPlayed(ctx, src, realKey, false)
+	progressErr := c.doRequest(ctx, httpClient, src, http.MethodGet, progressPath)
+	return errors.Join(progressErr, c.SetPlayed(ctx, src, realKey, false))
 }
 
 // ReportPlaying 播放过程中只更新进度，不发送停止状态。
@@ -554,14 +608,14 @@ type plexPart struct {
 }
 
 type plexStream struct {
-	ID              int64  `json:"id"`
-	StreamType      int    `json:"streamType"` // 1=video, 2=audio, 3=subtitle
-	Language        string `json:"language"`
-	LanguageCode    string `json:"languageCode"`
-	DisplayTitle    string `json:"displayTitle"`
-	Codec           string `json:"codec"`
-	Key             string `json:"key"`
-	Selected        bool   `json:"selected"`
+	ID           int64  `json:"id"`
+	StreamType   int    `json:"streamType"` // 1=video, 2=audio, 3=subtitle
+	Language     string `json:"language"`
+	LanguageCode string `json:"languageCode"`
+	DisplayTitle string `json:"displayTitle"`
+	Codec        string `json:"codec"`
+	Key          string `json:"key"`
+	Selected     bool   `json:"selected"`
 }
 
 func (c *Client) convertMediaItem(src model.MediaSource, m plexMetadata) model.MediaItem {

@@ -296,9 +296,9 @@ func (c *Client) FetchEpisodeMarkers(ctx context.Context, src model.MediaSource,
 
 	// 2. 兜底尝试 Intro Skipper 插件接口 (/Episode/{id}/IntroTimestamps)
 	var introResp struct {
-		Valid       bool    `json:"Valid"`
-		IntroStart  float64 `json:"IntroStart"`
-		IntroEnd    float64 `json:"IntroEnd"`
+		Valid      bool    `json:"Valid"`
+		IntroStart float64 `json:"IntroStart"`
+		IntroEnd   float64 `json:"IntroEnd"`
 	}
 	if err := c.getJSON(ctx, httpClient, src, fmt.Sprintf("/Episode/%s/IntroTimestamps", url.PathEscape(episodeID)), &introResp); err == nil && introResp.Valid && introResp.IntroEnd > introResp.IntroStart {
 		return []model.EpisodeMarker{
@@ -687,6 +687,62 @@ func (c *Client) SetFavorite(ctx context.Context, src model.MediaSource, targetI
 	return c.doRequest(ctx, BuildHTTPClient(src), src, method, reqPath)
 }
 
+// HistoryTargets 分页收集原始单集标识，先读取再删除，避免列表收缩导致跳页。
+func (c *Client) HistoryTargets(ctx context.Context, src model.MediaSource) ([]string, error) {
+	if err := c.ensureReady(ctx, &src); err != nil {
+		return nil, err
+	}
+	base := "/Users/" + url.PathEscape(src.UserID) + "/Items"
+	paths := []string{base + "/Resume?Recursive=true&MediaTypes=Video&", base + "?Recursive=true&Filters=IsPlayed&IncludeItemTypes=Episode,Movie&SortBy=DatePlayed&SortOrder=Descending&"}
+	client := BuildHTTPClient(src)
+	const limit = 100
+	seen := map[string]bool{}
+	var ids []string
+	for _, prefix := range paths {
+		previous := ""
+		for start := 0; ; {
+			var page struct {
+				Items            []embyItem
+				TotalRecordCount int
+			}
+			path := fmt.Sprintf("%sStartIndex=%d&Limit=%d", prefix, start, limit)
+			if err := c.getJSON(ctx, client, src, path, &page); err != nil {
+				return nil, err
+			}
+			items, total := page.Items, page.TotalRecordCount
+			if len(items) == 0 {
+				if start < total {
+					return nil, errors.New("服务端未返回完整观看记录")
+				}
+				break
+			}
+			var keys []string
+			for _, it := range items {
+				id := it.ID
+				if id == "" {
+					return nil, errors.New("观看记录缺少媒体标识")
+				}
+				keys = append(keys, id)
+				if !seen[id] {
+					seen[id] = true
+					ids = append(ids, id)
+				}
+			}
+			start += len(items)
+			if total > 0 && start >= total || total == 0 && len(items) < limit {
+				break
+			}
+			// 服务端忽略分页参数时停止，不能把不完整列表报告为成功。
+			signature := strings.Join(keys, "\x00")
+			if signature == previous {
+				return nil, errors.New("服务端返回重复的观看记录分页")
+			}
+			previous = signature
+		}
+	}
+	return ids, nil
+}
+
 // ClearWatchRecord 清除 Emby / Jellyfin 服务端单条条目的已看状态与播放进度。
 func (c *Client) ClearWatchRecord(ctx context.Context, src model.MediaSource, targetItemID string) error {
 	if err := c.ensureReady(ctx, &src); err != nil {
@@ -699,13 +755,13 @@ func (c *Client) ClearWatchRecord(ctx context.Context, src model.MediaSource, ta
 	httpClient := BuildHTTPClient(src)
 	// 先通过 UserData 重置进度与已看，再用 DELETE /PlayedItems 双重确保移出续播与历史
 	userDataPath := fmt.Sprintf("/Users/%s/Items/%s/UserData", url.PathEscape(src.UserID), url.PathEscape(realID))
-	_ = c.postJSON(ctx, httpClient, src, userDataPath, map[string]any{
+	progressErr := c.postJSON(ctx, httpClient, src, userDataPath, map[string]any{
 		"PlaybackPositionTicks": 0,
 		"Played":                false,
 		"PlayCount":             0,
 	})
 	playedPath := fmt.Sprintf("/Users/%s/PlayedItems/%s", url.PathEscape(src.UserID), url.PathEscape(realID))
-	return c.doRequest(ctx, httpClient, src, http.MethodDelete, playedPath)
+	return errors.Join(progressErr, c.doRequest(ctx, httpClient, src, http.MethodDelete, playedPath))
 }
 
 // ReportPlaybackProgress 播放过程中定期向 Emby / Jellyfin 上报当前播放进度，避免闪退丢失进度。

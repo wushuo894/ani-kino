@@ -109,29 +109,35 @@ function handleRemove(rec: ContinueWatchingItem) {
   void doRemove(rec)
 }
 
+// 确认时冻结播放源范围，避免根据最近 50 条记录猜测是否涉及远端。
 function confirmClearAll() {
-  const hasRemote = props.activeSourceId
-    ? isRemoteSourceType(currentSource.value?.type)
-    : props.records.some((r) => isRemoteSourceType(r.item.sourceType))
-  const scopeName = currentSource.value?.name ? `「${currentSource.value.name}」` : '全部播放源'
+  const sourceId = props.activeSourceId || ''
+  const remote = (props.sources || []).filter(s =>
+    isRemoteSourceType(s.type) && (!sourceId || sourceId === s.id),
+  )
+  const remoteIds = remote.map(s => s.id)
+  const local = !sourceId || !remote.length
+  const scope = currentSource.value?.name || '全部播放源'
   dialog.warning({
     title: '清空观看记录',
-    content: hasRemote
-      ? `确定清空${scopeName}的观看记录？此操作将同步清除对应服务端（Emby / Jellyfin / Plex）的观看记录与续播进度。`
-      : `确定清空${scopeName}的本机观看记录？`,
+    content: remote.length
+      ? `将重置「${remote.map(s => s.name).join('、')}」服务端全部观看进度和已看状态（包括列表以外的分集）${local ? '，同时清空本机观看记录' : ''}。服务器可能仍保留播放日志。确定继续？`
+      : `确定清空「${scope}」的本机观看记录？`,
     positiveText: '清空',
     negativeText: '取消',
-    onPositiveClick: () => handleClearAll(),
+    onPositiveClick: () => handleClearAll(sourceId, remoteIds),
   })
 }
 
-async function handleClearAll() {
+// 部分失败也刷新列表，展示服务端已执行的操作。
+async function handleClearAll(sourceId: string, remoteIds: string[]) {
   try {
-    await App.clearWatchHistory(props.activeSourceId || '')
-    message.success('已清空观看记录')
-    emit('updated')
+    await App.clearWatchHistory(sourceId, remoteIds)
+    message.success(remoteIds.length ? '已重置观看进度和已看状态' : '已清空本机观看记录')
   } catch (err: any) {
     message.error(err?.message || '清空记录失败')
+  } finally {
+    emit('updated')
   }
 }
 </script>

@@ -18,9 +18,9 @@ import (
 )
 
 const (
-	prefetchChunkSize   int64 = 2 << 20 // 2 MiB 每分片
-	prefetchMaxChunks         = 24      // 单流滑窗最多缓存 24 片（48 MiB）
-	maxProxySessions          = 4       // 最多保留 4 个并发代理会话（当前集 + 预热下一集）
+	prefetchChunkSize int64 = 2 << 20 // 2 MiB 每分片
+	prefetchMaxChunks       = 24      // 单流滑窗最多缓存 24 片（48 MiB）
+	maxProxySessions        = 4       // 最多保留 4 个并发代理会话（当前集 + 预热下一集）
 )
 
 type cachedChunk struct {
@@ -45,8 +45,8 @@ type rangeProxySession struct {
 	client      *http.Client
 	lastAccess  int64
 
-	probeOnce sync.Once
-	probeErr  error
+	probeMu sync.Mutex
+	probed  bool
 
 	mu       sync.Mutex
 	chunks   map[int64]*cachedChunk
@@ -150,7 +150,9 @@ func (s *Server) handleProxyRange(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	s.proxyMu.Lock()
 	sess.lastAccess = time.Now().UnixNano()
+	s.proxyMu.Unlock()
 
 	if err := sess.ensureProbed(r.Context()); err != nil {
 		http.Error(w, "upstream probe failed", http.StatusBadGateway)
@@ -170,6 +172,13 @@ func (s *Server) handleProxyRange(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 首片成功后才发送响应头，防止错误被伪装成成功的空响应。
+	if r.Method != http.MethodHead {
+		if _, err := sess.getChunk(r.Context(), start/prefetchChunkSize); err != nil {
+			http.Error(w, "upstream range failed", http.StatusBadGateway)
+			return
+		}
+	}
 	ct := sess.contentType
 	if ct == "" {
 		ct = "application/octet-stream"
@@ -218,48 +227,45 @@ func (s *Server) handleProxyRange(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// ensureProbed 只复用成功结果。取消、超时或临时 HTTP 错误允许后续请求重新探测。
 func (sess *rangeProxySession) ensureProbed(ctx context.Context) error {
-	sess.probeOnce.Do(func() {
-		// 使用 bytes=0-0 探测远端大小、Content-Type 与最终 302 CDN 地址（比 HEAD 兼容性更高）
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, sess.rawURL, nil)
-		if err != nil {
-			sess.probeErr = err
-			return
-		}
-		req.Header.Set("User-Agent", model.UserAgent())
-		req.Header.Set("Range", "bytes=0-0")
-		resp, err := sess.client.Do(req)
-		if err != nil {
-			sess.probeErr = err
-			return
-		}
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-		_ = resp.Body.Close()
-
-		if resp.StatusCode >= 400 {
-			sess.probeErr = fmt.Errorf("HTTP %d", resp.StatusCode)
-			return
-		}
-		if resp.Request != nil && resp.Request.URL != nil {
-			sess.resolvedURL = resp.Request.URL.String()
-		} else {
-			sess.resolvedURL = sess.rawURL
-		}
-		sess.contentType = resp.Header.Get("Content-Type")
-
-		if resp.StatusCode == http.StatusPartialContent {
-			if total := parseContentRangeTotal(resp.Header.Get("Content-Range")); total > 0 {
-				sess.size = total
-				sess.rangeOK = true
-				return
-			}
-		}
-		if resp.ContentLength > 0 && strings.Contains(strings.ToLower(resp.Header.Get("Accept-Ranges")), "bytes") {
-			sess.size = resp.ContentLength
+	sess.probeMu.Lock()
+	defer sess.probeMu.Unlock()
+	if sess.probed {
+		return nil
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, sess.rawURL, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("User-Agent", model.UserAgent())
+	req.Header.Set("Range", "bytes=0-0")
+	resp, err := sess.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
+		return fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	// 部分服务器声明支持 Range 却始终返回完整文件，只对实际返回正确区间的源开启预读。
+	if resp.StatusCode == http.StatusPartialContent {
+		header := resp.Header.Get("Content-Range")
+		total := parseContentRangeTotal(header)
+		if total > 0 && validContentRange(header, 0, 0, total) {
+			sess.size = total
 			sess.rangeOK = true
 		}
-	})
-	return sess.probeErr
+	}
+	sess.resolvedURL = resp.Request.URL.String()
+	sess.contentType = resp.Header.Get("Content-Type")
+	sess.probed = true
+	return nil
+}
+
+// validContentRange 同时验证区间和资源总长，避免不同版本的数据拼接。
+func validContentRange(header string, start, end, total int64) bool {
+	return strings.EqualFold(strings.TrimSpace(header), fmt.Sprintf("bytes %d-%d/%d", start, end, total))
 }
 
 func (sess *rangeProxySession) prefetchAhead(currentIdx int64) {
@@ -353,10 +359,18 @@ func (sess *rangeProxySession) fetchChunk(ctx context.Context, idx int64) ([]byt
 		return nil, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("chunk %d HTTP %d", idx, resp.StatusCode)
+	if resp.StatusCode != http.StatusPartialContent || !validContentRange(resp.Header.Get("Content-Range"), start, end, sess.size) {
+		return nil, fmt.Errorf("分片 %d 返回区间不匹配（HTTP %d）", idx, resp.StatusCode)
 	}
-	return io.ReadAll(io.LimitReader(resp.Body, prefetchChunkSize+1024))
+	size := end - start + 1
+	data, err := io.ReadAll(io.LimitReader(resp.Body, size+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) != size {
+		return nil, fmt.Errorf("分片 %d 长度不匹配", idx)
+	}
+	return data, nil
 }
 
 func (sess *rangeProxySession) evictIfNeededLocked() {
@@ -387,7 +401,16 @@ func (sess *rangeProxySession) passthrough(w http.ResponseWriter, r *http.Reques
 	if rng := r.Header.Get("Range"); rng != "" {
 		req.Header.Set("Range", rng)
 	}
-	resp, err := sess.client.Do(req)
+	// 透传长视频不能沿用分片的整体截止时间；保留响应头超时与下游取消。
+	client := *sess.client
+	client.Timeout = 0
+	if tr, ok := client.Transport.(*http.Transport); ok {
+		transport := tr.Clone()
+		transport.ResponseHeaderTimeout = 30 * time.Second
+		defer transport.CloseIdleConnections()
+		client.Transport = transport
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		http.Error(w, "upstream error", http.StatusBadGateway)
 		return

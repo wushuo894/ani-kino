@@ -310,6 +310,7 @@ type ScrapeTask struct {
 	HintIMDbID     string
 	EpisodeGroupID string // 可选：TMDB 剧集组 ID（用于按 DVD/篇章/绝对顺序匹配分季分集）
 	ForceType      string // 可选：movie | series（手动识别时强制指定）
+	SkipNFO        bool   // 多作品共享目录时禁止写入目录级元数据。
 	LockResult     bool   // 手动识别时置为 true，避免后续自动扫描覆盖
 }
 
@@ -438,8 +439,10 @@ func (c *Client) ScrapeOne(ctx context.Context, task ScrapeTask) ScrapeOutcome {
 		item.ScrapeStatus = "scraped"
 	}
 
-	if c.writeNFO && item.DirPath != "" {
-		_ = writeLocalNFO(item)
+	if c.writeNFO && !task.SkipNFO && item.DirPath != "" {
+		if err := writeLocalNFO(item); err != nil {
+			return ScrapeOutcome{Item: item, Episodes: eps, Err: fmt.Errorf("写入 NFO 失败：%w", err)}
+		}
 	}
 	return ScrapeOutcome{Item: item, Episodes: eps, Matched: true}
 }
@@ -863,16 +866,18 @@ type nfoExport struct {
 	Genres        []string `xml:"genre,omitempty"`
 }
 
+// writeLocalNFO 临时文件落盘成功后再替换旧元数据。
 func writeLocalNFO(item model.MediaItem) error {
 	info, err := os.Stat(item.DirPath)
-	if err != nil || !info.IsDir() {
-		return nil
+	if err != nil {
+		return err
 	}
-	fileName := "movie.nfo"
-	rootTag := "movie"
+	if !info.IsDir() {
+		return fmt.Errorf("%s 不是目录", item.DirPath)
+	}
+	fileName, rootTag := "movie.nfo", "movie"
 	if item.MediaType == "series" {
-		fileName = "tvshow.nfo"
-		rootTag = "tvshow"
+		fileName, rootTag = "tvshow.nfo", "tvshow"
 	}
 	doc := nfoExport{
 		XMLName:       xml.Name{Local: rootTag},
@@ -891,7 +896,20 @@ func writeLocalNFO(item model.MediaItem) error {
 		return err
 	}
 	content := append([]byte(xml.Header), raw...)
-	return os.WriteFile(filepath.Join(item.DirPath, fileName), content, 0o644)
+	tmp, err := os.CreateTemp(item.DirPath, ".anikino-*.tmp")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	_, err = tmp.Write(content)
+	closeErr := tmp.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(tmp.Name(), filepath.Join(item.DirPath, fileName))
 }
 
 func parseYearPrefix(date string) int {

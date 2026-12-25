@@ -36,6 +36,7 @@ var (
 
 // tvshowNFO 兼容 Kodi / Emby / ani-rss 写入的剧集主 NFO。
 type tvshowNFO struct {
+	TMDBID        string `xml:"tmdbid"`
 	Title         string `xml:"title"`
 	OriginalTitle string `xml:"originaltitle"`
 	Plot          string `xml:"plot"`
@@ -202,6 +203,9 @@ func ScanDirsWithOptions(sourceID string, rootDirs []string, opts ScanOptions, o
 					if onProgress != nil {
 						onProgress(res.Scanned, len(res.Items), totalEps, "正在扫描："+item.Title)
 					}
+					if IsGroupingDirName(name) {
+						return nil
+					}
 					return filepath.SkipDir
 				}
 			}
@@ -275,6 +279,7 @@ func parseSeriesDir(sourceID, dirPath, nfoPath string) (*model.MediaItem, []mode
 		MediaType:     model.MediaSeries,
 		Title:         title,
 		OriginalTitle: strings.TrimSpace(meta.OriginalTitle),
+		TMDBID:        parseInt(meta.TMDBID),
 		Plot:          strings.TrimSpace(meta.Plot),
 		Rating:        parseRating(meta),
 		Year:          parseInt(meta.Year),
@@ -396,6 +401,9 @@ func parseMovieDir(sourceID, dirPath string) (*model.MediaItem, []model.EpisodeI
 		title = filepath.Base(dirPath)
 	}
 	itemID := hashID(sourceID, dirPath)
+	if IsGroupingDirName(filepath.Base(dirPath)) {
+		itemID = hashID(sourceID, "movie", filepath.Join(dirPath, videos[0].Name()))
+	}
 	item := &model.MediaItem{
 		ID:            itemID,
 		SourceID:      sourceID,
@@ -403,6 +411,7 @@ func parseMovieDir(sourceID, dirPath string) (*model.MediaItem, []model.EpisodeI
 		MediaType:     model.MediaMovie,
 		Title:         title,
 		OriginalTitle: strings.TrimSpace(meta.OriginalTitle),
+		TMDBID:        parseInt(meta.TMDBID),
 		Plot:          strings.TrimSpace(meta.Plot),
 		Rating:        parseRating(meta),
 		Year:          parseInt(meta.Year),
@@ -807,3 +816,6 @@ func detectVersionLabel(fileName string) string {
 	}
 	return strings.Join(tags, " · ")
 }
+
+// EpisodeID 使用与扫描器相同的作品标识和视频路径生成单集标识。
+func EpisodeID(itemID, path string) string { return hashID(itemID, path) }

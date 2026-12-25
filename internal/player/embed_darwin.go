@@ -75,14 +75,14 @@ var (
 	darwinInitErr  error
 
 	// 系统库句柄与符号
-	openGLHandle        uintptr
-	mainQueueAddr       uintptr
-	dispatchSyncF       func(queue uintptr, ctx unsafe.Pointer, work uintptr)
-	cglLockContext      func(ctx uintptr) int32
-	cglUnlockCtx        func(ctx uintptr) int32
-	cglSetCurrentCtx    func(ctx uintptr) int32
-	cglFlushDrawable    func(ctx uintptr) int32
-	glGetIntegerv       func(pname uint32, data *int32)
+	openGLHandle     uintptr
+	mainQueueAddr    uintptr
+	dispatchSyncF    func(queue uintptr, ctx unsafe.Pointer, work uintptr)
+	cglLockContext   func(ctx uintptr) int32
+	cglUnlockCtx     func(ctx uintptr) int32
+	cglSetCurrentCtx func(ctx uintptr) int32
+	cglFlushDrawable func(ctx uintptr) int32
+	glGetIntegerv    func(pname uint32, data *int32)
 
 	// Objective-C 类与选择器
 	videoGLViewClass objc.Class
@@ -119,13 +119,13 @@ var (
 )
 
 type embeddedSurface struct {
-	id            uintptr
-	glView        objc.ID
-	cglCtx        uintptr
-	renderCtx     uintptr
-	setUpdateCbFn func(ctx uintptr, cb uintptr, cbCtx uintptr)
-	renderFn      func(ctx uintptr, params *mpvRenderParam) int32
-	freeFn        func(ctx uintptr)
+	id             uintptr
+	glView         objc.ID
+	cglCtx         uintptr
+	renderCtx      uintptr
+	setUpdateCbFn  func(ctx uintptr, cb uintptr, cbCtx uintptr)
+	renderFn       func(ctx uintptr, params *mpvRenderParam) int32
+	freeFn         func(ctx uintptr)
 	backingW       atomic.Int32
 	backingH       atomic.Int32
 	inLiveResize   atomic.Bool
@@ -184,7 +184,7 @@ func initDarwinRuntime() error {
 		selConvertBack = objc.RegisterName("convertRectToBacking:")
 		selIsMainThread = objc.RegisterName("isMainThread")
 
-		glProcCallback = purego.NewCallback(func(_ uintptr, namePtr uintptr) uintptr {
+		glProcCallback = purego.NewCallback(func(_ uintptr, namePtr *byte) uintptr {
 			name := goStringFromPtr(namePtr)
 			if name == "" || openGLHandle == 0 {
 				return 0

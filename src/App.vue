@@ -615,15 +615,15 @@ async function handleOpenShelf(shelf: MediaShelf, forceRefresh = false) {
   try {
     const full = await Backend.listShelfItems(shelf.sourceId, shelf.id)
     shelfCache.set(cacheKey, full)
-    if (activeShelf.value?.id === shelf.id) {
+    if (activeShelf.value?.id === shelf.id && activeShelf.value.sourceId === shelf.sourceId) {
       shelfItems.value = full
     }
   } catch {
-    if (activeShelf.value?.id === shelf.id) {
+    if (activeShelf.value?.id === shelf.id && activeShelf.value.sourceId === shelf.sourceId) {
       shelfItems.value = shelf.items || []
     }
   } finally {
-    if (activeShelf.value?.id === shelf.id) {
+    if (activeShelf.value?.id === shelf.id && activeShelf.value.sourceId === shelf.sourceId) {
       loadingItems.value = false
     }
   }
@@ -781,24 +781,24 @@ function handleSearchSubmit() {
 const baseBrowseItems = computed<MediaItem[]>(() => mergeWithRemoteSearch(items.value))
 const shelfBrowseItems = computed<MediaItem[]>(() => mergeWithRemoteSearch(shelfItems.value))
 
-watch(searchKeyword, (val) => {
-  if (!val.trim()) {
-    remoteSearchItems.value = []
-  }
-})
+// 切源与输入变化均使旧结果失效，包含 A → B → A 的快速切换。
+let searchGeneration = 0
+watch([searchKeyword, activeSourceId], () => {
+  searchGeneration++
+  remoteSearchItems.value = []
+}, { flush: 'sync' })
 
 watchDebounced(
-  searchKeyword,
-  async (val) => {
+  [searchKeyword, activeSourceId],
+  async ([val, sourceId]) => {
     const kw = val.trim()
     if (!kw) return
+    const generation = searchGeneration
     try {
-      const found = await Backend.searchRemoteItems(activeSourceId.value, kw)
-      if (searchKeyword.value.trim() === kw) {
-        remoteSearchItems.value = found || []
-      }
+      const found = await Backend.searchRemoteItems(sourceId, kw)
+      if (generation === searchGeneration) remoteSearchItems.value = found || []
     } catch {
-      // 忽略单次远端搜索错误，保留本地内存过滤结果
+      // 请求失败时仍可使用内存中的本地搜索结果。
     }
   },
   { debounce: 320 },
