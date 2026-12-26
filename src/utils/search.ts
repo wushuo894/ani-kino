@@ -26,6 +26,49 @@ function normalizeText(input: string): string {
 }
 
 const indexCache = new WeakMap<MediaItem, string>()
+const initialCache = new WeakMap<MediaItem, string>()
+const sortKeyCache = new WeakMap<MediaItem, string>()
+
+// 去除开头的空白与常见书名号/括号，便于准确提取标题有效首字
+const LEADING_PUNCT_RE = /^[\s《》【】\[\]()（）「」『』"'“”‘’·•\-—_]+/
+
+/** 提取媒体标题的拼音/英文首字母（A-Z，非字母/数字/假名归入 #） */
+export function getTitleInitial(item: MediaItem): string {
+  const cached = initialCache.get(item)
+  if (cached) return cached
+
+  const raw = (item.title || '').replace(LEADING_PUNCT_RE, '')
+  let initial = '#'
+  if (raw.length > 0) {
+    const ch = raw[0]
+    if (/^[a-zA-Z]$/.test(ch)) {
+      initial = ch.toUpperCase()
+    } else if (/[\u4e00-\u9fff\u3400-\u4dbf]/.test(ch)) {
+      const first = pinyin(normalizeText(ch), { pattern: 'first', toneType: 'none' }).trim()
+      if (first && /^[a-zA-Z]/.test(first[0])) {
+        initial = first[0].toUpperCase()
+      }
+    }
+  }
+  initialCache.set(item, initial)
+  return initial
+}
+
+/** 生成与首字母拼音检索严格一致的排序键（# 排最前，A-Z 按完整无声调拼音排序） */
+export function getTitleSortKey(item: MediaItem): string {
+  const cached = sortKeyCache.get(item)
+  if (cached) return cached
+
+  const initial = getTitleInitial(item)
+  const cleanTitle = (item.title || '').replace(LEADING_PUNCT_RE, '')
+  const py = pinyin(normalizeText(cleanTitle), { toneType: 'none', type: 'array' })
+    .join('')
+    .toLowerCase()
+  const prefix = initial === '#' ? '0' : `1${initial}`
+  const key = `${prefix}|${py}|${cleanTitle.toLowerCase()}`
+  sortKeyCache.set(item, key)
+  return key
+}
 
 function buildSearchIndex(item: MediaItem): string {
   const cached = indexCache.get(item)

@@ -32,7 +32,7 @@ export interface AppSettings {
   homeShowSchedule: boolean;
   /** 首页显示「我的媒体」 */
   homeShowMyMedia: boolean;
-  /** 我的媒体卡片封面样式（wall | fan | strips | coverflow | filmstrip | bento | polaroid | vinyl | mosaic | spotlight | ticket | minimal） */
+  /** 我的媒体卡片封面样式（wall | slant | fan | strips | coverflow | filmstrip | bento | polaroid | vinyl | mosaic | spotlight | ticket | minimal） */
   myMediaCoverStyle: string;
   /** 首页模块排序（continue | schedule | mymedia | shelves） */
   homeSectionOrder: string[];

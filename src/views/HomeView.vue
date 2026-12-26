@@ -46,7 +46,7 @@ import {
 import type { UIPreferences } from '../App.vue'
 import { applyMonetFromUrl } from '../composables/useMonetColor'
 import { useCopy } from '../composables/useCopy'
-import { matchMediaItem } from '../utils/search'
+import { getTitleInitial, getTitleSortKey, matchMediaItem } from '../utils/search'
 
 const props = defineProps<{
   items: MediaItem[]
@@ -84,6 +84,7 @@ function handlePageScroll() {
   if (props.visible === false) return
   if (pageScrollRef.value) {
     savedScrollTop.value = pageScrollRef.value.scrollTop
+    scheduleAlphaScrollSync()
   }
 }
 
@@ -863,7 +864,7 @@ const mediaTypeCards = computed(() => {
   ]
 })
 
-const filteredItems = computed(() => {
+const baseFilteredItems = computed(() => {
   let list = props.items
   if (props.mode === 'favorites' || (props.mode === 'library' && props.shelfSubTab === 'favorites')) {
     list = list.filter((it) => it.favorite)
@@ -896,7 +897,46 @@ const filteredItems = computed(() => {
   if (props.keyword.trim()) {
     list = list.filter((it) => matchMediaItem(it, props.keyword))
   }
+  return list
+})
 
+const effectiveGroupByCollection = computed(
+  () => groupByCollection.value || (props.mode === 'library' && props.shelfSubTab === 'collections'),
+)
+
+// 二级媒体库标题排序时的首字母拼音自动滚动定位（# + A-Z）
+const ALPHA_KEYS = ['#', ...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('')]
+const activeInitial = ref<string>('')
+const alphaToastLetter = ref<string>('')
+const highlightedInitial = ref<string>('')
+const alphaScrubbing = ref(false)
+let alphaToastTimer: ReturnType<typeof setTimeout> | null = null
+let alphaHighlightTimer: ReturnType<typeof setTimeout> | null = null
+let alphaScrollLockUntil = 0
+let alphaRafId = 0
+
+const showAlphaIndexRail = computed(
+  () =>
+    props.mode === 'library' &&
+    sortBy.value === 'title' &&
+    !effectiveGroupByCollection.value &&
+    baseFilteredItems.value.length > 0,
+)
+
+const alphaDisplayKeys = computed(() => (sortAsc.value ? ALPHA_KEYS : [...ALPHA_KEYS].reverse()))
+
+const initialCountMap = computed<Record<string, number>>(() => {
+  const counts: Record<string, number> = {}
+  if (!showAlphaIndexRail.value) return counts
+  for (const it of baseFilteredItems.value) {
+    const ch = getTitleInitial(it)
+    counts[ch] = (counts[ch] || 0) + 1
+  }
+  return counts
+})
+
+const filteredItems = computed(() => {
+  const list = baseFilteredItems.value
   const dir = sortAsc.value ? 1 : -1
   const key = sortBy.value
   const seed = randomSeed.value
@@ -926,14 +966,157 @@ const filteredItems = computed(() => {
         return (a.director || 'ZZZ').localeCompare(b.director || 'ZZZ', 'zh-CN') * dir
       case 'title':
       default:
-        return a.title.localeCompare(b.title, 'zh-CN') * dir
+        return getTitleSortKey(a).localeCompare(getTitleSortKey(b)) * dir
     }
   })
 })
 
-const effectiveGroupByCollection = computed(
-  () => groupByCollection.value || (props.mode === 'library' && props.shelfSubTab === 'collections'),
+// 记录每个首字母在当前排序列表中首次出现的作品 ID，用于精准定位滚动锚点
+const firstItemIdByInitial = computed<Record<string, string>>(() => {
+  const map: Record<string, string> = {}
+  if (!showAlphaIndexRail.value) return map
+  for (const it of filteredItems.value) {
+    const ch = getTitleInitial(it)
+    if (!map[ch]) {
+      map[ch] = it.id
+    }
+  }
+  return map
+})
+
+function itemAlphaAnchor(item: MediaItem): string | undefined {
+  if (!showAlphaIndexRail.value) return undefined
+  const ch = getTitleInitial(item)
+  return firstItemIdByInitial.value[ch] === item.id ? ch : undefined
+}
+
+function showAlphaToast(letter: string) {
+  alphaToastLetter.value = letter
+  highlightedInitial.value = letter
+  if (alphaToastTimer) clearTimeout(alphaToastTimer)
+  if (alphaHighlightTimer) clearTimeout(alphaHighlightTimer)
+  alphaToastTimer = setTimeout(() => {
+    if (!alphaScrubbing.value) {
+      alphaToastLetter.value = ''
+    }
+  }, 680)
+  alphaHighlightTimer = setTimeout(() => {
+    if (!alphaScrubbing.value) {
+      highlightedInitial.value = ''
+    }
+  }, 1800)
+}
+
+function isAlphaHighlighted(item: MediaItem): boolean {
+  return Boolean(showAlphaIndexRail.value && highlightedInitial.value && getTitleInitial(item) === highlightedInitial.value)
+}
+
+function isAlphaFirstHighlighted(item: MediaItem): boolean {
+  return Boolean(isAlphaHighlighted(item) && firstItemIdByInitial.value[highlightedInitial.value] === item.id)
+}
+
+function scrollToInitial(letter: string, instant = false) {
+  if (!initialCountMap.value[letter]) return
+  const container = pageScrollRef.value
+  if (!container) return
+  const escaped = letter === '#' ? '\\#' : letter
+  const target = container.querySelector<HTMLElement>(`[data-alpha-anchor="${escaped}"]`)
+  if (!target) return
+
+  const containerRect = container.getBoundingClientRect()
+  const targetRect = target.getBoundingClientRect()
+  const top = Math.max(0, container.scrollTop + (targetRect.top - containerRect.top) - 96)
+
+  activeInitial.value = letter
+  alphaScrollLockUntil = Date.now() + (instant ? 120 : 480)
+  showAlphaToast(letter)
+  container.scrollTo({ top, behavior: instant ? 'auto' : 'smooth' })
+}
+
+function syncActiveInitialFromScroll() {
+  if (!showAlphaIndexRail.value || Date.now() < alphaScrollLockUntil) return
+  const container = pageScrollRef.value
+  if (!container) return
+  const anchors = container.querySelectorAll<HTMLElement>('[data-alpha-anchor]')
+  if (!anchors.length) return
+
+  const containerTop = container.getBoundingClientRect().top
+  const threshold = containerTop + 136
+  let current = anchors[0].dataset.alphaAnchor || ''
+  for (const el of anchors) {
+    if (el.getBoundingClientRect().top <= threshold) {
+      current = el.dataset.alphaAnchor || current
+    } else {
+      break
+    }
+  }
+  if (current && activeInitial.value !== current) {
+    activeInitial.value = current
+  }
+}
+
+function scheduleAlphaScrollSync() {
+  if (!showAlphaIndexRail.value || alphaRafId) return
+  alphaRafId = requestAnimationFrame(() => {
+    alphaRafId = 0
+    syncActiveInitialFromScroll()
+  })
+}
+
+function pickLetterFromPoint(clientX: number, clientY: number): string {
+  const el = document.elementFromPoint(clientX, clientY) as HTMLElement | null
+  return el?.dataset?.alphaKey || ''
+}
+
+function handleAlphaPointerDown(e: PointerEvent) {
+  const letter = pickLetterFromPoint(e.clientX, e.clientY)
+  if (!letter || !initialCountMap.value[letter]) return
+  alphaScrubbing.value = true
+  ;(e.currentTarget as HTMLElement | null)?.setPointerCapture?.(e.pointerId)
+  scrollToInitial(letter, false)
+}
+
+function handleAlphaPointerMove(e: PointerEvent) {
+  if (!alphaScrubbing.value) return
+  const letter = pickLetterFromPoint(e.clientX, e.clientY)
+  if (letter && letter !== activeInitial.value && initialCountMap.value[letter]) {
+    scrollToInitial(letter, true)
+  }
+}
+
+function handleAlphaPointerEnd() {
+  if (!alphaScrubbing.value) return
+  alphaScrubbing.value = false
+  if (alphaToastTimer) clearTimeout(alphaToastTimer)
+  if (alphaHighlightTimer) clearTimeout(alphaHighlightTimer)
+  alphaToastTimer = setTimeout(() => {
+    alphaToastLetter.value = ''
+  }, 420)
+  alphaHighlightTimer = setTimeout(() => {
+    highlightedInitial.value = ''
+  }, 1600)
+}
+
+watch(
+  () => [showAlphaIndexRail.value, filteredItems.value.length, sortAsc.value, props.title] as const,
+  async ([vis]) => {
+    if (!vis) {
+      activeInitial.value = ''
+      alphaToastLetter.value = ''
+      highlightedInitial.value = ''
+      return
+    }
+    await nextTick()
+    syncActiveInitialFromScroll()
+  },
+  { immediate: true },
 )
+
+onBeforeUnmount(() => {
+  if (alphaToastTimer) clearTimeout(alphaToastTimer)
+  if (alphaHighlightTimer) clearTimeout(alphaHighlightTimer)
+  if (alphaRafId) cancelAnimationFrame(alphaRafId)
+})
 
 const collectionGroups = computed(() => {
   const map = new Map<string, MediaItem[]>()
@@ -1985,6 +2168,11 @@ function formatRelativeUpdate(ts: number): string {
             v-for="item in filteredItems"
             :key="item.id"
             class="poster-card"
+            :class="{
+              'alpha-match-highlight': isAlphaHighlighted(item),
+              'alpha-first-highlight': isAlphaFirstHighlighted(item),
+            }"
+            :data-alpha-anchor="itemAlphaAnchor(item)"
             @click="emit('open-detail', item.sourceId, item.id)"
             @contextmenu.prevent="openCoverMenu($event, item)"
           >
@@ -2053,6 +2241,40 @@ function formatRelativeUpdate(ts: number): string {
       :default-style="myMediaCoverStyle"
       @updated="emit('refresh')"
     />
+
+    <!-- 二级媒体库标题排序：右侧悬浮拼音首字母自动滚动索引条 -->
+    <nav
+      v-if="showAlphaIndexRail"
+      class="alpha-index-rail"
+      aria-label="按标题首字母拼音快速定位"
+      @pointerdown.prevent="handleAlphaPointerDown"
+      @pointermove="handleAlphaPointerMove"
+      @pointerup="handleAlphaPointerEnd"
+      @pointercancel="handleAlphaPointerEnd"
+    >
+      <button
+        v-for="ch in alphaDisplayKeys"
+        :key="ch"
+        type="button"
+        class="alpha-rail-btn"
+        :data-alpha-key="ch"
+        :class="{
+          active: activeInitial === ch,
+          empty: !initialCountMap[ch],
+        }"
+        :disabled="!initialCountMap[ch]"
+        :title="initialCountMap[ch] ? `${ch}（${initialCountMap[ch]} 部）` : `${ch}（无作品）`"
+      >
+        {{ ch }}
+      </button>
+    </nav>
+
+    <!-- 切换首字母时的悬浮大字母气泡提示 -->
+    <Transition name="alpha-toast-fade">
+      <div v-if="showAlphaIndexRail && alphaToastLetter" class="alpha-toast-bubble" aria-hidden="true">
+        {{ alphaToastLetter }}
+      </div>
+    </Transition>
 
     <!-- 清除本地元数据确认弹窗 -->
     <DeleteMetadataModal
@@ -4045,5 +4267,131 @@ function formatRelativeUpdate(ts: number): string {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.alpha-index-rail {
+  position: fixed;
+  right: 8px;
+  top: 52%;
+  transform: translateY(-50%);
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  padding: 5px 3px;
+  border-radius: 999px;
+  background: var(--surface-floating, rgba(20, 24, 34, 0.68));
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
+  max-height: calc(100vh - 120px);
+  overflow-y: auto;
+  scrollbar-width: none;
+  touch-action: none;
+  user-select: none;
+}
+
+.alpha-toast-bubble {
+  position: fixed;
+  right: 46px;
+  top: 52%;
+  transform: translateY(-50%);
+  z-index: 65;
+  width: 54px;
+  height: 54px;
+  border-radius: 16px;
+  background: var(--surface-floating, rgba(20, 24, 34, 0.84));
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.14));
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.34);
+  color: var(--ink-primary, #ffffff);
+  font-size: 24px;
+  font-weight: 800;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.alpha-toast-fade-enter-active,
+.alpha-toast-fade-leave-active {
+  transition: opacity 0.16s ease, transform 0.16s ease;
+}
+
+.alpha-toast-fade-enter-from,
+.alpha-toast-fade-leave-to {
+  opacity: 0;
+  transform: translateY(-50%) scale(0.88);
+}
+
+.poster-card.alpha-match-highlight .poster-frame {
+  box-shadow:
+    0 0 0 2px var(--accent-primary, #6d7cff),
+    0 10px 26px rgba(109, 124, 255, 0.34);
+  transition: box-shadow 0.28s ease, transform 0.28s ease;
+}
+
+.poster-card.alpha-match-highlight .poster-title-2line {
+  color: var(--accent-primary, #8ea0ff);
+  transition: color 0.24s ease;
+}
+
+.poster-card.alpha-first-highlight .poster-frame {
+  animation: alpha-first-pulse 0.55s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes alpha-first-pulse {
+  0% {
+    transform: scale(1);
+  }
+  42% {
+    transform: scale(1.045) translateY(-3px);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.alpha-index-rail::-webkit-scrollbar {
+  display: none;
+}
+
+.alpha-rail-btn {
+  width: 20px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-secondary, rgba(255, 255, 255, 0.78));
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.14s ease, color 0.14s ease, transform 0.14s ease;
+}
+
+.alpha-rail-btn:hover:not(:disabled) {
+  background: rgba(124, 140, 255, 0.2);
+  color: var(--ink-primary, #ffffff);
+  transform: scale(1.1);
+}
+
+.alpha-rail-btn.active {
+  background: var(--accent-primary, #6d7cff);
+  color: #ffffff;
+}
+
+.alpha-rail-btn.empty {
+  color: var(--ink-muted, rgba(255, 255, 255, 0.22));
+  opacity: 0.45;
+  cursor: default;
 }
 </style>
