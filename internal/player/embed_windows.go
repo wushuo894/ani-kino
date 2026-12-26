@@ -39,8 +39,10 @@ var (
 	procDestroyWindow         = user32DLL.NewProc("DestroyWindow")
 	procSetWindowPos          = user32DLL.NewProc("SetWindowPos")
 	procShowWindow            = user32DLL.NewProc("ShowWindow")
-	procSetWindowRgn          = user32DLL.NewProc("SetWindowRgn")
+	procSetWindowRgn          = gdi32DLL.NewProc("SetWindowRgn")
 	procGetDpiForWindow       = user32DLL.NewProc("GetDpiForWindow")
+	procMonitorFromWindow     = user32DLL.NewProc("MonitorFromWindow")
+	procGetMonitorInfoW       = user32DLL.NewProc("GetMonitorInfoW")
 	procCreateRoundRectRgn    = gdi32DLL.NewProc("CreateRoundRectRgn")
 	procDwmSetWindowAttribute = dwmapiDLL.NewProc("DwmSetWindowAttribute")
 )
@@ -62,21 +64,64 @@ const (
 	pmRemove                  = 0x0001
 	colorWindowText           = 8
 	dwmwaWindowCornerPref     = 33
+	dwmwaBorderColor          = 34
+	dwmwaColorNone            = 0xFFFFFFFE
 	dwmwcpRound               = 2
 	dwmwcpDoNotRound          = 1
+	monitorDefaultToNearest   = 2
 )
 
-// syncVideoCornerRadius 为底层视频宿主窗同步圆角：Win11 优先走 DWM 原生圆角，Win10 在非最大化时按 DPI 裁剪 10px 圆角区域。
+type winMonitorInfo struct {
+	Size    uint32
+	Monitor winRect
+	Work    winRect
+	Flags   uint32
+}
+
+// isMaximizedOrFullscreen 判断主窗口是否处于最大化或无边框全屏状态（mygo 全屏不触发 WS_MAXIMIZE，需比对显示器物理边界）。
+func isMaximizedOrFullscreen(parentHWND uintptr, w, h int32) bool {
+	if z, _, _ := procIsZoomed.Call(parentHWND); z != 0 {
+		return true
+	}
+	if w <= 0 || h <= 0 {
+		return false
+	}
+	hMon, _, _ := procMonitorFromWindow.Call(parentHWND, monitorDefaultToNearest)
+	if hMon == 0 {
+		return false
+	}
+	var mi winMonitorInfo
+	mi.Size = uint32(unsafe.Sizeof(mi))
+	if ok, _, _ := procGetMonitorInfoW.Call(hMon, uintptr(unsafe.Pointer(&mi))); ok != 0 {
+		monW := mi.Monitor.Right - mi.Monitor.Left
+		monH := mi.Monitor.Bottom - mi.Monitor.Top
+		if monW > 0 && monH > 0 && w >= monW-2 && h >= monH-2 {
+			return true
+		}
+	}
+	return false
+}
+
+// syncVideoCornerRadius 为底层视频宿主窗同步圆角并禁用 Win11 DWM 1px 亮色边框：
+// 最大化或全屏时取消圆角铺满四边，常规窗口按系统版本启用原生圆角或 Win10 DPI 圆角裁剪。
 func syncVideoCornerRadius(videoHWND, parentHWND uintptr, w, h int32) {
 	if videoHWND == 0 || w <= 0 || h <= 0 {
 		return
 	}
-	zoomed, _, _ := procIsZoomed.Call(parentHWND)
-	isZoomed := zoomed != 0
+	fullOrZoom := isMaximizedOrFullscreen(parentHWND, w, h)
+
+	// 底层视频宿主窗永远不需要 Win11 DWM 绘制 1px 亮色外边框，彻底避免全屏四边露白线
+	var borderNone uint32 = dwmwaColorNone
+	_, _, _ = procDwmSetWindowAttribute.Call(
+		videoHWND,
+		dwmwaBorderColor,
+		uintptr(unsafe.Pointer(&borderNone)),
+		unsafe.Sizeof(borderNone),
+	)
 
 	// 优先尝试 Win11 原生 DWM 圆角；若成功（hr == 0）直接交由 DWM 管理，无需 GDI 裁剪
 	var pref uint32 = dwmwcpRound
-	if isZoomed {
+	if fullOrZoom {
 		pref = dwmwcpDoNotRound
 	}
 	if hr, _, _ := procDwmSetWindowAttribute.Call(
@@ -88,8 +133,8 @@ func syncVideoCornerRadius(videoHWND, parentHWND uintptr, w, h int32) {
 		return
 	}
 
-	// Windows 10 兜底：最大化时撤销圆角区域，常规窗口按 DPI 同步裁剪 10px 圆角与前端 CSS 对齐
-	if isZoomed {
+	// Windows 10 兜底：最大化或全屏时撤销圆角区域，常规窗口按 DPI 同步裁剪 10px 圆角与前端 CSS 对齐
+	if fullOrZoom {
 		_, _, _ = procSetWindowRgn.Call(videoHWND, 0, 1)
 		return
 	}
@@ -284,10 +329,7 @@ func (s *embeddedSurface) hostLoop(readyCh chan<- error) {
 
 	lastX, lastY, lastW, lastH := x, y, w, h
 	lastVis := vis
-	lastZoomed := false
-	if z, _, _ := procIsZoomed.Call(s.parentHWND); z != 0 {
-		lastZoomed = true
-	}
+	lastFullOrZoom := isMaximizedOrFullscreen(s.parentHWND, w, h)
 	syncCounter := 0
 	for {
 		select {
@@ -307,20 +349,17 @@ func (s *embeddedSurface) hostLoop(readyCh chan<- error) {
 				continue
 			}
 			syncCounter++
-			nZoomed := false
-			if z, _, _ := procIsZoomed.Call(s.parentHWND); z != 0 {
-				nZoomed = true
-			}
+			nFullOrZoom := isMaximizedOrFullscreen(s.parentHWND, nw, nh)
 			if !lastVis {
 				_, _, _ = procShowWindow.Call(videoHWND, swShowNA)
 				_, _, _ = procSetWindowPos.Call(videoHWND, s.parentHWND, uintptr(nx), uintptr(ny), uintptr(nw), uintptr(nh), swpNoActivate)
 				syncVideoCornerRadius(videoHWND, s.parentHWND, nw, nh)
-				lastX, lastY, lastW, lastH, lastVis, lastZoomed = nx, ny, nw, nh, true, nZoomed
+				lastX, lastY, lastW, lastH, lastVis, lastFullOrZoom = nx, ny, nw, nh, true, nFullOrZoom
 				continue
 			}
-			sizeOrZoomChanged := nw != lastW || nh != lastH || nZoomed != lastZoomed
+			sizeOrZoomChanged := nw != lastW || nh != lastH || nFullOrZoom != lastFullOrZoom
 			if nx != lastX || ny != lastY || sizeOrZoomChanged || syncCounter%15 == 0 {
-				lastX, lastY, lastW, lastH, lastZoomed = nx, ny, nw, nh, nZoomed
+				lastX, lastY, lastW, lastH, lastFullOrZoom = nx, ny, nw, nh, nFullOrZoom
 				_, _, _ = procSetWindowPos.Call(videoHWND, s.parentHWND, uintptr(nx), uintptr(ny), uintptr(nw), uintptr(nh), swpNoActivate)
 				if sizeOrZoomChanged {
 					syncVideoCornerRadius(videoHWND, s.parentHWND, nw, nh)

@@ -41,6 +41,9 @@ var scanProgressEvent = mygo.NewEvent[model.ScanProgress]("scanProgress")
 // webdavSyncEvent 在后台 WebDAV 自动拉取合并完成后通知前端静默刷新数据。
 var webdavSyncEvent = mygo.NewEvent[model.WebDAVSyncResult]("webdavSync")
 
+// windowFullscreenEvent 在原生主窗口进入或退出全屏时通知前端同步移除/恢复无边框圆角。
+var windowFullscreenEvent = mygo.NewEvent[bool]("windowFullscreen")
+
 type remoteCountEntry struct {
 	count     int
 	expiresAt time.Time
@@ -137,12 +140,14 @@ func (a *App) SetMainWindow(w *mygo.Window) {
 	if w != nil {
 		w.OnEnterFullScreen(func() {
 			a.isFullscreen.Store(true)
+			_ = windowFullscreenEvent.Emit(w, true)
 			if a.player != nil {
 				a.player.EndWindowTransition()
 			}
 		})
 		w.OnLeaveFullScreen(func() {
 			a.isFullscreen.Store(false)
+			_ = windowFullscreenEvent.Emit(w, false)
 			if a.player != nil {
 				a.player.EndWindowTransition()
 			}

@@ -171,17 +171,21 @@ const immersiveWindow = macImmersive || customControlsImmersive
 // Windows 10 与 Linux 无边框透明窗口缺少系统原生圆角，前端在非最大化/非全屏时启用抗锯齿圆角窗口
 const isWin10 = ref(false)
 const isWinFullOrMax = ref(false)
+const isNativeFullscreen = ref(false)
 const win10Rounded = computed(
-  () => ((winImmersive && isWin10.value) || linuxImmersive) && !isWinFullOrMax.value,
+  () => ((winImmersive && isWin10.value) || linuxImmersive) && !isWinFullOrMax.value && !isNativeFullscreen.value,
 )
 
 function syncWinMaximizedState() {
   if (!customControlsImmersive) return
-  const full = !!document.fullscreenElement
-  const nearMax =
+  const full = !!document.fullscreenElement || isNativeFullscreen.value
+  const nearMaxOuter =
     window.outerWidth >= window.screen.availWidth - 2 &&
     window.outerHeight >= window.screen.availHeight - 2
-  isWinFullOrMax.value = full || nearMax
+  const nearMaxInner =
+    window.innerWidth >= window.screen.width - 2 &&
+    window.innerHeight >= window.screen.height - 2
+  isWinFullOrMax.value = full || nearMaxOuter || nearMaxInner
 }
 
 async function detectWindows10() {
@@ -1173,6 +1177,7 @@ async function handleDeepLinkAction(act: DeepLinkAction | null) {
 let stopDeepLinkListener: (() => void) | null = null
 let stopScanProgressListener: (() => void) | null = null
 let stopWebDAVSyncListener: (() => void) | null = null
+let stopWindowFullscreenListener: (() => void) | null = null
 const scanTasks = ref<ScanProgress[]>([])
 const scanLiveRefreshAt = new Map<string, number>()
 let scanLiveRefreshInFlight = false
@@ -1301,6 +1306,10 @@ onMounted(async () => {
       containerStyle: { top: '66px' },
     },
   })
+  stopWindowFullscreenListener = events.windowFullscreen.on((full) => {
+    isNativeFullscreen.value = Boolean(full)
+    syncWinMaximizedState()
+  })
   stopWebDAVSyncListener = events.webdavSync.on((res) => {
     if (res?.action === 'auto-error' || res?.error) {
       appMessage.warning(`自动云同步失败：${res.error || '请检查云同步配置'}`, { duration: 5000 })
@@ -1351,6 +1360,10 @@ onBeforeUnmount(() => {
   if (stopWebDAVSyncListener) {
     stopWebDAVSyncListener()
     stopWebDAVSyncListener = null
+  }
+  if (stopWindowFullscreenListener) {
+    stopWindowFullscreenListener()
+    stopWindowFullscreenListener = null
   }
 })
 </script>
