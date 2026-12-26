@@ -186,6 +186,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   scrapeThreads: 4,
   scrapeSkipExisting: true,
   scrapeWriteNfo: false,
+  imageCacheMaxMb: 512,
 }
 
 const tmdbLangOptions = [
@@ -644,6 +645,14 @@ async function handleSave(): Promise<boolean> {
     status.value = st
     emit('settings-saved', settings.value)
     emit('status-updated', st)
+    // 若用户调低了图片缓存上限，短暂延迟后刷新缓存占用统计
+    setTimeout(() => {
+      void App.getImageCacheStats()
+        .then((stats) => {
+          cacheStats.value = stats
+        })
+        .catch(() => {})
+    }, 350)
     message.success('设置已保存')
     return true
   } catch (err: any) {
@@ -677,8 +686,8 @@ defineExpose({
 
 function confirmClearCache() {
   dialog.warning({
-    title: '清理图片缓存',
-    content: `确定清理全部 ${cacheStats.value.fileCount} 张本地缓存图片？清理后浏览时将重新拉取。`,
+    title: '清理本地缓存',
+    content: `确定清理全部 ${cacheStats.value.fileCount} 个本地缓存文件（含海报、剧照、进度条缩略图与繁转简字幕）？清理后浏览时将按需重新生成。`,
     positiveText: '清理',
     negativeText: '取消',
     onPositiveClick: () => handleClearCache(),
@@ -2078,9 +2087,9 @@ onBeforeUnmount(() => {
           <div class="group-box">
             <div class="setting-row">
               <div class="row-text">
-                <div class="row-title">远端海报 / 剧照本地磁盘缓存</div>
+                <div class="row-title">本地图片与缩略图缓存</div>
                 <div class="row-sub">
-                  当前已缓存 {{ cacheStats.fileCount }} 张图片，共占用 {{ formatFileSize(cacheStats.totalSize) || '0 B' }}
+                  当前已缓存 {{ cacheStats.fileCount }} 个文件，共占用 {{ formatFileSize(cacheStats.totalSize) || '0 B' }}（含远端海报/剧照、TMDB 图与进度条缩略图）
                 </div>
               </div>
               <NButton size="small" secondary :loading="clearingCache" @click="confirmClearCache">
@@ -2089,6 +2098,30 @@ onBeforeUnmount(() => {
                 </template>
                 清理缓存
               </NButton>
+            </div>
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">缓存容量上限</div>
+                <div class="row-sub">超出上限时后台自动按最久未访问顺序清理至 85% 水位，避免磁盘无限增长</div>
+              </div>
+              <div class="seg-group">
+                <button
+                  v-for="opt in [
+                    { label: '256 MB', value: 256 },
+                    { label: '512 MB', value: 512 },
+                    { label: '1 GB', value: 1024 },
+                    { label: '2 GB', value: 2048 },
+                    { label: '不限制', value: 0 },
+                  ]"
+                  :key="opt.value"
+                  type="button"
+                  class="seg-btn"
+                  :class="{ active: settings.imageCacheMaxMb === opt.value }"
+                  @click="settings.imageCacheMaxMb = opt.value"
+                >
+                  {{ opt.label }}
+                </button>
+              </div>
             </div>
           </div>
         </section>

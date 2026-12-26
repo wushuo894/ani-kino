@@ -329,6 +329,7 @@ type AppSettings struct {
 	ScrapeThreads        int     `json:"scrapeThreads"`        // 本地刮削并发线程数（1..16，默认 4）
 	ScrapeSkipExisting   bool    `json:"scrapeSkipExisting"`   // 跳过已有 NFO 或已刮削的条目（增量扫描）
 	ScrapeWriteNFO       bool    `json:"scrapeWriteNfo"`       // 刮削成功后同时写入本地 .nfo 与海报（可选）
+	ImageCacheMaxMB      int     `json:"imageCacheMaxMb"`      // 图片与缩略图缓存上限（MB，0 表示不限制，默认 512）
 }
 
 // DefaultSettings 返回默认应用设置。
@@ -421,6 +422,7 @@ func DefaultSettings() AppSettings {
 		ScrapeThreads:        4,
 		ScrapeSkipExisting:   true,
 		ScrapeWriteNFO:       false,
+		ImageCacheMaxMB:      512,
 	}
 }
 

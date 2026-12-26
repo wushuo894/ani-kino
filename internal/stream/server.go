@@ -8,32 +8,51 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/wushuo894/ani-kino/internal/model"
+	"github.com/wushuo894/ani-kino/internal/netproxy"
 	"github.com/wushuo894/ani-kino/internal/source/emby"
 	"github.com/wushuo894/ani-kino/internal/store"
 )
 
+const (
+	defaultTMDBImageBase = "https://image.tmdb.org/t/p"
+	defaultMaxCacheMB    = 512
+	cacheEvictLowRatio   = 0.85            // 超限时一次清理至上限的 85%，避免边界频繁扫描
+	cachePruneWriteStep  = 16 << 20        // 每累计写入 16 MB 触发一次后台上限检查
+	cachePruneMinElapsed = 5 * time.Minute // 或距上次检查满 5 分钟且有新写入时触发
+	cacheTouchInterval   = 1 * time.Hour   // 命中缓存时按 1 小时节流刷新 ModTime 维持近似 LRU
+)
+
 // Server 提供本地回环 HTTP Range 视频流、本地文件与远端图片磁盘缓存代理服务。
 type Server struct {
-	store    *store.Store
-	cacheDir string
-	ln       net.Listener
-	httpSrv  *http.Server
-	baseURL  string
+	store         *store.Store
+	cacheDir      string
+	tmdbImageBase string
+	ln            net.Listener
+	httpSrv       *http.Server
+	baseURL       string
 
 	proxyMu       sync.RWMutex
 	proxySessions map[string]*rangeProxySession
+
+	maxCacheBytes  atomic.Int64 // 0 表示不限制
+	writtenSince   atomic.Int64
+	lastPruneUnix  atomic.Int64
+	pruningRunning atomic.Bool
 }
 
 // Start 启动本地回环流媒体与图片缓存 HTTP 服务。
@@ -44,11 +63,13 @@ func Start(st *store.Store, cacheDir string) (*Server, error) {
 	}
 	_ = os.MkdirAll(cacheDir, 0o700)
 	s := &Server{
-		store:    st,
-		cacheDir: cacheDir,
-		ln:       ln,
-		baseURL:  "http://" + ln.Addr().String(),
+		store:         st,
+		cacheDir:      cacheDir,
+		tmdbImageBase: defaultTMDBImageBase,
+		ln:            ln,
+		baseURL:       "http://" + ln.Addr().String(),
 	}
+	s.SetMaxCacheMB(defaultMaxCacheMB)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/stream/video/", s.handleVideo)
@@ -130,6 +151,7 @@ func (s *Server) handleSeekThumb(w http.ResponseWriter, r *http.Request) {
 	outPath := filepath.Join(thumbDir, hex.EncodeToString(sum[:12])+".jpg")
 
 	if info, statErr := os.Stat(outPath); statErr == nil && info.Size() > 0 {
+		touchCacheFile(outPath, info.ModTime())
 		w.Header().Set("Content-Type", "image/jpeg")
 		w.Header().Set("Cache-Control", "public, max-age=86400")
 		serveLocalFile(w, r, outPath)
@@ -159,6 +181,9 @@ func (s *Server) handleSeekThumb(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	if info, statErr := os.Stat(outPath); statErr == nil && info.Size() > 0 {
+		s.recordCacheWrite(info.Size())
+	}
 	w.Header().Set("Content-Type", "image/jpeg")
 	w.Header().Set("Cache-Control", "public, max-age=86400")
 	serveLocalFile(w, r, outPath)
@@ -173,8 +198,8 @@ func (s *Server) RemoteImageURL(sourceID, rawURL string) string {
 	return fmt.Sprintf("%s/stream/remote-image?src=%s&u=%s", s.baseURL, url.QueryEscape(sourceID), url.QueryEscape(encoded))
 }
 
-// isTMDBImage 只允许读取专用缓存目录下的普通图片，拒绝链接和子目录。
-func (s *Server) isTMDBImage(path string) bool {
+// isTMDBImagePath 校验路径是否位于专用 TMDB 缓存目录下且为合法图片扩展名（允许文件暂不存在以支持自动回源）。
+func (s *Server) isTMDBImagePath(path string) bool {
 	dir := filepath.Join(s.cacheDir, "tmdb")
 	if s.cacheDir == "" || filepath.Dir(path) != dir {
 		return false
@@ -184,18 +209,115 @@ func (s *Server) isTMDBImage(path string) bool {
 	default:
 		return false
 	}
-	parent, err := os.Lstat(dir)
-	if err != nil || !parent.IsDir() {
+	if parent, err := os.Lstat(dir); err == nil {
+		if !parent.IsDir() || parent.Mode()&os.ModeSymlink != 0 {
+			return false
+		}
+	} else if !os.IsNotExist(err) {
+		return false
+	}
+	if info, err := os.Lstat(path); err == nil {
+		return info.Mode().IsRegular()
+	} else if !os.IsNotExist(err) {
+		return false
+	}
+	return true
+}
+
+// isTMDBImage 只允许匹配已存在于专用缓存目录下的普通图片，拒绝链接和子目录。
+func (s *Server) isTMDBImage(path string) bool {
+	if !s.isTMDBImagePath(path) {
 		return false
 	}
 	info, err := os.Lstat(path)
 	return err == nil && info.Mode().IsRegular()
 }
 
-// visitImages 仅遍历图片和 TMDB 缓存，避免影响弹幕等其他子目录。
+// parseTMDBRestoreURL 从可逆文件名（如 w500_abc123.jpg）还原 TMDB 原图下载地址。
+func (s *Server) parseTMDBRestoreURL(path string) (string, bool) {
+	if !s.isTMDBImagePath(path) {
+		return "", false
+	}
+	base := filepath.Base(path)
+	idx := strings.IndexByte(base, '_')
+	if idx <= 0 || idx >= len(base)-1 {
+		return "", false
+	}
+	size := base[:idx]
+	fileName := base[idx+1:]
+	switch size {
+	case "w92", "w154", "w185", "w300", "w342", "w500", "w780", "w1280", "original":
+	default:
+		return "", false
+	}
+	if strings.Contains(fileName, "..") || strings.ContainsAny(fileName, `/\`) {
+		return "", false
+	}
+	for _, r := range fileName {
+		if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '.' || r == '-' || r == '_') {
+			return "", false
+		}
+	}
+	imgBase := strings.TrimRight(s.tmdbImageBase, "/")
+	if imgBase == "" {
+		imgBase = defaultTMDBImageBase
+	}
+	return imgBase + "/" + size + "/" + fileName, true
+}
+
+// restoreTMDBImage 在本地 TMDB 缓存图片被清理后自动回源重新下载并写回缓存目录。
+func (s *Server) restoreTMDBImage(ctx context.Context, dstPath, rawURL string) ([]byte, string, error) {
+	if err := os.MkdirAll(filepath.Dir(dstPath), 0o700); err != nil {
+		return nil, "", err
+	}
+	client := &http.Client{
+		Transport: &http.Transport{
+			Proxy:               netproxy.ProxyFunc(""),
+			MaxIdleConns:        16,
+			IdleConnTimeout:     60 * time.Second,
+			TLSHandshakeTimeout: 10 * time.Second,
+		},
+		Timeout: 20 * time.Second,
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return nil, "", err
+	}
+	req.Header.Set("User-Agent", model.UserAgent())
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, "", fmt.Errorf("tmdb image status %d", resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 15<<20))
+	if err != nil || len(data) == 0 {
+		return nil, "", errors.New("empty tmdb image")
+	}
+	tmp := dstPath + ".tmp"
+	if os.WriteFile(tmp, data, 0o600) == nil {
+		if os.Rename(tmp, dstPath) == nil {
+			s.recordCacheWrite(int64(len(data)))
+		} else {
+			_ = os.Remove(tmp)
+		}
+	}
+	return data, resp.Header.Get("Content-Type"), nil
+}
+
+// visitImages 遍历所有可再生本地缓存文件（远端图片、TMDB 图、进度条缩略图与繁转简字幕）。
 func (s *Server) visitImages(visit func(string, os.FileInfo) error) error {
 	var errs []error
-	for _, dir := range []string{s.cacheDir, filepath.Join(s.cacheDir, "tmdb")} {
+	tmdbDir := filepath.Join(s.cacheDir, "tmdb")
+	dirs := []string{
+		s.cacheDir,
+		tmdbDir,
+		filepath.Join(s.cacheDir, "seek-thumbs"),
+		filepath.Join(s.cacheDir, "subtitles"),
+	}
+	for _, dir := range dirs {
 		info, err := os.Lstat(dir)
 		if os.IsNotExist(err) {
 			continue
@@ -212,10 +334,10 @@ func (s *Server) visitImages(visit func(string, os.FileInfo) error) error {
 		}
 		for _, e := range entries {
 			path := filepath.Join(dir, e.Name())
-			if dir != s.cacheDir && !s.isTMDBImage(path) {
+			if dir == tmdbDir && !s.isTMDBImage(path) {
 				continue
 			}
-			fi, err := e.Info()
+			fi, err := os.Lstat(path)
 			if err != nil || !fi.Mode().IsRegular() {
 				continue
 			}
@@ -225,6 +347,98 @@ func (s *Server) visitImages(visit func(string, os.FileInfo) error) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// SetMaxCacheMB 更新缓存磁盘占用上限（MB，<=0 表示不限制）。
+func (s *Server) SetMaxCacheMB(mb int) {
+	if mb <= 0 {
+		s.maxCacheBytes.Store(0)
+		return
+	}
+	s.maxCacheBytes.Store(int64(mb) << 20)
+}
+
+// EnforceCacheLimitAsync 在后台单飞执行缓存上限检查与 LRU 淘汰，不阻塞调用方。
+func (s *Server) EnforceCacheLimitAsync() {
+	if s.maxCacheBytes.Load() <= 0 {
+		return
+	}
+	if !s.pruningRunning.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		defer s.pruningRunning.Store(false)
+		removed, freed := s.EnforceCacheLimit()
+		if removed > 0 {
+			log.Printf("[AniKino][Cache] 自动清理 %d 个过期缓存文件，释放 %.1f MB", removed, float64(freed)/(1024*1024))
+		}
+	}()
+}
+
+// EnforceCacheLimit 同步检查缓存总大小；若超出上限，按最久未访问顺序清理至 85% 水位。
+func (s *Server) EnforceCacheLimit() (removed int, freedBytes int64) {
+	maxBytes := s.maxCacheBytes.Load()
+	s.lastPruneUnix.Store(time.Now().Unix())
+	s.writtenSince.Store(0)
+	if maxBytes <= 0 || s.cacheDir == "" {
+		return 0, 0
+	}
+
+	type cacheEntry struct {
+		path    string
+		size    int64
+		modTime time.Time
+	}
+	var entries []cacheEntry
+	var total int64
+	_ = s.visitImages(func(path string, fi os.FileInfo) error {
+		sz := fi.Size()
+		total += sz
+		entries = append(entries, cacheEntry{
+			path:    path,
+			size:    sz,
+			modTime: fi.ModTime(),
+		})
+		return nil
+	})
+	if total <= maxBytes {
+		return 0, 0
+	}
+
+	targetBytes := int64(float64(maxBytes) * cacheEvictLowRatio)
+	sort.Slice(entries, func(i, j int) bool {
+		return entries[i].modTime.Before(entries[j].modTime)
+	})
+	for _, item := range entries {
+		if total <= targetBytes {
+			break
+		}
+		if err := os.Remove(item.path); err == nil {
+			total -= item.size
+			removed++
+			freedBytes += item.size
+		}
+	}
+	return removed, freedBytes
+}
+
+func (s *Server) recordCacheWrite(written int64) {
+	if written <= 0 || s.maxCacheBytes.Load() <= 0 {
+		return
+	}
+	acc := s.writtenSince.Add(written)
+	last := s.lastPruneUnix.Load()
+	if acc >= cachePruneWriteStep || time.Since(time.Unix(last, 0)) >= cachePruneMinElapsed {
+		s.EnforceCacheLimitAsync()
+	}
+}
+
+func touchCacheFile(path string, modTime time.Time) {
+	if time.Since(modTime) < cacheTouchInterval {
+		return
+	}
+	now := time.Now()
+	_ = os.Chtimes(path, now, now)
 }
 
 // CacheStats 统计本机所有图片缓存。
@@ -256,8 +470,9 @@ func (s *Server) handleRemoteImage(w http.ResponseWriter, r *http.Request) {
 	sum := sha256.Sum256([]byte(targetURL))
 	cachePath := filepath.Join(s.cacheDir, hex.EncodeToString(sum[:])+".img")
 
-	// 命中本地磁盘缓存直接返回
+	// 命中本地磁盘缓存直接返回，并按小时级节流刷新访问时间维持近似 LRU
 	if info, err := os.Stat(cachePath); err == nil && !info.IsDir() && info.Size() > 0 {
+		touchCacheFile(cachePath, info.ModTime())
 		w.Header().Set("Cache-Control", "public, max-age=86400")
 		serveLocalFile(w, r, cachePath)
 		return
@@ -298,7 +513,9 @@ func (s *Server) handleRemoteImage(w http.ResponseWriter, r *http.Request) {
 	}
 	tmp := cachePath + ".tmp"
 	if os.WriteFile(tmp, data, 0o600) == nil {
-		_ = os.Rename(tmp, cachePath)
+		if os.Rename(tmp, cachePath) == nil {
+			s.recordCacheWrite(int64(len(data)))
+		}
 	}
 	if ct := resp.Header.Get("Content-Type"); ct != "" {
 		w.Header().Set("Content-Type", ct)
@@ -338,13 +555,31 @@ func (s *Server) handleFile(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
+	if s.isTMDBImagePath(target) {
+		if info, err := os.Stat(target); err == nil && !info.IsDir() && info.Size() > 0 {
+			touchCacheFile(target, info.ModTime())
+			w.Header().Set("Cache-Control", "public, max-age=86400")
+			serveLocalFile(w, r, target)
+			return
+		}
+		if rawURL, ok := s.parseTMDBRestoreURL(target); ok {
+			if data, ct, err := s.restoreTMDBImage(r.Context(), target, rawURL); err == nil {
+				if ct != "" {
+					w.Header().Set("Content-Type", ct)
+				}
+				w.Header().Set("Cache-Control", "public, max-age=86400")
+				_, _ = w.Write(data)
+				return
+			}
+		}
+	}
 	w.Header().Set("Cache-Control", "public, max-age=3600")
 	serveLocalFile(w, r, target)
 }
 
 // isAllowedPath 校验请求路径是否位于已配置的本地播放源目录内，防止任意文件读取。
 func (s *Server) isAllowedPath(target string) bool {
-	if s.isTMDBImage(target) {
+	if s.isTMDBImagePath(target) {
 		return true
 	}
 	if s.store == nil {

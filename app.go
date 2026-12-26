@@ -175,6 +175,8 @@ func newApp() (*App, error) {
 
 	if cfg, err := st.GetSettings(); err == nil {
 		netproxy.Configure(cfg)
+		srv.SetMaxCacheMB(cfg.ImageCacheMaxMB)
+		srv.EnforceCacheLimitAsync()
 	}
 
 	embyCli := emby.NewClient(srv.RemoteImageURL)
@@ -3251,6 +3253,10 @@ func (a *App) SaveSettings(cfg model.AppSettings) error {
 		return err
 	}
 	netproxy.Configure(cfg)
+	if a.stream != nil {
+		a.stream.SetMaxCacheMB(cfg.ImageCacheMaxMB)
+		a.stream.EnforceCacheLimitAsync()
+	}
 	return nil
 }
 

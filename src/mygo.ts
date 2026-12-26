@@ -200,6 +200,8 @@ export interface AppSettings {
   scrapeSkipExisting: boolean;
   /** 刮削成功后同时写入本地 .nfo 与海报（可选） */
   scrapeWriteNfo: boolean;
+  /** 图片与缩略图缓存上限（MB，0 表示不限制，默认 512） */
+  imageCacheMaxMb: number;
 }
 
 /** AppUpdateStatus 描述自定义应用更新弹窗的实时状态快照。 */

@@ -777,20 +777,56 @@ func (c *Client) applyTVDetail(ctx context.Context, item model.MediaItem, eps []
 	return item, eps, nil
 }
 
-func (c *Client) downloadImage(ctx context.Context, size, remotePath string) string {
-	if c.cacheDir == "" || remotePath == "" {
-		return ""
-	}
-	imgDir := filepath.Join(c.cacheDir, "tmdb")
-	if err := os.MkdirAll(imgDir, 0o755); err != nil {
-		return ""
+// tmdbCacheFileName 生成可逆的 TMDB 缓存文件名（<size>_<remoteFile>），便于首次访问或缓存清理后自动回源下载。
+func tmdbCacheFileName(size, remotePath string) (string, bool) {
+	cleanSize := strings.TrimSpace(size)
+	cleanRemote := strings.TrimPrefix(strings.TrimSpace(remotePath), "/")
+	if cleanSize != "" && cleanRemote != "" && !strings.ContainsAny(cleanRemote, `/\`) && !strings.Contains(cleanRemote, "..") {
+		valid := true
+		for _, r := range cleanSize {
+			if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9')) {
+				valid = false
+				break
+			}
+		}
+		if valid {
+			for _, r := range cleanRemote {
+				if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '.' || r == '-' || r == '_') {
+					valid = false
+					break
+				}
+			}
+		}
+		if valid {
+			switch strings.ToLower(filepath.Ext(cleanRemote)) {
+			case ".jpg", ".jpeg", ".png", ".webp", ".avif":
+				return cleanSize + "_" + cleanRemote, true
+			}
+		}
 	}
 	ext := filepath.Ext(remotePath)
 	if ext == "" {
 		ext = ".jpg"
 	}
 	sum := sha1.Sum([]byte(size + ":" + remotePath))
-	dst := filepath.Join(imgDir, hex.EncodeToString(sum[:12])+ext)
+	return hex.EncodeToString(sum[:12]) + ext, false
+}
+
+// downloadImage 解析 TMDB 图片的本地缓存路径：
+// 对标准可逆路径采用懒加载策略，仅返回规范缓存路径而不阻塞刮削；首次访问或清理后由本地流服务自动回源下载并缓存。
+func (c *Client) downloadImage(ctx context.Context, size, remotePath string) string {
+	if c.cacheDir == "" || remotePath == "" {
+		return ""
+	}
+	imgDir := filepath.Join(c.cacheDir, "tmdb")
+	name, reversible := tmdbCacheFileName(size, remotePath)
+	dst := filepath.Join(imgDir, name)
+	if reversible {
+		return dst
+	}
+	if err := os.MkdirAll(imgDir, 0o755); err != nil {
+		return ""
+	}
 	if info, err := os.Stat(dst); err == nil && info.Size() > 0 {
 		return dst
 	}
