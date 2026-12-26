@@ -62,6 +62,7 @@ type Manager struct {
 	running       map[string]*runningEntry
 	maxConcurrent int
 	speedLimitBps int64 // 0 表示不限速
+	rootDir       string
 	closed        bool
 }
 
@@ -103,6 +104,24 @@ func (m *Manager) Configure(maxConcurrent int, speedLimitMB int) {
 	m.speedLimitBps = int64(speedLimitMB) * 1024 * 1024
 	m.mu.Unlock()
 	m.schedule()
+}
+
+// SetRootDir 更新程序设置的下载根目录，用于删除本地文件时限制向上清理空文件夹的边界。
+func (m *Manager) SetRootDir(dir string) {
+	m.mu.Lock()
+	m.rootDir = strings.TrimSpace(dir)
+	m.mu.Unlock()
+}
+
+// effectiveRootDir 返回规范化后的下载根目录（留空时回退至默认下载目录）。
+func (m *Manager) effectiveRootDir() string {
+	m.mu.Lock()
+	root := m.rootDir
+	m.mu.Unlock()
+	if root == "" {
+		return DefaultDownloadDir()
+	}
+	return root
 }
 
 // ActiveCount 返回当前正在下载或排队中的任务数量。
@@ -301,15 +320,73 @@ func (m *Manager) Delete(taskID string, deleteFile bool) error {
 	ev := m.buildSummaryLocked(nil)
 	m.mu.Unlock()
 
+	rootDir := m.effectiveRootDir()
 	if tempPath != "" {
-		_ = os.Remove(tempPath)
+		if err := os.Remove(tempPath); err == nil {
+			cleanupEmptyParentDirs(filepath.Dir(tempPath), rootDir)
+		}
 	}
 	if deleteFile && savePath != "" {
-		_ = os.Remove(savePath)
+		if err := os.Remove(savePath); err == nil || os.IsNotExist(err) {
+			cleanupEmptyParentDirs(filepath.Dir(savePath), rootDir)
+		}
 	}
 	m.emit(ev)
 	m.schedule()
 	return nil
+}
+
+// cleanupEmptyParentDirs 从 dir 开始向上逐级删除空文件夹，最多清理到 rootDir 之下（绝不删除 rootDir 本身或越出 rootDir）。
+func cleanupEmptyParentDirs(dir, rootDir string) {
+	dir = strings.TrimSpace(dir)
+	rootDir = strings.TrimSpace(rootDir)
+	if dir == "" || rootDir == "" {
+		return
+	}
+	absDir, err := filepath.Abs(dir)
+	if err != nil {
+		return
+	}
+	absRoot, err := filepath.Abs(rootDir)
+	if err != nil {
+		return
+	}
+	cur := filepath.Clean(absDir)
+	root := filepath.Clean(absRoot)
+
+	for {
+		// 仅允许清理 root 的严格子目录，遇到 root 本身或超出 root 范围立即停止
+		rel, err := filepath.Rel(root, cur)
+		if err != nil || rel == "." || rel == "" || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			break
+		}
+		entries, err := os.ReadDir(cur)
+		if err != nil {
+			break
+		}
+		if len(entries) > 0 {
+			// 若仅残留 macOS Finder 生成的 .DS_Store，视为逻辑空目录一并清理
+			onlyDSStore := true
+			for _, e := range entries {
+				if e.IsDir() || e.Name() != ".DS_Store" {
+					onlyDSStore = false
+					break
+				}
+			}
+			if !onlyDSStore {
+				break
+			}
+			_ = os.Remove(filepath.Join(cur, ".DS_Store"))
+		}
+		if err := os.Remove(cur); err != nil {
+			break
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		cur = parent
+	}
 }
 
 // ClearCompleted 批量清除所有已完成的下载记录（可选同步删除本地视频文件）。

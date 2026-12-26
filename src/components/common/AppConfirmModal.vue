@@ -3,6 +3,7 @@ import { useEventListener } from '@vueuse/core'
 import { NIcon } from 'naive-ui'
 import {
   AlertCircleOutline,
+  CheckmarkOutline,
   InformationCircleOutline,
   WarningOutline,
 } from '@vicons/ionicons5'
@@ -47,6 +48,18 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
               <p class="ak-confirm-desc">{{ confirmDialogState.content }}</p>
             </div>
           </div>
+
+          <label v-if="confirmDialogState.checkboxLabel" class="ak-confirm-check">
+            <input
+              v-model="confirmDialogState.checkboxChecked"
+              type="checkbox"
+              class="ak-confirm-check-input"
+            />
+            <span class="ak-confirm-check-box" :class="{ checked: confirmDialogState.checkboxChecked }">
+              <NIcon v-if="confirmDialogState.checkboxChecked" :size="12"><CheckmarkOutline /></NIcon>
+            </span>
+            <span class="ak-confirm-check-label">{{ confirmDialogState.checkboxLabel }}</span>
+          </label>
 
           <div class="ak-confirm-actions">
             <button
@@ -170,8 +183,60 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
   word-break: break-word;
 }
 
+.ak-confirm-check {
+  margin-top: 16px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.ak-confirm-check-input {
+  position: absolute;
+  opacity: 0;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+}
+
+.ak-confirm-check-box {
+  width: 16px;
+  height: 16px;
+  border-radius: 5px;
+  border: 1.5px solid var(--border-strong, rgba(15, 23, 42, 0.22));
+  background: rgba(15, 23, 42, 0.03);
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+:global(:root[data-appearance="dark"]) .ak-confirm-check-box {
+  border-color: rgba(148, 163, 184, 0.35);
+  background: rgba(148, 163, 184, 0.08);
+}
+
+.ak-confirm-check-box.checked {
+  border-color: var(--accent, #4f46e5);
+  background: var(--accent, #4f46e5);
+}
+
+.ak-confirm-check-label {
+  font-size: 12.5px;
+  color: var(--ink-secondary);
+  line-height: 1.4;
+}
+
+.ak-confirm-check:hover .ak-confirm-check-label {
+  color: var(--ink-primary);
+}
+
 .ak-confirm-actions {
-  margin-top: 20px;
+  margin-top: 18px;
   display: flex;
   align-items: center;
   justify-content: flex-end;

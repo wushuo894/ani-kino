@@ -13,13 +13,14 @@ import {
   TrashOutline,
 } from '@vicons/ionicons5'
 import { App, type DownloadTask } from '../../mygo'
-import { confirmAction, confirmDialog } from '../../composables/useConfirmDialog'
+import { confirmAction, confirmWithCheckbox } from '../../composables/useConfirmDialog'
 
 interface SeasonBucket {
   season: number
   label: string
   tasks: DownloadTask[]
   hasDownloading: boolean
+  allCompleted: boolean
 }
 
 interface SeriesDownloadGroup {
@@ -34,6 +35,8 @@ interface SeriesDownloadGroup {
   downloadedBytes: number
   speedBps: number
   overallPct: number
+  completedCount: number
+  remainingCount: number
   downloadingCount: number
   queuedCount: number
   pausedCount: number
@@ -67,12 +70,41 @@ const activeTab = ref<'active' | 'completed'>('active')
 const expandedGroups = ref<Record<string, boolean>>({})
 const selectedSeasonByGroup = ref<Record<string, number>>({})
 
+function seriesGroupKey(t: DownloadTask): string {
+  return `${t.sourceId || ''}:${t.itemId || t.title}`
+}
+
+// 剩余未完成的任务（用于顶栏/Tab 徽标计数、速度汇总与批量暂停/继续）
 const activeTasks = computed(() =>
   props.tasks.filter((t) => t.status !== 'completed'),
 )
 
+// 只要同一剧集存在任意未完成分集，该剧全部已下载与未完成分集均自动合并归入「进行中」Tab
+const activeSeriesKeySet = computed(() => {
+  const set = new Set<string>()
+  for (const t of activeTasks.value) {
+    if (t.mediaType !== 'movie') {
+      set.add(seriesGroupKey(t))
+    }
+  }
+  return set
+})
+
+const activeTabTasks = computed(() =>
+  props.tasks.filter(
+    (t) =>
+      t.status !== 'completed' ||
+      (t.mediaType !== 'movie' && activeSeriesKeySet.value.has(seriesGroupKey(t))),
+  ),
+)
+
+// 「已完成」Tab 仅展示已完成的电影及整剧全部下载完成的剧集，与「进行中」互斥不分裂
 const completedTasks = computed(() =>
-  props.tasks.filter((t) => t.status === 'completed'),
+  props.tasks.filter(
+    (t) =>
+      t.status === 'completed' &&
+      (t.mediaType === 'movie' || !activeSeriesKeySet.value.has(seriesGroupKey(t))),
+  ),
 )
 
 function formatSeasonLabel(season: number): string {
@@ -117,10 +149,12 @@ function buildGroupedEntries(list: DownloadTask[], tabKey: string): DownloadList
     let totalBytes = 0
     let downloadedBytes = 0
     let speedBps = 0
+    let completedCount = 0
     let downloadingCount = 0
     let queuedCount = 0
     let pausedCount = 0
     let failedCount = 0
+    let hasUnknownTotalBytes = false
     let posterUrl = ''
     let sourceName = ''
 
@@ -138,9 +172,14 @@ function buildGroupedEntries(list: DownloadTask[], tabKey: string): DownloadList
 
       const tb = t.totalBytes || 0
       const db = t.status === 'completed' ? (tb || t.downloadedBytes || 0) : (t.downloadedBytes || 0)
+      if (t.status !== 'completed' && tb <= 0) {
+        hasUnknownTotalBytes = true
+      }
       totalBytes += tb > 0 ? tb : db
       downloadedBytes += db
-      if (t.status === 'downloading') {
+      if (t.status === 'completed') {
+        completedCount++
+      } else if (t.status === 'downloading') {
         downloadingCount++
         speedBps += t.speedBps || 0
       } else if (t.status === 'queued') {
@@ -166,17 +205,21 @@ function buildGroupedEntries(list: DownloadTask[], tabKey: string): DownloadList
           label: formatSeasonLabel(season),
           tasks: sorted,
           hasDownloading: sorted.some((x) => x.status === 'downloading'),
+          allCompleted: sorted.every((x) => x.status === 'completed'),
         }
       })
 
+    const remainingCount = tasks.length - completedCount
     let overallPct = 0
-    if (tabKey === 'completed') {
+    if (tabKey === 'completed' || remainingCount === 0) {
       overallPct = 100
-    } else if (totalBytes > 0) {
-      overallPct = Math.min(100, Math.round((downloadedBytes / totalBytes) * 100))
+    } else if (!hasUnknownTotalBytes && totalBytes > 0) {
+      // 全部分集均已知大小时按真实字节占比计算
+      overallPct = Math.min(99, Math.round((downloadedBytes / totalBytes) * 100))
     } else {
+      // 存在尚未获取大小的排队集时按分集进度均值计算，避免总进度条回跳
       const sumPct = tasks.reduce((acc, t) => acc + progressPct(t), 0)
-      overallPct = Math.round(sumPct / tasks.length)
+      overallPct = Math.min(99, Math.round(sumPct / tasks.length))
     }
 
     const seasonSummary =
@@ -196,6 +239,8 @@ function buildGroupedEntries(list: DownloadTask[], tabKey: string): DownloadList
       downloadedBytes,
       speedBps,
       overallPct,
+      completedCount,
+      remainingCount,
       downloadingCount,
       queuedCount,
       pausedCount,
@@ -209,7 +254,7 @@ function buildGroupedEntries(list: DownloadTask[], tabKey: string): DownloadList
   return result
 }
 
-const activeEntries = computed(() => buildGroupedEntries(activeTasks.value, 'active'))
+const activeEntries = computed(() => buildGroupedEntries(activeTabTasks.value, 'active'))
 const completedEntries = computed(() => buildGroupedEntries(completedTasks.value, 'completed'))
 
 function isGroupExpanded(key: string): boolean {
@@ -241,14 +286,21 @@ function selectGroupSeason(groupKey: string, season: number) {
 }
 
 function groupActiveStatusText(g: SeriesDownloadGroup): string {
+  const parts: string[] = []
+  if (g.completedCount > 0) {
+    parts.push(`已完成 ${g.completedCount}/${g.tasks.length} 集`)
+  }
   if (g.downloadingCount > 0) {
     const speed = g.speedBps > 0 ? ` · ${formatSpeed(g.speedBps)}` : ''
-    return `${g.downloadingCount} 集下载中${speed}`
+    parts.push(`${g.downloadingCount} 集下载中${speed}`)
+  } else if (g.queuedCount > 0) {
+    parts.push(`${g.queuedCount} 集排队中`)
+  } else if (g.failedCount > 0) {
+    parts.push(`${g.failedCount} 集失败`)
+  } else if (g.pausedCount > 0) {
+    parts.push(`${g.pausedCount} 集已暂停`)
   }
-  if (g.queuedCount > 0) return `${g.queuedCount} 集排队中`
-  if (g.failedCount > 0) return `${g.failedCount} 集失败`
-  if (g.pausedCount > 0) return `${g.pausedCount} 集已暂停`
-  return ''
+  return parts.join(' · ')
 }
 
 function groupStatusClass(g: SeriesDownloadGroup): string {
@@ -272,30 +324,33 @@ async function handleResumeGroup(g: SeriesDownloadGroup) {
 
 async function confirmDeleteGroup(g: SeriesDownloadGroup, isCompleted: boolean) {
   if (isCompleted) {
-    const res = await confirmDialog({
+    const { confirmed, checked: deleteFile } = await confirmWithCheckbox({
       title: '删除整剧下载记录',
       content: `确定要删除「${g.title}」的全部 ${g.tasks.length} 集下载记录吗？`,
       tone: 'warning',
-      confirmText: '仅删记录',
-      secondaryText: '连同文件删除',
-      secondaryTone: 'danger',
+      confirmText: '确认删除',
+      checkboxLabel: '同时删除本地已下载文件',
     })
-    if (res === 'cancel') return
-    const deleteFile = res === 'secondary'
+    if (!confirmed) return
     await Promise.allSettled(g.tasks.map((t) => App.deleteDownload(t.id, deleteFile)))
     emit('refresh')
     message.success(deleteFile ? `已删除「${g.title}」的记录与本地文件` : `已删除「${g.title}」的下载记录`)
     return
   }
 
+  const pendingTasks = g.tasks.filter((t) => t.status !== 'completed')
+  if (pendingTasks.length === 0) return
   const ok = await confirmAction({
-    title: '取消整剧下载',
-    content: `确定要取消并移除「${g.title}」的 ${g.tasks.length} 项进行中任务吗？`,
+    title: '取消整剧未完成任务',
+    content:
+      g.completedCount > 0
+        ? `仅取消并移除「${g.title}」剩余的 ${pendingTasks.length} 项未完成任务，已下载完成的 ${g.completedCount} 集将保留。`
+        : `确定要取消并移除「${g.title}」的 ${pendingTasks.length} 项进行中任务吗？`,
     tone: 'danger',
-    confirmText: '确认移除',
+    confirmText: '确认取消',
   })
   if (!ok) return
-  await Promise.allSettled(g.tasks.map((t) => App.deleteDownload(t.id, false)))
+  await Promise.allSettled(pendingTasks.map((t) => App.deleteDownload(t.id, false)))
   emit('refresh')
 }
 
@@ -427,20 +482,17 @@ async function handleOpenFolder(taskId = '') {
 
 async function confirmDelete(t: DownloadTask) {
   if (t.status === 'completed') {
-    const res = await confirmDialog({
+    const { confirmed, checked: deleteFile } = await confirmWithCheckbox({
       title: '删除下载记录',
       content: `确定要删除「${t.title}」的下载记录吗？`,
       tone: 'warning',
-      confirmText: '仅删记录',
-      secondaryText: '连同文件删除',
-      secondaryTone: 'danger',
+      confirmText: '确认删除',
+      checkboxLabel: '同时删除本地已下载文件',
     })
-    if (res === 'confirm') {
-      await App.deleteDownload(t.id, false)
-      emit('refresh')
-    } else if (res === 'secondary') {
-      await App.deleteDownload(t.id, true)
-      emit('refresh')
+    if (!confirmed) return
+    await App.deleteDownload(t.id, deleteFile)
+    emit('refresh')
+    if (deleteFile) {
       message.success('已删除记录与本地文件')
     }
     return
@@ -457,7 +509,11 @@ async function confirmClearCompleted() {
     confirmText: '确认清空',
   })
   if (ok) {
-    await App.clearCompletedDownloads(false)
+    if (activeSeriesKeySet.value.size === 0) {
+      await App.clearCompletedDownloads(false)
+    } else {
+      await Promise.allSettled(completedTasks.value.map((t) => App.deleteDownload(t.id, false)))
+    }
     emit('refresh')
     message.success('已清空记录')
   }
@@ -722,7 +778,9 @@ async function confirmClearCompleted() {
                       class="dl-ep-row"
                       :class="`is-${t.status}`"
                     >
-                      <span class="dl-ep-badge">{{ formatEpisodeBadge(t) }}</span>
+                      <span class="dl-ep-badge" :class="{ 'is-done': t.status === 'completed' }">
+                        {{ formatEpisodeBadge(t) }}
+                      </span>
 
                       <div class="dl-ep-body">
                         <div class="dl-ep-top">
@@ -739,59 +797,97 @@ async function confirmClearCompleted() {
                               {{ t.videoRange === 'DV' ? '杜比视界' : t.videoRange }}
                             </span>
                           </div>
-                          <span class="dl-pct-text">{{ progressPct(t) }}%</span>
+                          <span v-if="t.status === 'completed'" class="dl-done-label">已完成</span>
+                          <span v-else class="dl-pct-text">{{ progressPct(t) }}%</span>
                         </div>
 
-                        <div class="dl-bar-track is-thin">
-                          <div
-                            class="dl-bar-fill"
-                            :class="`is-${t.status}`"
-                            :style="{ width: `${progressPct(t)}%` }"
-                          />
-                        </div>
+                        <template v-if="t.status === 'completed'">
+                          <div class="dl-meta">
+                            <span class="dl-meta-bytes">{{ formatBytes(t.totalBytes || t.downloadedBytes) }}</span>
+                            <span class="dl-path-hint" :title="t.savePath">{{ t.savePath }}</span>
+                          </div>
+                        </template>
+                        <template v-else>
+                          <div class="dl-bar-track is-thin">
+                            <div
+                              class="dl-bar-fill"
+                              :class="`is-${t.status}`"
+                              :style="{ width: `${progressPct(t)}%` }"
+                            />
+                          </div>
 
-                        <div class="dl-meta">
-                          <span class="dl-meta-bytes">
-                            {{ formatBytes(t.downloadedBytes) }}
-                            <template v-if="t.totalBytes > 0"> / {{ formatBytes(t.totalBytes) }}</template>
-                          </span>
-                          <span class="dl-meta-status" :class="`is-${t.status}`" :title="t.errorMsg || ''">
-                            {{ statusText(t) }}
-                            <template v-if="formatETA(t)"> · 剩余 {{ formatETA(t) }}</template>
-                          </span>
-                        </div>
+                          <div class="dl-meta">
+                            <span class="dl-meta-bytes">
+                              {{ formatBytes(t.downloadedBytes) }}
+                              <template v-if="t.totalBytes > 0"> / {{ formatBytes(t.totalBytes) }}</template>
+                            </span>
+                            <span class="dl-meta-status" :class="`is-${t.status}`" :title="t.errorMsg || ''">
+                              {{ statusText(t) }}
+                              <template v-if="formatETA(t)"> · 剩余 {{ formatETA(t) }}</template>
+                            </span>
+                          </div>
+                        </template>
                       </div>
 
                       <div class="dl-row-actions">
-                        <button
-                          v-if="t.status === 'downloading' || t.status === 'queued'"
-                          type="button"
-                          class="dl-ghost-btn is-sm"
-                          title="暂停"
-                          @click="handlePause(t)"
-                        >
-                          <NIcon :size="15"><PauseOutline /></NIcon>
-                        </button>
-                        <button
-                          v-else
-                          type="button"
-                          class="dl-ghost-btn is-sm is-accent"
-                          :title="t.status === 'failed' ? '重试' : '继续'"
-                          @click="handleResume(t)"
-                        >
-                          <NIcon :size="15">
-                            <RefreshOutline v-if="t.status === 'failed'" />
-                            <PlayOutline v-else />
-                          </NIcon>
-                        </button>
-                        <button
-                          type="button"
-                          class="dl-ghost-btn is-sm is-danger"
-                          title="取消并移除"
-                          @click="confirmDelete(t)"
-                        >
-                          <NIcon :size="14"><TrashOutline /></NIcon>
-                        </button>
+                        <template v-if="t.status === 'completed'">
+                          <button
+                            type="button"
+                            class="dl-play-btn is-sm"
+                            title="直接播放"
+                            @click="emit('play-local', t)"
+                          >
+                            <NIcon :size="12"><PlayOutline /></NIcon>
+                            <span>播放</span>
+                          </button>
+                          <button
+                            type="button"
+                            class="dl-ghost-btn is-sm"
+                            title="在文件夹中显示"
+                            @click="handleOpenFolder(t.id)"
+                          >
+                            <NIcon :size="14"><FolderOpenOutline /></NIcon>
+                          </button>
+                          <button
+                            type="button"
+                            class="dl-ghost-btn is-sm is-danger"
+                            title="删除"
+                            @click="confirmDelete(t)"
+                          >
+                            <NIcon :size="14"><TrashOutline /></NIcon>
+                          </button>
+                        </template>
+                        <template v-else>
+                          <button
+                            v-if="t.status === 'downloading' || t.status === 'queued'"
+                            type="button"
+                            class="dl-ghost-btn is-sm"
+                            title="暂停"
+                            @click="handlePause(t)"
+                          >
+                            <NIcon :size="15"><PauseOutline /></NIcon>
+                          </button>
+                          <button
+                            v-else
+                            type="button"
+                            class="dl-ghost-btn is-sm is-accent"
+                            :title="t.status === 'failed' ? '重试' : '继续'"
+                            @click="handleResume(t)"
+                          >
+                            <NIcon :size="15">
+                              <RefreshOutline v-if="t.status === 'failed'" />
+                              <PlayOutline v-else />
+                            </NIcon>
+                          </button>
+                          <button
+                            type="button"
+                            class="dl-ghost-btn is-sm is-danger"
+                            title="取消并移除"
+                            @click="confirmDelete(t)"
+                          >
+                            <NIcon :size="14"><TrashOutline /></NIcon>
+                          </button>
+                        </template>
                       </div>
                     </div>
                   </div>
@@ -1764,6 +1860,27 @@ async function confirmClearCompleted() {
 
 :global(:root[data-appearance="dark"]) .dl-ep-badge {
   background: rgba(148, 163, 184, 0.14);
+}
+
+.dl-ep-badge.is-done {
+  color: #059669;
+  background: rgba(16, 185, 129, 0.14);
+}
+
+:global(:root[data-appearance="dark"]) .dl-ep-badge.is-done {
+  color: #34d399;
+  background: rgba(16, 185, 129, 0.16);
+}
+
+.dl-done-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: #059669;
+  flex-shrink: 0;
+}
+
+:global(:root[data-appearance="dark"]) .dl-done-label {
+  color: #34d399;
 }
 
 .dl-ep-body {

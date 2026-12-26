@@ -61,6 +61,7 @@ func (a *App) syncDownloaderConfig(cfg model.AppSettings) {
 	if a.downloader == nil {
 		return
 	}
+	a.downloader.SetRootDir(cfg.DownloadDir)
 	a.downloader.Configure(cfg.DownloadMaxConcurrent, cfg.DownloadSpeedLimitMB)
 }
 

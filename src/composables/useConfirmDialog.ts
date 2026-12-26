@@ -12,6 +12,9 @@ export interface ConfirmDialogOptions {
   /** 可选第三按钮（如「仅删记录」与「连同文件删除」并列） */
   secondaryText?: string
   secondaryTone?: 'default' | 'danger'
+  /** 可选勾选框文案（位于按钮上方、窗口靠左） */
+  checkboxLabel?: string
+  checkboxDefaultChecked?: boolean
 }
 
 interface ConfirmDialogState {
@@ -23,6 +26,8 @@ interface ConfirmDialogState {
   cancelText: string
   secondaryText: string
   secondaryTone: 'default' | 'danger'
+  checkboxLabel: string
+  checkboxChecked: boolean
 }
 
 export const confirmDialogState = reactive<ConfirmDialogState>({
@@ -34,6 +39,8 @@ export const confirmDialogState = reactive<ConfirmDialogState>({
   cancelText: '取消',
   secondaryText: '',
   secondaryTone: 'default',
+  checkboxLabel: '',
+  checkboxChecked: false,
 })
 
 let currentResolver: ((result: ConfirmResult) => void) | null = null
@@ -61,6 +68,8 @@ export function confirmDialog(options: ConfirmDialogOptions): Promise<ConfirmRes
   confirmDialogState.cancelText = options.cancelText || '取消'
   confirmDialogState.secondaryText = options.secondaryText || ''
   confirmDialogState.secondaryTone = options.secondaryTone || 'default'
+  confirmDialogState.checkboxLabel = options.checkboxLabel || ''
+  confirmDialogState.checkboxChecked = Boolean(options.checkboxDefaultChecked)
   confirmDialogState.show = true
 
   return new Promise<ConfirmResult>((resolve) => {
@@ -72,4 +81,15 @@ export function confirmDialog(options: ConfirmDialogOptions): Promise<ConfirmRes
 export async function confirmAction(options: ConfirmDialogOptions): Promise<boolean> {
   const res = await confirmDialog(options)
   return res === 'confirm'
+}
+
+/** 带勾选框的确认弹窗封装：返回是否确认以及勾选框状态。 */
+export async function confirmWithCheckbox(
+  options: ConfirmDialogOptions,
+): Promise<{ confirmed: boolean; checked: boolean }> {
+  const res = await confirmDialog(options)
+  return {
+    confirmed: res === 'confirm',
+    checked: confirmDialogState.checkboxChecked,
+  }
 }
