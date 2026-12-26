@@ -320,6 +320,8 @@ defineExpose({ openCreate })
               <div v-for="p in src.localPaths" :key="p" class="path-row" :title="p">
                 <NIcon :size="14" class="path-icon"><FolderOpenOutline /></NIcon>
                 <span class="path-text">{{ p }}</span>
+                <span v-if="src.localPathTypes?.[p] === 'movie'" class="path-type-tag">电影</span>
+                <span v-else-if="src.localPathTypes?.[p] === 'series'" class="path-type-tag">剧集</span>
               </div>
             </template>
             <div v-else class="path-row" :title="src.url">
@@ -694,6 +696,17 @@ defineExpose({ openCreate })
   white-space: nowrap;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: 11.5px;
+}
+
+.path-type-tag {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-color);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.5;
 }
 
 .scan-status {

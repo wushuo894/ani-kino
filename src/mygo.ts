@@ -489,6 +489,8 @@ export interface MediaSource {
   skipTlsVerify: boolean;
   proxyUrl: string;
   localPaths: string[];
+  /** 按目录指定媒体类型（空=自动，movie=电影，series=剧集） */
+  localPathTypes?: Record<string, string>;
   /** 是否对此播放源启用 TMDB 自动刮削（默认开启） */
   scrapeEnabled: boolean;
   /** 播放源独立刮削语言（空=跟随全局设置） */

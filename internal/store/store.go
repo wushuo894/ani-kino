@@ -229,9 +229,33 @@ type sourceAuthPayload struct {
 	ScrapeThreads        int    `json:"scrapeThreads,omitempty"`
 	ScrapeDelayMs        int    `json:"scrapeDelayMs,omitempty"`
 	ScrapeSkipExisting   *bool  `json:"scrapeSkipExisting,omitempty"`
-	ScrapeWriteNFO       bool   `json:"scrapeWriteNfo,omitempty"`
-	ScrapeDownloadImages bool   `json:"scrapeDownloadImages,omitempty"`
-	ScrapeMaxBackdrops   int    `json:"scrapeMaxBackdrops,omitempty"`
+	ScrapeWriteNFO       bool              `json:"scrapeWriteNfo,omitempty"`
+	ScrapeDownloadImages bool              `json:"scrapeDownloadImages,omitempty"`
+	ScrapeMaxBackdrops   int               `json:"scrapeMaxBackdrops,omitempty"`
+	LocalPathTypes       map[string]string `json:"localPathTypes,omitempty"`
+}
+
+func normalizeLocalPathTypes(paths []string, raw map[string]string) map[string]string {
+	if len(raw) == 0 || len(paths) == 0 {
+		return nil
+	}
+	allowed := make(map[string]struct{}, len(paths))
+	for _, p := range paths {
+		allowed[p] = struct{}{}
+	}
+	out := make(map[string]string)
+	for p, mt := range raw {
+		if _, ok := allowed[p]; !ok {
+			continue
+		}
+		if mt == model.MediaMovie || mt == model.MediaSeries {
+			out[p] = mt
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 func (s *Store) decodeSourceExtras(src *model.MediaSource, authCipher, pathsJSON string) error {
@@ -266,6 +290,17 @@ func (s *Store) decodeSourceExtras(src *model.MediaSource, authCipher, pathsJSON
 				src.ScrapeWriteNFO = auth.ScrapeWriteNFO
 				src.ScrapeDownloadImages = auth.ScrapeDownloadImages
 				src.ScrapeMaxBackdrops = auth.ScrapeMaxBackdrops
+				if len(auth.LocalPathTypes) > 0 {
+					cleaned := make(map[string]string, len(auth.LocalPathTypes))
+					for k, v := range auth.LocalPathTypes {
+						if v == model.MediaMovie || v == model.MediaSeries {
+							cleaned[k] = v
+						}
+					}
+					if len(cleaned) > 0 {
+						src.LocalPathTypes = cleaned
+					}
+				}
 			}
 		}
 	}
@@ -356,6 +391,7 @@ func (s *Store) SaveSource(src model.MediaSource) error {
 		ScrapeWriteNFO:       src.ScrapeWriteNFO,
 		ScrapeDownloadImages: src.ScrapeDownloadImages,
 		ScrapeMaxBackdrops:   src.ScrapeMaxBackdrops,
+		LocalPathTypes:       normalizeLocalPathTypes(src.LocalPaths, src.LocalPathTypes),
 	})
 	if err != nil {
 		return err

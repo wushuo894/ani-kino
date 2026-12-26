@@ -158,6 +158,7 @@ function emptyForm(): MediaSource {
     skipTlsVerify: false,
     proxyUrl: '',
     localPaths: [],
+    localPathTypes: {},
     scrapeEnabled: true,
     scrapeLanguage: '',
     scrapeThreads: 0,
@@ -234,6 +235,7 @@ watch(
       form.value = {
         ...src,
         localPaths: [...(src.localPaths || [])],
+        localPathTypes: { ...(src.localPathTypes || {}) },
         scrapeEnabled: src.scrapeEnabled ?? true,
         scrapeLanguage: src.scrapeLanguage ?? '',
         scrapeThreads: src.scrapeThreads ?? 0,
@@ -304,7 +306,31 @@ async function addLocalDir() {
 }
 
 function removeLocalDir(idx: number) {
-  form.value.localPaths.splice(idx, 1)
+  const [removed] = form.value.localPaths.splice(idx, 1)
+  if (removed && form.value.localPathTypes && removed in form.value.localPathTypes) {
+    delete form.value.localPathTypes[removed]
+  }
+}
+
+const dirTypeOptions: Array<{ value: '' | 'movie' | 'series'; label: string }> = [
+  { value: '', label: '自动' },
+  { value: 'movie', label: '电影' },
+  { value: 'series', label: '剧集' },
+]
+
+function getDirMediaType(dir: string): '' | 'movie' | 'series' {
+  const raw = form.value.localPathTypes?.[dir]
+  return raw === 'movie' || raw === 'series' ? raw : ''
+}
+
+function setDirMediaType(dir: string, mt: '' | 'movie' | 'series') {
+  const next = { ...(form.value.localPathTypes || {}) }
+  if (mt) {
+    next[dir] = mt
+  } else {
+    delete next[dir]
+  }
+  form.value.localPathTypes = next
 }
 
 function openRemoteDirBrowser() {
@@ -501,6 +527,18 @@ onBeforeUnmount(() => {
               <div class="dir-picker-box">
                 <div v-for="(dir, idx) in form.localPaths" :key="dir" class="picked-dir">
                   <span class="picked-dir-path" :title="dir">{{ dir }}</span>
+                  <div class="picked-dir-type-seg" title="指定该目录的媒体类型可提升刮削准确率并跳过无效搜索">
+                    <button
+                      v-for="opt in dirTypeOptions"
+                      :key="opt.value || 'auto'"
+                      type="button"
+                      class="picked-dir-type-btn"
+                      :class="{ active: getDirMediaType(dir) === opt.value }"
+                      @click="setDirMediaType(dir, opt.value)"
+                    >
+                      {{ opt.label }}
+                    </button>
+                  </div>
                   <button type="button" class="picked-dir-del" @click="removeLocalDir(idx)">
                     <NIcon :size="14"><CloseOutline /></NIcon>
                   </button>
@@ -567,6 +605,18 @@ onBeforeUnmount(() => {
               <div class="dir-picker-box">
                 <div v-for="(dir, idx) in form.localPaths" :key="dir" class="picked-dir">
                   <span class="picked-dir-path" :title="dir">{{ dir }}</span>
+                  <div class="picked-dir-type-seg" title="指定该目录的媒体类型可提升刮削准确率并跳过无效搜索">
+                    <button
+                      v-for="opt in dirTypeOptions"
+                      :key="opt.value || 'auto'"
+                      type="button"
+                      class="picked-dir-type-btn"
+                      :class="{ active: getDirMediaType(dir) === opt.value }"
+                      @click="setDirMediaType(dir, opt.value)"
+                    >
+                      {{ opt.label }}
+                    </button>
+                  </div>
                   <button type="button" class="picked-dir-del" @click="removeLocalDir(idx)">
                     <NIcon :size="14"><CloseOutline /></NIcon>
                   </button>
@@ -888,6 +938,39 @@ onBeforeUnmount(() => {
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--ink-primary);
+}
+
+.picked-dir-type-seg {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 7px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  gap: 2px;
+}
+
+.picked-dir-type-btn {
+  border: none;
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: 11px;
+  line-height: 1;
+  padding: 4px 7px;
+  border-radius: 5px;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.picked-dir-type-btn:hover {
+  color: var(--ink-primary);
+}
+
+.picked-dir-type-btn.active {
+  background: var(--accent-soft);
+  color: var(--accent-color);
+  font-weight: 600;
 }
 
 .picked-dir-del {

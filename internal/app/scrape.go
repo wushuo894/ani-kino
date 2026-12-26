@@ -817,6 +817,12 @@ func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptio
 				it := res.Items[i]
 				fileStem, skipNFO := resolveLocalWritePrefix(dirCounts[it.DirPath] > 1, it, res.Episodes[it.ID])
 
+				dirForceType := resolveLocalDirMediaType(it.DirPath, src)
+				if dirForceType != "" && !it.MetadataLocked && it.ScrapeStatus != "nfo" {
+					it.MediaType = dirForceType
+					res.Items[i] = it
+				}
+
 				if forceOpts != nil {
 					// 强制刮削模式：仅受 IncludeLocked 保护，忽略增量跳过与冷却期
 					if it.MetadataLocked && !forceOpts.IncludeLocked {
@@ -840,6 +846,7 @@ func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptio
 					srcScrape := resolveSourceScrapeOptions(cfg, src)
 					tasks = append(tasks, scraper.ScrapeTask{
 						Item:                 it,
+						ForceType:            dirForceType,
 						SkipNFO:              skipNFO || (!forceOpts.OverwriteNFO && !srcScrape.writeNFO),
 						SkipArtwork:          skipNFO,
 						FileStemPrefix:       fileStem,
@@ -893,6 +900,7 @@ func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptio
 				hint := res.ScrapeHints[it.ID]
 				tasks = append(tasks, scraper.ScrapeTask{
 					Item:           it,
+					ForceType:      dirForceType,
 					SkipNFO:        skipNFO || (it.ScrapeStatus == "nfo" && !needLocalNFO),
 					SkipArtwork:    skipNFO,
 					FileStemPrefix: fileStem,
@@ -1600,6 +1608,22 @@ func (a *App) checkScannedRoots(sourceID string, roots []string, items []model.M
 		}
 	}
 	return nil
+}
+
+// resolveLocalDirMediaType 根据播放源为各根目录配置的媒体类型（movie/series）返回该作品的强制刮削类型（空=自动）。
+func resolveLocalDirMediaType(itemDir string, src *model.MediaSource) string {
+	if src == nil || len(src.LocalPathTypes) == 0 || len(src.LocalPaths) == 0 || strings.TrimSpace(itemDir) == "" {
+		return ""
+	}
+	idx := matchLocalRootIndex(itemDir, src.LocalPaths)
+	if idx < 0 || idx >= len(src.LocalPaths) {
+		return ""
+	}
+	mt := strings.TrimSpace(src.LocalPathTypes[src.LocalPaths[idx]])
+	if mt == model.MediaMovie || mt == model.MediaSeries {
+		return mt
+	}
+	return ""
 }
 
 // GetScanProgress 获取指定播放源的扫描进度。
