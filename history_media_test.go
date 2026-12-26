@@ -1,0 +1,75 @@
+package main
+
+import (
+	"encoding/base64"
+	"net/url"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/wushuo894/ani-kino/internal/model"
+	"github.com/wushuo894/ani-kino/internal/paths"
+	"github.com/wushuo894/ani-kino/internal/store"
+	"github.com/wushuo894/ani-kino/internal/stream"
+)
+
+func TestRemapStreamURLAndHydrateHistoryItemMedia(t *testing.T) {
+	tmpDir := t.TempDir()
+	st, err := store.Open(filepath.Join(tmpDir, "test.db"), nil)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	cacheDir := filepath.Join(tmpDir, "images")
+	srv, err := stream.Start(st, cacheDir)
+	if err != nil {
+		t.Fatalf("start stream server: %v", err)
+	}
+	defer srv.Close()
+
+	app := &App{
+		paths:  &paths.AppPaths{CacheDir: cacheDir},
+		store:  st,
+		stream: srv,
+	}
+
+	// 1. ANI-RSS 跨设备同步过来的旧端口 remote-image URL 应重映射到本机当前端口
+	oldRemoteImg := "http://127.0.0.1:51234/stream/remote-image?src=anirss-1&u=aHR0cHM6Ly9leGFtcGxlLmNvbS9jb3Zlci5qcGc"
+	gotRemoteImg := app.remapStreamURL(oldRemoteImg)
+	wantRemoteImg := srv.BaseURL() + "/stream/remote-image?src=anirss-1&u=aHR0cHM6Ly9leGFtcGxlLmNvbS9jb3Zlci5qcGc"
+	if gotRemoteImg != wantRemoteImg {
+		t.Fatalf("remote-image 端口重映射失败:\ngot:  %s\nwant: %s", gotRemoteImg, wantRemoteImg)
+	}
+
+	// 2. 其他设备（如 Windows）同步过来的 TMDB 本地缓存路径应重定位到本机 CacheDir/tmdb/<file>
+	winTMDBPath := `C:\Users\Alice\AppData\Local\AniKino\images\tmdb\w500_poster123.jpg`
+	encodedWin := base64.RawURLEncoding.EncodeToString([]byte(winTMDBPath))
+	oldWinURL := "http://127.0.0.1:59876/stream/file?p=" + url.QueryEscape(encodedWin) + "&v=123"
+	gotTMDBURL := app.remapStreamURL(oldWinURL)
+	parsed, err := url.Parse(gotTMDBURL)
+	if err != nil {
+		t.Fatalf("parse remapped url: %v", err)
+	}
+	decoded, err := base64.RawURLEncoding.DecodeString(parsed.Query().Get("p"))
+	if err != nil {
+		t.Fatalf("decode p: %v", err)
+	}
+	wantLocalPath := filepath.Join(cacheDir, "tmdb", "w500_poster123.jpg")
+	if string(decoded) != wantLocalPath {
+		t.Fatalf("跨设备 TMDB 缓存路径未重定位到本机:\ngot:  %s\nwant: %s", string(decoded), wantLocalPath)
+	}
+	if !strings.HasPrefix(gotTMDBURL, srv.BaseURL()+"/stream/file?") {
+		t.Fatalf("未重映射为当前流服务地址: %s", gotTMDBURL)
+	}
+
+	// 3. 同步后的 WebDAV 源在未扫描 local_items（PosterPath 为空）时，不应清空 watch_history 的 PosterURL
+	webdavItem := model.MediaItem{
+		SourceType: model.SourceWebDAV,
+		PosterURL:  oldWinURL,
+	}
+	app.hydrateHistoryItemMedia(&webdavItem)
+	if webdavItem.PosterURL == "" || !strings.HasPrefix(webdavItem.PosterURL, srv.BaseURL()) {
+		t.Fatalf("WebDAV 同步历史封面被误清空或未重映射: %q", webdavItem.PosterURL)
+	}
+}

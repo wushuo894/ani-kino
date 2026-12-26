@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -2499,9 +2500,7 @@ func (a *App) ListContinueWatching(sourceID string, limit int) ([]model.Continue
 				if isRemoteHistorySource(localList[i].Item.SourceType) {
 					continue
 				}
-				if isLocalIndexedSource(localList[i].Item.SourceType) {
-					a.hydrateItemURLs(&localList[i].Item)
-				}
+				a.hydrateHistoryItemMedia(&localList[i].Item)
 				seen[localList[i].Item.SourceID+":"+localList[i].Item.ID] = true
 				list = append(list, localList[i])
 			}
@@ -2561,9 +2560,7 @@ func (a *App) ListContinueWatching(sourceID string, limit int) ([]model.Continue
 		return nil, err
 	}
 	for i := range localList {
-		if isLocalIndexedSource(localList[i].Item.SourceType) {
-			a.hydrateItemURLs(&localList[i].Item)
-		}
+		a.hydrateHistoryItemMedia(&localList[i].Item)
 		list = append(list, localList[i])
 	}
 	return list, nil
@@ -2593,13 +2590,7 @@ func (a *App) ListWatchHistory(sourceID string, limit int) ([]model.ContinueWatc
 			return nil, err
 		}
 		for i := range list {
-			if list[i].Item.SourceType == model.SourceLocal {
-				a.hydrateItemURLs(&list[i].Item)
-			} else {
-				list[i].Item.PosterURL = a.remapStreamURL(list[i].Item.PosterURL)
-				list[i].Item.BackdropURL = a.remapStreamURL(list[i].Item.BackdropURL)
-				list[i].Item.LogoURL = a.remapStreamURL(list[i].Item.LogoURL)
-			}
+			a.hydrateHistoryItemMedia(&list[i].Item)
 		}
 		return list, nil
 	}
@@ -2612,13 +2603,7 @@ func (a *App) ListWatchHistory(sourceID string, limit int) ([]model.ContinueWatc
 			if isRemoteHistorySource(localList[i].Item.SourceType) {
 				continue
 			}
-			if localList[i].Item.SourceType == model.SourceLocal {
-				a.hydrateItemURLs(&localList[i].Item)
-			} else {
-				localList[i].Item.PosterURL = a.remapStreamURL(localList[i].Item.PosterURL)
-				localList[i].Item.BackdropURL = a.remapStreamURL(localList[i].Item.BackdropURL)
-				localList[i].Item.LogoURL = a.remapStreamURL(localList[i].Item.LogoURL)
-			}
+			a.hydrateHistoryItemMedia(&localList[i].Item)
 			k := localList[i].Item.SourceID + ":" + localList[i].Item.ID
 			seen[k] = true
 			out = append(out, localList[i])
@@ -2847,7 +2832,38 @@ func (a *App) collectLocalBackdropURLs(item *model.MediaItem) []string {
 	return out
 }
 
-// remapStreamURL 将历史快照中可能残留的旧随机端口（http://127.0.0.1:<oldPort>）重映射为当前流服务地址。
+// hydrateHistoryItemMedia 统一修复观看历史与继续观看条目的封面/剧照 URL：
+// 1) 本地或已在本机扫描的远程文件系统源优先用本机 PosterPath/BackdropPath；
+// 2) 若本机尚未扫描（例如跨设备云同步刚拉取完），保留快照 URL 并自动重映射旧端口与跨设备 TMDB 缓存路径。
+func (a *App) hydrateHistoryItemMedia(item *model.MediaItem) {
+	if item == nil {
+		return
+	}
+	if isLocalIndexedSource(item.SourceType) {
+		if item.PosterPath != "" {
+			item.PosterURL = a.stream.FileURL(item.PosterPath)
+		} else {
+			item.PosterURL = a.remapStreamURL(item.PosterURL)
+		}
+		if item.BackdropPath != "" {
+			item.BackdropURL = a.stream.FileURL(item.BackdropPath)
+		} else {
+			item.BackdropURL = a.remapStreamURL(item.BackdropURL)
+		}
+		if item.LogoPath != "" {
+			item.LogoURL = a.stream.FileURL(item.LogoPath)
+		} else {
+			item.LogoURL = a.remapStreamURL(item.LogoURL)
+		}
+		return
+	}
+	item.PosterURL = a.remapStreamURL(item.PosterURL)
+	item.BackdropURL = a.remapStreamURL(item.BackdropURL)
+	item.LogoURL = a.remapStreamURL(item.LogoURL)
+}
+
+// remapStreamURL 将历史快照中可能残留的旧随机端口（http://127.0.0.1:<oldPort>）重映射为当前流服务地址，
+// 并将跨设备同步过来的 TMDB 缓存图片路径重定位到本机缓存目录（支持缺失时自动回源下载）。
 func (a *App) remapStreamURL(raw string) string {
 	if raw == "" || !strings.HasPrefix(raw, "http://127.0.0.1:") {
 		return raw
@@ -2857,7 +2873,34 @@ func (a *App) remapStreamURL(raw string) string {
 	if slashIdx <= 0 {
 		return raw
 	}
-	return a.stream.BaseURL() + rest[slashIdx:]
+	remapped := a.stream.BaseURL() + rest[slashIdx:]
+	if a.paths == nil || a.paths.CacheDir == "" || !strings.HasPrefix(rest[slashIdx:], "/stream/file?") {
+		return remapped
+	}
+	u, err := url.Parse(remapped)
+	if err != nil {
+		return remapped
+	}
+	encoded := u.Query().Get("p")
+	if encoded == "" {
+		return remapped
+	}
+	decodedBytes, err := base64.RawURLEncoding.DecodeString(encoded)
+	if err != nil {
+		return remapped
+	}
+	normalized := strings.ReplaceAll(string(decodedBytes), "\\", "/")
+	const tmdbMarker = "/tmdb/"
+	idx := strings.LastIndex(normalized, tmdbMarker)
+	if idx < 0 {
+		return remapped
+	}
+	fileName := normalized[idx+len(tmdbMarker):]
+	if fileName == "" || strings.Contains(fileName, "/") || strings.Contains(fileName, "..") {
+		return remapped
+	}
+	localTMDBPath := filepath.Join(a.paths.CacheDir, "tmdb", fileName)
+	return a.stream.FileURL(localTMDBPath)
 }
 
 // ---- 播放内核与画质控制 ----
