@@ -2639,12 +2639,15 @@ onBeforeUnmount(() => {
 .settings-viewport {
   height: 100%;
   overflow-y: auto;
-  padding: 76px 36px 96px;
+  scrollbar-gutter: stable;
+  /* 顶部留白下沉到 .settings-container，避免 WebKit 下滚动容器 padding-top 与 sticky top 叠加导致菜单栏跳动 */
+  padding: 0 36px 96px;
 }
 
 .settings-container {
   max-width: 960px;
   margin: 0 auto;
+  padding-top: 76px;
   display: grid;
   grid-template-columns: 196px minmax(0, 1fr);
   gap: 28px;
