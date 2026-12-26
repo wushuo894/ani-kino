@@ -1,10 +1,9 @@
 <script setup lang="ts">
-import { onKeyStroke } from '@vueuse/core'
 import { NIcon, useMessage } from 'naive-ui'
 import { CloseOutline, SparklesOutline } from '@vicons/ionicons5'
 import { App as Backend } from '../mygo'
 
-const props = defineProps<{
+defineProps<{
   show: boolean
   watchedEpisodes: number
 }>()
@@ -29,18 +28,12 @@ function handleSupport() {
 function handleLater() {
   closeWithAction('later')
 }
-
-onKeyStroke('Escape', () => {
-  if (props.show) {
-    handleLater()
-  }
-})
 </script>
 
 <template>
   <Teleport to="body">
     <Transition name="donate-fade">
-      <div v-if="show" class="donate-backdrop" @click.self="handleLater">
+      <div v-if="show" class="donate-backdrop">
         <div class="donate-modal" role="dialog" aria-modal="true" aria-labelledby="donate-modal-title">
           <button
             type="button"
@@ -63,7 +56,9 @@ onKeyStroke('Escape', () => {
 
             <h3 id="donate-modal-title" class="donate-title">感谢陪伴 AniKino</h3>
             <p class="donate-desc">
-              AniKino 是一款免费开源的个人维护项目。如果它为你的追番与观影体验带来了便利，欢迎通过爱发电请作者喝杯咖啡，支持后续持续更新。
+              AniKino 是一款免费开源的个人维护项目。<br />
+              如果它让你的观影体验更舒心，<br />
+              欢迎通过爱发电请作者喝杯咖啡，支持持续更新。
             </p>
           </div>
 
@@ -98,9 +93,13 @@ onKeyStroke('Escape', () => {
   align-items: center;
   justify-content: center;
   padding: 20px;
-  background: rgba(6, 8, 16, 0.56);
+  background: rgba(15, 23, 42, 0.3);
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
+}
+
+:global(:root[data-appearance='dark']) .donate-backdrop {
+  background: rgba(6, 8, 16, 0.56);
 }
 
 .donate-modal {
@@ -109,11 +108,9 @@ onKeyStroke('Escape', () => {
   max-width: 404px;
   padding: 28px 26px 22px;
   border-radius: 22px;
-  background: var(--modal-surface, rgba(22, 24, 34, 0.88));
-  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.12));
-  box-shadow:
-    0 24px 64px rgba(0, 0, 0, 0.48),
-    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  background: var(--bg-surface-strong);
+  border: 1px solid var(--border-subtle);
+  box-shadow: 0 24px 60px rgba(15, 23, 42, 0.16);
   backdrop-filter: blur(28px) saturate(160%);
   -webkit-backdrop-filter: blur(28px) saturate(160%);
   display: flex;
@@ -121,6 +118,10 @@ onKeyStroke('Escape', () => {
   align-items: center;
   text-align: center;
   gap: 20px;
+}
+
+:global(:root[data-appearance='dark']) .donate-modal {
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.48);
 }
 
 .donate-close-btn {
@@ -131,7 +132,7 @@ onKeyStroke('Escape', () => {
   height: 28px;
   border-radius: 999px;
   border: none;
-  background: rgba(255, 255, 255, 0.06);
+  background: var(--bg-nav-hover);
   color: var(--ink-muted);
   display: inline-flex;
   align-items: center;
@@ -141,7 +142,7 @@ onKeyStroke('Escape', () => {
 }
 
 .donate-close-btn:hover {
-  background: rgba(255, 255, 255, 0.14);
+  background: var(--border-subtle);
   color: var(--ink-primary);
 }
 
@@ -153,21 +154,20 @@ onKeyStroke('Escape', () => {
 }
 
 .donate-logo-glow {
-  width: 60px;
-  height: 60px;
+  width: 64px;
+  height: 64px;
   border-radius: 18px;
+  background: linear-gradient(180deg, #6366f1 0%, #4338ca 100%);
   display: flex;
   align-items: center;
   justify-content: center;
-  background: radial-gradient(circle at 30% 25%, rgba(129, 140, 248, 0.28), rgba(99, 102, 241, 0.08));
-  box-shadow: 0 10px 26px rgba(99, 102, 241, 0.22);
+  box-shadow: 0 10px 26px rgba(79, 70, 229, 0.34);
   margin-bottom: 2px;
 }
 
 .donate-logo {
-  width: 44px;
-  height: 44px;
-  border-radius: 12px;
+  width: 50px;
+  height: 50px;
   display: block;
 }
 
@@ -175,13 +175,13 @@ onKeyStroke('Escape', () => {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 4px 11px;
+  padding: 4px 12px;
   border-radius: 999px;
   font-size: 12px;
-  font-weight: 500;
-  color: var(--accent-soft, #a5b4fc);
-  background: rgba(129, 140, 248, 0.14);
-  border: 1px solid rgba(129, 140, 248, 0.24);
+  font-weight: 600;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
 }
 
 .donate-title {
@@ -196,7 +196,7 @@ onKeyStroke('Escape', () => {
   margin: 0;
   font-size: 13px;
   line-height: 1.65;
-  color: var(--ink-muted);
+  color: var(--ink-secondary);
   max-width: 336px;
 }
 
@@ -247,17 +247,17 @@ onKeyStroke('Escape', () => {
 .donate-text-btn {
   border: none;
   background: transparent;
-  padding: 4px 6px;
+  padding: 4px 10px;
   border-radius: 8px;
   font-size: 12.5px;
-  color: var(--ink-secondary, rgba(255, 255, 255, 0.72));
+  color: var(--ink-muted);
   cursor: pointer;
   transition: color 0.15s ease, background 0.15s ease;
 }
 
 .donate-text-btn:hover {
   color: var(--ink-primary);
-  background: rgba(255, 255, 255, 0.06);
+  background: var(--bg-nav-hover);
 }
 
 .donate-fade-enter-active,

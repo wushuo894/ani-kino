@@ -1443,7 +1443,6 @@ defineExpose({ openCreate })
     color-mix(in srgb, var(--type-color) 10%, transparent)
   );
   border: 1px solid color-mix(in srgb, var(--type-color) 30%, transparent);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
 }
 
 .card-title-meta {
