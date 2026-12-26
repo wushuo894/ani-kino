@@ -2272,6 +2272,8 @@ onBeforeUnmount(() => {
   scrollbar-gutter: stable;
   /* 顶部留白下沉到 .settings-container，避免 WebKit 下滚动容器 padding-top 与 sticky top 叠加导致菜单栏跳动 */
   padding: 0 36px 96px;
+  /* 设置页卡片使用更通透的主题变量，柔和透出底层莫奈环境光 */
+  --bg-surface: var(--bg-settings-surface);
 }
 
 .settings-container {
