@@ -50,6 +50,17 @@ type remoteCountEntry struct {
 	fetching  bool
 }
 
+type playDetailCacheEntry struct {
+	detail    model.PlayDetail
+	expiresAt time.Time
+}
+
+type playDetailFlight struct {
+	done   chan struct{}
+	detail model.PlayDetail
+	err    error
+}
+
 // App 是通过 MyGo 绑定暴露给 Vue 前端的本机服务。
 type App struct {
 	paths    *paths.AppPaths
@@ -112,6 +123,10 @@ type App struct {
 	scanEmitAt   map[string]time.Time
 	countMu      sync.RWMutex
 	remoteCounts map[string]remoteCountEntry
+
+	detailCacheMu sync.Mutex
+	detailCache   map[string]playDetailCacheEntry
+	detailFlights map[string]*playDetailFlight
 
 	npMu              sync.Mutex
 	npMeta            nowPlayingMeta
@@ -237,8 +252,10 @@ func New(iconPNG []byte) (*App, error) {
 		scanProgress: make(map[string]model.ScanProgress),
 		scanCancels:  make(map[string]context.CancelFunc),
 		scanEmitAt:   make(map[string]time.Time),
-		remoteCounts: make(map[string]remoteCountEntry),
-		itemLibCache: make(map[string]string),
+		remoteCounts:  make(map[string]remoteCountEntry),
+		detailCache:   make(map[string]playDetailCacheEntry),
+		detailFlights: make(map[string]*playDetailFlight),
+		itemLibCache:  make(map[string]string),
 	}, nil
 }
 

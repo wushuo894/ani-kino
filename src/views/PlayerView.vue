@@ -50,6 +50,7 @@ import WinControlsCapsule from '../components/layout/WinControlsCapsule.vue'
 const props = defineProps<{
   immersiveWindow: boolean
   windowsImmersive?: boolean
+  launching?: boolean
   sourceId: string
   itemId: string
   episodeId: string
@@ -610,6 +611,11 @@ async function pollState() {
   try {
     const next = await Backend.getPlaybackState()
     if (!next.active) {
+      // 后端尚在建立播放会话/拉流起播期间，保持加载幕布不误退播放页
+      if (props.launching) {
+        inactivePollStreak = 0
+        return
+      }
       inactivePollStreak++
       // 连续两次轮询均为未激活才关闭播放页，防止切集/自动连播瞬时过渡态误关界面
       if (inactivePollStreak >= 2) {
@@ -1318,6 +1324,16 @@ function handleKeyup(e: KeyboardEvent) {
     showToast(`快进 ${step} 秒`, 1000)
   }
 }
+
+watch(
+  () => props.launching,
+  (val, oldVal) => {
+    if (oldVal && !val) {
+      inactivePollStreak = 0
+      void pollState()
+    }
+  },
+)
 
 watch(
   () => props.title,

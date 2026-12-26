@@ -96,7 +96,6 @@ const epCardFields = useStorage(
 const showPlotModal = ref(false)
 const mediaInfoExpanded = ref(false)
 const currentPresetId = ref(props.defaultPresetId || 'anime4k')
-const launching = ref(false)
 
 // 所属系列与相关推荐（异步加载，不阻塞首屏）
 const relatedMedia = ref<RelatedMedia | null>(null)
@@ -719,34 +718,26 @@ const playButtonLabel = computed(() => {
     : `播放 · 第 ${selectedEpisode.value.episode} 集`
 })
 
-async function handlePlayEpisode(ep: EpisodeItem) {
-  if (!item.value || launching.value) return
+function handlePlayEpisode(ep: EpisodeItem) {
+  if (!item.value) return
   selectedEpisodeId.value = ep.id
-  launching.value = true
-  try {
-    await App.playEpisode(item.value.sourceId, item.value.id, ep.id, currentPresetId.value)
-    const fullTitle =
-      ep.episodeTitle && ep.episodeTitle !== item.value.title
-        ? `${item.value.title} · ${ep.episodeTitle}`
-        : item.value.title
-    emit('play-started', {
-      sourceId: item.value.sourceId,
-      itemId: item.value.id,
-      episodeId: ep.id,
-      title: fullTitle,
-      episodes: detail.value?.episodes ?? [],
-      presetId: currentPresetId.value,
-    })
-  } catch (err: any) {
-    message.error(err?.message || '启动播放内核失败')
-  } finally {
-    launching.value = false
-  }
+  const fullTitle =
+    ep.episodeTitle && ep.episodeTitle !== item.value.title
+      ? `${item.value.title} · ${ep.episodeTitle}`
+      : item.value.title
+  emit('play-started', {
+    sourceId: item.value.sourceId,
+    itemId: item.value.id,
+    episodeId: ep.id,
+    title: fullTitle,
+    episodes: detail.value?.episodes ?? [],
+    presetId: currentPresetId.value,
+  })
 }
 
-async function handlePlaySelected() {
+function handlePlaySelected() {
   if (!selectedEpisode.value) return
-  await handlePlayEpisode(selectedEpisode.value)
+  handlePlayEpisode(selectedEpisode.value)
 }
 
 async function handleToggleFavorite() {
@@ -1115,7 +1106,7 @@ async function openExternal(playerUrl: string) {
             <button
               type="button"
               class="primary-play-btn"
-              :disabled="!selectedEpisode || launching"
+              :disabled="!selectedEpisode"
               @click="handlePlaySelected"
             >
               <NIcon :size="18"><Play /></NIcon>

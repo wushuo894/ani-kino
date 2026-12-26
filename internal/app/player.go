@@ -177,7 +177,7 @@ func (a *App) playEpisode(seq uint64, sourceID, itemID, episodeID, presetID stri
 			a.player.EndTransition(seq)
 		}
 	}()
-	detail, err := a.GetPlayDetail(sourceID, itemID)
+	detail, err := a.getPlayDetailCached(sourceID, itemID, true)
 	if err != nil {
 		return err
 	}
@@ -239,22 +239,6 @@ func (a *App) playEpisode(seq uint64, sourceID, itemID, episodeID, presetID stri
 	title := item.Title
 	if ep.EpisodeTitle != "" && ep.EpisodeTitle != item.Title {
 		title = fmt.Sprintf("%s · %s", item.Title, ep.EpisodeTitle)
-	}
-
-	// 检查当前作品所属媒体库是否在「禁用自动弹幕」名单中（未配置禁用库时零开销直接放行）
-	danmakuAllowed := cfg.DanmakuEnabled && !a.isDanmakuDisabledForItem(cfg, playSrc, item)
-
-	// 若存在本地 XML 弹幕且已开启弹幕功能，解析为内存弹幕列表供前端 Canvas 弹幕层渲染
-	var localDanmaku []danmaku.Comment
-	var localDanmakuVer int64
-	if danmakuAllowed && ep.DanmakuPath != "" {
-		if parsed, dmErr := danmaku.ParseXMLFile(ep.DanmakuPath); dmErr == nil && len(parsed) > 0 {
-			localDanmaku = parsed
-			a.dmMu.Lock()
-			a.curDmVersion++
-			localDanmakuVer = a.curDmVersion
-			a.dmMu.Unlock()
-		}
 	}
 
 	// 构造本机观看记录快照，确保 Emby/Jellyfin 等远端源在本机播放后也能在观看记录页完整展示
@@ -358,10 +342,6 @@ func (a *App) playEpisode(seq uint64, sourceID, itemID, episodeID, presetID stri
 			a.curDmEpIndex = curEpIndex
 			a.curDmXML = ""
 			a.curDmComments = nil
-			if len(localDanmaku) > 0 {
-				a.curDmXML = ep.DanmakuPath
-				a.curDmComments = localDanmaku
-			}
 			a.curDmAPIURL = ""
 			a.curDmAPIKey = ""
 			a.curDmAPIEp = 0
@@ -417,8 +397,6 @@ func (a *App) playEpisode(seq uint64, sourceID, itemID, episodeID, presetID stri
 		HTTPProxy:        mpvHTTPProxy,
 		Subtitles:        subs,
 		Markers:          ep.Markers,
-		DanmakuCount:     len(localDanmaku),
-		DanmakuVersion:   localDanmakuVer,
 		StartSec:         startSec,
 		PresetID:         presetID,
 		Settings:         cfg,
@@ -510,55 +488,80 @@ func (a *App) playEpisode(seq uint64, sourceID, itemID, episodeID, presetID stri
 			}
 		}
 
-		// 若无本地弹幕且已开启在线弹幕 API，先查最新同季锚点，再校验预加载缓存是否与手动锚点一致，未命中再后台拉取
-		if !danmakuAllowed {
+		// 弹幕库权限判定、本地 XML 解析与在线弹幕拉取全部移至后台异步执行，彻底不阻塞视频开播
+		if !cfg.DanmakuEnabled {
 			a.setDMStatus(autoDM, "disabled")
-		} else if len(localDanmaku) == 0 && cfg.DanmakuAPIEnabled {
-			anchor, hasAnchor := a.lookupDanmakuAnchor(item.SourceID, item.ID, ep.Season)
-			derivedID, canDerive := int64(0), false
-			if hasAnchor {
-				derivedID, canDerive = deriveAnchorEpisodeID(anchor, ep.Season, ep.Episode, curEpIndex)
-			}
-			if cached, hit := a.takePrefetchedDanmaku(item.SourceID, item.ID, ep.ID, anchor, hasAnchor, derivedID, canDerive); hit {
-				_ = a.applyDM(autoDM, cached.Comments, "", cached.SourceURL, cached.APIKey, cached.MatchedEpID, cached.Manual, 0)
-			} else {
-				apiSources := collectEnabledDanmakuSources(cfg)
-				if len(apiSources) > 0 || canDerive {
-					query := buildDanmakuFetchQuery(item, *ep)
-					dmTimeout := danmakuAPITimeout(cfg)
-					a.setDMStatus(autoDM, "loading")
-					go func() {
-						// 1. 若同季曾手动选中或成功匹配过弹幕，利用 epid 连续特性直接按偏移推导拉取
-						if canDerive {
-							ctx, cancel := context.WithTimeout(context.Background(), dmTimeout)
-							cli := danmaku.NewClientWithTimeout(anchor.SourceURL, anchor.APIKey, dmTimeout)
-							comments, err := cli.FetchCommentsByID(ctx, derivedID)
-							cancel()
-							if err == nil && len(comments) > 0 {
-								if err := a.applyDM(autoDM, comments, "", anchor.SourceURL, anchor.APIKey, derivedID, anchor.Manual, 0); err != nil {
-									a.setDMStatus(autoDM, "empty")
-								}
-								return
-							}
-						}
-
-						// 2. 推导未命中或无锚点时，回退至所有已启用弹幕源自动匹配
-						for _, src := range apiSources {
-							ctx, cancel := context.WithTimeout(context.Background(), dmTimeout)
-							cli := danmaku.NewClientWithTimeout(src.URL, src.APIKey, dmTimeout)
-							comments, matchedEpID, err := cli.FetchCommentsWithID(ctx, query)
-							cancel()
-							if err == nil && len(comments) > 0 {
-								if err := a.applyDM(autoDM, comments, "", src.URL, src.APIKey, matchedEpID, false, 0); err != nil {
-									a.setDMStatus(autoDM, "empty")
-								}
-								return
-							}
-						}
-						a.setDMStatus(autoDM, "empty")
-					}()
+		} else {
+			epCopy := *ep
+			itemCopy := item
+			cfgCopy := cfg
+			srcCopy := playSrc
+			go func() {
+				if a.isDanmakuDisabledForItem(cfgCopy, srcCopy, itemCopy) {
+					a.setDMStatus(autoDM, "disabled")
+					return
 				}
-			}
+
+				// 1. 优先尝试解析本地同名 XML 弹幕
+				if epCopy.DanmakuPath != "" {
+					if parsed, dmErr := danmaku.ParseXMLFile(epCopy.DanmakuPath); dmErr == nil && len(parsed) > 0 {
+						_ = a.applyDM(autoDM, parsed, epCopy.DanmakuPath, "", "", 0, false, 0)
+						return
+					}
+				}
+
+				if !cfgCopy.DanmakuAPIEnabled {
+					return
+				}
+
+				// 2. 在线弹幕：先查最新同季锚点与预加载缓存，未命中再后台拉取
+				anchor, hasAnchor := a.lookupDanmakuAnchor(itemCopy.SourceID, itemCopy.ID, epCopy.Season)
+				derivedID, canDerive := int64(0), false
+				if hasAnchor {
+					derivedID, canDerive = deriveAnchorEpisodeID(anchor, epCopy.Season, epCopy.Episode, curEpIndex)
+				}
+				if cached, hit := a.takePrefetchedDanmaku(itemCopy.SourceID, itemCopy.ID, epCopy.ID, anchor, hasAnchor, derivedID, canDerive); hit {
+					_ = a.applyDM(autoDM, cached.Comments, "", cached.SourceURL, cached.APIKey, cached.MatchedEpID, cached.Manual, 0)
+					return
+				}
+
+				apiSources := collectEnabledDanmakuSources(cfgCopy)
+				if len(apiSources) == 0 && !canDerive {
+					return
+				}
+				query := buildDanmakuFetchQuery(itemCopy, epCopy)
+				dmTimeout := danmakuAPITimeout(cfgCopy)
+				a.setDMStatus(autoDM, "loading")
+
+				// 2a. 若同季曾手动选中或成功匹配过弹幕，利用 epid 连续特性直接按偏移推导拉取
+				if canDerive {
+					ctx, cancel := context.WithTimeout(context.Background(), dmTimeout)
+					cli := danmaku.NewClientWithTimeout(anchor.SourceURL, anchor.APIKey, dmTimeout)
+					comments, err := cli.FetchCommentsByID(ctx, derivedID)
+					cancel()
+					if err == nil && len(comments) > 0 {
+						if err := a.applyDM(autoDM, comments, "", anchor.SourceURL, anchor.APIKey, derivedID, anchor.Manual, 0); err != nil {
+							a.setDMStatus(autoDM, "empty")
+						}
+						return
+					}
+				}
+
+				// 2b. 推导未命中或无锚点时，回退至所有已启用弹幕源自动匹配
+				for _, src := range apiSources {
+					ctx, cancel := context.WithTimeout(context.Background(), dmTimeout)
+					cli := danmaku.NewClientWithTimeout(src.URL, src.APIKey, dmTimeout)
+					comments, matchedEpID, err := cli.FetchCommentsWithID(ctx, query)
+					cancel()
+					if err == nil && len(comments) > 0 {
+						if err := a.applyDM(autoDM, comments, "", src.URL, src.APIKey, matchedEpID, false, 0); err != nil {
+							a.setDMStatus(autoDM, "empty")
+						}
+						return
+					}
+				}
+				a.setDMStatus(autoDM, "empty")
+			}()
 		}
 	}
 	return playErr

@@ -14,7 +14,16 @@ const UpdateModal = defineAsyncComponent(() => import('./components/layout/Updat
 const DonateModal = defineAsyncComponent(() => import('./components/layout/DonateModal.vue'))
 const DetailView = defineAsyncComponent(() => import('./views/DetailView.vue'))
 const HistoryView = defineAsyncComponent(() => import('./views/HistoryView.vue'))
-const PlayerView = defineAsyncComponent(() => import('./views/PlayerView.vue'))
+const loadPlayerViewChunk = () => import('./views/PlayerView.vue')
+const PlayerView = defineAsyncComponent(loadPlayerViewChunk)
+let playerChunkPreloaded = false
+function preloadPlayerView() {
+  if (playerChunkPreloaded) return
+  playerChunkPreloaded = true
+  void loadPlayerViewChunk().catch(() => {
+    playerChunkPreloaded = false
+  })
+}
 const SettingsView = defineAsyncComponent(() => import('./views/SettingsView.vue'))
 const SourcesView = defineAsyncComponent(() => import('./views/SourcesView.vue'))
 import { useTheme, type ThemeMode } from './composables/useTheme'
@@ -783,6 +792,7 @@ function handleOpenDetail(sourceId: string, itemId: string) {
   if (searchKeyword.value.trim()) {
     searchKeyword.value = ''
   }
+  preloadPlayerView()
   activeDetail.value = { sourceId, itemId, preview: findPreviewItem(itemId) }
 }
 
@@ -871,35 +881,71 @@ function handleOpenAddSource() {
 }
 
 let playRequestSeq = 0
+const playerLaunching = ref(false)
+let notifyAppError: (msg: string) => void = () => {}
+
+function isCanceledPlayError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : typeof err === 'string' ? err : ''
+  return /context canceled|canceled/i.test(msg)
+}
 
 async function handleQuickPlay(sourceId: string, itemId: string, episodeId: string) {
   const seq = ++playRequestSeq
+  const presetId = defaultPresetId.value
+  const preview = findPreviewItem(itemId)
+  const cwHit =
+    continueWatching.value.find((c) => c.item.sourceId === sourceId && c.item.id === itemId) ||
+    watchHistory.value.find((c) => c.item.sourceId === sourceId && c.item.id === itemId)
+  const baseTitle = preview?.title || cwHit?.item.title || 'AniKino'
+  const initEpTitle = cwHit?.episodeTitle || ''
+  const initFullTitle =
+    initEpTitle && initEpTitle !== baseTitle ? `${baseTitle} · ${initEpTitle}` : baseTitle
+
+  // 立即进入播放页展示载入幕布，后台并行起播与补全剧集列表（后端 singleflight 合并为单次详情请求）
+  playerLaunching.value = true
+  activePlayer.value = {
+    sourceId,
+    itemId,
+    episodeId,
+    title: initFullTitle,
+    episodes: [],
+    presetId,
+  }
+
+  const detailPromise = Backend.getPlayDetail(sourceId, itemId)
+    .then((detail) => {
+      if (seq !== playRequestSeq || !activePlayer.value) return
+      const eps = detail?.episodes ?? []
+      const ep = eps.find((e) => e.id === episodeId) ?? eps.find((e) => e.id === detail?.lastEpisodeId) ?? eps[0]
+      const titleBase = detail?.item.title || baseTitle
+      const fullTitle =
+        ep?.episodeTitle && ep.episodeTitle !== titleBase ? `${titleBase} · ${ep.episodeTitle}` : titleBase
+      activePlayer.value = {
+        ...activePlayer.value,
+        episodeId: ep?.id || activePlayer.value.episodeId,
+        title: fullTitle,
+        episodes: eps,
+      }
+    })
+    .catch(() => {})
+
   try {
-    await Backend.playEpisode(sourceId, itemId, episodeId, defaultPresetId.value)
+    await Backend.playEpisode(sourceId, itemId, episodeId, presetId)
     if (seq !== playRequestSeq) return
-    const detail = await Backend.getPlayDetail(sourceId, itemId).catch(() => null)
+    playerLaunching.value = false
+    void detailPromise
+  } catch (err: any) {
     if (seq !== playRequestSeq) return
-    const eps = detail?.episodes ?? []
-    const ep = eps.find((e) => e.id === episodeId) ?? eps.find((e) => e.id === detail?.lastEpisodeId) ?? eps[0]
-    const baseTitle = detail?.item.title || findPreviewItem(itemId)?.title || 'AniKino'
-    const fullTitle =
-      ep?.episodeTitle && ep.episodeTitle !== baseTitle ? `${baseTitle} · ${ep.episodeTitle}` : baseTitle
-    activePlayer.value = {
-      sourceId,
-      itemId,
-      episodeId: ep?.id || episodeId,
-      title: fullTitle,
-      episodes: eps,
-      presetId: defaultPresetId.value,
-    }
-  } catch {
-    if (seq === playRequestSeq) {
-      activeDetail.value = { sourceId, itemId, preview: findPreviewItem(itemId) }
+    playerLaunching.value = false
+    activePlayer.value = null
+    if (!isCanceledPlayError(err)) {
+      notifyAppError(err?.message || '启动播放内核失败')
+      activeDetail.value = { sourceId, itemId, preview }
     }
   }
 }
 
-function handlePlayStarted(payload: {
+async function handlePlayStarted(payload: {
   sourceId: string
   itemId: string
   episodeId: string
@@ -907,31 +953,53 @@ function handlePlayStarted(payload: {
   episodes: EpisodeItem[]
   presetId: string
 }) {
-  playRequestSeq++
+  const seq = ++playRequestSeq
+  // 点击瞬间切入播放页，后台异步启动内核，消除 1-2 秒等待停顿
+  playerLaunching.value = true
   activePlayer.value = payload
+  try {
+    await Backend.playEpisode(payload.sourceId, payload.itemId, payload.episodeId, payload.presetId)
+    if (seq !== playRequestSeq) return
+    playerLaunching.value = false
+  } catch (err: any) {
+    if (seq !== playRequestSeq) return
+    playerLaunching.value = false
+    activePlayer.value = null
+    if (!isCanceledPlayError(err)) {
+      notifyAppError(err?.message || '启动播放内核失败')
+    }
+  }
 }
 
 async function handlePlayerSwitchEpisode(nextEpId: string) {
   const cur = activePlayer.value
   if (!cur) return
   const seq = ++playRequestSeq
+  const ep = cur.episodes.find((e) => e.id === nextEpId)
+  const baseTitle = cur.title.split(' · ')[0] || cur.title
+  const fullTitle = ep?.episodeTitle && ep.episodeTitle !== baseTitle ? `${baseTitle} · ${ep.episodeTitle}` : baseTitle
+  playerLaunching.value = true
+  activePlayer.value = {
+    ...cur,
+    episodeId: nextEpId,
+    title: fullTitle,
+  }
   try {
     await Backend.playEpisode(cur.sourceId, cur.itemId, nextEpId, cur.presetId)
-    if (seq !== playRequestSeq || !activePlayer.value) return
-    const ep = cur.episodes.find((e) => e.id === nextEpId)
-    const baseTitle = cur.title.split(' · ')[0] || cur.title
-    const fullTitle = ep?.episodeTitle && ep.episodeTitle !== baseTitle ? `${baseTitle} · ${ep.episodeTitle}` : baseTitle
-    activePlayer.value = {
-      ...cur,
-      episodeId: nextEpId,
-      title: fullTitle,
+    if (seq !== playRequestSeq) return
+    playerLaunching.value = false
+  } catch (err: any) {
+    if (seq !== playRequestSeq) return
+    playerLaunching.value = false
+    if (!isCanceledPlayError(err)) {
+      notifyAppError(err?.message || '切换剧集失败')
     }
-  } catch {
-    // 切换失败保持现状
   }
 }
 
 function handlePlayerClosed() {
+  playRequestSeq++
+  playerLaunching.value = false
   const closed = activePlayer.value
   activePlayer.value = null
   refreshWatchHistory()
@@ -1302,6 +1370,9 @@ onMounted(async () => {
       containerStyle: { top: '66px' },
     },
   })
+  notifyAppError = (msg: string) => {
+    appMessage.error(msg)
+  }
   stopWindowFullscreenListener = events.windowFullscreen.on((full) => {
     isNativeFullscreen.value = Boolean(full)
     syncWinMaximizedState()
@@ -1338,8 +1409,9 @@ onMounted(async () => {
   } catch {
     // 忽略非桌面预览环境错误
   }
-  // 启动后延迟静默检查一次更新，仅当有新版本时才弹出自定义更新窗
+  // 启动后延迟静默检查一次更新，仅当有新版本时才弹出自定义更新窗；同时空闲预热播放页组件包
   setTimeout(() => {
+    preloadPlayerView()
     handleCheckUpdates(true)
   }, 3500)
 })
@@ -1383,6 +1455,7 @@ onBeforeUnmount(() => {
             v-if="activePlayer"
             :immersive-window="macImmersive"
             :windows-immersive="customControlsImmersive"
+            :launching="playerLaunching"
             :source-id="activePlayer.sourceId"
             :item-id="activePlayer.itemId"
             :episode-id="activePlayer.episodeId"

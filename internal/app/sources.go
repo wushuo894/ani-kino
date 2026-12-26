@@ -172,6 +172,7 @@ func (a *App) SaveSource(src model.MediaSource) (model.MediaSource, error) {
 	a.countMu.Lock()
 	delete(a.remoteCounts, src.ID)
 	a.countMu.Unlock()
+	a.invalidatePlayDetailCache(src.ID, "")
 	saved, err := a.store.GetSource(src.ID)
 	if err != nil {
 		return src, err
@@ -288,6 +289,7 @@ func (a *App) DeleteSource(sourceID string) error {
 	a.countMu.Lock()
 	delete(a.remoteCounts, sourceID)
 	a.countMu.Unlock()
+	a.invalidatePlayDetailCache(sourceID, "")
 	if cfg, err := a.store.GetSettings(); err == nil && cfg.DefaultHomeSourceID == sourceID {
 		cfg.DefaultHomeSourceID = ""
 		_ = a.store.SaveSettings(cfg)

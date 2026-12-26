@@ -983,7 +983,10 @@ export const App = {
   getImageCacheStats: bind<[], ImageCacheStats>("App.GetImageCacheStats", () => []),
   /** GetLibraryScanProgress 查询指定媒体库的实时扫描进度（支持本地媒体库、Emby、Jellyfin 与 Plex）。 */
   getLibraryScanProgress: bind<[string, string], LibraryScanProgress>("App.GetLibraryScanProgress", (sourceID: string, libraryID: string) => [sourceID, libraryID]),
-  /** GetPlayDetail 聚合指定作品的剧场详情页数据与单集列表（兼容本地与 Emby/Jellyfin/Plex/ANI-RSS）。 */
+  /**
+   * GetPlayDetail 聚合指定作品的剧场详情页数据与单集列表（兼容本地与 Emby/Jellyfin/Plex/ANI-RSS）。
+   * 详情页主动加载始终拉取最新数据并刷新短时缓存，同时通过 singleflight 合并同作品并发请求。
+   */
   getPlayDetail: bind<[string, string], PlayDetail>("App.GetPlayDetail", (sourceID: string, itemID: string) => [sourceID, itemID]),
   /** GetPlaybackState 返回当前实时播放状态（进度、缓冲、音轨、字幕、章节、跳过片头/片尾信息）。 */
   getPlaybackState: bind<[], PlayerPlaybackState>("App.GetPlaybackState", () => []),

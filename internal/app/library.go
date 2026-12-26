@@ -471,8 +471,131 @@ func (a *App) ListShelfItems(sourceID, shelfID string) ([]model.MediaItem, error
 	return a.ListItems(sourceID)
 }
 
+const (
+	playDetailCacheTTL = 25 * time.Second
+	playDetailCacheMax = 32
+)
+
+func playDetailCacheKey(sourceID, itemID string) string {
+	return sourceID + "\x00" + itemID
+}
+
+func clonePlayDetail(src model.PlayDetail) model.PlayDetail {
+	out := src
+	if len(src.Episodes) > 0 {
+		out.Episodes = make([]model.EpisodeItem, len(src.Episodes))
+		copy(out.Episodes, src.Episodes)
+		for i := range out.Episodes {
+			if len(src.Episodes[i].Subtitles) > 0 {
+				out.Episodes[i].Subtitles = make([]model.SubtitleTrack, len(src.Episodes[i].Subtitles))
+				copy(out.Episodes[i].Subtitles, src.Episodes[i].Subtitles)
+			}
+			if len(src.Episodes[i].Markers) > 0 {
+				out.Episodes[i].Markers = make([]model.EpisodeMarker, len(src.Episodes[i].Markers))
+				copy(out.Episodes[i].Markers, src.Episodes[i].Markers)
+			}
+		}
+	}
+	return out
+}
+
+// invalidatePlayDetailCache 清理指定作品（或整源当 itemID 为空）的短时播放详情缓存。
+func (a *App) invalidatePlayDetailCache(sourceID, itemID string) {
+	a.detailCacheMu.Lock()
+	defer a.detailCacheMu.Unlock()
+	if len(a.detailCache) == 0 {
+		return
+	}
+	if itemID != "" {
+		delete(a.detailCache, playDetailCacheKey(sourceID, itemID))
+		return
+	}
+	if sourceID == "" {
+		clear(a.detailCache)
+		return
+	}
+	prefix := sourceID + "\x00"
+	for k := range a.detailCache {
+		if strings.HasPrefix(k, prefix) {
+			delete(a.detailCache, k)
+		}
+	}
+}
+
 // GetPlayDetail 聚合指定作品的剧场详情页数据与单集列表（兼容本地与 Emby/Jellyfin/Plex/ANI-RSS）。
+// 详情页主动加载始终拉取最新数据并刷新短时缓存，同时通过 singleflight 合并同作品并发请求。
 func (a *App) GetPlayDetail(sourceID, itemID string) (model.PlayDetail, error) {
+	return a.getPlayDetailCached(sourceID, itemID, false)
+}
+
+// getPlayDetailCached 在 allowCache=true 时优先复用 25 秒内的新鲜详情缓存（供点击播放与切集秒开），
+// 并在并发请求同一作品时通过 singleflight 合并为单次远端网络往返。
+func (a *App) getPlayDetailCached(sourceID, itemID string, allowCache bool) (model.PlayDetail, error) {
+	key := playDetailCacheKey(sourceID, itemID)
+	now := time.Now()
+
+	a.detailCacheMu.Lock()
+	if allowCache && a.detailCache != nil {
+		if entry, ok := a.detailCache[key]; ok && now.Before(entry.expiresAt) {
+			cached := clonePlayDetail(entry.detail)
+			a.detailCacheMu.Unlock()
+			return cached, nil
+		}
+	}
+	if a.detailFlights == nil {
+		a.detailFlights = make(map[string]*playDetailFlight)
+	}
+	if flight, ok := a.detailFlights[key]; ok {
+		a.detailCacheMu.Unlock()
+		<-flight.done
+		if flight.err != nil {
+			return model.PlayDetail{}, flight.err
+		}
+		return clonePlayDetail(flight.detail), nil
+	}
+	flight := &playDetailFlight{done: make(chan struct{})}
+	a.detailFlights[key] = flight
+	a.detailCacheMu.Unlock()
+
+	detail, err := a.fetchPlayDetail(sourceID, itemID)
+
+	a.detailCacheMu.Lock()
+	flight.detail = detail
+	flight.err = err
+	delete(a.detailFlights, key)
+	if err == nil {
+		if a.detailCache == nil {
+			a.detailCache = make(map[string]playDetailCacheEntry)
+		}
+		if len(a.detailCache) >= playDetailCacheMax {
+			expNow := time.Now()
+			for k, v := range a.detailCache {
+				if expNow.After(v.expiresAt) {
+					delete(a.detailCache, k)
+				}
+			}
+			if len(a.detailCache) >= playDetailCacheMax {
+				for k := range a.detailCache {
+					delete(a.detailCache, k)
+					break
+				}
+			}
+		}
+		a.detailCache[key] = playDetailCacheEntry{
+			detail:    clonePlayDetail(detail),
+			expiresAt: time.Now().Add(playDetailCacheTTL),
+		}
+	}
+	close(flight.done)
+	a.detailCacheMu.Unlock()
+
+	if err != nil {
+		return model.PlayDetail{}, err
+	}
+	return clonePlayDetail(detail), nil
+}
+
+func (a *App) fetchPlayDetail(sourceID, itemID string) (model.PlayDetail, error) {
 	var detail model.PlayDetail
 	var localSrcType string
 	if sourceID != "" {
@@ -598,11 +721,13 @@ func (a *App) ToggleFavorite(sourceID, itemID string) (bool, error) {
 			if err := a.emby.SetFavorite(ctx, *src, itemID, nextFav); err != nil {
 				return curFav, err
 			}
+			a.invalidatePlayDetailCache(sourceID, itemID)
 			return nextFav, nil
 		}
 	}
 	fav, err := a.store.ToggleFavorite(sourceID, itemID)
 	if err == nil {
+		a.invalidatePlayDetailCache(sourceID, itemID)
 		a.scheduleAutoWebDAVPushForSource(sourceID, "toggle-favorite")
 	}
 	return fav, err
@@ -624,6 +749,7 @@ func (a *App) SetPlayed(sourceID, itemID, episodeID string, played bool) error {
 				}
 				// 同步更新本地状态缓存
 				_ = a.store.SetPlayed(sourceID, itemID, episodeID, played)
+				a.invalidatePlayDetailCache(sourceID, itemID)
 				return nil
 			}
 			if src.Type == model.SourcePlex {
@@ -638,6 +764,7 @@ func (a *App) SetPlayed(sourceID, itemID, episodeID string, played bool) error {
 					return err
 				}
 				_ = a.store.SetPlayed(sourceID, itemID, episodeID, played)
+				a.invalidatePlayDetailCache(sourceID, itemID)
 				return nil
 			}
 		}
@@ -645,6 +772,7 @@ func (a *App) SetPlayed(sourceID, itemID, episodeID string, played bool) error {
 	if err := a.store.SetPlayed(sourceID, itemID, episodeID, played); err != nil {
 		return err
 	}
+	a.invalidatePlayDetailCache(sourceID, itemID)
 	a.scheduleAutoWebDAVPushForSource(sourceID, "set-played")
 	return nil
 }
