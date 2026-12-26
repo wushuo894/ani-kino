@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { onKeyStroke } from '@vueuse/core'
 import {
   NButton,
@@ -88,16 +88,43 @@ watch(
   },
 )
 
-const sourceTypeCards = [
-  { value: 'emby', label: 'Emby', badge: 'EM', color: '#52b54b', desc: '媒体服务器' },
-  { value: 'jellyfin', label: 'Jellyfin', badge: 'JF', color: '#aa5cc3', desc: '开源媒体库' },
-  { value: 'plex', label: 'Plex', badge: 'PX', color: '#e5a00d', desc: 'Token 接入', disabled: false },
-  { value: 'anirss', label: 'ANI-RSS', badge: 'AR', color: '#6366f1', desc: 'API Key 接入' },
-  { value: 'webdav', label: 'WebDAV', badge: 'WD', color: '#0ea5e9', desc: '网盘 / NAS' },
-  { value: 'smb', label: 'SMB', badge: 'SM', color: '#14b8a6', desc: '局域网共享' },
-  { value: 'nfs', label: 'NFS', badge: 'NF', color: '#f97316', desc: 'Linux / NAS' },
-  { value: 'local', label: '本地目录', badge: '本', color: '#38bdf8', desc: '读取刮削文件' },
+type SourceTypeGroup = 'server' | 'storage'
+
+const sourceTypeGroups: { id: SourceTypeGroup; label: string }[] = [
+  { id: 'server', label: '媒体服务器' },
+  { id: 'storage', label: '网络与本地存储' },
 ]
+
+const sourceTypeCards: {
+  value: string
+  label: string
+  badge: string
+  color: string
+  desc: string
+  group: SourceTypeGroup
+  disabled?: boolean
+}[] = [
+  { value: 'emby', label: 'Emby', badge: 'EM', color: '#52b54b', desc: '媒体服务器', group: 'server' },
+  { value: 'jellyfin', label: 'Jellyfin', badge: 'JF', color: '#aa5cc3', desc: '开源媒体库', group: 'server' },
+  { value: 'plex', label: 'Plex', badge: 'PX', color: '#e5a00d', desc: 'Token 接入', group: 'server' },
+  { value: 'anirss', label: 'ANI-RSS', badge: 'AR', color: '#6366f1', desc: 'API Key 接入', group: 'server' },
+  { value: 'webdav', label: 'WebDAV', badge: 'WD', color: '#0ea5e9', desc: '网盘 / NAS', group: 'storage' },
+  { value: 'smb', label: 'SMB', badge: 'SM', color: '#14b8a6', desc: '局域网共享', group: 'storage' },
+  { value: 'nfs', label: 'NFS', badge: 'NF', color: '#f97316', desc: 'Linux / NAS', group: 'storage' },
+  { value: 'local', label: '本地目录', badge: '本', color: '#38bdf8', desc: '读取刮削文件', group: 'storage' },
+]
+
+const activeTypeGroup = ref<SourceTypeGroup>('server')
+const visibleTypeCards = computed(() => sourceTypeCards.filter((t) => t.group === activeTypeGroup.value))
+
+function switchTypeGroup(group: SourceTypeGroup) {
+  activeTypeGroup.value = group
+  const curMeta = getTypeMeta(form.value.type)
+  if (curMeta.group !== group) {
+    const first = sourceTypeCards.find((t) => t.group === group && !t.disabled)
+    if (first) selectSourceType(first.value)
+  }
+}
 
 function isRemoteFSType(t: string): boolean {
   return t === 'webdav' || t === 'smb' || t === 'nfs'
@@ -168,6 +195,7 @@ const form = ref<MediaSource>(emptyForm())
 
 function openCreate() {
   form.value = emptyForm()
+  activeTypeGroup.value = 'server'
   authMode.value = 'password'
   showAdvanced.value = false
   showModal.value = true
@@ -180,6 +208,7 @@ function openEdit(src: MediaSource) {
     scrapeThreads: src.scrapeThreads ?? 0,
     scrapeDelayMs: src.scrapeDelayMs ?? 0,
   }
+  activeTypeGroup.value = getTypeMeta(src.type).group
   authMode.value = src.apiKey && !src.username ? 'apikey' : 'password'
   showAdvanced.value = Boolean(src.proxyUrl || src.skipTlsVerify)
   showModal.value = true
@@ -643,12 +672,37 @@ defineExpose({ openCreate })
           </div>
 
           <div class="src-modal-body">
-            <!-- 1. 播放源类型四宫格 -->
-            <div class="field-group">
-              <label class="field-label">播放源类型</label>
+            <!-- 1. 播放源类型：编辑态收起为紧凑类型条，新增态按分组 Tab 展示 2×2 -->
+            <div v-if="form.id" class="editing-type-banner">
+              <SourceTypeIcon :type="form.type" :size="32" :radius="9" />
+              <div class="type-meta">
+                <span class="type-name">{{ getTypeMeta(form.type).label }}</span>
+                <span class="type-desc">{{ getTypeMeta(form.type).desc }}</span>
+              </div>
+              <span class="editing-type-pill">当前类型</span>
+            </div>
+
+            <div v-else class="field-group">
+              <div class="type-header-row">
+                <label class="field-label" style="margin: 0">播放源类型</label>
+                <div class="type-group-tabs" role="tablist">
+                  <button
+                    v-for="g in sourceTypeGroups"
+                    :key="g.id"
+                    type="button"
+                    role="tab"
+                    :aria-selected="activeTypeGroup === g.id"
+                    class="type-group-tab"
+                    :class="{ active: activeTypeGroup === g.id }"
+                    @click="switchTypeGroup(g.id)"
+                  >
+                    {{ g.label }}
+                  </button>
+                </div>
+              </div>
               <div class="type-card-grid">
                 <button
-                  v-for="t in sourceTypeCards"
+                  v-for="t in visibleTypeCards"
                   :key="t.value"
                   type="button"
                   class="type-card"
@@ -1689,6 +1743,66 @@ defineExpose({ openCreate })
 
 .field-row.two-col {
   grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.type-header-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.type-group-tabs {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--bg-nav-hover);
+  border: 1px solid var(--border-subtle);
+  gap: 2px;
+}
+
+.type-group-tab {
+  height: 26px;
+  padding: 0 11px;
+  border-radius: 7px;
+  border: none;
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.16s ease, color 0.16s ease;
+}
+
+.type-group-tab:hover {
+  color: var(--ink-primary);
+}
+
+.type-group-tab.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.editing-type-banner {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--bg-nav-hover);
+  border: 1px solid var(--border-subtle);
+}
+
+.editing-type-pill {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-muted);
+  background: color-mix(in srgb, var(--border-subtle) 65%, transparent);
+  flex-shrink: 0;
 }
 
 .type-card-grid {
