@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useEventListener, useIntervalFn, useStorage, useTimeoutFn } from '@vueuse/core'
-import { NButton, NDropdown, NIcon, NInput, NPopover, NSlider, NSwitch, useMessage } from 'naive-ui'
+import { NButton, NIcon, NInput, NPopover, NSlider, NSwitch, useMessage } from 'naive-ui'
 import {
   ArrowBackOutline,
   BookmarksOutline,
@@ -128,6 +128,9 @@ const hoveringSkipBtn = ref(false)
 const showStats = ref(false)
 const showQualityPanel = ref(false)
 const showChapterPanel = ref(false)
+const showSpeedPanel = ref(false)
+const showAudioPanel = ref(false)
+const showVersionPanel = ref(false)
 const showSubPanel = ref(false)
 const showDanmakuPanel = ref(false)
 const showEpisodeDrawer = ref(false)
@@ -1000,7 +1003,18 @@ async function handleDanmakuOffsetChange(delta: number) {
 }
 
 function onStageWheel(e: WheelEvent) {
-  if (showEpisodeDrawer.value || showQualityPanel.value || showChapterPanel.value || showSubPanel.value || showDanmakuPanel.value) return
+  if (
+    showEpisodeDrawer.value ||
+    showQualityPanel.value ||
+    showChapterPanel.value ||
+    showSpeedPanel.value ||
+    showAudioPanel.value ||
+    showVersionPanel.value ||
+    showSubPanel.value ||
+    showDanmakuPanel.value
+  ) {
+    return
+  }
   if (Math.abs(e.deltaY) < 4) return
   const step = e.deltaY < 0 ? 5 : -5
   const nextVol = Math.min(150, Math.max(0, state.value.volume + step))
@@ -1191,6 +1205,12 @@ function handleKeydown(e: KeyboardEvent) {
       showQualityPanel.value = false
     } else if (showChapterPanel.value) {
       showChapterPanel.value = false
+    } else if (showSpeedPanel.value) {
+      showSpeedPanel.value = false
+    } else if (showAudioPanel.value) {
+      showAudioPanel.value = false
+    } else if (showVersionPanel.value) {
+      showVersionPanel.value = false
     } else if (showSubPanel.value) {
       showSubPanel.value = false
     } else if (showDanmakuPanel.value) {
@@ -1384,7 +1404,17 @@ onBeforeUnmount(() => {
     <header
       class="player-top-bar"
       :class="{
-        visible: uiVisible || state.paused || showEpisodeDrawer || showQualityPanel || showChapterPanel || showSubPanel || showDanmakuPanel,
+        visible:
+          uiVisible ||
+          state.paused ||
+          showEpisodeDrawer ||
+          showQualityPanel ||
+          showChapterPanel ||
+          showSpeedPanel ||
+          showAudioPanel ||
+          showVersionPanel ||
+          showSubPanel ||
+          showDanmakuPanel,
         'mac-safe': immersiveWindow && !state.fullscreen,
         'win-safe': windowsImmersive && !state.fullscreen,
         'is-fullscreen': state.fullscreen,
@@ -1402,18 +1432,37 @@ onBeforeUnmount(() => {
 
       <div class="top-right">
         <span class="preset-badge">{{ qualitySummaryLabel }}</span>
-        <NDropdown
+        <NPopover
           v-if="currentVersions.length > 1"
+          v-model:show="showVersionPanel"
           trigger="click"
           placement="bottom-end"
-          :options="versionDropdownOptions"
-          @select="(id: string) => emit('switch-episode', id)"
+          raw
+          :show-arrow="false"
         >
-          <button type="button" class="top-glass-btn" title="切换视频版本">
-            <NIcon :size="15"><LayersOutline /></NIcon>
-            <span class="btn-label">版本</span>
-          </button>
-        </NDropdown>
+          <template #trigger>
+            <button type="button" class="top-glass-btn" :class="{ active: showVersionPanel }" title="切换视频版本">
+              <NIcon :size="15"><LayersOutline /></NIcon>
+              <span class="btn-label">版本</span>
+            </button>
+          </template>
+          <div class="quality-popover player-list-popover">
+            <div class="qp-head">切换视频版本</div>
+            <div class="player-list-items">
+              <button
+                v-for="opt in versionDropdownOptions"
+                :key="opt.key"
+                type="button"
+                class="player-list-item"
+                :class="{ active: opt.key === props.episodeId }"
+                @click="emit('switch-episode', opt.key); showVersionPanel = false"
+              >
+                <span class="player-list-label">{{ opt.label.replace(/ ✓$/, '') }}</span>
+                <span v-if="opt.key === props.episodeId" class="player-list-check">✓</span>
+              </button>
+            </div>
+          </div>
+        </NPopover>
         <button
           type="button"
           class="top-icon-btn hide-compact"
@@ -1503,7 +1552,19 @@ onBeforeUnmount(() => {
     <!-- 底部毛玻璃现代影院控制栏 -->
     <footer
       class="player-bottom-bar"
-      :class="{ visible: uiVisible || state.paused || showEpisodeDrawer || showQualityPanel || showChapterPanel || showSubPanel || showDanmakuPanel }"
+      :class="{
+        visible:
+          uiVisible ||
+          state.paused ||
+          showEpisodeDrawer ||
+          showQualityPanel ||
+          showChapterPanel ||
+          showSpeedPanel ||
+          showAudioPanel ||
+          showVersionPanel ||
+          showSubPanel ||
+          showDanmakuPanel,
+      }"
       @mouseenter="hoveringControls = true"
       @mouseleave="hoveringControls = false"
     >
@@ -1749,12 +1810,41 @@ onBeforeUnmount(() => {
             </div>
           </NPopover>
 
-          <NDropdown trigger="click" placement="top" :options="speedOptions" @select="handleSelectSpeed">
-            <button type="button" class="ctrl-pill-btn speed-pill" :title="`倍速：${state.speed}x`">
-              <NIcon :size="14" class="speed-icon"><SpeedometerOutline /></NIcon>
-              <span>{{ state.speed }}x</span>
-            </button>
-          </NDropdown>
+          <NPopover
+            v-model:show="showSpeedPanel"
+            trigger="click"
+            placement="top"
+            raw
+            :show-arrow="false"
+          >
+            <template #trigger>
+              <button
+                type="button"
+                class="ctrl-pill-btn speed-pill"
+                :class="{ active: showSpeedPanel || Math.abs(state.speed - 1) >= 0.05 }"
+                :title="`倍速：${state.speed}x`"
+              >
+                <NIcon :size="14" class="speed-icon"><SpeedometerOutline /></NIcon>
+                <span>{{ state.speed }}x</span>
+              </button>
+            </template>
+            <div class="quality-popover player-list-popover speed-popover">
+              <div class="qp-head">播放倍速</div>
+              <div class="player-list-items">
+                <button
+                  v-for="opt in speedOptions"
+                  :key="opt.key"
+                  type="button"
+                  class="player-list-item"
+                  :class="{ active: Math.abs(state.speed - Number(opt.key)) < 0.05 }"
+                  @click="handleSelectSpeed(opt.key); showSpeedPanel = false"
+                >
+                  <span class="player-list-label">{{ opt.key }}x</span>
+                  <span v-if="Math.abs(state.speed - Number(opt.key)) < 0.05" class="player-list-check">✓</span>
+                </button>
+              </div>
+            </div>
+          </NPopover>
 
           <NPopover
             v-if="state.chapters.length > 0"
@@ -1794,12 +1884,37 @@ onBeforeUnmount(() => {
             </div>
           </NPopover>
 
-          <NDropdown trigger="click" placement="top" :options="audioOptions" @select="handleSelectAudio">
-            <button type="button" class="ctrl-pill-btn" title="音轨切换">
-              <NIcon :size="14"><MusicalNotesOutline /></NIcon>
-              <span class="btn-label">音轨</span>
-            </button>
-          </NDropdown>
+          <NPopover
+            v-model:show="showAudioPanel"
+            trigger="click"
+            placement="top-end"
+            raw
+            :show-arrow="false"
+          >
+            <template #trigger>
+              <button type="button" class="ctrl-pill-btn" :class="{ active: showAudioPanel }" title="音轨切换">
+                <NIcon :size="14"><MusicalNotesOutline /></NIcon>
+                <span class="btn-label">音轨</span>
+              </button>
+            </template>
+            <div class="quality-popover player-list-popover audio-popover">
+              <div class="qp-head">音轨选择</div>
+              <div class="player-list-items">
+                <button
+                  v-for="opt in audioOptions"
+                  :key="opt.key"
+                  type="button"
+                  class="player-list-item"
+                  :class="{ active: opt.label.endsWith(' ✓') }"
+                  :disabled="'disabled' in opt && Boolean(opt.disabled)"
+                  @click="!('disabled' in opt && opt.disabled) && (handleSelectAudio(opt.key), (showAudioPanel = false))"
+                >
+                  <span class="player-list-label">{{ opt.label.replace(/ ✓$/, '') }}</span>
+                  <span v-if="opt.label.endsWith(' ✓')" class="player-list-check">✓</span>
+                </button>
+              </div>
+            </div>
+          </NPopover>
 
           <NPopover
             v-model:show="showSubPanel"
@@ -2967,11 +3082,83 @@ onBeforeUnmount(() => {
   background: rgba(15, 19, 30, 0.92);
   border: 1px solid rgba(255, 255, 255, 0.12);
   backdrop-filter: blur(22px);
+  -webkit-backdrop-filter: blur(22px);
   box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45);
   color: #f1f5f9;
   display: flex;
   flex-direction: column;
   gap: 11px;
+}
+
+.player-list-popover {
+  width: 210px;
+  padding: 10px;
+  gap: 8px;
+}
+
+.speed-popover {
+  width: 142px;
+}
+
+.audio-popover {
+  width: 256px;
+}
+
+.player-list-items {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  max-height: 240px;
+  overflow-y: auto;
+}
+
+.player-list-item {
+  width: 100%;
+  min-height: 32px;
+  padding: 6px 10px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: #e2e8f0;
+  font-size: 12.5px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.player-list-item:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.09);
+  color: #ffffff;
+}
+
+.player-list-item.active {
+  background: rgba(129, 140, 248, 0.22);
+  color: #c7d2fe;
+  font-weight: 600;
+}
+
+.player-list-item:disabled {
+  color: #64748b;
+  cursor: not-allowed;
+}
+
+.player-list-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.player-list-check {
+  flex-shrink: 0;
+  color: #a5b4fc;
+  font-size: 12px;
+  font-weight: 700;
 }
 
 .qp-head {

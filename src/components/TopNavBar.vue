@@ -93,6 +93,9 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
     class="top-nav-shell"
     :class="{ 'mac-immersive': immersiveWindow, 'win-immersive': windowsImmersive, 'is-dark': isDark }"
   >
+    <!-- 独立底层拖动区域：避免把 app-region: drag 设在毛玻璃胶囊祖先上导致 Windows WebView2 backdrop-filter 失效 -->
+    <div class="nav-drag-bg" aria-hidden="true" />
+
     <!-- 左侧：媒体库态（圆返回钮 + 库名）；非 macOS 时放置返回/播放源胶囊，macOS 主态留空给红绿灯 -->
     <div class="nav-left">
       <template v-if="inShelfView">
@@ -257,6 +260,13 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
   grid-template-columns: 1fr auto 1fr;
   align-items: center;
   gap: 12px;
+  pointer-events: none;
+}
+
+.nav-drag-bg {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
   pointer-events: auto;
   --app-region: drag;
   -webkit-app-region: drag;
@@ -270,9 +280,9 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
 .nav-left,
 .nav-center,
 .nav-right {
-  pointer-events: auto;
-  --app-region: drag;
-  -webkit-app-region: drag;
+  position: relative;
+  z-index: 1;
+  pointer-events: none;
 }
 
 .nav-center {
