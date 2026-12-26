@@ -9,6 +9,7 @@ import {
   ServerOutline,
 } from '@vicons/ionicons5'
 import type { MediaSource } from '../mygo'
+import SourceTypeIcon from './SourceTypeIcon.vue'
 
 const props = defineProps<{
   isDark: boolean
@@ -112,13 +113,12 @@ function handleAddSource() {
           class="src-avatar"
           @error="avatarFailed = true"
         />
-        <span
+        <SourceTypeIcon
           v-else
-          class="src-dot-badge"
-          :style="{ '--badge-color': currentSourceBadge.color }"
-        >
-          {{ currentSourceBadge.label }}
-        </span>
+          :type="currentSource ? currentSource.type : 'all'"
+          :size="22"
+          :radius="7"
+        />
         <span class="src-label">
           {{ currentSource ? currentSource.name : 'AniKino' }}
         </span>
@@ -162,13 +162,7 @@ function handleAddSource() {
           class="pop-avatar"
           @error="listAvatarFailed[src.id] = true"
         />
-        <span
-          v-else
-          class="pop-icon-box"
-          :style="{ '--badge-color': sourceBadgeMeta(src.type).color }"
-        >
-          {{ sourceBadgeMeta(src.type).label }}
-        </span>
+        <SourceTypeIcon v-else :type="src.type" :size="30" :radius="9" />
         <div class="pop-item-info">
           <span class="pop-item-name">{{ src.name }}</span>
           <span class="pop-item-sub">

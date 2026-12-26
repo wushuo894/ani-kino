@@ -28,6 +28,7 @@ import {
 } from '@vicons/ionicons5'
 import { App, type MediaSource, type RemoteDirEntry, type ScanProgress } from '../mygo'
 import DeleteMetadataModal from '../components/DeleteMetadataModal.vue'
+import SourceTypeIcon from '../components/SourceTypeIcon.vue'
 
 const props = defineProps<{
   sources: MediaSource[]
@@ -462,10 +463,7 @@ defineExpose({ openCreate })
                   class="card-avatar-img"
                   @error="failedAvatars[src.id] = true"
                 />
-                <span v-else class="card-avatar-badge">
-                  <NIcon v-if="src.type === 'local'" :size="20"><FolderOpenOutline /></NIcon>
-                  <template v-else>{{ getTypeMeta(src.type).badge }}</template>
-                </span>
+                <SourceTypeIcon v-else :type="src.type" :size="44" :radius="13" />
               </div>
 
               <div class="card-title-meta">
@@ -658,7 +656,7 @@ defineExpose({ openCreate })
                   :disabled="t.disabled"
                   @click="selectSourceType(t.value)"
                 >
-                  <span class="type-badge" :style="{ '--type-color': t.color }">{{ t.badge }}</span>
+                  <SourceTypeIcon :type="t.value" :size="34" :radius="10" />
                   <div class="type-meta">
                     <span class="type-name">{{ t.label }}</span>
                     <span class="type-desc">{{ t.desc }}</span>
