@@ -779,9 +779,12 @@ async function handleSkipOpEd() {
   const label = state.value.skipLabel || '跳过'
   const target = state.value.skipTargetSec
   if (target > 0) {
+    state.value.positionSec = target
     await Backend.playerSeek(target).catch(() => {})
   } else if (state.value.durationSec > 2) {
-    await Backend.playerSeek(state.value.durationSec - 0.5).catch(() => {})
+    const endTarget = state.value.durationSec - 0.5
+    state.value.positionSec = endTarget
+    await Backend.playerSeek(endTarget).catch(() => {})
   }
   state.value.skipKind = ''
   showToast(`已${label}`)
@@ -1245,6 +1248,7 @@ function handleKeydown(e: KeyboardEvent) {
     e.preventDefault()
     wakeUI()
     const step = state.value.seekStepSec || 5
+    state.value.positionSec = Math.max(0, state.value.positionSec - step)
     Backend.playerSeekRelative(-step).catch(() => {})
     showToast(`快退 ${step} 秒`, 1000)
   } else if (matchKey(e, 'seekForward')) {
@@ -1320,6 +1324,8 @@ function handleKeyup(e: KeyboardEvent) {
     showToast(`恢复 ${speedBeforeHold}x`, 800)
   } else {
     const step = state.value.seekStepSec || 5
+    const nextPos = state.value.positionSec + step
+    state.value.positionSec = state.value.durationSec > 0 ? Math.min(state.value.durationSec, nextPos) : nextPos
     Backend.playerSeekRelative(step).catch(() => {})
     showToast(`快进 ${step} 秒`, 1000)
   }

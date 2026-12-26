@@ -29,6 +29,9 @@ interface ActiveDanmaku {
 const FONT_FAMILY = '"PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif'
 const MAX_ACTIVE = 140
 const MAX_POOL_SIZE = MAX_ACTIVE
+const FIXED_DURATION = 4.5
+const MAX_SEEK_BACKFILL = 64
+const MAX_SEEK_SCAN = 120
 
 let rafId = 0
 let resizeObserver: ResizeObserver | null = null
@@ -49,6 +52,7 @@ let lastClockSec = 0
 // 弹幕调度状态与离屏 Canvas 对象池（复用画布，避免高能区频繁创建销毁触发 GC）
 let sortedComments: DanmakuComment[] = []
 let cursor = 0
+let pendingSeekBackfill = false
 let activeList: ActiveDanmaku[] = []
 const spritePool: HTMLCanvasElement[] = []
 let scrollTrackLast: (ActiveDanmaku | null)[] = []
@@ -218,8 +222,10 @@ function findStartIndex(targetTime: number): number {
 
 function seekTo(nowSec: number) {
   resetTracks()
-  // 跳进度时略微回看 0.5 秒内的弹幕，避免刚好卡点的弹幕丢失
-  cursor = findStartIndex(Math.max(0, nowSec - 0.5))
+  // 回溯整个在屏存活时间窗（默认滚动 10s / 固定 4.5s），让跳转首帧立即铺满当前本应在屏的弹幕
+  const lookback = Math.max(getScrollDuration(), FIXED_DURATION)
+  cursor = findStartIndex(Math.max(0, nowSec - lookback))
+  pendingSeekBackfill = true
   lastClockSec = nowSec
 }
 
@@ -324,42 +330,33 @@ function drawFrame(wallNowMs: number) {
   lastClockSec = nowSec
 
   const scrollDur = getScrollDuration()
-  const fixedDur = 4.5
+  const fixedDur = FIXED_DURATION
   const offset = props.payload.offsetSec || 0
 
   ctx.clearRect(0, 0, cssWidth, cssHeight)
   ctx.globalAlpha = Math.max(0.2, Math.min(1, (props.payload.opacity || 80) / 100))
 
-  // 从游标发射到达当前时间点的弹幕
-  let emitted = 0
-  while (cursor < sortedComments.length) {
-    const item = sortedComments[cursor]
-    const startSec = item.t + offset
-    if (startSec > nowSec) break
-    cursor++
-
+  // 辅助：尝试发射单条弹幕到严格无碰撞轨道（返回 true 表示成功入屏）
+  const tryEmitComment = (item: DanmakuComment, startSec: number): boolean => {
     const dur = item.m === 4 || item.m === 5 ? fixedDur : scrollDur
-    if (nowSec - startSec >= dur) continue
-    // 高密度弹幕池保护：避免单屏瞬间爆量造成卡顿或完全遮挡画面
-    if (activeList.length >= MAX_ACTIVE || emitted >= 18) continue
-    if (!allowTextBurst(item.text, nowSec)) continue
+    if (nowSec - startSec >= dur) return false
+    if (!allowTextBurst(item.text, startSec)) return false
 
     // 先测宽并尝试分配严格无碰撞轨道；满轨时直接跳过，不创建离屏画布，彻底杜绝重叠
     const textWidth = measureDanmakuWidth(item.text, fontSize)
     let row = -1
     if (item.m === 5) {
       row = pickFixedRow(topTrackEnd, nowSec)
-      if (row < 0) continue
+      if (row < 0) return false
       topTrackEnd[row] = startSec + dur
     } else if (item.m === 4) {
       row = pickFixedRow(bottomTrackEnd, nowSec)
-      if (row < 0) continue
+      if (row < 0) return false
       bottomTrackEnd[row] = startSec + dur
     } else {
       row = pickScrollRow(nowSec, startSec, textWidth, dur)
-      if (row < 0) continue
+      if (row < 0) return false
     }
-    emitted++
 
     const color = formatColor(item.c)
     const { sprite, width, spriteW, spriteH, pad } = createDanmakuSprite(item.text, color, fontSize, textWidth)
@@ -381,6 +378,48 @@ function drawFrame(wallNowMs: number) {
       scrollTrackLast[row] = dm
     }
     activeList.push(dm)
+    return true
+  }
+
+  // Seek 首帧瞬时回填：对 [T - lookback, T] 窗口内仍存活的弹幕按时间升序均匀排轨，直接呈现在屏内真实位置
+  if (pendingSeekBackfill) {
+    pendingSeekBackfill = false
+    const endIdx = findStartIndex(nowSec + 0.001)
+    const total = endIdx - cursor
+    if (total > 0) {
+      // 超高能区（窗口内超过 120 条）按等距步长均匀采样，保证屏幕左/中/右均衡分布且单帧耗时可控
+      const step = total > MAX_SEEK_SCAN ? total / MAX_SEEK_SCAN : 1
+      let emitted = 0
+      let prevIdx = -1
+      for (let pos = cursor; pos < endIdx; pos += step) {
+        const idx = Math.floor(pos)
+        if (idx === prevIdx || idx >= endIdx) continue
+        prevIdx = idx
+        if (activeList.length >= MAX_ACTIVE || emitted >= MAX_SEEK_BACKFILL) break
+        const item = sortedComments[idx]
+        const startSec = item.t + offset
+        if (startSec > nowSec) break
+        if (tryEmitComment(item, startSec)) {
+          emitted++
+        }
+      }
+    }
+    cursor = Math.max(cursor, endIdx)
+  } else {
+    // 常规逐帧发射：从游标发射到达当前时间点的弹幕
+    let emitted = 0
+    while (cursor < sortedComments.length) {
+      const item = sortedComments[cursor]
+      const startSec = item.t + offset
+      if (startSec > nowSec) break
+      cursor++
+
+      // 高密度弹幕池保护：避免单屏瞬间爆量造成卡顿或完全遮挡画面
+      if (activeList.length >= MAX_ACTIVE || emitted >= 18) continue
+      if (tryEmitComment(item, startSec)) {
+        emitted++
+      }
+    }
   }
 
   // 像素对齐绘制：避免亚像素重采样，走最快 1:1 像素拷贝路径
