@@ -151,6 +151,15 @@ const platformName = isMyGo() ? runtime().platform : ''
 const macImmersive = platformName === 'darwin'
 const winImmersive = platformName === 'win32'
 const linuxImmersive = platformName === 'linux'
+if (typeof document !== 'undefined') {
+  const ua = navigator.userAgent || ''
+  const resolvedPlatform =
+    platformName ||
+    (/Windows/i.test(ua) ? 'win32' : /Linux/i.test(ua) && !/Android/i.test(ua) ? 'linux' : '')
+  if (resolvedPlatform) {
+    document.documentElement.dataset.platform = resolvedPlatform
+  }
+}
 const customControlsImmersive = winImmersive || linuxImmersive
 const immersiveWindow = macImmersive || customControlsImmersive
 

@@ -88,7 +88,7 @@ function handlePointerEnd() {
   gap: 1px;
   padding: 5px 3px;
   border-radius: 999px;
-  background: var(--surface-floating, rgba(20, 24, 34, 0.68));
+  background: var(--bg-alpha-rail, rgba(20, 24, 34, 0.68));
   backdrop-filter: blur(14px);
   -webkit-backdrop-filter: blur(14px);
   border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
@@ -144,7 +144,7 @@ function handlePointerEnd() {
   width: 54px;
   height: 54px;
   border-radius: 16px;
-  background: var(--surface-floating, rgba(20, 24, 34, 0.84));
+  background: var(--bg-alpha-bubble, rgba(20, 24, 34, 0.84));
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
   border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.14));

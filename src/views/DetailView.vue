@@ -1687,7 +1687,7 @@ async function openExternal(playerUrl: string) {
   padding: 7px 15px;
   border-radius: 999px;
   border: 1px solid rgba(255, 255, 255, 0.16);
-  background: rgba(15, 23, 42, 0.5);
+  background: var(--bg-floating-pill-dark, rgba(15, 23, 42, 0.5));
   backdrop-filter: blur(14px);
   color: #f8fafc;
   font-size: 13px;
@@ -2007,7 +2007,7 @@ async function openExternal(playerUrl: string) {
   min-width: 212px;
   padding: 6px;
   border-radius: 14px;
-  background: rgba(15, 20, 32, 0.78);
+  background: var(--bg-floating-dark-menu, rgba(15, 20, 32, 0.78));
   backdrop-filter: blur(26px) saturate(150%);
   -webkit-backdrop-filter: blur(26px) saturate(150%);
   border: 1px solid rgba(255, 255, 255, 0.14);
@@ -2323,7 +2323,7 @@ async function openExternal(playerUrl: string) {
 .ep-thumb {
   position: relative;
   aspect-ratio: 16 / 9;
-  background: rgba(15, 23, 42, 0.5);
+  background: var(--bg-floating-pill-dark, rgba(15, 23, 42, 0.5));
   overflow: hidden;
 }
 

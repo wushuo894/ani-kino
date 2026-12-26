@@ -134,7 +134,7 @@ const menuStyle = computed(() => ({
   max-width: 248px;
   padding: 6px;
   border-radius: 14px;
-  background: color-mix(in srgb, var(--bg-surface-strong) 84%, transparent);
+  background: var(--bg-floating-menu, color-mix(in srgb, var(--bg-surface-strong) 84%, transparent));
   backdrop-filter: blur(26px) saturate(180%);
   -webkit-backdrop-filter: blur(26px) saturate(180%);
   border: 1px solid var(--border-strong);

@@ -195,7 +195,7 @@ function handleAddSource() {
   height: 36px;
   border-radius: 999px;
   border: 1px solid rgba(255, 255, 255, 0.62);
-  background: rgba(255, 255, 255, 0.56);
+  background: var(--bg-capsule, rgba(255, 255, 255, 0.56));
   backdrop-filter: blur(22px) saturate(160%);
   -webkit-backdrop-filter: blur(22px) saturate(160%);
   color: #1e293b;
@@ -218,7 +218,7 @@ function handleAddSource() {
 
 .source-capsule.is-dark {
   border-color: rgba(255, 255, 255, 0.14);
-  background: rgba(15, 20, 30, 0.44);
+  background: var(--bg-capsule, rgba(15, 20, 30, 0.44));
   color: #f8fafc;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.2);
 }
@@ -333,7 +333,7 @@ function handleAddSource() {
 }
 
 .source-popover.is-dark::before {
-  background: rgba(18, 23, 34, 0.8);
+  background: var(--bg-floating-popover, rgba(18, 23, 34, 0.8));
   border: 1px solid rgba(255, 255, 255, 0.12);
 }
 
@@ -343,7 +343,7 @@ function handleAddSource() {
 }
 
 .source-popover.is-light::before {
-  background: rgba(255, 255, 255, 0.86);
+  background: var(--bg-floating-popover, rgba(255, 255, 255, 0.86));
   border: 1px solid rgba(15, 23, 42, 0.08);
 }
 

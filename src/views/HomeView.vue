@@ -1869,7 +1869,7 @@ function homeSectionTopClass(key: HomeSectionKey) {
   display: flex;
   align-items: center;
   gap: 8px;
-  background: color-mix(in srgb, var(--bg-canvas) 36%, rgba(15, 23, 42, 0.24));
+  background: var(--bg-search-capsule, color-mix(in srgb, var(--bg-canvas) 36%, rgba(15, 23, 42, 0.24)));
   backdrop-filter: blur(22px) saturate(160%);
   -webkit-backdrop-filter: blur(22px) saturate(160%);
   border: 1px solid rgba(255, 255, 255, 0.18);
@@ -2822,7 +2822,7 @@ function homeSectionTopClass(key: HomeSectionKey) {
   z-index: -1;
   border-radius: 16px;
   clip-path: inset(0 round 16px);
-  background: color-mix(in srgb, var(--bg-surface-strong) 84%, transparent);
+  background: var(--bg-floating-menu, color-mix(in srgb, var(--bg-surface-strong) 84%, transparent));
   border: 1px solid var(--border-strong);
   backdrop-filter: blur(26px) saturate(160%);
   -webkit-backdrop-filter: blur(26px) saturate(160%);

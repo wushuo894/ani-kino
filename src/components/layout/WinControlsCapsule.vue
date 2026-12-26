@@ -89,7 +89,7 @@ function handleClose() {
 }
 
 .win-ctrl-capsule.is-player {
-  background: rgba(20, 26, 38, 0.56);
+  background: var(--bg-capsule-player, rgba(20, 26, 38, 0.56));
   border-color: rgba(255, 255, 255, 0.14);
 }
 

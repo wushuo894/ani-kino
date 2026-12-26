@@ -353,7 +353,7 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
   height: 36px;
   border-radius: 999px;
   border: 1px solid rgba(255, 255, 255, 0.62);
-  background: rgba(255, 255, 255, 0.56);
+  background: var(--bg-capsule, rgba(255, 255, 255, 0.56));
   backdrop-filter: blur(22px) saturate(160%);
   -webkit-backdrop-filter: blur(22px) saturate(160%);
   color: #1e293b;
@@ -363,7 +363,7 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
 
 .top-nav-shell.is-dark .glass-capsule {
   border-color: rgba(255, 255, 255, 0.14);
-  background: rgba(15, 20, 30, 0.44);
+  background: var(--bg-capsule, rgba(15, 20, 30, 0.44));
   color: #f8fafc;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.2);
 }
@@ -455,7 +455,7 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
   height: 36px;
   border-radius: 999px;
   border: 1px solid rgba(255, 255, 255, 0.62);
-  background: rgba(255, 255, 255, 0.56);
+  background: var(--bg-capsule, rgba(255, 255, 255, 0.56));
   backdrop-filter: blur(22px) saturate(160%);
   -webkit-backdrop-filter: blur(22px) saturate(160%);
   color: #1e293b;
@@ -477,7 +477,7 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
 
 .top-nav-shell.is-dark .circle-capsule {
   border-color: rgba(255, 255, 255, 0.14);
-  background: rgba(15, 20, 30, 0.44);
+  background: var(--bg-capsule, rgba(15, 20, 30, 0.44));
   color: rgba(248, 250, 252, 0.9);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.2);
 }
