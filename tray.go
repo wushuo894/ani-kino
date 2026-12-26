@@ -14,9 +14,97 @@ import (
 )
 
 var (
-	trayIconOnce  sync.Once
-	trayIconBytes []byte
+	trayIconOnce         sync.Once
+	trayIconBytes        []byte
+	macTrayIconOnce      sync.Once
+	macTrayIconBytes     []byte
 )
+
+// getMacTemplateTrayIconPNG 从应用图标中提取像素猫主体剪影并裁剪缩放为 36x36（18pt@2x）透明模板图，
+// 配合 IconIsTemplate: true 让 macOS 菜单栏自动根据深浅色渲染为纯白或纯黑。
+func getMacTemplateTrayIconPNG() []byte {
+	macTrayIconOnce.Do(func() {
+		if len(appIconPNG) == 0 {
+			return
+		}
+		img, err := png.Decode(bytes.NewReader(appIconPNG))
+		if err != nil {
+			macTrayIconBytes = getTrayIconPNG()
+			return
+		}
+		sb := img.Bounds()
+		sw, sh := sb.Dx(), sb.Dy()
+		mask := image.NewNRGBA(image.Rect(0, 0, sw, sh))
+		minX, minY, maxX, maxY := sw, sh, -1, -1
+
+		for y := 0; y < sh; y++ {
+			for x := 0; x < sw; x++ {
+				c := color.NRGBAModel.Convert(img.At(sb.Min.X+x, sb.Min.Y+y)).(color.NRGBA)
+				if c.A < 32 {
+					continue
+				}
+				r, g, b := int(c.R), int(c.G), int(c.B)
+				var alpha uint8
+				// 1. 白色猫头、胡须与镜片高光
+				if r >= 215 && g >= 215 && b >= 215 {
+					alpha = 255
+				} else if r >= 200 && g >= 110 && g <= 210 && b >= 145 && r-g >= 20 && b-g >= 10 {
+					// 2. 粉色内耳与鼻子：半透明保留层次，不与猫脸糊成一块
+					alpha = 115
+				}
+				if alpha > 0 {
+					mask.SetNRGBA(x, y, color.NRGBA{R: 0, G: 0, B: 0, A: alpha})
+					if x < minX {
+						minX = x
+					}
+					if y < minY {
+						minY = y
+					}
+					if x > maxX {
+						maxX = x
+					}
+					if y > maxY {
+						maxY = y
+					}
+				}
+			}
+		}
+
+		if maxX <= minX || maxY <= minY {
+			macTrayIconBytes = getTrayIconPNG()
+			return
+		}
+
+		cropped := mask.SubImage(image.Rect(minX, minY, maxX+1, maxY+1))
+		const canvasSize = 36
+		const pad = 2
+		cw, ch := maxX-minX+1, maxY-minY+1
+		maxInner := canvasSize - pad*2
+		dstW, dstH := maxInner, maxInner
+		if cw >= ch {
+			dstH = max(1, ch*maxInner/cw)
+		} else {
+			dstW = max(1, cw*maxInner/ch)
+		}
+		scaled := resizeNRGBABilinear(cropped, dstW, dstH)
+		canvas := image.NewNRGBA(image.Rect(0, 0, canvasSize, canvasSize))
+		offX := (canvasSize - dstW) / 2
+		offY := (canvasSize - dstH) / 2
+		for y := 0; y < dstH; y++ {
+			for x := 0; x < dstW; x++ {
+				canvas.SetNRGBA(offX+x, offY+y, scaled.NRGBAAt(x, y))
+			}
+		}
+
+		var buf bytes.Buffer
+		if err := png.Encode(&buf, canvas); err != nil {
+			macTrayIconBytes = getTrayIconPNG()
+			return
+		}
+		macTrayIconBytes = buf.Bytes()
+	})
+	return macTrayIconBytes
+}
 
 // getTrayIconPNG 返回适配系统菜单栏/托盘的 32x32 PNG 图标（按需双线性缩放并缓存）。
 func getTrayIconPNG() []byte {
@@ -152,11 +240,18 @@ func (a *App) syncTray(enabled bool) {
 		},
 	})
 
+	iconBytes := getTrayIconPNG()
+	isTemplate := false
+	if runtime.GOOS == "darwin" {
+		iconBytes = getMacTemplateTrayIconPNG()
+		isTemplate = true
+	}
 	opts := mygo.TrayOptions{
-		ID:      "anikino-tray",
-		Icon:    getTrayIconPNG(),
-		ToolTip: "AniKino",
-		Menu:    menu,
+		ID:             "anikino-tray",
+		Icon:           iconBytes,
+		IconIsTemplate: isTemplate,
+		ToolTip:        "AniKino",
+		Menu:           menu,
 	}
 	t, err := mygo.NewTray(opts)
 	if err != nil {

@@ -1,0 +1,36 @@
+package main
+
+import (
+	"bytes"
+	"image/png"
+	"testing"
+)
+
+func TestMacTemplateTrayIconPNG(t *testing.T) {
+	raw := getMacTemplateTrayIconPNG()
+	if len(raw) == 0 {
+		t.Fatalf("未生成 macOS 模板托盘图标")
+	}
+	img, err := png.Decode(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatalf("解析模板托盘 PNG 失败: %v", err)
+	}
+	b := img.Bounds()
+	if b.Dx() != 36 || b.Dy() != 36 {
+		t.Fatalf("模板托盘图标尺寸异常: %dx%d", b.Dx(), b.Dy())
+	}
+	var transparent, opaque int
+	for y := b.Min.Y; y < b.Max.Y; y++ {
+		for x := b.Min.X; x < b.Max.X; x++ {
+			_, _, _, a := img.At(x, y).RGBA()
+			if a == 0 {
+				transparent++
+			} else if a > 0x8000 {
+				opaque++
+			}
+		}
+	}
+	if transparent == 0 || opaque == 0 {
+		t.Fatalf("模板图标应同时包含透明底与前景剪影: transparent=%d opaque=%d", transparent, opaque)
+	}
+}
