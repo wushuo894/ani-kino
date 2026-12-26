@@ -10,7 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/wushuo894/ani-kino/internal/macisland"
+	"github.com/egoist/mygo"
+
 	"github.com/wushuo894/ani-kino/internal/model"
 )
 
@@ -28,68 +29,45 @@ type nowPlayingMeta struct {
 	artworkBytes []byte
 }
 
-// initMacIsland 初始化跨平台原生系统媒体中心（macOS 灵动岛/控制中心、Windows SMTC、Linux MPRIS2）。
+// initMacIsland 使用 mygo.NowPlaying 初始化跨平台原生系统媒体中心（macOS 灵动岛/控制中心、Windows SMTC、Linux MPRIS2）。
 func (a *App) initMacIsland() {
-	macisland.SetWindowHandle(a.mainWindowHandle())
-	macisland.InitNowPlaying(macisland.RemoteHandlers{
-		OnPlay: func() {
+	mygo.NowPlaying.OnCommand(func(cmd mygo.MediaCommand, position time.Duration) {
+		switch cmd {
+		case mygo.MediaPlay:
 			if a.player != nil && a.player.GetPlaybackState().Active {
 				_ = a.player.SetProperty("pause", "no")
 				a.syncNowPlayingState(true)
 			}
-		},
-		OnPause: func() {
+		case mygo.MediaPause:
 			if a.player != nil && a.player.GetPlaybackState().Active {
 				_ = a.player.SetProperty("pause", "yes")
 				a.syncNowPlayingState(true)
 			}
-		},
-		OnTogglePause: func() {
-			if a.player != nil && a.player.GetPlaybackState().Active {
-				_ = a.PlayerTogglePause()
-			}
-		},
-		OnStop: func() {
+		case mygo.MediaStop:
 			a.StopPlayback()
-		},
-		OnNext: func() {
+		case mygo.MediaNext:
 			a.npMu.Lock()
 			srcID, itemID, nextID, presetID := a.npMeta.sourceID, a.npMeta.itemID, a.npMeta.nextEpID, a.npMeta.presetID
 			a.npMu.Unlock()
 			if srcID != "" && itemID != "" && nextID != "" {
 				if err := a.PlayEpisode(srcID, itemID, nextID, presetID); err != nil {
-					log.Printf("[AniKino][macOS] 系统媒体中心切换下一集失败：%v", err)
+					log.Printf("[AniKino][NowPlaying] 切换下一集失败：%v", err)
 				}
 			}
-		},
-		OnPrevious: func() {
+		case mygo.MediaPrevious:
 			a.npMu.Lock()
 			srcID, itemID, prevID, presetID := a.npMeta.sourceID, a.npMeta.itemID, a.npMeta.prevEpID, a.npMeta.presetID
 			a.npMu.Unlock()
 			if srcID != "" && itemID != "" && prevID != "" {
 				if err := a.PlayEpisode(srcID, itemID, prevID, presetID); err != nil {
-					log.Printf("[AniKino][macOS] 系统媒体中心切换上一集失败：%v", err)
+					log.Printf("[AniKino][NowPlaying] 切换上一集失败：%v", err)
 				}
 			}
-		},
-		OnSeek: func(positionSec float64) {
+		case mygo.MediaSeek:
 			if a.player != nil && a.player.GetPlaybackState().Active {
-				_ = a.PlayerSeek(positionSec)
+				_ = a.PlayerSeek(position.Seconds())
 			}
-		},
-		OnSkipForward: func(intervalSec float64) {
-			if a.player != nil && a.player.GetPlaybackState().Active {
-				_ = a.PlayerSeekRelative(intervalSec)
-			}
-		},
-		OnSkipBackward: func(intervalSec float64) {
-			if a.player != nil && a.player.GetPlaybackState().Active {
-				_ = a.PlayerSeekRelative(-intervalSec)
-			}
-		},
-		OnRaise: func() {
-			a.showMainWindow()
-		},
+		}
 	})
 }
 
@@ -136,7 +114,7 @@ func (a *App) setNowPlayingMeta(title, artist, album, artworkSource, sourceID, i
 	}
 }
 
-// syncNowPlayingState 将当前播放器实时状态（播放/暂停、进度、时长、倍速）同步到 macOS 灵动岛与控制中心。
+// syncNowPlayingState 将当前播放器实时状态（播放/暂停、进度、时长、倍速）同步到系统媒体中心。
 func (a *App) syncNowPlayingState(force bool) {
 	if a.player == nil {
 		return
@@ -163,18 +141,36 @@ func (a *App) syncNowPlayingState(force bool) {
 	if rate <= 0 {
 		rate = 1.0
 	}
-	macisland.UpdateNowPlaying(macisland.NowPlayingInfo{
-		Title:        meta.title,
-		Artist:       meta.artist,
-		Album:        meta.album,
-		DurationSec:  st.DurationSec,
-		ElapsedSec:   st.PositionSec,
-		PlaybackRate: rate,
-		Playing:      !st.Paused,
-		CanNext:      meta.nextEpID != "",
-		CanPrevious:  meta.prevEpID != "",
-		ArtworkKey:   meta.artworkKey,
-		ArtworkBytes: meta.artworkBytes,
+	state := mygo.PlaybackPlaying
+	if st.Paused {
+		state = mygo.PlaybackPaused
+	}
+	cmds := mygo.MediaPlay | mygo.MediaPause | mygo.MediaStop | mygo.MediaSeek
+	if meta.nextEpID != "" {
+		cmds |= mygo.MediaNext
+	}
+	if meta.prevEpID != "" {
+		cmds |= mygo.MediaPrevious
+	}
+	var dur time.Duration
+	if st.DurationSec > 0 {
+		dur = time.Duration(st.DurationSec * float64(time.Second))
+	}
+	var pos time.Duration
+	if st.PositionSec > 0 {
+		pos = time.Duration(st.PositionSec * float64(time.Second))
+	}
+
+	mygo.NowPlaying.Set(mygo.NowPlayingInfo{
+		Title:    meta.title,
+		Artist:   meta.artist,
+		Album:    meta.album,
+		Artwork:  meta.artworkBytes,
+		Duration: dur,
+		Position: pos,
+		Rate:     rate,
+		State:    state,
+		Commands: cmds,
 	})
 }
 
@@ -184,7 +180,7 @@ func (a *App) clearNowPlaying() {
 	a.npMeta = nowPlayingMeta{}
 	a.npLastSyncAt = time.Time{}
 	a.npMu.Unlock()
-	macisland.ClearNowPlaying()
+	mygo.NowPlaying.Clear()
 }
 
 // formatNowPlayingEpisode 生成适合灵动岛与控制中心展示的标题、副标题与专辑栏。
