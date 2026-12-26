@@ -553,10 +553,12 @@ func (s *Server) handleRemoteImage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "empty image", http.StatusBadGateway)
 		return
 	}
-	tmp := cachePath + ".tmp"
+	tmp := fmt.Sprintf("%s.%d.tmp", cachePath, time.Now().UnixNano())
 	if os.WriteFile(tmp, data, 0o600) == nil {
 		if os.Rename(tmp, cachePath) == nil {
 			s.recordCacheWrite(int64(len(data)))
+		} else {
+			_ = os.Remove(tmp)
 		}
 	}
 	if ct := resp.Header.Get("Content-Type"); ct != "" {
@@ -926,6 +928,24 @@ func (s *Server) getAllowedRoots() []string {
 	return roots
 }
 
+func detectCachedImageContentType(f *os.File) string {
+	var head [512]byte
+	n, _ := f.Read(head[:])
+	_, _ = f.Seek(0, io.SeekStart)
+	if n <= 0 {
+		return ""
+	}
+	b := head[:n]
+	// 显式识别 WebP（RIFF....WEBP）与 AVIF，防止部分环境 DetectContentType 回落为 application/octet-stream
+	if n >= 12 && string(b[0:4]) == "RIFF" && string(b[8:12]) == "WEBP" {
+		return "image/webp"
+	}
+	if n >= 12 && string(b[4:8]) == "ftyp" && (string(b[8:12]) == "avif" || string(b[8:12]) == "avis") {
+		return "image/avif"
+	}
+	return http.DetectContentType(b)
+}
+
 func serveLocalFile(w http.ResponseWriter, r *http.Request, filePath string) {
 	f, err := os.Open(filePath)
 	if err != nil {
@@ -938,6 +958,13 @@ func serveLocalFile(w http.ResponseWriter, r *http.Request, filePath string) {
 	if err != nil || info.IsDir() {
 		http.NotFound(w, r)
 		return
+	}
+	// Linux /etc/mime.types 将 .img 映射为 application/octet-stream 或 application/x-raw-disk-image，
+	// 会导致 http.ServeContent 跳过文件头嗅探，WebKitGTK 直接拒绝渲染图片；此处显式按魔数识别真实图片 MIME。
+	if w.Header().Get("Content-Type") == "" && strings.EqualFold(filepath.Ext(filePath), ".img") {
+		if ct := detectCachedImageContentType(f); ct != "" {
+			w.Header().Set("Content-Type", ct)
+		}
 	}
 	http.ServeContent(w, r, info.Name(), info.ModTime(), f)
 }

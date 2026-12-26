@@ -4,6 +4,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"math"
 	"os"
@@ -12,7 +13,14 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
+
+func runCommandWithTimeout(name string, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	return exec.CommandContext(ctx, name, args...).Output()
+}
 
 func isWindows11OrLater() bool {
 	return false
@@ -65,7 +73,7 @@ func detectSystemInfo() systemHardwareInfo {
 		switch runtime.GOOS {
 		case "darwin":
 			// 1. macOS 版本与架构
-			if out, err := exec.Command("sw_vers", "-productVersion").Output(); err == nil {
+			if out, err := runCommandWithTimeout("sw_vers", "-productVersion"); err == nil {
 				if ver := strings.TrimSpace(string(out)); ver != "" {
 					info.Platform = fmt.Sprintf("macOS %s (%s)", ver, runtime.GOARCH)
 				}
@@ -74,7 +82,7 @@ func detectSystemInfo() systemHardwareInfo {
 				info.Platform = fmt.Sprintf("macOS (%s)", runtime.GOARCH)
 			}
 			// 2. CPU 型号与核心数
-			if out, err := exec.Command("sysctl", "-n", "machdep.cpu.brand_string").Output(); err == nil {
+			if out, err := runCommandWithTimeout("sysctl", "-n", "machdep.cpu.brand_string"); err == nil {
 				if brand := strings.TrimSpace(string(out)); brand != "" {
 					info.CPU = fmt.Sprintf("%s (%d 核)", brand, runtime.NumCPU())
 				}
@@ -83,13 +91,13 @@ func detectSystemInfo() systemHardwareInfo {
 				info.CPU = fmt.Sprintf("%s (%d 核)", runtime.GOARCH, runtime.NumCPU())
 			}
 			// 3. 物理内存
-			if out, err := exec.Command("sysctl", "-n", "hw.memsize").Output(); err == nil {
+			if out, err := runCommandWithTimeout("sysctl", "-n", "hw.memsize"); err == nil {
 				if bytes, pErr := strconv.ParseUint(strings.TrimSpace(string(out)), 10, 64); pErr == nil {
 					info.Memory = formatMemoryGB(bytes)
 				}
 			}
 			// 4. 显卡型号
-			if out, err := exec.Command("system_profiler", "SPDisplaysDataType").Output(); err == nil {
+			if out, err := runCommandWithTimeout("system_profiler", "SPDisplaysDataType"); err == nil {
 				var gpus []string
 				sc := bufio.NewScanner(strings.NewReader(string(out)))
 				for sc.Scan() {
@@ -157,7 +165,7 @@ func detectSystemInfo() systemHardwareInfo {
 				_ = f.Close()
 			}
 			// 4. 显卡型号
-			if out, err := exec.Command("lspci").Output(); err == nil {
+			if out, err := runCommandWithTimeout("lspci"); err == nil {
 				var gpus []string
 				sc := bufio.NewScanner(strings.NewReader(string(out)))
 				for sc.Scan() {

@@ -163,3 +163,34 @@ func TestTMDBImageAutoRedownloadAfterEvict(t *testing.T) {
 		t.Fatalf("post-clear fetch got (%d, %q, hits=%d), want (200, fake-jpeg-payload, 2)", resp3.StatusCode, string(body3), hits.Load())
 	}
 }
+
+func TestServeLocalFile_ImgCacheSniffsRealImageMIME(t *testing.T) {
+	dir := t.TempDir()
+	// 写入最小合法 PNG 头到 .img 缓存文件，模拟 Linux /etc/mime.types 存在 .img 映射的场景
+	pngBytes := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 0, 0, 0x0d}
+	imgPath := filepath.Join(dir, "sample.img")
+	if err := os.WriteFile(imgPath, pngBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/stream/remote-image", nil)
+	rec := httptest.NewRecorder()
+	serveLocalFile(rec, req, imgPath)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d, want 200", rec.Code)
+	}
+	if ct := rec.Header().Get("Content-Type"); ct != "image/png" {
+		t.Fatalf("Content-Type=%q, want image/png", ct)
+	}
+
+	// 校验 WebP 魔数识别
+	webpBytes := []byte{'R', 'I', 'F', 'F', 0x24, 0, 0, 0, 'W', 'E', 'B', 'P', 'V', 'P', '8', ' '}
+	webpPath := filepath.Join(dir, "sample-webp.img")
+	if err := os.WriteFile(webpPath, webpBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rec2 := httptest.NewRecorder()
+	serveLocalFile(rec2, req, webpPath)
+	if ct := rec2.Header().Get("Content-Type"); ct != "image/webp" {
+		t.Fatalf("Content-Type=%q, want image/webp", ct)
+	}
+}
