@@ -1,0 +1,583 @@
+<script setup lang="ts">
+import { ref, watch } from 'vue'
+import { useMessage } from 'naive-ui'
+import { App, type MediaItem, type PlayDetail, type TMDBEpisodeGroup, type TMDBSearchResult } from '../mygo'
+
+const props = defineProps<{
+  show: boolean
+  sourceId: string
+  itemId: string
+  item: MediaItem | null
+}>()
+
+const emit = defineEmits<{
+  'update:show': [value: boolean]
+  applied: [updated: PlayDetail]
+}>()
+
+const message = useMessage()
+
+const identifyQuery = ref('')
+const identifyYear = ref('')
+const identifyType = ref<'movie' | 'series'>('series')
+const identifyWriteNFO = ref(false)
+const identifySearching = ref(false)
+const identifyApplying = ref(false)
+const identifyResults = ref<TMDBSearchResult[]>([])
+const pickedCandidate = ref<TMDBSearchResult | null>(null)
+const episodeGroupsLoading = ref(false)
+const episodeGroupOptions = ref<TMDBEpisodeGroup[]>([])
+const selectedEpisodeGroupId = ref('')
+
+watch(
+  () => props.show,
+  (vis) => {
+    if (!vis || !props.item) return
+    identifyQuery.value = props.item.title || ''
+    identifyYear.value = props.item.year ? String(props.item.year) : ''
+    identifyType.value = props.item.mediaType === 'movie' ? 'movie' : 'series'
+    identifyResults.value = []
+    pickedCandidate.value = null
+    episodeGroupOptions.value = []
+    selectedEpisodeGroupId.value = ''
+    void handleSearchIdentify()
+  },
+)
+
+function closeModal() {
+  if (identifyApplying.value) return
+  emit('update:show', false)
+}
+
+async function handleSearchIdentify() {
+  const q = identifyQuery.value.trim()
+  if (!q) return
+  pickedCandidate.value = null
+  episodeGroupOptions.value = []
+  selectedEpisodeGroupId.value = ''
+  // 若用户直接输入纯数字，按 TMDB ID 走剧集组检测或直接应用
+  if (/^\d{2,9}$/.test(q)) {
+    const id = Number(q)
+    await handlePickCandidate({
+      tmdbId: id,
+      mediaType: identifyType.value,
+      title: `TMDB #${id}`,
+      originalTitle: '',
+      year: 0,
+      premiered: '',
+      overview: '',
+      rating: 0,
+      posterUrl: '',
+    })
+    return
+  }
+  identifySearching.value = true
+  try {
+    const yr = parseInt(identifyYear.value.trim(), 10) || 0
+    identifyResults.value = await App.searchTMDB(q, identifyType.value, yr)
+    if (identifyResults.value.length === 0) {
+      message.warning('未在 TMDB 搜到匹配条目，可尝试去掉年份或切换电影/剧集类型')
+    }
+  } catch (err: any) {
+    message.error(err?.message || 'TMDB 搜索失败')
+  } finally {
+    identifySearching.value = false
+  }
+}
+
+async function handlePickCandidate(cand: TMDBSearchResult) {
+  if (identifyApplying.value) return
+  if (cand.mediaType === 'series') {
+    pickedCandidate.value = cand
+    selectedEpisodeGroupId.value = ''
+    episodeGroupsLoading.value = true
+    try {
+      const groups = await App.listTMDBEpisodeGroups(cand.tmdbId)
+      episodeGroupOptions.value = groups || []
+      // 若该剧集没有可用剧集组，直接应用默认播出季，省去多余点击
+      if (episodeGroupOptions.value.length === 0) {
+        await handleApplyIdentify(cand.tmdbId, cand.mediaType, '')
+      }
+    } catch {
+      await handleApplyIdentify(cand.tmdbId, cand.mediaType, '')
+    } finally {
+      episodeGroupsLoading.value = false
+    }
+    return
+  }
+  await handleApplyIdentify(cand.tmdbId, cand.mediaType, '')
+}
+
+async function handleApplyIdentify(tmdbId: number, mediaType: string, episodeGroupId = '') {
+  if (!props.item || identifyApplying.value) return
+  identifyApplying.value = true
+  try {
+    const updated = await App.manualScrapeLocalItem(
+      props.sourceId,
+      props.itemId,
+      tmdbId,
+      mediaType,
+      episodeGroupId,
+      identifyWriteNFO.value,
+    )
+    emit('update:show', false)
+    message.success(
+      episodeGroupId ? '已按所选剧集组更新元数据并锁定' : '已更新元数据并自动锁定（后续扫描不会覆盖）',
+    )
+    if (updated) {
+      emit('applied', updated)
+    }
+  } catch (err: any) {
+    message.error(err?.message || '重新识别失败')
+  } finally {
+    identifyApplying.value = false
+  }
+}
+</script>
+
+<template>
+  <div v-if="show" class="identify-modal-mask" @mousedown.self="closeModal">
+    <div class="identify-modal-card" role="dialog" aria-modal="true" aria-label="手动重新识别（TMDB）">
+      <div class="identify-modal-head">
+        <div>
+          <h3 class="identify-modal-title">手动重新识别（TMDB）</h3>
+          <p class="identify-modal-sub">支持输入片名搜索，或直接输入纯数字 TMDB ID 精准匹配；识别后自动锁定元数据</p>
+        </div>
+        <button type="button" class="identify-close-btn" :disabled="identifyApplying" @click="closeModal">×</button>
+      </div>
+
+      <div class="identify-search-bar">
+        <div class="identify-type-seg">
+          <button
+            type="button"
+            class="identify-seg-btn"
+            :class="{ active: identifyType === 'series' }"
+            @click="identifyType = 'series'"
+          >
+            剧集
+          </button>
+          <button
+            type="button"
+            class="identify-seg-btn"
+            :class="{ active: identifyType === 'movie' }"
+            @click="identifyType = 'movie'"
+          >
+            电影
+          </button>
+        </div>
+        <input
+          v-model="identifyQuery"
+          type="text"
+          class="identify-input"
+          placeholder="输入片名或 TMDB ID（如 19995）"
+          @keyup.enter="handleSearchIdentify"
+        />
+        <input
+          v-model="identifyYear"
+          type="text"
+          class="identify-input year"
+          placeholder="年份"
+          @keyup.enter="handleSearchIdentify"
+        />
+        <button
+          type="button"
+          class="identify-submit-btn"
+          :disabled="identifySearching || identifyApplying"
+          @click="handleSearchIdentify"
+        >
+          {{ identifySearching ? '搜索中...' : /^\d{2,9}$/.test(identifyQuery.trim()) ? '按 ID 应用' : '搜索' }}
+        </button>
+      </div>
+
+      <label class="identify-nfo-opt">
+        <input v-model="identifyWriteNFO" type="checkbox" />
+        <span>同时在本地作品目录写入 movie.nfo / tvshow.nfo</span>
+      </label>
+
+      <div v-if="pickedCandidate && episodeGroupOptions.length > 0" class="identify-group-step">
+        <div class="identify-group-banner">
+          <div>
+            <div class="identify-group-title">已选择：{{ pickedCandidate.title }}（TMDB {{ pickedCandidate.tmdbId }}）</div>
+            <div class="identify-group-sub">该剧集包含多个 TMDB 剧集组，请选择与你本地目录分季一致的顺序</div>
+          </div>
+          <button
+            type="button"
+            class="identify-back-link"
+            @click="pickedCandidate = null; episodeGroupOptions = []"
+          >
+            返回重选
+          </button>
+        </div>
+
+        <div class="identify-results">
+          <button
+            type="button"
+            class="identify-item"
+            :class="{ selected: selectedEpisodeGroupId === '' }"
+            @click="selectedEpisodeGroupId = ''"
+          >
+            <div class="identify-meta">
+              <div class="identify-item-title">
+                <span>默认播出季（Aired Order）</span>
+                <span class="identify-id-tag">默认</span>
+              </div>
+              <div class="identify-overview">按 TMDB 默认 TV 首播季号与集号匹配</div>
+            </div>
+          </button>
+
+          <button
+            v-for="grp in episodeGroupOptions"
+            :key="grp.id"
+            type="button"
+            class="identify-item"
+            :class="{ selected: selectedEpisodeGroupId === grp.id }"
+            @click="selectedEpisodeGroupId = grp.id"
+          >
+            <div class="identify-meta">
+              <div class="identify-item-title">
+                <span>{{ grp.name }}</span>
+                <span class="identify-year-tag">{{ grp.typeLabel }}</span>
+                <span class="identify-id-tag">{{ grp.groupCount }} 组 · {{ grp.episodeCount }} 集</span>
+              </div>
+              <div class="identify-overview">{{ grp.description || '按该剧集组分季与组内顺序回填单集元数据' }}</div>
+            </div>
+          </button>
+        </div>
+
+        <div class="identify-group-actions">
+          <button
+            type="button"
+            class="identify-submit-btn"
+            :disabled="identifyApplying"
+            @click="handleApplyIdentify(pickedCandidate.tmdbId, pickedCandidate.mediaType, selectedEpisodeGroupId)"
+          >
+            {{ identifyApplying ? '正在应用...' : '确认应用该剧集组' }}
+          </button>
+        </div>
+      </div>
+
+      <div v-else class="identify-results">
+        <div v-if="identifySearching || episodeGroupsLoading" class="identify-empty">
+          {{ episodeGroupsLoading ? '正在检查可用剧集组...' : '正在查询 TMDB...' }}
+        </div>
+        <div v-else-if="identifyResults.length === 0" class="identify-empty">
+          暂无候选结果，请输入片名或 TMDB ID 后点击搜索
+        </div>
+        <button
+          v-for="cand in identifyResults"
+          :key="cand.mediaType + ':' + cand.tmdbId"
+          type="button"
+          class="identify-item"
+          :disabled="identifyApplying"
+          @click="handlePickCandidate(cand)"
+        >
+          <img v-if="cand.posterUrl" :src="cand.posterUrl" :alt="cand.title" class="identify-poster" />
+          <div v-else class="identify-poster placeholder">无图</div>
+          <div class="identify-meta">
+            <div class="identify-item-title">
+              <span>{{ cand.title }}</span>
+              <span v-if="cand.year" class="identify-year-tag">{{ cand.year }}</span>
+              <span class="identify-id-tag">TMDB {{ cand.tmdbId }}</span>
+            </div>
+            <div v-if="cand.originalTitle && cand.originalTitle !== cand.title" class="identify-orig">
+              {{ cand.originalTitle }}
+            </div>
+            <div class="identify-overview">{{ cand.overview || '暂无简介' }}</div>
+          </div>
+        </button>
+      </div>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.identify-modal-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 2600;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(6, 10, 18, 0.62);
+  backdrop-filter: blur(8px);
+}
+
+.identify-modal-card {
+  width: min(640px, calc(100vw - 36px));
+  max-height: min(78vh, 660px);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 20px 22px;
+  border-radius: 16px;
+  background: rgba(18, 23, 35, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.5);
+  color: #f1f5f9;
+}
+
+.identify-modal-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.identify-modal-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  color: #f8fafc;
+}
+
+.identify-modal-sub {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: #94a3b8;
+}
+
+.identify-close-btn {
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #cbd5e1;
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.identify-close-btn:hover {
+  background: rgba(255, 255, 255, 0.16);
+  color: #ffffff;
+}
+
+.identify-search-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.identify-type-seg {
+  display: inline-flex;
+  padding: 3px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.identify-seg-btn {
+  height: 28px;
+  padding: 0 11px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: #cbd5e1;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.identify-seg-btn.active {
+  background: var(--accent);
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.identify-input {
+  flex: 1;
+  min-width: 160px;
+  height: 34px;
+  padding: 0 11px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  color: #f8fafc;
+  font-size: 13px;
+  outline: none;
+}
+
+.identify-input:focus {
+  border-color: var(--accent);
+}
+
+.identify-input.year {
+  flex: 0 0 74px;
+  min-width: 74px;
+}
+
+.identify-submit-btn {
+  height: 34px;
+  padding: 0 14px;
+  border: none;
+  border-radius: 9px;
+  background: var(--accent);
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.identify-submit-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.identify-nfo-opt {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: #94a3b8;
+  cursor: pointer;
+}
+
+.identify-results {
+  display: block;
+  flex: 1;
+  min-height: 160px;
+  max-height: 380px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.identify-empty {
+  padding: 36px 12px;
+  text-align: center;
+  font-size: 13px;
+  color: #94a3b8;
+}
+
+.identify-item {
+  width: 100%;
+  box-sizing: border-box;
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.04);
+  color: #f1f5f9;
+  text-align: left;
+  cursor: pointer;
+}
+
+.identify-item + .identify-item {
+  margin-top: 8px;
+}
+
+.identify-item:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.09);
+  border-color: var(--accent-border);
+}
+
+.identify-item.selected {
+  background: color-mix(in srgb, var(--accent) 22%, rgba(255, 255, 255, 0.05));
+  border-color: var(--accent);
+}
+
+.identify-poster {
+  width: 54px;
+  height: 80px;
+  border-radius: 7px;
+  object-fit: cover;
+  flex-shrink: 0;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.identify-poster.placeholder {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  color: #64748b;
+}
+
+.identify-meta {
+  flex: 1;
+  min-width: 0;
+}
+
+.identify-item-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 14px;
+  font-weight: 600;
+  color: #f8fafc;
+}
+
+.identify-year-tag,
+.identify-id-tag {
+  font-size: 11px;
+  font-weight: 500;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  color: #cbd5e1;
+}
+
+.identify-orig {
+  margin-top: 2px;
+  font-size: 12px;
+  color: #94a3b8;
+}
+
+.identify-overview {
+  margin-top: 5px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: #cbd5e1;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.identify-group-step {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.identify-group-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.identify-group-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: #f8fafc;
+}
+
+.identify-group-sub {
+  margin-top: 2px;
+  font-size: 11.5px;
+  color: #94a3b8;
+}
+
+.identify-back-link {
+  border: none;
+  background: transparent;
+  color: var(--accent);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.identify-group-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+</style>

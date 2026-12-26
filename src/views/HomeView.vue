@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useStorage } from '@vueuse/core'
-import { NButton, NCheckbox, NDropdown, NIcon, NModal, NPopover, NProgress, NSelect, NTag, useMessage } from 'naive-ui'
+import { NButton, NDropdown, NIcon, NPopover, NProgress, NSelect, NTag, useMessage } from 'naive-ui'
 import {
   AddOutline,
   ArrowDownOutline,
@@ -28,11 +28,14 @@ import {
   Star,
   TrashOutline,
 } from '@vicons/ionicons5'
+import AlphaIndexRail from '../components/AlphaIndexRail.vue'
 import ContextMenu, { type ContextMenuItem } from '../components/ContextMenu.vue'
 import DeleteMetadataModal from '../components/DeleteMetadataModal.vue'
+import ForceScrapeModal from '../components/ForceScrapeModal.vue'
 import HorizontalShelf from '../components/HorizontalShelf.vue'
 import LibraryCoverModal from '../components/LibraryCoverModal.vue'
 import MyMediaCoverCard from '../components/MyMediaCoverCard.vue'
+import PosterCard from '../components/PosterCard.vue'
 import type { ShelfSubTab } from '../components/TopNavBar.vue'
 import {
   App,
@@ -412,36 +415,19 @@ async function handleConfirmDeleteMeta(payload: { deleteNfo: boolean; deleteImag
     delMetaSubmitting.value = false
   }
 }
-const forceOpts = ref<ForceScrapeOptions>({
-  overwriteMetadata: true,
-  overwriteNfo: false,
-  overwriteImages: false,
-  includeLocked: false,
-})
-
 function openForceScrapeModal(target: { kind: 'shelf'; shelf: MediaShelf } | { kind: 'item'; item: MediaItem }) {
   forceModalTarget.value = target
-  forceOpts.value = {
-    overwriteMetadata: true,
-    overwriteNfo: false,
-    overwriteImages: false,
-    includeLocked: false,
-  }
   forceModalShow.value = true
 }
 
-const forceHasSelection = computed(
-  () => forceOpts.value.overwriteMetadata || forceOpts.value.overwriteNfo || forceOpts.value.overwriteImages,
-)
-
-async function handleConfirmForceScrape() {
+async function handleConfirmForceScrape(opts: ForceScrapeOptions) {
   const target = forceModalTarget.value
-  if (!target || !forceHasSelection.value || forceModalSubmitting.value) return
+  if (!target || forceModalSubmitting.value) return
   forceModalSubmitting.value = true
   try {
     if (target.kind === 'shelf') {
       const sh = target.shelf
-      await App.forceRescrapeLocalSource(sh.sourceId, { ...forceOpts.value })
+      await App.forceRescrapeLocalSource(sh.sourceId, { ...opts })
       const k = shelfKey(sh)
       activeScans.value[k] = {
         sourceId: sh.sourceId,
@@ -459,7 +445,7 @@ async function handleConfirmForceScrape() {
       message.success(`已开始强制重新刮削「${sh.title}」`)
     } else {
       const it = target.item
-      const msg = await App.forceRescrapeLocalItem(it.sourceId, it.id, { ...forceOpts.value })
+      const msg = await App.forceRescrapeLocalItem(it.sourceId, it.id, { ...opts })
       forceModalShow.value = false
       message.success(msg || `已完成「${it.title}」的强制刮削`)
       emit('refresh')
@@ -1063,29 +1049,12 @@ function scheduleAlphaScrollSync() {
   })
 }
 
-function pickLetterFromPoint(clientX: number, clientY: number): string {
-  const el = document.elementFromPoint(clientX, clientY) as HTMLElement | null
-  return el?.dataset?.alphaKey || ''
+function handleAlphaJump(letter: string, instant: boolean) {
+  alphaScrubbing.value = instant
+  scrollToInitial(letter, instant)
 }
 
-function handleAlphaPointerDown(e: PointerEvent) {
-  const letter = pickLetterFromPoint(e.clientX, e.clientY)
-  if (!letter || !initialCountMap.value[letter]) return
-  alphaScrubbing.value = true
-  ;(e.currentTarget as HTMLElement | null)?.setPointerCapture?.(e.pointerId)
-  scrollToInitial(letter, false)
-}
-
-function handleAlphaPointerMove(e: PointerEvent) {
-  if (!alphaScrubbing.value) return
-  const letter = pickLetterFromPoint(e.clientX, e.clientY)
-  if (letter && letter !== activeInitial.value && initialCountMap.value[letter]) {
-    scrollToInitial(letter, true)
-  }
-}
-
-function handleAlphaPointerEnd() {
-  if (!alphaScrubbing.value) return
+function handleAlphaScrubEnd() {
   alphaScrubbing.value = false
   if (alphaToastTimer) clearTimeout(alphaToastTimer)
   if (alphaHighlightTimer) clearTimeout(alphaHighlightTimer)
@@ -1863,45 +1832,17 @@ function formatRelativeUpdate(ts: number): string {
             </h3>
           </div>
           <HorizontalShelf :item-count="sh.items.length">
-            <article
+            <PosterCard
               v-for="item in sh.items"
               :key="item.id"
-              class="shelf-poster-card"
-              @click="emit('open-detail', item.sourceId, item.id)"
-              @contextmenu.prevent="openCoverMenu($event, item)"
-            >
-              <div class="shelf-poster-frame">
-                <img
-                  v-if="item.posterUrl || item.backdropUrl"
-                  :src="item.posterUrl || item.backdropUrl"
-                  :alt="item.title"
-                  loading="lazy"
-                />
-                <div v-else class="poster-fallback">{{ item.title.slice(0, 2) }}</div>
-
-                <span v-if="prefs.showPosterBadges && item.played" class="poster-played-badge" title="已看">
-                  <NIcon :size="11"><CheckmarkOutline /></NIcon>
-                </span>
-                <span v-else-if="prefs.showPosterBadges && item.mediaType === 'series' && item.episodeCount > 0" class="poster-circle-badge">
-                  {{ item.episodeCount }}
-                </span>
-                <span v-if="prefs.showRatingBadge && item.rating > 0" class="poster-rating-pill">
-                  <NIcon :size="10"><Star /></NIcon>
-                  {{ item.rating.toFixed(1) }}
-                </span>
-              </div>
-              <div class="shelf-poster-info">
-                <div class="shelf-poster-title" :title="item.title">{{ item.title }}</div>
-                <div
-                  v-if="prefs.showOriginalTitle && item.originalTitle && item.originalTitle !== item.title"
-                  class="poster-orig-title"
-                  :title="item.originalTitle"
-                >
-                  {{ item.originalTitle }}
-                </div>
-                <div class="shelf-poster-year">{{ item.year || '' }}</div>
-              </div>
-            </article>
+              :item="item"
+              variant="shelf"
+              :show-poster-badges="prefs.showPosterBadges"
+              :show-rating-badge="prefs.showRatingBadge"
+              :show-original-title="prefs.showOriginalTitle"
+              @select="(it) => emit('open-detail', it.sourceId, it.id)"
+              @contextmenu="(e, it) => openCoverMenu(e, it)"
+            />
           </HorizontalShelf>
         </section>
       </div>
@@ -2100,39 +2041,17 @@ function formatRelativeUpdate(ts: number): string {
             <span class="section-count">{{ groupItems.length }} 项目</span>
           </div>
           <div class="poster-grid" :class="posterGridDensityClass">
-            <article
+            <PosterCard
               v-for="item in groupItems"
               :key="item.id"
-              class="poster-card"
-              @click="emit('open-detail', item.sourceId, item.id)"
-              @contextmenu.prevent="openCoverMenu($event, item)"
-            >
-              <div class="poster-frame">
-                <img v-if="item.posterUrl || item.backdropUrl" :src="item.posterUrl || item.backdropUrl" :alt="item.title" loading="lazy" />
-                <div v-else class="poster-fallback">{{ item.title.slice(0, 2) }}</div>
-                <span v-if="prefs.showPosterBadges && item.played" class="poster-played-badge" title="已看">
-                  <NIcon :size="11"><CheckmarkOutline /></NIcon>
-                </span>
-                <span v-else-if="prefs.showPosterBadges && item.mediaType === 'series' && item.episodeCount > 0" class="poster-circle-badge">
-                  {{ item.episodeCount }}
-                </span>
-                <span v-if="prefs.showRatingBadge && item.rating > 0" class="poster-rating-pill">
-                  <NIcon :size="10"><Star /></NIcon>
-                  {{ item.rating.toFixed(1) }}
-                </span>
-              </div>
-              <div class="poster-info">
-                <div class="poster-title-2line" :title="item.title">{{ item.title }}</div>
-                <div
-                  v-if="prefs.showOriginalTitle && item.originalTitle && item.originalTitle !== item.title"
-                  class="poster-orig-title"
-                  :title="item.originalTitle"
-                >
-                  {{ item.originalTitle }}
-                </div>
-                <div class="poster-sub">{{ item.year || '' }}</div>
-              </div>
-            </article>
+              :item="item"
+              variant="grid"
+              :show-poster-badges="prefs.showPosterBadges"
+              :show-rating-badge="prefs.showRatingBadge"
+              :show-original-title="prefs.showOriginalTitle"
+              @select="(it) => emit('open-detail', it.sourceId, it.id)"
+              @contextmenu="(e, it) => openCoverMenu(e, it)"
+            />
           </div>
         </section>
       </template>
@@ -2164,51 +2083,20 @@ function formatRelativeUpdate(ts: number): string {
         </div>
 
         <div v-else class="poster-grid poster-grid-ready" :class="posterGridDensityClass">
-          <article
+          <PosterCard
             v-for="item in filteredItems"
             :key="item.id"
-            class="poster-card"
-            :class="{
-              'alpha-match-highlight': isAlphaHighlighted(item),
-              'alpha-first-highlight': isAlphaFirstHighlighted(item),
-            }"
-            :data-alpha-anchor="itemAlphaAnchor(item)"
-            @click="emit('open-detail', item.sourceId, item.id)"
-            @contextmenu.prevent="openCoverMenu($event, item)"
-          >
-            <div class="poster-frame">
-              <img
-                v-if="item.posterUrl || item.backdropUrl"
-                :src="item.posterUrl || item.backdropUrl"
-                :alt="item.title"
-                loading="lazy"
-              />
-              <div v-else class="poster-fallback">{{ item.title.slice(0, 2) }}</div>
-
-              <span v-if="prefs.showPosterBadges && item.played" class="poster-played-badge" title="已看">
-                <NIcon :size="11"><CheckmarkOutline /></NIcon>
-              </span>
-              <span v-else-if="prefs.showPosterBadges && item.mediaType === 'series' && item.episodeCount > 0" class="poster-circle-badge">
-                {{ item.episodeCount }}
-              </span>
-              <span v-if="prefs.showRatingBadge && item.rating > 0" class="poster-rating-pill">
-                <NIcon :size="10"><Star /></NIcon>
-                {{ item.rating.toFixed(1) }}
-              </span>
-            </div>
-
-            <div class="poster-info">
-              <div class="poster-title-2line" :title="item.title">{{ item.title }}</div>
-              <div
-                v-if="prefs.showOriginalTitle && item.originalTitle && item.originalTitle !== item.title"
-                class="poster-orig-title"
-                :title="item.originalTitle"
-              >
-                {{ item.originalTitle }}
-              </div>
-              <div class="poster-sub">{{ item.year || '' }}</div>
-            </div>
-          </article>
+            :item="item"
+            variant="grid"
+            :show-poster-badges="prefs.showPosterBadges"
+            :show-rating-badge="prefs.showRatingBadge"
+            :show-original-title="prefs.showOriginalTitle"
+            :alpha-anchor="itemAlphaAnchor(item)"
+            :alpha-highlight="isAlphaHighlighted(item)"
+            :alpha-first-highlight="isAlphaFirstHighlighted(item)"
+            @select="(it) => emit('open-detail', it.sourceId, it.id)"
+            @contextmenu="(e, it) => openCoverMenu(e, it)"
+          />
         </div>
       </section>
     </template>
@@ -2243,38 +2131,15 @@ function formatRelativeUpdate(ts: number): string {
     />
 
     <!-- 二级媒体库标题排序：右侧悬浮拼音首字母自动滚动索引条 -->
-    <nav
+    <AlphaIndexRail
       v-if="showAlphaIndexRail"
-      class="alpha-index-rail"
-      aria-label="按标题首字母拼音快速定位"
-      @pointerdown.prevent="handleAlphaPointerDown"
-      @pointermove="handleAlphaPointerMove"
-      @pointerup="handleAlphaPointerEnd"
-      @pointercancel="handleAlphaPointerEnd"
-    >
-      <button
-        v-for="ch in alphaDisplayKeys"
-        :key="ch"
-        type="button"
-        class="alpha-rail-btn"
-        :data-alpha-key="ch"
-        :class="{
-          active: activeInitial === ch,
-          empty: !initialCountMap[ch],
-        }"
-        :disabled="!initialCountMap[ch]"
-        :title="initialCountMap[ch] ? `${ch}（${initialCountMap[ch]} 部）` : `${ch}（无作品）`"
-      >
-        {{ ch }}
-      </button>
-    </nav>
-
-    <!-- 切换首字母时的悬浮大字母气泡提示 -->
-    <Transition name="alpha-toast-fade">
-      <div v-if="showAlphaIndexRail && alphaToastLetter" class="alpha-toast-bubble" aria-hidden="true">
-        {{ alphaToastLetter }}
-      </div>
-    </Transition>
+      :keys="alphaDisplayKeys"
+      :counts="initialCountMap"
+      :active-key="activeInitial"
+      :toast-letter="alphaToastLetter"
+      @jump="handleAlphaJump"
+      @scrub-end="handleAlphaScrubEnd"
+    />
 
     <!-- 清除本地元数据确认弹窗 -->
     <DeleteMetadataModal
@@ -2289,87 +2154,17 @@ function formatRelativeUpdate(ts: number): string {
     />
 
     <!-- 强制重新刮削勾选弹窗 -->
-    <NModal
+    <ForceScrapeModal
       v-model:show="forceModalShow"
-      preset="card"
       :title="
         forceModalTarget?.kind === 'shelf'
           ? `强制重新刮削 · ${forceModalTarget.shelf.title}`
           : `强制重新刮削 · ${forceModalTarget?.item.title || ''}`
       "
-      style="width: 440px; max-width: 92vw; border-radius: 16px"
-      :mask-closable="!forceModalSubmitting"
-    >
-      <div class="force-scrape-body">
-        <div
-          class="force-opt-row"
-          role="checkbox"
-          :aria-checked="forceOpts.overwriteMetadata"
-          @click="forceOpts.overwriteMetadata = !forceOpts.overwriteMetadata"
-        >
-          <NCheckbox v-model:checked="forceOpts.overwriteMetadata" @click.stop />
-          <div class="force-opt-text">
-            <div class="force-opt-title">强制重新拉取元数据</div>
-            <div class="force-opt-sub">忽略增量跳过与冷却期，从 TMDB 重新更新简介、评分与分集标题</div>
-          </div>
-        </div>
-
-        <div
-          class="force-opt-row"
-          role="checkbox"
-          :aria-checked="forceOpts.overwriteNfo"
-          @click="forceOpts.overwriteNfo = !forceOpts.overwriteNfo"
-        >
-          <NCheckbox v-model:checked="forceOpts.overwriteNfo" @click.stop />
-          <div class="force-opt-text">
-            <div class="force-opt-title">强制覆盖本地 .nfo</div>
-            <div class="force-opt-sub">重新生成并覆盖作品目录中的 movie.nfo / tvshow.nfo</div>
-          </div>
-        </div>
-
-        <div
-          class="force-opt-row"
-          role="checkbox"
-          :aria-checked="forceOpts.overwriteImages"
-          @click="forceOpts.overwriteImages = !forceOpts.overwriteImages"
-        >
-          <NCheckbox v-model:checked="forceOpts.overwriteImages" @click.stop />
-          <div class="force-opt-text">
-            <div class="force-opt-title">强制覆盖图片</div>
-            <div class="force-opt-sub">重新下载并覆盖海报（poster）、剧照（fanart）与分集封面</div>
-          </div>
-        </div>
-
-        <div
-          v-if="forceModalTarget?.kind === 'shelf'"
-          class="force-opt-row force-opt-divider"
-          role="checkbox"
-          :aria-checked="forceOpts.includeLocked"
-          @click="forceOpts.includeLocked = !forceOpts.includeLocked"
-        >
-          <NCheckbox v-model:checked="forceOpts.includeLocked" @click.stop />
-          <div class="force-opt-text">
-            <div class="force-opt-title">包含已手动锁定的作品</div>
-            <div class="force-opt-sub">默认跳过此前手动指定 TMDB ID 的条目，防止误覆盖</div>
-          </div>
-        </div>
-      </div>
-
-      <template #footer>
-        <div class="force-scrape-footer">
-          <NButton size="small" :disabled="forceModalSubmitting" @click="forceModalShow = false">取消</NButton>
-          <NButton
-            size="small"
-            type="primary"
-            :loading="forceModalSubmitting"
-            :disabled="!forceHasSelection"
-            @click="handleConfirmForceScrape"
-          >
-            开始刮削
-          </NButton>
-        </div>
-      </template>
-    </NModal>
+      :submitting="forceModalSubmitting"
+      :show-include-locked="forceModalTarget?.kind === 'shelf'"
+      @confirm="handleConfirmForceScrape"
+    />
   </div>
 </template>
 
@@ -3179,50 +2974,6 @@ function formatRelativeUpdate(ts: number): string {
   }
 }
 
-.force-scrape-body {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-
-.force-opt-row {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  cursor: pointer;
-}
-
-.force-opt-divider {
-  padding-top: 12px;
-  border-top: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
-}
-
-.force-opt-text {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
-.force-opt-title {
-  font-size: 13.5px;
-  font-weight: 600;
-  color: var(--ink-primary);
-  line-height: 1.3;
-}
-
-.force-opt-sub {
-  font-size: 12px;
-  color: var(--ink-muted);
-  line-height: 1.4;
-}
-
-.force-scrape-footer {
-  display: flex;
-  justify-content: flex-end;
-  gap: 10px;
-}
-
 .view-cover-thumb img {
   width: 100%;
   height: 100%;
@@ -3238,79 +2989,6 @@ function formatRelativeUpdate(ts: number): string {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-/* 首页横向 2:3 竖版海报卡（锁死尺寸 + 右上角白色圆形集数气泡） */
-.shelf-poster-card {
-  flex: 0 0 148px;
-  width: 148px;
-  max-width: 148px;
-  min-width: 0;
-  cursor: pointer;
-  transition: transform 0.18s ease;
-}
-
-.shelf-poster-card:hover {
-  transform: translateY(-4px);
-}
-
-.shelf-poster-frame {
-  position: relative;
-  width: 148px;
-  height: 222px;
-  border-radius: 10px;
-  overflow: hidden;
-  background: var(--bg-surface);
-  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.22);
-}
-
-.shelf-poster-frame img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  display: block;
-  transition: transform 0.3s ease;
-}
-
-.shelf-poster-card:hover .shelf-poster-frame img {
-  transform: scale(1.04);
-}
-
-.poster-circle-badge {
-  position: absolute;
-  top: 7px;
-  right: 7px;
-  min-width: 22px;
-  height: 22px;
-  padding: 0 6px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.94);
-  color: #0f172a;
-  font-size: 11px;
-  font-weight: 700;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);
-}
-
-.shelf-poster-info {
-  padding: 8px 2px 0;
-}
-
-.shelf-poster-title {
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--ink-primary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.shelf-poster-year {
-  margin-top: 2px;
-  font-size: 11.5px;
-  color: var(--ink-muted);
 }
 
 .continue-card {
@@ -4269,129 +3947,4 @@ function formatRelativeUpdate(ts: number): string {
   white-space: nowrap;
 }
 
-.alpha-index-rail {
-  position: fixed;
-  right: 8px;
-  top: 52%;
-  transform: translateY(-50%);
-  z-index: 60;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 1px;
-  padding: 5px 3px;
-  border-radius: 999px;
-  background: var(--surface-floating, rgba(20, 24, 34, 0.68));
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
-  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
-  max-height: calc(100vh - 120px);
-  overflow-y: auto;
-  scrollbar-width: none;
-  touch-action: none;
-  user-select: none;
-}
-
-.alpha-toast-bubble {
-  position: fixed;
-  right: 46px;
-  top: 52%;
-  transform: translateY(-50%);
-  z-index: 65;
-  width: 54px;
-  height: 54px;
-  border-radius: 16px;
-  background: var(--surface-floating, rgba(20, 24, 34, 0.84));
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
-  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.14));
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.34);
-  color: var(--ink-primary, #ffffff);
-  font-size: 24px;
-  font-weight: 800;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  pointer-events: none;
-}
-
-.alpha-toast-fade-enter-active,
-.alpha-toast-fade-leave-active {
-  transition: opacity 0.16s ease, transform 0.16s ease;
-}
-
-.alpha-toast-fade-enter-from,
-.alpha-toast-fade-leave-to {
-  opacity: 0;
-  transform: translateY(-50%) scale(0.88);
-}
-
-.poster-card.alpha-match-highlight .poster-frame {
-  box-shadow:
-    0 0 0 2px var(--accent-primary, #6d7cff),
-    0 10px 26px rgba(109, 124, 255, 0.34);
-  transition: box-shadow 0.28s ease, transform 0.28s ease;
-}
-
-.poster-card.alpha-match-highlight .poster-title-2line {
-  color: var(--accent-primary, #8ea0ff);
-  transition: color 0.24s ease;
-}
-
-.poster-card.alpha-first-highlight .poster-frame {
-  animation: alpha-first-pulse 0.55s cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-@keyframes alpha-first-pulse {
-  0% {
-    transform: scale(1);
-  }
-  42% {
-    transform: scale(1.045) translateY(-3px);
-  }
-  100% {
-    transform: scale(1);
-  }
-}
-
-.alpha-index-rail::-webkit-scrollbar {
-  display: none;
-}
-
-.alpha-rail-btn {
-  width: 20px;
-  height: 18px;
-  padding: 0;
-  border: none;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--ink-secondary, rgba(255, 255, 255, 0.78));
-  font-size: 10.5px;
-  font-weight: 600;
-  line-height: 1;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  flex-shrink: 0;
-  transition: background 0.14s ease, color 0.14s ease, transform 0.14s ease;
-}
-
-.alpha-rail-btn:hover:not(:disabled) {
-  background: rgba(124, 140, 255, 0.2);
-  color: var(--ink-primary, #ffffff);
-  transform: scale(1.1);
-}
-
-.alpha-rail-btn.active {
-  background: var(--accent-primary, #6d7cff);
-  color: #ffffff;
-}
-
-.alpha-rail-btn.empty {
-  color: var(--ink-muted, rgba(255, 255, 255, 0.22));
-  opacity: 0.45;
-  cursor: default;
-}
 </style>

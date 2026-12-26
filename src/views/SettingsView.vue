@@ -6,7 +6,6 @@ import {
   NIcon,
   NInput,
   NInputNumber,
-  NModal,
   NProgress,
   NSelect,
   NSlider,
@@ -42,7 +41,9 @@ import {
 } from '@vicons/ionicons5'
 import { useTheme, type ThemeMode } from '../composables/useTheme'
 import { useAccent, ACCENT_PRESETS } from '../composables/useAccent'
+import HomeShelfSortModal from '../components/HomeShelfSortModal.vue'
 import MyMediaCoverCard from '../components/MyMediaCoverCard.vue'
+import PlayerAssetGuideModal from '../components/PlayerAssetGuideModal.vue'
 import WebDAVSyncModal from '../components/WebDAVSyncModal.vue'
 import {
   App,
@@ -51,13 +52,11 @@ import {
   type ImageCacheStats,
   type MediaShelf,
   type MediaSource,
-  type PlayerAssetGuide,
   type PlayerPreset,
   type PlayerRuntimeStatus,
   type URLSchemeStatus,
 } from '../mygo'
 import { formatFileSize } from '../utils/externalPlayer'
-import SourceTypeIcon from '../components/SourceTypeIcon.vue'
 
 type SettingGroup = 'appearance' | 'engine' | 'playback' | 'danmaku' | 'scraper' | 'system' | 'about'
 
@@ -260,8 +259,6 @@ const saving = ref(false)
 const clearingCache = ref(false)
 const clearingAssets = ref(false)
 const showManualImportModal = ref(false)
-const assetGuide = ref<PlayerAssetGuide | null>(null)
-const importingKind = ref<'' | 'libmpv' | 'shaders' | 'font'>('')
 
 const runtimeSummary = computed(() => {
   const st = status.value
@@ -645,26 +642,12 @@ type HomeSectionKey = (typeof DEFAULT_HOME_SECTIONS)[number]['key']
 const allHomeShelves = ref<MediaShelf[]>([])
 const loadingHomeShelves = ref(false)
 const showShelfSortModal = ref(false)
-const shelfFilterSourceId = ref('')
-const shelfSearchQuery = ref('')
 const dragSectionKey = ref<HomeSectionKey | null>(null)
 const dragOverSectionKey = ref<HomeSectionKey | null>(null)
 const dragOverSectionPos = ref<'before' | 'after'>('before')
 
-const dragShelfKey = ref<string | null>(null)
-const dragOverShelfKey = ref<string | null>(null)
-const dragOverShelfPos = ref<'before' | 'after'>('before')
-
 function shelfUniqueKey(sh: Pick<MediaShelf, 'sourceId' | 'id'>): string {
   return `${sh.sourceId}:${sh.id}`
-}
-
-function sourceNameById(sourceId: string): string {
-  return props.sources.find((s) => s.id === sourceId)?.name || sourceId
-}
-
-function sourceTypeById(sourceId: string): string {
-  return props.sources.find((s) => s.id === sourceId)?.type || 'local'
 }
 
 const orderedHomeSections = computed(() => {
@@ -744,49 +727,6 @@ function resetHomeSectionOrder() {
   settings.value.homeSectionOrder = ['continue', 'schedule', 'mymedia', 'shelves']
 }
 
-const orderedHomeShelves = computed<MediaShelf[]>(() => {
-  const orderList = settings.value.homeShelfOrder || []
-  const orderIdx = new Map<string, number>()
-  orderList.forEach((k, idx) => orderIdx.set(k, idx))
-  return allHomeShelves.value
-    .map((sh, origIdx) => ({ sh, origIdx, key: shelfUniqueKey(sh) }))
-    .sort((a, b) => {
-      const ia = orderIdx.has(a.key) ? (orderIdx.get(a.key) as number) : Number.MAX_SAFE_INTEGER
-      const ib = orderIdx.has(b.key) ? (orderIdx.get(b.key) as number) : Number.MAX_SAFE_INTEGER
-      if (ia !== ib) return ia - ib
-      return a.origIdx - b.origIdx
-    })
-    .map((e) => e.sh)
-})
-
-const shelfSourceFilterOptions = computed(() => {
-  const counts = new Map<string, number>()
-  for (const sh of allHomeShelves.value) {
-    counts.set(sh.sourceId, (counts.get(sh.sourceId) || 0) + 1)
-  }
-  const opts: { label: string; value: string }[] = [
-    { label: `全部播放源（${allHomeShelves.value.length}）`, value: '' },
-  ]
-  for (const [sid, cnt] of counts.entries()) {
-    opts.push({ label: `${sourceNameById(sid)}（${cnt}）`, value: sid })
-  }
-  return opts
-})
-
-const filteredOrderedHomeShelves = computed<MediaShelf[]>(() => {
-  const sid = shelfFilterSourceId.value
-  const kw = shelfSearchQuery.value.trim().toLowerCase()
-  return orderedHomeShelves.value.filter((sh) => {
-    if (sid && sh.sourceId !== sid) return false
-    if (kw) {
-      const titleHit = (sh.title || '').toLowerCase().includes(kw)
-      const srcHit = sourceNameById(sh.sourceId).toLowerCase().includes(kw)
-      if (!titleHit && !srcHit) return false
-    }
-    return true
-  })
-})
-
 const homeShelvesSummary = computed(() => {
   const total = allHomeShelves.value.length
   if (loadingHomeShelves.value && total === 0) return '正在读取媒体库列表...'
@@ -797,80 +737,10 @@ const homeShelvesSummary = computed(() => {
 })
 
 function openShelfSortModal() {
-  shelfFilterSourceId.value = ''
-  shelfSearchQuery.value = ''
   showShelfSortModal.value = true
   if (allHomeShelves.value.length === 0) {
     void loadAllHomeShelves()
   }
-}
-
-function setFilteredShelvesVisible(visible: boolean) {
-  const cur = new Set(settings.value.homeHiddenShelves || [])
-  for (const sh of filteredOrderedHomeShelves.value) {
-    const key = shelfUniqueKey(sh)
-    if (visible) cur.delete(key)
-    else cur.add(key)
-  }
-  settings.value.homeHiddenShelves = Array.from(cur)
-}
-
-function isShelfVisibleOnHome(sh: MediaShelf): boolean {
-  const key = shelfUniqueKey(sh)
-  return !(settings.value.homeHiddenShelves || []).includes(key)
-}
-
-function toggleShelfVisibleOnHome(sh: MediaShelf, visible: boolean) {
-  const key = shelfUniqueKey(sh)
-  const cur = new Set(settings.value.homeHiddenShelves || [])
-  if (visible) {
-    cur.delete(key)
-  } else {
-    cur.add(key)
-  }
-  settings.value.homeHiddenShelves = Array.from(cur)
-}
-
-function onShelfDragOver(e: DragEvent, targetSh: MediaShelf) {
-  const targetKey = shelfUniqueKey(targetSh)
-  if (!dragShelfKey.value || dragShelfKey.value === targetKey) {
-    dragOverShelfKey.value = null
-    return
-  }
-  const el = e.currentTarget as HTMLElement | null
-  if (el) {
-    const rect = el.getBoundingClientRect()
-    dragOverShelfPos.value = e.clientY < rect.top + rect.height / 2 ? 'before' : 'after'
-  }
-  dragOverShelfKey.value = targetKey
-}
-
-function onShelfDrop(targetSh: MediaShelf) {
-  const srcKey = dragShelfKey.value
-  const targetKey = shelfUniqueKey(targetSh)
-  const pos = dragOverShelfPos.value
-  dragShelfKey.value = null
-  dragOverShelfKey.value = null
-  if (!srcKey || srcKey === targetKey) return
-  const keys = orderedHomeShelves.value.map((sh) => shelfUniqueKey(sh))
-  const fromIdx = keys.indexOf(srcKey)
-  if (fromIdx < 0) return
-  const [moved] = keys.splice(fromIdx, 1)
-  const targetIdx = keys.indexOf(targetKey)
-  if (targetIdx < 0) return
-  const insertIdx = pos === 'after' ? targetIdx + 1 : targetIdx
-  keys.splice(insertIdx, 0, moved)
-  settings.value.homeShelfOrder = keys
-}
-
-function onShelfDragEnd() {
-  dragShelfKey.value = null
-  dragOverShelfKey.value = null
-}
-
-function resetHomeShelvesConfig() {
-  settings.value.homeShelfOrder = []
-  settings.value.homeHiddenShelves = []
 }
 
 async function loadAllHomeShelves() {
@@ -1251,80 +1121,13 @@ async function handleClearAssets() {
   }
 }
 
-async function openManualImportModal() {
+function openManualImportModal() {
   showManualImportModal.value = true
-  try {
-    assetGuide.value = await App.getPlayerAssetGuide()
-  } catch (err: any) {
-    message.error(err?.message || '获取手动下载指引失败')
-  }
 }
 
-async function copyGuideText(text: string, label: string) {
-  if (!text) return
-  const ok = await copyText(text)
-  if (ok) {
-    message.success(`已复制${label}`)
-  } else {
-    message.error(`复制${label}失败`)
-  }
-}
-
-async function openGuideUrl(url: string) {
-  if (!url) return
-  try {
-    await App.openExternalURL(url)
-  } catch (err: any) {
-    message.error(err?.message || '打开链接失败')
-  }
-}
-
-async function refreshPlayerStatus() {
-  const st = await App.getPlayerStatus()
+function handleGuideStatusUpdated(st: PlayerRuntimeStatus) {
   status.value = st
   emit('status-updated', st)
-}
-
-async function handleImportLibmpv() {
-  importingKind.value = 'libmpv'
-  try {
-    const importedPath = await App.importPlayerLibmpv()
-    if (!importedPath) return
-    await refreshPlayerStatus()
-    message.success('播放内核导入成功，已就绪')
-  } catch (err: any) {
-    message.error(err?.message || '导入播放内核失败')
-  } finally {
-    importingKind.value = ''
-  }
-}
-
-async function handleImportShaders() {
-  importingKind.value = 'shaders'
-  try {
-    const count = await App.importPlayerShaders()
-    if (!count) return
-    await refreshPlayerStatus()
-    message.success(`已成功导入 ${count} 个 Anime4K 超分着色器`)
-  } catch (err: any) {
-    message.error(err?.message || '导入超分着色器失败')
-  } finally {
-    importingKind.value = ''
-  }
-}
-
-async function handleImportFont() {
-  importingKind.value = 'font'
-  try {
-    const fontName = await App.importPlayerFont()
-    if (!fontName) return
-    await refreshPlayerStatus()
-    message.success(`兜底字幕字体导入成功（${fontName}）`)
-  } catch (err: any) {
-    message.error(err?.message || '导入兜底字体失败')
-  } finally {
-    importingKind.value = ''
-  }
 }
 
 async function handleOpenRuntimeDir() {
@@ -2957,289 +2760,24 @@ onBeforeUnmount(() => {
     </div>
 
     <!-- 手动下载与导入播放资源指引弹窗 -->
-    <NModal
+    <PlayerAssetGuideModal
       v-model:show="showManualImportModal"
-      :mask-closable="true"
-      :animated="false"
-      transform-origin="center"
-    >
-      <div class="manual-import-modal">
-        <div class="manual-import-head">
-          <div class="manual-import-title">
-            <span>手动下载与导入资源</span>
-            <span v-if="assetGuide?.platformLabel" class="manual-platform-pill">
-              {{ assetGuide.platformLabel }}
-            </span>
-          </div>
-          <div class="manual-import-sub">
-            网络受限时可先用浏览器自行下载资源包，再点击对应项目的导入按钮完成离线部署
-          </div>
-        </div>
+      :status="status"
+      @status-updated="handleGuideStatusUpdated"
+    />
 
-        <div v-if="assetGuide" class="manual-import-list">
-          <!-- 1. 播放内核 -->
-          <div class="manual-item-card">
-            <div class="manual-item-head">
-              <div class="manual-item-title-row">
-                <span class="manual-item-index">1</span>
-                <span class="manual-item-name">播放内核（libmpv）</span>
-                <span class="scheme-status-pill" :class="{ ok: status?.libmpvReady }">
-                  <span class="scheme-status-dot" />
-                  {{ status?.libmpvReady ? status.libmpvVersion || '已就绪' : '未安装' }}
-                </span>
-              </div>
-              <div class="manual-item-actions">
-                <NButton
-                  size="small"
-                  secondary
-                  title="打开官方下载页"
-                  @click="openGuideUrl(assetGuide.libmpvPageUrl)"
-                >
-                  <template #icon><NIcon><OpenOutline /></NIcon></template>
-                  下载页
-                </NButton>
-                <NButton
-                  size="small"
-                  secondary
-                  title="复制下载页链接"
-                  @click="copyGuideText(assetGuide.libmpvPageUrl, '下载页链接')"
-                >
-                  <template #icon><NIcon><CopyOutline /></NIcon></template>
-                </NButton>
-                <NButton
-                  size="small"
-                  type="primary"
-                  :loading="importingKind === 'libmpv'"
-                  :disabled="importingKind !== '' && importingKind !== 'libmpv'"
-                  @click="handleImportLibmpv"
-                >
-                  <template #icon><NIcon><CloudUploadOutline /></NIcon></template>
-                  导入内核
-                </NButton>
-              </div>
-            </div>
-
-            <div
-              v-if="assetGuide.os === 'linux' && assetGuide.libmpvLinuxCmd"
-              class="manual-hint-bar"
-              title="点击复制安装命令"
-              @click="copyGuideText(assetGuide.libmpvLinuxCmd, '安装命令')"
-            >
-              <span class="scheme-template-tag">终端命令</span>
-              <span class="scheme-template-code">{{ assetGuide.libmpvLinuxCmd }}</span>
-              <NIcon :size="14" class="scheme-template-copy"><CopyOutline /></NIcon>
-            </div>
-            <div
-              v-else
-              class="manual-hint-bar"
-              title="点击复制推荐文件名"
-              @click="copyGuideText(assetGuide.libmpvFileHint, '文件名特征')"
-            >
-              <span class="scheme-template-tag">推荐文件</span>
-              <span class="scheme-template-code">{{ assetGuide.libmpvFileHint }}</span>
-              <NIcon :size="14" class="scheme-template-copy"><CopyOutline /></NIcon>
-            </div>
-            <div class="manual-item-desc">{{ assetGuide.libmpvAcceptHint }}</div>
-          </div>
-
-          <!-- 2. Anime4K 超分着色器 -->
-          <div class="manual-item-card">
-            <div class="manual-item-head">
-              <div class="manual-item-title-row">
-                <span class="manual-item-index">2</span>
-                <span class="manual-item-name">Anime4K 超分着色器</span>
-                <span class="scheme-status-pill" :class="{ ok: status?.shadersReady }">
-                  <span class="scheme-status-dot" />
-                  {{ status?.shadersReady ? `${status.shaderCount} 个 GLSL` : '未安装' }}
-                </span>
-              </div>
-              <div class="manual-item-actions">
-                <NButton
-                  size="small"
-                  secondary
-                  title="浏览器直接下载"
-                  @click="openGuideUrl(assetGuide.shaderDownloadUrl)"
-                >
-                  <template #icon><NIcon><OpenOutline /></NIcon></template>
-                  下载
-                </NButton>
-                <NButton
-                  size="small"
-                  secondary
-                  title="复制官方直链"
-                  @click="copyGuideText(assetGuide.shaderDownloadUrl, '着色器下载链接')"
-                >
-                  <template #icon><NIcon><CopyOutline /></NIcon></template>
-                </NButton>
-                <NButton
-                  size="small"
-                  type="primary"
-                  :loading="importingKind === 'shaders'"
-                  :disabled="importingKind !== '' && importingKind !== 'shaders'"
-                  @click="handleImportShaders"
-                >
-                  <template #icon><NIcon><CloudUploadOutline /></NIcon></template>
-                  导入着色器
-                </NButton>
-              </div>
-            </div>
-
-            <div
-              class="manual-hint-bar"
-              title="点击复制直链地址"
-              @click="copyGuideText(assetGuide.shaderDownloadUrl, '着色器下载链接')"
-            >
-              <span class="scheme-template-tag">官方直链</span>
-              <span class="scheme-template-code">{{ assetGuide.shaderFileHint }}</span>
-              <NIcon :size="14" class="scheme-template-copy"><CopyOutline /></NIcon>
-            </div>
-            <div class="manual-item-desc">{{ assetGuide.shaderAcceptHint }}</div>
-          </div>
-
-          <!-- 3. 字幕兜底字体 -->
-          <div class="manual-item-card">
-            <div class="manual-item-head">
-              <div class="manual-item-title-row">
-                <span class="manual-item-index">3</span>
-                <span class="manual-item-name">字幕兜底字体（思源黑体）</span>
-                <span class="scheme-status-pill" :class="{ ok: status?.fontReady }">
-                  <span class="scheme-status-dot" />
-                  {{ status?.fontReady ? '已安装' : '未安装' }}
-                </span>
-              </div>
-              <div class="manual-item-actions">
-                <NButton
-                  size="small"
-                  secondary
-                  title="浏览器直接下载"
-                  @click="openGuideUrl(assetGuide.fontDownloadUrl)"
-                >
-                  <template #icon><NIcon><OpenOutline /></NIcon></template>
-                  下载
-                </NButton>
-                <NButton
-                  size="small"
-                  secondary
-                  title="复制字体直链"
-                  @click="copyGuideText(assetGuide.fontDownloadUrl, '字体下载链接')"
-                >
-                  <template #icon><NIcon><CopyOutline /></NIcon></template>
-                </NButton>
-                <NButton
-                  size="small"
-                  type="primary"
-                  :loading="importingKind === 'font'"
-                  :disabled="importingKind !== '' && importingKind !== 'font'"
-                  @click="handleImportFont"
-                >
-                  <template #icon><NIcon><CloudUploadOutline /></NIcon></template>
-                  导入字体
-                </NButton>
-              </div>
-            </div>
-
-            <div
-              class="manual-hint-bar"
-              title="点击复制字体下载链接"
-              @click="copyGuideText(assetGuide.fontDownloadUrl, '字体下载链接')"
-            >
-              <span class="scheme-template-tag">官方直链</span>
-              <span class="scheme-template-code">{{ assetGuide.fontFileHint }}</span>
-              <NIcon :size="14" class="scheme-template-copy"><CopyOutline /></NIcon>
-            </div>
-            <div class="manual-item-desc">{{ assetGuide.fontAcceptHint }}</div>
-          </div>
-        </div>
-
-        <div class="manual-import-foot">
-          <NButton size="small" secondary @click="handleOpenRuntimeDir">
-            <template #icon><NIcon><FolderOpenOutline /></NIcon></template>
-            打开资源目录
-          </NButton>
-          <NButton size="small" secondary @click="showManualImportModal = false">
-            完成
-          </NButton>
-        </div>
-      </div>
-    </NModal>
     <!-- 首页媒体库排序与展示独立弹窗 -->
-    <NModal v-model:show="showShelfSortModal" :auto-focus="false" transform-origin="center">
-      <div class="shelf-sort-modal" role="dialog" aria-modal="true" aria-label="首页媒体库排序与展示">
-        <div class="shelf-modal-head">
-          <div>
-            <h3>首页媒体库排序与展示</h3>
-            <p>拖拽调整各媒体库在首页的展示顺序，关闭开关可将其从首页隐藏</p>
-          </div>
-          <NButton size="small" quaternary @click="resetHomeShelvesConfig">重置默认</NButton>
-        </div>
-
-        <div v-if="orderedHomeShelves.length > 0" class="shelf-modal-toolbar">
-          <NSelect
-            v-if="shelfSourceFilterOptions.length > 2"
-            v-model:value="shelfFilterSourceId"
-            size="small"
-            :options="shelfSourceFilterOptions"
-            style="width: 190px; flex-shrink: 0"
-          />
-          <NInput
-            v-model:value="shelfSearchQuery"
-            size="small"
-            clearable
-            placeholder="搜索媒体库或播放源名称..."
-            style="flex: 1"
-          />
-          <div class="shelf-batch-btns">
-            <NButton size="tiny" secondary @click="setFilteredShelvesVisible(true)">全显</NButton>
-            <NButton size="tiny" quaternary @click="setFilteredShelvesVisible(false)">全隐</NButton>
-          </div>
-        </div>
-
-        <div class="shelf-modal-list">
-          <div v-if="loadingHomeShelves && orderedHomeShelves.length === 0" class="shelf-modal-empty">
-            正在读取全部播放源的媒体库列表...
-          </div>
-          <div v-else-if="filteredOrderedHomeShelves.length === 0" class="shelf-modal-empty">
-            {{ orderedHomeShelves.length === 0 ? '暂无可配置的媒体库，请先添加并连接播放源' : '未匹配到符合条件的媒体库' }}
-          </div>
-          <div
-            v-for="sh in filteredOrderedHomeShelves"
-            :key="shelfUniqueKey(sh)"
-            class="shelf-modal-row"
-            :class="{
-              dragging: dragShelfKey === shelfUniqueKey(sh),
-              'is-hidden-item': !isShelfVisibleOnHome(sh),
-              'drop-before': dragOverShelfKey === shelfUniqueKey(sh) && dragOverShelfPos === 'before',
-              'drop-after': dragOverShelfKey === shelfUniqueKey(sh) && dragOverShelfPos === 'after',
-            }"
-            draggable="true"
-            @dragstart="dragShelfKey = shelfUniqueKey(sh)"
-            @dragover.prevent="(e) => onShelfDragOver(e, sh)"
-            @drop.prevent="onShelfDrop(sh)"
-            @dragend="onShelfDragEnd"
-          >
-            <div class="sortable-left">
-              <span class="drag-handle" title="拖拽调整媒体库顺序">
-                <NIcon :size="15"><ReorderTwoOutline /></NIcon>
-              </span>
-              <SourceTypeIcon :type="sourceTypeById(sh.sourceId)" :size="28" :radius="8" />
-              <div class="row-text">
-                <div class="row-title">{{ sh.title }}</div>
-                <div class="row-sub">{{ sourceNameById(sh.sourceId) }}</div>
-              </div>
-            </div>
-            <NSwitch
-              :value="isShelfVisibleOnHome(sh)"
-              @update:value="(v) => toggleShelfVisibleOnHome(sh, v)"
-            />
-          </div>
-        </div>
-
-        <div class="shelf-modal-foot">
-          <span class="shelf-modal-stat">{{ homeShelvesSummary }}</span>
-          <NButton type="primary" size="small" @click="showShelfSortModal = false">完成</NButton>
-        </div>
-      </div>
-    </NModal>
+    <HomeShelfSortModal
+      v-model:show="showShelfSortModal"
+      :shelves="allHomeShelves"
+      :sources="sources"
+      :loading="loadingHomeShelves"
+      :shelf-order="settings.homeShelfOrder || []"
+      :hidden-shelves="settings.homeHiddenShelves || []"
+      :summary="homeShelvesSummary"
+      @update:shelf-order="(v) => (settings.homeShelfOrder = v)"
+      @update:hidden-shelves="(v) => (settings.homeHiddenShelves = v)"
+    />
 
     <WebDAVSyncModal
       v-model:show="showWebDAVSyncModal"
@@ -4331,155 +3869,6 @@ onBeforeUnmount(() => {
   color: var(--accent);
 }
 
-.manual-import-modal {
-  width: min(680px, calc(100vw - 48px));
-  max-height: calc(100vh - 80px);
-  border-radius: 18px;
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-surface-strong);
-  backdrop-filter: blur(28px);
-  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.5);
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  user-select: none;
-}
-
-.manual-import-head {
-  flex-shrink: 0;
-  padding: 18px 22px 14px;
-  border-bottom: 1px solid var(--border-subtle);
-}
-
-.manual-import-title {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  font-size: 16px;
-  font-weight: 700;
-  color: var(--ink-primary);
-}
-
-.manual-platform-pill {
-  padding: 2px 9px;
-  border-radius: 999px;
-  font-size: 11px;
-  font-weight: 600;
-  background: var(--accent-soft);
-  color: var(--accent);
-}
-
-.manual-import-sub {
-  margin-top: 4px;
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--ink-muted);
-}
-
-.manual-import-list {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 14px 22px;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.manual-import-list::-webkit-scrollbar {
-  display: none;
-}
-
-.manual-item-card {
-  padding: 12px 14px;
-  border-radius: 12px;
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-surface);
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.manual-item-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-
-.manual-item-title-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  flex-wrap: wrap;
-}
-
-.manual-item-index {
-  width: 20px;
-  height: 20px;
-  border-radius: 999px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 11px;
-  font-weight: 700;
-  background: var(--accent-soft);
-  color: var(--accent);
-  flex-shrink: 0;
-}
-
-.manual-item-name {
-  font-size: 13.5px;
-  font-weight: 600;
-  color: var(--ink-primary);
-}
-
-.manual-item-desc {
-  font-size: 11.5px;
-  line-height: 1.4;
-  color: var(--ink-muted);
-}
-
-.manual-hint-bar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 10px;
-  border-radius: 8px;
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-nav-hover);
-  cursor: pointer;
-  transition: border-color 0.15s ease;
-}
-
-.manual-hint-bar:hover {
-  border-color: var(--accent-border);
-}
-
-.manual-hint-bar:hover .scheme-template-copy {
-  color: var(--accent);
-}
-
-.manual-item-actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-shrink: 0;
-}
-
-.manual-import-foot {
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 12px 22px;
-  border-top: 1px solid var(--border-subtle);
-  background: var(--bg-surface);
-}
-
 .sub-heading-row {
   display: flex;
   align-items: center;
@@ -4490,114 +3879,6 @@ onBeforeUnmount(() => {
 
 .sub-heading-row .sub-heading {
   margin: 0;
-}
-
-.shelf-sort-modal {
-  width: min(560px, calc(100vw - 48px));
-  max-height: min(640px, calc(100vh - 80px));
-  display: flex;
-  flex-direction: column;
-  border-radius: 20px;
-  overflow: hidden;
-  background: var(--bg-surface-strong);
-  border: 1px solid var(--border-subtle);
-  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.36);
-  backdrop-filter: blur(28px) saturate(160%);
-  -webkit-backdrop-filter: blur(28px) saturate(160%);
-}
-
-.shelf-modal-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 20px 22px 14px;
-  border-bottom: 1px solid var(--border-subtle);
-}
-
-.shelf-modal-head h3 {
-  margin: 0;
-  font-size: 16px;
-  font-weight: 700;
-  color: var(--ink-primary);
-}
-
-.shelf-modal-head p {
-  margin: 4px 0 0;
-  font-size: 12px;
-  color: var(--ink-muted);
-}
-
-.shelf-modal-toolbar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 12px 22px;
-  border-bottom: 1px solid var(--border-subtle);
-}
-
-.shelf-batch-btns {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  flex-shrink: 0;
-}
-
-.shelf-modal-list {
-  flex: 1;
-  min-height: 180px;
-  overflow-y: auto;
-  padding: 8px 14px;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.shelf-modal-row {
-  position: relative;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 10px 10px;
-  border-radius: 12px;
-  transition: background 0.15s ease, opacity 0.15s ease;
-}
-
-.shelf-modal-row:hover {
-  background: var(--bg-nav-hover);
-}
-
-.shelf-modal-row.dragging {
-  opacity: 0.42;
-  background: var(--accent-soft);
-  outline: 1.5px dashed var(--accent-border);
-  outline-offset: -2px;
-}
-
-.shelf-modal-row.is-hidden-item .sortable-left {
-  opacity: 0.5;
-}
-
-.shelf-modal-empty {
-  padding: 40px 16px;
-  text-align: center;
-  font-size: 13px;
-  color: var(--ink-muted);
-}
-
-.shelf-modal-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 12px 22px;
-  border-top: 1px solid var(--border-subtle);
-  background: var(--bg-surface);
-}
-
-.shelf-modal-stat {
-  font-size: 12px;
-  color: var(--ink-muted);
 }
 
 .sortable-row {
@@ -4614,9 +3895,7 @@ onBeforeUnmount(() => {
 }
 
 .sortable-row.drop-before::before,
-.sortable-row.drop-after::after,
-.shelf-modal-row.drop-before::before,
-.shelf-modal-row.drop-after::after {
+.sortable-row.drop-after::after {
   content: '';
   position: absolute;
   left: 12px;
@@ -4629,20 +3908,16 @@ onBeforeUnmount(() => {
   z-index: 3;
 }
 
-.sortable-row.drop-before::before,
-.shelf-modal-row.drop-before::before {
+.sortable-row.drop-before::before {
   top: -1px;
 }
 
-.sortable-row.drop-after::after,
-.shelf-modal-row.drop-after::after {
+.sortable-row.drop-after::after {
   bottom: -1px;
 }
 
 .sortable-row.drop-before,
-.sortable-row.drop-after,
-.shelf-modal-row.drop-before,
-.shelf-modal-row.drop-after {
+.sortable-row.drop-after {
   background: var(--bg-nav-hover);
 }
 
