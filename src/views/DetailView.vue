@@ -89,6 +89,7 @@ const epCardFields = useStorage(
     showAired: true,
     showFileName: true,
     showFileSize: true,
+    showVideoSpecs: true,
   },
   undefined,
   { mergeDefaults: true },
@@ -1450,6 +1451,10 @@ async function openExternal(playerUrl: string) {
                     <span>视频体积</span>
                     <NSwitch v-model:value="epCardFields.showFileSize" size="small" />
                   </label>
+                  <label class="ep-fields-row">
+                    <span>画质规格</span>
+                    <NSwitch v-model:value="epCardFields.showVideoSpecs" size="small" />
+                  </label>
                 </div>
               </NPopover>
               <div class="view-toggle">
@@ -1561,6 +1566,41 @@ async function openExternal(playerUrl: string) {
                   :title="grp.primary.versionLabel"
                 >
                   {{ grp.primary.versionLabel }}
+                </div>
+                <div
+                  v-if="
+                    epCardFields.showVideoSpecs &&
+                    (grp.primary.videoResolution || grp.primary.videoRange || grp.primary.bitrate)
+                  "
+                  class="ep-specs-row"
+                >
+                  <span
+                    v-if="grp.primary.videoResolution"
+                    class="spec-badge compact"
+                    :class="{ 'is-uhd': grp.primary.videoResolution === '4K' || grp.primary.videoResolution === '8K' }"
+                  >
+                    {{ grp.primary.videoResolution }}
+                  </span>
+                  <span
+                    v-if="grp.primary.videoRange"
+                    class="spec-badge compact"
+                    :class="videoRangeBadgeClass(grp.primary.videoRange)"
+                  >
+                    <svg
+                      v-if="grp.primary.videoRange === 'DV'"
+                      class="dolby-dd-icon"
+                      viewBox="0 0 24 14"
+                      fill="currentColor"
+                      aria-hidden="true"
+                    >
+                      <path d="M1 1.5h4.2C8.7 1.5 11 3.9 11 7s-2.3 5.5-5.8 5.5H1V1.5zm3 2.4v6.2h1.2c1.8 0 2.9-1.2 2.9-3.1s-1.1-3.1-2.9-3.1H4z" />
+                      <path d="M23 1.5h-4.2C15.3 1.5 13 3.9 13 7s2.3 5.5 5.8 5.5H23V1.5zm-3 2.4v6.2h-1.2c-1.8 0-2.9-1.2-2.9-3.1s1.1-3.1 2.9-3.1H20z" />
+                    </svg>
+                    <span>{{ formatVideoRangeLabel(grp.primary.videoRange) }}</span>
+                  </span>
+                  <span v-if="grp.primary.bitrate" class="spec-badge compact is-bitrate">
+                    {{ formatBitrate(grp.primary.bitrate) }}
+                  </span>
                 </div>
                 <div
                   v-if="(epCardFields.showAired && grp.primary.aired) || (epCardFields.showFileSize && grp.primary.fileSize)"
@@ -2428,6 +2468,27 @@ async function openExternal(playerUrl: string) {
   color: rgba(226, 232, 240, 0.9);
   background: rgba(15, 23, 42, 0.46);
   border-color: rgba(148, 163, 184, 0.24);
+}
+
+.ep-specs-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 2px;
+}
+
+.spec-badge.compact {
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 5px;
+  font-size: 10px;
+  gap: 3px;
+}
+
+.spec-badge.compact.is-dolby .dolby-dd-icon {
+  width: 11px;
+  height: 7px;
 }
 
 .episodes-section {
