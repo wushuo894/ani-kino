@@ -6,6 +6,7 @@ import {
   NIcon,
   NInput,
   NInputNumber,
+  NModal,
   NProgress,
   NSelect,
   NSlider,
@@ -398,6 +399,12 @@ const myMediaCoverStyleOptions = [
   { id: 'ticket', label: '影院票根' },
   { id: 'minimal', label: '极简图文' },
 ]
+
+const coverStyleModalOpen = ref(false)
+const currentCoverStyleId = computed(() => settings.value?.myMediaCoverStyle || 'wall')
+const currentCoverStyleLabel = computed(
+  () => myMediaCoverStyleOptions.find((o) => o.id === currentCoverStyleId.value)?.label || '倾斜海报墙',
+)
 
 // 空媒体库兜底用的 6 张内置渐变艺术海报（保证未扫描前也能直观预览 12 种排版差异）
 const FALLBACK_PREVIEW_POSTERS = [
@@ -1283,39 +1290,68 @@ onBeforeUnmount(() => {
               <NButton size="small" secondary @click="openShelfSortModal">自定义</NButton>
             </div>
 
-            <div class="setting-row cover-style-row">
+            <div class="setting-row">
               <div class="row-text">
                 <div class="row-title">「我的媒体」封面样式</div>
-                <div class="row-sub">实时预览并选择本地、网盘（OpenList / WebDAV / SMB / NFS）与 ANI-RSS 媒体库卡片的视觉风格</div>
+                <div class="row-sub">
+                  当前：{{ currentCoverStyleLabel }} · 共 {{ myMediaCoverStyleOptions.length }} 款风格（本地 / 网盘 / ANI-RSS）
+                </div>
               </div>
-              <div class="cover-style-grid" role="radiogroup" aria-label="我的媒体封面样式">
+              <div class="cover-style-inline-ctrl">
                 <button
-                  v-for="opt in myMediaCoverStyleOptions"
-                  :key="opt.id"
                   type="button"
-                  class="cover-style-card"
-                  :class="{ active: (settings.myMediaCoverStyle || 'wall') === opt.id }"
-                  @click="settings.myMediaCoverStyle = opt.id"
+                  class="cover-style-mini-trigger"
+                  :title="`当前样式：${currentCoverStyleLabel}，点击更换`"
+                  @click="coverStyleModalOpen = true"
                 >
-                  <div class="cover-style-preview">
-                    <MyMediaCoverCard
-                      :shelf="previewCoverData.shelf"
-                      :style-mode="opt.id"
-                      :posters="previewCoverData.posters"
-                      :ambient="previewCoverData.ambient"
-                    />
-                    <span
-                      v-if="(settings.myMediaCoverStyle || 'wall') === opt.id"
-                      class="cover-style-check"
-                    >
-                      <NIcon :size="14"><CheckmarkCircleOutline /></NIcon>
-                    </span>
-                  </div>
-                  <span class="cover-style-label">{{ opt.label }}</span>
+                  <MyMediaCoverCard
+                    :shelf="previewCoverData.shelf"
+                    :style-mode="currentCoverStyleId"
+                    :posters="previewCoverData.posters"
+                    :ambient="previewCoverData.ambient"
+                  />
                 </button>
+                <NButton size="small" secondary @click="coverStyleModalOpen = true">更换样式</NButton>
               </div>
             </div>
           </div>
+
+          <NModal v-model:show="coverStyleModalOpen" :mask-closable="true">
+            <div class="cover-style-modal">
+              <div class="cover-style-modal-head">
+                <div>
+                  <h3>选择「我的媒体」封面样式</h3>
+                  <p>当前选中：{{ currentCoverStyleLabel }} · 实时预览本地、网盘与 ANI-RSS 媒体库卡片效果</p>
+                </div>
+                <NButton size="small" type="primary" @click="coverStyleModalOpen = false">完成</NButton>
+              </div>
+              <div class="cover-style-modal-body">
+                <div class="cover-style-grid" role="radiogroup" aria-label="我的媒体封面样式">
+                  <button
+                    v-for="opt in myMediaCoverStyleOptions"
+                    :key="opt.id"
+                    type="button"
+                    class="cover-style-card"
+                    :class="{ active: currentCoverStyleId === opt.id }"
+                    @click="settings.myMediaCoverStyle = opt.id"
+                  >
+                    <div class="cover-style-preview">
+                      <MyMediaCoverCard
+                        :shelf="previewCoverData.shelf"
+                        :style-mode="opt.id"
+                        :posters="previewCoverData.posters"
+                        :ambient="previewCoverData.ambient"
+                      />
+                      <span v-if="currentCoverStyleId === opt.id" class="cover-style-check">
+                        <NIcon :size="14"><CheckmarkCircleOutline /></NIcon>
+                      </span>
+                    </div>
+                    <span class="cover-style-label">{{ opt.label }}</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </NModal>
 
           <div class="sub-heading">海报墙与展示细节</div>
           <div class="group-box">
@@ -2758,17 +2794,75 @@ onBeforeUnmount(() => {
   box-shadow: 0 2px 8px rgba(79, 70, 229, 0.35);
 }
 
-.cover-style-row {
-  flex-direction: column;
-  align-items: flex-start;
+.cover-style-inline-ctrl {
+  display: inline-flex;
+  align-items: center;
   gap: 12px;
+  flex-shrink: 0;
+}
+
+.cover-style-mini-trigger {
+  position: relative;
+  width: 96px;
+  aspect-ratio: 16 / 9;
+  padding: 0;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-canvas);
+  cursor: pointer;
+  transition: transform 0.16s ease, border-color 0.16s ease;
+}
+
+.cover-style-mini-trigger:hover {
+  transform: scale(1.04);
+  border-color: var(--accent);
+}
+
+.cover-style-modal {
+  width: min(820px, 92vw);
+  max-height: 82vh;
+  display: flex;
+  flex-direction: column;
+  border-radius: 16px;
+  background: var(--bg-surface-strong);
+  border: 1px solid var(--border-subtle);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.48);
+  overflow: hidden;
+}
+
+.cover-style-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 18px 22px 14px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.cover-style-modal-head h3 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--ink-primary);
+}
+
+.cover-style-modal-head p {
+  margin: 4px 0 0;
+  font-size: 12.5px;
+  color: var(--ink-muted);
+}
+
+.cover-style-modal-body {
+  padding: 18px 22px 22px;
+  overflow-y: auto;
 }
 
 .cover-style-grid {
   width: 100%;
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
-  gap: 12px;
+  grid-template-columns: repeat(auto-fill, minmax(176px, 1fr));
+  gap: 14px;
 }
 
 .cover-style-card {
