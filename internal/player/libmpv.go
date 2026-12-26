@@ -5,9 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"image"
-	"image/jpeg"
-	"image/png"
 	"log"
 	"os"
 	"os/exec"
@@ -1465,7 +1462,9 @@ func (m *Manager) ApplySubtitleStyleLive(opts model.SubtitleStyleOptions) error 
 var errSurfaceCaptureUnsupported = errors.New("当前平台不支持渲染表面抓帧")
 
 // TakeScreenshot 对当前播放画面执行一键截图并返回保存后的绝对路径。
-func (m *Manager) TakeScreenshot(dirOverride, formatOverride string, includeSub bool) (string, error) {
+// 当 includeSub 为 true 且提供了前端弹幕 overlayBase64 时，会将弹幕图层透明合成到截图中；
+// 当 includeSub 为 false 时，仅截取纯净无字幕无弹幕视频画面。
+func (m *Manager) TakeScreenshot(dirOverride, formatOverride string, includeSub bool, overlayBase64 string) (string, error) {
 	m.ctxMu.RLock()
 	defer m.ctxMu.RUnlock()
 
@@ -1504,15 +1503,36 @@ func (m *Manager) TakeScreenshot(dirOverride, formatOverride string, includeSub 
 		return "", fmt.Errorf("创建截图目录失败：%w", err)
 	}
 
-	// 1. 优先从原生 OpenGL 渲染表面直接抓帧（包含 Anime4K 超分、HDR 色调映射与字幕，且不依赖精简版 libmpv 的 libavcodec 编码器）
+	var overlayPNG []byte
+	if includeSub {
+		overlayPNG = decodeOverlayPNG(overlayBase64)
+	}
+	fullPath := filepath.Join(dir, fmt.Sprintf("AniKino_%s.%s", time.Now().Format("20060102_150405"), ext))
+
+	// 1. 优先从原生 OpenGL 渲染表面直接抓帧（包含 Anime4K 超分与 HDR 色调映射，且不依赖精简版 libmpv 编码器）
 	if surface != nil {
-		if img, err := surface.CaptureFrame(); err == nil && img != nil {
-			saveExt := ext
-			if saveExt != "jpg" {
-				saveExt = "png"
+		// 关闭「包含字幕与弹幕」时，临时隐藏 mpv 字幕层等待一帧重绘后再抓帧，抓完立即恢复
+		if !includeSub {
+			prevSubVis := readStringProp(api, ctx, "sub-visibility")
+			if prevSubVis != "no" {
+				_ = api.setPropertyString(ctx, "sub-visibility", "no")
+				defer func() {
+					restore := prevSubVis
+					if restore == "" {
+						restore = "yes"
+					}
+					_ = api.setPropertyString(ctx, "sub-visibility", restore)
+				}()
+				time.Sleep(50 * time.Millisecond)
 			}
-			fullPath := filepath.Join(dir, fmt.Sprintf("AniKino_%s.%s", time.Now().Format("20060102_150405"), saveExt))
-			if err := saveRGBAImage(fullPath, img, saveExt); err != nil {
+		}
+		if img, err := surface.CaptureFrame(); err == nil && img != nil {
+			if len(overlayPNG) > 0 {
+				if compErr := compositePNGOverlay(img, overlayPNG); compErr != nil {
+					log.Printf("[AniKino][Player] 合成弹幕图层失败（已回退为无弹幕截图）：%v", compErr)
+				}
+			}
+			if err := saveRGBAImage(fullPath, img, ext); err != nil {
 				return "", fmt.Errorf("写入截图文件失败：%w", err)
 			}
 			return fullPath, nil
@@ -1522,28 +1542,35 @@ func (m *Manager) TakeScreenshot(dirOverride, formatOverride string, includeSub 
 	}
 
 	// 2. Windows wid 模式等场景回退 mpv 原生 screenshot-to-file
-	fileName := fmt.Sprintf("AniKino_%s.%s", time.Now().Format("20060102_150405"), ext)
-	fullPath := filepath.Join(dir, fileName)
 	mode := "video"
 	if includeSub {
 		mode = "subtitles"
+	}
+	// 当需要叠加前端 Canvas 弹幕或输出 WebP 时，先由 mpv 输出临时 PNG，再由 Go 合成并按目标格式编码
+	if len(overlayPNG) > 0 || ext == "webp" {
+		tmpPNG := fullPath + ".tmp.png"
+		defer os.Remove(tmpPNG)
+		if code := api.commandString(ctx, fmt.Sprintf("screenshot-to-file %s %s", quoteMPV(tmpPNG), mode)); code < 0 {
+			return "", fmt.Errorf("截图失败（错误码 %d）", code)
+		}
+		rgba, loadErr := loadImageAsRGBA(tmpPNG)
+		if loadErr != nil {
+			return "", fmt.Errorf("读取临时截图失败：%w", loadErr)
+		}
+		if len(overlayPNG) > 0 {
+			if compErr := compositePNGOverlay(rgba, overlayPNG); compErr != nil {
+				log.Printf("[AniKino][Player] 合成弹幕图层失败：%v", compErr)
+			}
+		}
+		if err := saveRGBAImage(fullPath, rgba, ext); err != nil {
+			return "", fmt.Errorf("写入截图文件失败：%w", err)
+		}
+		return fullPath, nil
 	}
 	if code := api.commandString(ctx, fmt.Sprintf("screenshot-to-file %s %s", quoteMPV(fullPath), mode)); code < 0 {
 		return "", fmt.Errorf("截图失败（错误码 %d）", code)
 	}
 	return fullPath, nil
-}
-
-func saveRGBAImage(fullPath string, img *image.RGBA, ext string) error {
-	f, err := os.Create(fullPath)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	if ext == "jpg" {
-		return jpeg.Encode(f, img, &jpeg.Options{Quality: 95})
-	}
-	return png.Encode(f, img)
 }
 
 // ApplyVideoOptionsLive 播放中实时热切换独立画质、色彩、比例与解码开关。

@@ -2706,11 +2706,16 @@ func (a *App) PlayerSetSubtitleStyle(opts model.SubtitleStyleOptions) error {
 
 // PlayerScreenshot 对当前播放画面一键截图并按设置目录与格式保存，返回保存路径。
 func (a *App) PlayerScreenshot() (string, error) {
+	return a.PlayerScreenshotWithOverlay("")
+}
+
+// PlayerScreenshotWithOverlay 对当前播放画面一键截图；开启包含字幕与弹幕时会叠加前端弹幕透明图层。
+func (a *App) PlayerScreenshotWithOverlay(overlayBase64 string) (string, error) {
 	cfg, err := a.store.GetSettings()
 	if err != nil {
 		cfg = model.DefaultSettings()
 	}
-	return a.player.TakeScreenshot(cfg.ScreenshotDir, cfg.ScreenshotFormat, cfg.ScreenshotIncludeSub)
+	return a.player.TakeScreenshot(cfg.ScreenshotDir, cfg.ScreenshotFormat, cfg.ScreenshotIncludeSub, overlayBase64)
 }
 
 // PickScreenshotDirectory 打开系统目录选择器设置截图保存位置。

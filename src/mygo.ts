@@ -855,6 +855,8 @@ export const App = {
   playerResetAudioDelay: bind<[], void>("App.PlayerResetAudioDelay", () => []),
   /** PlayerScreenshot 对当前播放画面一键截图并按设置目录与格式保存，返回保存路径。 */
   playerScreenshot: bind<[], string>("App.PlayerScreenshot", () => []),
+  /** PlayerScreenshotWithOverlay 对当前播放画面一键截图；开启包含字幕与弹幕时会叠加前端弹幕透明图层。 */
+  playerScreenshotWithOverlay: bind<[string], string>("App.PlayerScreenshotWithOverlay", (overlayBase64: string) => [overlayBase64]),
   /** PlayerSearchDanmaku 聚合所有已启用的在线弹幕源按关键词搜索番剧与分集列表。 */
   playerSearchDanmaku: bind<[string], DanmakuSearchEpisode[]>("App.PlayerSearchDanmaku", (keyword: string) => [keyword]),
   /** PlayerSeek 跳转到指定绝对秒数。 */

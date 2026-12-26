@@ -232,6 +232,7 @@ const autoSkipIntro = ref(false)
 const autoSkipCredits = ref(false)
 let lastAutoSkippedKey = ''
 const convertingSub = ref(false)
+const danmakuCanvasRef = ref<InstanceType<typeof DanmakuCanvas> | null>(null)
 const screenshotBusy = ref(false)
 const screenshotCooldown = ref(false)
 let screenshotCooldownTimer: ReturnType<typeof setTimeout> | null = null
@@ -976,7 +977,8 @@ async function handleScreenshot(fromShortcut = false) {
 
   screenshotBusy.value = true
   try {
-    const savedPath = await Backend.playerScreenshot()
+    const overlayPNG = state.value.danmakuVisible ? danmakuCanvasRef.value?.captureOverlayPNG() || '' : ''
+    const savedPath = await Backend.playerScreenshotWithOverlay(overlayPNG)
     const name = savedPath.split(/[/\\]/).pop() || savedPath
     message.success(`截图已保存：${name}`, { duration: 2600 })
   } catch (err: any) {
@@ -1319,6 +1321,7 @@ onBeforeUnmount(() => {
 
     <!-- 独立 Canvas 弹幕渲染层：与 mpv 主/副字幕彻底隔离，支持 60fps 滚动、彩色、顶部/底部、缓冲冻结与实时偏移 -->
     <DanmakuCanvas
+      ref="danmakuCanvasRef"
       :visible="state.danmakuLoaded && state.danmakuVisible"
       :paused="state.paused || state.buffering"
       :position-sec="state.positionSec"

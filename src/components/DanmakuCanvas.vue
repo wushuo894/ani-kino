@@ -520,6 +520,19 @@ onBeforeUnmount(() => {
     resizeObserver = null
   }
 })
+// 导出当前可见弹幕层的透明 PNG DataURL，供截图时与视频帧合成
+function captureOverlayPNG(): string {
+  if (!props.visible || !props.payload || activeList.length === 0) return ''
+  const canvas = canvasRef.value
+  if (!canvas || canvas.width <= 0 || canvas.height <= 0) return ''
+  try {
+    return canvas.toDataURL('image/png')
+  } catch {
+    return ''
+  }
+}
+
+defineExpose({ captureOverlayPNG })
 </script>
 
 <template>
