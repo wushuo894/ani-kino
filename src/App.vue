@@ -407,7 +407,7 @@ if (initialBootHints) {
   }
 }
 const playerStatus = ref<PlayerRuntimeStatus | null>(null)
-const defaultPresetId = ref('anime4k')
+const defaultPresetId = ref('original')
 const showUpdateModal = ref(false)
 const showDonateModal = ref(false)
 const donateWatchedEpisodes = ref(0)
