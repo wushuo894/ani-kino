@@ -10,25 +10,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 
-	"github.com/longbridgeapp/opencc"
+	"github.com/siongui/gojianfan"
 )
-
-var (
-	ccOnce sync.Once
-	ccInst *opencc.OpenCC
-)
-
-func getOpenCC() *opencc.OpenCC {
-	ccOnce.Do(func() {
-		// 使用标准 t2s（繁体 -> 简体），避免词汇替换误伤动漫字幕台词
-		inst, _ := opencc.New("t2s")
-		ccInst = inst
-	})
-	return ccInst
-}
 
 // ConvertFileToSimplified 读取本地或 HTTP(S) 外挂字幕（.ass/.ssa/.srt/.vtt），将繁体中文转换为简体中文并写入缓存目录。
 func ConvertFileToSimplified(srcPathOrURL, cacheDir string) (string, error) {
@@ -77,18 +62,26 @@ func ConvertFileToSimplified(srcPathOrURL, cacheDir string) (string, error) {
 	return outPath, nil
 }
 
-// TraditionalToSimplified 使用纯 Go OpenCC（tw2sp）将繁体中文精准转换为大陆简体中文。
+// twVariantReplacer 补齐 gojianfan 未覆盖的常见台湾正体异体字（如 裡->里、為->为、眾->众、啟->启 等）。
+var twVariantReplacer = strings.NewReplacer(
+	"裡", "里",
+	"為", "为",
+	"眾", "众",
+	"啟", "启",
+	"臺", "台",
+	"衛", "卫",
+	"卻", "却",
+	"敘", "叙",
+	"溫", "温",
+	"煙", "烟",
+	"著", "着",
+	"麼", "么",
+)
+
+// TraditionalToSimplified 使用纯 Go 无 GPL 依赖的 gojianfan（Unlicense）将繁体中文转换为简体中文。
 func TraditionalToSimplified(input string) string {
 	if input == "" {
 		return ""
 	}
-	inst := getOpenCC()
-	if inst == nil {
-		return input
-	}
-	out, err := inst.Convert(input)
-	if err != nil {
-		return input
-	}
-	return out
+	return gojianfan.T2S(twVariantReplacer.Replace(input))
 }
