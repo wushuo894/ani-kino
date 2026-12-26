@@ -186,13 +186,14 @@ async function refreshDanmakuPayload(expectedVersion?: number) {
   }
 }
 
-// 弹幕综合状态：区分 loading / on / off / empty 四态，方便按钮图标与面板直观反馈
+// 弹幕综合状态：区分 loading / on / off / disabled / empty 五态，方便按钮图标与面板直观反馈
 const danmakuBusy = computed(
   () => danmakuApplying.value || (!state.value.danmakuLoaded && state.value.danmakuStatus === 'loading'),
 )
-const danmakuUiState = computed<'loading' | 'on' | 'off' | 'empty'>(() => {
+const danmakuUiState = computed<'loading' | 'on' | 'off' | 'disabled' | 'empty'>(() => {
   if (danmakuBusy.value) return 'loading'
   if (state.value.danmakuLoaded) return state.value.danmakuVisible ? 'on' : 'off'
+  if (state.value.danmakuStatus === 'disabled') return 'disabled'
   return 'empty'
 })
 const danmakuBtnLabel = computed(() => {
@@ -202,6 +203,7 @@ const danmakuBtnLabel = computed(() => {
     case 'on':
       return '弹幕开'
     case 'off':
+    case 'disabled':
       return '弹幕关'
     default:
       return '无弹幕'
@@ -215,6 +217,9 @@ const danmakuBtnTitle = computed(() => {
   if (danmakuUiState.value === 'off') {
     return `弹幕已关闭（已加载 ${state.value.danmakuCount} 条） · 点击管理 (d 快速开关)`
   }
+  if (danmakuUiState.value === 'disabled') {
+    return '已关闭自动弹幕 · 点击可手动搜索或导入本地弹幕'
+  }
   if (state.value.danmakuStatus === 'empty') {
     return '未自动匹配到弹幕 · 点击手动搜索或导入本地弹幕'
   }
@@ -224,6 +229,7 @@ const danmakuBadgeText = computed(() => {
   if (danmakuUiState.value === 'loading') return '正在匹配弹幕...'
   if (danmakuUiState.value === 'on') return `已加载 ${state.value.danmakuCount} 条`
   if (danmakuUiState.value === 'off') return `已关闭 · ${state.value.danmakuCount} 条`
+  if (danmakuUiState.value === 'disabled') return '已关闭自动弹幕'
   if (state.value.danmakuStatus === 'empty') return '未自动匹配到弹幕'
   return '未加载弹幕'
 })
@@ -2114,7 +2120,7 @@ onBeforeUnmount(() => {
                   <NIcon v-else-if="danmakuUiState === 'on'" :size="14">
                     <ChatbubbleEllipses />
                   </NIcon>
-                  <NIcon v-else-if="danmakuUiState === 'off'" :size="14">
+                  <NIcon v-else-if="danmakuUiState === 'off' || danmakuUiState === 'disabled'" :size="14">
                     <ChatbubbleEllipsesOutline />
                   </NIcon>
                   <!-- 未加载到弹幕：带斜杠的气泡图标，与已加载态形成一眼可辨的差异 -->
@@ -2172,7 +2178,7 @@ onBeforeUnmount(() => {
 
               <div class="qp-row col">
                 <span class="qp-label">显示区域</span>
-                <div class="qp-segment">
+                <div class="qp-segment cols-4">
                   <button
                     v-for="opt in danmakuAreaOptions"
                     :key="opt.id"
@@ -2935,7 +2941,8 @@ onBeforeUnmount(() => {
   color: #a5b4fc;
 }
 
-.dm-status-badge.state-off {
+.dm-status-badge.state-off,
+.dm-status-badge.state-disabled {
   background: rgba(148, 163, 184, 0.16);
   color: rgba(226, 232, 240, 0.76);
 }
@@ -3065,6 +3072,10 @@ onBeforeUnmount(() => {
   border-radius: 9px;
   background: rgba(255, 255, 255, 0.07);
   border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.qp-segment.cols-4 {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
 }
 
 .qp-seg-btn {

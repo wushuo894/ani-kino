@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/wushuo894/ani-kino/internal/danmaku"
+	"github.com/wushuo894/ani-kino/internal/model"
 )
 
 func TestDeriveAnchorEpisodeID(t *testing.T) {
@@ -119,5 +120,51 @@ func TestPrefetchInvalidatedAndRejectedByManualAnchor(t *testing.T) {
 	})
 	if got, hit := app.takePrefetchedDanmaku("src1", "item1", "ep2", manual, true, derivedID, canDerive); !hit || got.MatchedEpID != 20002 {
 		t.Fatalf("matching prefetch should hit: hit=%v got=%#v", hit, got)
+	}
+}
+
+func TestIsDanmakuDisabledForItem(t *testing.T) {
+	app := &App{
+		itemLibCache: map[string]string{
+			"emby1:show-movie": "lib-movies",
+			"emby1:show-anime": "lib-anime",
+		},
+	}
+	cfg := model.DefaultSettings()
+	cfg.DanmakuDisabledShelves = []string{
+		"local1:local-dir:local1:1",
+		"plex1:sec-2",
+		"emby1:lib-movies",
+	}
+
+	// 1. 本地多目录：第 0 个目录（番剧）允许，第 1 个目录（电影）禁用
+	localSrc := model.MediaSource{
+		ID:         "local1",
+		Type:       model.SourceLocal,
+		LocalPaths: []string{"/media/anime", "/media/movies"},
+	}
+	if app.isDanmakuDisabledForItem(cfg, localSrc, model.MediaItem{SourceID: "local1", DirPath: "/media/anime/Frieren"}) {
+		t.Fatalf("anime dir should allow danmaku")
+	}
+	if !app.isDanmakuDisabledForItem(cfg, localSrc, model.MediaItem{SourceID: "local1", DirPath: "/media/movies/Inception"}) {
+		t.Fatalf("movies dir should disable danmaku")
+	}
+
+	// 2. Plex 源：按 LibraryID 精确判定
+	plexSrc := model.MediaSource{ID: "plex1", Type: model.SourcePlex}
+	if !app.isDanmakuDisabledForItem(cfg, plexSrc, model.MediaItem{SourceID: "plex1", ID: "m1", LibraryID: "sec-2"}) {
+		t.Fatalf("plex sec-2 should disable danmaku")
+	}
+	if app.isDanmakuDisabledForItem(cfg, plexSrc, model.MediaItem{SourceID: "plex1", ID: "m2", LibraryID: "sec-1"}) {
+		t.Fatalf("plex sec-1 should allow danmaku")
+	}
+
+	// 3. Emby 源：命中内存缓存判定
+	embySrc := model.MediaSource{ID: "emby1", Type: model.SourceEmby}
+	if !app.isDanmakuDisabledForItem(cfg, embySrc, model.MediaItem{SourceID: "emby1", ID: "show-movie"}) {
+		t.Fatalf("emby lib-movies should disable danmaku")
+	}
+	if app.isDanmakuDisabledForItem(cfg, embySrc, model.MediaItem{SourceID: "emby1", ID: "show-anime"}) {
+		t.Fatalf("emby lib-anime should allow danmaku")
 	}
 }

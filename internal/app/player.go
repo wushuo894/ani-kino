@@ -232,10 +232,13 @@ func (a *App) playEpisode(seq uint64, sourceID, itemID, episodeID, presetID stri
 		title = fmt.Sprintf("%s · %s", item.Title, ep.EpisodeTitle)
 	}
 
+	// 检查当前作品所属媒体库是否在「禁用自动弹幕」名单中（未配置禁用库时零开销直接放行）
+	danmakuAllowed := cfg.DanmakuEnabled && !a.isDanmakuDisabledForItem(cfg, playSrc, item)
+
 	// 若存在本地 XML 弹幕且已开启弹幕功能，解析为内存弹幕列表供前端 Canvas 弹幕层渲染
 	var localDanmaku []danmaku.Comment
 	var localDanmakuVer int64
-	if cfg.DanmakuEnabled && ep.DanmakuPath != "" {
+	if danmakuAllowed && ep.DanmakuPath != "" {
 		if parsed, dmErr := danmaku.ParseXMLFile(ep.DanmakuPath); dmErr == nil && len(parsed) > 0 {
 			localDanmaku = parsed
 			a.dmMu.Lock()
@@ -499,7 +502,9 @@ func (a *App) playEpisode(seq uint64, sourceID, itemID, episodeID, presetID stri
 		}
 
 		// 若无本地弹幕且已开启在线弹幕 API，先查最新同季锚点，再校验预加载缓存是否与手动锚点一致，未命中再后台拉取
-		if cfg.DanmakuEnabled && len(localDanmaku) == 0 && cfg.DanmakuAPIEnabled {
+		if !danmakuAllowed {
+			a.setDMStatus(autoDM, "disabled")
+		} else if len(localDanmaku) == 0 && cfg.DanmakuAPIEnabled {
 			anchor, hasAnchor := a.lookupDanmakuAnchor(item.SourceID, item.ID, ep.Season)
 			derivedID, canDerive := int64(0), false
 			if hasAnchor {
@@ -1567,6 +1572,86 @@ func (a *App) PlayerToggleFullscreen() error {
 	return nil
 }
 
+// isDanmakuDisabledForItem 判断指定作品所属媒体库是否被用户加入了「禁用自动弹幕」列表。
+// 当用户未禁用当前播放源的任何媒体库时直接 O(1) 返回 false，不产生任何网络请求。
+func (a *App) isDanmakuDisabledForItem(cfg model.AppSettings, src model.MediaSource, item model.MediaItem) bool {
+	if len(cfg.DanmakuDisabledShelves) == 0 || item.SourceID == "" {
+		return false
+	}
+	prefix := item.SourceID + ":"
+	disabledSet := make(map[string]bool)
+	hasForSource := false
+	for _, k := range cfg.DanmakuDisabledShelves {
+		if strings.HasPrefix(k, prefix) {
+			hasForSource = true
+			disabledSet[k] = true
+		}
+	}
+	if !hasForSource {
+		return false
+	}
+
+	// 1. 本地 / 远程文件系统源：直接根据 DirPath 与 LocalPaths 离线算出 shelfID
+	if isLocalIndexedSource(src.Type) {
+		shelfID := resolveLocalShelfID(src, item.DirPath)
+		return disabledSet[prefix+shelfID]
+	}
+
+	// 2. ANI-RSS 源：虚拟视图统一按 sourceId:all 开关
+	if src.Type == model.SourceAniRSS {
+		return disabledSet[prefix+"all"]
+	}
+
+	// 3. Plex 源：详情已自带 LibraryID（librarySectionID）
+	if src.Type == model.SourcePlex {
+		if item.LibraryID != "" {
+			return disabledSet[prefix+item.LibraryID]
+		}
+		return false
+	}
+
+	// 4. Emby / Jellyfin 源：先查内存缓存，未命中再查一次 /Items/{id}/Ancestors 并缓存
+	if src.Type == model.SourceEmby || src.Type == model.SourceJellyfin {
+		if item.LibraryID != "" {
+			return disabledSet[prefix+item.LibraryID]
+		}
+		cacheKey := prefix + item.ID
+		a.itemLibMu.RLock()
+		libID, cached := a.itemLibCache[cacheKey]
+		a.itemLibMu.RUnlock()
+		if !cached && a.emby != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			fetched, err := a.emby.GetItemLibraryID(ctx, src, item.ID)
+			cancel()
+			if err == nil && fetched != "" {
+				libID = fetched
+				a.itemLibMu.Lock()
+				if a.itemLibCache == nil {
+					a.itemLibCache = make(map[string]string)
+				}
+				a.itemLibCache[cacheKey] = libID
+				a.itemLibMu.Unlock()
+			}
+		}
+		if libID != "" {
+			return disabledSet[prefix+libID]
+		}
+	}
+	return false
+}
+
+// resolveLocalShelfID 根据本地或远程文件系统源的根目录列表计算作品归属的媒体库货架 ID。
+func resolveLocalShelfID(src model.MediaSource, dirPath string) string {
+	if len(src.LocalPaths) == 0 {
+		return fmt.Sprintf("local-dir:%s:all", src.ID)
+	}
+	idx := matchLocalRootIndex(dirPath, src.LocalPaths)
+	if idx >= 0 {
+		return fmt.Sprintf("local-dir:%s:%d", src.ID, idx)
+	}
+	return fmt.Sprintf("local-dir:%s:other", src.ID)
+}
+
 // OpenExternalURL 使用系统协议唤起外部播放器或打开链接。
 func (a *App) OpenExternalURL(targetURL string) error {
 	return mygo.Shell.OpenExternal(targetURL)
@@ -1596,8 +1681,8 @@ func (a *App) prefetchNextEpisodeAsync(item model.MediaItem, nextEp model.Episod
 		a.stream.WarmupRangeProxy(proxyURL)
 	}
 
-	// 若开启了在线弹幕且下一集无本地 XML，提前拉取结构化弹幕到内存缓存供 Canvas 引擎切集秒开复用
-	if cfg.DanmakuEnabled && cfg.DanmakuAPIEnabled && nextEp.DanmakuPath == "" {
+	// 若开启了在线弹幕且当前库未禁用弹幕、下一集无本地 XML，提前拉取结构化弹幕到内存缓存供 Canvas 引擎切集秒开复用
+	if cfg.DanmakuEnabled && cfg.DanmakuAPIEnabled && nextEp.DanmakuPath == "" && !a.isDanmakuDisabledForItem(cfg, src, item) {
 		dmTimeout := danmakuAPITimeout(cfg)
 		// 优先使用同季弹幕锚点推导下一集 epid 预热缓存
 		if anchor, ok := a.lookupDanmakuAnchor(item.SourceID, item.ID, nextEp.Season); ok {

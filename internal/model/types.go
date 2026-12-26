@@ -70,6 +70,7 @@ type MediaItem struct {
 	ID            string   `json:"id"`
 	SourceID      string   `json:"sourceId"`
 	SourceType    string   `json:"sourceType"`
+	LibraryID     string   `json:"libraryId,omitempty"`
 	MediaType     string   `json:"mediaType"`
 	Title         string   `json:"title"`
 	OriginalTitle string   `json:"originalTitle"`
@@ -325,9 +326,10 @@ type AppSettings struct {
 	SkipIntroEnabled     bool               `json:"skipIntroEnabled"`     // 自动/提示跳过 OP/ED
 	AutoSkipIntro        bool               `json:"autoSkipIntro"`        // 检测到片头时自动跳过
 	AutoSkipCredits      bool               `json:"autoSkipCredits"`      // 检测到片尾时自动跳过
-	DanmakuEnabled       bool               `json:"danmakuEnabled"`       // 是否启用弹幕叠加
-	DanmakuHeatmap       bool               `json:"danmakuHeatmap"`       // 是否在播放器进度条上方显示弹幕热力图（默认关闭）
-	DanmakuAPIEnabled    bool               `json:"danmakuApiEnabled"`    // 是否启用在线弹幕 API
+	DanmakuEnabled         bool               `json:"danmakuEnabled"`         // 是否启用弹幕叠加
+	DanmakuHeatmap         bool               `json:"danmakuHeatmap"`         // 是否在播放器进度条上方显示弹幕热力图（默认关闭）
+	DanmakuDisabledShelves []string           `json:"danmakuDisabledShelves"` // 禁用自动弹幕的媒体库列表（格式：sourceId:shelfId）
+	DanmakuAPIEnabled      bool               `json:"danmakuApiEnabled"`      // 是否启用在线弹幕 API
 	DanmakuAPITimeoutSec int                `json:"danmakuApiTimeoutSec"` // 在线弹幕 API 请求超时秒数（3..60，默认 15）
 	DanmakuAPISources    []DanmakuAPISource `json:"danmakuApiSources"`    // 多个在线弹幕 API 源（按顺序优先匹配）
 	DanmakuAPIURL        string             `json:"danmakuApiUrl"`        // 兼容旧版单源地址
@@ -433,9 +435,10 @@ func DefaultSettings() AppSettings {
 		SkipIntroEnabled:     true,
 		AutoSkipIntro:        false,
 		AutoSkipCredits:      false,
-		DanmakuEnabled:       true,
-		DanmakuHeatmap:       false,
-		DanmakuAPIEnabled:    false,
+		DanmakuEnabled:         true,
+		DanmakuHeatmap:         false,
+		DanmakuDisabledShelves: []string{},
+		DanmakuAPIEnabled:      false,
 		DanmakuAPITimeoutSec: 15,
 		DanmakuAPISources:    []DanmakuAPISource{},
 		DanmakuAPIURL:        "",

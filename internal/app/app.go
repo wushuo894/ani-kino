@@ -95,6 +95,8 @@ type App struct {
 	curDmVersion  int64
 	dmAnchors     map[string]danmakuAnchor
 	dmPrefetch    map[string]prefetchedDanmaku
+	itemLibMu     sync.RWMutex
+	itemLibCache  map[string]string
 
 	updMu       sync.Mutex
 	updStatus   model.AppUpdateStatus
@@ -236,6 +238,7 @@ func New(iconPNG []byte) (*App, error) {
 		scanCancels:  make(map[string]context.CancelFunc),
 		scanEmitAt:   make(map[string]time.Time),
 		remoteCounts: make(map[string]remoteCountEntry),
+		itemLibCache: make(map[string]string),
 	}, nil
 }
 

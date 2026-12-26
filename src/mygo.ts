@@ -156,6 +156,8 @@ export interface AppSettings {
   danmakuEnabled: boolean;
   /** 是否在播放器进度条上方显示弹幕热力图（默认关闭） */
   danmakuHeatmap: boolean;
+  /** 禁用自动弹幕的媒体库列表（格式：sourceId:shelfId） */
+  danmakuDisabledShelves: string[];
   /** 是否启用在线弹幕 API */
   danmakuApiEnabled: boolean;
   /** 在线弹幕 API 请求超时秒数（3..60，默认 15） */
@@ -420,6 +422,7 @@ export interface MediaItem {
   id: string;
   sourceId: string;
   sourceType: string;
+  libraryId?: string;
   mediaType: string;
   title: string;
   originalTitle: string;

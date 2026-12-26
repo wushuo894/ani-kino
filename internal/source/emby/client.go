@@ -650,6 +650,34 @@ func (c *Client) ListShelfItems(ctx context.Context, src model.MediaSource, pare
 	return out, nil
 }
 
+// GetItemLibraryID 查询指定作品所属的顶层媒体库（CollectionFolder）ID，用于按媒体库控制弹幕等策略。
+func (c *Client) GetItemLibraryID(ctx context.Context, src model.MediaSource, itemID string) (string, error) {
+	if itemID == "" {
+		return "", nil
+	}
+	if err := c.ensureReady(ctx, &src); err != nil {
+		return "", err
+	}
+	httpClient := BuildHTTPClient(src)
+	var ancestors []struct {
+		ID   string `json:"Id"`
+		Type string `json:"Type"`
+	}
+	reqPath := fmt.Sprintf("/Items/%s/Ancestors?UserId=%s", url.PathEscape(itemID), url.QueryEscape(src.UserID))
+	if err := c.getJSON(ctx, httpClient, src, reqPath, &ancestors); err != nil {
+		return "", err
+	}
+	for _, a := range ancestors {
+		if strings.EqualFold(a.Type, "CollectionFolder") && a.ID != "" {
+			return a.ID, nil
+		}
+	}
+	if len(ancestors) > 0 {
+		return ancestors[len(ancestors)-1].ID, nil
+	}
+	return "", nil
+}
+
 // GetPlayDetail 拉取单个 Emby / Jellyfin 作品的剧场详情与多版本单集列表。
 func (c *Client) GetPlayDetail(ctx context.Context, src model.MediaSource, itemID string) (*model.PlayDetail, error) {
 	if err := c.ensureReady(ctx, &src); err != nil {

@@ -738,6 +738,7 @@ func (c *Client) listSections(ctx context.Context, src model.MediaSource) ([]ple
 
 type plexMetadata struct {
 	RatingKey            string       `json:"ratingKey"`
+	LibrarySectionID     json.Number  `json:"librarySectionID"`
 	Type                 string       `json:"type"`
 	Title                string       `json:"title"`
 	OriginalTitle        string       `json:"originalTitle"`
@@ -884,6 +885,7 @@ func (c *Client) convertMediaItem(src model.MediaSource, m plexMetadata) model.M
 		CriticRating:       m.Rating,
 		OfficialRating:     m.ContentRating,
 		Director:           director,
+		LibraryID:          strings.TrimSpace(m.LibrarySectionID.String()),
 	}
 }
 

@@ -6,6 +6,7 @@ import {
   AddOutline,
   ArrowDownOutline,
   ArrowUpOutline,
+  ChatbubbleEllipsesOutline,
   CheckmarkCircleOutline,
   CheckmarkOutline,
   ChevronBackOutline,
@@ -228,6 +229,7 @@ const shelfMenuShow = ref(false)
 const shelfMenuX = ref(0)
 const shelfMenuY = ref(0)
 const shelfMenuTarget = ref<MediaShelf | null>(null)
+const disabledDanmakuShelves = ref<string[]>([])
 const scanningShelfKey = ref('')
 const activeScans = ref<
   Record<string, LibraryScanProgress & { title: string; startedAt: number; seenRunning: boolean }>
@@ -236,6 +238,11 @@ let scanPollTimer: ReturnType<typeof setInterval> | null = null
 
 function shelfKey(sh: Pick<MediaShelf, 'sourceId' | 'id'>): string {
   return `${sh.sourceId}:${sh.id}`
+}
+
+function shelfDanmakuKey(sh: MediaShelf): string {
+  const srcType = (sh.sourceType || sh.items?.[0]?.sourceType || '').toLowerCase()
+  return srcType === 'anirss' ? `${sh.sourceId}:all` : shelfKey(sh)
 }
 
 function getShelfScan(sh: MediaShelf) {
@@ -360,7 +367,14 @@ const shelfMenuItems = computed<ContextMenuItem[]>(() => {
       },
     )
   }
+  const dmKey = sh ? shelfDanmakuKey(sh) : ''
+  const dmDisabled = !!dmKey && disabledDanmakuShelves.value.includes(dmKey)
   items.push(
+    {
+      key: 'toggle-shelf-danmaku',
+      label: dmDisabled ? '开启此库自动弹幕' : '关闭此库自动弹幕',
+      icon: ChatbubbleEllipsesOutline,
+    },
     { key: 'd1', type: 'divider' },
     { key: 'copy-title', label: '复制媒体库名称', icon: CopyOutline },
   )
@@ -463,6 +477,11 @@ function openShelfMenu(e: MouseEvent, shelf: MediaShelf) {
   ctxMenuShow.value = false
   shelfMenuShow.value = false
   shelfMenuTarget.value = shelf
+  App.getSettings()
+    .then((cfg) => {
+      disabledDanmakuShelves.value = Array.isArray(cfg?.danmakuDisabledShelves) ? cfg.danmakuDisabledShelves : []
+    })
+    .catch(() => {})
   nextTick(() => {
     shelfMenuX.value = e.clientX
     shelfMenuY.value = e.clientY
@@ -517,6 +536,25 @@ async function handleShelfMenuSelect(key: string) {
     openForceScrapeModal({ kind: 'shelf', shelf: sh })
   } else if (key === 'delete-local-meta-shelf') {
     openDeleteMetaModal({ kind: 'shelf', shelf: sh })
+  } else if (key === 'toggle-shelf-danmaku') {
+    const k = shelfDanmakuKey(sh)
+    try {
+      const cfg = await App.getSettings()
+      if (!cfg) return
+      const list = Array.isArray(cfg.danmakuDisabledShelves) ? [...cfg.danmakuDisabledShelves] : []
+      const idx = list.indexOf(k)
+      const willEnable = idx >= 0
+      if (willEnable) {
+        list.splice(idx, 1)
+      } else {
+        list.push(k)
+      }
+      await App.saveSettings({ ...cfg, danmakuDisabledShelves: list })
+      disabledDanmakuShelves.value = list
+      message.success(willEnable ? `已为「${sh.title}」开启自动弹幕` : `已为「${sh.title}」关闭自动弹幕`)
+    } catch (err: any) {
+      message.error(err?.message || '更新媒体库弹幕设置失败')
+    }
   } else if (key === 'copy-title') {
     copyText(sh.title)
   }

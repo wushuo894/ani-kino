@@ -1,12 +1,60 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { NButton, NIcon, NInput, NInputNumber, NSpace, NSwitch, useDialog, useMessage } from 'naive-ui'
 import { AddOutline, ArrowDownOutline, ArrowUpOutline, TrashOutline } from '@vicons/ionicons5'
-import { App, type AppSettings, type DanmakuAPISource } from '../../mygo'
+import { App, type AppSettings, type DanmakuAPISource, type MediaShelf, type MediaSource } from '../../mygo'
 
 const props = defineProps<{
   settings: AppSettings
+  shelves?: MediaShelf[]
+  sources?: MediaSource[]
+  loadingShelves?: boolean
 }>()
+
+const sourceMap = computed(() => {
+  const m = new Map<string, MediaSource>()
+  for (const s of props.sources || []) {
+    m.set(s.id, s)
+  }
+  return m
+})
+
+const shelfEntries = computed(() => {
+  const seen = new Set<string>()
+  const out: { key: string; title: string; sourceName: string }[] = []
+  for (const sh of props.shelves || []) {
+    const src = sourceMap.value.get(sh.sourceId)
+    const isAniRSS = (sh.sourceType || src?.type || '').toLowerCase() === 'anirss'
+    // ANI-RSS 的「最近下载 / 追番中 / 全部订阅」为同一源下的虚拟视图，合并为单个源级开关避免冲突
+    const key = isAniRSS ? `${sh.sourceId}:all` : `${sh.sourceId}:${sh.id}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push({
+      key,
+      title: isAniRSS ? src?.name || 'ANI-RSS' : sh.title || sh.id,
+      sourceName: isAniRSS ? 'ANI-RSS 全部订阅' : src?.name || '',
+    })
+  }
+  return out
+})
+
+function isShelfDanmakuEnabled(key: string): boolean {
+  const disabled = props.settings.danmakuDisabledShelves || []
+  return !disabled.includes(key)
+}
+
+function setShelfDanmakuEnabled(key: string, enabled: boolean) {
+  const cur = Array.isArray(props.settings.danmakuDisabledShelves)
+    ? [...props.settings.danmakuDisabledShelves]
+    : []
+  const idx = cur.indexOf(key)
+  if (enabled) {
+    if (idx >= 0) cur.splice(idx, 1)
+  } else if (idx < 0) {
+    cur.push(key)
+  }
+  props.settings.danmakuDisabledShelves = cur
+}
 
 const message = useMessage()
 const dialog = useDialog()
@@ -299,6 +347,33 @@ async function handleTestBangumi() {
           </NSpace>
         </div>
 
+        <div class="dm-shelf-section">
+          <div class="row-text">
+            <div class="row-title">按媒体库启用自动弹幕</div>
+            <div class="row-sub">关闭的媒体库开播时不会自动匹配或加载弹幕（播放器内仍可手动搜索）</div>
+          </div>
+
+          <div v-if="loadingShelves && shelfEntries.length === 0" class="dm-empty">
+            正在加载媒体库列表...
+          </div>
+          <div v-else-if="shelfEntries.length === 0" class="dm-empty">
+            暂无可配置的媒体库，添加播放源后即可在此按库独立开关弹幕。
+          </div>
+          <div v-else class="dm-shelf-grid">
+            <div v-for="entry in shelfEntries" :key="entry.key" class="dm-shelf-chip">
+              <div class="dm-shelf-info">
+                <span class="dm-shelf-title" :title="entry.title">{{ entry.title }}</span>
+                <span v-if="entry.sourceName" class="dm-shelf-src" :title="entry.sourceName">{{ entry.sourceName }}</span>
+              </div>
+              <NSwitch
+                size="small"
+                :value="isShelfDanmakuEnabled(entry.key)"
+                @update:value="(v: boolean) => setShelfDanmakuEnabled(entry.key, v)"
+              />
+            </div>
+          </div>
+        </div>
+
         <div class="setting-row" style="align-items: flex-start">
           <div class="row-text">
             <div class="row-title">弹幕屏蔽词 / 正则过滤</div>
@@ -477,5 +552,54 @@ async function handleTestBangumi() {
   font-size: 12.5px;
   color: var(--ink-secondary);
   cursor: pointer;
+}
+
+.dm-shelf-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 18px 16px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.dm-shelf-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  gap: 8px;
+}
+
+.dm-shelf-chip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+}
+
+.dm-shelf-info {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.dm-shelf-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dm-shelf-src {
+  font-size: 11px;
+  color: var(--ink-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 </style>

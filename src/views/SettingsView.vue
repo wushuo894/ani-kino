@@ -152,6 +152,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   autoSkipCredits: false,
   danmakuEnabled: true,
   danmakuHeatmap: false,
+  danmakuDisabledShelves: [],
   danmakuApiEnabled: false,
   danmakuApiTimeoutSec: 15,
   danmakuApiSources: [],
@@ -1995,7 +1996,13 @@ onBeforeUnmount(() => {
         </section>
 
         <!-- 4. 弹幕与追番 -->
-        <SettingsDanmakuPane v-else-if="activeGroup === 'danmaku'" :settings="settings" />
+        <SettingsDanmakuPane
+          v-else-if="activeGroup === 'danmaku'"
+          :settings="settings"
+          :shelves="allHomeShelves"
+          :sources="sources"
+          :loading-shelves="loadingHomeShelves"
+        />
 
         <!-- 5. 刮削与媒体 -->
         <SettingsScraperPane
