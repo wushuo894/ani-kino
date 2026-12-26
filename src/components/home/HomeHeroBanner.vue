@@ -33,33 +33,6 @@ function stableHash(str: string, seed: number): number {
   return h >>> 0
 }
 
-const HERO_CACHED_KEYS_STORAGE = 'anikino:hero-cached-keys:v1'
-
-function loadCachedHeroKeys(): Set<string> {
-  try {
-    const raw = localStorage.getItem(HERO_CACHED_KEYS_STORAGE)
-    if (!raw) return new Set()
-    const arr = JSON.parse(raw)
-    return Array.isArray(arr) ? new Set(arr.filter((v): v is string => typeof v === 'string')) : new Set()
-  } catch {
-    return new Set()
-  }
-}
-
-const cachedHeroKeySet = loadCachedHeroKeys()
-
-function markHeroKeyCached(key: string) {
-  if (!key || cachedHeroKeySet.has(key)) return
-  cachedHeroKeySet.add(key)
-  try {
-    const list = Array.from(cachedHeroKeySet)
-    const trimmed = list.length > 80 ? list.slice(list.length - 80) : list
-    localStorage.setItem(HERO_CACHED_KEYS_STORAGE, JSON.stringify(trimmed))
-  } catch {
-    // 忽略存储异常
-  }
-}
-
 // 首页 Hero 独立随机种子：每次启动随机抽选 8 部不同作品，不受下方媒体库排序规则影响
 const heroRandomSeed = ref(Math.floor(Math.random() * 0x7fffffff) + 1)
 const activeSlide = ref(0)
@@ -93,20 +66,11 @@ watch(
     }
     const keptSet = new Set(kept)
     const seed = heroRandomSeed.value
-    const remaining = pool
+    const extras = pool
       .filter((it) => !keptSet.has(heroItemKey(it)))
       .sort((a, b) => stableHash(heroItemKey(a), seed) - stableHash(heroItemKey(b), seed))
-
-    // 首次抽选时，第 1 张优先从已缓存过的作品中随机挑 1 部，确保首帧剧照直接命中本地缓存秒出
-    if (kept.length === 0 && cachedHeroKeySet.size > 0) {
-      const cachedIdx = remaining.findIndex((it) => cachedHeroKeySet.has(heroItemKey(it)))
-      if (cachedIdx > 0) {
-        const [picked] = remaining.splice(cachedIdx, 1)
-        remaining.unshift(picked)
-      }
-    }
-
-    const extras = remaining.slice(0, targetCount - kept.length).map(heroItemKey)
+      .slice(0, targetCount - kept.length)
+      .map(heroItemKey)
     lockedHeroKeys.value = [...kept, ...extras]
   },
   { immediate: true },
@@ -204,9 +168,6 @@ function handleHeroBackdropLoad(e: Event, slotIdx: 0 | 1) {
   heroBgLowRes.value = nextLow
   if (slotIdx === activeHeroBgSlot.value) {
     heroLowRes.value = low
-    if (currentHero.value) {
-      markHeroKeyCached(heroItemKey(currentHero.value))
-    }
     schedulePrewarmHeroImages()
   }
 }
@@ -237,15 +198,15 @@ function schedulePrewarmHeroImages() {
     if (len <= 1) return
 
     // 从下一张开始环形排入预热队列，优先保证即将切换的剧照提前落盘缓存
-    const queue: { url: string; itemKey?: string }[] = []
+    const queue: string[] = []
     for (let offset = 1; offset < len; offset++) {
       const it = list[(activeSlide.value + offset) % len]
       const bg = it?.backdropUrl || it?.posterUrl || ''
       if (bg && !prewarmedUrls.has(bg)) {
-        queue.push({ url: bg, itemKey: heroItemKey(it) })
+        queue.push(bg)
       }
       if (it?.logoUrl && !prewarmedUrls.has(it.logoUrl)) {
-        queue.push({ url: it.logoUrl })
+        queue.push(it.logoUrl)
       }
     }
     if (queue.length === 0) return
@@ -253,24 +214,21 @@ function schedulePrewarmHeroImages() {
     let idx = 0
     const next = () => {
       if (token !== prewarmToken || !props.active || idx >= queue.length) return
-      const task = queue[idx++]
-      if (prewarmedUrls.has(task.url)) {
+      const url = queue[idx++]
+      if (prewarmedUrls.has(url)) {
         next()
         return
       }
       const img = new Image()
-      const finish = (ok: boolean) => {
-        prewarmedUrls.add(task.url)
-        if (ok && task.itemKey) {
-          markHeroKeyCached(task.itemKey)
-        }
+      const done = () => {
+        prewarmedUrls.add(url)
         if (token === prewarmToken && props.active) {
           setTimeout(next, 120)
         }
       }
-      img.onload = () => finish(true)
-      img.onerror = () => finish(false)
-      img.src = task.url
+      img.onload = done
+      img.onerror = done
+      img.src = url
     }
     next()
   }, 1200)

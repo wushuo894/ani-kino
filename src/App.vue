@@ -19,7 +19,7 @@ const SettingsView = defineAsyncComponent(() => import('./views/SettingsView.vue
 const SourcesView = defineAsyncComponent(() => import('./views/SourcesView.vue'))
 import { useTheme, type ThemeMode } from './composables/useTheme'
 import { useAccent, applyAccentCssVars } from './composables/useAccent'
-import { useMonetColor, setMonetEnabled } from './composables/useMonetColor'
+import { useMonetColor } from './composables/useMonetColor'
 import {
   App as Backend,
   events,
@@ -82,7 +82,6 @@ const uiPrefs = ref<UIPreferences>({
 function syncUIPrefsFromSettings(cfg: AppSettings | null | undefined) {
   if (!cfg) return
   setAccentColor(cfg.accentColor || 'indigo', isDark.value)
-  setMonetEnabled(cfg.enableMonetBg ?? true)
   uiPrefs.value = {
     enableMonetBg: cfg.enableMonetBg ?? true,
     homeShowHero: cfg.homeShowHero ?? true,
