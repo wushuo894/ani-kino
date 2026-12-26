@@ -46,11 +46,14 @@ const form = ref<WebDAVSyncConfig>({
   remoteDir: '/AniKino',
   skipTlsVerify: false,
   encryptionPassword: '',
+  autoSyncEnabled: false,
   maxSnapshots: 5,
   lastSyncAt: 0,
   lastSyncAction: '',
   lastSyncSummary: '',
+  lastSyncError: '',
   lastRemoteUpdatedAt: 0,
+  lastSnapshotAt: 0,
 })
 
 const remoteInfo = ref<WebDAVRemoteInfo | null>(null)
@@ -80,6 +83,8 @@ function actionLabel(act: string): string {
   if (act === 'push') return '上传'
   if (act === 'pull') return '拉取'
   if (act === 'restore') return '快照恢复'
+  if (act === 'auto-push') return '自动上传'
+  if (act === 'auto-pull') return '自动拉取'
   return '同步'
 }
 
@@ -123,6 +128,7 @@ watch(
     form.value.remoteDir,
     form.value.skipTlsVerify,
     form.value.encryptionPassword,
+    form.value.autoSyncEnabled,
   ],
   () => {
     if (!loading.value) {
@@ -296,7 +302,7 @@ function handleRestoreSnapshot(item: WebDAVSnapshotItem) {
         <div class="wd-modal" role="dialog" aria-modal="true" aria-labelledby="wd-sync-title">
           <div class="wd-header">
             <div>
-              <h3 id="wd-sync-title" class="wd-title">WebDAV 手动云同步</h3>
+              <h3 id="wd-sync-title" class="wd-title">WebDAV 云同步</h3>
               <p class="wd-sub">
                 同步非本地播放源、通用设置、收藏、观看历史与已看标记；本地目录源及本机硬件/窗口设置自动隔离
               </p>
@@ -374,6 +380,18 @@ function handleRestoreSnapshot(item: WebDAVSnapshotItem) {
 
             <div class="wd-switch-row">
               <div>
+                <div class="wd-switch-title">启用自动同步</div>
+                <div class="wd-switch-sub">启动时静默拉取合并；变更播放源、设置、收藏或退出播放后 60 秒防抖上传（远端有新版时先合并再传）</div>
+              </div>
+              <NSwitch
+                v-model:value="form.autoSyncEnabled"
+                size="small"
+                :disabled="loading || !isConfigured"
+              />
+            </div>
+
+            <div class="wd-switch-row">
+              <div>
                 <div class="wd-switch-title">跳过 TLS 证书校验</div>
                 <div class="wd-switch-sub">连接自建 NAS 自签 HTTPS 证书时开启，自动遵循程序全局代理</div>
               </div>
@@ -399,13 +417,16 @@ function handleRestoreSnapshot(item: WebDAVSnapshotItem) {
               </div>
             </div>
 
-            <div v-else-if="form.lastSyncAt > 0" class="wd-status-card">
-              <div class="wd-status-head">
+            <div v-else-if="form.lastSyncError || form.lastSyncAt > 0" class="wd-status-card" :class="{ warn: !!form.lastSyncError }">
+              <div v-if="form.lastSyncAt > 0" class="wd-status-head">
                 <NIcon :size="14"><TimeOutline /></NIcon>
                 <span>上次{{ actionLabel(form.lastSyncAction) }}：{{ formatTime(form.lastSyncAt) }}</span>
               </div>
               <div v-if="form.lastSyncSummary" class="wd-status-meta">
                 <span>{{ form.lastSyncSummary }}</span>
+              </div>
+              <div v-if="form.lastSyncError" class="wd-status-error">
+                最近一次自动同步失败：{{ form.lastSyncError }}
               </div>
             </div>
 
@@ -646,6 +667,16 @@ function handleRestoreSnapshot(item: WebDAVSnapshotItem) {
 
 .wd-status-card.ok {
   border-color: color-mix(in srgb, var(--accent) 36%, var(--border-subtle));
+}
+
+.wd-status-card.warn {
+  border-color: color-mix(in srgb, #ef4444 45%, var(--border-subtle));
+}
+
+.wd-status-error {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: #ef4444;
 }
 
 .wd-status-head {

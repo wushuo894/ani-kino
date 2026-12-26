@@ -22,7 +22,10 @@ func TestWebDAVSyncConfigAndHistoryMerge(t *testing.T) {
 		RemoteDir:          "/AniKino",
 		SkipTLSVerify:      true,
 		EncryptionPassword: "sync-enc-password",
+		AutoSyncEnabled:    true,
 		MaxSnapshots:       6,
+		LastSyncError:      "timeout",
+		LastSnapshotAt:     1700000001234,
 	}
 	if err := st.SaveWebDAVSyncConfig(wantCfg); err != nil {
 		t.Fatalf("保存 WebDAV 同步配置失败：%v", err)
@@ -31,7 +34,9 @@ func TestWebDAVSyncConfigAndHistoryMerge(t *testing.T) {
 	if err != nil {
 		t.Fatalf("读取 WebDAV 同步配置失败：%v", err)
 	}
-	if gotCfg.Password != wantCfg.Password || gotCfg.EncryptionPassword != wantCfg.EncryptionPassword || !gotCfg.SkipTLSVerify {
+	if gotCfg.Password != wantCfg.Password || gotCfg.EncryptionPassword != wantCfg.EncryptionPassword ||
+		!gotCfg.SkipTLSVerify || !gotCfg.AutoSyncEnabled || gotCfg.LastSyncError != wantCfg.LastSyncError ||
+		gotCfg.LastSnapshotAt != wantCfg.LastSnapshotAt {
 		t.Fatalf("WebDAV 同步配置还原不匹配：got=%+v want=%+v", gotCfg, wantCfg)
 	}
 

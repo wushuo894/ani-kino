@@ -858,16 +858,22 @@ export interface WebDAVSyncConfig {
   skipTlsVerify: boolean;
   /** 可选同步加密口令（留空表示明文传输） */
   encryptionPassword: string;
+  /** 启用自动同步（启动拉取 + 变更/观影后防抖上传） */
+  autoSyncEnabled: boolean;
   /** 远端保留的历史快照数量（默认 5） */
   maxSnapshots: number;
   /** 上次同步时间戳（毫秒） */
   lastSyncAt: number;
-  /** push | pull | restore */
+  /** push | pull | restore | auto-push | auto-pull */
   lastSyncAction: string;
   /** 上次同步摘要 */
   lastSyncSummary: string;
+  /** 最近一次同步失败原因（成功时清空） */
+  lastSyncError: string;
   /** 上次同步时远端文件的更新时间（毫秒） */
   lastRemoteUpdatedAt: number;
+  /** 上次归档远端历史快照的时间戳（毫秒） */
+  lastSnapshotAt: number;
 }
 
 /** WebDAVSyncResult 一次手动上传、拉取或恢复快照的结果。 */
@@ -1112,7 +1118,7 @@ export const App = {
   saveSource: bind<[MediaSource], MediaSource>("App.SaveSource", (src: MediaSource) => [src]),
   /** SaveWatchProgress 保存观看进度。 */
   saveWatchProgress: bind<[WatchHistoryItem], void>("App.SaveWatchProgress", (item: WatchHistoryItem) => [item]),
-  /** SaveWebDAVSyncConfig 保存本地 WebDAV 手动同步配置，同时保留已有同步历史元信息。 */
+  /** SaveWebDAVSyncConfig 保存本地 WebDAV 同步配置，同时保留已有同步历史元信息。 */
   saveWebDAVSyncConfig: bind<[WebDAVSyncConfig], void>("App.SaveWebDAVSyncConfig", (cfg: WebDAVSyncConfig) => [cfg]),
   /** SaveWindowBounds 在用户开启「记住窗口大小与位置」且非全屏时持久化主窗口几何信息。 */
   saveWindowBounds: bind<[number, number, number, number], void>("App.SaveWindowBounds", (w: number, h: number, x: number, y: number) => [w, h, x, y]),
@@ -1166,4 +1172,6 @@ export const events = {
   deeplink: event<DeepLinkAction>("deeplink"),
   /** scanProgressEvent 向前端实时推送全页面可见的扫描与刮削进度。 */
   scanProgress: event<ScanProgress>("scanProgress"),
+  /** webdavSyncEvent 在后台 WebDAV 自动拉取合并完成后通知前端静默刷新数据。 */
+  webdavSync: event<WebDAVSyncResult>("webdavSync"),
 } as const;

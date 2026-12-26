@@ -21,6 +21,9 @@ var deepLinkEvent = mygo.NewEvent[model.DeepLinkAction]("deeplink")
 // scanProgressEvent 向前端实时推送全页面可见的扫描与刮削进度。
 var scanProgressEvent = mygo.NewEvent[model.ScanProgress]("scanProgress")
 
+// webdavSyncEvent 在后台 WebDAV 自动拉取合并完成后通知前端静默刷新数据。
+var webdavSyncEvent = mygo.NewEvent[model.WebDAVSyncResult]("webdavSync")
+
 func main() {
 	// 支持 `go tool mygo generate` 自动生成前端 src/mygo.ts 强类型绑定。
 	if os.Getenv("MYGO_GENERATE") != "" {
@@ -138,6 +141,7 @@ func main() {
 		}
 		app.SetMainWindow(window)
 		app.initMacIsland()
+		app.startAutoWebDAVSync()
 		if cfg, err := app.GetSettings(); err == nil && cfg.EnableTray {
 			app.syncTray(true)
 		}

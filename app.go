@@ -111,6 +111,9 @@ type App struct {
 	npLastSyncAt     time.Time
 	dbCleanupRunning  atomic.Bool
 	webdavSyncRunning atomic.Bool
+	webdavAutoMu      sync.Mutex
+	webdavAutoTimer   *time.Timer
+	webdavAutoDirty   bool
 }
 
 // SetMainWindow 注入主窗口实例，供单窗口同进程 libmpv 视频层嵌入，并监听全屏状态避免轮询抢占主线程。
@@ -223,6 +226,7 @@ func (a *App) Shutdown() {
 			log.Printf("[AniKino] 停止播放失败：%v", err)
 		}
 	}
+	a.flushAutoWebDAVSyncOnShutdown()
 	if a.stream != nil {
 		_ = a.stream.Close()
 	}
@@ -364,6 +368,9 @@ func (a *App) SaveSource(src model.MediaSource) (model.MediaSource, error) {
 	} else if isRemoteFSSource(saved.Type) {
 		saved.Online = strings.TrimSpace(saved.URL) != ""
 	}
+	if saved.Type != model.SourceLocal {
+		a.scheduleAutoWebDAVPush("save-source")
+	}
 	return *saved, nil
 }
 
@@ -456,12 +463,19 @@ func (a *App) TestSourceConnection(src model.MediaSource) (model.MediaSource, er
 
 // DeleteSource 删除播放源；若该源被设为默认首页则自动回退到全部播放源。
 func (a *App) DeleteSource(sourceID string) error {
+	var deletedType string
+	if src, err := a.store.GetSource(sourceID); err == nil && src != nil {
+		deletedType = src.Type
+	}
 	if err := a.store.DeleteSource(sourceID); err != nil {
 		return err
 	}
 	if cfg, err := a.store.GetSettings(); err == nil && cfg.DefaultHomeSourceID == sourceID {
 		cfg.DefaultHomeSourceID = ""
 		_ = a.store.SaveSettings(cfg)
+	}
+	if deletedType != model.SourceLocal {
+		a.scheduleAutoWebDAVPush("delete-source")
 	}
 	return nil
 }
@@ -2407,7 +2421,11 @@ func (a *App) ToggleFavorite(sourceID, itemID string) (bool, error) {
 			return nextFav, nil
 		}
 	}
-	return a.store.ToggleFavorite(sourceID, itemID)
+	fav, err := a.store.ToggleFavorite(sourceID, itemID)
+	if err == nil {
+		a.scheduleAutoWebDAVPushForSource(sourceID, "toggle-favorite")
+	}
+	return fav, err
 }
 
 // SetPlayed 设置剧集/电影或单集为已看 / 未看（episodeID 为空表示操作整部作品，非空表示操作单集）。
@@ -2444,7 +2462,11 @@ func (a *App) SetPlayed(sourceID, itemID, episodeID string, played bool) error {
 			}
 		}
 	}
-	return a.store.SetPlayed(sourceID, itemID, episodeID, played)
+	if err := a.store.SetPlayed(sourceID, itemID, episodeID, played); err != nil {
+		return err
+	}
+	a.scheduleAutoWebDAVPushForSource(sourceID, "set-played")
+	return nil
 }
 
 // SaveWatchProgress 保存观看进度。
@@ -2647,7 +2669,15 @@ func (a *App) DeleteWatchHistory(historyID string) error {
 			}
 		}
 	}
-	return a.store.DeleteWatchHistory(historyID)
+	if err := a.store.DeleteWatchHistory(historyID); err != nil {
+		return err
+	}
+	srcID := ""
+	if idx := strings.IndexByte(historyID, ':'); idx > 0 {
+		srcID = historyID[:idx]
+	}
+	a.scheduleAutoWebDAVPushForSource(srcID, "delete-history")
+	return nil
 }
 
 // ClearWatchHistory 只操作确认框列出的远端源；空列表明确表示仅清理本机。
@@ -2713,7 +2743,11 @@ func (a *App) ClearWatchHistory(sourceID string, remoteIDs []string) error {
 	if sourceID != "" && len(plans) > 0 {
 		return nil
 	}
-	return a.store.ClearWatchHistoryBySource(sourceID)
+	if err := a.store.ClearWatchHistoryBySource(sourceID); err != nil {
+		return err
+	}
+	a.scheduleAutoWebDAVPushForSource(sourceID, "clear-history")
+	return nil
 }
 
 func (a *App) hydrateItemURLs(item *model.MediaItem) {
@@ -3203,6 +3237,9 @@ func (a *App) playEpisode(seq uint64, sourceID, itemID, episodeID, presetID stri
 					}()
 				} else {
 					_ = a.store.UpsertWatchHistory(makeHistorySnapshot(posSec, durSec, completed))
+					if item.SourceType != model.SourceLocal {
+						a.scheduleAutoWebDAVPush("playback-ended")
+					}
 				}
 				if completed {
 					_, _ = a.store.IncrementCompletedEpisodes()
@@ -4301,6 +4338,7 @@ func (a *App) SaveSettings(cfg model.AppSettings) error {
 		a.stream.EnforceCacheLimitAsync()
 	}
 	a.syncTray(cfg.EnableTray)
+	a.scheduleAutoWebDAVPush("save-settings")
 	return nil
 }
 

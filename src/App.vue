@@ -1024,6 +1024,7 @@ async function handleDeepLinkAction(act: DeepLinkAction | null) {
 
 let stopDeepLinkListener: (() => void) | null = null
 let stopScanProgressListener: (() => void) | null = null
+let stopWebDAVSyncListener: (() => void) | null = null
 const scanTasks = ref<ScanProgress[]>([])
 
 function upsertScanTask(prog: ScanProgress) {
@@ -1079,6 +1080,14 @@ onMounted(async () => {
   stopScanProgressListener = events.scanProgress.on((prog) => {
     upsertScanTask(prog)
   })
+  stopWebDAVSyncListener = events.webdavSync.on(() => {
+    void Backend.getSettings()
+      .then((cfg) => {
+        if (cfg) handleSettingsSaved(cfg)
+      })
+      .catch(() => {})
+    void refreshSources()
+  })
   Backend.listScanProgresses()
     .then((list) => {
       if (Array.isArray(list) && list.length > 0) {
@@ -1110,6 +1119,10 @@ onBeforeUnmount(() => {
   if (stopScanProgressListener) {
     stopScanProgressListener()
     stopScanProgressListener = null
+  }
+  if (stopWebDAVSyncListener) {
+    stopWebDAVSyncListener()
+    stopWebDAVSyncListener = null
   }
 })
 </script>

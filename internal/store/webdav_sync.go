@@ -22,11 +22,14 @@ type storedWebDAVSyncConfig struct {
 	RemoteDir           string `json:"remoteDir"`
 	SkipTLSVerify       bool   `json:"skipTlsVerify"`
 	EncPasswordCipher   string `json:"encPasswordCipher,omitempty"`
+	AutoSyncEnabled     bool   `json:"autoSyncEnabled"`
 	MaxSnapshots        int    `json:"maxSnapshots"`
 	LastSyncAt          int64  `json:"lastSyncAt"`
 	LastSyncAction      string `json:"lastSyncAction"`
 	LastSyncSummary     string `json:"lastSyncSummary"`
+	LastSyncError       string `json:"lastSyncError,omitempty"`
 	LastRemoteUpdatedAt int64  `json:"lastRemoteUpdatedAt"`
+	LastSnapshotAt      int64  `json:"lastSnapshotAt"`
 }
 
 // GetWebDAVSyncConfig 读取本地 WebDAV 同步配置并解密密码字段。
@@ -50,6 +53,7 @@ func (s *Store) GetWebDAVSyncConfig() (model.WebDAVSyncConfig, error) {
 		cfg.RemoteDir = "/AniKino"
 	}
 	cfg.SkipTLSVerify = st.SkipTLSVerify
+	cfg.AutoSyncEnabled = st.AutoSyncEnabled
 	cfg.MaxSnapshots = st.MaxSnapshots
 	if cfg.MaxSnapshots <= 0 {
 		cfg.MaxSnapshots = 5
@@ -57,7 +61,9 @@ func (s *Store) GetWebDAVSyncConfig() (model.WebDAVSyncConfig, error) {
 	cfg.LastSyncAt = st.LastSyncAt
 	cfg.LastSyncAction = st.LastSyncAction
 	cfg.LastSyncSummary = st.LastSyncSummary
+	cfg.LastSyncError = st.LastSyncError
 	cfg.LastRemoteUpdatedAt = st.LastRemoteUpdatedAt
+	cfg.LastSnapshotAt = st.LastSnapshotAt
 	if st.PasswordCipher != "" {
 		if s.box != nil {
 			if plain, err := s.box.Decrypt(st.PasswordCipher); err == nil {
@@ -94,11 +100,14 @@ func (s *Store) SaveWebDAVSyncConfig(cfg model.WebDAVSyncConfig) error {
 		Username:            strings.TrimSpace(cfg.Username),
 		RemoteDir:           strings.TrimSpace(cfg.RemoteDir),
 		SkipTLSVerify:       cfg.SkipTLSVerify,
+		AutoSyncEnabled:     cfg.AutoSyncEnabled,
 		MaxSnapshots:        cfg.MaxSnapshots,
 		LastSyncAt:          cfg.LastSyncAt,
 		LastSyncAction:      cfg.LastSyncAction,
 		LastSyncSummary:     cfg.LastSyncSummary,
+		LastSyncError:       cfg.LastSyncError,
 		LastRemoteUpdatedAt: cfg.LastRemoteUpdatedAt,
+		LastSnapshotAt:      cfg.LastSnapshotAt,
 	}
 	if cfg.Password != "" {
 		if s.box != nil {

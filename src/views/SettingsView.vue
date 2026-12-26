@@ -2603,8 +2603,8 @@ onBeforeUnmount(() => {
 
             <div class="setting-row">
               <div class="row-text">
-                <div class="row-title">WebDAV 手动云同步</div>
-                <div class="row-sub">通过自建 NAS 或网盘手动上传、拉取非本地播放源、设置、收藏与观看历史（支持可选加密与历史快照）</div>
+                <div class="row-title">WebDAV 云同步</div>
+                <div class="row-sub">通过自建 NAS 或网盘手动或自动同步非本地播放源、设置、收藏与观看历史（ZIP 归档、可选加密与历史快照）</div>
               </div>
               <NButton size="small" secondary @click="showWebDAVSyncModal = true">
                 <template #icon>
