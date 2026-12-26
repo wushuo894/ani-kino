@@ -1192,6 +1192,17 @@ async function openExternal(playerUrl: string) {
               </button>
 
               <button
+                v-else-if="canBatchDownloadSeries"
+                type="button"
+                class="tool-circle"
+                :disabled="downloadingAction"
+                title="批量下载剧集"
+                @click="openBatchDownloadModal"
+              >
+                <NIcon :size="18"><CloudDownloadOutline /></NIcon>
+              </button>
+
+              <button
                 type="button"
                 class="tool-circle"
                 :class="{ loading }"
@@ -1552,15 +1563,6 @@ async function openExternal(playerUrl: string) {
               </span>
             </div>
             <div class="ep-toolbar-actions">
-              <button
-                v-if="canBatchDownloadSeries"
-                type="button"
-                class="ep-fields-btn"
-                title="批量下载本季剧集"
-                @click="openBatchDownloadModal"
-              >
-                <NIcon :size="15"><CloudDownloadOutline /></NIcon>
-              </button>
               <NPopover trigger="click" placement="bottom-end" :show-arrow="false">
                 <template #trigger>
                   <button
