@@ -176,6 +176,7 @@ func (s *Store) migrate() error {
 		`ALTER TABLE local_items ADD COLUMN fingerprint TEXT DEFAULT ''`,
 		`ALTER TABLE local_items ADD COLUMN last_scraped_at INTEGER DEFAULT 0`,
 		`ALTER TABLE local_items ADD COLUMN backdrop_paths_json TEXT DEFAULT '[]'`,
+		`ALTER TABLE local_items ADD COLUMN episode_group_id TEXT DEFAULT ''`,
 		`ALTER TABLE local_episodes ADD COLUMN version_label TEXT DEFAULT ''`,
 		`ALTER TABLE local_episodes ADD COLUMN danmaku_path TEXT DEFAULT ''`,
 		`ALTER TABLE watch_history ADD COLUMN source_type TEXT DEFAULT ''`,
@@ -398,6 +399,7 @@ func (s *Store) ReplaceLocalLibrary(sourceID string, items []model.MediaItem, ep
 				_, _ = tx.ExecContext(ctx, `UPDATE local_items SET backdrop_paths_json = ? WHERE id = ?`, string(bpBytes), item.ID)
 			}
 		}
+		_, _ = tx.ExecContext(ctx, `UPDATE local_items SET episode_group_id = ? WHERE id = ?`, strings.TrimSpace(item.EpisodeGroupID), item.ID)
 		for _, ep := range episodes[item.ID] {
 			subBytes, _ := json.Marshal(ep.Subtitles)
 			if err := qtx.UpsertLocalEpisode(ctx, dbgen.UpsertLocalEpisodeParams{
@@ -473,13 +475,14 @@ func (s *Store) UpsertLocalItemWithEpisodes(sourceID string, item model.MediaIte
 		return err
 	}
 
-	if len(eps) > 0 {
-		if len(item.BackdropPaths) > 0 {
+	if len(item.BackdropPaths) > 0 {
 		if bpBytes, mErr := json.Marshal(item.BackdropPaths); mErr == nil {
 			_, _ = tx.ExecContext(ctx, `UPDATE local_items SET backdrop_paths_json = ? WHERE id = ?`, string(bpBytes), item.ID)
 		}
 	}
-	if err := qtx.DeleteLocalEpisodesByItem(ctx, item.ID); err != nil {
+	_, _ = tx.ExecContext(ctx, `UPDATE local_items SET episode_group_id = ? WHERE id = ?`, strings.TrimSpace(item.EpisodeGroupID), item.ID)
+	if len(eps) > 0 {
+		if err := qtx.DeleteLocalEpisodesByItem(ctx, item.ID); err != nil {
 			return err
 		}
 		for _, ep := range eps {
@@ -571,12 +574,13 @@ func mapLocalItemFields(
 // ListLocalItems 查询指定本地播放源（或全部本地播放源）下的媒体列表。
 func (s *Store) ListLocalItems(sourceID string) ([]model.MediaItem, error) {
 	ctx := context.Background()
+	items := make([]model.MediaItem, 0)
 	if sourceID != "" {
 		rows, err := s.q.ListLocalItemsBySource(ctx, sourceID)
 		if err != nil {
 			return nil, err
 		}
-		items := make([]model.MediaItem, 0, len(rows))
+		items = make([]model.MediaItem, 0, len(rows))
 		for _, r := range rows {
 			items = append(items, mapLocalItemFields(
 				r.ID, r.SourceID, r.MediaType, r.Title, r.OriginalTitle, r.Plot,
@@ -586,24 +590,59 @@ func (s *Store) ListLocalItems(sourceID string) ([]model.MediaItem, error) {
 				r.Fingerprint, r.LastScrapedAt, r.EpCount, r.Fav, r.Played,
 			))
 		}
-		return items, nil
+	} else {
+		rows, err := s.q.ListLocalItemsAll(ctx)
+		if err != nil {
+			return nil, err
+		}
+		items = make([]model.MediaItem, 0, len(rows))
+		for _, r := range rows {
+			items = append(items, mapLocalItemFields(
+				r.ID, r.SourceID, r.MediaType, r.Title, r.OriginalTitle, r.Plot,
+				r.Rating, r.Year, r.Premiered, r.Runtime,
+				r.GenresJson, r.CollectionName, r.ActorsJson, r.DirPath, r.PosterPath, r.BackdropPath, r.LogoPath,
+				r.TotalEpisodes, r.UpdatedAt, r.TmdbID, r.ScrapeStatus, r.MetadataLocked,
+				r.Fingerprint, r.LastScrapedAt, r.EpCount, r.Fav, r.Played,
+			))
+		}
 	}
-
-	rows, err := s.q.ListLocalItemsAll(ctx)
-	if err != nil {
-		return nil, err
-	}
-	items := make([]model.MediaItem, 0, len(rows))
-	for _, r := range rows {
-		items = append(items, mapLocalItemFields(
-			r.ID, r.SourceID, r.MediaType, r.Title, r.OriginalTitle, r.Plot,
-			r.Rating, r.Year, r.Premiered, r.Runtime,
-			r.GenresJson, r.CollectionName, r.ActorsJson, r.DirPath, r.PosterPath, r.BackdropPath, r.LogoPath,
-			r.TotalEpisodes, r.UpdatedAt, r.TmdbID, r.ScrapeStatus, r.MetadataLocked,
-			r.Fingerprint, r.LastScrapedAt, r.EpCount, r.Fav, r.Played,
-		))
-	}
+	s.hydrateLocalExtraFields(ctx, sourceID, items)
 	return items, nil
+}
+
+// hydrateLocalExtraFields 批量回填扩展列（剧集组 ID 等），保持与 sqlc 生成查询解耦。
+func (s *Store) hydrateLocalExtraFields(ctx context.Context, sourceID string, items []model.MediaItem) {
+	if len(items) == 0 {
+		return
+	}
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	if sourceID != "" {
+		rows, err = s.db.QueryContext(ctx, `SELECT id, COALESCE(episode_group_id, '') FROM local_items WHERE source_id = ? AND episode_group_id != ''`, sourceID)
+	} else {
+		rows, err = s.db.QueryContext(ctx, `SELECT id, COALESCE(episode_group_id, '') FROM local_items WHERE episode_group_id != ''`)
+	}
+	if err != nil {
+		return
+	}
+	defer rows.Close()
+	egMap := make(map[string]string)
+	for rows.Next() {
+		var id, egID string
+		if rows.Scan(&id, &egID) == nil && egID != "" {
+			egMap[id] = egID
+		}
+	}
+	if len(egMap) == 0 {
+		return
+	}
+	for i := range items {
+		if eg, ok := egMap[items[i].ID]; ok {
+			items[i].EpisodeGroupID = eg
+		}
+	}
 }
 
 // GetLocalItem 获取单个本地媒体主记录。
@@ -619,9 +658,12 @@ func (s *Store) GetLocalItem(itemID string) (*model.MediaItem, error) {
 		r.TotalEpisodes, r.UpdatedAt, r.TmdbID, r.ScrapeStatus, r.MetadataLocked,
 		r.Fingerprint, r.LastScrapedAt, r.EpCount, r.Fav, r.Played,
 	)
-	var bpRaw string
-	if scanErr := s.db.QueryRowContext(context.Background(), `SELECT COALESCE(backdrop_paths_json, '[]') FROM local_items WHERE id = ?`, itemID).Scan(&bpRaw); scanErr == nil && bpRaw != "" {
-		_ = json.Unmarshal([]byte(bpRaw), &item.BackdropPaths)
+	var bpRaw, egID string
+	if scanErr := s.db.QueryRowContext(context.Background(), `SELECT COALESCE(backdrop_paths_json, '[]'), COALESCE(episode_group_id, '') FROM local_items WHERE id = ?`, itemID).Scan(&bpRaw, &egID); scanErr == nil {
+		if bpRaw != "" {
+			_ = json.Unmarshal([]byte(bpRaw), &item.BackdropPaths)
+		}
+		item.EpisodeGroupID = strings.TrimSpace(egID)
 	}
 	return &item, nil
 }

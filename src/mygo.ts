@@ -410,6 +410,8 @@ export interface MediaItem {
   officialRating?: string;
   director?: string;
   tmdbId?: number;
+  /** TMDB 剧集组 ID（对应 tvshow.nfo 的 <tmdbegid>） */
+  episodeGroupId?: string;
   /** nfo | scraped | manual | not_found */
   scrapeStatus?: string;
   /** 手动修正后加锁，跳过自动刮削覆盖 */

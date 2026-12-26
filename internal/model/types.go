@@ -84,6 +84,7 @@ type MediaItem struct {
 	OfficialRating     string   `json:"officialRating,omitempty"`
 	Director           string   `json:"director,omitempty"`
 	TMDBID             int      `json:"tmdbId,omitempty"`
+	EpisodeGroupID     string   `json:"episodeGroupId,omitempty"` // TMDB 剧集组 ID（对应 tvshow.nfo 的 <tmdbegid>）
 	ScrapeStatus       string   `json:"scrapeStatus,omitempty"`   // nfo | scraped | manual | not_found
 	MetadataLocked     bool     `json:"metadataLocked,omitempty"` // 手动修正后加锁，跳过自动刮削覆盖
 	Fingerprint        string   `json:"fingerprint,omitempty"`    // 本地增量扫描指纹（path+size+mtime）

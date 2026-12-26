@@ -413,17 +413,19 @@ func (a *App) ScanMediaItem(sourceID, itemID string) (string, error) {
 				}
 			}
 		}
+		fileStem, skipLocalWrite := resolveLocalWritePrefix(sharedDir, *item, eps)
 		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 		defer cancel()
 		out := a.newScraperEngine(cfg).ScrapeOne(ctx, scraper.ScrapeTask{
-			Item:        *item,
-			Episodes:    eps,
-			CleanTitle:  item.Title,
-			HintYear:    item.Year,
-			HintTMDBID:  item.TMDBID,
-			SkipNFO:     sharedDir,
-			SkipArtwork: sharedDir,
-			LockResult:  item.MetadataLocked,
+			Item:           *item,
+			Episodes:       eps,
+			CleanTitle:     item.Title,
+			HintYear:       item.Year,
+			HintTMDBID:     item.TMDBID,
+			SkipNFO:        skipLocalWrite,
+			SkipArtwork:    skipLocalWrite,
+			FileStemPrefix: fileStem,
+			LockResult:     item.MetadataLocked,
 		})
 		if out.Err != nil {
 			return "", fmt.Errorf("扫描刮削失败：%w", out.Err)
@@ -570,13 +572,23 @@ func (a *App) ForceRescrapeLocalItem(sourceID, itemID string, opts model.ForceSc
 		}
 	}
 
+	fileStem, skipLocalWrite := resolveLocalWritePrefix(sharedDir, *item, eps)
+
 	// 仅勾选「覆盖本地 .nfo」：直接使用库内已有元数据重写 NFO，无需请求 TMDB
 	if opts.OverwriteNFO && !opts.OverwriteMetadata && !opts.OverwriteImages {
-		if sharedDir || item.DirPath == "" {
-			return "", errors.New("多部作品共用同一目录，已跳过写入 NFO 以防互相覆盖")
+		if skipLocalWrite || item.DirPath == "" {
+			return "", errors.New("多部作品共用同一目录且无法区分文件名前缀，已跳过写入 NFO")
 		}
-		if err := scraper.WriteLocalNFO(*item); err != nil {
+		if err := scraper.WriteLocalNFOWithStem(*item, fileStem); err != nil {
 			return "", fmt.Errorf("写入本地 NFO 失败：%w", err)
+		}
+		if item.MediaType == "series" {
+			if err := scraper.WriteSeasonNFOs(*item, eps, nil); err != nil {
+				return "", fmt.Errorf("写入本地季 NFO 失败：%w", err)
+			}
+			if err := scraper.WriteEpisodeNFOs(*item, eps); err != nil {
+				return "", fmt.Errorf("写入本地单集 NFO 失败：%w", err)
+			}
 		}
 		return fmt.Sprintf("已覆盖写入「%s」的本地 NFO 文件", item.Title), nil
 	}
@@ -596,8 +608,10 @@ func (a *App) ForceRescrapeLocalItem(sourceID, itemID string, opts model.ForceSc
 		CleanTitle:           item.Title,
 		HintYear:             item.Year,
 		HintTMDBID:           item.TMDBID,
-		SkipNFO:              sharedDir || (!opts.OverwriteNFO && !cfg.ScrapeWriteNFO),
-		SkipArtwork:          sharedDir,
+		EpisodeGroupID:       item.EpisodeGroupID,
+		SkipNFO:              skipLocalWrite || (!opts.OverwriteNFO && !cfg.ScrapeWriteNFO),
+		SkipArtwork:          skipLocalWrite,
+		FileStemPrefix:       fileStem,
 		ForceOverwriteNFO:    opts.OverwriteNFO,
 		ForceOverwriteImages: opts.OverwriteImages,
 		ImagesOnly:           !opts.OverwriteMetadata && opts.OverwriteImages,
@@ -613,6 +627,26 @@ func (a *App) ForceRescrapeLocalItem(sourceID, itemID string, opts model.ForceSc
 		return "", err
 	}
 	return fmt.Sprintf("已完成「%s」的强制刮削", out.Item.Title), nil
+}
+
+// resolveLocalWritePrefix 为平铺在同一目录下的多部电影生成独立视频文件名前缀（<视频名>.nfo / <视频名>-poster / <视频名>-fanart），
+// 避免互相覆盖；若无法提取唯一前缀则跳过写入目录级文件。
+func resolveLocalWritePrefix(sharedDir bool, item model.MediaItem, eps []model.EpisodeItem) (fileStem string, skip bool) {
+	if !sharedDir {
+		return "", false
+	}
+	if item.MediaType == "series" || len(eps) == 0 {
+		return "", true
+	}
+	fp := strings.TrimSpace(eps[0].FilePath)
+	if fp == "" {
+		return "", true
+	}
+	stem := strings.TrimSuffix(filepath.Base(fp), filepath.Ext(fp))
+	if stem == "" {
+		return "", true
+	}
+	return stem, false
 }
 
 // ScanLocalSource 异步扫描指定本地播放源目录并写入 SQLite。
@@ -737,12 +771,17 @@ func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptio
 				if it.MetadataLocked && !forceOpts.IncludeLocked {
 					continue
 				}
-				if dirCounts[it.DirPath] > 1 || it.DirPath == "" {
+				fileStem, skipLocalWrite := resolveLocalWritePrefix(dirCounts[it.DirPath] > 1, it, res.Episodes[it.ID])
+				if skipLocalWrite || it.DirPath == "" {
 					continue
 				}
-				if err := scraper.WriteLocalNFO(it); err != nil {
+				if err := scraper.WriteLocalNFOWithStem(it, fileStem); err != nil {
 					scrapeFailures++
 				} else {
+					if it.MediaType == "series" {
+						_ = scraper.WriteSeasonNFOs(it, res.Episodes[it.ID], nil)
+						_ = scraper.WriteEpisodeNFOs(it, res.Episodes[it.ID])
+					}
 					scrapedMatched++
 				}
 			}
@@ -754,7 +793,7 @@ func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptio
 			var taskItemIdx []int
 			for i := range res.Items {
 				it := res.Items[i]
-				skipNFO := dirCounts[it.DirPath] > 1
+				fileStem, skipNFO := resolveLocalWritePrefix(dirCounts[it.DirPath] > 1, it, res.Episodes[it.ID])
 
 				if forceOpts != nil {
 					// 强制刮削模式：仅受 IncludeLocked 保护，忽略增量跳过与冷却期
@@ -770,12 +809,17 @@ func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptio
 						} else if it.TMDBID <= 0 && prev.TMDBID > 0 {
 							it.TMDBID = prev.TMDBID
 						}
+						// 强制重新刮削绝不刷掉已绑定的剧集组 ID（优先保留 NFO 中显式写入的 <tmdbegid>，否则沿用库内记录）
+						if it.EpisodeGroupID == "" && prev.EpisodeGroupID != "" {
+							it.EpisodeGroupID = prev.EpisodeGroupID
+						}
 					}
 					hint := res.ScrapeHints[it.ID]
 					tasks = append(tasks, scraper.ScrapeTask{
 						Item:                 it,
 						SkipNFO:              skipNFO || (!forceOpts.OverwriteNFO && !cfg.ScrapeWriteNFO),
 						SkipArtwork:          skipNFO,
+						FileStemPrefix:       fileStem,
 						ForceOverwriteNFO:    forceOpts.OverwriteNFO,
 						ForceOverwriteImages: forceOpts.OverwriteImages,
 						ImagesOnly:           !forceOpts.OverwriteMetadata && forceOpts.OverwriteImages,
@@ -785,6 +829,7 @@ func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptio
 						HintYear:             hint.HintYear,
 						HintTMDBID:           hint.HintTMDBID,
 						HintIMDbID:           hint.HintIMDbID,
+						EpisodeGroupID:       it.EpisodeGroupID,
 					})
 					taskItemIdx = append(taskItemIdx, i)
 					continue
@@ -818,16 +863,21 @@ func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptio
 					}
 				}
 
+				if prev, ok := existingByID[it.ID]; ok && it.EpisodeGroupID == "" && prev.EpisodeGroupID != "" {
+					it.EpisodeGroupID = prev.EpisodeGroupID
+				}
 				hint := res.ScrapeHints[it.ID]
 				tasks = append(tasks, scraper.ScrapeTask{
-					Item:        it,
-					SkipNFO:     skipNFO || (it.ScrapeStatus == "nfo" && !needLocalNFO),
-					SkipArtwork: skipNFO,
-					Episodes:    res.Episodes[it.ID],
-					CleanTitle:  hint.CleanTitle,
-					HintYear:    hint.HintYear,
-					HintTMDBID:  hint.HintTMDBID,
-					HintIMDbID:  hint.HintIMDbID,
+					Item:           it,
+					SkipNFO:        skipNFO || (it.ScrapeStatus == "nfo" && !needLocalNFO),
+					SkipArtwork:    skipNFO,
+					FileStemPrefix: fileStem,
+					EpisodeGroupID: it.EpisodeGroupID,
+					Episodes:       res.Episodes[it.ID],
+					CleanTitle:     hint.CleanTitle,
+					HintYear:       hint.HintYear,
+					HintTMDBID:     hint.HintTMDBID,
+					HintIMDbID:     hint.HintIMDbID,
 				})
 				taskItemIdx = append(taskItemIdx, i)
 			}
@@ -997,6 +1047,9 @@ func mergePreservedMetadata(prev, scanned model.MediaItem) model.MediaItem {
 	if merged.LogoPath == "" {
 		merged.LogoPath = scanned.LogoPath
 	}
+	if merged.EpisodeGroupID == "" && scanned.EpisodeGroupID != "" {
+		merged.EpisodeGroupID = scanned.EpisodeGroupID
+	}
 	return merged
 }
 
@@ -1096,28 +1149,35 @@ func (a *App) ManualScrapeLocalItem(sourceID, itemID string, tmdbID int, mediaTy
 	if err != nil {
 		return model.PlayDetail{}, err
 	}
-	// 手动识别严格遵循本次勾选，避免隐式覆盖共享目录的元数据。
+	// 手动识别严格遵循本次勾选，同时支持平铺多电影共享目录按 <视频名> 前缀写入 NFO 与图像。
 	cfg.ScrapeWriteNFO = writeNFO
-	if writeNFO {
-		all, err := a.store.ListLocalItems(item.SourceID)
-		if err != nil {
-			return model.PlayDetail{}, err
-		}
+	sharedDir := false
+	if all, listErr := a.store.ListLocalItems(item.SourceID); listErr == nil {
 		for _, other := range all {
 			if other.ID != item.ID && other.DirPath == item.DirPath {
-				return model.PlayDetail{}, errors.New("多部作品共用目录，请取消写入 NFO 后重试")
+				sharedDir = true
+				break
 			}
 		}
 	}
+	fileStem, skipLocalWrite := resolveLocalWritePrefix(sharedDir, *item, eps)
+	if writeNFO && skipLocalWrite {
+		return model.PlayDetail{}, errors.New("多部作品共用目录且无法区分文件名前缀，请取消写入 NFO 后重试")
+	}
+	egID := strings.TrimSpace(episodeGroupID)
 	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 	defer cancel()
 	out := a.newScraperEngine(cfg).ScrapeOne(ctx, scraper.ScrapeTask{
-		Item:           *item,
-		Episodes:       eps,
-		HintTMDBID:     tmdbID,
-		EpisodeGroupID: strings.TrimSpace(episodeGroupID),
-		ForceType:      mediaType,
-		LockResult:     true,
+		Item:              *item,
+		Episodes:          eps,
+		HintTMDBID:        tmdbID,
+		EpisodeGroupID:    egID,
+		ClearEpisodeGroup: egID == "",
+		ForceType:         mediaType,
+		SkipNFO:           !writeNFO || skipLocalWrite,
+		SkipArtwork:       skipLocalWrite,
+		FileStemPrefix:    fileStem,
+		LockResult:        true,
 	})
 	if out.Err != nil {
 		return model.PlayDetail{}, out.Err

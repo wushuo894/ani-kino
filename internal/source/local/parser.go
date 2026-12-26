@@ -710,10 +710,85 @@ func parseUnscrapedDir(sourceID, dirPath string) (
 			Year:          parsed.Year,
 			TMDBID:        parsed.TMDBID,
 			DirPath:       dirPath,
+			PosterPath:    findArtwork(dirPath, []string{base + "-poster"}),
+			BackdropPath:  findArtwork(dirPath, []string{base + "-fanart", base + "-backdrop"}),
+			LogoPath:      findArtwork(dirPath, []string{base + "-clearlogo", base + "-logo"}),
 			TotalEpisodes: 1,
 			EpisodeCount:  1,
 			UpdatedAt:     info.ModTime().UnixMilli(),
 			Fingerprint:   computeItemFingerprint(eps),
+		}
+		// 扫描同目录下匹配 <视频名>-fanart* 的多张背景图，供详情页轮播
+		var extraBackdrops []string
+		if item.BackdropPath != "" {
+			extraBackdrops = append(extraBackdrops, item.BackdropPath)
+		}
+		if dirEntries, rdErr := os.ReadDir(dirPath); rdErr == nil {
+			fanartPrefix := strings.ToLower(base + "-fanart")
+			backdropPrefix := strings.ToLower(base + "-backdrop")
+			for _, de := range dirEntries {
+				if de.IsDir() {
+					continue
+				}
+				dExt := strings.ToLower(filepath.Ext(de.Name()))
+				if dExt != ".jpg" && dExt != ".jpeg" && dExt != ".png" && dExt != ".webp" {
+					continue
+				}
+				dStem := strings.ToLower(strings.TrimSuffix(de.Name(), filepath.Ext(de.Name())))
+				if strings.HasPrefix(dStem, fanartPrefix) || strings.HasPrefix(dStem, backdropPrefix) {
+					full := filepath.Join(dirPath, de.Name())
+					if full != item.BackdropPath {
+						extraBackdrops = append(extraBackdrops, full)
+					}
+				}
+			}
+		}
+		if len(extraBackdrops) > 0 {
+			if item.BackdropPath == "" {
+				item.BackdropPath = extraBackdrops[0]
+			}
+			item.BackdropPaths = extraBackdrops
+		}
+		// 若存在同视频名前缀的 <视频名>.nfo，解析其元数据并标记为已含 NFO
+		sidecarNFO := filepath.Join(dirPath, base+".nfo")
+		if fileExists(sidecarNFO) {
+			var mn tvshowNFO
+			if readXMLFile(sidecarNFO, &mn) == nil {
+				if t := strings.TrimSpace(mn.Title); t != "" {
+					item.Title = t
+				}
+				if ot := strings.TrimSpace(mn.OriginalTitle); ot != "" {
+					item.OriginalTitle = ot
+				}
+				if p := strings.TrimSpace(mn.Plot); p != "" {
+					item.Plot = p
+				}
+				if r := parseRating(mn); r > 0 {
+					item.Rating = r
+				}
+				if pr := firstNonEmpty(strings.TrimSpace(mn.Premiered), strings.TrimSpace(mn.ReleaseDate)); pr != "" {
+					item.Premiered = pr
+				}
+				if y := parseInt(mn.Year); y > 0 {
+					item.Year = y
+				} else if item.Year == 0 && len(item.Premiered) >= 4 {
+					item.Year = parseInt(item.Premiered[:4])
+				}
+				if rt := parsePositiveInt(mn.Runtime); rt > 0 {
+					item.Runtime = rt
+				}
+				if len(mn.Genres) > 0 {
+					item.Genres = cleanSlice(mn.Genres)
+				}
+				if tid := parseInt(mn.TMDBID); tid > 0 {
+					item.TMDBID = tid
+				}
+				item.ScrapeStatus = "nfo"
+				eps[0].EpisodeTitle = item.Title
+				eps[0].Overview = item.Plot
+				eps[0].Aired = item.Premiered
+				eps[0].Runtime = formatRuntime(item.Runtime)
+			}
 		}
 		items = append(items, item)
 		epMap[itemID] = eps

@@ -37,6 +37,7 @@ var (
 // tvshowNFO 兼容 Kodi / Emby / ani-rss 写入的剧集主 NFO。
 type tvshowNFO struct {
 	TMDBID        string `xml:"tmdbid"`
+	TMDBEGID      string `xml:"tmdbegid"`
 	Title         string `xml:"title"`
 	OriginalTitle string `xml:"originaltitle"`
 	Plot          string `xml:"plot"`
@@ -277,10 +278,11 @@ func parseSeriesDir(sourceID, dirPath, nfoPath string) (*model.MediaItem, []mode
 		SourceID:      sourceID,
 		SourceType:    model.SourceLocal,
 		MediaType:     model.MediaSeries,
-		Title:         title,
-		OriginalTitle: strings.TrimSpace(meta.OriginalTitle),
-		TMDBID:        parseInt(meta.TMDBID),
-		Plot:          strings.TrimSpace(meta.Plot),
+		Title:          title,
+		OriginalTitle:  strings.TrimSpace(meta.OriginalTitle),
+		TMDBID:         parseInt(meta.TMDBID),
+		EpisodeGroupID: strings.TrimSpace(meta.TMDBEGID),
+		Plot:           strings.TrimSpace(meta.Plot),
 		Rating:        parseRating(meta),
 		Year:          parseInt(meta.Year),
 		Premiered:     firstNonEmpty(strings.TrimSpace(meta.Premiered), strings.TrimSpace(meta.ReleaseDate)),
@@ -312,8 +314,12 @@ func parseSeriesDir(sourceID, dirPath, nfoPath string) (*model.MediaItem, []mode
 			snfo := filepath.Join(p, "season.nfo")
 			if fileExists(snfo) {
 				var sm seasonNFO
-				if readXMLFile(snfo, &sm) == nil {
-					if sn := parseInt(sm.SeasonNumber); sn >= 0 && strings.TrimSpace(sm.Title) != "" {
+				if readXMLFile(snfo, &sm) == nil && strings.TrimSpace(sm.Title) != "" {
+					if rawNum := strings.TrimSpace(sm.SeasonNumber); rawNum != "" {
+						if sn, convErr := strconv.Atoi(rawNum); convErr == nil && sn >= 0 {
+							seasonTitles[sn] = strings.TrimSpace(sm.Title)
+						}
+					} else if sn, ok := ParseSeasonDirName(d.Name()); ok && sn >= 0 {
 						seasonTitles[sn] = strings.TrimSpace(sm.Title)
 					}
 				}
@@ -370,6 +376,16 @@ func parseMovieDir(sourceID, dirPath string) (*model.MediaItem, []model.EpisodeI
 	if len(videos) == 0 {
 		return nil, nil, nil
 	}
+	// 若目录内直接平铺了多部不同电影（而非同一部电影的多版本），交由情况 D 逐文件拆分并各自读取同名 .nfo
+	if len(videos) > 1 {
+		vNames := make([]string, 0, len(videos))
+		for _, v := range videos {
+			vNames = append(vNames, v.Name())
+		}
+		if !AreSameMovieMultiVersion(vNames) {
+			return nil, nil, nil
+		}
+	}
 
 	// 查找 movie.nfo 或与首个视频同名的 .nfo（无 NFO 则跳过）
 	nfoPath := filepath.Join(dirPath, "movie.nfo")
@@ -409,10 +425,11 @@ func parseMovieDir(sourceID, dirPath string) (*model.MediaItem, []model.EpisodeI
 		SourceID:      sourceID,
 		SourceType:    model.SourceLocal,
 		MediaType:     model.MediaMovie,
-		Title:         title,
-		OriginalTitle: strings.TrimSpace(meta.OriginalTitle),
-		TMDBID:        parseInt(meta.TMDBID),
-		Plot:          strings.TrimSpace(meta.Plot),
+		Title:          title,
+		OriginalTitle:  strings.TrimSpace(meta.OriginalTitle),
+		TMDBID:         parseInt(meta.TMDBID),
+		EpisodeGroupID: strings.TrimSpace(meta.TMDBEGID),
+		Plot:           strings.TrimSpace(meta.Plot),
 		Rating:        parseRating(meta),
 		Year:          parseInt(meta.Year),
 		Premiered:     firstNonEmpty(strings.TrimSpace(meta.Premiered), strings.TrimSpace(meta.ReleaseDate)),

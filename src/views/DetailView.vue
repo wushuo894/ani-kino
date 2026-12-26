@@ -18,6 +18,7 @@ import {
   GridOutline,
   Heart,
   HeartOutline,
+  LayersOutline,
   ListOutline,
   LockClosed,
   LockOpenOutline,
@@ -205,6 +206,74 @@ async function handleApplyIdentify(tmdbId: number, mediaType: string, episodeGro
     message.error(err?.message || '重新识别失败')
   } finally {
     identifyApplying.value = false
+  }
+}
+
+// 维护剧集组弹窗状态（仅本地剧集使用）
+const showEpisodeGroupModal = ref(false)
+const egLoading = ref(false)
+const egApplying = ref(false)
+const egOptions = ref<TMDBEpisodeGroup[]>([])
+const egSelectedId = ref('')
+const egWriteNFO = ref(false)
+
+async function openEpisodeGroupModal() {
+  const cur = item.value
+  if (!cur) return
+  if (!cur.tmdbId || cur.tmdbId <= 0) {
+    message.info('当前作品尚未绑定 TMDB ID，请先通过「手动重新识别」绑定')
+    openIdentifyModal()
+    return
+  }
+  egSelectedId.value = (cur.episodeGroupId || '').trim()
+  egOptions.value = []
+  showEpisodeGroupModal.value = true
+  egLoading.value = true
+  try {
+    const [groups, settings] = await Promise.all([
+      App.listTMDBEpisodeGroups(cur.tmdbId),
+      App.getSettings().catch(() => null),
+    ])
+    egOptions.value = groups || []
+    if (settings) {
+      egWriteNFO.value = Boolean(settings.scrapeWriteNfo)
+    }
+  } catch (err: any) {
+    message.error(err?.message || '获取 TMDB 剧集组列表失败')
+  } finally {
+    egLoading.value = false
+  }
+}
+
+async function handleApplyEpisodeGroup() {
+  const cur = item.value
+  if (!cur || !cur.tmdbId || egApplying.value) return
+  const targetGroupId = egSelectedId.value.trim()
+  egApplying.value = true
+  try {
+    const updated = await App.manualScrapeLocalItem(
+      props.sourceId,
+      props.itemId,
+      cur.tmdbId,
+      'series',
+      targetGroupId,
+      egWriteNFO.value,
+    )
+    if (updated) {
+      detail.value = updated
+      applyMonetFromUrl(updated.item.backdropUrl || updated.item.posterUrl)
+    }
+    showEpisodeGroupModal.value = false
+    message.success(
+      targetGroupId
+        ? '已切换剧集组并更新分季元数据（后续强制重刮将自动保留）'
+        : '已恢复为 TMDB 默认播出季并更新分季元数据',
+    )
+    emit('favorite-changed')
+  } catch (err: any) {
+    message.error(err?.message || '应用剧集组失败')
+  } finally {
+    egApplying.value = false
   }
 }
 
@@ -442,6 +511,8 @@ function handleMoreActionSelect(key: string) {
     void handleRefreshAniRSS()
   } else if (key === 'identify-tmdb') {
     openIdentifyModal()
+  } else if (key === 'episode-group') {
+    void openEpisodeGroupModal()
   } else if (key === 'toggle-lock') {
     void handleToggleMetadataLock()
   } else if (key === 'tmdb') {
@@ -1064,6 +1135,24 @@ async function openExternal(playerUrl: string) {
                       <NIcon :size="15" class="more-menu-icon"><SearchOutline /></NIcon>
                       <span class="more-menu-label">手动重新识别</span>
                       <span class="more-menu-meta">TMDB</span>
+                    </button>
+
+                    <button
+                      v-if="item.mediaType === 'series'"
+                      type="button"
+                      class="more-menu-item"
+                      @click="handleMoreActionSelect('episode-group')"
+                    >
+                      <NIcon :size="15" class="more-menu-icon"><LayersOutline /></NIcon>
+                      <span class="more-menu-label">维护剧集组</span>
+                      <span
+                        v-if="item.episodeGroupId"
+                        class="more-menu-meta is-accent"
+                        :title="`当前剧集组：${item.episodeGroupId}`"
+                      >
+                        已绑定
+                      </span>
+                      <span v-else-if="item.tmdbId" class="more-menu-meta">默认</span>
                     </button>
 
                     <button
@@ -1745,6 +1834,123 @@ async function openExternal(playerUrl: string) {
                 </div>
                 <div class="identify-overview">{{ cand.overview || '暂无简介' }}</div>
               </div>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 维护剧集组弹窗（仅本地剧集） -->
+      <div
+        v-if="showEpisodeGroupModal && item"
+        class="identify-modal-mask"
+        @click.self="!egApplying && (showEpisodeGroupModal = false)"
+      >
+        <div class="identify-modal-card">
+          <div class="identify-modal-head">
+            <div>
+              <h3 class="identify-modal-title">维护剧集组</h3>
+              <p class="identify-modal-sub">
+                {{ item.title }}（TMDB #{{ item.tmdbId }}）· 绑定后写入 &lt;tmdbegid&gt;，强制重刮不会覆盖
+              </p>
+            </div>
+            <button
+              type="button"
+              class="identify-close-btn"
+              :disabled="egApplying"
+              @click="showEpisodeGroupModal = false"
+            >
+              ×
+            </button>
+          </div>
+
+          <div class="eg-custom-row">
+            <input
+              v-model="egSelectedId"
+              type="text"
+              class="identify-input"
+              placeholder="可选：直接粘贴 TMDB 剧集组 ID（留空表示恢复默认播出季）"
+              :disabled="egApplying"
+            />
+            <button
+              v-if="egSelectedId.trim()"
+              type="button"
+              class="eg-clear-btn"
+              :disabled="egApplying"
+              @click="egSelectedId = ''"
+            >
+              恢复默认
+            </button>
+          </div>
+
+          <label class="identify-nfo-opt">
+            <input v-model="egWriteNFO" type="checkbox" :disabled="egApplying" />
+            <span>同步写入本地 .nfo（更新 tvshow.nfo 的 &lt;tmdbegid&gt;、season.nfo 与单集 .nfo）</span>
+          </label>
+
+          <div class="identify-results">
+            <div v-if="egLoading" class="identify-empty">正在从 TMDB 获取可用剧集组...</div>
+            <template v-else>
+              <button
+                type="button"
+                class="identify-item"
+                :class="{ selected: egSelectedId.trim() === '' }"
+                :disabled="egApplying"
+                @click="egSelectedId = ''"
+              >
+                <div class="identify-meta">
+                  <div class="identify-item-title">
+                    <span>默认播出季（Aired Order）</span>
+                    <span class="identify-id-tag">默认</span>
+                    <span v-if="!item.episodeGroupId" class="identify-year-tag">当前</span>
+                  </div>
+                  <div class="identify-overview">按 TMDB 默认 TV 首播季号与集号匹配</div>
+                </div>
+              </button>
+
+              <button
+                v-for="grp in egOptions"
+                :key="grp.id"
+                type="button"
+                class="identify-item"
+                :class="{ selected: egSelectedId.trim() === grp.id }"
+                :disabled="egApplying"
+                @click="egSelectedId = grp.id"
+              >
+                <div class="identify-meta">
+                  <div class="identify-item-title">
+                    <span>{{ grp.name }}</span>
+                    <span class="identify-year-tag">{{ grp.typeLabel }}</span>
+                    <span class="identify-id-tag">{{ grp.groupCount }} 组 · {{ grp.episodeCount }} 集</span>
+                    <span v-if="item.episodeGroupId === grp.id" class="identify-year-tag">当前</span>
+                  </div>
+                  <div class="identify-overview">
+                    {{ grp.description || '按该剧集组分季与组内顺序回填单集元数据' }}
+                  </div>
+                </div>
+              </button>
+
+              <div v-if="egOptions.length === 0" class="identify-empty">
+                TMDB 暂未收录该剧集的公开剧集组，你也可以在上方手动输入剧集组 ID
+              </div>
+            </template>
+          </div>
+
+          <div class="eg-modal-footer">
+            <button
+              type="button"
+              class="eg-cancel-btn"
+              :disabled="egApplying"
+              @click="showEpisodeGroupModal = false"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              class="identify-submit-btn"
+              :disabled="egApplying || egLoading"
+              @click="handleApplyEpisodeGroup"
+            >
+              {{ egApplying ? '正在应用...' : egSelectedId.trim() ? '应用该剧集组' : '恢复默认播出季' }}
             </button>
           </div>
         </div>
@@ -3007,6 +3213,60 @@ async function openExternal(playerUrl: string) {
 }
 
 /* 手动重新识别（TMDB）毛玻璃弹窗 */
+.more-menu-meta.is-accent {
+  color: #a5b4fc;
+  background: rgba(129, 140, 248, 0.22);
+  border-color: rgba(129, 140, 248, 0.38);
+}
+
+.eg-custom-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.eg-clear-btn {
+  flex-shrink: 0;
+  padding: 0 12px;
+  height: 36px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  color: #cbd5e1;
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: background 0.16s ease, color 0.16s ease;
+}
+
+.eg-clear-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.13);
+  color: #ffffff;
+}
+
+.eg-modal-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  padding-top: 4px;
+}
+
+.eg-cancel-btn {
+  height: 36px;
+  padding: 0 16px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  color: #e2e8f0;
+  font-size: 13px;
+  cursor: pointer;
+  transition: background 0.16s ease;
+}
+
+.eg-cancel-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.12);
+}
+
 .identify-modal-mask {
   position: fixed;
   inset: 0;

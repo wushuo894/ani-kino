@@ -325,10 +325,12 @@ type ScrapeTask struct {
 	HintYear       int
 	HintTMDBID     int
 	HintIMDbID     string
-	EpisodeGroupID string // 可选：TMDB 剧集组 ID（用于按 DVD/篇章/绝对顺序匹配分季分集）
-	ForceType      string // 可选：movie | series（手动识别时强制指定）
+	EpisodeGroupID       string // 可选：TMDB 剧集组 ID（用于按 DVD/篇章/绝对顺序匹配分季分集）
+	ClearEpisodeGroup    bool   // 手动识别明确切回默认分季时清空已有剧集组 ID
+	ForceType            string // 可选：movie | series（手动识别时强制指定）
 	SkipNFO              bool   // 多作品共享目录或已有 NFO 时跳过写入 .nfo，避免覆盖
 	SkipArtwork          bool   // 多作品共享目录时跳过向目录写入 poster / fanart
+	FileStemPrefix       string // 平铺共享目录电影的视频文件名前缀（非空时写入 <stem>.nfo / <stem>-poster / <stem>-fanart / <stem>-clearlogo）
 	ForceOverwriteNFO    bool   // 强制写入/覆盖作品目录 .nfo（即使全局未开启写入 NFO）
 	ForceOverwriteImages bool   // 强制重新下载并覆盖本地图片或清空旧缓存
 	ImagesOnly           bool   // 仅更新图片，保留原有文字元数据（标题、简介、评分、集标题等）
@@ -445,17 +447,24 @@ func (c *Client) ScrapeOne(ctx context.Context, task ScrapeTask) ScrapeOutcome {
 	copy(origEps, eps)
 
 	saveLocalArtwork := !task.SkipArtwork && item.DirPath != "" && ((c.writeNFO && c.downloadImages) || task.ForceOverwriteImages)
+	fileStem := strings.TrimSpace(task.FileStemPrefix)
+	effectiveGroupID := strings.TrimSpace(task.EpisodeGroupID)
+	if effectiveGroupID == "" && !task.ClearEpisodeGroup && targetType == "series" {
+		effectiveGroupID = strings.TrimSpace(item.EpisodeGroupID)
+	}
+	var seasonsMeta map[int]SeasonNFOData
 	if targetType == "series" {
-		item, eps, err = c.applyTVDetail(ctx, item, eps, tmdbID, strings.TrimSpace(task.EpisodeGroupID), saveLocalArtwork, task.ForceOverwriteImages)
+		item, eps, seasonsMeta, err = c.applyTVDetail(ctx, item, eps, tmdbID, effectiveGroupID, saveLocalArtwork, task.ForceOverwriteImages)
 	} else {
-		item, err = c.applyMovieDetail(ctx, item, tmdbID, saveLocalArtwork, task.ForceOverwriteImages)
+		effectiveGroupID = ""
+		item, err = c.applyMovieDetail(ctx, item, tmdbID, saveLocalArtwork, task.ForceOverwriteImages, fileStem)
 	}
 	if err != nil {
 		return ScrapeOutcome{Item: item, Episodes: eps, Err: err}
 	}
 
 	if task.ImagesOnly {
-		// 仅刷新图片时，还原原有文字元数据，仅保留新图片路径与 TMDBID
+		// 仅刷新图片时，还原原有文字元数据，仅保留新图片路径、TMDBID 与剧集组 ID
 		newPoster := item.PosterPath
 		newBackdrop := item.BackdropPath
 		newBackdrops := item.BackdropPaths
@@ -463,6 +472,9 @@ func (c *Client) ScrapeOne(ctx context.Context, task ScrapeTask) ScrapeOutcome {
 		item = origItem
 		if item.TMDBID <= 0 {
 			item.TMDBID = tmdbID
+		}
+		if effectiveGroupID != "" && item.EpisodeGroupID == "" {
+			item.EpisodeGroupID = effectiveGroupID
 		}
 		if newPoster != "" {
 			item.PosterPath = newPoster
@@ -488,6 +500,7 @@ func (c *Client) ScrapeOne(ctx context.Context, task ScrapeTask) ScrapeOutcome {
 	} else {
 		item.MediaType = targetType
 		item.TMDBID = tmdbID
+		item.EpisodeGroupID = effectiveGroupID
 		item.LastScrapedAt = now
 		item.UpdatedAt = time.Now().UnixMilli()
 		if task.LockResult {
@@ -500,14 +513,29 @@ func (c *Client) ScrapeOne(ctx context.Context, task ScrapeTask) ScrapeOutcome {
 
 	shouldWriteNFO := (c.writeNFO || task.ForceOverwriteNFO) && !task.SkipNFO && item.DirPath != ""
 	if shouldWriteNFO {
-		if err := WriteLocalNFO(item); err != nil {
+		if err := WriteLocalNFOWithStem(item, fileStem); err != nil {
 			return ScrapeOutcome{Item: item, Episodes: eps, Err: fmt.Errorf("写入 NFO 失败：%w", err)}
+		}
+		if item.MediaType == "series" {
+			if err := WriteSeasonNFOs(item, eps, seasonsMeta); err != nil {
+				return ScrapeOutcome{Item: item, Episodes: eps, Err: fmt.Errorf("写入季 NFO 失败：%w", err)}
+			}
+			if err := WriteEpisodeNFOs(item, eps); err != nil {
+				return ScrapeOutcome{Item: item, Episodes: eps, Err: fmt.Errorf("写入单集 NFO 失败：%w", err)}
+			}
 		}
 	}
 	return ScrapeOutcome{Item: item, Episodes: eps, Matched: true}
 }
 
-func (c *Client) applyMovieDetail(ctx context.Context, item model.MediaItem, tmdbID int, saveLocalArtwork, forceOverwriteImages bool) (model.MediaItem, error) {
+func prefixedArtworkStem(prefix, kind string) string {
+	if prefix == "" {
+		return kind
+	}
+	return prefix + "-" + kind
+}
+
+func (c *Client) applyMovieDetail(ctx context.Context, item model.MediaItem, tmdbID int, saveLocalArtwork, forceOverwriteImages bool, fileStem string) (model.MediaItem, error) {
 	var detail struct {
 		ID            int     `json:"id"`
 		Title         string  `json:"title"`
@@ -578,16 +606,16 @@ func (c *Client) applyMovieDetail(ctx context.Context, item model.MediaItem, tmd
 	}
 	item.Actors = buildActors(detail.Credits.Cast, c.imageBase)
 	if detail.PosterPath != "" {
-		if localPath := c.resolveArtwork(ctx, "w500", detail.PosterPath, saveLocalArtwork, forceOverwriteImages, item.DirPath, "poster"); localPath != "" {
+		if localPath := c.resolveArtwork(ctx, "w500", detail.PosterPath, saveLocalArtwork, forceOverwriteImages, item.DirPath, prefixedArtworkStem(fileStem, "poster")); localPath != "" {
 			item.PosterPath = localPath
 		}
 	}
-	if backdrops := c.resolveBackdrops(ctx, detail.BackdropPath, detail.Images.Backdrops, saveLocalArtwork, forceOverwriteImages, item.DirPath); len(backdrops) > 0 {
+	if backdrops := c.resolveBackdrops(ctx, detail.BackdropPath, detail.Images.Backdrops, saveLocalArtwork, forceOverwriteImages, item.DirPath, fileStem); len(backdrops) > 0 {
 		item.BackdropPath = backdrops[0]
 		item.BackdropPaths = backdrops
 	}
 	if logoRemote := pickBestTMDBLogo(detail.Images.Logos, c.language); logoRemote != "" {
-		if localPath := c.resolveArtwork(ctx, "w500", logoRemote, saveLocalArtwork, forceOverwriteImages, item.DirPath, "clearlogo"); localPath != "" {
+		if localPath := c.resolveArtwork(ctx, "w500", logoRemote, saveLocalArtwork, forceOverwriteImages, item.DirPath, prefixedArtworkStem(fileStem, "clearlogo")); localPath != "" {
 			item.LogoPath = localPath
 		}
 	}
@@ -648,7 +676,7 @@ func tmdbEpisodeGroupTypeLabel(t int) string {
 	}
 }
 
-func (c *Client) applyTVDetail(ctx context.Context, item model.MediaItem, eps []model.EpisodeItem, tmdbID int, episodeGroupID string, saveLocalArtwork, forceOverwriteImages bool) (model.MediaItem, []model.EpisodeItem, error) {
+func (c *Client) applyTVDetail(ctx context.Context, item model.MediaItem, eps []model.EpisodeItem, tmdbID int, episodeGroupID string, saveLocalArtwork, forceOverwriteImages bool) (model.MediaItem, []model.EpisodeItem, map[int]SeasonNFOData, error) {
 	var detail struct {
 		ID               int     `json:"id"`
 		Name             string  `json:"name"`
@@ -666,6 +694,8 @@ func (c *Client) applyTVDetail(ctx context.Context, item model.MediaItem, eps []
 		Seasons []struct {
 			SeasonNumber int    `json:"season_number"`
 			Name         string `json:"name"`
+			Overview     string `json:"overview"`
+			AirDate      string `json:"air_date"`
 		} `json:"seasons"`
 		Credits struct {
 			Cast []struct {
@@ -684,7 +714,7 @@ func (c *Client) applyTVDetail(ctx context.Context, item model.MediaItem, eps []
 		"include_image_language": {c.logoImageLanguages()},
 	}
 	if err := c.getJSON(ctx, fmt.Sprintf("/tv/%d", tmdbID), params, &detail); err != nil {
-		return item, eps, err
+		return item, eps, nil, err
 	}
 
 	if detail.Name != "" {
@@ -715,7 +745,7 @@ func (c *Client) applyTVDetail(ctx context.Context, item model.MediaItem, eps []
 			item.PosterPath = localPath
 		}
 	}
-	if backdrops := c.resolveBackdrops(ctx, detail.BackdropPath, detail.Images.Backdrops, saveLocalArtwork, forceOverwriteImages, item.DirPath); len(backdrops) > 0 {
+	if backdrops := c.resolveBackdrops(ctx, detail.BackdropPath, detail.Images.Backdrops, saveLocalArtwork, forceOverwriteImages, item.DirPath, ""); len(backdrops) > 0 {
 		item.BackdropPath = backdrops[0]
 		item.BackdropPaths = backdrops
 	}
@@ -727,9 +757,17 @@ func (c *Client) applyTVDetail(ctx context.Context, item model.MediaItem, eps []
 
 	// 按本地实际存在的季号去重后，逐季批量拉取单集元数据（避免 24 集发 24 次请求）
 	seasonTitles := map[int]string{}
+	seasonsMeta := map[int]SeasonNFOData{}
 	for _, s := range detail.Seasons {
 		if s.Name != "" {
 			seasonTitles[s.SeasonNumber] = s.Name
+		}
+		seasonsMeta[s.SeasonNumber] = SeasonNFOData{
+			SeasonNumber: s.SeasonNumber,
+			Title:        strings.TrimSpace(s.Name),
+			Plot:         strings.TrimSpace(s.Overview),
+			Premiered:    strings.TrimSpace(s.AirDate),
+			Year:         parseYearPrefix(s.AirDate),
 		}
 	}
 	seasonsNeeded := map[int]bool{}
@@ -744,9 +782,17 @@ func (c *Client) applyTVDetail(ctx context.Context, item model.MediaItem, eps []
 		Runtime   int
 		StillPath string
 	}
+	type tmdbGroupEpMeta struct {
+		tmdbEpMeta
+		GroupSeason      int
+		GroupSeasonTitle string
+		GroupEpisode     int
+	}
 	epMap := map[string]tmdbEpMeta{}
+	absMap := map[int]tmdbGroupEpMeta{}
 
-	// 若指定了 TMDB 剧集组，优先按剧集组的分季（Order）与组内序号（Order+1）映射单集元数据
+	// 若指定了 TMDB 剧集组，优先按剧集组的分季（Order）与组内序号（Order+1）映射单集元数据，
+	// 同时建立跨组绝对集数索引，兼容本地连续编号（如 S01E25）与绝对顺序/篇章分季之间的映射。
 	usedGroup := false
 	if episodeGroupID != "" {
 		var grpPayload struct {
@@ -766,14 +812,26 @@ func (c *Client) applyTVDetail(ctx context.Context, item model.MediaItem, eps []
 		}
 		if err := c.getJSON(ctx, "/tv/episode_group/"+url.PathEscape(episodeGroupID), nil, &grpPayload); err == nil && len(grpPayload.Groups) > 0 {
 			usedGroup = true
+			sort.SliceStable(grpPayload.Groups, func(i, j int) bool {
+				return grpPayload.Groups[i].Order < grpPayload.Groups[j].Order
+			})
+			absCounter := 0
 			for idx, grp := range grpPayload.Groups {
 				sNum := grp.Order
 				if sNum <= 0 {
 					sNum = idx + 1
 				}
-				if grp.Name != "" {
-					seasonTitles[sNum] = grp.Name
+				grpTitle := strings.TrimSpace(grp.Name)
+				if grpTitle != "" {
+					seasonTitles[sNum] = grpTitle
+					sm := seasonsMeta[sNum]
+					sm.SeasonNumber = sNum
+					sm.Title = grpTitle
+					seasonsMeta[sNum] = sm
 				}
+				sort.SliceStable(grp.Episodes, func(i, j int) bool {
+					return grp.Episodes[i].Order < grp.Episodes[j].Order
+				})
 				for eIdx, e := range grp.Episodes {
 					epNo := e.Order + 1
 					if epNo <= 0 {
@@ -794,6 +852,13 @@ func (c *Client) applyTVDetail(ctx context.Context, item model.MediaItem, eps []
 							epMap[altKey] = meta
 						}
 					}
+					absCounter++
+					absMap[absCounter] = tmdbGroupEpMeta{
+						tmdbEpMeta:       meta,
+						GroupSeason:      sNum,
+						GroupSeasonTitle: grpTitle,
+						GroupEpisode:     epNo,
+					}
 				}
 			}
 		}
@@ -803,6 +868,8 @@ func (c *Client) applyTVDetail(ctx context.Context, item model.MediaItem, eps []
 		for sNum := range seasonsNeeded {
 			var seasonDetail struct {
 				Name     string `json:"name"`
+				Overview string `json:"overview"`
+				AirDate  string `json:"air_date"`
 				Episodes []struct {
 					EpisodeNumber int    `json:"episode_number"`
 					Name          string `json:"name"`
@@ -815,9 +882,22 @@ func (c *Client) applyTVDetail(ctx context.Context, item model.MediaItem, eps []
 			if err := c.getJSON(ctx, fmt.Sprintf("/tv/%d/season/%d", tmdbID, sNum), nil, &seasonDetail); err != nil {
 				continue
 			}
+			sm := seasonsMeta[sNum]
+			sm.SeasonNumber = sNum
 			if seasonDetail.Name != "" {
 				seasonTitles[sNum] = seasonDetail.Name
+				sm.Title = strings.TrimSpace(seasonDetail.Name)
 			}
+			if strings.TrimSpace(seasonDetail.Overview) != "" {
+				sm.Plot = strings.TrimSpace(seasonDetail.Overview)
+			}
+			if strings.TrimSpace(seasonDetail.AirDate) != "" {
+				sm.Premiered = strings.TrimSpace(seasonDetail.AirDate)
+				if yr := parseYearPrefix(seasonDetail.AirDate); yr > 0 {
+					sm.Year = yr
+				}
+			}
+			seasonsMeta[sNum] = sm
 			for _, e := range seasonDetail.Episodes {
 				key := fmt.Sprintf("%d:%d", sNum, e.EpisodeNumber)
 				epMap[key] = tmdbEpMeta{
@@ -831,12 +911,43 @@ func (c *Client) applyTVDetail(ctx context.Context, item model.MediaItem, eps []
 		}
 	}
 
+	regularSeq := 0
 	for i := range eps {
 		if st := seasonTitles[eps[i].Season]; st != "" {
 			eps[i].SeasonTitle = st
 		}
-		key := fmt.Sprintf("%d:%d", eps[i].Season, int(math.Round(eps[i].Episode)))
-		if meta, ok := epMap[key]; ok {
+		epInt := int(math.Round(eps[i].Episode))
+		if eps[i].Season > 0 {
+			regularSeq++
+		}
+		key := fmt.Sprintf("%d:%d", eps[i].Season, epInt)
+		meta, ok := epMap[key]
+		// 剧集组兜底：当本地单季连续编号（如 S01E25）或本地多季映射至绝对集数剧集组导致 season:ep 未直接命中时，
+		// 先按集号查跨组绝对表，再按正片顺序序号查跨组绝对表，并同步更新该集归属的季号与集号。
+		if !ok && usedGroup && eps[i].Season > 0 && len(absMap) > 0 {
+			if gm, found := absMap[epInt]; found {
+				meta = gm.tmdbEpMeta
+				ok = true
+				eps[i].Season = gm.GroupSeason
+				if gm.GroupSeasonTitle != "" {
+					eps[i].SeasonTitle = gm.GroupSeasonTitle
+				} else if st := seasonTitles[gm.GroupSeason]; st != "" {
+					eps[i].SeasonTitle = st
+				}
+				eps[i].Episode = float64(gm.GroupEpisode)
+			} else if gm, found := absMap[regularSeq]; found {
+				meta = gm.tmdbEpMeta
+				ok = true
+				eps[i].Season = gm.GroupSeason
+				if gm.GroupSeasonTitle != "" {
+					eps[i].SeasonTitle = gm.GroupSeasonTitle
+				} else if st := seasonTitles[gm.GroupSeason]; st != "" {
+					eps[i].SeasonTitle = st
+				}
+				eps[i].Episode = float64(gm.GroupEpisode)
+			}
+		}
+		if ok {
 			if meta.Name != "" {
 				eps[i].EpisodeTitle = meta.Name
 			}
@@ -862,7 +973,7 @@ func (c *Client) applyTVDetail(ctx context.Context, item model.MediaItem, eps []
 			}
 		}
 	}
-	return item, eps, nil
+	return item, eps, seasonsMeta, nil
 }
 
 // tmdbCacheFileName 生成可逆的 TMDB 缓存文件名（<size>_<remoteFile>），便于首次访问或缓存清理后自动回源下载。
@@ -1039,7 +1150,7 @@ func (c *Client) resolveBackdrops(
 	primaryRemote string,
 	candidates []tmdbLogoImage,
 	saveToMediaDir, forceOverwrite bool,
-	mediaDir string,
+	mediaDir, fileStem string,
 ) []string {
 	remotes := pickBestTMDBBackdrops(primaryRemote, candidates, c.language, c.maxBackdrops)
 	if len(remotes) == 0 {
@@ -1051,6 +1162,7 @@ func (c *Client) resolveBackdrops(
 		if idx > 0 {
 			stem = fmt.Sprintf("fanart%d", idx)
 		}
+		stem = prefixedArtworkStem(fileStem, stem)
 		if p := c.resolveArtwork(ctx, "w1280", remote, saveToMediaDir, forceOverwrite, mediaDir, stem); p != "" {
 			out = append(out, p)
 		}
@@ -1226,12 +1338,18 @@ type nfoExport struct {
 	Premiered     string   `xml:"premiered,omitempty"`
 	Runtime       int      `xml:"runtime,omitempty"`
 	TMDBID        int      `xml:"tmdbid,omitempty"`
+	TMDBEGID      string   `xml:"tmdbegid,omitempty"`
 	Genres        []string `xml:"genre,omitempty"`
 }
 
 // writeLocalNFO 临时文件落盘成功后再替换旧元数据。
 // WriteLocalNFO 将作品元数据以标准 Kodi / Emby / Jellyfin XML 格式写入作品目录的 movie.nfo 或 tvshow.nfo。
 func WriteLocalNFO(item model.MediaItem) error {
+	return WriteLocalNFOWithStem(item, "")
+}
+
+// WriteLocalNFOWithStem 将作品元数据写入作品目录；若指定 fileStem（用于平铺多电影共享目录），则写入 <fileStem>.nfo。
+func WriteLocalNFOWithStem(item model.MediaItem, fileStem string) error {
 	info, err := os.Stat(item.DirPath)
 	if err != nil {
 		return err
@@ -1243,6 +1361,13 @@ func WriteLocalNFO(item model.MediaItem) error {
 	if item.MediaType == "series" {
 		fileName, rootTag = "tvshow.nfo", "tvshow"
 	}
+	if stem := strings.TrimSpace(fileStem); stem != "" && item.MediaType != "series" {
+		fileName = stem + ".nfo"
+	}
+	egID := ""
+	if item.MediaType == "series" {
+		egID = strings.TrimSpace(item.EpisodeGroupID)
+	}
 	doc := nfoExport{
 		XMLName:       xml.Name{Local: rootTag},
 		Title:         item.Title,
@@ -1253,6 +1378,7 @@ func WriteLocalNFO(item model.MediaItem) error {
 		Premiered:     item.Premiered,
 		Runtime:       item.Runtime,
 		TMDBID:        item.TMDBID,
+		TMDBEGID:      egID,
 		Genres:        item.Genres,
 	}
 	raw, err := xml.MarshalIndent(doc, "", "  ")
@@ -1274,6 +1400,210 @@ func WriteLocalNFO(item model.MediaItem) error {
 		return closeErr
 	}
 	return os.Rename(tmp.Name(), filepath.Join(item.DirPath, fileName))
+}
+
+// SeasonNFOData 保存写入季目录 season.nfo 所需的季级元数据。
+type SeasonNFOData struct {
+	SeasonNumber int
+	Title        string
+	Plot         string
+	Premiered    string
+	Year         int
+}
+
+type seasonNFOExport struct {
+	XMLName      xml.Name `xml:"season"`
+	Title        string   `xml:"title,omitempty"`
+	SeasonNumber int      `xml:"seasonnumber"`
+	Plot         string   `xml:"plot,omitempty"`
+	Year         int      `xml:"year,omitempty"`
+	Premiered    string   `xml:"premiered,omitempty"`
+}
+
+// WriteSeasonNFOs 为剧集的每个独立季子目录写入标准 Kodi / Emby / Jellyfin 格式的 season.nfo。
+// 视频直接平铺在剧集根目录或同一子目录混放多个季号时，跳过该目录避免冲突。
+func WriteSeasonNFOs(item model.MediaItem, eps []model.EpisodeItem, seasonsMeta map[int]SeasonNFOData) error {
+	if item.MediaType != "series" || strings.TrimSpace(item.DirPath) == "" || len(eps) == 0 {
+		return nil
+	}
+	rootClean := filepath.Clean(item.DirPath)
+	dirSeasons := make(map[string]map[int]string)
+	for _, ep := range eps {
+		if strings.TrimSpace(ep.FilePath) == "" {
+			continue
+		}
+		epDir := filepath.Clean(filepath.Dir(ep.FilePath))
+		if epDir == "" || epDir == "." || epDir == rootClean {
+			continue
+		}
+		if dirSeasons[epDir] == nil {
+			dirSeasons[epDir] = make(map[int]string)
+		}
+		if prev := dirSeasons[epDir][ep.Season]; prev == "" {
+			dirSeasons[epDir][ep.Season] = strings.TrimSpace(ep.SeasonTitle)
+		}
+	}
+
+	var firstErr error
+	for dir, sMap := range dirSeasons {
+		// 仅当该子目录唯一对应一个季号时写入 season.nfo
+		if len(sMap) != 1 {
+			continue
+		}
+		var sNum int
+		var epSeasonTitle string
+		for k, v := range sMap {
+			sNum = k
+			epSeasonTitle = v
+		}
+		var data SeasonNFOData
+		if seasonsMeta != nil {
+			data = seasonsMeta[sNum]
+		}
+		data.SeasonNumber = sNum
+		if strings.TrimSpace(data.Title) == "" {
+			if epSeasonTitle != "" {
+				data.Title = epSeasonTitle
+			} else if sNum == 0 {
+				data.Title = "特别篇"
+			} else {
+				data.Title = fmt.Sprintf("第 %d 季", sNum)
+			}
+		}
+		if err := writeSeasonNFOFile(dir, data); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
+}
+
+func writeSeasonNFOFile(seasonDir string, data SeasonNFOData) error {
+	info, err := os.Stat(seasonDir)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("%s 不是目录", seasonDir)
+	}
+	doc := seasonNFOExport{
+		Title:        strings.TrimSpace(data.Title),
+		SeasonNumber: data.SeasonNumber,
+		Plot:         strings.TrimSpace(data.Plot),
+		Year:         data.Year,
+		Premiered:    strings.TrimSpace(data.Premiered),
+	}
+	raw, err := xml.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return err
+	}
+	content := append([]byte(xml.Header), raw...)
+	tmp, err := os.CreateTemp(seasonDir, ".anikino-season-*.tmp")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	_, err = tmp.Write(content)
+	closeErr := tmp.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(tmp.Name(), filepath.Join(seasonDir, "season.nfo"))
+}
+
+type episodeNFOExport struct {
+	XMLName xml.Name `xml:"episodedetails"`
+	Title   string   `xml:"title,omitempty"`
+	Plot    string   `xml:"plot,omitempty"`
+	Season  int      `xml:"season"`
+	Episode string   `xml:"episode"`
+	Aired   string   `xml:"aired,omitempty"`
+	Runtime int      `xml:"runtime,omitempty"`
+}
+
+// WriteEpisodeNFOs 为剧集每个单集在同目录写入标准 Kodi / Emby / Jellyfin 格式的 <视频名>.nfo。
+func WriteEpisodeNFOs(item model.MediaItem, eps []model.EpisodeItem) error {
+	if item.MediaType != "series" || len(eps) == 0 {
+		return nil
+	}
+	var firstErr error
+	for _, ep := range eps {
+		if strings.TrimSpace(ep.FilePath) == "" {
+			continue
+		}
+		dir := filepath.Dir(ep.FilePath)
+		base := strings.TrimSuffix(filepath.Base(ep.FilePath), filepath.Ext(ep.FilePath))
+		if dir == "" || base == "" {
+			continue
+		}
+		if err := writeEpisodeNFOFile(dir, base, ep); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
+}
+
+func writeEpisodeNFOFile(dir, videoBase string, ep model.EpisodeItem) error {
+	info, err := os.Stat(dir)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("%s 不是目录", dir)
+	}
+	epStr := strconv.FormatFloat(ep.Episode, 'f', -1, 64)
+	if math.Abs(ep.Episode-math.Round(ep.Episode)) < 1e-6 {
+		epStr = strconv.Itoa(int(math.Round(ep.Episode)))
+	}
+	doc := episodeNFOExport{
+		Title:   strings.TrimSpace(ep.EpisodeTitle),
+		Plot:    strings.TrimSpace(ep.Overview),
+		Season:  ep.Season,
+		Episode: epStr,
+		Aired:   strings.TrimSpace(ep.Aired),
+		Runtime: parseLeadingInt(ep.Runtime),
+	}
+	raw, err := xml.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return err
+	}
+	content := append([]byte(xml.Header), raw...)
+	tmp, err := os.CreateTemp(dir, ".anikino-ep-*.tmp")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	_, err = tmp.Write(content)
+	closeErr := tmp.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(tmp.Name(), filepath.Join(dir, videoBase+".nfo"))
+}
+
+func parseLeadingInt(raw string) int {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 0
+	}
+	num := ""
+	for _, r := range s {
+		if r >= '0' && r <= '9' {
+			num += string(r)
+		} else if num != "" {
+			break
+		}
+	}
+	if num == "" {
+		return 0
+	}
+	v, _ := strconv.Atoi(num)
+	return v
 }
 
 func parseYearPrefix(date string) int {
