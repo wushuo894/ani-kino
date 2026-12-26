@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch, type Component } from 'vue'
-import { onClickOutside, onKeyStroke, useEventListener } from '@vueuse/core'
+import { onKeyStroke, useEventListener } from '@vueuse/core'
 import { NIcon } from 'naive-ui'
 
 export interface ContextMenuItem {
@@ -71,9 +71,6 @@ function handleItemClick(item: ContextMenuItem) {
   emit('select', item.key)
 }
 
-onClickOutside(menuRef, () => {
-  if (props.show) close()
-})
 onKeyStroke('Escape', () => {
   if (props.show) close()
 })
@@ -89,6 +86,14 @@ const menuStyle = computed(() => ({
 
 <template>
   <Teleport to="body">
+    <!-- 全屏透明遮罩：点击菜单外任意区域仅关闭菜单，彻底阻断事件穿透触发底层卡片或按钮 -->
+    <div
+      v-if="show"
+      class="ctx-backdrop"
+      @mousedown.prevent.stop="close"
+      @click.prevent.stop="close"
+      @contextmenu.prevent.stop="close"
+    />
     <Transition name="ctx-pop">
       <div
         v-if="show"
@@ -127,6 +132,13 @@ const menuStyle = computed(() => ({
 </template>
 
 <style scoped>
+.ctx-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 9998;
+  background: transparent;
+}
+
 .ctx-menu {
   position: fixed;
   z-index: 9999;
