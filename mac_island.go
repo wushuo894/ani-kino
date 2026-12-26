@@ -28,8 +28,9 @@ type nowPlayingMeta struct {
 	artworkBytes []byte
 }
 
-// initMacIsland 初始化 macOS 原生系统媒体中心（Now Playing + 灵动岛控播）。
+// initMacIsland 初始化跨平台原生系统媒体中心（macOS 灵动岛/控制中心、Windows SMTC、Linux MPRIS2）。
 func (a *App) initMacIsland() {
+	macisland.SetWindowHandle(a.mainWindowHandle())
 	macisland.InitNowPlaying(macisland.RemoteHandlers{
 		OnPlay: func() {
 			if a.player != nil && a.player.GetPlaybackState().Active {
@@ -85,6 +86,9 @@ func (a *App) initMacIsland() {
 			if a.player != nil && a.player.GetPlaybackState().Active {
 				_ = a.PlayerSeekRelative(-intervalSec)
 			}
+		},
+		OnRaise: func() {
+			a.showMainWindow()
 		},
 	})
 }

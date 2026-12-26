@@ -12,7 +12,6 @@ import (
 )
 
 const (
-	mpNowPlayingPlaybackStateUnknown int64 = 0
 	mpNowPlayingPlaybackStatePlaying int64 = 1
 	mpNowPlayingPlaybackStatePaused  int64 = 2
 	mpNowPlayingPlaybackStateStopped int64 = 3
@@ -73,7 +72,8 @@ func loadObjCStringConst(lib uintptr, symbol string) objc.ID {
 	if err != nil || addr == 0 {
 		return 0
 	}
-	return *(*objc.ID)(unsafe.Pointer(addr))
+	ptr := *(*unsafe.Pointer)(unsafe.Pointer(&addr))
+	return *(*objc.ID)(ptr)
 }
 
 func initNowPlayingOnMain() {
@@ -372,6 +372,9 @@ func ensureArtworkOnMain(key string, raw []byte) objc.ID {
 	npArtworkObj = art
 	return npArtworkObj
 }
+
+// SetWindowHandle 在 macOS 上无需绑定窗口句柄。
+func SetWindowHandle(_ uintptr) {}
 
 // InitNowPlaying 初始化 macOS 系统媒体控制中心（MPNowPlayingInfoCenter + MPRemoteCommandCenter）。
 func InitNowPlaying(handlers RemoteHandlers) {

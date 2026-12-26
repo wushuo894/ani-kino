@@ -11,27 +11,9 @@ import (
 	"github.com/ebitengine/purego/objc"
 )
 
-// macOS AppKit / CoreGraphics 基础结构体。
-type nsPoint struct {
-	X float64
-	Y float64
-}
-
 type nsSize struct {
 	Width  float64
 	Height float64
-}
-
-type nsRect struct {
-	Origin nsPoint
-	Size   nsSize
-}
-
-type nsEdgeInsets struct {
-	Top    float64
-	Left   float64
-	Bottom float64
-	Right  float64
 }
 
 var (
@@ -45,24 +27,19 @@ var (
 	mainQueueFn []func()
 
 	// 常用基础选择器
-	selAlloc              objc.SEL
-	selInit               objc.SEL
-	selRetain             objc.SEL
-	selRelease            objc.SEL
-	selAutorelease        objc.SEL
-	selIsMainThread       objc.SEL
-	selStringWithUTF8     objc.SEL
-	selNumberWithDouble   objc.SEL
-	selNumberWithInt      objc.SEL
-	selDataWithBytesLen   objc.SEL
-	selInitWithData       objc.SEL
-	selSize               objc.SEL
-	selSetTemplate        objc.SEL
-	selColorWithSRGB      objc.SEL
-	selCGColor            objc.SEL
-	selDictionary         objc.SEL
-	selSetObjectForKey    objc.SEL
-	selArrayWithObject    objc.SEL
+	selAlloc            objc.SEL
+	selInit             objc.SEL
+	selRelease          objc.SEL
+	selIsMainThread     objc.SEL
+	selStringWithUTF8   objc.SEL
+	selNumberWithDouble objc.SEL
+	selNumberWithInt    objc.SEL
+	selDataWithBytesLen objc.SEL
+	selInitWithData     objc.SEL
+	selSize             objc.SEL
+	selDictionary       objc.SEL
+	selSetObjectForKey  objc.SEL
+	selArrayWithObject  objc.SEL
 )
 
 func ensureBridge() bool {
@@ -82,13 +59,10 @@ func ensureBridge() bool {
 
 		_, _ = purego.Dlopen("/System/Library/Frameworks/Foundation.framework/Foundation", purego.RTLD_NOW|purego.RTLD_GLOBAL)
 		_, _ = purego.Dlopen("/System/Library/Frameworks/AppKit.framework/AppKit", purego.RTLD_NOW|purego.RTLD_GLOBAL)
-		_, _ = purego.Dlopen("/System/Library/Frameworks/QuartzCore.framework/QuartzCore", purego.RTLD_NOW|purego.RTLD_GLOBAL)
 
 		selAlloc = objc.RegisterName("alloc")
 		selInit = objc.RegisterName("init")
-		selRetain = objc.RegisterName("retain")
 		selRelease = objc.RegisterName("release")
-		selAutorelease = objc.RegisterName("autorelease")
 		selIsMainThread = objc.RegisterName("isMainThread")
 		selStringWithUTF8 = objc.RegisterName("stringWithUTF8String:")
 		selNumberWithDouble = objc.RegisterName("numberWithDouble:")
@@ -96,9 +70,6 @@ func ensureBridge() bool {
 		selDataWithBytesLen = objc.RegisterName("dataWithBytes:length:")
 		selInitWithData = objc.RegisterName("initWithData:")
 		selSize = objc.RegisterName("size")
-		selSetTemplate = objc.RegisterName("setTemplate:")
-		selColorWithSRGB = objc.RegisterName("colorWithSRGBRed:green:blue:alpha:")
-		selCGColor = objc.RegisterName("CGColor")
 		selDictionary = objc.RegisterName("dictionary")
 		selSetObjectForKey = objc.RegisterName("setObject:forKey:")
 		selArrayWithObject = objc.RegisterName("arrayWithObject:")
@@ -183,22 +154,5 @@ func nsImageFromBytes(data []byte) objc.ID {
 	if d == 0 {
 		return 0
 	}
-	img := objc.ID(nsImageCls).Send(selAlloc).Send(selInitWithData, d)
-	return img
-}
-
-func nsColor(r, g, b, a float64) objc.ID {
-	cls := objc.GetClass("NSColor")
-	if cls == 0 {
-		return 0
-	}
-	return objc.ID(cls).Send(selColorWithSRGB, r, g, b, a)
-}
-
-func cgColor(r, g, b, a float64) objc.ID {
-	c := nsColor(r, g, b, a)
-	if c == 0 {
-		return 0
-	}
-	return c.Send(selCGColor)
+	return objc.ID(nsImageCls).Send(selAlloc).Send(selInitWithData, d)
 }

@@ -26,4 +26,5 @@ type RemoteHandlers struct {
 	OnSeek         func(positionSec float64)
 	OnSkipForward  func(intervalSec float64)
 	OnSkipBackward func(intervalSec float64)
+	OnRaise        func() // 唤起并聚焦主窗口（供 Linux MPRIS Raise 调用）
 }

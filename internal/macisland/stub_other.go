@@ -1,12 +1,15 @@
-//go:build !darwin
+//go:build !darwin && !linux && !windows
 
 package macisland
 
-// InitNowPlaying 在非 macOS 平台上为空操作。
+// SetWindowHandle 在未实现系统媒体中心的平台上为空操作。
+func SetWindowHandle(_ uintptr) {}
+
+// InitNowPlaying 在未实现系统媒体中心的平台上为空操作。
 func InitNowPlaying(_ RemoteHandlers) {}
 
-// UpdateNowPlaying 在非 macOS 平台上为空操作。
+// UpdateNowPlaying 在未实现系统媒体中心的平台上为空操作。
 func UpdateNowPlaying(_ NowPlayingInfo) {}
 
-// ClearNowPlaying 在非 macOS 平台上为空操作。
+// ClearNowPlaying 在未实现系统媒体中心的平台上为空操作。
 func ClearNowPlaying() {}
