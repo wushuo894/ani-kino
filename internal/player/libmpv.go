@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -95,10 +96,17 @@ type Manager struct {
 	mu               sync.Mutex
 	ctxMu            sync.RWMutex // 保护 activeCtx 并发读写与销毁，杜绝悬空指针崩溃
 	api              *libmpvAPI
-	activeCtx        uintptr
-	activeSurface    *embeddedSurface
-	activeDone       chan struct{}
-	stoppedManually  bool
+	activeCtx              uintptr
+	activeSurface          *embeddedSurface
+	activeDone             chan struct{}
+	activeLoadGen          uint64      // 同一 mpv_handle 内每次 loadfile 递增的世代号（用于复用切集防串集）
+	activeReq              PlayRequest // 当前世代对应的播放请求
+	activeReqFinished      bool        // 当前世代 OnFinished 是否已执行，防止重复上报
+	activeWindowHandle     uintptr
+	activeCacheMode        string
+	activeAudioPassthrough bool
+	activeDemuxerCacheMB   int
+	stoppedManually        bool
 	playing          bool
 	currentTitle     string
 	currentPreset    string
@@ -128,8 +136,9 @@ type Manager struct {
 	downloadErr   string
 	cancelDL      context.CancelFunc
 
-	// 播放态低频属性缓存（按 session 自动随切集/停止失效，减少 500ms 轮询时的 FFI 与 JSON 反序列化开销）
+	// 播放态低频属性缓存（按 session + loadGen 自动随切集/停止失效，减少 500ms 轮询时的 FFI 与 JSON 反序列化开销）
 	stateCacheSession  uint64
+	stateCacheLoadGen  uint64
 	cachedMediaInfoAt  time.Time
 	cachedVideoCodec   string
 	cachedHwdec        string
@@ -355,6 +364,16 @@ func (m *Manager) ImportFallbackFont(filePath string) (string, error) {
 	return ImportFallbackFont(filePath, m.fontDir)
 }
 
+// Preload 在后台空闲时静默预加载 libmpv 动态库，消除首次点击播放时的 dlopen 冷启动耗时。
+func (m *Manager) Preload(customPath string) {
+	if m.discoverLibmpv(customPath) == "" {
+		return
+	}
+	if api, err := m.ensureLoaded(customPath); err == nil && api != nil {
+		log.Printf("[AniKino][Player] 已后台预加载 libmpv：%s", api.libPath)
+	}
+}
+
 // Play 在主窗口底层原生视频视图中启动同进程 libmpv 渲染播放。
 func (m *Manager) Play(req PlayRequest) error {
 	m.playMu.Lock()
@@ -362,33 +381,6 @@ func (m *Manager) Play(req PlayRequest) error {
 	// 排队期间可能已退出或切换到了其他播放请求。
 	if !m.IsCurrent(req.Session) {
 		return context.Canceled
-	}
-
-	// 若当前已有播放，先等待旧上下文与底层渲染层彻底卸载完成；若超时未释放则中止起播，杜绝渲染层重叠
-	if err := m.stopAndWait(6 * time.Second); err != nil {
-		log.Printf("[AniKino][Player] 等待旧播放实例释放超时：%v", err)
-		return err
-	}
-	if !m.IsCurrent(req.Session) {
-		return context.Canceled
-	}
-	log.Printf("[AniKino][Player] 开始起播：title=%q source=%s hwnd=0x%x", req.Title, req.SourceID, req.WindowHandle)
-	api, err := m.ensureLoaded(req.Settings.LibmpvPath)
-	if err != nil {
-		log.Printf("[AniKino][Player] 加载 libmpv 失败：%v", err)
-		return err
-	}
-	log.Printf("[AniKino][Player] 已加载 libmpv：%s", api.libPath)
-
-	m.userPickedSub.Store(false)
-
-	// Linux 下 GTK 初始化会修改 LC_NUMERIC，需在 mpv_create 前恢复为 "C"
-	preparePlatformForMPVCreate()
-
-	ctx := api.create()
-	if ctx == 0 {
-		log.Printf("[AniKino][Player] mpv_create 返回空句柄（lib=%s）", api.libPath)
-		return errors.New("创建 libmpv 实例失败")
 	}
 
 	preset := ResolvePreset(req.PresetID)
@@ -415,6 +407,39 @@ func (m *Manager) Play(req PlayRequest) error {
 	}
 	if req.Settings.SubPos == 0 && req.Settings.SubScale == 0 {
 		subOpts.SubPos = 100
+	}
+
+	api, err := m.ensureLoaded(req.Settings.LibmpvPath)
+	if err != nil {
+		log.Printf("[AniKino][Player] 加载 libmpv 失败：%v", err)
+		return err
+	}
+
+	// 优先尝试复用当前活跃的 mpv_handle 与原生视频视图（切集/自动连播可省去 300~800ms 销毁重建与黑屏闪烁）
+	if reused, reuseErr := m.tryReuseActiveInstance(api, req, preset, videoOpts, subOpts); reused {
+		return reuseErr
+	}
+
+	// 若当前已有播放但无法复用（如缓存模式/音频直通/窗口变化），先等待旧上下文彻底卸载完成
+	if err := m.stopAndWait(6 * time.Second); err != nil {
+		log.Printf("[AniKino][Player] 等待旧播放实例释放超时：%v", err)
+		return err
+	}
+	if !m.IsCurrent(req.Session) {
+		return context.Canceled
+	}
+	log.Printf("[AniKino][Player] 开始起播：title=%q source=%s hwnd=0x%x", req.Title, req.SourceID, req.WindowHandle)
+	log.Printf("[AniKino][Player] 已加载 libmpv：%s", api.libPath)
+
+	m.userPickedSub.Store(false)
+
+	// Linux 下 GTK 初始化会修改 LC_NUMERIC，需在 mpv_create 前恢复为 "C"
+	preparePlatformForMPVCreate()
+
+	ctx := api.create()
+	if ctx == 0 {
+		log.Printf("[AniKino][Player] mpv_create 返回空句柄（lib=%s）", api.libPath)
+		return errors.New("创建 libmpv 实例失败")
 	}
 	// 平台预处理：Windows 下创建紧贴透明主窗口正下方的 D3D11 视频宿主窗口并返回 wid；
 	// macOS / Linux 返回 wid=0，继续走 vo=libmpv Render API 同窗口挂载。
@@ -480,6 +505,13 @@ func (m *Manager) Play(req PlayRequest) error {
 	m.activeCtx = ctx
 	m.activeSurface = surface
 	m.activeDone = doneCh
+	m.activeLoadGen++
+	m.activeReq = req
+	m.activeReqFinished = false
+	m.activeWindowHandle = req.WindowHandle
+	m.activeCacheMode = req.Settings.CacheMode
+	m.activeAudioPassthrough = req.Settings.AudioPassthrough
+	m.activeDemuxerCacheMB = req.Settings.DemuxerCacheMB
 	m.stoppedManually = false
 	m.playing = true
 	m.transitioning = false
@@ -509,6 +541,11 @@ func (m *Manager) Play(req PlayRequest) error {
 	m.screenshotDir = strings.TrimSpace(req.Settings.ScreenshotDir)
 	m.screenshotFmt = normalizeScreenshotFormat(req.Settings.ScreenshotFormat)
 	m.screenshotSub = req.Settings.ScreenshotIncludeSub
+	m.cachedMediaInfoAt = time.Time{}
+	m.cachedTracksAt = time.Time{}
+	m.cachedTracks = nil
+	m.cachedChaptersAt = time.Time{}
+	m.cachedChapters = nil
 	m.mu.Unlock()
 	m.ctxMu.Unlock()
 
@@ -517,6 +554,193 @@ func (m *Manager) Play(req PlayRequest) error {
 	}
 	go m.runEventLoop(api, ctx, surface, wid != 0, doneCh, req)
 	return nil
+}
+
+// tryReuseActiveInstance 在切集或自动连播时尝试复用活跃的 mpv_handle 与原生视频视图，
+// 避免销毁重建上下文与重新编译渲染管线；复用前会同步执行上一集的 OnFinished 确保进度落盘顺序严格不乱。
+func (m *Manager) tryReuseActiveInstance(
+	api *libmpvAPI,
+	req PlayRequest,
+	preset model.PlayerPreset,
+	videoOpts model.VideoQualityOptions,
+	subOpts model.SubtitleStyleOptions,
+) (bool, error) {
+	m.ctxMu.RLock()
+	m.mu.Lock()
+	ctx := m.activeCtx
+	canReuse := ctx != 0 &&
+		m.api != nil &&
+		m.api.libPath == api.libPath &&
+		(m.playing || m.transitioning) &&
+		m.activeWindowHandle == req.WindowHandle &&
+		m.activeCacheMode == req.Settings.CacheMode &&
+		m.activeAudioPassthrough == req.Settings.AudioPassthrough &&
+		m.activeDemuxerCacheMB == req.Settings.DemuxerCacheMB
+	if !canReuse {
+		m.mu.Unlock()
+		m.ctxMu.RUnlock()
+		return false, nil
+	}
+
+	// 若上一集尚未回调 OnFinished（手动切集场景），先在当前 ctx 上读取最终进度并标记接管，释放锁后同步回调
+	var prevFinish func(float64, float64, bool)
+	var prevPos, prevDur float64
+	if !m.activeReqFinished && m.playing {
+		m.activeReqFinished = true
+		prevFinish = m.activeReq.OnFinished
+		m.mu.Unlock()
+		prevPos = readFloatProp(api, ctx, "time-pos")
+		prevDur = readFloatProp(api, ctx, "duration")
+		m.ctxMu.RUnlock()
+	} else {
+		m.mu.Unlock()
+		m.ctxMu.RUnlock()
+	}
+
+	if prevFinish != nil {
+		prevFinish(prevPos, prevDur, false)
+	}
+	if !m.IsCurrent(req.Session) {
+		return true, context.Canceled
+	}
+
+	// 重新持有读锁确认同一实例仍在运行，更新可变属性后无缝 loadfile replace
+	m.ctxMu.RLock()
+	m.mu.Lock()
+	if m.session != req.Session {
+		m.mu.Unlock()
+		m.ctxMu.RUnlock()
+		return true, context.Canceled
+	}
+	if m.activeCtx != ctx || ctx == 0 {
+		// 回调期间旧实例已退出，回退走标准新建流程
+		m.mu.Unlock()
+		m.ctxMu.RUnlock()
+		return false, nil
+	}
+
+	prevVideoOpts := m.currentVideoOpts
+	prevSubOpts := m.currentSubOpts
+	m.mu.Unlock()
+
+	setProp := func(k, v string) {
+		_ = api.setPropertyString(ctx, k, v)
+	}
+	setProp("http-proxy", strings.TrimSpace(req.HTTPProxy))
+	if req.StartSec > 5 {
+		setProp("start", fmt.Sprintf("%.1f", req.StartSec))
+	} else {
+		setProp("start", "none")
+	}
+	if strings.HasPrefix(req.TargetURL, "http://") || strings.HasPrefix(req.TargetURL, "https://") {
+		setProp("force-seekable", "yes")
+		setProp("network-timeout", "30")
+		setProp("stream-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_delay_max=5")
+		setProp("cache-pause-initial", "no")
+		setProp("cache-pause-wait", "0.5")
+	}
+	if req.Settings.PreferAudioLang != "" {
+		setProp("alang", req.Settings.PreferAudioLang)
+	}
+	if req.Settings.PreferSubtitleLang != "" {
+		setProp("slang", req.Settings.PreferSubtitleLang)
+		setProp("sid", "auto")
+	} else {
+		setProp("sid", "no")
+	}
+	if len(req.Subtitles) > 0 {
+		setProp("sub-auto", "no")
+	} else {
+		setProp("sub-auto", "fuzzy")
+	}
+	setProp("secondary-sid", "no")
+	setProp("pause", "no")
+
+	// 若画质或字幕外观参数有变化，顺带同步至复用实例
+	if videoOpts != prevVideoOpts {
+		setProp("hwdec", resolveEffectiveHwdec(videoOpts.HwdecMode))
+		if videoOpts.Deband {
+			setProp("deband", "yes")
+		} else {
+			setProp("deband", "no")
+		}
+		shaders := ResolveAnime4KShaders(m.shaderDir, videoOpts.Anime4KMode)
+		if len(shaders) > 0 {
+			sep := ":"
+			if runtime.GOOS == "windows" {
+				sep = ";"
+			}
+			setProp("glsl-shaders", strings.Join(shaders, sep))
+		} else {
+			setProp("glsl-shaders", "")
+		}
+	}
+	if subOpts != prevSubOpts {
+		setProp("sub-scale", fmt.Sprintf("%.2f", subOpts.SubScale))
+		setProp("sub-pos", strconv.Itoa(subOpts.SubPos))
+		setProp("sub-ass-override", subOpts.SubASSOverride)
+	}
+
+	m.userPickedSub.Store(false)
+
+	// 先更新世代与元数据再发 loadfile，确保 runEventLoop 收到旧集 END_FILE 时能精确识别并忽略
+	m.mu.Lock()
+	if m.session != req.Session || m.activeCtx != ctx {
+		m.mu.Unlock()
+		m.ctxMu.RUnlock()
+		return true, context.Canceled
+	}
+	m.activeLoadGen++
+	m.activeReq = req
+	m.activeReqFinished = false
+	m.stoppedManually = false
+	m.playing = true
+	m.transitioning = false
+	m.currentTitle = req.Title
+	m.currentPreset = preset.ID
+	m.currentVideoOpts = videoOpts
+	m.currentSubOpts = subOpts
+	m.currentSourceID = req.SourceID
+	m.currentItemID = req.ItemID
+	m.currentEpisodeID = req.EpisodeID
+	m.danmakuLoaded = req.DanmakuCount > 0
+	m.danmakuVisible = req.DanmakuCount > 0
+	m.danmakuCount = req.DanmakuCount
+	m.danmakuVersion = req.DanmakuVersion
+	if req.DanmakuCount > 0 {
+		m.danmakuStatus = "loaded"
+	} else {
+		m.danmakuStatus = "idle"
+	}
+	m.currentMarkers = append([]model.EpisodeMarker(nil), req.Markers...)
+	m.secondarySubID = 0
+	m.seekStepSec = clampInt(req.Settings.SeekStepSec, 1, 60)
+	if m.seekStepSec <= 0 {
+		m.seekStepSec = 5
+	}
+	m.holdSpeed = clampFloat(req.Settings.HoldSpeed, 1.5, 4.0, 2.0)
+	m.screenshotDir = strings.TrimSpace(req.Settings.ScreenshotDir)
+	m.screenshotFmt = normalizeScreenshotFormat(req.Settings.ScreenshotFormat)
+	m.screenshotSub = req.Settings.ScreenshotIncludeSub
+	m.cachedMediaInfoAt = time.Time{}
+	m.cachedTracksAt = time.Time{}
+	m.cachedTracks = nil
+	m.cachedChaptersAt = time.Time{}
+	m.cachedChapters = nil
+	m.mu.Unlock()
+
+	code := api.commandString(ctx, fmt.Sprintf("loadfile %s replace", quoteMPV(req.TargetURL)))
+	m.ctxMu.RUnlock()
+	if code < 0 {
+		log.Printf("[AniKino][Player] 复用实例 loadfile 失败（错误码 %d），回退重建", code)
+		return false, nil
+	}
+
+	log.Printf("[AniKino][Player] 复用活跃 mpv 实例切集成功：title=%q source=%s", req.Title, req.SourceID)
+	if req.OnStarted != nil {
+		req.OnStarted()
+	}
+	return true, nil
 }
 
 // BeginWindowTransition 通知底层视频视图进入全屏/缩放过渡动画，短暂挂起 OpenGL 重绘以消除主线程争锁卡顿。
@@ -639,11 +863,26 @@ func (m *Manager) applyOptions(api *libmpvAPI, ctx uintptr, req PlayRequest, opt
 		setOpt("vo", "libmpv")
 	}
 	setOpt("hwdec", resolveEffectiveHwdec(opts.HwdecMode))
+	// 启用 idle=yes 以便自动连播/切集直接复用当前 mpv_handle，无需销毁重建渲染管线
+	setOpt("idle", "yes")
 	setOpt("keep-open", "no")
 	setOpt("osc", "no")
 	setOpt("osd-bar", "no")
 	setOpt("osd-level", "0")
 	setOpt("user-agent", model.UserAgent())
+	// 显式开启 GPU 着色器与 ICC 3D LUT 磁盘缓存，显著降低二次起播及开启 Anime4K/HDR 时的管线编译耗时
+	if m.cacheDir != "" {
+		shaderCacheDir := filepath.Join(m.cacheDir, "mpv-shaders")
+		if os.MkdirAll(shaderCacheDir, 0o700) == nil {
+			setOpt("gpu-shader-cache", "yes")
+			setOpt("gpu-shader-cache-dir", shaderCacheDir)
+		}
+		iccCacheDir := filepath.Join(m.cacheDir, "mpv-icc")
+		if os.MkdirAll(iccCacheDir, 0o700) == nil {
+			setOpt("icc-cache", "yes")
+			setOpt("icc-cache-dir", iccCacheDir)
+		}
+	}
 	if hp := strings.TrimSpace(req.HTTPProxy); hp != "" {
 		setOpt("http-proxy", hp)
 		log.Printf("[AniKino][Player] 已启用 libmpv HTTP 代理：%s", hp)
@@ -774,11 +1013,16 @@ func (m *Manager) applyOptions(api *libmpvAPI, ctx uintptr, req PlayRequest, opt
 	} else {
 		setOpt("cache-on-disk", "no")
 	}
-	// 远端流弱网/网盘断流自愈与强制可拖动
+	// 远端流弱网/网盘断流自愈、强制可拖动与首帧加速探测参数
 	if strings.HasPrefix(req.TargetURL, "http://") || strings.HasPrefix(req.TargetURL, "https://") {
 		setOpt("force-seekable", "yes")
 		setOpt("network-timeout", "30")
 		setOpt("stream-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_delay_max=5")
+		// 拿到可解码首帧立即起播，缩短远端大码率流封装探测与缓冲恢复门槛
+		setOpt("cache-pause-initial", "no")
+		setOpt("cache-pause-wait", "0.5")
+		setOpt("demuxer-lavf-probesize", "2097152")
+		setOpt("demuxer-lavf-analyzeduration", "1.5")
 	}
 
 	// 字幕字体、语言与外观参数
@@ -823,18 +1067,28 @@ func (m *Manager) applyOptions(api *libmpvAPI, ctx uintptr, req PlayRequest, opt
 func (m *Manager) runEventLoop(api *libmpvAPI, ctx uintptr, surface *embeddedSurface, useWID bool, doneCh chan struct{}, req PlayRequest) {
 	var lastPos, lastDur float64
 	naturalEnd := false
+
+	m.mu.Lock()
+	curGen := m.activeLoadGen
+	curReq := req
+	m.mu.Unlock()
+
 	defer func() {
 		// 1. 先摘除活动状态并独占 ctxMu，确保所有正在执行的 GetPlaybackState / Command 已全部退出
 		m.ctxMu.Lock()
 		m.mu.Lock()
 		manual := m.stoppedManually
+		alreadyFinished := m.activeReqFinished
+		m.activeReqFinished = true
 		if m.activeCtx == ctx {
 			m.activeCtx = 0
 			m.activeSurface = nil
 			m.playing = false
 			// 若即将自然播完自动连播下一集，在释放锁前直接置为过渡态，彻底消灭与前端轮询的竞态窗口
-			if !manual && naturalEnd && req.WillAutoPlayNext && m.session == req.Session {
+			if !manual && naturalEnd && curReq.WillAutoPlayNext && m.session == curReq.Session {
 				m.transitioning = true
+			} else {
+				m.transitioning = false
 			}
 			m.currentTitle = ""
 		}
@@ -853,8 +1107,8 @@ func (m *Manager) runEventLoop(api *libmpvAPI, ctx uintptr, surface *embeddedSur
 		if manual {
 			naturalEnd = false
 		}
-		if req.OnFinished != nil {
-			req.OnFinished(lastPos, lastDur, naturalEnd)
+		if !alreadyFinished && curReq.OnFinished != nil {
+			curReq.OnFinished(lastPos, lastDur, naturalEnd)
 		}
 		// 旧集的最终进度落盘后，才允许下一集写入同一作品的记录。
 		m.mu.Lock()
@@ -867,81 +1121,72 @@ func (m *Manager) runEventLoop(api *libmpvAPI, ctx uintptr, surface *embeddedSur
 
 	subsMounted := false
 	recheckedAfterRestart := false
+	var idleDeadline time.Time
+
+	syncActiveGen := func() bool {
+		m.mu.Lock()
+		latestGen := m.activeLoadGen
+		latestReq := m.activeReq
+		m.mu.Unlock()
+		if latestGen > curGen {
+			curGen = latestGen
+			curReq = latestReq
+			subsMounted = false
+			recheckedAfterRestart = false
+			lastPos = 0
+			lastDur = 0
+			naturalEnd = false
+			idleDeadline = time.Time{}
+			return true
+		}
+		return false
+	}
+
 	for {
-		ev := api.waitEvent(ctx, 1.0)
-		if ev == nil {
+		waitSec := 1.0
+		if !idleDeadline.IsZero() {
+			waitSec = 0.25
+		}
+		ev := api.waitEvent(ctx, waitSec)
+		// 检查是否已有新一集通过 tryReuseActiveInstance 接管当前实例
+		syncActiveGen()
+		if !idleDeadline.IsZero() && time.Now().After(idleDeadline) {
+			// 自动连播复用等待超时（例如下一集起播失败或被取消），正常销毁退出
+			return
+		}
+		if ev == nil || ev.EventID == mpvEventNone {
 			continue
 		}
-		if pos := readFloatProp(api, ctx, "time-pos"); pos > 0 {
-			lastPos = pos
-		}
-		if dur := readFloatProp(api, ctx, "duration"); dur > 0 {
-			lastDur = dur
-		}
-		if req.OnProgress != nil && lastPos > 0 {
-			req.OnProgress(lastPos, lastDur)
+		if idleDeadline.IsZero() {
+			if pos := readFloatProp(api, ctx, "time-pos"); pos > 0 {
+				lastPos = pos
+			}
+			if dur := readFloatProp(api, ctx, "duration"); dur > 0 {
+				lastDur = dur
+			}
+			if curReq.OnProgress != nil && lastPos > 0 {
+				curReq.OnProgress(lastPos, lastDur)
+			}
 		}
 		if ev.EventID == mpvEventFileLoaded && !subsMounted {
-			// 在文件加载完成后使用 auto 模式按路径/URL 去重挂载外挂字幕，避免重复加载或抢占已选主字幕
-			seenSubs := existingExternalSubtitleKeys(api, ctx)
-			for _, sub := range req.Subtitles {
-				subSrc := strings.TrimSpace(sub.FilePath)
-				if subSrc == "" {
-					subSrc = strings.TrimSpace(sub.URL)
-				}
-				if subSrc == "" {
-					continue
-				}
-				subKey := normalizeSubSourceKey(subSrc)
-				if _, exists := seenSubs[subKey]; exists {
-					continue
-				}
-				seenSubs[subKey] = struct{}{}
-				subTitle := strings.TrimSpace(sub.Title)
-				subLang := strings.TrimSpace(sub.Language)
-				switch {
-				case subTitle != "" && subLang != "":
-					_ = api.commandString(ctx, fmt.Sprintf("sub-add %s auto %s %s", quoteMPV(subSrc), quoteMPV(subTitle), quoteMPV(subLang)))
-				case subTitle != "":
-					_ = api.commandString(ctx, fmt.Sprintf("sub-add %s auto %s", quoteMPV(subSrc), quoteMPV(subTitle)))
-				case subLang != "":
-					_ = api.commandString(ctx, fmt.Sprintf("sub-add %s auto %s %s", quoteMPV(subSrc), quoteMPV(subLang), quoteMPV(subLang)))
-				default:
-					_ = api.commandString(ctx, fmt.Sprintf("sub-add %s auto", quoteMPV(subSrc)))
-				}
-			}
 			subsMounted = true
-			// 外挂字幕挂载完成后统一评估所有字幕轨（覆盖内封 default=yes 非首选字幕抢占的情况）
-			if req.Settings.PreferSubtitleLang != "" && !m.userPickedSub.Load() {
-				ensureSubtitleSelected(api, ctx, req.Settings.PreferSubtitleLang)
-				// 对远程外挂字幕追加一次延迟兜底复检，避免异步流加载稍慢导致漏选（不覆盖用户手动切轨）
-				if len(req.Subtitles) > 0 {
-					prefer := req.Settings.PreferSubtitleLang
-					go func() {
-						time.Sleep(650 * time.Millisecond)
-						if m.userPickedSub.Load() {
-							return
-						}
-						m.ctxMu.RLock()
-						defer m.ctxMu.RUnlock()
-						m.mu.Lock()
-						curAPI := m.api
-						curCtx := m.activeCtx
-						m.mu.Unlock()
-						if curAPI != nil && curCtx == ctx && !m.userPickedSub.Load() {
-							ensureSubtitleSelected(curAPI, curCtx, prefer)
-						}
-					}()
-				}
-			}
+			// 外挂字幕改为后台异步挂载，并按首选语言优先级排序，避免远端多条字幕并发下载抢占视频首帧带宽
+			subsCopy := append([]model.SubtitleTrack(nil), curReq.Subtitles...)
+			preferLang := curReq.Settings.PreferSubtitleLang
+			mountGen := curGen
+			go m.mountExternalSubtitlesAsync(api, ctx, mountGen, subsCopy, preferLang)
 		}
 		if ev.EventID == mpvEventPlaybackRestart && subsMounted && !recheckedAfterRestart {
 			recheckedAfterRestart = true
-			if req.Settings.PreferSubtitleLang != "" && !m.userPickedSub.Load() {
-				ensureSubtitleSelected(api, ctx, req.Settings.PreferSubtitleLang)
+			if curReq.Settings.PreferSubtitleLang != "" && !m.userPickedSub.Load() {
+				ensureSubtitleSelected(api, ctx, curReq.Settings.PreferSubtitleLang)
 			}
 		}
 		if ev.EventID == mpvEventEndFile {
+			// 若已有新一集接管当前实例，本次 END_FILE 属于被 loadfile replace 顶掉的旧文件，直接忽略继续服务新一集
+			if syncActiveGen() {
+				continue
+			}
 			// 通过 mpv_event_end_file.reason 精确判断是否为正常 EOF 结束，避免网络断线/异常中断误触发自动连播
 			if ev.Data != nil {
 				ef := (*mpvEndFileData)(ev.Data)
@@ -951,10 +1196,121 @@ func (m *Manager) runEventLoop(api *libmpvAPI, ctx uintptr, surface *embeddedSur
 					log.Printf("[AniKino][Player] 播放非正常结束：reason=%d err=%d pos=%.1f/%.1f", ef.Reason, ef.Error, lastPos, lastDur)
 				}
 			}
+
+			// 自动连播复用路径：保持 mpv_handle 存活 8 秒等待下一集接管，先落盘本集进度并触发连播回调
+			m.mu.Lock()
+			manual := m.stoppedManually
+			alreadyFinished := m.activeReqFinished
+			canHoldForAutoNext := !manual && naturalEnd && curReq.WillAutoPlayNext && m.session == curReq.Session && m.activeLoadGen == curGen
+			if canHoldForAutoNext {
+				m.activeReqFinished = true
+				m.playing = false
+				m.transitioning = true
+			}
+			m.mu.Unlock()
+
+			if canHoldForAutoNext {
+				if !alreadyFinished && curReq.OnFinished != nil {
+					curReq.OnFinished(lastPos, lastDur, true)
+				}
+				idleDeadline = time.Now().Add(8 * time.Second)
+				continue
+			}
 			return
 		}
 		if ev.EventID == mpvEventShutdown {
 			return
+		}
+	}
+}
+
+// mountExternalSubtitlesAsync 异步按首选语言优先级挂载外挂字幕，避免首帧出画前与视频流争抢网络带宽。
+func (m *Manager) mountExternalSubtitlesAsync(
+	api *libmpvAPI,
+	ctx uintptr,
+	gen uint64,
+	subs []model.SubtitleTrack,
+	preferLang string,
+) {
+	isStillCurrent := func() bool {
+		m.mu.Lock()
+		ok := m.activeCtx == ctx && m.activeLoadGen == gen
+		m.mu.Unlock()
+		return ok
+	}
+
+	if len(subs) > 1 && strings.TrimSpace(preferLang) != "" {
+		sort.SliceStable(subs, func(i, j int) bool {
+			si := scoreSubtitleTrack(mpvTrackItem{Title: subs[i].Title, Lang: subs[i].Language, External: true}, preferLang)
+			sj := scoreSubtitleTrack(mpvTrackItem{Title: subs[j].Title, Lang: subs[j].Language, External: true}, preferLang)
+			return si > sj
+		})
+	}
+
+	if len(subs) > 0 {
+		m.ctxMu.RLock()
+		if !isStillCurrent() {
+			m.ctxMu.RUnlock()
+			return
+		}
+		seenSubs := existingExternalSubtitleKeys(api, ctx)
+		m.ctxMu.RUnlock()
+
+		for _, sub := range subs {
+			if !isStillCurrent() {
+				return
+			}
+			subSrc := strings.TrimSpace(sub.FilePath)
+			if subSrc == "" {
+				subSrc = strings.TrimSpace(sub.URL)
+			}
+			if subSrc == "" {
+				continue
+			}
+			subKey := normalizeSubSourceKey(subSrc)
+			if _, exists := seenSubs[subKey]; exists {
+				continue
+			}
+			seenSubs[subKey] = struct{}{}
+			subTitle := strings.TrimSpace(sub.Title)
+			subLang := strings.TrimSpace(sub.Language)
+			var cmd string
+			switch {
+			case subTitle != "" && subLang != "":
+				cmd = fmt.Sprintf("sub-add %s auto %s %s", quoteMPV(subSrc), quoteMPV(subTitle), quoteMPV(subLang))
+			case subTitle != "":
+				cmd = fmt.Sprintf("sub-add %s auto %s", quoteMPV(subSrc), quoteMPV(subTitle))
+			case subLang != "":
+				cmd = fmt.Sprintf("sub-add %s auto %s %s", quoteMPV(subSrc), quoteMPV(subLang), quoteMPV(subLang))
+			default:
+				cmd = fmt.Sprintf("sub-add %s auto", quoteMPV(subSrc))
+			}
+			m.ctxMu.RLock()
+			if isStillCurrent() {
+				_ = api.commandString(ctx, cmd)
+			}
+			m.ctxMu.RUnlock()
+		}
+	}
+
+	// 外挂字幕挂载完成后统一评估所有字幕轨（覆盖内封 default=yes 非首选字幕抢占的情况）
+	if preferLang != "" && !m.userPickedSub.Load() {
+		m.ctxMu.RLock()
+		if isStillCurrent() && !m.userPickedSub.Load() {
+			ensureSubtitleSelected(api, ctx, preferLang)
+		}
+		m.ctxMu.RUnlock()
+		// 对远程外挂字幕追加一次延迟兜底复检，避免异步流加载稍慢导致漏选（不覆盖用户手动切轨）
+		if len(subs) > 0 {
+			time.Sleep(650 * time.Millisecond)
+			if m.userPickedSub.Load() {
+				return
+			}
+			m.ctxMu.RLock()
+			if isStillCurrent() && !m.userPickedSub.Load() {
+				ensureSubtitleSelected(api, ctx, preferLang)
+			}
+			m.ctxMu.RUnlock()
 		}
 	}
 }
@@ -970,9 +1326,11 @@ func (m *Manager) GetPlaybackState() model.PlayerPlaybackState {
 	api := m.api
 	ctx := m.activeCtx
 	curSession := m.session
+	curLoadGen := m.activeLoadGen
 	playingActive := m.playing && api != nil && ctx != 0
-	if m.stateCacheSession != curSession {
+	if m.stateCacheSession != curSession || m.stateCacheLoadGen != curLoadGen {
 		m.stateCacheSession = curSession
+		m.stateCacheLoadGen = curLoadGen
 		m.cachedMediaInfoAt = time.Time{}
 		m.cachedTracksAt = time.Time{}
 		m.cachedTracks = nil

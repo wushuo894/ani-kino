@@ -3,8 +3,11 @@ package player
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/wushuo894/ani-kino/internal/model"
 )
 
 // 验证手动切换、停止都能拦截迟到的自动连播，且不会加载真实动态库。
@@ -63,5 +66,88 @@ func TestFinishBeforeNextPlayback(t *testing.T) {
 	case <-done:
 	default:
 		t.Fatal("结束后未发送完成信号")
+	}
+}
+
+// 验证切集时复用活跃 mpv 实例：旧集 OnFinished 先于新集 OnStarted 执行，且不会销毁重建上下文。
+func TestReuseActiveInstanceOnSwitch(t *testing.T) {
+	var eventsOrder []string
+	var lastCmd string
+	var startProp string
+
+	api := &libmpvAPI{
+		libPath:           "/fake/libmpv.dylib",
+		getPropertyString: func(uintptr, string) *byte { return nil },
+		setPropertyString: func(_ uintptr, name, val string) int32 {
+			if name == "start" {
+				startProp = val
+			}
+			return 0
+		},
+		commandString: func(_ uintptr, cmd string) int32 {
+			lastCmd = cmd
+			return 0
+		},
+	}
+
+	cfg := model.DefaultSettings()
+	m := &Manager{
+		api:                    api,
+		activeCtx:              42,
+		activeLoadGen:          1,
+		playing:                true,
+		activeWindowHandle:     100,
+		activeCacheMode:        cfg.CacheMode,
+		activeAudioPassthrough: cfg.AudioPassthrough,
+		activeDemuxerCacheMB:   cfg.DemuxerCacheMB,
+		activeReq: PlayRequest{
+			EpisodeID: "ep-1",
+			OnFinished: func(pos, dur float64, natural bool) {
+				if natural {
+					t.Error("手动切集不应标记为自然播完")
+				}
+				eventsOrder = append(eventsOrder, "ep1-finished")
+			},
+		},
+	}
+
+	sess := m.BeginPlayback()
+	reused, err := m.tryReuseActiveInstance(
+		api,
+		PlayRequest{
+			Session:      sess,
+			Title:        "第 2 集",
+			SourceID:     "src-1",
+			ItemID:       "item-1",
+			EpisodeID:    "ep-2",
+			TargetURL:    "http://127.0.0.1/ep2.mkv",
+			WindowHandle: 100,
+			StartSec:     0,
+			Settings:     cfg,
+			OnStarted: func() {
+				eventsOrder = append(eventsOrder, "ep2-started")
+			},
+		},
+		ResolvePreset("original"),
+		model.VideoQualityOptions{},
+		model.SubtitleStyleOptions{},
+	)
+	if err != nil {
+		t.Fatalf("复用切集失败：%v", err)
+	}
+	if !reused {
+		t.Fatal("预期命中活跃实例复用，但回退了新建流程")
+	}
+	if len(eventsOrder) != 2 || eventsOrder[0] != "ep1-finished" || eventsOrder[1] != "ep2-started" {
+		t.Fatalf("切集回调顺序异常：%v", eventsOrder)
+	}
+	if startProp != "none" {
+		t.Fatalf("新集未重置 start 属性：%q", startProp)
+	}
+	if !strings.Contains(lastCmd, "loadfile") || !strings.Contains(lastCmd, "ep2.mkv") {
+		t.Fatalf("未发送预期的 loadfile replace 命令：%q", lastCmd)
+	}
+	if m.activeLoadGen != 2 || m.currentEpisodeID != "ep-2" {
+		t.Fatalf("复用后世代或元数据未更新：gen=%d ep=%q", m.activeLoadGen, m.currentEpisodeID)
 	}
 }

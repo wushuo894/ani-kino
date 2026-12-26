@@ -268,6 +268,18 @@ func InitWindowLifecycle(a *App, w *mygo.Window) {
 	if cfg, err := a.GetSettings(); err == nil && cfg.EnableTray {
 		a.syncTray(true)
 	}
+	// 首页首屏渲染完毕后在后台静默预加载 libmpv 动态库，消除首次点击播放时的 dlopen 耗时
+	go func() {
+		time.Sleep(1500 * time.Millisecond)
+		if a.forceQuitting.Load() || a.player == nil || a.store == nil {
+			return
+		}
+		customPath := ""
+		if cfg, err := a.store.GetSettings(); err == nil {
+			customPath = cfg.LibmpvPath
+		}
+		a.player.Preload(customPath)
+	}()
 }
 
 // HandleBeforeQuit 处理应用退出前确认逻辑（系统关机强制放行，后台刮削中弹出确认）。
