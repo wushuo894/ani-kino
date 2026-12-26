@@ -328,12 +328,53 @@ func (m *Manager) Delete(taskID string, deleteFile bool) error {
 	}
 	if deleteFile && savePath != "" {
 		if err := os.Remove(savePath); err == nil || os.IsNotExist(err) {
+			removeCompanionSubtitles(savePath)
 			cleanupEmptyParentDirs(filepath.Dir(savePath), rootDir)
 		}
 	}
 	m.emit(ev)
 	m.schedule()
 	return nil
+}
+
+var companionSubtitleExts = map[string]bool{
+	".srt":    true,
+	".ass":    true,
+	".ssa":    true,
+	".vtt":    true,
+	".sub":    true,
+	".idx":    true,
+	".lrc":    true,
+	".sup":    true,
+	".subrip": true,
+	".webvtt": true,
+}
+
+// removeCompanionSubtitles 删除与视频文件同目录、同文件名前缀的配套外挂字幕文件。
+func removeCompanionSubtitles(videoSavePath string) {
+	dir := filepath.Dir(videoSavePath)
+	fileName := filepath.Base(videoSavePath)
+	baseNoExt := strings.TrimSuffix(fileName, filepath.Ext(fileName))
+	if dir == "" || baseNoExt == "" {
+		return
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	prefix := baseNoExt + "."
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		if name == fileName || !strings.HasPrefix(name, prefix) {
+			continue
+		}
+		if companionSubtitleExts[strings.ToLower(filepath.Ext(name))] {
+			_ = os.Remove(filepath.Join(dir, name))
+		}
+	}
 }
 
 // cleanupEmptyParentDirs 从 dir 开始向上逐级删除空文件夹，最多清理到 rootDir 之下（绝不删除 rootDir 本身或越出 rootDir）。
@@ -793,10 +834,7 @@ func (m *Manager) downloadSubtitles(ctx context.Context, httpClient *http.Client
 		if strings.TrimSpace(sub.URL) == "" {
 			continue
 		}
-		ext := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(sub.Format)), ".")
-		if ext == "" || len(ext) > 6 {
-			ext = "srt"
-		}
+		ext := normalizeSubtitleFileExt(sub.Format)
 		lang := SanitizeSegment(sub.Language)
 		if lang == "" {
 			lang = "sub"
@@ -822,6 +860,8 @@ func (m *Manager) downloadSubtitles(ctx context.Context, httpClient *http.Client
 			if tok != "" {
 				req.Header.Set("X-Emby-Token", tok)
 			}
+		} else if src.Type == model.SourcePlex && src.Token != "" {
+			req.Header.Set("X-Plex-Token", src.Token)
 		}
 		resp, err := httpClient.Do(req)
 		if err != nil {
@@ -834,5 +874,23 @@ func (m *Manager) downloadSubtitles(ctx context.Context, httpClient *http.Client
 			}
 		}
 		_ = resp.Body.Close()
+	}
+}
+
+// normalizeSubtitleFileExt 将服务端返回的字幕编码名规范化为播放器可识别的标准文件后缀。
+func normalizeSubtitleFileExt(format string) string {
+	ext := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(format)), ".")
+	switch ext {
+	case "", "subrip", "srt", "mov_text", "tx3g":
+		return "srt"
+	case "webvtt", "vtt":
+		return "vtt"
+	case "ass", "ssa", "sub", "idx", "lrc", "sup":
+		return ext
+	default:
+		if len(ext) > 6 {
+			return "srt"
+		}
+		return ext
 	}
 }

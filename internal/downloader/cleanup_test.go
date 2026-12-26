@@ -62,3 +62,44 @@ func TestCleanupEmptyParentDirs(t *testing.T) {
 		t.Fatalf("期望下载根目录外的空目录不被删除: %v", err)
 	}
 }
+
+func TestRemoveCompanionSubtitlesAndCleanup(t *testing.T) {
+	root := t.TempDir()
+	seasonDir := filepath.Join(root, "Z", "葬送的芙莉莲 (2023)", "Season 01")
+	if err := os.MkdirAll(seasonDir, 0o755); err != nil {
+		t.Fatalf("创建测试目录失败: %v", err)
+	}
+
+	ep1 := filepath.Join(seasonDir, "Frieren.S01E01.mkv")
+	ep1Sub1 := filepath.Join(seasonDir, "Frieren.S01E01.zh.ass")
+	ep1Sub2 := filepath.Join(seasonDir, "Frieren.S01E01.en.srt")
+	ep10Sub := filepath.Join(seasonDir, "Frieren.S01E010.zh.ass")
+
+	for _, p := range []string{ep1, ep1Sub1, ep1Sub2, ep10Sub} {
+		if err := os.WriteFile(p, []byte("data"), 0o644); err != nil {
+			t.Fatalf("写入测试文件失败: %v", err)
+		}
+	}
+
+	_ = os.Remove(ep1)
+	removeCompanionSubtitles(ep1)
+
+	for _, gone := range []string{ep1Sub1, ep1Sub2} {
+		if _, err := os.Stat(gone); !os.IsNotExist(err) {
+			t.Fatalf("期望配套字幕 %s 已被联动删除", gone)
+		}
+	}
+	if _, err := os.Stat(ep10Sub); err != nil {
+		t.Fatalf("期望非同前缀的字幕 %s 不被误删: %v", ep10Sub, err)
+	}
+
+	// 删除最后一个文件后，空目录应一路清理到 root 之下
+	_ = os.Remove(ep10Sub)
+	cleanupEmptyParentDirs(seasonDir, root)
+	if _, err := os.Stat(filepath.Join(root, "Z")); !os.IsNotExist(err) {
+		t.Fatalf("期望外挂字幕清空后祖先空目录 Z 已被清理")
+	}
+	if _, err := os.Stat(root); err != nil {
+		t.Fatalf("期望下载根目录 root 保持完好: %v", err)
+	}
+}
