@@ -635,15 +635,25 @@ export interface RemoteDirEntry {
   path: string;
 }
 
-/** ScanProgress 本地扫描进度快照。 */
+/** ScanProgress 本地/远程文件系统扫描与刮削进度快照。 */
 export interface ScanProgress {
   sourceId: string;
+  sourceName: string;
+  sourceType: string;
   running: boolean;
+  /** scanning | scraping | saving | done | canceled | error */
+  stage: string;
   scanned: number;
   items: number;
   episodes: number;
+  done: number;
+  total: number;
+  /** 0..100，未知精确进度时为 -1 */
+  percent: number;
+  currentTitle: string;
   message: string;
   lastError: string;
+  updatedAt: number;
 }
 
 /** ScheduleDay 追番时间表按星期分组的一天数据（0=周日 ~ 6=周六）。 */
@@ -783,6 +793,8 @@ export const App = {
   browseWebDAVDirs: bind<[MediaSource, string], RemoteDirEntry[]>("App.BrowseWebDAVDirs", (src: MediaSource, dirPath: string) => [src, dirPath]),
   /** CancelAppUpdate 取消正在进行的应用更新下载。 */
   cancelAppUpdate: bind<[], void>("App.CancelAppUpdate", () => []),
+  /** CancelLocalScan 手动中止指定播放源正在执行的扫描或刮削任务（已刮削结果仍会安全保存）。 */
+  cancelLocalScan: bind<[string], void>("App.CancelLocalScan", (sourceID: string) => [sourceID]),
   /** CancelPlayerDownload 取消下载任务。 */
   cancelPlayerDownload: bind<[], void>("App.CancelPlayerDownload", () => []),
   /** CheckForUpdates 使用 mygo.Updater 检查新版本；若当前为未签名开发构建，自动回退查询 GitHub Releases。 */
@@ -865,6 +877,8 @@ export const App = {
   listHomeShelves: bind<[string], MediaShelf[]>("App.ListHomeShelves", (sourceID: string) => [sourceID]),
   /** ListItems 返回指定播放源（为空时聚合全部播放源）的媒体列表。 */
   listItems: bind<[string], MediaItem[]>("App.ListItems", (sourceID: string) => [sourceID]),
+  /** ListScanProgresses 返回所有正在进行或最近结束的扫描/刮削进度快照（按更新时间倒序）。 */
+  listScanProgresses: bind<[], ScanProgress[]>("App.ListScanProgresses", () => []),
   /** ListShelfItems 按具体媒体库（shelfID）拉取该库全部作品。 */
   listShelfItems: bind<[string, string], MediaItem[]>("App.ListShelfItems", (sourceID: string, shelfID: string) => [sourceID, shelfID]),
   /** ListSources 返回全部播放源并附加当前扫描状态。 */
@@ -1022,4 +1036,6 @@ export const App = {
 export const events = {
   /** deepLinkEvent 向前端广播 anikino:// 自定义协议唤起事件。 */
   deeplink: event<DeepLinkAction>("deeplink"),
+  /** scanProgressEvent 向前端实时推送全页面可见的扫描与刮削进度。 */
+  scanProgress: event<ScanProgress>("scanProgress"),
 } as const;

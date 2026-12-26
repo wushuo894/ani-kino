@@ -518,15 +518,23 @@ type PlayerAssetGuide struct {
 	FontAcceptHint    string `json:"fontAcceptHint"`
 }
 
-// ScanProgress 本地扫描进度快照。
+// ScanProgress 本地/远程文件系统扫描与刮削进度快照。
 type ScanProgress struct {
-	SourceID  string `json:"sourceId"`
-	Running   bool   `json:"running"`
-	Scanned   int    `json:"scanned"`
-	Items     int    `json:"items"`
-	Episodes  int    `json:"episodes"`
-	Message   string `json:"message"`
-	LastError string `json:"lastError"`
+	SourceID     string  `json:"sourceId"`
+	SourceName   string  `json:"sourceName"`
+	SourceType   string  `json:"sourceType"`
+	Running      bool    `json:"running"`
+	Stage        string  `json:"stage"` // scanning | scraping | saving | done | canceled | error
+	Scanned      int     `json:"scanned"`
+	Items        int     `json:"items"`
+	Episodes     int     `json:"episodes"`
+	Done         int     `json:"done"`
+	Total        int     `json:"total"`
+	Percent      float64 `json:"percent"` // 0..100，未知精确进度时为 -1
+	CurrentTitle string  `json:"currentTitle"`
+	Message      string  `json:"message"`
+	LastError    string  `json:"lastError"`
+	UpdatedAt    int64   `json:"updatedAt"`
 }
 
 // ForceScrapeOptions 控制本地媒体库/单部作品强制重新刮削的细粒度覆盖行为。

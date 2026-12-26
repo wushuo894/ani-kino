@@ -12,7 +12,8 @@ import {
   SettingsOutline,
   TimeOutline,
 } from '@vicons/ionicons5'
-import type { MediaSource, PlayerRuntimeStatus } from '../mygo'
+import type { MediaSource, PlayerRuntimeStatus, ScanProgress } from '../mygo'
+import GlobalScanCapsule from './GlobalScanCapsule.vue'
 import SourceSwitcherCapsule from './SourceSwitcherCapsule.vue'
 import WinControlsCapsule from './WinControlsCapsule.vue'
 
@@ -35,6 +36,7 @@ const props = defineProps<{
   searchKeyword: string
   playerStatus: PlayerRuntimeStatus | null
   refreshing?: boolean
+  scanTasks?: ScanProgress[]
 }>()
 
 const emit = defineEmits<{
@@ -46,6 +48,8 @@ const emit = defineEmits<{
   'submit-search': []
   'back-detail': []
   refresh: []
+  'cancel-scan': [sourceId: string]
+  'clear-finished-scans': []
 }>()
 
 const searchOpen = ref(false)
@@ -192,8 +196,15 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
       </nav>
     </div>
 
-    <!-- 右侧圆形工具胶囊组：媒体库态仅留搜索，全局态保留搜索/刷新/设置 -->
+    <!-- 右侧圆形工具胶囊组：全页面可见刮削进度胶囊 + 搜索/刷新/设置 -->
     <div class="nav-right">
+      <GlobalScanCapsule
+        :tasks="scanTasks || []"
+        :is-dark="isDark"
+        @cancel="(id) => emit('cancel-scan', id)"
+        @clear-finished="emit('clear-finished-scans')"
+      />
+
       <div v-if="searchOpen || searchKeyword" class="glass-capsule inline-search">
         <NIcon :size="14" class="inline-search-icon"><SearchOutline /></NIcon>
         <input

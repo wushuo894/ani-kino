@@ -101,6 +101,8 @@ type App struct {
 
 	scanMu       sync.Mutex
 	scanProgress map[string]model.ScanProgress
+	scanCancels  map[string]context.CancelFunc
+	scanEmitAt   map[string]time.Time
 	countMu      sync.RWMutex
 	remoteCounts map[string]int
 }
@@ -200,6 +202,8 @@ func newApp() (*App, error) {
 		anirss:       aniCli,
 		bangumi:      bangumi.NewClient(),
 		scanProgress: make(map[string]model.ScanProgress),
+		scanCancels:  make(map[string]context.CancelFunc),
+		scanEmitAt:   make(map[string]time.Time),
 		remoteCounts: make(map[string]int),
 	}, nil
 }
@@ -915,18 +919,52 @@ func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptio
 		a.scanMu.Unlock()
 		return errors.New("该播放源正在扫描中")
 	}
-	initMsg := "正在准备扫描本地目录..."
+	initMsg := "正在准备扫描目录..."
 	if forceOpts != nil {
 		initMsg = "正在准备强制重新刮削..."
 	}
-	a.scanProgress[sourceID] = model.ScanProgress{
-		SourceID: sourceID,
-		Running:  true,
-		Message:  initMsg,
+	scanCtx, scanCancel := context.WithCancel(context.Background())
+	if a.scanCancels == nil {
+		a.scanCancels = make(map[string]context.CancelFunc)
 	}
+	a.scanCancels[sourceID] = scanCancel
 	a.scanMu.Unlock()
 
+	makeProg := func(stage string, running bool, scanned, items, episodes, done, total int, curTitle, msg, lastErr string) model.ScanProgress {
+		pct := -1.0
+		if total > 0 {
+			pct = math.Min(100, math.Max(0, float64(done)*100.0/float64(total)))
+		} else if stage == "done" {
+			pct = 100
+		}
+		return model.ScanProgress{
+			SourceID:     sourceID,
+			SourceName:   src.Name,
+			SourceType:   src.Type,
+			Running:      running,
+			Stage:        stage,
+			Scanned:      scanned,
+			Items:        items,
+			Episodes:     episodes,
+			Done:         done,
+			Total:        total,
+			Percent:      pct,
+			CurrentTitle: curTitle,
+			Message:      msg,
+			LastError:    lastErr,
+			UpdatedAt:    time.Now().UnixMilli(),
+		}
+	}
+	a.publishScanProgress(makeProg("scanning", true, 0, 0, 0, 0, 0, "", initMsg, ""), true)
+
 	go func() {
+		defer func() {
+			scanCancel()
+			a.scanMu.Lock()
+			delete(a.scanCancels, sourceID)
+			a.scanMu.Unlock()
+		}()
+
 		cfg, _ := a.store.GetSettings()
 		tmdbKey := strings.TrimSpace(cfg.TMDBAPIKey)
 		enableScrape := (cfg.EnableLocalScrape || forceOpts != nil) && tmdbKey != ""
@@ -945,9 +983,7 @@ func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptio
 			existingEpsByID[it.ID], readErr = a.store.ListLocalEpisodes(it.ID)
 		}
 		if readErr != nil {
-			a.scanMu.Lock()
-			a.scanProgress[sourceID] = model.ScanProgress{SourceID: sourceID, LastError: readErr.Error(), Message: "无法读取旧索引"}
-			a.scanMu.Unlock()
+			a.publishScanProgress(makeProg("error", false, 0, 0, 0, 0, 0, "", "无法读取旧索引", readErr.Error()), true)
 			return
 		}
 
@@ -956,16 +992,7 @@ func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptio
 			scanErr error
 		)
 		progressCb := func(scanned, items, episodes int, msg string) {
-			a.scanMu.Lock()
-			a.scanProgress[sourceID] = model.ScanProgress{
-				SourceID: sourceID,
-				Running:  true,
-				Scanned:  scanned,
-				Items:    items,
-				Episodes: episodes,
-				Message:  msg,
-			}
-			a.scanMu.Unlock()
+			a.publishScanProgress(makeProg("scanning", true, scanned, items, episodes, 0, 0, "", msg, ""), false)
 		}
 		switch src.Type {
 		case model.SourceWebDAV:
@@ -977,7 +1004,7 @@ func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptio
 				if len(roots) == 0 {
 					roots = []string{"/"}
 				}
-				res, scanErr = local.ScanFSWithOptions(context.Background(), dav, sourceID, model.SourceWebDAV, roots, local.ScanOptions{
+				res, scanErr = local.ScanFSWithOptions(scanCtx, dav, sourceID, model.SourceWebDAV, roots, local.ScanOptions{
 					IncludeUnscraped: enableScrape,
 				}, progressCb)
 			}
@@ -990,7 +1017,7 @@ func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptio
 				if len(roots) == 0 {
 					roots = []string{"/"}
 				}
-				res, scanErr = local.ScanFSWithOptions(context.Background(), smbFS, sourceID, model.SourceSMB, roots, local.ScanOptions{
+				res, scanErr = local.ScanFSWithOptions(scanCtx, smbFS, sourceID, model.SourceSMB, roots, local.ScanOptions{
 					IncludeUnscraped: enableScrape,
 				}, progressCb)
 				_ = smbFS.Close()
@@ -1004,7 +1031,7 @@ func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptio
 				if len(roots) == 0 {
 					roots = []string{"/"}
 				}
-				res, scanErr = local.ScanFSWithOptions(context.Background(), nfsFS, sourceID, model.SourceNFS, roots, local.ScanOptions{
+				res, scanErr = local.ScanFSWithOptions(scanCtx, nfsFS, sourceID, model.SourceNFS, roots, local.ScanOptions{
 					IncludeUnscraped: enableScrape,
 				}, progressCb)
 				_ = nfsFS.Close()
@@ -1015,19 +1042,17 @@ func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptio
 			}, progressCb)
 		}
 
+		if scanCtx.Err() != nil {
+			a.publishScanProgress(makeProg("canceled", false, 0, 0, 0, 0, 0, "", "已手动停止扫描", ""), true)
+			return
+		}
+
 		// 部分挂载点掉线时，其他根目录仍可能扫描到有效作品。
 		if scanErr == nil && len(src.LocalPaths) > 1 {
 			scanErr = a.checkScannedRoots(sourceID, src.LocalPaths, res.Items)
 		}
 		if scanErr != nil {
-			a.scanMu.Lock()
-			a.scanProgress[sourceID] = model.ScanProgress{
-				SourceID:  sourceID,
-				Running:   false,
-				LastError: scanErr.Error(),
-				Message:   "扫描失败",
-			}
-			a.scanMu.Unlock()
+			a.publishScanProgress(makeProg("error", false, 0, 0, 0, 0, 0, "", "扫描失败", scanErr.Error()), true)
 			return
 		}
 
@@ -1192,26 +1217,38 @@ func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptio
 						rateDesc = fmt.Sprintf(" · 流控 %dms", src.ScrapeDelayMs)
 					}
 				}
-				a.scanMu.Lock()
-				a.scanProgress[sourceID] = model.ScanProgress{
-					SourceID: sourceID,
-					Running:  true,
-					Scanned:  res.Scanned,
-					Items:    len(res.Items),
-					Message:  fmt.Sprintf("正在并行刮削 %d 部作品（%d 线程%s）...", len(tasks), threads, rateDesc),
-				}
-				a.scanMu.Unlock()
+				a.publishScanProgress(
+					makeProg(
+						"scraping",
+						true,
+						res.Scanned,
+						len(res.Items),
+						0,
+						0,
+						len(tasks),
+						"",
+						fmt.Sprintf("正在并行刮削 %d 部作品（%d 线程%s）...", len(tasks), threads, rateDesc),
+						"",
+					),
+					true,
+				)
 
-				outcomes := eng.ScrapeBatch(context.Background(), tasks, threads, func(done, total int, title string) {
-					a.scanMu.Lock()
-					a.scanProgress[sourceID] = model.ScanProgress{
-						SourceID: sourceID,
-						Running:  true,
-						Scanned:  res.Scanned,
-						Items:    len(res.Items),
-						Message:  fmt.Sprintf("正在刮削 (%d/%d)：%s", done, total, title),
-					}
-					a.scanMu.Unlock()
+				outcomes := eng.ScrapeBatch(scanCtx, tasks, threads, func(done, total int, title string) {
+					a.publishScanProgress(
+						makeProg(
+							"scraping",
+							true,
+							res.Scanned,
+							len(res.Items),
+							0,
+							done,
+							total,
+							title,
+							fmt.Sprintf("正在刮削 (%d/%d)：%s", done, total, title),
+							"",
+						),
+						done == total,
+					)
 				})
 				for k, out := range outcomes {
 					idx := taskItemIdx[k]
@@ -1242,20 +1279,20 @@ func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptio
 			}
 		}
 
-		a.scanMu.Lock()
-		defer a.scanMu.Unlock()
-		if saveErr := a.store.ReplaceLocalLibrary(sourceID, res.Items, res.Episodes); saveErr != nil {
-			a.scanProgress[sourceID] = model.ScanProgress{
-				SourceID:  sourceID,
-				Running:   false,
-				LastError: saveErr.Error(),
-				Message:   "保存媒体索引失败",
-			}
-			return
-		}
 		epCount := 0
 		for _, eps := range res.Episodes {
 			epCount += len(eps)
+		}
+		a.publishScanProgress(makeProg("saving", true, res.Scanned, len(res.Items), epCount, len(res.Items), len(res.Items), "", "正在保存媒体库索引...", ""), true)
+
+		if saveErr := a.store.ReplaceLocalLibrary(sourceID, res.Items, res.Episodes); saveErr != nil {
+			a.publishScanProgress(makeProg("error", false, res.Scanned, len(res.Items), epCount, 0, 0, "", "保存媒体索引失败", saveErr.Error()), true)
+			return
+		}
+		if scanCtx.Err() != nil {
+			msg := fmt.Sprintf("已停止刮削，已保存 %d 部作品（本次新刮削 %d 部）", len(res.Items), scrapedMatched)
+			a.publishScanProgress(makeProg("canceled", false, res.Scanned, len(res.Items), epCount, scrapedMatched, len(res.Items), "", msg, ""), true)
+			return
 		}
 		msg := fmt.Sprintf("扫描完成，共入库 %d 部作品 / %d 集", len(res.Items), epCount)
 		if scrapedMatched > 0 {
@@ -1264,15 +1301,66 @@ func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptio
 		if scrapeFailures > 0 {
 			msg += fmt.Sprintf("，%d 部刮削或写入失败", scrapeFailures)
 		}
-		a.scanProgress[sourceID] = model.ScanProgress{
-			SourceID: sourceID,
-			Running:  false,
-			Scanned:  res.Scanned,
-			Items:    len(res.Items),
-			Episodes: epCount,
-			Message:  msg,
-		}
+		a.publishScanProgress(makeProg("done", false, res.Scanned, len(res.Items), epCount, len(res.Items), len(res.Items), "", msg, ""), true)
 	}()
+	return nil
+}
+
+// publishScanProgress 更新内存中的扫描进度并向前端实时广播（运行中做 100ms 节流，阶段切换或终态立即推送）。
+func (a *App) publishScanProgress(prog model.ScanProgress, forceEmit bool) {
+	a.scanMu.Lock()
+	if a.scanProgress == nil {
+		a.scanProgress = make(map[string]model.ScanProgress)
+	}
+	if a.scanEmitAt == nil {
+		a.scanEmitAt = make(map[string]time.Time)
+	}
+	prev := a.scanProgress[prog.SourceID]
+	a.scanProgress[prog.SourceID] = prog
+	now := time.Now()
+	shouldEmit := forceEmit || !prog.Running || prev.Stage != prog.Stage || now.Sub(a.scanEmitAt[prog.SourceID]) >= 100*time.Millisecond
+	if shouldEmit {
+		a.scanEmitAt[prog.SourceID] = now
+	}
+	a.scanMu.Unlock()
+
+	if !shouldEmit {
+		return
+	}
+	a.winMu.RLock()
+	w := a.mainWin
+	a.winMu.RUnlock()
+	if w != nil && !w.IsDestroyed() {
+		_ = scanProgressEvent.Emit(w, prog)
+	}
+}
+
+// ListScanProgresses 返回所有正在进行或最近结束的扫描/刮削进度快照（按更新时间倒序）。
+func (a *App) ListScanProgresses() []model.ScanProgress {
+	a.scanMu.Lock()
+	out := make([]model.ScanProgress, 0, len(a.scanProgress))
+	for _, p := range a.scanProgress {
+		out = append(out, p)
+	}
+	a.scanMu.Unlock()
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Running != out[j].Running {
+			return out[i].Running
+		}
+		return out[i].UpdatedAt > out[j].UpdatedAt
+	})
+	return out
+}
+
+// CancelLocalScan 手动中止指定播放源正在执行的扫描或刮削任务（已刮削结果仍会安全保存）。
+func (a *App) CancelLocalScan(sourceID string) error {
+	a.scanMu.Lock()
+	cancel, ok := a.scanCancels[sourceID]
+	a.scanMu.Unlock()
+	if !ok || cancel == nil {
+		return errors.New("当前没有可停止的扫描任务")
+	}
+	cancel()
 	return nil
 }
 

@@ -27,6 +27,7 @@ import {
   type MediaSource,
   type PlayerPreset,
   type PlayerRuntimeStatus,
+  type ScanProgress,
   type ScheduleDay,
 } from './mygo'
 
@@ -973,6 +974,43 @@ async function handleDeepLinkAction(act: DeepLinkAction | null) {
 }
 
 let stopDeepLinkListener: (() => void) | null = null
+let stopScanProgressListener: (() => void) | null = null
+const scanTasks = ref<ScanProgress[]>([])
+
+function upsertScanTask(prog: ScanProgress) {
+  if (!prog?.sourceId) return
+  const idx = scanTasks.value.findIndex((t) => t.sourceId === prog.sourceId)
+  const wasRunning = idx >= 0 ? scanTasks.value[idx].running : false
+  if (idx >= 0) {
+    scanTasks.value.splice(idx, 1, prog)
+  } else {
+    scanTasks.value.unshift(prog)
+  }
+  scanTasks.value.sort((a, b) => {
+    if (a.running !== b.running) return a.running ? -1 : 1
+    return (b.updatedAt || 0) - (a.updatedAt || 0)
+  })
+  // 扫描/刮削结束时自动静默刷新媒体库数据与当前二级媒体库
+  if (wasRunning && !prog.running && prog.stage !== 'error') {
+    clearAllHomeCache()
+    void refreshSources().then(() => refreshItems())
+    if (activeShelf.value && activeShelf.value.sourceId === prog.sourceId) {
+      void handleOpenShelf(activeShelf.value, true)
+    }
+  }
+}
+
+async function handleCancelScan(sourceId: string) {
+  try {
+    await Backend.cancelLocalScan(sourceId)
+  } catch {
+    // 忽略已结束任务
+  }
+}
+
+function handleClearFinishedScans() {
+  scanTasks.value = scanTasks.value.filter((t) => t.running)
+}
 
 if (customControlsImmersive) {
   useEventListener(window, 'resize', syncWinMaximizedState)
@@ -989,6 +1027,16 @@ onMounted(async () => {
   stopDeepLinkListener = events.deeplink.on((act) => {
     void handleDeepLinkAction(act)
   })
+  stopScanProgressListener = events.scanProgress.on((prog) => {
+    upsertScanTask(prog)
+  })
+  Backend.listScanProgresses()
+    .then((list) => {
+      if (Array.isArray(list) && list.length > 0) {
+        scanTasks.value = list
+      }
+    })
+    .catch(() => {})
   await bootstrap()
   // 消费冷启动期间到达的 anikino:// 协议唤起请求
   try {
@@ -1009,6 +1057,10 @@ onBeforeUnmount(() => {
   if (stopDeepLinkListener) {
     stopDeepLinkListener()
     stopDeepLinkListener = null
+  }
+  if (stopScanProgressListener) {
+    stopScanProgressListener()
+    stopScanProgressListener = null
   }
 })
 </script>
@@ -1072,6 +1124,7 @@ onBeforeUnmount(() => {
             :search-keyword="searchKeyword"
             :player-status="playerStatus"
             :refreshing="isRefreshing"
+            :scan-tasks="scanTasks"
             @select-tab="handleSelectTab"
             @select-source="handleSelectSource"
             @update:shelf-sub-tab="(t) => (shelfSubTab = t)"
@@ -1080,6 +1133,8 @@ onBeforeUnmount(() => {
             @submit-search="handleSearchSubmit"
             @back-detail="handleGoBack"
             @refresh="handleTopRefresh"
+            @cancel-scan="handleCancelScan"
+            @clear-finished-scans="handleClearFinishedScans"
           />
 
           <main class="app-main">

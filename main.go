@@ -18,6 +18,9 @@ var appIconPNG []byte
 // deepLinkEvent 向前端广播 anikino:// 自定义协议唤起事件。
 var deepLinkEvent = mygo.NewEvent[model.DeepLinkAction]("deeplink")
 
+// scanProgressEvent 向前端实时推送全页面可见的扫描与刮削进度。
+var scanProgressEvent = mygo.NewEvent[model.ScanProgress]("scanProgress")
+
 func main() {
 	// 支持 `go tool mygo generate` 自动生成前端 src/mygo.ts 强类型绑定。
 	if os.Getenv("MYGO_GENERATE") != "" {
