@@ -44,11 +44,13 @@ import { useAccent, ACCENT_PRESETS } from '../composables/useAccent'
 import HomeShelfSortModal from '../components/HomeShelfSortModal.vue'
 import MyMediaCoverCard from '../components/MyMediaCoverCard.vue'
 import PlayerAssetGuideModal from '../components/PlayerAssetGuideModal.vue'
+import SettingsAboutPane from '../components/settings/SettingsAboutPane.vue'
+import SettingsDanmakuPane from '../components/settings/SettingsDanmakuPane.vue'
+import SettingsScraperPane from '../components/settings/SettingsScraperPane.vue'
 import WebDAVSyncModal from '../components/WebDAVSyncModal.vue'
 import {
   App,
   type AppSettings,
-  type DanmakuAPISource,
   type ImageCacheStats,
   type MediaShelf,
   type MediaSource,
@@ -56,7 +58,6 @@ import {
   type PlayerRuntimeStatus,
   type URLSchemeStatus,
 } from '../mygo'
-import { formatFileSize } from '../utils/externalPlayer'
 
 type SettingGroup = 'appearance' | 'engine' | 'playback' | 'danmaku' | 'scraper' | 'system' | 'about'
 
@@ -256,7 +257,6 @@ const status = ref<PlayerRuntimeStatus | null>(null)
 const cacheStats = ref<ImageCacheStats>({ fileCount: 0, totalSize: 0 })
 const appVersion = ref('0.1.0')
 const saving = ref(false)
-const clearingCache = ref(false)
 const clearingAssets = ref(false)
 const showManualImportModal = ref(false)
 
@@ -273,7 +273,6 @@ const runtimeSummary = computed(() => {
   }
   return '尚未部署播放内核，点击右侧「一键下载」或「手动导入」'
 })
-const testingDanmakuId = ref('')
 const testingProxy = ref(false)
 let pollTimer: ReturnType<typeof setInterval> | null = null
 
@@ -593,24 +592,6 @@ function resetKeybindings() {
   settings.value.keybindings = { ...DEFAULT_SETTINGS.keybindings }
   message.info('已恢复默认快捷键，点击保存生效')
 }
-
-async function handleTestBangumi() {
-  if (!settings.value.bangumiToken?.trim()) {
-    message.warning('请先输入 Bangumi Personal Access Token')
-    return
-  }
-  testingBangumi.value = true
-  try {
-    const user = await App.testBangumiToken(settings.value.bangumiToken)
-    bangumiUserLabel.value = user ? `${user.nickname || user.username} (@${user.username})` : ''
-    message.success(`Bangumi 连接成功：${bangumiUserLabel.value}`)
-  } catch (err: any) {
-    bangumiUserLabel.value = ''
-    message.error(err?.message || 'Bangumi Token 验证失败')
-  } finally {
-    testingBangumi.value = false
-  }
-}
 const savedSnapshot = ref('')
 const isDirty = computed(() => Boolean(savedSnapshot.value && JSON.stringify(settings.value) !== savedSnapshot.value))
 
@@ -821,18 +802,6 @@ async function handleCopySchemeExample() {
   else message.error('复制失败')
 }
 
-async function handleCopyAppInfo() {
-  const lines = [
-    `AniKino v${appVersion.value}`,
-    `播放内核：${status.value?.libmpvReady ? status.value.libmpvVersion || 'libmpv 已就绪' : '未下载'}`,
-    `超分着色器：${status.value?.shadersReady ? `${status.value.shaderCount} 个 GLSL` : '未安装'}`,
-    `字幕字体：${status.value?.fontReady ? '思源黑体已就绪' : '未下载'}`,
-  ]
-  const ok = await copyText(lines.join('\n'))
-  if (ok) message.success('已复制版本与环境信息')
-  else message.error('复制失败')
-}
-
 async function handleExportBackup() {
   try {
     const saved = await App.exportConfigBackup()
@@ -970,29 +939,6 @@ defineExpose({
   discard: handleDiscard,
 })
 
-function confirmClearCache() {
-  dialog.warning({
-    title: '清理本地缓存',
-    content: `确定清理全部 ${cacheStats.value.fileCount} 个本地缓存文件（含海报、剧照、进度条缩略图与繁转简字幕）？清理后浏览时将按需重新生成。`,
-    positiveText: '清理',
-    negativeText: '取消',
-    onPositiveClick: () => handleClearCache(),
-  })
-}
-
-async function handleClearCache() {
-  clearingCache.value = true
-  try {
-    await App.clearImageCache()
-    cacheStats.value = await App.getImageCacheStats()
-    message.success('已清理本地图片缓存')
-  } catch (err: any) {
-    message.error(err?.message || '清理缓存失败')
-  } finally {
-    clearingCache.value = false
-  }
-}
-
 async function pickLibmpv() {
   if (!settings.value) return
   const picked = await App.pickLibmpvFile()
@@ -1038,61 +984,6 @@ async function startDownloadAssets() {
     }, 500)
   } catch (err: any) {
     message.error(err?.message || '启动下载失败')
-  }
-}
-
-function addDanmakuSource() {
-  if (!Array.isArray(settings.value.danmakuApiSources)) {
-    settings.value.danmakuApiSources = []
-  }
-  const idx = settings.value.danmakuApiSources.length + 1
-  settings.value.danmakuApiSources.push({
-    id: `dm-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-    name: `弹幕源 ${idx}`,
-    url: '',
-    apiKey: '',
-    enabled: true,
-  })
-}
-
-function moveDanmakuSource(index: number, delta: number) {
-  const list = settings.value.danmakuApiSources
-  if (!list) return
-  const target = index + delta
-  if (target < 0 || target >= list.length) return
-  const [item] = list.splice(index, 1)
-  list.splice(target, 0, item)
-}
-
-function confirmRemoveDanmakuSource(index: number) {
-  const src = settings.value.danmakuApiSources?.[index]
-  if (!src) return
-  dialog.warning({
-    title: '删除弹幕源',
-    content: `确定删除在线弹幕源「${src.name || src.url || '未命名'}」？`,
-    positiveText: '删除',
-    negativeText: '取消',
-    onPositiveClick: () => {
-      settings.value.danmakuApiSources?.splice(index, 1)
-    },
-  })
-}
-
-async function handleTestDanmakuSource(src: DanmakuAPISource) {
-  if (!src.url?.trim()) {
-    message.warning('请先填写弹幕 API 地址')
-    return
-  }
-  testingDanmakuId.value = src.id
-  try {
-    await App.testDanmakuAPI(src.url.trim(), src.apiKey || '')
-    message.success(`「${src.name || '弹幕源'}」连接正常`)
-  } catch (err) {
-    message.error(String(err))
-  } finally {
-    if (testingDanmakuId.value === src.id) {
-      testingDanmakuId.value = ''
-    }
   }
 }
 
@@ -2055,346 +1946,16 @@ onBeforeUnmount(() => {
         </section>
 
         <!-- 4. 弹幕与追番 -->
-        <section v-else-if="activeGroup === 'danmaku'" class="setting-pane">
-          <div class="pane-head">
-            <h2>弹幕与追番</h2>
-            <p>配置本地与在线弹幕外观、多弹幕源匹配及 Bangumi 自动点格子同步</p>
-          </div>
-
-          <div class="sub-heading">弹幕与在线弹幕 API</div>
-          <div class="group-box">
-            <div class="setting-row">
-              <div class="row-text">
-                <div class="row-title">启用弹幕叠加</div>
-                <div class="row-sub">以独立副字幕轨渲染弹幕，不干扰主字幕显示，播放中可随时开关</div>
-              </div>
-              <NSwitch v-model:value="settings.danmakuEnabled" />
-            </div>
-
-            <template v-if="settings.danmakuEnabled">
-              <div class="setting-row">
-                <div class="row-text">
-                  <div class="row-title">启用在线弹幕 API</div>
-                  <div class="row-sub">无本地 .xml 弹幕时自动通过弹弹Play 兼容接口按剧集匹配并加载在线弹幕</div>
-                </div>
-                <NSwitch v-model:value="settings.danmakuApiEnabled" />
-              </div>
-
-              <template v-if="settings.danmakuApiEnabled">
-                <div class="setting-row">
-                  <div class="row-text">
-                    <div class="row-title">API 请求超时</div>
-                    <div class="row-sub">在线弹幕匹配、搜索、拉取与连通性测试的单次请求超时时间（默认 15 秒）</div>
-                  </div>
-                  <div class="slider-ctl">
-                    <NInputNumber
-                      v-model:value="settings.danmakuApiTimeoutSec"
-                      size="small"
-                      :min="3"
-                      :max="60"
-                      :step="1"
-                      style="width: 112px"
-                    >
-                      <template #suffix>秒</template>
-                    </NInputNumber>
-                  </div>
-                </div>
-
-                <div class="dm-sources-section">
-                  <div class="dm-sources-head">
-                    <span class="dm-sources-tip">按列表顺序依次匹配，首个命中即加载（兼容弹弹Play v2 / 自建 danmaku-api）</span>
-                    <NButton size="small" secondary @click="addDanmakuSource">
-                      <template #icon>
-                        <NIcon><AddOutline /></NIcon>
-                      </template>
-                      添加弹幕源
-                    </NButton>
-                  </div>
-
-                  <div v-if="!settings.danmakuApiSources?.length" class="dm-empty">
-                    尚未添加在线弹幕源，点击右上角「添加弹幕源」配置多个接口地址。
-                  </div>
-
-                  <div v-else class="dm-source-list">
-                    <div
-                      v-for="(src, idx) in settings.danmakuApiSources"
-                      :key="src.id"
-                      class="dm-source-card"
-                      :class="{ disabled: !src.enabled }"
-                    >
-                      <div class="dm-card-top">
-                        <div class="dm-card-left">
-                          <NSwitch v-model:value="src.enabled" size="small" />
-                          <NInput
-                            v-model:value="src.name"
-                            size="small"
-                            placeholder="源名称"
-                            style="width: 140px"
-                          />
-                        </div>
-                        <div class="dm-card-actions">
-                          <NButton
-                            size="tiny"
-                            secondary
-                            :loading="testingDanmakuId === src.id"
-                            @click="handleTestDanmakuSource(src)"
-                          >
-                            测试
-                          </NButton>
-                          <button
-                            type="button"
-                            class="dm-icon-btn"
-                            title="上移优先级"
-                            :disabled="idx === 0"
-                            @click="moveDanmakuSource(idx, -1)"
-                          >
-                            <NIcon :size="13"><ArrowUpOutline /></NIcon>
-                          </button>
-                          <button
-                            type="button"
-                            class="dm-icon-btn"
-                            title="下移优先级"
-                            :disabled="idx === settings.danmakuApiSources.length - 1"
-                            @click="moveDanmakuSource(idx, 1)"
-                          >
-                            <NIcon :size="13"><ArrowDownOutline /></NIcon>
-                          </button>
-                          <button
-                            type="button"
-                            class="dm-icon-btn danger"
-                            title="删除此弹幕源"
-                            @click="confirmRemoveDanmakuSource(idx)"
-                          >
-                            <NIcon :size="13"><TrashOutline /></NIcon>
-                          </button>
-                        </div>
-                      </div>
-
-                      <div class="dm-card-fields">
-                        <NInput
-                          v-model:value="src.url"
-                          size="small"
-                          placeholder="API 地址，如 https://danmaku.example.com"
-                        />
-                        <NInput
-                          v-model:value="src.apiKey"
-                          type="password"
-                          show-password-on="click"
-                          size="small"
-                          placeholder="API 密钥 / Token（可选）"
-                          style="width: 210px; flex-shrink: 0"
-                        />
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </template>
-
-              <div class="setting-row">
-                <div class="row-text">
-                  <div class="row-title">弹幕不透明度（%）与字号</div>
-                  <div class="row-sub">控制弹幕透光率与 1080P 基准字号大小</div>
-                </div>
-                <NSpace size="small">
-                  <NInputNumber v-model:value="settings.danmakuOpacity" size="small" :min="20" :max="100" :step="10" style="width: 96px" />
-                  <NInputNumber v-model:value="settings.danmakuFontSize" size="small" :min="24" :max="60" :step="2" style="width: 96px" />
-                </NSpace>
-              </div>
-
-              <div class="setting-row">
-                <div class="row-text">
-                  <div class="row-title">弹幕显示区域</div>
-                  <div class="row-sub">限制弹幕占用屏幕高度，推荐「半屏」避免遮挡底部字幕</div>
-                </div>
-                <div class="lang-segment" role="radiogroup" aria-label="弹幕显示区域">
-                  <button
-                    v-for="opt in danmakuAreaOptions"
-                    :key="opt.id"
-                    type="button"
-                    class="lang-seg-btn"
-                    :class="{ active: (settings.danmakuAreaPct || 50) === opt.id }"
-                    @click="settings.danmakuAreaPct = opt.id"
-                  >
-                    {{ opt.label }}
-                  </button>
-                </div>
-              </div>
-
-              <div class="setting-row">
-                <div class="row-text">
-                  <div class="row-title">弹幕滚动速度（倍率）</div>
-                  <div class="row-sub">范围 0.5x ~ 2.0x，默认 1.0x</div>
-                </div>
-                <NInputNumber v-model:value="settings.danmakuSpeed" size="small" :min="0.5" :max="2.0" :step="0.1" style="width: 110px" />
-              </div>
-
-              <div class="setting-row">
-                <div class="row-text">
-                  <div class="row-title">分类屏蔽弹幕</div>
-                  <div class="row-sub">独立隐藏顶部、底部或滚动弹幕</div>
-                </div>
-                <NSpace size="medium" align="center">
-                  <label class="dm-check-label">
-                    <NSwitch v-model:value="settings.danmakuBlockTop" size="small" />
-                    <span>屏蔽顶部</span>
-                  </label>
-                  <label class="dm-check-label">
-                    <NSwitch v-model:value="settings.danmakuBlockBottom" size="small" />
-                    <span>屏蔽底部</span>
-                  </label>
-                  <label class="dm-check-label">
-                    <NSwitch v-model:value="settings.danmakuBlockScroll" size="small" />
-                    <span>屏蔽滚动</span>
-                  </label>
-                </NSpace>
-              </div>
-
-              <div class="setting-row" style="align-items: flex-start">
-                <div class="row-text">
-                  <div class="row-title">弹幕屏蔽词 / 正则过滤</div>
-                  <div class="row-sub">每行一个屏蔽词；用 /pattern/ 包裹可启用正则表达式匹配</div>
-                </div>
-                <div class="row-control wide">
-                  <NInput
-                    v-model:value="settings.danmakuBlockKeywords"
-                    type="textarea"
-                    :autosize="{ minRows: 2, maxRows: 4 }"
-                    size="small"
-                    placeholder="例如：剧透&#10;/^打卡|第一$/"
-                  />
-                </div>
-              </div>
-            </template>
-          </div>
-
-          <div class="sub-heading">Bangumi 追番同步</div>
-          <div class="group-box">
-            <div class="setting-row">
-              <div class="row-text">
-                <div class="row-title">
-                  Bangumi Personal Access Token
-                  <span v-if="bangumiUserLabel" class="about-version-pill" style="margin-left: 8px">
-                    {{ bangumiUserLabel }}
-                  </span>
-                </div>
-                <div class="row-sub">在 next.bgm.tv/demo/access-token 生成，用于播完自动点格子与详情页手动同步</div>
-              </div>
-              <div class="row-control wide">
-                <NInput
-                  v-model:value="settings.bangumiToken"
-                  type="password"
-                  show-password-on="click"
-                  size="small"
-                  placeholder="粘贴 Bangumi Access Token"
-                />
-                <NButton size="small" secondary :loading="testingBangumi" @click="handleTestBangumi">
-                  测试
-                </NButton>
-              </div>
-            </div>
-
-            <div class="setting-row">
-              <div class="row-text">
-                <div class="row-title">播完自动同步 Bangumi 进度</div>
-                <div class="row-sub">单集自然播完或播放进度达到 85% 时自动在 Bangumi 标记该集为「看过」</div>
-              </div>
-              <NSwitch v-model:value="settings.bangumiAutoSync" />
-            </div>
-          </div>
-        </section>
+        <SettingsDanmakuPane v-else-if="activeGroup === 'danmaku'" :settings="settings" />
 
         <!-- 5. 刮削与媒体 -->
-        <section v-else-if="activeGroup === 'scraper'" class="setting-pane">
-          <div class="pane-head">
-            <h2>刮削与媒体</h2>
-            <p>TMDB 在线刮削凭据、默认语言与封面图片缓存管理</p>
-          </div>
-
-          <div class="sub-heading">TMDB 在线刮削</div>
-          <div class="group-box">
-            <div class="setting-row">
-              <div class="row-text">
-                <div class="row-title">TMDB API Key</div>
-                <div class="row-sub">支持 TMDB v3 API Key 或 v4 Read Access Token，自动复用程序全局代理设置</div>
-              </div>
-              <div class="row-control wide">
-                <NInput
-                  v-model:value="settings.tmdbApiKey"
-                  type="password"
-                  show-password-on="click"
-                  size="small"
-                  placeholder="填写 TMDB API Key 或 Bearer Token"
-                />
-              </div>
-            </div>
-
-            <div class="setting-row">
-              <div class="row-text">
-                <div class="row-title">默认刮削语言</div>
-                <div class="row-sub">作为各本地与远程播放源的默认 TMDB 刮削语言，可在单个播放源配置中单独覆盖</div>
-              </div>
-              <div class="row-control" style="width: 190px">
-                <NSelect v-model:value="settings.tmdbLanguage" size="small" :options="tmdbLangOptions" />
-              </div>
-            </div>
-
-            <div class="setting-row">
-              <div class="row-text">
-                <div class="row-title">播放源独立刮削策略</div>
-                <div class="row-sub">单源自动刮削开关、并发线程、请求间隔、增量扫描、NFO / 图像落盘与背景图数量均按播放源独立配置</div>
-              </div>
-              <NButton size="small" secondary @click="emit('open-sources')">前往管理</NButton>
-            </div>
-          </div>
-
-          <div class="sub-heading">媒体图片缓存</div>
-          <div class="group-box">
-            <div class="setting-row">
-              <div class="row-text">
-                <div class="row-title">本地图片与缩略图缓存</div>
-                <div class="row-sub">
-                  当前已缓存 {{ cacheStats.fileCount }} 个文件，共占用 {{ formatFileSize(cacheStats.totalSize) || '0 B' }}（含远端海报/剧照、TMDB 图与进度条缩略图）
-                </div>
-              </div>
-              <NButton size="small" secondary :loading="clearingCache" @click="confirmClearCache">
-                <template #icon>
-                  <NIcon><TrashOutline /></NIcon>
-                </template>
-                清理缓存
-              </NButton>
-            </div>
-            <div class="setting-row">
-              <div class="row-text">
-                <div class="row-title">缓存容量上限</div>
-                <div class="row-sub">超出上限时后台自动按最久未访问顺序清理至 85% 水位，避免磁盘无限增长</div>
-              </div>
-              <div class="lang-segment" role="radiogroup" aria-label="缓存容量上限">
-                <button
-                  v-for="opt in [
-                    { label: '512 MB', value: 512 },
-                    { label: '1 GB', value: 1024 },
-                    { label: '2 GB', value: 2048 },
-                    { label: '4 GB', value: 4096 },
-                    { label: '8 GB', value: 8192 },
-                    { label: '不限制', value: 0 },
-                  ]"
-                  :key="opt.value"
-                  type="button"
-                  class="lang-seg-btn"
-                  :class="{
-                    active:
-                      ([0, 512, 1024, 2048, 4096, 8192].includes(settings.imageCacheMaxMb)
-                        ? settings.imageCacheMaxMb
-                        : 2048) === opt.value,
-                  }"
-                  @click="settings.imageCacheMaxMb = opt.value"
-                >
-                  {{ opt.label }}
-                </button>
-              </div>
-            </div>
-          </div>
-        </section>
+        <SettingsScraperPane
+          v-else-if="activeGroup === 'scraper'"
+          :settings="settings"
+          :cache-stats="cacheStats"
+          @open-sources="emit('open-sources')"
+          @update:cache-stats="(st) => (cacheStats = st)"
+        />
 
         <!-- 6. 网络与系统 -->
         <section v-else-if="activeGroup === 'system'" class="setting-pane">
@@ -2635,108 +2196,14 @@ onBeforeUnmount(() => {
           </div>
         </section>
 
-        <!-- 5. 关于 -->
-        <section v-else class="setting-pane">
-          <div class="about-hero">
-            <div class="about-app-icon">
-              <img src="/favicon.svg" alt="AniKino" draggable="false" />
-            </div>
-            <div class="about-title-row">
-              <h2>AniKino</h2>
-              <span class="about-version-pill">v{{ appVersion }}</span>
-            </div>
-            <p class="about-tagline">多源影院级桌面媒体库与播放器</p>
-          </div>
-
-          <div class="afdian-card">
-            <div class="afdian-copy">
-              <div class="afdian-title">支持 AniKino 持续维护</div>
-              <div class="afdian-desc">
-                如果 AniKino 为你的追番与观影体验带来了便利，欢迎通过爱发电请作者喝杯咖啡。
-              </div>
-            </div>
-            <button
-              type="button"
-              class="afdian-cta"
-              title="前往爱发电支持"
-              @click="App.openExternalURL('https://ifdian.net/a/wushuo894')"
-            >
-              <img src="/support_aifadian.svg" alt="在爱发电支持我" draggable="false" />
-            </button>
-          </div>
-
-          <div class="sub-heading">运行环境</div>
-          <div class="group-box">
-            <div class="setting-row compact">
-              <span class="row-title">项目地址</span>
-              <button
-                type="button"
-                class="about-link-btn"
-                @click="App.openExternalURL('https://github.com/wushuo894/ani-kino')"
-              >
-                https://github.com/wushuo894/ani-kino
-              </button>
-            </div>
-            <div class="setting-row compact">
-              <span class="row-title">应用版本</span>
-              <span class="about-val">v{{ appVersion }}</span>
-            </div>
-            <div class="setting-row compact">
-              <span class="row-title">内置播放内核</span>
-              <span class="about-val">
-                {{ status?.libmpvReady ? status.libmpvVersion || 'libmpv 已就绪' : '未下载' }}
-              </span>
-            </div>
-            <div class="setting-row compact">
-              <span class="row-title">超分着色器</span>
-              <span class="about-val">
-                {{ status?.shadersReady ? `Anime4K · ${status.shaderCount} 个 GLSL` : '未安装' }}
-              </span>
-            </div>
-            <div class="setting-row compact">
-              <span class="row-title">支持播放源</span>
-              <span class="about-val">Emby · Jellyfin · Plex · 本地刮削目录</span>
-            </div>
-          </div>
-
-          <div class="sub-heading">更新与诊断</div>
-          <div class="group-box">
-            <div class="setting-row">
-              <div class="row-text">
-                <div class="row-title">检查新版本</div>
-                <div class="row-sub">通过 MyGo 自动更新检查最新发行版本</div>
-              </div>
-              <NButton size="small" secondary @click="handleCheckUpdates">检查更新</NButton>
-            </div>
-
-            <div class="setting-row">
-              <div class="row-text">
-                <div class="row-title">核心开源技术</div>
-                <div class="row-sub">libmpv · Anime4K · MyGo · Vue 3 · Naive UI</div>
-              </div>
-              <NSpace size="small">
-                <NButton size="small" secondary @click="handleCopyAppInfo">
-                  <template #icon>
-                    <NIcon><CopyOutline /></NIcon>
-                  </template>
-                  复制环境信息
-                </NButton>
-                <NButton size="small" secondary @click="handleExportDiagnostics">导出诊断包</NButton>
-              </NSpace>
-            </div>
-
-            <div class="setting-row">
-              <div class="row-text">
-                <div class="row-title">本地配置与日志目录</div>
-                <div class="row-sub">快速定位应用数据、凭据与运行日志</div>
-              </div>
-              <NSpace size="small">
-                <NButton size="small" secondary @click="App.openDataDirectory()">数据目录</NButton>
-                <NButton size="small" secondary @click="App.openLogDirectory()">日志目录</NButton>
-              </NSpace>
-            </div>
-          </div>
-        </section>
+        <!-- 7. 关于 -->
+        <SettingsAboutPane
+          v-else
+          :app-version="appVersion"
+          :status="status"
+          @check-updates="handleCheckUpdates"
+          @export-diagnostics="handleExportDiagnostics"
+        />
       </div>
     </div>
 
@@ -3361,137 +2828,6 @@ onBeforeUnmount(() => {
   flex-shrink: 0;
 }
 
-.about-hero {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  text-align: center;
-  padding: 28px 20px 24px;
-  margin-bottom: 18px;
-  border-radius: 16px;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-subtle);
-}
-
-.about-app-icon {
-  width: 76px;
-  height: 76px;
-  border-radius: 20px;
-  background: linear-gradient(180deg, #6366f1 0%, #4338ca 100%);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  box-shadow: 0 10px 26px rgba(79, 70, 229, 0.32);
-  margin-bottom: 14px;
-}
-
-.about-app-icon img {
-  width: 60px;
-  height: 60px;
-  display: block;
-}
-
-.about-title-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.about-title-row h2 {
-  margin: 0;
-  font-size: 20px;
-  font-weight: 700;
-  color: var(--ink-primary);
-}
-
-.about-version-pill {
-  padding: 2px 9px;
-  border-radius: 999px;
-  font-size: 11.5px;
-  font-weight: 600;
-  color: var(--accent);
-  background: var(--accent-soft);
-  border: 1px solid var(--accent-border);
-}
-
-.about-tagline {
-  margin: 6px 0 0;
-  font-size: 13px;
-  color: var(--ink-muted);
-}
-
-.about-val {
-  font-size: 12.5px;
-  color: var(--ink-secondary);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-}
-
-.about-link-btn {
-  border: none;
-  background: transparent;
-  padding: 0;
-  font-size: 12.5px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  color: var(--accent);
-  cursor: pointer;
-}
-
-.about-link-btn:hover {
-  text-decoration: underline;
-}
-
-.afdian-card {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 18px;
-  padding: 16px 20px;
-  margin-bottom: 18px;
-  border-radius: 16px;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-subtle);
-}
-
-.afdian-copy {
-  min-width: 0;
-  flex: 1;
-}
-
-.afdian-title {
-  font-size: 14.5px;
-  font-weight: 700;
-  color: var(--ink-primary);
-}
-
-.afdian-desc {
-  margin-top: 4px;
-  font-size: 12.5px;
-  color: var(--ink-muted);
-  line-height: 1.55;
-}
-
-.afdian-cta {
-  border: none;
-  background: transparent;
-  padding: 0;
-  flex-shrink: 0;
-  cursor: pointer;
-  border-radius: 10px;
-  overflow: hidden;
-  transition: transform 0.16s ease, opacity 0.16s ease;
-}
-
-.afdian-cta:hover {
-  transform: translateY(-1px);
-  opacity: 0.92;
-}
-
-.afdian-cta img {
-  display: block;
-  height: 44px;
-  width: auto;
-}
-
 .sub-heading-row {
   display: flex;
   align-items: center;
@@ -3539,110 +2875,6 @@ onBeforeUnmount(() => {
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: 12px;
   color: var(--ink-primary);
-}
-
-.dm-sources-section {
-  padding: 14px 18px;
-  border-bottom: 1px solid var(--border-subtle);
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.dm-sources-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.dm-sources-tip {
-  font-size: 12px;
-  color: var(--ink-muted);
-}
-
-.dm-empty {
-  padding: 16px;
-  border-radius: 10px;
-  background: var(--bg-nav-hover);
-  border: 1px dashed var(--border-subtle);
-  text-align: center;
-  font-size: 12.5px;
-  color: var(--ink-muted);
-}
-
-.dm-source-list {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.dm-source-card {
-  padding: 12px 14px;
-  border-radius: 11px;
-  background: var(--bg-nav-hover);
-  border: 1px solid var(--border-subtle);
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.dm-source-card.disabled {
-  opacity: 0.62;
-}
-
-.dm-card-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-}
-
-.dm-card-left {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.dm-card-actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.dm-icon-btn {
-  width: 26px;
-  height: 26px;
-  border-radius: 7px;
-  border: 1px solid var(--border-subtle);
-  background: transparent;
-  color: var(--ink-secondary);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-}
-
-.dm-icon-btn:hover:not(:disabled) {
-  color: var(--ink-primary);
-  background: rgba(128, 128, 148, 0.14);
-}
-
-.dm-icon-btn:disabled {
-  opacity: 0.35;
-  cursor: not-allowed;
-}
-
-.dm-icon-btn.danger:hover:not(:disabled) {
-  color: #f87171;
-  border-color: rgba(239, 68, 68, 0.35);
-  background: rgba(239, 68, 68, 0.1);
-}
-
-.dm-card-fields {
-  display: flex;
-  align-items: center;
-  gap: 8px;
 }
 
 .accent-swatches {
