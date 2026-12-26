@@ -306,6 +306,54 @@ const currentEpisode = computed<EpisodeItem | null>(() => {
   return props.episodes.find((e) => e.id === activeId) ?? null
 })
 
+// 右侧选集抽屉按季分组（正片各季升序，特别篇 Season 0 排在最后）
+const drawerSeasons = computed(() => {
+  const map = new Map<number, { season: number; title: string; count: number }>()
+  for (const ep of uniqueEpisodes.value) {
+    const s = ep.season
+    const existing = map.get(s)
+    if (existing) {
+      existing.count++
+    } else {
+      map.set(s, {
+        season: s,
+        title: ep.seasonTitle || (s === 0 ? '特别篇' : `第 ${s} 季`),
+        count: 1,
+      })
+    }
+  }
+  return Array.from(map.values()).sort((a, b) => {
+    if (a.season === 0) return 1
+    if (b.season === 0) return -1
+    return a.season - b.season
+  })
+})
+
+const drawerSeason = ref<number>(1)
+
+watch(
+  [currentEpisode, showEpisodeDrawer],
+  ([ep, open]) => {
+    if (ep) {
+      drawerSeason.value = ep.season
+    } else if (open && drawerSeasons.value.length > 0) {
+      drawerSeason.value = drawerSeasons.value[0].season
+    }
+  },
+  { immediate: true },
+)
+
+const visibleDrawerEpisodes = computed<EpisodeItem[]>(() => {
+  if (drawerSeasons.value.length <= 1) return uniqueEpisodes.value
+  return uniqueEpisodes.value.filter((ep) => ep.season === drawerSeason.value)
+})
+
+function isCurrentDrawerEpisode(ep: EpisodeItem): boolean {
+  const cur = currentEpisode.value
+  if (!cur) return false
+  return ep.id === cur.id || (ep.season === cur.season && ep.episode === cur.episode)
+}
+
 // 为剧集生成标准 SxxExx 标识（电影正片与外部直链不显示）
 const currentSeasonEpisodeCode = computed(() => {
   if (props.sourceId === 'direct') return ''
@@ -2059,18 +2107,43 @@ onBeforeUnmount(() => {
     <!-- 右侧毛玻璃选集抽屉 -->
     <aside v-if="showEpisodeDrawer" class="episode-drawer">
       <div class="drawer-head">
-        <span>剧集列表（{{ uniqueEpisodes.length }} 集）</span>
+        <span>
+          剧集列表（{{
+            drawerSeasons.length > 1
+              ? `${visibleDrawerEpisodes.length} / ${uniqueEpisodes.length} 集`
+              : `${uniqueEpisodes.length} 集`
+          }}）
+        </span>
         <button type="button" class="ctrl-icon-btn" @click="showEpisodeDrawer = false">
           <NIcon :size="16"><CloseOutline /></NIcon>
         </button>
       </div>
+      <div v-if="drawerSeasons.length > 1" class="drawer-seasons" role="tablist" aria-label="切换季">
+        <button
+          v-for="s in drawerSeasons"
+          :key="s.season"
+          type="button"
+          role="tab"
+          class="drawer-season-pill"
+          :class="{ active: drawerSeason === s.season }"
+          :aria-selected="drawerSeason === s.season"
+          @click="drawerSeason = s.season"
+        >
+          <span>{{ s.title }}</span>
+          <span
+            v-if="currentEpisode && currentEpisode.season === s.season"
+            class="drawer-season-dot"
+            title="当前播放季"
+          />
+        </button>
+      </div>
       <div class="drawer-list">
         <button
-          v-for="(ep, idx) in uniqueEpisodes"
+          v-for="ep in visibleDrawerEpisodes"
           :key="ep.id"
           type="button"
           class="drawer-ep-item"
-          :class="{ active: idx === currentEpisodeIndex }"
+          :class="{ active: isCurrentDrawerEpisode(ep) }"
           @click="handleSwitchEpisode(ep)"
         >
           <span class="drawer-ep-num">EP {{ ep.episode }}</span>
@@ -2758,6 +2831,58 @@ onBeforeUnmount(() => {
   font-size: 13px;
   font-weight: 700;
   color: #ffffff;
+}
+
+.drawer-seasons {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  overflow-x: auto;
+  scrollbar-width: none;
+  flex-shrink: 0;
+}
+
+.drawer-seasons::-webkit-scrollbar {
+  display: none;
+}
+
+.drawer-season-pill {
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.05);
+  color: rgba(226, 232, 240, 0.78);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.drawer-season-pill:hover {
+  background: rgba(255, 255, 255, 0.12);
+  color: #ffffff;
+}
+
+.drawer-season-pill.active {
+  background: rgba(129, 140, 248, 0.28);
+  border-color: rgba(129, 140, 248, 0.62);
+  color: #ffffff;
+}
+
+.drawer-season-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #818cf8;
+  flex-shrink: 0;
 }
 
 .drawer-list {
