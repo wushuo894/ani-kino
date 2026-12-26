@@ -48,7 +48,7 @@ CREATE TABLE local_episodes (
 	overview TEXT NOT NULL DEFAULT '',
 	aired TEXT NOT NULL DEFAULT '',
 	runtime TEXT NOT NULL DEFAULT '',
-	file_path TEXT NOT NULL UNIQUE,
+	file_path TEXT NOT NULL,
 	file_name TEXT NOT NULL,
 	ext_name TEXT NOT NULL DEFAULT '',
 	file_size INTEGER NOT NULL DEFAULT 0,
@@ -57,6 +57,7 @@ CREATE TABLE local_episodes (
 	danmaku_path TEXT NOT NULL DEFAULT '',
 	subtitles_json TEXT NOT NULL DEFAULT '[]',
 	last_modify INTEGER NOT NULL DEFAULT 0,
+	UNIQUE (item_id, file_path),
 	FOREIGN KEY (item_id) REFERENCES local_items(id) ON DELETE CASCADE
 );
 

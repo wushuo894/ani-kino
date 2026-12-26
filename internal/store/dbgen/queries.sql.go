@@ -961,15 +961,15 @@ func (q *Queries) UpsertFavorite(ctx context.Context, arg UpsertFavoriteParams) 
 	return err
 }
 
-const upsertLocalEpisode = `-- name: UpsertLocalEpisode :exec
-INSERT OR REPLACE INTO local_episodes (
+const insertLocalEpisode = `-- name: InsertLocalEpisode :exec
+INSERT INTO local_episodes (
 	id, item_id, season, season_title, episode, episode_title, overview,
 	aired, runtime, file_path, file_name, ext_name, file_size, thumb_path,
 	version_label, danmaku_path, subtitles_json, last_modify
 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 `
 
-type UpsertLocalEpisodeParams struct {
+type InsertLocalEpisodeParams struct {
 	ID            string
 	ItemID        string
 	Season        int64
@@ -990,8 +990,8 @@ type UpsertLocalEpisodeParams struct {
 	LastModify    int64
 }
 
-func (q *Queries) UpsertLocalEpisode(ctx context.Context, arg UpsertLocalEpisodeParams) error {
-	_, err := q.db.ExecContext(ctx, upsertLocalEpisode,
+func (q *Queries) InsertLocalEpisode(ctx context.Context, arg InsertLocalEpisodeParams) error {
+	_, err := q.db.ExecContext(ctx, insertLocalEpisode,
 		arg.ID,
 		arg.ItemID,
 		arg.Season,
@@ -1015,12 +1015,36 @@ func (q *Queries) UpsertLocalEpisode(ctx context.Context, arg UpsertLocalEpisode
 }
 
 const upsertLocalItem = `-- name: UpsertLocalItem :exec
-INSERT OR REPLACE INTO local_items (
+INSERT INTO local_items (
 	id, source_id, media_type, title, original_title, plot, rating, year,
 	premiered, runtime, genres_json, collection_name, actors_json, dir_path,
 	poster_path, backdrop_path, logo_path, total_episodes, updated_at,
 	tmdb_id, scrape_status, metadata_locked, fingerprint, last_scraped_at
 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(id) DO UPDATE SET
+	source_id = excluded.source_id,
+	media_type = excluded.media_type,
+	title = excluded.title,
+	original_title = excluded.original_title,
+	plot = excluded.plot,
+	rating = excluded.rating,
+	year = excluded.year,
+	premiered = excluded.premiered,
+	runtime = excluded.runtime,
+	genres_json = excluded.genres_json,
+	collection_name = excluded.collection_name,
+	actors_json = excluded.actors_json,
+	dir_path = excluded.dir_path,
+	poster_path = excluded.poster_path,
+	backdrop_path = excluded.backdrop_path,
+	logo_path = excluded.logo_path,
+	total_episodes = excluded.total_episodes,
+	updated_at = excluded.updated_at,
+	tmdb_id = excluded.tmdb_id,
+	scrape_status = excluded.scrape_status,
+	metadata_locked = excluded.metadata_locked,
+	fingerprint = excluded.fingerprint,
+	last_scraped_at = excluded.last_scraped_at
 `
 
 type UpsertLocalItemParams struct {
