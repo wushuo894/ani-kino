@@ -614,16 +614,13 @@ func (s *Store) UpdateCleanedMetadata(item model.MediaItem, eps []model.EpisodeI
 	return tx.Commit()
 }
 
-// UpsertLocalItemWithEpisodes 原地更新作品，仅传入非空分集列表时替换分集。
-func (s *Store) UpsertLocalItemWithEpisodes(sourceID string, item model.MediaItem, eps []model.EpisodeItem) error {
-	ctx := context.Background()
-	tx, err := s.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	qtx := s.q.WithTx(tx)
+// LocalItemWithEpisodes 表示单部作品及其完整分集列表，供微批事务落库使用。
+type LocalItemWithEpisodes struct {
+	Item     model.MediaItem
+	Episodes []model.EpisodeItem
+}
 
+func upsertLocalItemInTx(ctx context.Context, tx *sql.Tx, qtx *dbgen.Queries, sourceID string, item model.MediaItem, eps []model.EpisodeItem) error {
 	genresBytes, _ := json.Marshal(item.Genres)
 	actorsBytes, _ := json.Marshal(item.Actors)
 	var lockedInt int64
@@ -659,12 +656,14 @@ func (s *Store) UpsertLocalItemWithEpisodes(sourceID string, item model.MediaIte
 		return err
 	}
 
+	egID := strings.TrimSpace(item.EpisodeGroupID)
 	if len(item.BackdropPaths) > 0 {
 		if bpBytes, mErr := json.Marshal(item.BackdropPaths); mErr == nil {
-			_, _ = tx.ExecContext(ctx, `UPDATE local_items SET backdrop_paths_json = ? WHERE id = ?`, string(bpBytes), item.ID)
+			_, _ = tx.ExecContext(ctx, `UPDATE local_items SET backdrop_paths_json = ?, episode_group_id = ? WHERE id = ?`, string(bpBytes), egID, item.ID)
 		}
+	} else if egID != "" {
+		_, _ = tx.ExecContext(ctx, `UPDATE local_items SET episode_group_id = ? WHERE id = ?`, egID, item.ID)
 	}
-	_, _ = tx.ExecContext(ctx, `UPDATE local_items SET episode_group_id = ? WHERE id = ?`, strings.TrimSpace(item.EpisodeGroupID), item.ID)
 	if len(eps) > 0 {
 		if err := qtx.DeleteLocalEpisodesByItem(ctx, item.ID); err != nil {
 			return err
@@ -695,7 +694,64 @@ func (s *Store) UpsertLocalItemWithEpisodes(sourceID string, item model.MediaIte
 			}
 		}
 	}
+	return nil
+}
 
+// UpsertLocalItemWithEpisodes 原地更新作品，仅传入非空分集列表时替换分集。
+func (s *Store) UpsertLocalItemWithEpisodes(sourceID string, item model.MediaItem, eps []model.EpisodeItem) error {
+	return s.UpsertLocalItemsBatch(sourceID, []LocalItemWithEpisodes{{Item: item, Episodes: eps}})
+}
+
+// UpsertLocalItemsBatch 在单个 SQLite 事务内批量增量更新多部作品与分集，大幅降低扫描/刮削写放大。
+func (s *Store) UpsertLocalItemsBatch(sourceID string, batch []LocalItemWithEpisodes) error {
+	if len(batch) == 0 {
+		return nil
+	}
+	ctx := context.Background()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	qtx := s.q.WithTx(tx)
+	for _, entry := range batch {
+		if err := upsertLocalItemInTx(ctx, tx, qtx, sourceID, entry.Item, entry.Episodes); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// PruneLocalItemsNotIn 删除指定源中已不存在于 keepIDs 集合的旧作品（外键级联清理对应分集），避免全表删插重建。
+func (s *Store) PruneLocalItemsNotIn(sourceID string, keepIDs map[string]struct{}) error {
+	ctx := context.Background()
+	rows, err := s.readDB.QueryContext(ctx, `SELECT id FROM local_items WHERE source_id = ?`, sourceID)
+	if err != nil {
+		return err
+	}
+	var toDelete []string
+	for rows.Next() {
+		var id string
+		if rows.Scan(&id) == nil {
+			if _, ok := keepIDs[id]; !ok {
+				toDelete = append(toDelete, id)
+			}
+		}
+	}
+	_ = rows.Close()
+	if len(toDelete) == 0 {
+		return nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, id := range toDelete {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM local_items WHERE id = ? AND source_id = ?`, id, sourceID); err != nil {
+			return err
+		}
+	}
 	return tx.Commit()
 }
 
@@ -850,6 +906,43 @@ func (s *Store) GetLocalItem(itemID string) (*model.MediaItem, error) {
 		item.EpisodeGroupID = strings.TrimSpace(egID)
 	}
 	return &item, nil
+}
+
+// ListLocalEpisodesBySource 一次性批量查询指定播放源下全部作品的分集映射，消除扫描预读时的 N+1 查询。
+func (s *Store) ListLocalEpisodesBySource(sourceID string) (map[string][]model.EpisodeItem, error) {
+	ctx := context.Background()
+	rows, err := s.readDB.QueryContext(ctx, `
+		SELECT e.id, e.item_id, e.season, e.season_title, e.episode, e.episode_title,
+		       e.overview, e.aired, e.runtime, e.file_path, e.file_name, e.ext_name,
+		       e.file_size, e.thumb_path, e.version_label, e.danmaku_path, e.subtitles_json, e.last_modify
+		FROM local_episodes e
+		INNER JOIN local_items i ON i.id = e.item_id
+		WHERE i.source_id = ?
+		ORDER BY e.item_id, e.season ASC, e.episode ASC, e.file_name ASC
+	`, sourceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	grouped := make(map[string][]model.EpisodeItem)
+	for rows.Next() {
+		var (
+			ep      model.EpisodeItem
+			subJSON string
+		)
+		if err := rows.Scan(
+			&ep.ID, &ep.ItemID, &ep.Season, &ep.SeasonTitle, &ep.Episode, &ep.EpisodeTitle,
+			&ep.Overview, &ep.Aired, &ep.Runtime, &ep.FilePath, &ep.FileName, &ep.ExtName,
+			&ep.FileSize, &ep.ThumbPath, &ep.VersionLabel, &ep.DanmakuPath, &subJSON, &ep.LastModify,
+		); err != nil {
+			return nil, err
+		}
+		ep.Subtitles = []model.SubtitleTrack{}
+		_ = json.Unmarshal([]byte(subJSON), &ep.Subtitles)
+		grouped[ep.ItemID] = append(grouped[ep.ItemID], ep)
+	}
+	return grouped, rows.Err()
 }
 
 // ListLocalEpisodes 查询指定媒体的全部单集列表（附带已看状态与播放进度）。

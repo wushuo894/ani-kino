@@ -382,54 +382,54 @@ func (s *SMBFS) ReadFile(ctx context.Context, p string) ([]byte, error) {
 	return data, nil
 }
 
-// OpenSeekable 打开一个独立 SMB 连接上的可随机 Seek 文件流，供本地流服务 http.ServeContent 零拷贝转发给播放器。
+// OpenSeekable 复用当前 SMBFS 的共享挂载会话打开可随机 Seek 文件流（断线自动重连一次），
+// 避免 mpv 每次 Range/Seek 请求都重新走 TCP Dial → NTLM 认证 → Mount 共享的全流程。
 func (s *SMBFS) OpenSeekable(ctx context.Context, p string) (io.ReadSeekCloser, string, time.Time, error) {
 	shareName, inner := s.splitSharePath(p)
 	if shareName == "" || inner == "." {
 		return nil, "", time.Time{}, osErrNotExist(p)
 	}
-	dialer := &net.Dialer{Timeout: 12 * time.Second}
-	conn, err := dialer.DialContext(ctx, "tcp", s.addr)
-	if err != nil {
-		return nil, "", time.Time{}, err
+
+	openOnce := func() (*smb2.File, os.FileInfo, error) {
+		s.mu.Lock()
+		sh, err := s.mountShareLocked(ctx, shareName)
+		s.mu.Unlock()
+		if err != nil {
+			return nil, nil, err
+		}
+		f, err := sh.Open(inner)
+		if err != nil {
+			return nil, nil, err
+		}
+		info, statErr := f.Stat()
+		if statErr != nil || info.IsDir() {
+			_ = f.Close()
+			if statErr != nil {
+				return nil, nil, statErr
+			}
+			return nil, nil, osErrNotExist(p)
+		}
+		return f, info, nil
 	}
-	d := &smb2.Dialer{
-		Initiator: &smb2.NTLMInitiator{
-			User:     s.username,
-			Password: s.password,
-			Domain:   s.domain,
-		},
-	}
-	sess, err := d.DialContext(ctx, conn)
+
+	f, info, err := openOnce()
 	if err != nil {
-		_ = conn.Close()
-		return nil, "", time.Time{}, err
-	}
-	sh, err := sess.Mount(shareName)
-	if err != nil {
-		_ = sess.Logoff()
-		_ = conn.Close()
-		return nil, "", time.Time{}, err
-	}
-	f, err := sh.Open(inner)
-	if err != nil {
-		_ = sh.Umount()
-		_ = sess.Logoff()
-		_ = conn.Close()
-		if os.IsNotExist(err) {
+		if os.IsNotExist(err) || errors.Is(err, ErrNotExist) {
 			return nil, "", time.Time{}, osErrNotExist(p)
 		}
-		return nil, "", time.Time{}, err
+		// 连接可能已被 NAS 空闲断开，重置会话后重试一次
+		s.mu.Lock()
+		s.resetLocked()
+		s.mu.Unlock()
+		f, info, err = openOnce()
+		if err != nil {
+			if os.IsNotExist(err) || errors.Is(err, ErrNotExist) {
+				return nil, "", time.Time{}, osErrNotExist(p)
+			}
+			return nil, "", time.Time{}, err
+		}
 	}
-	info, err := f.Stat()
-	if err != nil || info.IsDir() {
-		_ = f.Close()
-		_ = sh.Umount()
-		_ = sess.Logoff()
-		_ = conn.Close()
-		return nil, "", time.Time{}, osErrNotExist(p)
-	}
-	return &smbStreamFile{file: f, share: sh, session: sess, conn: conn}, info.Name(), info.ModTime(), nil
+	return &smbStreamFile{file: f}, info.Name(), info.ModTime(), nil
 }
 
 type smbStreamFile struct {

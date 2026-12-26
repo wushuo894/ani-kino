@@ -3,7 +3,6 @@ package mediafs
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -64,15 +63,7 @@ func NewWebDAV(src model.MediaSource) (*WebDAVFS, error) {
 		basePath = strings.TrimRight(basePath, "/")
 	}
 
-	tr := &http.Transport{
-		Proxy:               netproxy.ProxyFunc(src.ProxyURL),
-		MaxIdleConns:        32,
-		MaxIdleConnsPerHost: 16,
-		IdleConnTimeout:     60 * time.Second,
-	}
-	if src.SkipTLSVerify {
-		tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
-	}
+	tr := netproxy.SharedTransport(src.ProxyURL, src.SkipTLSVerify)
 
 	originHost := strings.ToLower(u.Host)
 	client := &http.Client{

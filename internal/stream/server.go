@@ -61,10 +61,22 @@ type Server struct {
 	ffmpegPath string
 	thumbSem   chan struct{}
 
+	remoteMu      sync.RWMutex
+	remoteVer     uint64
+	remoteClients map[string]*cachedRemoteClient
+
 	maxCacheBytes  atomic.Int64 // 0 表示不限制
 	writtenSince   atomic.Int64
 	lastPruneUnix  atomic.Int64
 	pruningRunning atomic.Bool
+}
+
+type cachedRemoteClient struct {
+	scheme   string
+	webdav   *mediafs.WebDAVFS
+	openlist *mediafs.OpenListFS
+	smb      *mediafs.SMBFS
+	nfs      *mediafs.NFSFS
 }
 
 // Start 启动本地回环流媒体与图片缓存 HTTP 服务。
@@ -103,8 +115,9 @@ func (s *Server) BaseURL() string {
 	return s.baseURL
 }
 
-// Close 关闭 HTTP 流服务。
+// Close 关闭 HTTP 流服务并释放所有已缓存的远程文件系统长连接会话。
 func (s *Server) Close() error {
+	s.clearRemoteClients()
 	if s.httpSrv != nil {
 		return s.httpSrv.Close()
 	}
@@ -572,25 +585,118 @@ func (s *Server) handleVideo(w http.ResponseWriter, r *http.Request) {
 	serveLocalFile(w, r, ep.FilePath)
 }
 
+func (s *Server) clearRemoteClients() {
+	s.remoteMu.Lock()
+	old := s.remoteClients
+	s.remoteClients = nil
+	s.remoteMu.Unlock()
+	for _, c := range old {
+		if c.smb != nil {
+			_ = c.smb.Close()
+		}
+		if c.nfs != nil {
+			_ = c.nfs.Close()
+		}
+	}
+}
+
+// getRemoteClient 按 (sourceID, Store.SourceVersion) 复用远程文件系统客户端与底层连接/直链缓存；
+// 当播放源配置更新或删除时自动销毁旧连接并重建。
+func (s *Server) getRemoteClient(scheme, sourceID string) (*cachedRemoteClient, error) {
+	if s.store == nil {
+		return nil, errors.New("store unavailable")
+	}
+	ver := s.store.SourceVersion()
+	s.remoteMu.RLock()
+	if s.remoteVer == ver && s.remoteClients != nil {
+		if c, ok := s.remoteClients[sourceID]; ok && c.scheme == scheme {
+			s.remoteMu.RUnlock()
+			return c, nil
+		}
+	}
+	s.remoteMu.RUnlock()
+
+	src, err := s.store.GetSource(sourceID)
+	if err != nil || src == nil || src.Type != scheme {
+		return nil, errors.New("source not found")
+	}
+	entry := &cachedRemoteClient{scheme: scheme}
+	switch scheme {
+	case model.SourceWebDAV:
+		dav, cErr := mediafs.NewWebDAV(*src)
+		if cErr != nil {
+			return nil, cErr
+		}
+		entry.webdav = dav
+	case model.SourceOpenList:
+		ol, cErr := mediafs.NewOpenListFS(*src)
+		if cErr != nil {
+			return nil, cErr
+		}
+		entry.openlist = ol
+	case model.SourceSMB:
+		smbFS, cErr := mediafs.NewSMB(*src)
+		if cErr != nil {
+			return nil, cErr
+		}
+		entry.smb = smbFS
+	case model.SourceNFS:
+		nfsFS, cErr := mediafs.NewNFS(*src)
+		if cErr != nil {
+			return nil, cErr
+		}
+		entry.nfs = nfsFS
+	default:
+		return nil, errors.New("unsupported scheme")
+	}
+
+	var stale map[string]*cachedRemoteClient
+	s.remoteMu.Lock()
+	if s.remoteVer != ver {
+		stale = s.remoteClients
+		s.remoteClients = make(map[string]*cachedRemoteClient)
+		s.remoteVer = ver
+	} else if s.remoteClients == nil {
+		s.remoteClients = make(map[string]*cachedRemoteClient)
+	}
+	if existing, ok := s.remoteClients[sourceID]; ok && existing.scheme == scheme {
+		s.remoteMu.Unlock()
+		if entry.smb != nil {
+			_ = entry.smb.Close()
+		}
+		if entry.nfs != nil {
+			_ = entry.nfs.Close()
+		}
+		return existing, nil
+	}
+	s.remoteClients[sourceID] = entry
+	s.remoteMu.Unlock()
+
+	for _, c := range stale {
+		if c.smb != nil {
+			_ = c.smb.Close()
+		}
+		if c.nfs != nil {
+			_ = c.nfs.Close()
+		}
+	}
+	return entry, nil
+}
+
 func (s *Server) serveRemoteVideo(w http.ResponseWriter, r *http.Request, remotePath string) {
 	scheme, sourceID, _, ok := mediafs.ParseRemotePath(remotePath)
 	if !ok || s.store == nil {
 		http.NotFound(w, r)
 		return
 	}
-	src, err := s.store.GetSource(sourceID)
-	if err != nil || src == nil || src.Type != scheme {
+	cli, err := s.getRemoteClient(scheme, sourceID)
+	if err != nil {
 		http.NotFound(w, r)
 		return
 	}
 	switch scheme {
 	case model.SourceWebDAV:
-		dav, err := mediafs.NewWebDAV(*src)
-		if err != nil {
-			http.Error(w, "invalid webdav source", http.StatusBadGateway)
-			return
-		}
-		resp, err := dav.DoRangeRequest(r.Context(), remotePath, r.Header.Get("Range"))
+		resp, err := cli.webdav.DoRangeRequest(r.Context(), remotePath, r.Header.Get("Range"))
 		if err != nil {
 			http.Error(w, "fetch webdav stream failed", http.StatusBadGateway)
 			return
@@ -610,12 +716,7 @@ func (s *Server) serveRemoteVideo(w http.ResponseWriter, r *http.Request, remote
 			_, _ = io.Copy(w, resp.Body)
 		}
 	case model.SourceOpenList:
-		ol, err := mediafs.NewOpenListFS(*src)
-		if err != nil {
-			http.Error(w, "invalid openlist source", http.StatusBadGateway)
-			return
-		}
-		resp, err := ol.OpenStream(r.Context(), remotePath, r.Header.Get("Range"))
+		resp, err := cli.openlist.OpenStream(r.Context(), remotePath, r.Header.Get("Range"))
 		if err != nil {
 			http.Error(w, "fetch openlist stream failed", http.StatusBadGateway)
 			return
@@ -635,12 +736,7 @@ func (s *Server) serveRemoteVideo(w http.ResponseWriter, r *http.Request, remote
 			_, _ = io.Copy(w, resp.Body)
 		}
 	case model.SourceSMB:
-		smbFS, err := mediafs.NewSMB(*src)
-		if err != nil {
-			http.Error(w, "invalid smb source", http.StatusBadGateway)
-			return
-		}
-		rc, name, modTime, err := smbFS.OpenSeekable(r.Context(), remotePath)
+		rc, name, modTime, err := cli.smb.OpenSeekable(r.Context(), remotePath)
 		if err != nil {
 			if errors.Is(err, mediafs.ErrNotExist) {
 				http.NotFound(w, r)
@@ -652,12 +748,7 @@ func (s *Server) serveRemoteVideo(w http.ResponseWriter, r *http.Request, remote
 		defer rc.Close()
 		http.ServeContent(w, r, name, modTime, rc)
 	case model.SourceNFS:
-		nfsFS, err := mediafs.NewNFS(*src)
-		if err != nil {
-			http.Error(w, "invalid nfs source", http.StatusBadGateway)
-			return
-		}
-		rc, name, modTime, err := nfsFS.OpenSeekable(r.Context(), remotePath)
+		rc, name, modTime, err := cli.nfs.OpenSeekable(r.Context(), remotePath)
 		if err != nil {
 			if errors.Is(err, mediafs.ErrNotExist) {
 				http.NotFound(w, r)
@@ -723,8 +814,8 @@ func (s *Server) serveRemoteFile(w http.ResponseWriter, r *http.Request, remoteP
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
-	src, err := s.store.GetSource(sourceID)
-	if err != nil || src == nil || src.Type != scheme {
+	cli, err := s.getRemoteClient(scheme, sourceID)
+	if err != nil {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
@@ -743,35 +834,13 @@ func (s *Server) serveRemoteFile(w http.ResponseWriter, r *http.Request, remoteP
 	var data []byte
 	switch scheme {
 	case model.SourceWebDAV:
-		dav, cErr := mediafs.NewWebDAV(*src)
-		if cErr != nil {
-			http.Error(w, "invalid webdav source", http.StatusBadGateway)
-			return
-		}
-		data, err = dav.ReadFile(r.Context(), remotePath)
+		data, err = cli.webdav.ReadFile(r.Context(), remotePath)
 	case model.SourceOpenList:
-		ol, cErr := mediafs.NewOpenListFS(*src)
-		if cErr != nil {
-			http.Error(w, "invalid openlist source", http.StatusBadGateway)
-			return
-		}
-		data, err = ol.ReadFile(r.Context(), remotePath)
+		data, err = cli.openlist.ReadFile(r.Context(), remotePath)
 	case model.SourceSMB:
-		smbFS, cErr := mediafs.NewSMB(*src)
-		if cErr != nil {
-			http.Error(w, "invalid smb source", http.StatusBadGateway)
-			return
-		}
-		defer smbFS.Close()
-		data, err = smbFS.ReadFile(r.Context(), remotePath)
+		data, err = cli.smb.ReadFile(r.Context(), remotePath)
 	case model.SourceNFS:
-		nfsFS, cErr := mediafs.NewNFS(*src)
-		if cErr != nil {
-			http.Error(w, "invalid nfs source", http.StatusBadGateway)
-			return
-		}
-		defer nfsFS.Close()
-		data, err = nfsFS.ReadFile(r.Context(), remotePath)
+		data, err = cli.nfs.ReadFile(r.Context(), remotePath)
 	default:
 		http.Error(w, "unsupported protocol", http.StatusBadRequest)
 		return

@@ -127,6 +127,23 @@ type Manager struct {
 	downloadPct   int
 	downloadErr   string
 	cancelDL      context.CancelFunc
+
+	// 播放态低频属性缓存（按 session 自动随切集/停止失效，减少 500ms 轮询时的 FFI 与 JSON 反序列化开销）
+	stateCacheSession  uint64
+	cachedMediaInfoAt  time.Time
+	cachedVideoCodec   string
+	cachedHwdec        string
+	cachedWidth        int
+	cachedHeight       int
+	cachedFPS          float64
+	cachedTracksAt     time.Time
+	cachedTrackCount   int
+	cachedTrackAID     int
+	cachedTrackSID     int
+	cachedTrackSecSID  int
+	cachedTracks       []model.PlayerTrack
+	cachedChaptersAt   time.Time
+	cachedChapters     []model.PlayerChapter
 }
 
 // NewManager 创建播放器管理器。
@@ -677,6 +694,10 @@ func (m *Manager) applyOptions(api *libmpvAPI, ctx uintptr, req PlayRequest, opt
 	setOpt("saturation", strconv.Itoa(opts.VideoSaturation))
 	setOpt("gamma", strconv.Itoa(opts.VideoGamma))
 
+	m.mu.Lock()
+	m.cachedMediaInfoAt = time.Time{}
+	m.mu.Unlock()
+
 	shaders := ResolveAnime4KShaders(m.shaderDir, opts.Anime4KMode)
 	if len(shaders) > 0 {
 		sep := ":"
@@ -942,7 +963,30 @@ func (m *Manager) GetPlaybackState() model.PlayerPlaybackState {
 	m.mu.Lock()
 	api := m.api
 	ctx := m.activeCtx
+	curSession := m.session
 	playingActive := m.playing && api != nil && ctx != 0
+	if m.stateCacheSession != curSession {
+		m.stateCacheSession = curSession
+		m.cachedMediaInfoAt = time.Time{}
+		m.cachedTracksAt = time.Time{}
+		m.cachedTracks = nil
+		m.cachedChaptersAt = time.Time{}
+		m.cachedChapters = nil
+	}
+	mediaInfoAt := m.cachedMediaInfoAt
+	cachedVideoCodec := m.cachedVideoCodec
+	cachedHwdec := m.cachedHwdec
+	cachedWidth := m.cachedWidth
+	cachedHeight := m.cachedHeight
+	cachedFPS := m.cachedFPS
+	tracksAt := m.cachedTracksAt
+	cachedTrackCount := m.cachedTrackCount
+	cachedTrackAID := m.cachedTrackAID
+	cachedTrackSID := m.cachedTrackSID
+	cachedTrackSecSID := m.cachedTrackSecSID
+	cachedTracks := m.cachedTracks
+	chaptersAt := m.cachedChaptersAt
+	cachedChapters := m.cachedChapters
 	st := model.PlayerPlaybackState{
 		Active:           playingActive || m.transitioning,
 		Title:            m.currentTitle,
@@ -1012,14 +1056,37 @@ func (m *Manager) GetPlaybackState() model.PlayerPlaybackState {
 			st.ABLoopB = v
 		}
 	}
-	st.VideoCodec = readStringProp(api, ctx, "video-codec")
-	st.HwdecCurrent = readStringProp(api, ctx, "hwdec-current")
-	st.VideoWidth = int(readFloatProp(api, ctx, "width"))
-	st.VideoHeight = int(readFloatProp(api, ctx, "height"))
-	st.FPS = readFloatProp(api, ctx, "container-fps")
+	now := time.Now()
+	if cachedWidth > 0 && now.Sub(mediaInfoAt) < 3*time.Second {
+		st.VideoCodec = cachedVideoCodec
+		st.HwdecCurrent = cachedHwdec
+		st.VideoWidth = cachedWidth
+		st.VideoHeight = cachedHeight
+		st.FPS = cachedFPS
+	} else {
+		st.VideoCodec = readStringProp(api, ctx, "video-codec")
+		st.HwdecCurrent = readStringProp(api, ctx, "hwdec-current")
+		st.VideoWidth = int(readFloatProp(api, ctx, "width"))
+		st.VideoHeight = int(readFloatProp(api, ctx, "height"))
+		st.FPS = readFloatProp(api, ctx, "container-fps")
+		if st.VideoWidth > 0 {
+			m.mu.Lock()
+			if m.stateCacheSession == curSession {
+				m.cachedMediaInfoAt = now
+				m.cachedVideoCodec = st.VideoCodec
+				m.cachedHwdec = st.HwdecCurrent
+				m.cachedWidth = st.VideoWidth
+				m.cachedHeight = st.VideoHeight
+				m.cachedFPS = st.FPS
+			}
+			m.mu.Unlock()
+		}
+	}
 
+	activeAID := readTrackIDProp(api, ctx, "aid")
 	activeSID := readTrackIDProp(api, ctx, "sid")
 	activeSecSID := readTrackIDProp(api, ctx, "secondary-sid")
+	trackCount := int(readFloatProp(api, ctx, "track-list/count"))
 	st.SecondarySubID = activeSecSID
 	m.mu.Lock()
 	if m.playing && m.activeCtx == ctx {
@@ -1027,7 +1094,14 @@ func (m *Manager) GetPlaybackState() model.PlayerPlaybackState {
 	}
 	m.mu.Unlock()
 
-	if raw := readStringProp(api, ctx, "track-list"); raw != "" {
+	if cachedTracks != nil &&
+		trackCount == cachedTrackCount &&
+		activeAID == cachedTrackAID &&
+		activeSID == cachedTrackSID &&
+		activeSecSID == cachedTrackSecSID &&
+		now.Sub(tracksAt) < 4*time.Second {
+		st.Tracks = cachedTracks
+	} else if raw := readStringProp(api, ctx, "track-list"); raw != "" {
 		var rawTracks []struct {
 			ID            int    `json:"id"`
 			Type          string `json:"type"`
@@ -1068,10 +1142,22 @@ func (m *Manager) GetPlaybackState() model.PlayerPlaybackState {
 					External: t.External,
 				})
 			}
+			m.mu.Lock()
+			if m.stateCacheSession == curSession {
+				m.cachedTracksAt = now
+				m.cachedTrackCount = trackCount
+				m.cachedTrackAID = activeAID
+				m.cachedTrackSID = activeSID
+				m.cachedTrackSecSID = activeSecSID
+				m.cachedTracks = st.Tracks
+			}
+			m.mu.Unlock()
 		}
 	}
 
-	if raw := readStringProp(api, ctx, "chapter-list"); raw != "" {
+	if cachedChapters != nil && now.Sub(chaptersAt) < 5*time.Second {
+		st.Chapters = cachedChapters
+	} else if raw := readStringProp(api, ctx, "chapter-list"); raw != "" {
 		var rawChapters []struct {
 			Title string  `json:"title"`
 			Time  float64 `json:"time"`
@@ -1083,6 +1169,12 @@ func (m *Manager) GetPlaybackState() model.PlayerPlaybackState {
 					Time:  ch.Time,
 				})
 			}
+			m.mu.Lock()
+			if m.stateCacheSession == curSession {
+				m.cachedChaptersAt = now
+				m.cachedChapters = st.Chapters
+			}
+			m.mu.Unlock()
 		}
 	}
 
@@ -1582,6 +1674,10 @@ func (m *Manager) ApplyVideoOptionsLive(opts model.VideoQualityOptions) error {
 	opts.VideoContrast = clampInt(opts.VideoContrast, -50, 50)
 	opts.VideoSaturation = clampInt(opts.VideoSaturation, -50, 50)
 	opts.VideoGamma = clampInt(opts.VideoGamma, -50, 50)
+
+	m.mu.Lock()
+	m.cachedMediaInfoAt = time.Time{}
+	m.mu.Unlock()
 
 	shaders := ResolveAnime4KShaders(m.shaderDir, opts.Anime4KMode)
 	sep := ":"

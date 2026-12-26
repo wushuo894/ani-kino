@@ -1095,13 +1095,13 @@ export const App = {
   playerSetSecondarySubtitleTrack: bind<[number], void>("App.PlayerSetSecondarySubtitleTrack", (trackID: number) => [trackID]),
   /** PlayerSetSpeed 设置播放倍速。 */
   playerSetSpeed: bind<[number], void>("App.PlayerSetSpeed", (speed: number) => [speed]),
-  /** PlayerSetSubtitleStyle 播放中实时热调整字幕缩放、垂直位置、ASS 覆盖与黑边显示，并同步持久化。 */
+  /** PlayerSetSubtitleStyle 播放中实时热调整字幕缩放、垂直位置、ASS 覆盖与黑边显示，并防抖持久化。 */
   playerSetSubtitleStyle: bind<[SubtitleStyleOptions], void>("App.PlayerSetSubtitleStyle", (opts: SubtitleStyleOptions) => [opts]),
   /** PlayerSetSubtitleTrack 切换指定字幕轨 ID（<= 0 时关闭字幕）。 */
   playerSetSubtitleTrack: bind<[number], void>("App.PlayerSetSubtitleTrack", (trackID: number) => [trackID]),
-  /** PlayerSetVideoOptions 播放中实时热切换独立画质、色彩、比例与解码开关，并同步保存为全局默认设置。 */
+  /** PlayerSetVideoOptions 播放中实时热切换独立画质、色彩、比例与解码开关，并防抖保存为全局默认设置。 */
   playerSetVideoOptions: bind<[VideoQualityOptions], void>("App.PlayerSetVideoOptions", (opts: VideoQualityOptions) => [opts]),
-  /** PlayerSetVolume 设置音量（0 ~ 150），若开启记忆音量则自动保存。 */
+  /** PlayerSetVolume 设置音量（0 ~ 150），若开启记忆音量则自动防抖保存。 */
   playerSetVolume: bind<[number], void>("App.PlayerSetVolume", (vol: number) => [vol]),
   /** PlayerToggleABLoop 依次循环切换 A 点 -> B 点 -> 清除 A-B 循环。 */
   playerToggleABLoop: bind<[], void>("App.PlayerToggleABLoop", () => []),
@@ -1113,7 +1113,7 @@ export const App = {
   playerToggleFullscreen: bind<[], void>("App.PlayerToggleFullscreen", () => []),
   /** PlayerToggleMiniMode 切换极简迷你置顶浮窗模式（缩小并置顶；再次调用恢复原窗口尺寸与置顶态）。 */
   playerToggleMiniMode: bind<[], boolean>("App.PlayerToggleMiniMode", () => []),
-  /** PlayerToggleMute 切换静音，若开启记忆音量则同步记录静音状态。 */
+  /** PlayerToggleMute 切换静音，若开启记忆音量则同步防抖记录静音状态。 */
   playerToggleMute: bind<[], void>("App.PlayerToggleMute", () => []),
   /** PlayerTogglePause 切换播放 / 暂停。 */
   playerTogglePause: bind<[], void>("App.PlayerTogglePause", () => []),
@@ -1163,7 +1163,7 @@ export const App = {
   setPlayed: bind<[string, string, string, boolean], void>("App.SetPlayed", (sourceID: string, itemID: string, episodeID: string, played: boolean) => [sourceID, itemID, episodeID, played]),
   /** Shutdown 释放流服务、播放器与数据库连接。 */
   shutdown: bind<[], void>("App.Shutdown", () => []),
-  /** StopPlayback 停止当前播放并卸载主窗口底层视频层。 */
+  /** StopPlayback 停止当前播放并卸载主窗口底层视频层，同时释放预读分片内存缓存。 */
   stopPlayback: bind<[], void>("App.StopPlayback", () => []),
   /** SyncBangumiEpisode 手动将指定番剧的某一集同步到 Bangumi 标记为「看过」。 */
   syncBangumiEpisode: bind<[string, string, number], string>("App.SyncBangumiEpisode", (title: string, originalTitle: string, episode: number) => [title, originalTitle, episode]),

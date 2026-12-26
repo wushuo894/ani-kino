@@ -3,7 +3,6 @@ package mediafs
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,14 +12,26 @@ import (
 	"path"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/wushuo894/ani-kino/internal/model"
 	"github.com/wushuo894/ani-kino/internal/netproxy"
 )
 
+const (
+	openListDirectURLTTL   = 3 * time.Minute
+	openListDirectCacheMax = 256
+)
+
+type cachedOpenListDirect struct {
+	rawURL    string
+	headers   map[string]string
+	expiresAt time.Time
+}
+
 // OpenListFS 基于 OpenList / AList v3 原生 REST API 实现 mediafs.FS，
-// 仅支持静态 Token 认证，支持自动分页列目录以及 302 真实网盘直链流式播放。
+// 仅支持静态 Token 认证，支持自动分页列目录、直链短时缓存以及 302 真实网盘直链流式播放。
 type OpenListFS struct {
 	sourceID   string
 	baseURL    *url.URL
@@ -28,6 +39,9 @@ type OpenListFS struct {
 	dirPass    string
 	httpClient *http.Client
 	rawBaseURL string
+
+	directMu    sync.RWMutex
+	directCache map[string]cachedOpenListDirect
 }
 
 // NewOpenListFS 根据播放源配置构造 OpenList / AList 原生客户端（仅支持 Token 认证，Password 可选作目录访问密码）。
@@ -49,15 +63,7 @@ func NewOpenListFS(src model.MediaSource) (*OpenListFS, error) {
 	}
 	u.Path = strings.TrimRight(u.Path, "/")
 
-	tr := &http.Transport{
-		Proxy:               netproxy.ProxyFunc(src.ProxyURL),
-		MaxIdleConns:        32,
-		MaxIdleConnsPerHost: 16,
-		IdleConnTimeout:     60 * time.Second,
-	}
-	if src.SkipTLSVerify {
-		tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
-	}
+	tr := netproxy.SharedTransport(src.ProxyURL, src.SkipTLSVerify)
 	client := &http.Client{
 		Transport: tr,
 		Timeout:   45 * time.Second,
@@ -74,12 +80,13 @@ func NewOpenListFS(src model.MediaSource) (*OpenListFS, error) {
 	}
 
 	return &OpenListFS{
-		sourceID:   src.ID,
-		baseURL:    u,
-		token:      token,
-		dirPass:    src.Password,
-		httpClient: client,
-		rawBaseURL: strings.TrimRight(u.String(), "/"),
+		sourceID:    src.ID,
+		baseURL:     u,
+		token:       token,
+		dirPass:     src.Password,
+		httpClient:  client,
+		rawBaseURL:  strings.TrimRight(u.String(), "/"),
+		directCache: make(map[string]cachedOpenListDirect),
 	}, nil
 }
 
@@ -340,37 +347,87 @@ func (o *OpenListFS) ReadFile(ctx context.Context, p string) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(resp.Body, 32<<20))
 }
 
-// OpenStream 以标准 HTTP Range 打开 OpenList 文件直链，供本地流代理直接转发给 libmpv 播放或缓存静态资源。
-func (o *OpenListFS) OpenStream(ctx context.Context, p string, rangeHeader string) (*http.Response, error) {
+// getDirectURLCached 优先复用 3 分钟内的网盘直链缓存，避免播放 Range/Seek 时频繁调用 /api/fs/get 触发限流。
+func (o *OpenListFS) getDirectURLCached(ctx context.Context, p string, forceRefresh bool) (string, map[string]string, error) {
+	key := o.normalizeRel(p)
+	now := time.Now()
+	if !forceRefresh {
+		o.directMu.RLock()
+		if entry, ok := o.directCache[key]; ok && now.Before(entry.expiresAt) && entry.rawURL != "" {
+			o.directMu.RUnlock()
+			return entry.rawURL, entry.headers, nil
+		}
+		o.directMu.RUnlock()
+	}
+
 	directURL, extraHeaders, err := o.GetDirectURL(ctx, p)
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, directURL, nil)
+	o.directMu.Lock()
+	if len(o.directCache) >= openListDirectCacheMax {
+		for k, v := range o.directCache {
+			if now.After(v.expiresAt) {
+				delete(o.directCache, k)
+			}
+		}
+		if len(o.directCache) >= openListDirectCacheMax {
+			o.directCache = make(map[string]cachedOpenListDirect)
+		}
+	}
+	o.directCache[key] = cachedOpenListDirect{
+		rawURL:    directURL,
+		headers:   extraHeaders,
+		expiresAt: now.Add(openListDirectURLTTL),
+	}
+	o.directMu.Unlock()
+	return directURL, extraHeaders, nil
+}
+
+// OpenStream 以标准 HTTP Range 打开 OpenList 文件直链，供本地流代理直接转发给 libmpv 播放或缓存静态资源。
+// 若缓存直链返回 401/403/410（网盘签名过期），自动刷新直链并重试一次。
+func (o *OpenListFS) OpenStream(ctx context.Context, p string, rangeHeader string) (*http.Response, error) {
+	doFetch := func(forceRefresh bool) (*http.Response, error) {
+		directURL, extraHeaders, err := o.getDirectURLCached(ctx, p, forceRefresh)
+		if err != nil {
+			return nil, err
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, directURL, nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("User-Agent", model.UserAgent())
+		for k, v := range extraHeaders {
+			if strings.TrimSpace(k) != "" {
+				req.Header.Set(k, v)
+			}
+		}
+		if rangeHeader != "" {
+			req.Header.Set("Range", rangeHeader)
+		}
+		// 若直链仍指向 OpenList 同域（如 /d/ 代理下载），附带当前鉴权令牌
+		if parsed, parseErr := url.Parse(directURL); parseErr == nil && strings.EqualFold(parsed.Host, o.baseURL.Host) {
+			if tok := o.currentToken(); tok != "" {
+				req.Header.Set("Authorization", tok)
+			}
+		}
+		// 视频流播放不设总超时，由上层请求 ctx 控制断开
+		streamClient := &http.Client{
+			Transport:     o.httpClient.Transport,
+			CheckRedirect: o.httpClient.CheckRedirect,
+		}
+		return streamClient.Do(req)
+	}
+
+	resp, err := doFetch(false)
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", model.UserAgent())
-	for k, v := range extraHeaders {
-		if strings.TrimSpace(k) != "" {
-			req.Header.Set(k, v)
-		}
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusGone {
+		_ = resp.Body.Close()
+		return doFetch(true)
 	}
-	if rangeHeader != "" {
-		req.Header.Set("Range", rangeHeader)
-	}
-	// 若直链仍指向 OpenList 同域（如 /d/ 代理下载），附带当前鉴权令牌
-	if parsed, parseErr := url.Parse(directURL); parseErr == nil && strings.EqualFold(parsed.Host, o.baseURL.Host) {
-		if tok := o.currentToken(); tok != "" {
-			req.Header.Set("Authorization", tok)
-		}
-	}
-	// 视频流播放不设总超时，由上层请求 ctx 控制断开
-	streamClient := &http.Client{
-		Transport:     o.httpClient.Transport,
-		CheckRedirect: o.httpClient.CheckRedirect,
-	}
-	return streamClient.Do(req)
+	return resp, nil
 }
 
 func (o *OpenListFS) WriteFile(_ context.Context, _ string, _ []byte) error {
