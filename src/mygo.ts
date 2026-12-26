@@ -378,6 +378,14 @@ export interface ForceScrapeOptions {
   includeLocked: boolean;
 }
 
+/** ICloudDriveStatus 描述当前设备 iCloud Drive 本地同步目录的可用状态。 */
+export interface ICloudDriveStatus {
+  available: boolean;
+  rootDir: string;
+  syncDir: string;
+  reason?: string;
+}
+
 /** ImageCacheStats 远端图片本地磁盘缓存统计。 */
 export interface ImageCacheStats {
   fileCount: number;
@@ -844,16 +852,20 @@ export interface WebDAVSnapshotItem {
   modifiedAt: number;
 }
 
-/** WebDAVSyncConfig 持久化在本地 app_kv 的 WebDAV 手动云同步配置（不随配置包同步到远端）。 */
+/** WebDAVSyncConfig 持久化在本地 app_kv 的云同步配置（支持 WebDAV 与 iCloud Drive，不随同步包上传）。 */
 export interface WebDAVSyncConfig {
+  /** webdav | icloud（默认 webdav） */
+  provider: string;
   /** WebDAV 服务根地址 */
   url: string;
   /** WebDAV 用户名 */
   username: string;
   /** WebDAV 密码（本地加密存储） */
   password: string;
-  /** 远端同步目录（默认 /AniKino） */
+  /** WebDAV 远端同步目录（默认 /AniKino） */
   remoteDir: string;
+  /** iCloud Drive 子目录名（默认 AniKino） */
+  icloudSubDir: string;
   /** 跳过 TLS 证书校验（自建 NAS 自签证书） */
   skipTlsVerify: boolean;
   /** 可选同步加密口令（留空表示明文传输） */
@@ -947,6 +959,8 @@ export const App = {
   forceRescrapeLocalSource: bind<[string, ForceScrapeOptions], void>("App.ForceRescrapeLocalSource", (sourceID: string, opts: ForceScrapeOptions) => [sourceID, opts]),
   /** GetAppVersion 返回当前应用版本号。 */
   getAppVersion: bind<[], string>("App.GetAppVersion", () => []),
+  /** GetICloudDriveStatus 检测当前设备 iCloud Drive 是否可用及同步目录路径。 */
+  getICloudDriveStatus: bind<[], ICloudDriveStatus>("App.GetICloudDriveStatus", () => []),
   /** GetImageCacheStats 返回远端图片本地磁盘缓存占用统计。 */
   getImageCacheStats: bind<[], ImageCacheStats>("App.GetImageCacheStats", () => []),
   /** GetLibraryScanProgress 查询指定媒体库的实时扫描进度（支持本地媒体库、Emby、Jellyfin 与 Plex）。 */
@@ -973,7 +987,7 @@ export const App = {
   getURLSchemeStatus: bind<[], URLSchemeStatus>("App.GetURLSchemeStatus", () => []),
   /** GetUpdateStatus 返回当前应用更新状态快照（供自定义 Vue 更新弹窗实时轮询）。 */
   getUpdateStatus: bind<[], AppUpdateStatus>("App.GetUpdateStatus", () => []),
-  /** GetWebDAVSyncConfig 读取本地 WebDAV 手动同步配置（不随同步包上传）。 */
+  /** GetWebDAVSyncConfig 读取本地云同步配置（支持 WebDAV 与 iCloud Drive，不随同步包上传）。 */
   getWebDAVSyncConfig: bind<[], WebDAVSyncConfig>("App.GetWebDAVSyncConfig", () => []),
   /** HandleDeepLink 处理来自系统的 anikino:// 唤起请求，将主窗口前置并通知前端执行。 */
   handleDeepLink: bind<[string], void>("App.HandleDeepLink", (rawURL: string) => [rawURL]),
@@ -1152,7 +1166,7 @@ export const App = {
   testProxy: bind<[string], number>("App.TestProxy", (proxyURL: string) => [proxyURL]),
   /** TestSourceConnection 通过统一媒体源注册表测试播放源连通性与认证凭据。 */
   testSourceConnection: bind<[MediaSource], MediaSource>("App.TestSourceConnection", (src: MediaSource) => [src]),
-  /** TestWebDAVSync 测试 WebDAV 连通性、目录读写权限，并探测远端是否已有同步包及其明文摘要。 */
+  /** TestWebDAVSync 测试当前云同步后端（WebDAV 或 iCloud Drive）连通性、目录读写权限，并探测远端同步包摘要。 */
   testWebDAVSync: bind<[WebDAVSyncConfig], WebDAVRemoteInfo>("App.TestWebDAVSync", (cfg: WebDAVSyncConfig) => [cfg]),
   /** ToggleFavorite 切换作品收藏状态：Emby / Jellyfin 纯走服务端接口，其余源走本地存储。 */
   toggleFavorite: bind<[string, string], boolean>("App.ToggleFavorite", (sourceID: string, itemID: string) => [sourceID, itemID]),

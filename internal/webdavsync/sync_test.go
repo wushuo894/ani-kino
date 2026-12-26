@@ -8,7 +8,9 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -224,5 +226,53 @@ func TestWebDAVClientReadWriteAndList(t *testing.T) {
 	got, err := client.Get(ctx, SnapshotsDirName+"/snap-1.json")
 	if err != nil || string(got) != `{"ok":true}` {
 		t.Fatalf("Get snapshot 异常：err=%v body=%s", err, string(got))
+	}
+}
+
+func TestICloudClientAtomicReadWriteAndPlaceholderList(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "AniKino")
+	cli := newICloudClientWithDir(dir)
+	ctx := context.Background()
+
+	if err := cli.TestReadWrite(ctx); err != nil {
+		t.Fatalf("iCloud TestReadWrite 失败：%v", err)
+	}
+	if err := cli.Put(ctx, SyncFileName, []byte("zip-bytes-v1"), "application/zip"); err != nil {
+		t.Fatalf("iCloud Put 失败：%v", err)
+	}
+	if err := cli.Put(ctx, SyncFileName, []byte("zip-bytes-v2"), "application/zip"); err != nil {
+		t.Fatalf("iCloud 覆盖写入失败：%v", err)
+	}
+	got, err := cli.Get(ctx, SyncFileName)
+	if err != nil || string(got) != "zip-bytes-v2" {
+		t.Fatalf("iCloud Get 异常：err=%v body=%q", err, string(got))
+	}
+
+	// 验证快照目录列举与 .icloud 占位符名称还原
+	if err := cli.EnsureDir(ctx, SnapshotsDirName); err != nil {
+		t.Fatalf("EnsureDir snapshots 失败：%v", err)
+	}
+	if err := cli.Put(ctx, SnapshotsDirName+"/anikino-sync-20261226-150000.zip", []byte("s1"), "application/zip"); err != nil {
+		t.Fatalf("写入快照失败：%v", err)
+	}
+	placeholderPath := filepath.Join(dir, SnapshotsDirName, ".anikino-sync-20261226-140000.zip.icloud")
+	if err := os.WriteFile(placeholderPath, []byte("stub"), 0o600); err != nil {
+		t.Fatalf("创建占位文件失败：%v", err)
+	}
+	entries, err := cli.ListDir(ctx, SnapshotsDirName)
+	if err != nil {
+		t.Fatalf("ListDir 失败：%v", err)
+	}
+	if len(entries) != 2 {
+		t.Fatalf("期望列出 2 个快照条目（含占位符还原），实际 %d：%+v", len(entries), entries)
+	}
+
+	// 路径穿越防护
+	if _, err := cli.Get(ctx, "../outside.zip"); err == nil {
+		t.Fatalf("期望路径穿越被拦截")
+	}
+	// 删除不存在文件应返回 nil
+	if err := cli.Delete(ctx, "not-exists.zip"); err != nil {
+		t.Fatalf("删除不存在文件应幂等成功：%v", err)
 	}
 }

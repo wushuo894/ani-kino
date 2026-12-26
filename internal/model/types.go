@@ -826,12 +826,14 @@ type PlayedItemRecord struct {
 	UpdatedAt int64  `json:"updatedAt"`
 }
 
-// WebDAVSyncConfig 持久化在本地 app_kv 的 WebDAV 手动云同步配置（不随配置包同步到远端）。
+// WebDAVSyncConfig 持久化在本地 app_kv 的云同步配置（支持 WebDAV 与 iCloud Drive，不随同步包上传）。
 type WebDAVSyncConfig struct {
+	Provider            string `json:"provider"`                      // webdav | icloud（默认 webdav）
 	URL                 string `json:"url"`                           // WebDAV 服务根地址
 	Username            string `json:"username"`                      // WebDAV 用户名
 	Password            string `json:"password"`                      // WebDAV 密码（本地加密存储）
-	RemoteDir           string `json:"remoteDir"`                     // 远端同步目录（默认 /AniKino）
+	RemoteDir           string `json:"remoteDir"`                     // WebDAV 远端同步目录（默认 /AniKino）
+	ICloudSubDir        string `json:"icloudSubDir"`                  // iCloud Drive 子目录名（默认 AniKino）
 	SkipTLSVerify       bool   `json:"skipTlsVerify"`                 // 跳过 TLS 证书校验（自建 NAS 自签证书）
 	EncryptionPassword  string `json:"encryptionPassword"`            // 可选同步加密口令（留空表示明文传输）
 	AutoSyncEnabled     bool   `json:"autoSyncEnabled"`               // 启用自动同步（启动拉取 + 变更/观影后防抖上传）
@@ -844,12 +846,22 @@ type WebDAVSyncConfig struct {
 	LastSnapshotAt      int64  `json:"lastSnapshotAt"`                // 上次归档远端历史快照的时间戳（毫秒）
 }
 
-// DefaultWebDAVSyncConfig 返回 WebDAV 同步默认配置。
+// DefaultWebDAVSyncConfig 返回云同步默认配置。
 func DefaultWebDAVSyncConfig() WebDAVSyncConfig {
 	return WebDAVSyncConfig{
+		Provider:     "webdav",
 		RemoteDir:    "/AniKino",
+		ICloudSubDir: "AniKino",
 		MaxSnapshots: 5,
 	}
+}
+
+// ICloudDriveStatus 描述当前设备 iCloud Drive 本地同步目录的可用状态。
+type ICloudDriveStatus struct {
+	Available bool   `json:"available"`
+	RootDir   string `json:"rootDir"`
+	SyncDir   string `json:"syncDir"`
+	Reason    string `json:"reason,omitempty"`
 }
 
 // SyncPayloadStats 远端同步包中的明文统计摘要（无需解密即可展示）。

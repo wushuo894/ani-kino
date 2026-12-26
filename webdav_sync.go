@@ -13,7 +13,18 @@ import (
 	"github.com/wushuo894/ani-kino/internal/webdavsync"
 )
 
-// GetWebDAVSyncConfig 读取本地 WebDAV 手动同步配置（不随同步包上传）。
+// GetICloudDriveStatus 检测当前设备 iCloud Drive 是否可用及同步目录路径。
+func (a *App) GetICloudDriveStatus() model.ICloudDriveStatus {
+	subDir := "AniKino"
+	if a.store != nil {
+		if cfg, err := a.store.GetWebDAVSyncConfig(); err == nil && strings.TrimSpace(cfg.ICloudSubDir) != "" {
+			subDir = cfg.ICloudSubDir
+		}
+	}
+	return webdavsync.DetectICloudDrive(subDir)
+}
+
+// GetWebDAVSyncConfig 读取本地云同步配置（支持 WebDAV 与 iCloud Drive，不随同步包上传）。
 func (a *App) GetWebDAVSyncConfig() (model.WebDAVSyncConfig, error) {
 	return a.store.GetWebDAVSyncConfig()
 }
@@ -47,9 +58,9 @@ func (a *App) SaveWebDAVSyncConfig(cfg model.WebDAVSyncConfig) error {
 	return a.store.SaveWebDAVSyncConfig(cfg)
 }
 
-// TestWebDAVSync 测试 WebDAV 连通性、目录读写权限，并探测远端是否已有同步包及其明文摘要。
+// TestWebDAVSync 测试当前云同步后端（WebDAV 或 iCloud Drive）连通性、目录读写权限，并探测远端同步包摘要。
 func (a *App) TestWebDAVSync(cfg model.WebDAVSyncConfig) (model.WebDAVRemoteInfo, error) {
-	client, err := webdavsync.NewClient(cfg)
+	client, err := webdavsync.NewBackend(cfg)
 	if err != nil {
 		return model.WebDAVRemoteInfo{}, err
 	}
@@ -105,7 +116,7 @@ func (a *App) PushWebDAVSync() (model.WebDAVSyncResult, error) {
 	if err != nil {
 		return model.WebDAVSyncResult{}, err
 	}
-	client, err := webdavsync.NewClient(cfg)
+	client, err := webdavsync.NewBackend(cfg)
 	if err != nil {
 		return model.WebDAVSyncResult{}, err
 	}
@@ -186,7 +197,7 @@ func (a *App) ListWebDAVSnapshots() ([]model.WebDAVSnapshotItem, error) {
 	if err != nil {
 		return nil, err
 	}
-	client, err := webdavsync.NewClient(cfg)
+	client, err := webdavsync.NewBackend(cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -236,7 +247,7 @@ func (a *App) pullWebDAVFile(relPath, action string) (model.WebDAVSyncResult, er
 	if err != nil {
 		return model.WebDAVSyncResult{}, err
 	}
-	client, err := webdavsync.NewClient(cfg)
+	client, err := webdavsync.NewBackend(cfg)
 	if err != nil {
 		return model.WebDAVSyncResult{}, err
 	}
@@ -429,7 +440,7 @@ func (a *App) applySyncPayload(payload webdavsync.SyncPayload, env webdavsync.En
 }
 
 // pruneWebDAVSnapshots 清理超出上限的旧历史快照，仅保留最新 maxKeep 份。
-func (a *App) pruneWebDAVSnapshots(ctx context.Context, client *webdavsync.Client, maxKeep int) {
+func (a *App) pruneWebDAVSnapshots(ctx context.Context, client webdavsync.Backend, maxKeep int) {
 	if maxKeep <= 0 {
 		return
 	}
@@ -472,7 +483,7 @@ func (a *App) runAutoWebDAVStartupPull() {
 		return
 	}
 	cfg, err := a.store.GetWebDAVSyncConfig()
-	if err != nil || !cfg.AutoSyncEnabled || strings.TrimSpace(cfg.URL) == "" {
+	if err != nil || !cfg.AutoSyncEnabled || !webdavsync.IsConfigured(cfg) {
 		return
 	}
 	if active, _ := a.hasActiveScans(); active {
@@ -486,7 +497,7 @@ func (a *App) runAutoWebDAVStartupPull() {
 	}
 	defer a.webdavSyncRunning.Store(false)
 
-	client, err := webdavsync.NewClient(cfg)
+	client, err := webdavsync.NewBackend(cfg)
 	if err != nil {
 		a.recordWebDAVSyncError(cfg, err)
 		return
@@ -546,7 +557,7 @@ func (a *App) scheduleAutoWebDAVPush(reason string) {
 		return
 	}
 	cfg, err := a.store.GetWebDAVSyncConfig()
-	if err != nil || !cfg.AutoSyncEnabled || strings.TrimSpace(cfg.URL) == "" {
+	if err != nil || !cfg.AutoSyncEnabled || !webdavsync.IsConfigured(cfg) {
 		return
 	}
 
@@ -611,7 +622,7 @@ func (a *App) runAutoWebDAVPush(ctx context.Context, reason string) {
 		return
 	}
 	cfg, err := a.store.GetWebDAVSyncConfig()
-	if err != nil || !cfg.AutoSyncEnabled || strings.TrimSpace(cfg.URL) == "" {
+	if err != nil || !cfg.AutoSyncEnabled || !webdavsync.IsConfigured(cfg) {
 		a.clearAutoWebDAVPending()
 		return
 	}
@@ -620,7 +631,7 @@ func (a *App) runAutoWebDAVPush(ctx context.Context, reason string) {
 	}
 	defer a.webdavSyncRunning.Store(false)
 
-	client, err := webdavsync.NewClient(cfg)
+	client, err := webdavsync.NewBackend(cfg)
 	if err != nil {
 		a.recordWebDAVSyncError(cfg, err)
 		return

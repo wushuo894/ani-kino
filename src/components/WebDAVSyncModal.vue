@@ -13,6 +13,7 @@ import {
 } from '@vicons/ionicons5'
 import {
   App as Backend,
+  type ICloudDriveStatus,
   type WebDAVRemoteInfo,
   type WebDAVSnapshotItem,
   type WebDAVSyncConfig,
@@ -31,6 +32,7 @@ const message = useMessage()
 const dialog = useDialog()
 
 const loading = ref(false)
+const saving = ref(false)
 const testing = ref(false)
 const pushing = ref(false)
 const pulling = ref(false)
@@ -40,10 +42,12 @@ const showSnapshots = ref(false)
 const dirty = ref(false)
 
 const form = ref<WebDAVSyncConfig>({
+  provider: 'webdav',
   url: '',
   username: '',
   password: '',
   remoteDir: '/AniKino',
+  icloudSubDir: 'AniKino',
   skipTlsVerify: false,
   encryptionPassword: '',
   autoSyncEnabled: false,
@@ -56,14 +60,18 @@ const form = ref<WebDAVSyncConfig>({
   lastSnapshotAt: 0,
 })
 
+const icloudStatus = ref<ICloudDriveStatus | null>(null)
 const remoteInfo = ref<WebDAVRemoteInfo | null>(null)
 const snapshots = ref<WebDAVSnapshotItem[]>([])
 
 const busy = computed(
-  () => testing.value || pushing.value || pulling.value || !!restoringName.value,
+  () => saving.value || testing.value || pushing.value || pulling.value || !!restoringName.value,
 )
 
-const isConfigured = computed(() => form.value.url.trim().length > 0)
+const isICloud = computed(() => form.value.provider === 'icloud')
+const isConfigured = computed(() =>
+  isICloud.value ? !!icloudStatus.value?.available : form.value.url.trim().length > 0,
+)
 
 function formatTime(ms: number): string {
   if (!ms || ms <= 0) return '从未'
@@ -91,21 +99,35 @@ function actionLabel(act: string): string {
 async function loadConfig() {
   loading.value = true
   try {
-    const cfg = await Backend.getWebDAVSyncConfig()
+    const [cfg, icStatus] = await Promise.all([
+      Backend.getWebDAVSyncConfig(),
+      Backend.getICloudDriveStatus().catch(() => null),
+    ])
+    icloudStatus.value = icStatus
     if (cfg) {
       form.value = {
         ...form.value,
         ...cfg,
+        provider: cfg.provider === 'icloud' ? 'icloud' : 'webdav',
         remoteDir: cfg.remoteDir || '/AniKino',
+        icloudSubDir: cfg.icloudSubDir || 'AniKino',
         maxSnapshots: cfg.maxSnapshots > 0 ? cfg.maxSnapshots : 5,
       }
       dirty.value = false
     }
   } catch (err: any) {
-    message.error(err?.message || '读取 WebDAV 同步配置失败')
+    message.error(err?.message || '读取云同步配置失败')
   } finally {
     loading.value = false
   }
+}
+
+function selectProvider(p: 'webdav' | 'icloud') {
+  if (busy.value || form.value.provider === p) return
+  form.value.provider = p
+  remoteInfo.value = null
+  showSnapshots.value = false
+  snapshots.value = []
 }
 
 watch(
@@ -122,10 +144,12 @@ watch(
 
 watch(
   () => [
+    form.value.provider,
     form.value.url,
     form.value.username,
     form.value.password,
     form.value.remoteDir,
+    form.value.icloudSubDir,
     form.value.skipTlsVerify,
     form.value.encryptionPassword,
     form.value.autoSyncEnabled,
@@ -156,10 +180,25 @@ async function persistConfigSilent(): Promise<boolean> {
   }
 }
 
+async function handleSave() {
+  if (busy.value) return
+  saving.value = true
+  try {
+    await Backend.saveWebDAVSyncConfig({ ...form.value })
+    dirty.value = false
+    message.success('云同步配置已保存')
+    emit('update:show', false)
+  } catch (err: any) {
+    message.error(err?.message || '保存配置失败')
+  } finally {
+    saving.value = false
+  }
+}
+
 async function handleTest() {
   if (busy.value) return
   if (!isConfigured.value) {
-    message.warning('请先填写 WebDAV 服务地址')
+    message.warning(isICloud.value ? (icloudStatus.value?.reason || '未检测到可用的 iCloud Drive') : '请先填写 WebDAV 服务地址')
     return
   }
   testing.value = true
@@ -185,7 +224,7 @@ async function handleTest() {
 async function handlePush() {
   if (busy.value) return
   if (!isConfigured.value) {
-    message.warning('请先填写并保存 WebDAV 服务地址')
+    message.warning(isICloud.value ? (icloudStatus.value?.reason || '未检测到可用的 iCloud Drive') : '请先填写 WebDAV 服务地址')
     return
   }
   pushing.value = true
@@ -212,7 +251,7 @@ async function handlePush() {
 function handlePull() {
   if (busy.value) return
   if (!isConfigured.value) {
-    message.warning('请先填写并保存 WebDAV 服务地址')
+    message.warning(isICloud.value ? (icloudStatus.value?.reason || '未检测到可用的 iCloud Drive') : '请先填写 WebDAV 服务地址')
     return
   }
   dialog.warning({
@@ -243,17 +282,23 @@ function handlePull() {
   })
 }
 
-async function toggleSnapshots() {
-  if (showSnapshots.value) {
-    showSnapshots.value = false
+function openSnapshotsModal() {
+  if (!isConfigured.value) {
+    message.warning(isICloud.value ? (icloudStatus.value?.reason || '未检测到可用的 iCloud Drive') : '请先填写 WebDAV 服务地址')
     return
   }
-  await loadSnapshots()
+  showSnapshots.value = true
+  void loadSnapshots()
+}
+
+function closeSnapshotsModal() {
+  if (restoringName.value) return
+  showSnapshots.value = false
 }
 
 async function loadSnapshots() {
   if (!isConfigured.value) {
-    message.warning('请先填写 WebDAV 服务地址')
+    message.warning(isICloud.value ? (icloudStatus.value?.reason || '未检测到可用的 iCloud Drive') : '请先填写 WebDAV 服务地址')
     return
   }
   loadingSnapshots.value = true
@@ -261,7 +306,6 @@ async function loadSnapshots() {
     const ok = await persistConfigSilent()
     if (!ok) return
     snapshots.value = (await Backend.listWebDAVSnapshots()) || []
-    showSnapshots.value = true
   } catch (err: any) {
     message.error(err?.message || '获取远端快照列表失败')
   } finally {
@@ -283,6 +327,7 @@ function handleRestoreSnapshot(item: WebDAVSnapshotItem) {
         if (!ok) return
         const res = await Backend.restoreWebDAVSnapshot(item.name)
         message.success(res.summary)
+        showSnapshots.value = false
         await loadConfig()
         emit('synced')
       } catch (err: any) {
@@ -302,7 +347,7 @@ function handleRestoreSnapshot(item: WebDAVSnapshotItem) {
         <div class="wd-modal" role="dialog" aria-modal="true" aria-labelledby="wd-sync-title">
           <div class="wd-header">
             <div>
-              <h3 id="wd-sync-title" class="wd-title">WebDAV 云同步</h3>
+              <h3 id="wd-sync-title" class="wd-title">云同步</h3>
               <p class="wd-sub">
                 同步非本地播放源、通用设置、收藏、观看历史与已看标记；本地目录源及本机硬件/窗口设置自动隔离
               </p>
@@ -313,7 +358,28 @@ function handleRestoreSnapshot(item: WebDAVSnapshotItem) {
           </div>
 
           <div class="wd-body">
-            <div class="wd-grid">
+            <div class="wd-provider-tabs">
+              <button
+                type="button"
+                class="wd-provider-tab"
+                :class="{ active: !isICloud }"
+                :disabled="busy"
+                @click="selectProvider('webdav')"
+              >
+                WebDAV
+              </button>
+              <button
+                type="button"
+                class="wd-provider-tab"
+                :class="{ active: isICloud }"
+                :disabled="busy"
+                @click="selectProvider('icloud')"
+              >
+                iCloud Drive
+              </button>
+            </div>
+
+            <div v-if="!isICloud" class="wd-grid">
               <div class="wd-field wd-span-2">
                 <label class="wd-label">WebDAV 地址</label>
                 <NInput
@@ -378,6 +444,55 @@ function handleRestoreSnapshot(item: WebDAVSnapshotItem) {
               </div>
             </div>
 
+            <template v-else>
+              <div class="wd-icloud-banner" :class="{ ok: !!icloudStatus?.available }">
+                <div class="wd-icloud-head">
+                  <span class="wd-icloud-dot" :class="{ ok: !!icloudStatus?.available }" />
+                  <span>{{ icloudStatus?.available ? '已检测到本机 iCloud Drive' : '未检测到可用的 iCloud Drive' }}</span>
+                </div>
+                <div class="wd-icloud-path">
+                  {{
+                    icloudStatus?.available
+                      ? `同步路径：iCloud Drive / ${form.icloudSubDir || 'AniKino'}（由系统 iCloud 后台自动多端同步，无需登录账号）`
+                      : icloudStatus?.reason || '请先在系统设置中开启 iCloud 云盘'
+                  }}
+                </div>
+              </div>
+
+              <div class="wd-grid">
+                <div class="wd-field">
+                  <label class="wd-label">iCloud 子目录名</label>
+                  <NInput
+                    v-model:value="form.icloudSubDir"
+                    size="small"
+                    placeholder="AniKino"
+                    :disabled="loading || !icloudStatus?.available"
+                  />
+                </div>
+
+                <div class="wd-field">
+                  <label class="wd-label">
+                    同步加密密码（可选）
+                    <span class="wd-label-tip">
+                      <NIcon :size="12">
+                        <LockClosedOutline v-if="form.encryptionPassword" />
+                        <LockOpenOutline v-else />
+                      </NIcon>
+                      {{ form.encryptionPassword ? 'AES-256-GCM 加密' : '留空则明文' }}
+                    </span>
+                  </label>
+                  <NInput
+                    v-model:value="form.encryptionPassword"
+                    size="small"
+                    type="password"
+                    show-password-on="click"
+                    placeholder="留空不加密；多端同步需填写一致密码"
+                    :disabled="loading || !icloudStatus?.available"
+                  />
+                </div>
+              </div>
+            </template>
+
             <div class="wd-switch-row">
               <div>
                 <div class="wd-switch-title">启用自动同步</div>
@@ -390,7 +505,7 @@ function handleRestoreSnapshot(item: WebDAVSnapshotItem) {
               />
             </div>
 
-            <div class="wd-switch-row">
+            <div v-if="!isICloud" class="wd-switch-row">
               <div>
                 <div class="wd-switch-title">跳过 TLS 证书校验</div>
                 <div class="wd-switch-sub">连接自建 NAS 自签 HTTPS 证书时开启，自动遵循程序全局代理</div>
@@ -430,71 +545,11 @@ function handleRestoreSnapshot(item: WebDAVSnapshotItem) {
               </div>
             </div>
 
-            <div class="wd-snapshots">
-              <div class="wd-snapshots-head">
-                <div class="wd-snapshots-title">
-                  <span>远端历史快照</span>
-                  <span class="wd-snapshots-hint">上传覆盖前自动归档，最多保留 {{ form.maxSnapshots }} 份</span>
-                </div>
-                <NSpace size="small" align="center">
-                  <NButton
-                    v-if="showSnapshots"
-                    text
-                    size="tiny"
-                    :loading="loadingSnapshots"
-                    @click="loadSnapshots"
-                  >
-                    <template #icon><NIcon><RefreshOutline /></NIcon></template>
-                    刷新
-                  </NButton>
-                  <NButton
-                    size="tiny"
-                    secondary
-                    :loading="loadingSnapshots && !showSnapshots"
-                    :disabled="!isConfigured || busy"
-                    @click="toggleSnapshots"
-                  >
-                    {{ showSnapshots ? '收起' : '查看快照' }}
-                  </NButton>
-                </NSpace>
-              </div>
-              <template v-if="showSnapshots">
-                <div v-if="snapshots.length === 0" class="wd-snapshots-empty">
-                  远端 snapshots 目录暂无历史快照
-                </div>
-                <div v-else class="wd-snapshots-list">
-                  <div v-for="snap in snapshots" :key="snap.name" class="wd-snap-item">
-                    <div class="wd-snap-info">
-                      <div class="wd-snap-name">{{ snap.name }}</div>
-                      <div class="wd-snap-meta">
-                        {{ formatBytes(snap.size) }}
-                        <template v-if="snap.modifiedAt > 0"> · {{ formatTime(snap.modifiedAt) }}</template>
-                      </div>
-                    </div>
-                    <NButton
-                      size="tiny"
-                      secondary
-                      :loading="restoringName === snap.name"
-                      :disabled="busy && restoringName !== snap.name"
-                      @click="handleRestoreSnapshot(snap)"
-                    >
-                      恢复
-                    </NButton>
-                  </div>
-                </div>
-              </template>
-            </div>
-          </div>
-
-          <div class="wd-footer">
-            <NButton size="small" secondary :loading="testing" :disabled="busy && !testing" @click="handleTest">
-              测试连接
-            </NButton>
-
-            <NSpace size="small">
+            <div class="wd-sync-actions">
               <NButton
                 size="small"
                 secondary
+                block
                 :loading="pulling"
                 :disabled="busy && !pulling"
                 @click="handlePull"
@@ -505,6 +560,7 @@ function handleRestoreSnapshot(item: WebDAVSnapshotItem) {
               <NButton
                 size="small"
                 type="primary"
+                block
                 :loading="pushing"
                 :disabled="busy && !pushing"
                 @click="handlePush"
@@ -512,7 +568,90 @@ function handleRestoreSnapshot(item: WebDAVSnapshotItem) {
                 <template #icon><NIcon><CloudUploadOutline /></NIcon></template>
                 上传到云端
               </NButton>
-            </NSpace>
+            </div>
+
+            <div class="wd-snapshots">
+              <div class="wd-snapshots-head">
+                <div class="wd-snapshots-title">
+                  <span>远端历史快照</span>
+                  <span class="wd-snapshots-hint">上传覆盖前自动归档，最多保留 {{ form.maxSnapshots }} 份</span>
+                </div>
+                <NButton
+                  size="tiny"
+                  secondary
+                  :disabled="!isConfigured || busy"
+                  @click="openSnapshotsModal"
+                >
+                  查看快照
+                </NButton>
+              </div>
+            </div>
+          </div>
+
+          <div class="wd-footer">
+            <NButton size="small" secondary :loading="testing" :disabled="busy && !testing" @click="handleTest">
+              测试连接
+            </NButton>
+            <NButton size="small" type="primary" :loading="saving" :disabled="busy && !saving" @click="handleSave">
+              保存配置
+            </NButton>
+          </div>
+        </div>
+      </div>
+    </Transition>
+
+    <Transition name="wd-modal-fade">
+      <div v-if="show && showSnapshots" class="wd-snap-backdrop" @click.self="closeSnapshotsModal">
+        <div class="wd-snap-modal" role="dialog" aria-modal="true" aria-labelledby="wd-snap-title">
+          <div class="wd-header">
+            <div>
+              <h3 id="wd-snap-title" class="wd-title">远端历史快照</h3>
+              <p class="wd-sub">
+                上传覆盖前自动归档到 snapshots 目录，最多保留 {{ form.maxSnapshots }} 份，可随时回滚恢复
+              </p>
+            </div>
+            <button type="button" class="wd-close-btn" :disabled="!!restoringName" @click="closeSnapshotsModal">
+              <NIcon :size="16"><CloseOutline /></NIcon>
+            </button>
+          </div>
+
+          <div class="wd-snap-body">
+            <div v-if="loadingSnapshots && snapshots.length === 0" class="wd-snapshots-empty">
+              正在读取远端快照列表…
+            </div>
+            <div v-else-if="snapshots.length === 0" class="wd-snapshots-empty">
+              远端 snapshots 目录暂无历史快照
+            </div>
+            <div v-else class="wd-snap-modal-list">
+              <div v-for="snap in snapshots" :key="snap.name" class="wd-snap-item">
+                <div class="wd-snap-info">
+                  <div class="wd-snap-name">{{ snap.name }}</div>
+                  <div class="wd-snap-meta">
+                    {{ formatBytes(snap.size) }}
+                    <template v-if="snap.modifiedAt > 0"> · {{ formatTime(snap.modifiedAt) }}</template>
+                  </div>
+                </div>
+                <NButton
+                  size="small"
+                  secondary
+                  :loading="restoringName === snap.name"
+                  :disabled="busy && restoringName !== snap.name"
+                  @click="handleRestoreSnapshot(snap)"
+                >
+                  恢复
+                </NButton>
+              </div>
+            </div>
+          </div>
+
+          <div class="wd-footer">
+            <NButton size="small" secondary :loading="loadingSnapshots" :disabled="!!restoringName" @click="loadSnapshots">
+              <template #icon><NIcon><RefreshOutline /></NIcon></template>
+              刷新列表
+            </NButton>
+            <NButton size="small" type="primary" :disabled="!!restoringName" @click="closeSnapshotsModal">
+              完成
+            </NButton>
           </div>
         </div>
       </div>
@@ -524,7 +663,7 @@ function handleRestoreSnapshot(item: WebDAVSnapshotItem) {
 .wd-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 2600;
+  z-index: 1200;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -601,6 +740,80 @@ function handleRestoreSnapshot(item: WebDAVSnapshotItem) {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
+}
+
+.wd-provider-tabs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  padding: 4px;
+  border-radius: 12px;
+  background: var(--bg-glass);
+  border: 1px solid var(--border-subtle);
+}
+
+.wd-provider-tab {
+  border: none;
+  border-radius: 8px;
+  padding: 7px 12px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  background: transparent;
+  cursor: pointer;
+  transition: background 0.16s ease, color 0.16s ease;
+}
+
+.wd-provider-tab:hover:not(:disabled):not(.active) {
+  color: var(--text-primary);
+  background: var(--bg-glass-hover);
+}
+
+.wd-provider-tab.active {
+  color: #ffffff;
+  background: var(--accent);
+}
+
+.wd-icloud-banner {
+  padding: 11px 13px;
+  border-radius: 12px;
+  background: var(--bg-glass);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.wd-icloud-banner.ok {
+  border-color: color-mix(in srgb, #22c55e 36%, var(--border-subtle));
+}
+
+.wd-icloud-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.wd-icloud-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: #f59e0b;
+  flex-shrink: 0;
+}
+
+.wd-icloud-dot.ok {
+  background: #22c55e;
+}
+
+.wd-icloud-path {
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  word-break: break-all;
 }
 
 .wd-field {
@@ -739,17 +952,46 @@ function handleRestoreSnapshot(item: WebDAVSnapshotItem) {
 }
 
 .wd-snapshots-empty {
-  font-size: 12px;
+  font-size: 12.5px;
   color: var(--text-muted);
-  padding: 6px 0;
+  text-align: center;
+  padding: 28px 12px;
 }
 
-.wd-snapshots-list {
+.wd-snap-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1250;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(8, 10, 16, 0.56);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+}
+
+.wd-snap-modal {
+  width: min(480px, 100%);
+  max-height: calc(100vh - 80px);
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  max-height: 160px;
+  border-radius: 18px;
+  background: var(--bg-surface-strong);
+  border: 1px solid var(--border-subtle);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.36);
+  overflow: hidden;
+}
+
+.wd-snap-body {
+  padding: 14px 20px;
   overflow-y: auto;
+}
+
+.wd-snap-modal-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 
 .wd-snap-item {
@@ -781,11 +1023,16 @@ function handleRestoreSnapshot(item: WebDAVSnapshotItem) {
   color: var(--text-muted);
 }
 
+.wd-sync-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
 .wd-footer {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 10px;
   padding: 14px 22px 18px;
   border-top: 1px solid var(--border-subtle);

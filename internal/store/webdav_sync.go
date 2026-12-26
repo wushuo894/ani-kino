@@ -16,10 +16,12 @@ const webdavSyncKVKey = "webdav_sync_config"
 
 // storedWebDAVSyncConfig 在 app_kv 中落盘的结构，敏感密码字段经 s.box 加密。
 type storedWebDAVSyncConfig struct {
+	Provider            string `json:"provider,omitempty"`
 	URL                 string `json:"url"`
 	Username            string `json:"username"`
 	PasswordCipher      string `json:"passwordCipher,omitempty"`
 	RemoteDir           string `json:"remoteDir"`
+	ICloudSubDir        string `json:"icloudSubDir,omitempty"`
 	SkipTLSVerify       bool   `json:"skipTlsVerify"`
 	EncPasswordCipher   string `json:"encPasswordCipher,omitempty"`
 	AutoSyncEnabled     bool   `json:"autoSyncEnabled"`
@@ -46,11 +48,19 @@ func (s *Store) GetWebDAVSyncConfig() (model.WebDAVSyncConfig, error) {
 	if err := json.Unmarshal([]byte(raw), &st); err != nil {
 		return cfg, nil
 	}
+	cfg.Provider = strings.TrimSpace(st.Provider)
+	if cfg.Provider == "" {
+		cfg.Provider = "webdav"
+	}
 	cfg.URL = st.URL
 	cfg.Username = st.Username
 	cfg.RemoteDir = st.RemoteDir
 	if strings.TrimSpace(cfg.RemoteDir) == "" {
 		cfg.RemoteDir = "/AniKino"
+	}
+	cfg.ICloudSubDir = strings.TrimSpace(st.ICloudSubDir)
+	if cfg.ICloudSubDir == "" {
+		cfg.ICloudSubDir = "AniKino"
 	}
 	cfg.SkipTLSVerify = st.SkipTLSVerify
 	cfg.AutoSyncEnabled = st.AutoSyncEnabled
@@ -87,8 +97,14 @@ func (s *Store) GetWebDAVSyncConfig() (model.WebDAVSyncConfig, error) {
 
 // SaveWebDAVSyncConfig 加密敏感密码字段并持久化 WebDAV 同步配置。
 func (s *Store) SaveWebDAVSyncConfig(cfg model.WebDAVSyncConfig) error {
+	if strings.TrimSpace(cfg.Provider) == "" {
+		cfg.Provider = "webdav"
+	}
 	if strings.TrimSpace(cfg.RemoteDir) == "" {
 		cfg.RemoteDir = "/AniKino"
+	}
+	if strings.TrimSpace(cfg.ICloudSubDir) == "" {
+		cfg.ICloudSubDir = "AniKino"
 	}
 	if cfg.MaxSnapshots <= 0 {
 		cfg.MaxSnapshots = 5
@@ -96,9 +112,11 @@ func (s *Store) SaveWebDAVSyncConfig(cfg model.WebDAVSyncConfig) error {
 		cfg.MaxSnapshots = 20
 	}
 	st := storedWebDAVSyncConfig{
+		Provider:            strings.TrimSpace(cfg.Provider),
 		URL:                 strings.TrimSpace(cfg.URL),
 		Username:            strings.TrimSpace(cfg.Username),
 		RemoteDir:           strings.TrimSpace(cfg.RemoteDir),
+		ICloudSubDir:        strings.TrimSpace(cfg.ICloudSubDir),
 		SkipTLSVerify:       cfg.SkipTLSVerify,
 		AutoSyncEnabled:     cfg.AutoSyncEnabled,
 		MaxSnapshots:        cfg.MaxSnapshots,
