@@ -9,11 +9,13 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -22,6 +24,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/wushuo894/ani-kino/internal/mediafs"
 	"github.com/wushuo894/ani-kino/internal/model"
 	"github.com/wushuo894/ani-kino/internal/netproxy"
 	"github.com/wushuo894/ani-kino/internal/source/emby"
@@ -539,7 +542,87 @@ func (s *Server) handleVideo(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	if mediafs.IsRemotePath(ep.FilePath) {
+		s.serveRemoteVideo(w, r, ep.FilePath)
+		return
+	}
 	serveLocalFile(w, r, ep.FilePath)
+}
+
+func (s *Server) serveRemoteVideo(w http.ResponseWriter, r *http.Request, remotePath string) {
+	scheme, sourceID, _, ok := mediafs.ParseRemotePath(remotePath)
+	if !ok || s.store == nil {
+		http.NotFound(w, r)
+		return
+	}
+	src, err := s.store.GetSource(sourceID)
+	if err != nil || src == nil || src.Type != scheme {
+		http.NotFound(w, r)
+		return
+	}
+	switch scheme {
+	case model.SourceWebDAV:
+		dav, err := mediafs.NewWebDAV(*src)
+		if err != nil {
+			http.Error(w, "invalid webdav source", http.StatusBadGateway)
+			return
+		}
+		resp, err := dav.DoRangeRequest(r.Context(), remotePath, r.Header.Get("Range"))
+		if err != nil {
+			http.Error(w, "fetch webdav stream failed", http.StatusBadGateway)
+			return
+		}
+		defer resp.Body.Close()
+
+		for _, hdr := range []string{"Content-Type", "Content-Length", "Content-Range", "Accept-Ranges", "ETag", "Last-Modified"} {
+			if val := resp.Header.Get(hdr); val != "" {
+				w.Header().Set(hdr, val)
+			}
+		}
+		if w.Header().Get("Accept-Ranges") == "" {
+			w.Header().Set("Accept-Ranges", "bytes")
+		}
+		w.WriteHeader(resp.StatusCode)
+		if r.Method != http.MethodHead {
+			_, _ = io.Copy(w, resp.Body)
+		}
+	case model.SourceSMB:
+		smbFS, err := mediafs.NewSMB(*src)
+		if err != nil {
+			http.Error(w, "invalid smb source", http.StatusBadGateway)
+			return
+		}
+		rc, name, modTime, err := smbFS.OpenSeekable(r.Context(), remotePath)
+		if err != nil {
+			if errors.Is(err, mediafs.ErrNotExist) {
+				http.NotFound(w, r)
+				return
+			}
+			http.Error(w, "open smb stream failed", http.StatusBadGateway)
+			return
+		}
+		defer rc.Close()
+		http.ServeContent(w, r, name, modTime, rc)
+	case model.SourceNFS:
+		nfsFS, err := mediafs.NewNFS(*src)
+		if err != nil {
+			http.Error(w, "invalid nfs source", http.StatusBadGateway)
+			return
+		}
+		rc, name, modTime, err := nfsFS.OpenSeekable(r.Context(), remotePath)
+		if err != nil {
+			if errors.Is(err, mediafs.ErrNotExist) {
+				http.NotFound(w, r)
+				return
+			}
+			http.Error(w, "open nfs stream failed", http.StatusBadGateway)
+			return
+		}
+		defer rc.Close()
+		http.ServeContent(w, r, name, modTime, rc)
+	default:
+		http.NotFound(w, r)
+	}
 }
 
 func (s *Server) handleFile(w http.ResponseWriter, r *http.Request) {
@@ -553,7 +636,12 @@ func (s *Server) handleFile(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid path", http.StatusBadRequest)
 		return
 	}
-	target := filepath.Clean(string(rawPath))
+	rawStr := string(rawPath)
+	if mediafs.IsRemotePath(rawStr) {
+		s.serveRemoteFile(w, r, rawStr)
+		return
+	}
+	target := filepath.Clean(rawStr)
 	if !s.isAllowedPath(target) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
@@ -578,6 +666,84 @@ func (s *Server) handleFile(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "public, max-age=3600")
 	serveLocalFile(w, r, target)
+}
+
+// serveRemoteFile 代理 WebDAV / SMB / NFS 远端图片、外挂字幕与弹幕 XML，并复用本地磁盘 LRU 缓存。
+func (s *Server) serveRemoteFile(w http.ResponseWriter, r *http.Request, remotePath string) {
+	scheme, sourceID, relPath, ok := mediafs.ParseRemotePath(remotePath)
+	if !ok || s.store == nil {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	src, err := s.store.GetSource(sourceID)
+	if err != nil || src == nil || src.Type != scheme {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	sum := sha256.Sum256([]byte("remotefs:" + remotePath))
+	cachePath := filepath.Join(s.cacheDir, hex.EncodeToString(sum[:])+".img")
+	if info, statErr := os.Stat(cachePath); statErr == nil && !info.IsDir() && info.Size() > 0 {
+		touchCacheFile(cachePath, info.ModTime())
+		if ct := mime.TypeByExtension(strings.ToLower(path.Ext(relPath))); ct != "" {
+			w.Header().Set("Content-Type", ct)
+		}
+		w.Header().Set("Cache-Control", "public, max-age=86400")
+		serveLocalFile(w, r, cachePath)
+		return
+	}
+
+	var data []byte
+	switch scheme {
+	case model.SourceWebDAV:
+		dav, cErr := mediafs.NewWebDAV(*src)
+		if cErr != nil {
+			http.Error(w, "invalid webdav source", http.StatusBadGateway)
+			return
+		}
+		data, err = dav.ReadFile(r.Context(), remotePath)
+	case model.SourceSMB:
+		smbFS, cErr := mediafs.NewSMB(*src)
+		if cErr != nil {
+			http.Error(w, "invalid smb source", http.StatusBadGateway)
+			return
+		}
+		defer smbFS.Close()
+		data, err = smbFS.ReadFile(r.Context(), remotePath)
+	case model.SourceNFS:
+		nfsFS, cErr := mediafs.NewNFS(*src)
+		if cErr != nil {
+			http.Error(w, "invalid nfs source", http.StatusBadGateway)
+			return
+		}
+		defer nfsFS.Close()
+		data, err = nfsFS.ReadFile(r.Context(), remotePath)
+	default:
+		http.Error(w, "unsupported protocol", http.StatusBadRequest)
+		return
+	}
+	if err != nil {
+		if errors.Is(err, mediafs.ErrNotExist) {
+			http.NotFound(w, r)
+			return
+		}
+		http.Error(w, "fetch remote file failed", http.StatusBadGateway)
+		return
+	}
+	if len(data) > 0 && s.cacheDir != "" {
+		tmp := cachePath + ".tmp"
+		if os.WriteFile(tmp, data, 0o600) == nil {
+			if os.Rename(tmp, cachePath) == nil {
+				s.recordCacheWrite(int64(len(data)))
+			} else {
+				_ = os.Remove(tmp)
+			}
+		}
+	}
+	if ct := mime.TypeByExtension(strings.ToLower(path.Ext(relPath))); ct != "" {
+		w.Header().Set("Content-Type", ct)
+	}
+	w.Header().Set("Cache-Control", "public, max-age=86400")
+	_, _ = w.Write(data)
 }
 
 // isAllowedPath 校验请求路径是否位于已配置的本地播放源目录内，防止任意文件读取。

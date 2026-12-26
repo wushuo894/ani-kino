@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/wushuo894/ani-kino/internal/mediafs"
 	"github.com/wushuo894/ani-kino/internal/model"
 	"github.com/wushuo894/ani-kino/internal/source/anirss"
 	"github.com/wushuo894/ani-kino/internal/source/emby"
@@ -20,6 +21,7 @@ func NewDefaultRegistry(st *store.Store, embyCli *emby.Client, plexCli *plex.Cli
 		&PlexAdapter{cli: plexCli},
 		&AniRSSAdapter{cli: aniCli},
 		&LocalAdapter{store: st},
+		&RemoteFSAdapter{store: st},
 	)
 }
 
@@ -218,6 +220,105 @@ func (a *LocalAdapter) GetPlayDetail(_ context.Context, src model.MediaSource, i
 	if err != nil {
 		return nil, err
 	}
+	eps, err := a.store.ListLocalEpisodes(itemID)
+	if err != nil {
+		return nil, err
+	}
+	hist, _ := a.store.GetWatchHistory(src.ID, itemID)
+	detail := &model.PlayDetail{
+		Item:     *item,
+		Episodes: eps,
+	}
+	if hist != nil {
+		detail.LastEpisodeID = hist.EpisodeID
+		detail.LastPosition = hist.PositionSec
+	}
+	return detail, nil
+}
+
+// RemoteFSAdapter 统一适配 WebDAV / SMB / NFS 远程文件系统媒体库（共享本地 SQLite 索引与刮削体系）。
+type RemoteFSAdapter struct {
+	store *store.Store
+}
+
+func (a *RemoteFSAdapter) Types() []string {
+	return []string{model.SourceWebDAV, model.SourceSMB, model.SourceNFS}
+}
+
+func (a *RemoteFSAdapter) TestConnection(ctx context.Context, src model.MediaSource) (model.MediaSource, error) {
+	var (
+		fsys  mediafs.FS
+		close func() error
+		err   error
+	)
+	switch src.Type {
+	case model.SourceWebDAV:
+		dav, cErr := mediafs.NewWebDAV(src)
+		if cErr != nil {
+			return src, cErr
+		}
+		if err = dav.TestConnection(ctx); err != nil {
+			return src, err
+		}
+		fsys = dav
+	case model.SourceSMB:
+		smbFS, cErr := mediafs.NewSMB(src)
+		if cErr != nil {
+			return src, cErr
+		}
+		close = smbFS.Close
+		if err = smbFS.TestConnection(ctx); err != nil {
+			_ = smbFS.Close()
+			return src, err
+		}
+		fsys = smbFS
+	case model.SourceNFS:
+		nfsFS, cErr := mediafs.NewNFS(src)
+		if cErr != nil {
+			return src, cErr
+		}
+		close = nfsFS.Close
+		if err = nfsFS.TestConnection(ctx); err != nil {
+			_ = nfsFS.Close()
+			return src, err
+		}
+		fsys = nfsFS
+	default:
+		return src, fmt.Errorf("不支持的远程文件系统类型：%s", src.Type)
+	}
+	if close != nil {
+		defer close()
+	}
+	for _, dir := range src.LocalPaths {
+		dir = strings.TrimSpace(dir)
+		if dir == "" {
+			continue
+		}
+		if _, err := fsys.ReadDir(ctx, dir); err != nil {
+			return src, fmt.Errorf("远程目录无法访问（%s）：%w", dir, err)
+		}
+	}
+	src.Online = true
+	return src, nil
+}
+
+func (a *RemoteFSAdapter) ListItems(_ context.Context, src model.MediaSource) ([]model.MediaItem, error) {
+	items, err := a.store.ListLocalItems(src.ID)
+	if err != nil {
+		return nil, err
+	}
+	for i := range items {
+		items[i].SourceType = src.Type
+	}
+	return items, nil
+}
+
+func (a *RemoteFSAdapter) GetPlayDetail(_ context.Context, src model.MediaSource, itemID string) (*model.PlayDetail, error) {
+	item, err := a.store.GetLocalItem(itemID)
+	if err != nil {
+		return nil, err
+	}
+	item.SourceType = src.Type
 	eps, err := a.store.ListLocalEpisodes(itemID)
 	if err != nil {
 		return nil, err

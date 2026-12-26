@@ -109,7 +109,15 @@ const ctxMenuTarget = ref<{ item: MediaItem; episodeId?: string } | null>(null)
 const scanningItemKey = ref('')
 
 function canScanItem(item: MediaItem): boolean {
-  if (item.sourceType === 'local' || item.sourceType === 'anirss') return true
+  if (
+    item.sourceType === 'local' ||
+    item.sourceType === 'webdav' ||
+    item.sourceType === 'smb' ||
+    item.sourceType === 'nfs' ||
+    item.sourceType === 'anirss'
+  ) {
+    return true
+  }
   const matchedShelf = props.shelves.find((s) => s.sourceId === item.sourceId)
   if (matchedShelf) return Boolean(matchedShelf.canScan)
   return true
@@ -132,7 +140,12 @@ const ctxMenuItems = computed<ContextMenuItem[]>(() => {
     { key: 'detail', label: '查看详情', icon: InformationCircleOutline },
     { key: 'scan-item', label: scanLabel, icon: RefreshOutline, disabled: !canScan || isScanning },
   ]
-  if (it.sourceType === 'local') {
+  if (
+    it.sourceType === 'local' ||
+    it.sourceType === 'webdav' ||
+    it.sourceType === 'smb' ||
+    it.sourceType === 'nfs'
+  ) {
     items.push(
       {
         key: 'force-scrape-item',
@@ -146,14 +159,16 @@ const ctxMenuItems = computed<ContextMenuItem[]>(() => {
         icon: it.metadataLocked ? LockOpenOutline : LockClosedOutline,
         iconColor: it.metadataLocked ? '#fbbf24' : undefined,
       },
-      {
+    )
+    if (it.sourceType === 'local') {
+      items.push({
         key: 'delete-local-meta-item',
         label: '清除本地元数据...',
         icon: TrashOutline,
         iconColor: '#f87171',
         disabled: isScanning,
-      },
-    )
+      })
+    }
   }
   items.push(
     { key: 'd1', type: 'divider' },

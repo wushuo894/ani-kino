@@ -29,6 +29,7 @@ import (
 	secret "github.com/wushuo894/ani-kino/internal/crypto"
 	"github.com/wushuo894/ani-kino/internal/danmaku"
 	"github.com/wushuo894/ani-kino/internal/logger"
+	"github.com/wushuo894/ani-kino/internal/mediafs"
 	"github.com/wushuo894/ani-kino/internal/model"
 	"github.com/wushuo894/ani-kino/internal/netproxy"
 	"github.com/wushuo894/ani-kino/internal/paths"
@@ -305,7 +306,10 @@ func (a *App) SaveSource(src model.MediaSource) (model.MediaSource, error) {
 			return src, err
 		}
 	}
-	if src.Type == model.SourceLocal {
+	if isLocalIndexedSource(src.Type) {
+		if src.Type != model.SourceLocal && len(src.LocalPaths) == 0 {
+			src.LocalPaths = []string{"/"}
+		}
 		if src.ScrapeThreads < 0 {
 			src.ScrapeThreads = 0
 		} else if src.ScrapeThreads > 16 {
@@ -331,8 +335,80 @@ func (a *App) SaveSource(src model.MediaSource) (model.MediaSource, error) {
 		saved.Online = saved.Token != "" || saved.APIKey != ""
 	} else if saved.Type == model.SourceAniRSS {
 		saved.Online = strings.TrimSpace(saved.APIKey) != ""
+	} else if saved.Type == model.SourceWebDAV || saved.Type == model.SourceSMB || saved.Type == model.SourceNFS {
+		saved.Online = strings.TrimSpace(saved.URL) != ""
 	}
 	return *saved, nil
+}
+
+// isLocalIndexedSource 判断播放源是否采用本地 SQLite 索引与刮削流水线（本地目录 / WebDAV / SMB / NFS）。
+func isLocalIndexedSource(srcType string) bool {
+	return srcType == model.SourceLocal || isRemoteFSSource(srcType)
+}
+
+// isRemoteFSSource 判断播放源是否为远程文件系统（WebDAV / SMB / NFS），用于启用防网盘风控策略。
+func isRemoteFSSource(srcType string) bool {
+	return srcType == model.SourceWebDAV || srcType == model.SourceSMB || srcType == model.SourceNFS
+}
+
+// BrowseRemoteDirs 统一浏览 WebDAV / SMB / NFS 在指定远程路径下的子目录列表（供前端远程目录浏览器使用）。
+func (a *App) BrowseRemoteDirs(src model.MediaSource, dirPath string) ([]model.RemoteDirEntry, error) {
+	if strings.TrimSpace(src.URL) == "" {
+		return nil, errors.New("请先填写服务器地址")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	target := mediafs.CleanRemoteRelPath(dirPath)
+
+	var (
+		entries []mediafs.Entry
+		err     error
+	)
+	switch src.Type {
+	case model.SourceWebDAV:
+		dav, cErr := mediafs.NewWebDAV(src)
+		if cErr != nil {
+			return nil, cErr
+		}
+		entries, err = dav.ListSubDirs(ctx, target)
+	case model.SourceSMB:
+		smbFS, cErr := mediafs.NewSMB(src)
+		if cErr != nil {
+			return nil, cErr
+		}
+		defer smbFS.Close()
+		entries, err = smbFS.ListSubDirs(ctx, target)
+	case model.SourceNFS:
+		nfsFS, cErr := mediafs.NewNFS(src)
+		if cErr != nil {
+			return nil, cErr
+		}
+		defer nfsFS.Close()
+		entries, err = nfsFS.ListSubDirs(ctx, target)
+	default:
+		return nil, errors.New("当前播放源类型不支持远程目录浏览")
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := make([]model.RemoteDirEntry, 0, len(entries))
+	for _, e := range entries {
+		rel := e.Path
+		if _, _, parsedRel, ok := mediafs.ParseRemotePath(e.Path); ok {
+			rel = parsedRel
+		}
+		out = append(out, model.RemoteDirEntry{
+			Name: e.Name,
+			Path: mediafs.CleanRemoteRelPath(rel),
+		})
+	}
+	return out, nil
+}
+
+// BrowseWebDAVDirs 兼容旧调用，委托给 BrowseRemoteDirs。
+func (a *App) BrowseWebDAVDirs(src model.MediaSource, dirPath string) ([]model.RemoteDirEntry, error) {
+	src.Type = model.SourceWebDAV
+	return a.BrowseRemoteDirs(src, dirPath)
 }
 
 // TestSourceConnection 通过统一媒体源注册表测试播放源连通性与认证凭据。
@@ -397,7 +473,7 @@ func (a *App) ScanMediaItem(sourceID, itemID string) (string, error) {
 			return "", err
 		}
 		return "已触发 ANI-RSS 刷新该订阅", nil
-	case model.SourceLocal:
+	case model.SourceLocal, model.SourceWebDAV, model.SourceSMB, model.SourceNFS:
 		cfg, err := a.store.GetSettings()
 		if err != nil {
 			return "", err
@@ -462,11 +538,11 @@ func (a *App) ScanMediaLibrary(sourceID, libraryID string) (string, error) {
 		return "", fmt.Errorf("未找到播放源：%w", err)
 	}
 	switch src.Type {
-	case model.SourceLocal:
+	case model.SourceLocal, model.SourceWebDAV, model.SourceSMB, model.SourceNFS:
 		if err := a.ScanLocalSource(sourceID); err != nil {
 			return "", err
 		}
-		return "已开始扫描本地媒体库", nil
+		return "已开始扫描媒体库", nil
 	case model.SourceEmby, model.SourceJellyfin:
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
@@ -498,7 +574,7 @@ func (a *App) GetLibraryScanProgress(sourceID, libraryID string) model.LibrarySc
 		return out
 	}
 	switch src.Type {
-	case model.SourceLocal:
+	case model.SourceLocal, model.SourceWebDAV, model.SourceSMB, model.SourceNFS:
 		p := a.GetScanProgress(sourceID)
 		out.Running = p.Running
 		out.Message = p.Message
@@ -538,8 +614,8 @@ func (a *App) GetLibraryScanProgress(sourceID, libraryID string) model.LibrarySc
 // SetLocalMetadataLocked 切换单个本地作品的元数据锁定状态（锁定后自动扫描与默认批量强制刮削均跳过该条目）。
 func (a *App) SetLocalMetadataLocked(sourceID, itemID string, locked bool) error {
 	src, err := a.store.GetSource(sourceID)
-	if err != nil || src == nil || src.Type != model.SourceLocal {
-		return errors.New("仅本地播放源支持锁定元数据")
+	if err != nil || src == nil || !isLocalIndexedSource(src.Type) {
+		return errors.New("仅本地目录或 WebDAV 播放源支持锁定元数据")
 	}
 	return a.store.SetLocalItemMetadataLocked(itemID, locked)
 }
@@ -564,8 +640,8 @@ func (a *App) ForceRescrapeLocalItem(sourceID, itemID string, opts model.ForceSc
 		return "", errors.New("请至少勾选一项要强制刮削的内容")
 	}
 	src, err := a.store.GetSource(sourceID)
-	if err != nil || src == nil || src.Type != model.SourceLocal {
-		return "", errors.New("仅本地播放源支持强制重新刮削")
+	if err != nil || src == nil || !isLocalIndexedSource(src.Type) {
+		return "", errors.New("仅本地目录或 WebDAV 播放源支持强制重新刮削")
 	}
 	item, err := a.store.GetLocalItem(itemID)
 	if err != nil || item == nil {
@@ -795,6 +871,9 @@ func localFileExists(p string) bool {
 // resolveLocalWritePrefix 为平铺在同一目录下的多部电影生成独立视频文件名前缀（<视频名>.nfo / <视频名>-poster / <视频名>-fanart），
 // 避免互相覆盖；若无法提取唯一前缀则跳过写入目录级文件。
 func resolveLocalWritePrefix(sharedDir bool, item model.MediaItem, eps []model.EpisodeItem) (fileStem string, skip bool) {
+	if mediafs.IsRemotePath(item.DirPath) {
+		return "", true
+	}
 	if !sharedDir {
 		return "", false
 	}
@@ -822,8 +901,8 @@ func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptio
 	if err != nil {
 		return fmt.Errorf("未找到播放源：%w", err)
 	}
-	if src.Type != model.SourceLocal {
-		return errors.New("仅本地播放源支持目录扫描")
+	if !isLocalIndexedSource(src.Type) {
+		return errors.New("仅本地目录或 WebDAV 播放源支持目录扫描")
 	}
 
 	a.scanMu.Lock()
@@ -867,9 +946,11 @@ func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptio
 			return
 		}
 
-		res, scanErr := local.ScanDirsWithOptions(sourceID, src.LocalPaths, local.ScanOptions{
-			IncludeUnscraped: enableScrape,
-		}, func(scanned, items, episodes int, msg string) {
+		var (
+			res     *local.ScanResult
+			scanErr error
+		)
+		progressCb := func(scanned, items, episodes int, msg string) {
 			a.scanMu.Lock()
 			a.scanProgress[sourceID] = model.ScanProgress{
 				SourceID: sourceID,
@@ -880,7 +961,54 @@ func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptio
 				Message:  msg,
 			}
 			a.scanMu.Unlock()
-		})
+		}
+		switch src.Type {
+		case model.SourceWebDAV:
+			dav, davErr := mediafs.NewWebDAV(*src)
+			if davErr != nil {
+				scanErr = davErr
+			} else {
+				roots := src.LocalPaths
+				if len(roots) == 0 {
+					roots = []string{"/"}
+				}
+				res, scanErr = local.ScanFSWithOptions(context.Background(), dav, sourceID, model.SourceWebDAV, roots, local.ScanOptions{
+					IncludeUnscraped: enableScrape,
+				}, progressCb)
+			}
+		case model.SourceSMB:
+			smbFS, smbErr := mediafs.NewSMB(*src)
+			if smbErr != nil {
+				scanErr = smbErr
+			} else {
+				roots := src.LocalPaths
+				if len(roots) == 0 {
+					roots = []string{"/"}
+				}
+				res, scanErr = local.ScanFSWithOptions(context.Background(), smbFS, sourceID, model.SourceSMB, roots, local.ScanOptions{
+					IncludeUnscraped: enableScrape,
+				}, progressCb)
+				_ = smbFS.Close()
+			}
+		case model.SourceNFS:
+			nfsFS, nfsErr := mediafs.NewNFS(*src)
+			if nfsErr != nil {
+				scanErr = nfsErr
+			} else {
+				roots := src.LocalPaths
+				if len(roots) == 0 {
+					roots = []string{"/"}
+				}
+				res, scanErr = local.ScanFSWithOptions(context.Background(), nfsFS, sourceID, model.SourceNFS, roots, local.ScanOptions{
+					IncludeUnscraped: enableScrape,
+				}, progressCb)
+				_ = nfsFS.Close()
+			}
+		default:
+			res, scanErr = local.ScanDirsWithOptions(sourceID, src.LocalPaths, local.ScanOptions{
+				IncludeUnscraped: enableScrape,
+			}, progressCb)
+		}
 
 		// 部分挂载点掉线时，其他根目录仍可能扫描到有效作品。
 		if scanErr == nil && len(src.LocalPaths) > 1 {
@@ -1600,6 +1728,7 @@ func (a *App) ListItems(sourceID string) ([]model.MediaItem, error) {
 			return nil, err
 		}
 		for i := range items {
+			items[i].SourceType = src.Type
 			a.hydrateItemURLs(&items[i])
 		}
 		return items, nil
@@ -1713,6 +1842,7 @@ func (a *App) ListHomeShelves(sourceID string) ([]model.MediaShelf, error) {
 			return
 		}
 		for i := range items {
+			items[i].SourceType = src.Type
 			a.hydrateItemURLs(&items[i])
 		}
 
@@ -1786,7 +1916,7 @@ func (a *App) ListHomeShelves(sourceID string) ([]model.MediaShelf, error) {
 			if err == nil {
 				shelves = append(shelves, remoteShelves...)
 			}
-		} else if src.Type == model.SourceLocal {
+		} else if isLocalIndexedSource(src.Type) {
 			appendLocalSourceShelves(src)
 		}
 	}
@@ -1829,6 +1959,19 @@ func buildLocalDirShelf(id, sourceID, title string, items []model.MediaItem) mod
 
 // matchLocalRootIndex 返回 itemDir 归属的最佳（最长前缀）根目录索引，未命中返回 -1。
 func matchLocalRootIndex(itemDir string, roots []string) int {
+	if _, _, relItem, ok := mediafs.ParseRemotePath(itemDir); ok {
+		bestIdx := -1
+		bestLen := -1
+		for i, r := range roots {
+			cleanRoot := mediafs.CleanRemoteRelPath(r)
+			matched := cleanRoot == "/" || relItem == cleanRoot || strings.HasPrefix(relItem, cleanRoot+"/")
+			if matched && len(cleanRoot) > bestLen {
+				bestLen = len(cleanRoot)
+				bestIdx = i
+			}
+		}
+		return bestIdx
+	}
 	cleanItem := filepath.Clean(strings.TrimSpace(itemDir))
 	if cleanItem == "" || cleanItem == "." {
 		return -1
@@ -1923,9 +2066,11 @@ func (a *App) ListShelfItems(sourceID, shelfID string) ([]model.MediaItem, error
 // GetPlayDetail 聚合指定作品的剧场详情页数据与单集列表（兼容本地与 Emby/Jellyfin/Plex/ANI-RSS）。
 func (a *App) GetPlayDetail(sourceID, itemID string) (model.PlayDetail, error) {
 	var detail model.PlayDetail
+	var localSrcType string
 	if sourceID != "" {
 		if src, err := a.store.GetSource(sourceID); err == nil && src != nil {
-			if src.Type != model.SourceLocal {
+			localSrcType = src.Type
+			if !isLocalIndexedSource(src.Type) {
 				provider, pErr := a.registry.Get(src.Type)
 				if pErr != nil {
 					return detail, pErr
@@ -1974,6 +2119,11 @@ func (a *App) GetPlayDetail(sourceID, itemID string) (model.PlayDetail, error) {
 	item, err := a.store.GetLocalItem(itemID)
 	if err != nil {
 		return detail, err
+	}
+	if localSrcType != "" {
+		item.SourceType = localSrcType
+	} else if src, sErr := a.store.GetSource(item.SourceID); sErr == nil && src != nil {
+		item.SourceType = src.Type
 	}
 	a.hydrateItemURLs(item)
 	item.BackdropURLs = a.collectLocalBackdropURLs(item)
@@ -3413,9 +3563,16 @@ func (a *App) PlayerConvertSubtitleToSC() (string, error) {
 }
 
 // PlayerGetSeekThumbURL 返回当前播放视频在指定秒数处的进度条预览缩略图 URL。
+// 对 WebDAV / SMB / NFS 远程文件系统禁用 ffmpeg 远程抽帧，防止滑动进度条产生高频并发 Range 请求触发网盘风控。
 func (a *App) PlayerGetSeekThumbURL(sec int) string {
 	if a.stream == nil || sec < 0 {
 		return ""
+	}
+	st := a.player.GetPlaybackState()
+	if st.SourceID != "" {
+		if src, err := a.store.GetSource(st.SourceID); err == nil && src != nil && isRemoteFSSource(src.Type) {
+			return ""
+		}
 	}
 	target := a.player.CurrentTargetURL()
 	if target == "" {
@@ -3877,6 +4034,10 @@ func (a *App) TestProxy(proxyURL string) (int64, error) {
 func (a *App) resolvePlayTargetAndProxy(target string, cfg model.AppSettings, src model.MediaSource) (string, string) {
 	isHTTP := strings.HasPrefix(target, "http://") || strings.HasPrefix(target, "https://")
 	if !isHTTP {
+		return target, ""
+	}
+	// WebDAV / SMB / NFS 经由本机回环 /stream/video 单路透传，禁止再套多线程分片并发连接，避免触发网盘风控
+	if isRemoteFSSource(src.Type) {
 		return target, ""
 	}
 	if cfg.MultiThreadStream {
@@ -4664,7 +4825,8 @@ func (a *App) prefetchNextEpisodeAsync(item model.MediaItem, nextEp model.Episod
 			nextTarget = resolved
 		}
 	}
-	if cfg.MultiThreadStream && (strings.HasPrefix(nextTarget, "http://") || strings.HasPrefix(nextTarget, "https://")) {
+	// 远程文件系统（WebDAV / SMB / NFS）禁止后台预热下一集视频流，避免同时拉取两集触发网盘风控
+	if !isRemoteFSSource(src.Type) && cfg.MultiThreadStream && (strings.HasPrefix(nextTarget, "http://") || strings.HasPrefix(nextTarget, "https://")) {
 		proxyURL := a.stream.RegisterRangeProxy(nextTarget, cfg.MultiThreadConns, src)
 		a.stream.WarmupRangeProxy(proxyURL)
 	}

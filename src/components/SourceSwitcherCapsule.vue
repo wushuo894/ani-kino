@@ -57,6 +57,12 @@ function sourceBadgeMeta(type: string) {
       return { label: 'PX', typeName: 'Plex', color: '#e5a00d' }
     case 'anirss':
       return { label: 'AR', typeName: 'ANI-RSS', color: '#6366f1' }
+    case 'webdav':
+      return { label: 'WD', typeName: 'WebDAV', color: '#0ea5e9' }
+    case 'smb':
+      return { label: 'SM', typeName: 'SMB', color: '#14b8a6' }
+    case 'nfs':
+      return { label: 'NF', typeName: 'NFS', color: '#f97316' }
     default:
       return { label: '本', typeName: '本地', color: '#38bdf8' }
   }

@@ -3,11 +3,20 @@ package model
 // SourceType 播放源类型。
 const (
 	SourceLocal    = "local"
+	SourceWebDAV   = "webdav"
+	SourceSMB      = "smb"
+	SourceNFS      = "nfs"
 	SourceEmby     = "emby"
 	SourceJellyfin = "jellyfin"
 	SourcePlex     = "plex"
 	SourceAniRSS   = "anirss"
 )
+
+// RemoteDirEntry 表示远程文件系统（WebDAV / SMB / NFS）目录浏览器中的单个子目录节点。
+type RemoteDirEntry struct {
+	Name string `json:"name"`
+	Path string `json:"path"`
+}
 
 // MediaType 媒体类型。
 const (

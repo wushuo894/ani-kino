@@ -625,6 +625,12 @@ export interface RelatedMedia {
   similarItems: MediaItem[];
 }
 
+/** RemoteDirEntry 表示远程文件系统（WebDAV / SMB / NFS）目录浏览器中的单个子目录节点。 */
+export interface RemoteDirEntry {
+  name: string;
+  path: string;
+}
+
 /** ScanProgress 本地扫描进度快照。 */
 export interface ScanProgress {
   sourceId: string;
@@ -767,6 +773,10 @@ export interface Window {}
 
 /** App 是通过 MyGo 绑定暴露给 Vue 前端的本机服务。 */
 export const App = {
+  /** BrowseRemoteDirs 统一浏览 WebDAV / SMB / NFS 在指定远程路径下的子目录列表（供前端远程目录浏览器使用）。 */
+  browseRemoteDirs: bind<[MediaSource, string], RemoteDirEntry[]>("App.BrowseRemoteDirs", (src: MediaSource, dirPath: string) => [src, dirPath]),
+  /** BrowseWebDAVDirs 兼容旧调用，委托给 BrowseRemoteDirs。 */
+  browseWebDAVDirs: bind<[MediaSource, string], RemoteDirEntry[]>("App.BrowseWebDAVDirs", (src: MediaSource, dirPath: string) => [src, dirPath]),
   /** CancelAppUpdate 取消正在进行的应用更新下载。 */
   cancelAppUpdate: bind<[], void>("App.CancelAppUpdate", () => []),
   /** CancelPlayerDownload 取消下载任务。 */
@@ -891,7 +901,10 @@ export const App = {
   playerFrameStep: bind<[boolean], void>("App.PlayerFrameStep", (forward: boolean) => [forward]),
   /** PlayerGetDanmakuPayload 返回当前播放分集经屏蔽规则过滤后的弹幕数据与渲染样式，供前端 Canvas 弹幕层渲染。 */
   playerGetDanmakuPayload: bind<[], PlayerDanmakuPayload>("App.PlayerGetDanmakuPayload", () => []),
-  /** PlayerGetSeekThumbURL 返回当前播放视频在指定秒数处的进度条预览缩略图 URL。 */
+  /**
+   * PlayerGetSeekThumbURL 返回当前播放视频在指定秒数处的进度条预览缩略图 URL。
+   * 对 WebDAV / SMB / NFS 远程文件系统禁用 ffmpeg 远程抽帧，防止滑动进度条产生高频并发 Range 请求触发网盘风控。
+   */
   playerGetSeekThumbURL: bind<[number], string>("App.PlayerGetSeekThumbURL", (sec: number) => [sec]),
   /** PlayerLoadLocalDanmaku 弹出文件选择器临时挂载本地 XML 弹幕文件并立即叠加显示。 */
   playerLoadLocalDanmaku: bind<[], number>("App.PlayerLoadLocalDanmaku", () => []),

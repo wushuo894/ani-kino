@@ -1155,7 +1155,14 @@ async function openExternal(playerUrl: string) {
                     </span>
                   </button>
 
-                  <template v-if="item.sourceType === 'local'">
+                  <template
+                    v-if="
+                      item.sourceType === 'local' ||
+                      item.sourceType === 'webdav' ||
+                      item.sourceType === 'smb' ||
+                      item.sourceType === 'nfs'
+                    "
+                  >
                     <button
                       type="button"
                       class="more-menu-item"
@@ -1203,6 +1210,7 @@ async function openExternal(playerUrl: string) {
                     </button>
 
                     <button
+                      v-if="item.sourceType === 'local'"
                       type="button"
                       class="more-menu-item is-danger"
                       @click="handleMoreActionSelect('delete-local-meta')"
@@ -1300,7 +1308,13 @@ async function openExternal(playerUrl: string) {
                 {{ selectedEpisode.seasonTitle }}
               </span>
               <span
-                v-if="item.sourceType === 'local' && item.metadataLocked"
+                v-if="
+                  (item.sourceType === 'local' ||
+                    item.sourceType === 'webdav' ||
+                    item.sourceType === 'smb' ||
+                    item.sourceType === 'nfs') &&
+                  item.metadataLocked
+                "
                 class="locked-meta-pill"
                 title="已锁定元数据，自动扫描不会覆盖此作品"
               >

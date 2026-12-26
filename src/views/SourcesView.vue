@@ -26,7 +26,7 @@ import {
   TrashOutline,
   WifiOutline,
 } from '@vicons/ionicons5'
-import { App, type MediaSource, type ScanProgress } from '../mygo'
+import { App, type MediaSource, type RemoteDirEntry, type ScanProgress } from '../mygo'
 import DeleteMetadataModal from '../components/DeleteMetadataModal.vue'
 
 const props = defineProps<{
@@ -92,8 +92,19 @@ const sourceTypeCards = [
   { value: 'jellyfin', label: 'Jellyfin', badge: 'JF', color: '#aa5cc3', desc: '开源媒体库' },
   { value: 'plex', label: 'Plex', badge: 'PX', color: '#e5a00d', desc: 'Token 接入', disabled: false },
   { value: 'anirss', label: 'ANI-RSS', badge: 'AR', color: '#6366f1', desc: 'API Key 接入' },
+  { value: 'webdav', label: 'WebDAV', badge: 'WD', color: '#0ea5e9', desc: '网盘 / NAS' },
+  { value: 'smb', label: 'SMB', badge: 'SM', color: '#14b8a6', desc: '局域网共享' },
+  { value: 'nfs', label: 'NFS', badge: 'NF', color: '#f97316', desc: 'Linux / NAS' },
   { value: 'local', label: '本地目录', badge: '本', color: '#38bdf8', desc: '读取刮削文件' },
 ]
+
+function isRemoteFSType(t: string): boolean {
+  return t === 'webdav' || t === 'smb' || t === 'nfs'
+}
+
+function isIndexedSourceType(t: string): boolean {
+  return t === 'local' || isRemoteFSType(t)
+}
 
 function getTypeMeta(type: string) {
   return sourceTypeCards.find((t) => t.value === type) ?? sourceTypeCards[sourceTypeCards.length - 1]
@@ -173,6 +184,15 @@ function openEdit(src: MediaSource) {
   showModal.value = true
 }
 
+function selectSourceType(type: string) {
+  form.value.type = type
+  // 新建 WebDAV 源时默认启用温和流控（2 线程 + 500ms），降低网盘风控风险
+  if (!form.value.id && type === 'webdav' && !form.value.scrapeThreads && !form.value.scrapeDelayMs) {
+    form.value.scrapeThreads = 2
+    form.value.scrapeDelayMs = 500
+  }
+}
+
 onKeyStroke('Escape', () => {
   if (showModal.value) showModal.value = false
 })
@@ -195,6 +215,62 @@ async function addLocalDir() {
 
 function removeLocalDir(idx: number) {
   form.value.localPaths.splice(idx, 1)
+}
+
+// WebDAV 远程目录浏览器弹窗状态
+const showRemoteBrowser = ref(false)
+const remoteBrowserPath = ref('/')
+const remoteBrowserLoading = ref(false)
+const remoteBrowserEntries = ref<RemoteDirEntry[]>([])
+const remoteBrowserError = ref('')
+const manualRemoteDir = ref('')
+
+async function openRemoteDirBrowser(startPath = '/') {
+  if (!form.value.url.trim()) {
+    message.warning('请先填写服务器地址')
+    return
+  }
+  showRemoteBrowser.value = true
+  await loadRemoteDir(startPath)
+}
+
+async function loadRemoteDir(targetPath: string) {
+  remoteBrowserLoading.value = true
+  remoteBrowserError.value = ''
+  const clean = targetPath.startsWith('/') ? targetPath : `/${targetPath}`
+  remoteBrowserPath.value = clean
+  try {
+    const list = await App.browseRemoteDirs(form.value, clean)
+    remoteBrowserEntries.value = list || []
+  } catch (err: any) {
+    remoteBrowserEntries.value = []
+    remoteBrowserError.value = err?.message || '读取远程目录失败'
+  } finally {
+    remoteBrowserLoading.value = false
+  }
+}
+
+function goRemoteParentDir() {
+  const cur = remoteBrowserPath.value
+  if (cur === '/' || !cur) return
+  const parts = cur.split('/').filter(Boolean)
+  parts.pop()
+  void loadRemoteDir(parts.length ? `/${parts.join('/')}` : '/')
+}
+
+function addRemoteDirPath(dirPath: string) {
+  const clean = dirPath.trim() ? (dirPath.trim().startsWith('/') ? dirPath.trim() : `/${dirPath.trim()}`) : '/'
+  if (!form.value.localPaths.includes(clean)) {
+    form.value.localPaths.push(clean)
+  }
+  message.success(`已添加远程目录：${clean}`)
+}
+
+function handleAddManualRemoteDir() {
+  const raw = manualRemoteDir.value.trim()
+  if (!raw) return
+  addRemoteDirPath(raw)
+  manualRemoteDir.value = ''
 }
 
 function stopPlexPinPoll() {
@@ -398,11 +474,11 @@ defineExpose({ openCreate })
                   <span class="card-type-chip">{{ getTypeMeta(src.type).label }}</span>
                   <span class="card-sub-dot">·</span>
                   <span>{{ src.itemCount }} 部作品</span>
-                  <template v-if="src.type === 'local' && src.scrapeThreads">
+                  <template v-if="isIndexedSourceType(src.type) && src.scrapeThreads">
                     <span class="card-sub-dot">·</span>
                     <span>{{ src.scrapeThreads }} 线程</span>
                   </template>
-                  <template v-if="src.type === 'local' && src.scrapeDelayMs">
+                  <template v-if="isIndexedSourceType(src.type) && src.scrapeDelayMs">
                     <span class="card-sub-dot">·</span>
                     <span>{{ formatScrapeDelay(src.scrapeDelayMs) }}</span>
                   </template>
@@ -466,7 +542,7 @@ defineExpose({ openCreate })
               </button>
 
               <button
-                v-if="src.type === 'local'"
+                v-if="isIndexedSourceType(src.type)"
                 type="button"
                 class="card-scan-btn"
                 :disabled="scanMap[src.id]?.running || src.scanning"
@@ -487,6 +563,64 @@ defineExpose({ openCreate })
         </article>
       </div>
     </div>
+
+    <!-- WebDAV 远程目录浏览器弹窗 -->
+    <Teleport to="body">
+      <div v-if="showRemoteBrowser" class="src-modal-mask" style="z-index: 2100" @mousedown.self="showRemoteBrowser = false">
+        <div class="src-modal-panel" style="width: min(500px, 92vw)" role="dialog" aria-modal="true">
+          <div class="src-modal-head">
+            <div>
+              <h3>选择 {{ getTypeMeta(form.type).label }} 远程目录</h3>
+              <p>当前路径：{{ remoteBrowserPath }}</p>
+            </div>
+            <button type="button" class="src-modal-close" aria-label="关闭" @click="showRemoteBrowser = false">
+              <NIcon :size="16"><CloseOutline /></NIcon>
+            </button>
+          </div>
+
+          <div class="src-modal-body" style="gap: 10px">
+            <div class="remote-browser-bar">
+              <NButton size="small" secondary :disabled="remoteBrowserPath === '/' || remoteBrowserLoading" @click="goRemoteParentDir">
+                返回上级
+              </NButton>
+              <NButton size="small" type="primary" secondary @click="addRemoteDirPath(remoteBrowserPath)">
+                添加当前目录
+              </NButton>
+            </div>
+
+            <div class="remote-manual-row">
+              <NInput
+                v-model:value="manualRemoteDir"
+                size="small"
+                placeholder="或直接输入远程路径，如 /动漫/新番"
+                @keyup.enter="handleAddManualRemoteDir"
+              />
+              <NButton size="small" @click="handleAddManualRemoteDir">添加</NButton>
+            </div>
+
+            <div class="remote-dir-list">
+              <div v-if="remoteBrowserLoading" class="remote-dir-empty">正在读取远程目录...</div>
+              <div v-else-if="remoteBrowserError" class="remote-dir-empty is-err">{{ remoteBrowserError }}</div>
+              <div v-else-if="remoteBrowserEntries.length === 0" class="remote-dir-empty">该目录下没有子目录</div>
+              <div v-for="entry in remoteBrowserEntries" :key="entry.path" class="remote-dir-item">
+                <button type="button" class="remote-dir-open" @click="loadRemoteDir(entry.path)">
+                  <NIcon :size="15"><FolderOpenOutline /></NIcon>
+                  <span class="remote-dir-name">{{ entry.name }}</span>
+                </button>
+                <NButton
+                  size="tiny"
+                  secondary
+                  :type="form.localPaths.includes(entry.path) ? 'success' : 'default'"
+                  @click="addRemoteDirPath(entry.path)"
+                >
+                  {{ form.localPaths.includes(entry.path) ? '已添加' : '选择' }}
+                </NButton>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </Teleport>
 
     <!-- 清除本地元数据确认弹窗 -->
     <DeleteMetadataModal
@@ -522,7 +656,7 @@ defineExpose({ openCreate })
                   class="type-card"
                   :class="{ active: form.type === t.value, disabled: t.disabled }"
                   :disabled="t.disabled"
-                  @click="form.type = t.value"
+                  @click="selectSourceType(t.value)"
                 >
                   <span class="type-badge" :style="{ '--type-color': t.color }">{{ t.badge }}</span>
                   <div class="type-meta">
@@ -550,7 +684,17 @@ defineExpose({ openCreate })
                 <label class="field-label">服务器地址</label>
                 <NInput
                   v-model:value="form.url"
-                  :placeholder="form.type === 'anirss' ? 'http://127.0.0.1:7789' : 'http://192.168.1.2:8096'"
+                  :placeholder="
+                    form.type === 'anirss'
+                      ? 'http://127.0.0.1:7789'
+                      : form.type === 'webdav'
+                        ? 'https://nas.example.com:5006/dav'
+                        : form.type === 'smb'
+                          ? 'smb://192.168.1.2:445'
+                          : form.type === 'nfs'
+                            ? '192.168.1.2:/volume1/video'
+                            : 'http://192.168.1.2:8096'
+                  "
                 >
                   <template #prefix>
                     <NIcon :size="14" style="opacity: 0.55"><GlobeOutline /></NIcon>
@@ -601,7 +745,104 @@ defineExpose({ openCreate })
               </div>
             </template>
 
-            <!-- 3B. Plex Token 认证（支持一键网页 PIN 授权） -->
+            <!-- 3B. WebDAV / SMB / NFS 远程文件系统配置 -->
+            <template v-else-if="isRemoteFSType(form.type)">
+              <div v-if="form.type !== 'nfs'" class="field-row two-col">
+                <div class="field-group">
+                  <label class="field-label">
+                    {{ form.type === 'smb' ? '用户名（可选，支持 DOMAIN\\user）' : '用户名（可选）' }}
+                  </label>
+                  <NInput v-model:value="form.username" placeholder="匿名 / Guest 访问可留空" />
+                </div>
+                <div class="field-group">
+                  <label class="field-label">密码（可选）</label>
+                  <NInput
+                    v-model:value="form.password"
+                    type="password"
+                    show-password-on="click"
+                    :placeholder="form.type === 'smb' ? 'SMB 登录密码' : 'WebDAV 密码 / 应用令牌'"
+                  />
+                </div>
+              </div>
+
+              <div class="field-group">
+                <label class="field-label">
+                  {{ form.type === 'smb' ? 'SMB 共享与子目录（默认列出全部共享）' : '远程媒体目录（默认 / 根目录）' }}
+                </label>
+                <div class="dir-picker-box">
+                  <div v-for="(dir, idx) in form.localPaths" :key="dir" class="picked-dir">
+                    <span class="picked-dir-path" :title="dir">{{ dir }}</span>
+                    <button type="button" class="picked-dir-del" @click="removeLocalDir(idx)">
+                      <NIcon :size="14"><CloseOutline /></NIcon>
+                    </button>
+                  </div>
+                  <div class="remote-dir-actions">
+                    <button type="button" class="dir-add-btn" @click="openRemoteDirBrowser('/')">
+                      <NIcon :size="16"><FolderOpenOutline /></NIcon>
+                      <span>浏览并选择 {{ getTypeMeta(form.type).label }} 远程目录</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="field-row two-col">
+                <div class="field-group">
+                  <label class="field-label">刮削并发线程数</label>
+                  <NSelect
+                    v-model:value="form.scrapeThreads"
+                    :options="localScrapeThreadOptions"
+                    placeholder="跟随全局设置"
+                  />
+                </div>
+                <div class="field-group">
+                  <label class="field-label">请求间隔（流控）</label>
+                  <NSelect
+                    v-model:value="form.scrapeDelayMs"
+                    :options="localScrapeDelayOptions"
+                    placeholder="不限速（默认）"
+                  />
+                </div>
+              </div>
+              <div class="local-policy-hint">
+                <template v-if="form.type === 'nfs'">
+                  基于纯 Go NFSv3 挂载，请确保 NAS/服务端已开启 NFSv3 与非特权端口（insecure）；默认仅缓存元数据于本机。
+                </template>
+                <template v-else-if="form.type === 'smb'">
+                  支持 SMB2 / SMB3 与断线自动重连；默认仅缓存元数据与图片于本机，不修改远端共享目录。
+                </template>
+                <template v-else>
+                  WebDAV 源默认将元数据与图片缓存于本机，不修改远端目录；115/网盘建议调低线程并设置 500ms~2s 流控。
+                </template>
+              </div>
+
+              <div v-if="form.type === 'webdav'" class="advanced-box">
+                <button
+                  type="button"
+                  class="advanced-toggle"
+                  :class="{ open: showAdvanced }"
+                  @click="showAdvanced = !showAdvanced"
+                >
+                  <span>高级网络选项（代理 / 自签名证书）</span>
+                  <NIcon :size="14" class="adv-arrow"><ChevronDownOutline /></NIcon>
+                </button>
+
+                <div v-if="showAdvanced" class="advanced-body">
+                  <div class="field-group">
+                    <label class="field-label">HTTP / SOCKS5 代理（可选）</label>
+                    <NInput v-model:value="form.proxyUrl" placeholder="http://127.0.0.1:7890" />
+                  </div>
+                  <div class="tls-row">
+                    <div>
+                      <div class="tls-title">允许自签名 HTTPS 证书</div>
+                      <div class="tls-desc">内网自签或未受信任证书时开启</div>
+                    </div>
+                    <NSwitch v-model:value="form.skipTlsVerify" />
+                  </div>
+                </div>
+              </div>
+            </template>
+
+            <!-- 3C. Plex Token 认证（支持一键网页 PIN 授权） -->
             <div v-else-if="form.type === 'plex'" class="field-group">
               <div class="auth-head">
                 <label class="field-label" style="margin: 0">Plex Token（X-Plex-Token）</label>
@@ -1271,6 +1512,78 @@ defineExpose({ openCreate })
   font-size: 11.5px;
   line-height: 1.5;
   color: var(--ink-muted);
+}
+
+.remote-dir-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.remote-browser-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.remote-manual-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.remote-dir-list {
+  max-height: 300px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.remote-dir-empty {
+  padding: 28px 12px;
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--ink-muted);
+}
+
+.remote-dir-empty.is-err {
+  color: #f87171;
+}
+
+.remote-dir-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: var(--bg-nav-hover);
+  border: 1px solid var(--border-subtle);
+}
+
+.remote-dir-open {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  color: var(--ink-primary);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.remote-dir-open:hover {
+  color: var(--accent);
+}
+
+.remote-dir-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* 自定义无动画毛玻璃弹窗 */
