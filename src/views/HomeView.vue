@@ -1130,7 +1130,35 @@ const visibleShelves = computed<MediaShelf[]>(() => {
     .map((entry) => entry.sh)
 })
 
-const hasHeroArtwork = computed(() => props.items.some((it) => Boolean(it.backdropUrl || it.posterUrl)))
+const heroSourceItems = computed<MediaItem[]>(() => {
+  if (props.items.some((it) => Boolean(it.backdropUrl || it.posterUrl))) {
+    return props.items
+  }
+  const seen = new Set<string>()
+  const out: MediaItem[] = []
+  for (const sh of visibleShelves.value.length > 0 ? visibleShelves.value : props.shelves) {
+    for (const it of sh.items || []) {
+      const k = `${it.sourceId}:${it.id}`
+      if (!seen.has(k) && (it.backdropUrl || it.posterUrl)) {
+        seen.add(k)
+        out.push(it)
+      }
+    }
+  }
+  if (out.length === 0) {
+    for (const cw of props.continueWatching) {
+      const it = cw.item
+      const k = `${it.sourceId}:${it.id}`
+      if (!seen.has(k) && (it.backdropUrl || it.posterUrl)) {
+        seen.add(k)
+        out.push(it)
+      }
+    }
+  }
+  return out
+})
+
+const hasHeroArtwork = computed(() => heroSourceItems.value.length > 0)
 const showHeroBlock = computed(
   () => props.mode === 'home' && prefs.value.homeShowHero && hasHeroArtwork.value && !props.keyword && !props.actorFilter,
 )
@@ -1262,8 +1290,15 @@ function homeSectionTopClass(key: HomeSectionKey) {
       <NTag type="info" round closable @close="emit('clear-actor')">{{ actorFilter }}</NTag>
     </div>
 
-    <!-- 空状态 -->
-    <section v-if="!loading && filteredItems.length === 0" class="empty-stage">
+    <!-- 空状态：首页模式下只要货架、继续观看或追番表任意非空就不应误落入空态 -->
+    <section
+      v-if="
+        !loading &&
+        filteredItems.length === 0 &&
+        (mode !== 'home' || (shelves.length === 0 && continueWatching.length === 0 && schedule.length === 0))
+      "
+      class="empty-stage"
+    >
       <div class="empty-card">
         <div class="empty-kicker">ANIKINO CINEMA</div>
         <h2>{{ mode === 'favorites' ? '还没有收藏的作品' : '开启你的沉浸式影院' }}</h2>
@@ -1330,7 +1365,7 @@ function homeSectionTopClass(key: HomeSectionKey) {
       <!-- 首页专属：全屏 100vh 移轴景深 Hero Banner -->
       <HomeHeroBanner
         v-if="showHeroBlock"
-        :items="items"
+        :items="heroSourceItems"
         :is-dark="isDark"
         :auto-play="prefs.heroAutoPlay"
         :auto-play-sec="prefs.heroAutoPlaySec"

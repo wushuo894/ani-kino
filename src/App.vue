@@ -498,18 +498,41 @@ async function refreshItems(silent = false) {
     loadingItems.value = true
   }
   try {
-    const [list, cw, shelves, schedule] = await Promise.all([
-      Backend.listItems(sid),
+    const [listRes, cw, shelves, schedule] = await Promise.all([
+      Backend.listItems(sid).catch(() => null),
       Backend.listContinueWatching(sid, 24).catch(() => []),
       Backend.listHomeShelves(sid).catch(() => []),
       Backend.listAnimeSchedule(sid).catch(() => []),
     ])
     if (sid !== activeSourceId.value) return
-    items.value = list
-    continueWatching.value = cw
-    homeShelves.value = shelves
-    animeSchedule.value = schedule
-    writeHomeCache(sid, list, cw, shelves, schedule)
+
+    // 若 listItems 超时/失败，从已成功返回的货架中去重聚合兜底作品列表，避免单个接口抖动拖垮整个首页
+    let list: MediaItem[] = Array.isArray(listRes) ? listRes : []
+    if (list.length === 0 && shelves.length > 0) {
+      const seen = new Set<string>()
+      const fallback: MediaItem[] = []
+      for (const sh of shelves) {
+        for (const it of sh.items || []) {
+          const key = `${it.sourceId}:${it.id}`
+          if (!seen.has(key)) {
+            seen.add(key)
+            fallback.push(it)
+          }
+        }
+      }
+      list = fallback
+    }
+
+    const hasFreshData = list.length > 0 || shelves.length > 0 || cw.length > 0 || schedule.length > 0
+    if (hasFreshData || (items.value.length === 0 && homeShelves.value.length === 0)) {
+      items.value = list
+      continueWatching.value = cw
+      homeShelves.value = shelves
+      animeSchedule.value = schedule
+      if (hasFreshData) {
+        writeHomeCache(sid, list, cw, shelves, schedule)
+      }
+    }
   } catch {
     if (sid === activeSourceId.value && items.value.length === 0 && homeShelves.value.length === 0) {
       items.value = []
