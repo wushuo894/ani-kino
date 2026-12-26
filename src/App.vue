@@ -427,6 +427,8 @@ const currentTitle = computed(() => {
   return mainTabTitle.value
 })
 
+const detailVisible = computed(() => Boolean(activeDetail.value) && !settingsOpen.value && !searchKeyword.value.trim())
+
 const canGoBack = computed(() => settingsOpen.value || !!activeDetail.value || !!activeShelf.value)
 const backLabel = computed(() => {
   if (settingsOpen.value) {
@@ -434,6 +436,7 @@ const backLabel = computed(() => {
     if (activeShelf.value) return `返回 ${activeShelf.value.title}`
     return '返回'
   }
+  if (activeDetail.value && searchKeyword.value.trim()) return '返回剧集'
   if (activeDetail.value) return activeShelf.value ? `返回 ${activeShelf.value.title}` : '返回'
   if (activeShelf.value) return '返回首页'
   return '返回'
@@ -618,6 +621,9 @@ function findPreviewItem(itemId: string): MediaItem | undefined {
 }
 
 function handleOpenDetail(sourceId: string, itemId: string) {
+  if (searchKeyword.value.trim()) {
+    searchKeyword.value = ''
+  }
   activeDetail.value = { sourceId, itemId, preview: findPreviewItem(itemId) }
 }
 
@@ -659,6 +665,10 @@ function handleGoBack() {
     guardSettingsLeave(() => {
       settingsOpen.value = false
     })
+    return
+  }
+  if (activeDetail.value && searchKeyword.value.trim()) {
+    searchKeyword.value = ''
     return
   }
   if (activeDetail.value) {
@@ -817,7 +827,6 @@ function revealSearchResultsIfNeeded() {
 
   const doReveal = () => {
     settingsOpen.value = false
-    activeDetail.value = null
     if (!activeShelf.value && isNonBrowseTab) {
       activeTab.value = 'home'
       if (items.value.length === 0) {
@@ -1142,7 +1151,7 @@ onBeforeUnmount(() => {
             :is-dark="isDark"
             :active-tab="activeTab"
             :active-source-id="activeSourceId"
-            :in-detail="!!activeDetail"
+            :in-detail="detailVisible"
             :in-settings="settingsOpen"
             :shelf-title="activeShelf?.title"
             :shelf-sub-tab="shelfSubTab"
@@ -1166,7 +1175,7 @@ onBeforeUnmount(() => {
           />
 
           <main class="app-main">
-            <div v-show="!settingsOpen && !activeDetail && !activeShelf" class="main-tab-layer">
+            <div v-show="!settingsOpen && !detailVisible && !activeShelf" class="main-tab-layer">
               <Transition name="page-fade" mode="out-in">
                 <HistoryView
                   v-if="activeTab === 'history'"
@@ -1189,7 +1198,7 @@ onBeforeUnmount(() => {
                 <HomeView
                   v-else
                   :key="homeViewKey"
-                  :visible="!activeDetail && !activeShelf && !activePlayer"
+                  :visible="!detailVisible && !activeShelf && !activePlayer"
                   :items="baseBrowseItems"
                   :continue-watching="continueWatching"
                   :shelves="homeShelves"
@@ -1214,10 +1223,10 @@ onBeforeUnmount(() => {
             </div>
 
             <!-- 独立二级媒体库覆盖层：进入媒体库时不销毁首页，进入详情页或设置页时不销毁二级媒体库 -->
-            <div v-if="activeShelf" v-show="!settingsOpen && !activeDetail" class="shelf-overlay-layer">
+            <div v-if="activeShelf" v-show="!settingsOpen && !detailVisible" class="shelf-overlay-layer">
               <HomeView
                 :key="'shelf:' + activeShelf.id"
-                :visible="!settingsOpen && !activeDetail && !activePlayer"
+                :visible="!settingsOpen && !detailVisible && !activePlayer"
                 :items="shelfBrowseItems"
                 :continue-watching="continueWatching"
                 :shelves="homeShelves"
@@ -1243,7 +1252,7 @@ onBeforeUnmount(() => {
             <Transition name="detail-fade">
               <DetailView
                 v-if="activeDetail"
-                v-show="!settingsOpen"
+                v-show="detailVisible"
                 ref="detailViewRef"
                 :key="'detail:' + activeDetail.sourceId + ':' + activeDetail.itemId"
                 class="detail-overlay-layer"
