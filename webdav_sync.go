@@ -723,6 +723,11 @@ func (a *App) recordWebDAVSyncError(cfg model.WebDAVSyncConfig, err error) {
 	log.Printf("[WebDAVSync] 自动同步异常：%v", err)
 	cfg.LastSyncError = err.Error()
 	_ = a.store.SaveWebDAVSyncConfig(cfg)
+	a.emitWebDAVSynced(model.WebDAVSyncResult{
+		Action:   "auto-error",
+		Error:    err.Error(),
+		SyncedAt: time.Now().UnixMilli(),
+	})
 }
 
 func (a *App) emitWebDAVSynced(res model.WebDAVSyncResult) {

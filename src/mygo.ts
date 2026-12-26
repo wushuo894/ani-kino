@@ -888,11 +888,12 @@ export interface WebDAVSyncConfig {
   lastSnapshotAt: number;
 }
 
-/** WebDAVSyncResult 一次手动上传、拉取或恢复快照的结果。 */
+/** WebDAVSyncResult 一次上传、拉取、恢复快照或自动同步的结果。 */
 export interface WebDAVSyncResult {
-  /** push | pull | restore */
+  /** push | pull | restore | auto-push | auto-pull | auto-error */
   action: string;
   summary: string;
+  error?: string;
   syncedAt: number;
   encrypted: boolean;
   stats: SyncPayloadStats;

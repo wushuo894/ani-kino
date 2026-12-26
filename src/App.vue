@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useEventListener, watchDebounced } from '@vueuse/core'
-import { dateZhCN, NConfigProvider, NDialogProvider, NMessageProvider, zhCN, type GlobalThemeOverrides } from 'naive-ui'
+import { createDiscreteApi, dateZhCN, NConfigProvider, NDialogProvider, NMessageProvider, zhCN, type GlobalThemeOverrides } from 'naive-ui'
 import { isMyGo, runtime } from 'mygo-runtime'
 import TopNavBar, { type NavTab, type ShelfSubTab } from './components/TopNavBar.vue'
 import UpdateModal from './components/UpdateModal.vue'
@@ -1080,7 +1080,25 @@ onMounted(async () => {
   stopScanProgressListener = events.scanProgress.on((prog) => {
     upsertScanTask(prog)
   })
-  stopWebDAVSyncListener = events.webdavSync.on(() => {
+  const { message: appMessage } = createDiscreteApi(['message'], {
+    configProviderProps: computed(() => ({
+      theme: naiveTheme.value,
+      themeOverrides: naiveThemeOverrides.value,
+      locale: zhCN,
+      dateLocale: dateZhCN,
+    })),
+    messageProviderProps: {
+      containerStyle: { top: '66px' },
+    },
+  })
+  stopWebDAVSyncListener = events.webdavSync.on((res) => {
+    if (res?.action === 'auto-error' || res?.error) {
+      appMessage.warning(`自动云同步失败：${res.error || '请检查云同步配置'}`, { duration: 5000 })
+      return
+    }
+    if (res?.summary) {
+      appMessage.info(`云同步已更新：${res.summary}`, { duration: 4000 })
+    }
     void Backend.getSettings()
       .then((cfg) => {
         if (cfg) handleSettingsSaved(cfg)

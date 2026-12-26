@@ -894,13 +894,14 @@ type WebDAVSnapshotItem struct {
 	ModifiedAt int64  `json:"modifiedAt"`
 }
 
-// WebDAVSyncResult 一次手动上传、拉取或恢复快照的结果。
+// WebDAVSyncResult 一次上传、拉取、恢复快照或自动同步的结果。
 type WebDAVSyncResult struct {
-	Action           string           `json:"action"` // push | pull | restore
-	Summary          string           `json:"summary"`
-	SyncedAt         int64            `json:"syncedAt"`
-	Encrypted        bool             `json:"encrypted"`
-	Stats            SyncPayloadStats `json:"stats"`
-	SkippedLocalSrc  int              `json:"skippedLocalSources"`
-	Warnings         []string         `json:"warnings,omitempty"`
+	Action          string           `json:"action"` // push | pull | restore | auto-push | auto-pull | auto-error
+	Summary         string           `json:"summary"`
+	Error           string           `json:"error,omitempty"`
+	SyncedAt        int64            `json:"syncedAt"`
+	Encrypted       bool             `json:"encrypted"`
+	Stats           SyncPayloadStats `json:"stats"`
+	SkippedLocalSrc int              `json:"skippedLocalSources"`
+	Warnings        []string         `json:"warnings,omitempty"`
 }
