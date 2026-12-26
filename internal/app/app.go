@@ -86,8 +86,9 @@ type App struct {
 	forceQuitting atomic.Bool
 	quitPrompting atomic.Bool
 	isFullscreen  atomic.Bool
-	alwaysOnTop   atomic.Bool
-	miniMode      atomic.Bool
+	alwaysOnTop     atomic.Bool
+	miniMode        atomic.Bool
+	privacyUnlocked atomic.Bool // 当前会话是否已解锁隐私锁（显示隐藏播放源，重启默认锁定）
 	miniPrevW     int
 	miniPrevH     int
 	miniPrevX     int

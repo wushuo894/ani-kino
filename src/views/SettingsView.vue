@@ -31,6 +31,8 @@ import {
   HardwareChipOutline,
   InformationCircleOutline,
   LibraryOutline,
+  LockClosedOutline,
+  LockOpenOutline,
   MoonOutline,
   OpenOutline,
   PlayCircleOutline,
@@ -57,6 +59,7 @@ import {
   type MediaSource,
   type PlayerPreset,
   type PlayerRuntimeStatus,
+  type PrivacyStatus,
   type URLSchemeStatus,
 } from '../mygo'
 
@@ -65,6 +68,7 @@ type SettingGroup = 'appearance' | 'engine' | 'playback' | 'danmaku' | 'scraper'
 const props = defineProps<{
   presets: PlayerPreset[]
   sources: MediaSource[]
+  privacyStatus?: PrivacyStatus
 }>()
 
 const emit = defineEmits<{
@@ -73,6 +77,9 @@ const emit = defineEmits<{
   'check-updates': []
   'open-sources': []
   'sources-changed': []
+  'privacy-changed': [status: PrivacyStatus]
+  'request-unlock': []
+  'lock-privacy': []
 }>()
 
 const message = useMessage()
@@ -638,6 +645,65 @@ type HomeSectionKey = (typeof DEFAULT_HOME_SECTIONS)[number]['key']
 
 const allHomeShelves = ref<MediaShelf[]>([])
 const loadingHomeShelves = ref(false)
+// 隐私锁 PIN 码管理弹窗状态
+const showPrivacyPinModal = ref(false)
+const privacyPinMode = ref<'set' | 'change' | 'remove'>('set')
+const privacyOldPin = ref('')
+const privacyNewPin = ref('')
+const privacyConfirmPin = ref('')
+const privacyPinSaving = ref(false)
+const privacyPinError = ref('')
+
+function openPrivacyPinModal(mode: 'set' | 'change' | 'remove') {
+  privacyPinMode.value = mode
+  privacyOldPin.value = ''
+  privacyNewPin.value = ''
+  privacyConfirmPin.value = ''
+  privacyPinError.value = ''
+  showPrivacyPinModal.value = true
+}
+
+async function submitPrivacyPinModal() {
+  if (privacyPinSaving.value) return
+  privacyPinError.value = ''
+  const oldP = privacyOldPin.value.trim()
+  const newP = privacyNewPin.value.trim()
+  const confirmP = privacyConfirmPin.value.trim()
+
+  if (privacyPinMode.value !== 'set' && !oldP) {
+    privacyPinError.value = '请输入当前隐私锁密码'
+    return
+  }
+  if (privacyPinMode.value !== 'remove') {
+    if (newP.length < 4 || newP.length > 16) {
+      privacyPinError.value = '隐私锁密码长度需为 4 至 16 位'
+      return
+    }
+    if (newP !== confirmP) {
+      privacyPinError.value = '两次输入的新密码不一致'
+      return
+    }
+  }
+
+  privacyPinSaving.value = true
+  try {
+    const status = await App.setPrivacyPin(oldP, privacyPinMode.value === 'remove' ? '' : newP)
+    emit('privacy-changed', status)
+    showPrivacyPinModal.value = false
+    if (privacyPinMode.value === 'remove') {
+      message.success('已关闭隐私锁密码保护')
+    } else if (privacyPinMode.value === 'change') {
+      message.success('隐私锁密码已修改')
+    } else {
+      message.success('隐私锁密码已开启，重启应用后将自动重新锁定')
+    }
+  } catch (err: any) {
+    privacyPinError.value = err?.message || '保存失败'
+  } finally {
+    privacyPinSaving.value = false
+  }
+}
+
 const showShelfSortModal = ref(false)
 const dragSectionKey = ref<HomeSectionKey | null>(null)
 const dragOverSectionKey = ref<HomeSectionKey | null>(null)
@@ -1141,6 +1207,75 @@ onBeforeUnmount(() => {
                 <div class="row-sub">在首页与详情页底层叠加随剧照变化的柔和模糊光晕，关闭后更省电纯粹</div>
               </div>
               <NSwitch v-model:value="settings.enableMonetBg" />
+            </div>
+          </div>
+
+          <div class="sub-heading">隐私锁与隐藏播放源</div>
+          <div class="group-box">
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">隐私锁密码保护</div>
+                <div class="row-sub">
+                  <template v-if="privacyStatus?.lockEnabled">
+                    已开启密码保护（密码以加盐哈希本地存储，重启应用自动锁定）
+                  </template>
+                  <template v-else>
+                    设置 4~16 位密码后，解锁或取消隐藏播放源时均需验证密码
+                  </template>
+                </div>
+              </div>
+              <NSpace :size="8">
+                <NButton
+                  v-if="!privacyStatus?.lockEnabled"
+                  size="small"
+                  type="primary"
+                  secondary
+                  @click="openPrivacyPinModal('set')"
+                >
+                  设置密码
+                </NButton>
+                <template v-else>
+                  <NButton size="small" secondary @click="openPrivacyPinModal('change')">修改密码</NButton>
+                  <NButton size="small" quaternary type="error" @click="openPrivacyPinModal('remove')">移除密码</NButton>
+                </template>
+              </NSpace>
+            </div>
+
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">隐藏播放源访问状态</div>
+                <div class="row-sub">
+                  当前已隐藏 {{ privacyStatus?.hiddenSourceCount || 0 }} 个播放源 ·
+                  {{ privacyStatus?.unlocked ? '本次会话已解锁显示' : '已锁定（全局彻底隐藏，不参与搜索与统计）' }}
+                  · 快捷键 ⌘⇧P / Ctrl+Shift+P
+                </div>
+              </div>
+              <NSpace :size="8">
+                <NButton
+                  v-if="privacyStatus?.unlocked"
+                  size="small"
+                  type="primary"
+                  secondary
+                  @click="emit('lock-privacy')"
+                >
+                  <template #icon>
+                    <NIcon><LockClosedOutline /></NIcon>
+                  </template>
+                  立即锁定
+                </NButton>
+                <NButton
+                  v-else
+                  size="small"
+                  secondary
+                  :disabled="(privacyStatus?.hiddenSourceCount || 0) === 0"
+                  @click="emit('request-unlock')"
+                >
+                  <template #icon>
+                    <NIcon><LockOpenOutline /></NIcon>
+                  </template>
+                  解锁查看
+                </NButton>
+              </NSpace>
             </div>
           </div>
 
@@ -2310,6 +2445,73 @@ onBeforeUnmount(() => {
       v-model:show="showWebDAVSyncModal"
       @synced="handleWebDAVSynced"
     />
+
+    <!-- 隐私锁密码设置 / 修改 / 移除弹窗 -->
+    <NModal
+      v-model:show="showPrivacyPinModal"
+      preset="card"
+      :bordered="false"
+      style="width: 390px; max-width: 92vw"
+      :title="
+        privacyPinMode === 'set'
+          ? '设置隐私锁密码'
+          : privacyPinMode === 'change'
+            ? '修改隐私锁密码'
+            : '移除隐私锁密码'
+      "
+    >
+      <div style="display: flex; flex-direction: column; gap: 12px">
+        <div v-if="privacyPinMode !== 'set'">
+          <div style="font-size: 12.5px; margin-bottom: 6px; opacity: 0.78">当前密码</div>
+          <NInput
+            v-model:value="privacyOldPin"
+            type="password"
+            show-password-on="click"
+            placeholder="输入当前隐私锁密码"
+            maxlength="16"
+            @keydown.enter="privacyPinMode === 'remove' && submitPrivacyPinModal()"
+          />
+        </div>
+        <template v-if="privacyPinMode !== 'remove'">
+          <div>
+            <div style="font-size: 12.5px; margin-bottom: 6px; opacity: 0.78">新密码（4~16 位）</div>
+            <NInput
+              v-model:value="privacyNewPin"
+              type="password"
+              show-password-on="click"
+              placeholder="输入 4~16 位数字或字符"
+              maxlength="16"
+            />
+          </div>
+          <div>
+            <div style="font-size: 12.5px; margin-bottom: 6px; opacity: 0.78">确认新密码</div>
+            <NInput
+              v-model:value="privacyConfirmPin"
+              type="password"
+              show-password-on="click"
+              placeholder="再次输入新密码"
+              maxlength="16"
+              @keydown.enter="submitPrivacyPinModal"
+            />
+          </div>
+        </template>
+        <p v-if="privacyPinError" style="margin: 0; font-size: 12px; color: #f87171">
+          {{ privacyPinError }}
+        </p>
+      </div>
+      <template #footer>
+        <div style="display: flex; justify-content: flex-end; gap: 10px">
+          <NButton @click="showPrivacyPinModal = false">取消</NButton>
+          <NButton
+            :type="privacyPinMode === 'remove' ? 'error' : 'primary'"
+            :loading="privacyPinSaving"
+            @click="submitPrivacyPinModal"
+          >
+            {{ privacyPinMode === 'remove' ? '确认移除' : '保存密码' }}
+          </NButton>
+        </div>
+      </template>
+    </NModal>
   </div>
 </template>
 

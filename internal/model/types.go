@@ -50,12 +50,20 @@ type MediaSource struct {
 	ScrapeWriteNFO       bool     `json:"scrapeWriteNfo,omitempty"`       // 刮削后写入本地 .nfo（仅本地目录有效）
 	ScrapeDownloadImages bool     `json:"scrapeDownloadImages,omitempty"` // 预先下载海报、剧照与分集封面到本地目录（仅本地目录有效）
 	ScrapeMaxBackdrops   int      `json:"scrapeMaxBackdrops,omitempty"`   // 最多刮削背景图数量（1~10，0=默认 3）
+	Hidden        bool     `json:"hidden,omitempty"` // 是否隐藏该播放源（未解锁隐私锁时全局不可见）
 	SortOrder     int      `json:"sortOrder"`
 	Online        bool     `json:"online"`
 	Scanning      bool     `json:"scanning"`
 	ItemCount     int      `json:"itemCount"`
 	CreatedAt     int64    `json:"createdAt"`
 	UpdatedAt     int64    `json:"updatedAt"`
+}
+
+// PrivacyStatus 描述当前隐藏播放源与隐私锁的运行时状态。
+type PrivacyStatus struct {
+	LockEnabled       bool `json:"lockEnabled"`       // 是否已设置隐私锁 PIN 码
+	Unlocked          bool `json:"unlocked"`          // 当前会话是否已解锁显示隐藏播放源
+	HiddenSourceCount int  `json:"hiddenSourceCount"` // 当前被设为隐藏的播放源数量
 }
 
 // Actor 演职员 / 声优信息。

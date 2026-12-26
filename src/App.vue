@@ -12,6 +12,7 @@ import type SourcesViewType from './views/SourcesView.vue'
 // 非首屏视图与弹窗按需异步加载，减小首屏主包体积并加快冷启动解析速度
 const UpdateModal = defineAsyncComponent(() => import('./components/layout/UpdateModal.vue'))
 const DonateModal = defineAsyncComponent(() => import('./components/layout/DonateModal.vue'))
+const PrivacyUnlockModal = defineAsyncComponent(() => import('./components/common/PrivacyUnlockModal.vue'))
 const DetailView = defineAsyncComponent(() => import('./views/DetailView.vue'))
 const HistoryView = defineAsyncComponent(() => import('./views/HistoryView.vue'))
 const loadPlayerViewChunk = () => import('./views/PlayerView.vue')
@@ -42,6 +43,7 @@ import {
   type MediaSource,
   type PlayerPreset,
   type PlayerRuntimeStatus,
+  type PrivacyStatus,
   type ScanProgress,
   type ScheduleDay,
 } from './mygo'
@@ -534,10 +536,70 @@ const backLabel = computed(() => {
   return '返回'
 })
 
+const privacyStatus = ref<PrivacyStatus>({
+  lockEnabled: false,
+  unlocked: false,
+  hiddenSourceCount: 0,
+})
+const privacyUnlockShow = ref(false)
+let notifyAppInfo: ((msg: string) => void) | null = null
+
+async function refreshPrivacyStatus() {
+  try {
+    privacyStatus.value = await Backend.getPrivacyStatus()
+  } catch {
+    // 忽略初始化失败
+  }
+}
+
+async function applyPrivacyVisibilityChange(status: PrivacyStatus) {
+  privacyStatus.value = status
+  clearAllHomeCache()
+  await refreshSources()
+  // 若锁定后当前停留的二级媒体库或详情页归属于已隐藏的播放源，立即退回安全页面防止内容残留
+  if (!status.unlocked) {
+    const visibleIds = new Set(sources.value.map((s) => s.id))
+    if (activeShelf.value && !visibleIds.has(activeShelf.value.sourceId)) {
+      activeShelf.value = null
+    }
+    if (activeDetail.value && !visibleIds.has(activeDetail.value.sourceId)) {
+      activeDetail.value = null
+    }
+  }
+  await Promise.all([refreshItems(true), refreshWatchHistory()])
+}
+
+async function handlePrivacyUnlocked(status: PrivacyStatus) {
+  await applyPrivacyVisibilityChange(status)
+  notifyAppInfo?.('已解锁显示隐藏播放源')
+}
+
+async function handleLockPrivacy() {
+  try {
+    const status = await Backend.lockPrivacy()
+    await applyPrivacyVisibilityChange(status)
+    notifyAppInfo?.('已重新锁定隐藏播放源')
+  } catch (err: any) {
+    notifyAppError?.(err?.message || '锁定失败')
+  }
+}
+
+function handleOpenPrivacyUnlock() {
+  if (privacyStatus.value.unlocked) {
+    void handleLockPrivacy()
+    return
+  }
+  if (privacyStatus.value.hiddenSourceCount <= 0) {
+    notifyAppInfo?.('当前没有已隐藏的播放源')
+    return
+  }
+  privacyUnlockShow.value = true
+}
+
 async function refreshSources() {
   try {
     sources.value = await Backend.listSources()
-    // 若当前选中的播放源已被删除，自动回退到全部播放源
+    // 若当前选中的播放源已被删除或隐藏，自动回退到全部播放源
     if (activeSourceId.value && !sources.value.some((s) => s.id === activeSourceId.value)) {
       activeSourceId.value = ''
     }
@@ -1346,6 +1408,16 @@ if (customControlsImmersive) {
   useEventListener(document, 'fullscreenchange', syncWinMaximizedState)
 }
 
+// 全局隐私锁快捷键：macOS ⌘⇧P / Win & Linux Ctrl+Shift+P 快速解锁或重新锁定隐藏播放源
+useEventListener(window, 'keydown', (e: KeyboardEvent) => {
+  if ((e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'p') {
+    const tag = (e.target as HTMLElement | null)?.tagName?.toLowerCase()
+    if (tag === 'input' || tag === 'textarea') return
+    e.preventDefault()
+    handleOpenPrivacyUnlock()
+  }
+})
+
 onMounted(async () => {
   if (winImmersive) {
     detectWindows10()
@@ -1373,6 +1445,10 @@ onMounted(async () => {
   notifyAppError = (msg: string) => {
     appMessage.error(msg)
   }
+  notifyAppInfo = (msg: string) => {
+    appMessage.info(msg)
+  }
+  void refreshPrivacyStatus()
   stopWindowFullscreenListener = events.windowFullscreen.on((full) => {
     isNativeFullscreen.value = Boolean(full)
     syncWinMaximizedState()
@@ -1497,6 +1573,7 @@ onBeforeUnmount(() => {
             :player-status="playerStatus"
             :refreshing="isRefreshing"
             :scan-tasks="scanTasks"
+            :privacy-unlocked="privacyStatus.unlocked"
             @select-tab="handleSelectTab"
             @select-source="handleSelectSource"
             @update:shelf-sub-tab="(t) => (shelfSubTab = t)"
@@ -1507,6 +1584,7 @@ onBeforeUnmount(() => {
             @refresh="handleTopRefresh"
             @cancel-scan="handleCancelScan"
             @clear-finished-scans="handleClearFinishedScans"
+            @lock-privacy="handleLockPrivacy"
           />
 
           <main class="app-main">
@@ -1527,7 +1605,11 @@ onBeforeUnmount(() => {
                   ref="sourcesViewRef"
                   key="tab:sources"
                   :sources="sources"
-                  @updated="clearAllHomeCache(); refreshSources().then(() => refreshItems())"
+                  :privacy-status="privacyStatus"
+                  @updated="clearAllHomeCache(); refreshPrivacyStatus(); refreshSources().then(() => refreshItems())"
+                  @privacy-changed="applyPrivacyVisibilityChange"
+                  @request-unlock="handleOpenPrivacyUnlock"
+                  @lock-privacy="handleLockPrivacy"
                   @open-source="handleSelectSource"
                 />
                 <HomeView
@@ -1618,11 +1700,15 @@ onBeforeUnmount(() => {
                   ref="settingsViewRef"
                   :presets="presets"
                   :sources="sources"
+                  :privacy-status="privacyStatus"
                   @settings-saved="handleSettingsSaved"
                   @status-updated="(st) => (playerStatus = st)"
                   @check-updates="handleCheckUpdates(false)"
                   @open-sources="handleSelectTab('sources')"
                   @sources-changed="refreshSources"
+                  @privacy-changed="applyPrivacyVisibilityChange"
+                  @request-unlock="handleOpenPrivacyUnlock"
+                  @lock-privacy="handleLockPrivacy"
                 />
               </div>
             </Transition>
@@ -1637,6 +1723,12 @@ onBeforeUnmount(() => {
         <DonateModal
           v-model:show="showDonateModal"
           :watched-episodes="donateWatchedEpisodes"
+        />
+        <PrivacyUnlockModal
+          v-model:show="privacyUnlockShow"
+          :lock-enabled="privacyStatus.lockEnabled"
+          :hidden-count="privacyStatus.hiddenSourceCount"
+          @unlocked="handlePrivacyUnlocked"
         />
 
         <!-- 离开设置页未保存确认弹窗（无动画居中毛玻璃风格） -->

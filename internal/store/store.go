@@ -233,6 +233,7 @@ type sourceAuthPayload struct {
 	ScrapeDownloadImages bool              `json:"scrapeDownloadImages,omitempty"`
 	ScrapeMaxBackdrops   int               `json:"scrapeMaxBackdrops,omitempty"`
 	LocalPathTypes       map[string]string `json:"localPathTypes,omitempty"`
+	Hidden               bool              `json:"hidden,omitempty"`
 }
 
 func normalizeLocalPathTypes(paths []string, raw map[string]string) map[string]string {
@@ -290,6 +291,7 @@ func (s *Store) decodeSourceExtras(src *model.MediaSource, authCipher, pathsJSON
 				src.ScrapeWriteNFO = auth.ScrapeWriteNFO
 				src.ScrapeDownloadImages = auth.ScrapeDownloadImages
 				src.ScrapeMaxBackdrops = auth.ScrapeMaxBackdrops
+				src.Hidden = auth.Hidden
 				if len(auth.LocalPathTypes) > 0 {
 					cleaned := make(map[string]string, len(auth.LocalPathTypes))
 					for k, v := range auth.LocalPathTypes {
@@ -392,6 +394,7 @@ func (s *Store) SaveSource(src model.MediaSource) error {
 		ScrapeDownloadImages: src.ScrapeDownloadImages,
 		ScrapeMaxBackdrops:   src.ScrapeMaxBackdrops,
 		LocalPathTypes:       normalizeLocalPathTypes(src.LocalPaths, src.LocalPathTypes),
+		Hidden:               src.Hidden,
 	})
 	if err != nil {
 		return err
@@ -1401,6 +1404,29 @@ func (s *Store) SaveDonatePromptState(st model.DonatePromptState) error {
 	return s.q.UpsertAppKV(context.Background(), dbgen.UpsertAppKVParams{
 		Key:       donatePromptKVKey,
 		Value:     string(raw),
+		UpdatedAt: time.Now().UnixMilli(),
+	})
+}
+
+const privacyPinHashKVKey = "privacy_pin_hash"
+
+// GetPrivacyPinHash 读取隐私锁 PIN 码的加盐哈希值；未设置时返回空字符串。
+func (s *Store) GetPrivacyPinHash() (string, error) {
+	raw, err := s.rq.GetAppKV(context.Background(), privacyPinHashKVKey)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(raw), nil
+}
+
+// SetPrivacyPinHash 持久化隐私锁 PIN 码哈希；传空字符串表示关闭隐私锁。
+func (s *Store) SetPrivacyPinHash(hash string) error {
+	return s.q.UpsertAppKV(context.Background(), dbgen.UpsertAppKVParams{
+		Key:       privacyPinHashKVKey,
+		Value:     strings.TrimSpace(hash),
 		UpdatedAt: time.Now().UnixMilli(),
 	})
 }

@@ -7,6 +7,7 @@ import {
   CloseOutline,
   HeartOutline,
   HomeOutline,
+  LockOpenOutline,
   RefreshOutline,
   SearchOutline,
   SettingsOutline,
@@ -37,6 +38,7 @@ const props = defineProps<{
   playerStatus: PlayerRuntimeStatus | null
   refreshing?: boolean
   scanTasks?: ScanProgress[]
+  privacyUnlocked?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -50,6 +52,7 @@ const emit = defineEmits<{
   refresh: []
   'cancel-scan': [sourceId: string]
   'clear-finished-scans': []
+  'lock-privacy': []
 }>()
 
 const searchOpen = ref(false)
@@ -233,6 +236,20 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
       </NTooltip>
 
       <template v-if="!inShelfView">
+        <NTooltip v-if="privacyUnlocked" placement="bottom">
+          <template #trigger>
+            <button
+              type="button"
+              class="circle-capsule privacy-unlocked-btn"
+              aria-label="重新锁定隐私播放源"
+              @click="emit('lock-privacy')"
+            >
+              <NIcon :size="15"><LockOpenOutline /></NIcon>
+            </button>
+          </template>
+          隐私已解锁 · 点击立即锁定（⌘⇧P / Ctrl+Shift+P）
+        </NTooltip>
+
         <NTooltip placement="bottom">
           <template #trigger>
             <button
@@ -489,6 +506,18 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
   color: #ffffff;
   background: rgba(15, 20, 30, 0.68);
   border-color: rgba(255, 255, 255, 0.28);
+}
+
+.circle-capsule.privacy-unlocked-btn {
+  color: var(--accent, #6366f1);
+  border-color: var(--accent-border, rgba(99, 102, 241, 0.45));
+  background: var(--accent-soft, rgba(99, 102, 241, 0.14));
+}
+
+.top-nav-shell.is-dark .circle-capsule.privacy-unlocked-btn {
+  color: var(--accent, #818cf8);
+  border-color: var(--accent-border, rgba(129, 140, 248, 0.45));
+  background: var(--accent-soft, rgba(129, 140, 248, 0.18));
 }
 
 .spin-icon {

@@ -5,21 +5,29 @@ import {
   AddOutline,
   ArrowForwardOutline,
   CreateOutline,
+  EyeOffOutline,
+  EyeOutline,
+  LockClosedOutline,
+  LockOpenOutline,
   RefreshOutline,
   ServerOutline,
   TrashOutline,
 } from '@vicons/ionicons5'
-import { App, events, type MediaSource, type ScanProgress } from '../mygo'
+import { App, events, type MediaSource, type PrivacyStatus, type ScanProgress } from '../mygo'
 import DeleteMetadataModal from '../components/common/DeleteMetadataModal.vue'
 import SourceEditorModal from '../components/sources/SourceEditorModal.vue'
 import SourceTypeIcon from '../components/common/SourceTypeIcon.vue'
 
 const props = defineProps<{
   sources: MediaSource[]
+  privacyStatus?: PrivacyStatus
 }>()
 
 const emit = defineEmits<{
   updated: []
+  'privacy-changed': [status: PrivacyStatus]
+  'request-unlock': []
+  'lock-privacy': []
   'open-source': [sourceId: string]
 }>()
 
@@ -181,6 +189,21 @@ async function syncActiveScans() {
   }
 }
 
+async function toggleSourceHidden(src: MediaSource) {
+  const nextHidden = !src.hidden
+  try {
+    const status = await App.setSourceHidden(src.id, nextHidden)
+    emit('privacy-changed', status)
+    if (nextHidden) {
+      message.success(`已隐藏播放源「${src.name}」，按 ⌘⇧P / Ctrl+Shift+P 可随时解锁查看`)
+    } else {
+      message.success(`已取消隐藏播放源「${src.name}」`)
+    }
+  } catch (err: any) {
+    message.error(err?.message || '切换隐藏状态失败')
+  }
+}
+
 async function triggerScan(sourceId: string) {
   try {
     await App.scanLocalSource(sourceId)
@@ -223,12 +246,25 @@ defineExpose({ openCreate })
           </div>
           <p>统一管理 Emby / Jellyfin / Plex / ANI-RSS 远端服务与本地刮削目录</p>
         </div>
-        <NButton type="primary" round @click="openCreate">
-          <template #icon>
-            <NIcon><AddOutline /></NIcon>
-          </template>
-          添加播放源
-        </NButton>
+        <div class="header-actions">
+          <NButton
+            v-if="privacyStatus?.unlocked"
+            secondary
+            round
+            @click="emit('lock-privacy')"
+          >
+            <template #icon>
+              <NIcon><LockClosedOutline /></NIcon>
+            </template>
+            立即锁定
+          </NButton>
+          <NButton type="primary" round @click="openCreate">
+            <template #icon>
+              <NIcon><AddOutline /></NIcon>
+            </template>
+            添加播放源
+          </NButton>
+        </div>
       </div>
 
       <!-- 空状态引导卡片 -->
@@ -262,6 +298,7 @@ defineExpose({ openCreate })
           v-for="src in sources"
           :key="src.id"
           class="source-card"
+          :class="{ 'is-hidden-source': src.hidden }"
           :style="{ '--type-color': getTypeMeta(src.type).color }"
         >
           <div class="card-head">
@@ -278,7 +315,10 @@ defineExpose({ openCreate })
               </div>
 
               <div class="card-title-meta">
-                <div class="card-name" :title="src.name">{{ src.name }}</div>
+                <div class="card-name-row">
+                  <div class="card-name" :title="src.name">{{ src.name }}</div>
+                  <span v-if="src.hidden" class="hidden-source-badge">已隐藏</span>
+                </div>
                 <div class="card-sub-meta">
                   <span class="card-type-chip">{{ getTypeMeta(src.type).label }}</span>
                   <span class="card-sub-dot">·</span>
@@ -300,6 +340,19 @@ defineExpose({ openCreate })
             </div>
 
             <div class="card-actions">
+              <button
+                type="button"
+                class="card-icon-btn"
+                :class="{ 'is-active-hidden': src.hidden }"
+                :title="src.hidden ? '取消隐藏播放源' : '隐藏此播放源'"
+                @click="toggleSourceHidden(src)"
+              >
+                <NIcon :size="15">
+                  <EyeOutline v-if="src.hidden" />
+                  <EyeOffOutline v-else />
+                </NIcon>
+              </button>
+
               <button type="button" class="card-icon-btn" title="编辑播放源" @click="openEdit(src)">
                 <NIcon :size="15"><CreateOutline /></NIcon>
               </button>
@@ -373,6 +426,16 @@ defineExpose({ openCreate })
           </div>
         </article>
       </div>
+      <!-- 未解锁且存在隐藏源时，页面底部保留低调的解锁入口 -->
+      <div
+        v-if="!privacyStatus?.unlocked && (privacyStatus?.hiddenSourceCount || 0) > 0"
+        class="hidden-sources-footer"
+      >
+        <button type="button" class="hidden-unlock-link" @click="emit('request-unlock')">
+          <NIcon :size="14"><LockOpenOutline /></NIcon>
+          <span>解锁已隐藏的播放源（⌘⇧P / Ctrl+Shift+P）</span>
+        </button>
+      </div>
     </div>
 
     <!-- 清除本地元数据确认弹窗 -->
@@ -404,6 +467,65 @@ defineExpose({ openCreate })
 .sources-container {
   max-width: 960px;
   margin: 0 auto;
+}
+
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.card-name-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.hidden-source-badge {
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  color: var(--accent, #818cf8);
+  background: var(--accent-soft, rgba(99, 102, 241, 0.14));
+  border: 1px solid var(--accent-border, rgba(99, 102, 241, 0.32));
+}
+
+.source-card.is-hidden-source {
+  border-style: dashed;
+  border-color: var(--accent-border, rgba(99, 102, 241, 0.36));
+}
+
+.card-icon-btn.is-active-hidden {
+  color: var(--accent, #818cf8);
+}
+
+.hidden-sources-footer {
+  margin-top: 28px;
+  display: flex;
+  justify-content: center;
+}
+
+.hidden-unlock-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  border: 1px dashed var(--border-subtle, rgba(148, 163, 184, 0.25));
+  background: transparent;
+  color: var(--text-tertiary, #94a3b8);
+  font-size: 12px;
+  cursor: pointer;
+  transition: all 0.18s ease;
+}
+
+.hidden-unlock-link:hover {
+  color: var(--text-primary);
+  border-color: var(--accent-border, rgba(99, 102, 241, 0.45));
+  background: var(--accent-soft, rgba(99, 102, 241, 0.08));
 }
 
 .page-header {

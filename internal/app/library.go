@@ -54,6 +54,9 @@ func (a *App) ListItems(sourceID string) ([]model.MediaItem, error) {
 		if err != nil {
 			return nil, err
 		}
+		if !a.isSourceVisible(*src) {
+			return []model.MediaItem{}, nil
+		}
 		if src.Type == model.SourceEmby || src.Type == model.SourceJellyfin {
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
@@ -96,15 +99,22 @@ func (a *App) ListItems(sourceID string) ([]model.MediaItem, error) {
 		return items, nil
 	}
 
-	// 全部视图：合并本地播放源与所有已配置的 Emby / Jellyfin / Plex / ANI-RSS 源
-	items, err := a.store.ListLocalItems("")
+	// 全部视图：合并本地播放源与所有已配置的 Emby / Jellyfin / Plex / ANI-RSS 源（跳过隐藏源）
+	hiddenSet := a.hiddenSourceIDSet()
+	rawLocalItems, err := a.store.ListLocalItems("")
 	if err != nil {
 		return nil, err
 	}
-	for i := range items {
-		a.hydrateItemURLs(&items[i])
+	items := make([]model.MediaItem, 0, len(rawLocalItems))
+	for i := range rawLocalItems {
+		if hiddenSet[rawLocalItems[i].SourceID] {
+			continue
+		}
+		a.hydrateItemURLs(&rawLocalItems[i])
+		items = append(items, rawLocalItems[i])
 	}
-	sources, _ := a.store.ListSources()
+	rawSources, _ := a.store.ListSources()
+	sources := a.filterVisibleSources(rawSources)
 	if len(sources) > 0 {
 		results := make([][]model.MediaItem, len(sources))
 		var wg sync.WaitGroup
@@ -156,16 +166,16 @@ func (a *App) ListAnimeSchedule(sourceID string) ([]model.ScheduleDay, error) {
 	var targets []model.MediaSource
 	if sourceID != "" {
 		src, err := a.store.GetSource(sourceID)
-		if err != nil || src == nil || src.Type != model.SourceAniRSS {
+		if err != nil || src == nil || src.Type != model.SourceAniRSS || !a.isSourceVisible(*src) {
 			return []model.ScheduleDay{}, nil
 		}
 		targets = append(targets, *src)
 	} else {
-		sources, err := a.store.ListSources()
+		rawSources, err := a.store.ListSources()
 		if err != nil {
 			return []model.ScheduleDay{}, nil
 		}
-		for _, s := range sources {
+		for _, s := range a.filterVisibleSources(rawSources) {
 			if s.Type == model.SourceAniRSS {
 				targets = append(targets, s)
 			}
@@ -276,7 +286,7 @@ func (a *App) ListHomeShelves(sourceID string) ([]model.MediaShelf, error) {
 
 	if sourceID != "" {
 		src, err := a.store.GetSource(sourceID)
-		if err != nil {
+		if err != nil || !a.isSourceVisible(*src) {
 			return shelves, nil
 		}
 		if sp, ok := a.registry.AsShelf(src.Type); ok {
@@ -291,7 +301,8 @@ func (a *App) ListHomeShelves(sourceID string) ([]model.MediaShelf, error) {
 		return append(shelves, buildLocalSourceShelves(*src)...), nil
 	}
 
-	sources, _ := a.store.ListSources()
+	rawShelfSources, _ := a.store.ListSources()
+	sources := a.filterVisibleSources(rawShelfSources)
 	if len(sources) > 0 {
 		results := make([][]model.MediaShelf, len(sources))
 		var wg sync.WaitGroup
@@ -462,6 +473,9 @@ func (a *App) ListShelfItems(sourceID, shelfID string) ([]model.MediaItem, error
 		src, err := a.store.GetSource(sourceID)
 		if err != nil {
 			return nil, err
+		}
+		if !a.isSourceVisible(*src) {
+			return []model.MediaItem{}, nil
 		}
 		if sp, ok := a.registry.AsShelf(src.Type); ok {
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -1092,10 +1106,14 @@ func (a *App) ListContinueWatching(sourceID string, limit int) ([]model.Continue
 	seen := map[string]bool{}
 
 	if sourceID == "" {
+		hiddenSet := a.hiddenSourceIDSet()
 		// 本机记录已在 SQL 限量前排除服务端快照，随后与各服务端的续播结果合并。
 		if localList, err := a.store.ListContinueWatchingForSource("", limit); err == nil {
 			for i := range localList {
 				if isRemoteHistorySource(localList[i].Item.SourceType) {
+					continue
+				}
+				if hiddenSet[localList[i].Item.SourceID] {
 					continue
 				}
 				a.hydrateHistoryItemMedia(&localList[i].Item)
@@ -1103,7 +1121,8 @@ func (a *App) ListContinueWatching(sourceID string, limit int) ([]model.Continue
 				list = append(list, localList[i])
 			}
 		}
-		sources, _ := a.store.ListSources()
+		rawSources, _ := a.store.ListSources()
+		sources := a.filterVisibleSources(rawSources)
 		if len(sources) > 0 {
 			results := make([][]model.ContinueWatchingItem, len(sources))
 			var wg sync.WaitGroup
@@ -1148,7 +1167,7 @@ func (a *App) ListContinueWatching(sourceID string, limit int) ([]model.Continue
 	}
 
 	src, err := a.store.GetSource(sourceID)
-	if err != nil {
+	if err != nil || !a.isSourceVisible(*src) {
 		return list, nil
 	}
 	if src.Type == model.SourceEmby || src.Type == model.SourceJellyfin {
@@ -1180,6 +1199,9 @@ func (a *App) ListWatchHistory(sourceID string, limit int) ([]model.ContinueWatc
 	if sourceID != "" {
 		src, err := a.store.GetSource(sourceID)
 		if err == nil && src != nil {
+			if !a.isSourceVisible(*src) {
+				return []model.ContinueWatchingItem{}, nil
+			}
 			if src.Type == model.SourceEmby || src.Type == model.SourceJellyfin {
 				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 				defer cancel()
@@ -1201,12 +1223,16 @@ func (a *App) ListWatchHistory(sourceID string, limit int) ([]model.ContinueWatc
 		return list, nil
 	}
 
-	// 全部播放源视角：聚合本地源 + 各 Emby / Jellyfin / Plex 服务端观看记录
+	// 全部播放源视角：聚合本地源 + 各 Emby / Jellyfin / Plex 服务端观看记录（跳过隐藏源）
+	hiddenSet := a.hiddenSourceIDSet()
 	out := make([]model.ContinueWatchingItem, 0)
 	seen := map[string]bool{}
 	if localList, err := a.store.ListContinueWatchingForSource("", limit); err == nil {
 		for i := range localList {
 			if isRemoteHistorySource(localList[i].Item.SourceType) {
+				continue
+			}
+			if hiddenSet[localList[i].Item.SourceID] {
 				continue
 			}
 			a.hydrateHistoryItemMedia(&localList[i].Item)
@@ -1215,7 +1241,8 @@ func (a *App) ListWatchHistory(sourceID string, limit int) ([]model.ContinueWatc
 			out = append(out, localList[i])
 		}
 	}
-	sources, _ := a.store.ListSources()
+	rawHistorySources, _ := a.store.ListSources()
+	sources := a.filterVisibleSources(rawHistorySources)
 	if len(sources) > 0 {
 		results := make([][]model.ContinueWatchingItem, len(sources))
 		var wg sync.WaitGroup

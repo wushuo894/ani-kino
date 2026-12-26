@@ -15,12 +15,13 @@ const (
 	remoteCountFailureTTL = 60 * time.Second
 )
 
-// ListSources 返回全部播放源并附加当前扫描状态；远端作品计数采用锁外异步刷新与失败负缓存，避免阻塞启动与扫描进度锁。
+// ListSources 返回当前隐私锁状态下可见的播放源并附加扫描状态；未解锁时隐藏源直接过滤且不触发远端网络计数刷新。
 func (a *App) ListSources() ([]model.MediaSource, error) {
-	list, err := a.store.ListSources()
+	rawList, err := a.store.ListSources()
 	if err != nil {
 		return nil, err
 	}
+	list := a.filterVisibleSources(rawList)
 
 	// 仅在极短临界区内读取扫描状态，绝不在 scanMu 锁内执行网络 IO
 	a.scanMu.Lock()
@@ -165,6 +166,11 @@ func (a *App) SaveSource(src model.MediaSource) (model.MediaSource, error) {
 	}
 	if src.ID == "" {
 		src.ID = newID()
+	} else if !src.Hidden {
+		// 编辑播放源基础配置时，保留其原有隐藏状态（隐藏开关由 SetSourceHidden 独立维护）
+		if existing, err := a.store.GetSource(src.ID); err == nil && existing != nil && existing.Hidden {
+			src.Hidden = true
+		}
 	}
 	if err := a.store.SaveSource(src); err != nil {
 		return src, err

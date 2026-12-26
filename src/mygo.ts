@@ -541,6 +541,8 @@ export interface MediaSource {
   scrapeDownloadImages?: boolean;
   /** 最多刮削背景图数量（1~10，0=默认 3） */
   scrapeMaxBackdrops?: number;
+  /** 是否隐藏该播放源（未解锁隐私锁时全局不可见） */
+  hidden?: boolean;
   sortOrder: number;
   online: boolean;
   scanning: boolean;
@@ -716,6 +718,16 @@ export interface PlexPINInfo {
   code: string;
   authUrl: string;
   token?: string;
+}
+
+/** PrivacyStatus 描述当前隐藏播放源与隐私锁的运行时状态。 */
+export interface PrivacyStatus {
+  /** 是否已设置隐私锁 PIN 码 */
+  lockEnabled: boolean;
+  /** 当前会话是否已解锁显示隐藏播放源 */
+  unlocked: boolean;
+  /** 当前被设为隐藏的播放源数量 */
+  hiddenSourceCount: number;
 }
 
 /** RelatedMedia 描述详情页底部展示的「所属系列/合集」与「相关推荐」作品。 */
@@ -1043,6 +1055,8 @@ export const App = {
   getPlayerPresets: bind<[], PlayerPreset[]>("App.GetPlayerPresets", () => []),
   /** GetPlayerStatus 返回 libmpv 动态库、着色器、当前播放状态与主机硬件环境信息。 */
   getPlayerStatus: bind<[], PlayerRuntimeStatus>("App.GetPlayerStatus", () => []),
+  /** GetPrivacyStatus 返回当前隐私锁启用状态、会话解锁状态及隐藏播放源数量。 */
+  getPrivacyStatus: bind<[], PrivacyStatus>("App.GetPrivacyStatus", () => []),
   /** GetRelatedItems 获取指定作品所属的系列/合集（Collection）以及相似/相关推荐列表（兼容所有播放源）。 */
   getRelatedItems: bind<[string, string], RelatedMedia>("App.GetRelatedItems", (sourceID: string, itemID: string) => [sourceID, itemID]),
   /** GetScanProgress 获取指定播放源的扫描进度。 */
@@ -1089,7 +1103,7 @@ export const App = {
   listShelfCollections: bind<[string, string], FolderEntry[]>("App.ListShelfCollections", (sourceID: string, shelfID: string) => [sourceID, shelfID]),
   /** ListShelfItems 按具体媒体库（shelfID）拉取该库全部作品。 */
   listShelfItems: bind<[string, string], MediaItem[]>("App.ListShelfItems", (sourceID: string, shelfID: string) => [sourceID, shelfID]),
-  /** ListSources 返回全部播放源并附加当前扫描状态；远端作品计数采用锁外异步刷新与失败负缓存，避免阻塞启动与扫描进度锁。 */
+  /** ListSources 返回当前隐私锁状态下可见的播放源并附加扫描状态；未解锁时隐藏源直接过滤且不触发远端网络计数刷新。 */
   listSources: bind<[], MediaSource[]>("App.ListSources", () => []),
   /** ListTMDBEpisodeGroups 查询指定 TMDB 剧集的可用剧集组列表（如 TV 顺序 / DVD 顺序 / 绝对集数 / 篇章分季）。 */
   listTMDBEpisodeGroups: bind<[number], TMDBEpisodeGroup[]>("App.ListTMDBEpisodeGroups", (tmdbID: number) => [tmdbID]),
@@ -1097,6 +1111,8 @@ export const App = {
   listWatchHistory: bind<[string, number], ContinueWatchingItem[]>("App.ListWatchHistory", (sourceID: string, limit: number) => [sourceID, limit]),
   /** ListWebDAVSnapshots 列出远端 snapshots/ 目录下保留的历史快照（按时间倒序）。 */
   listWebDAVSnapshots: bind<[], WebDAVSnapshotItem[]>("App.ListWebDAVSnapshots", () => []),
+  /** LockPrivacy 立即重新锁定隐私锁，恢复隐藏所有已隐藏的播放源。 */
+  lockPrivacy: bind<[], PrivacyStatus>("App.LockPrivacy", () => []),
   /** ManualScrapeLocalItem 按用户指定的 TMDB ID（及可选剧集组 ID）重新刮削单个本地条目并自动锁定元数据。 */
   manualScrapeLocalItem: bind<[string, string, number, string, string, boolean], PlayDetail>("App.ManualScrapeLocalItem", (sourceID: string, itemID: string, tmdbID: number, mediaType: string, episodeGroupID: string, writeNFO: boolean) => [sourceID, itemID, tmdbID, mediaType, episodeGroupID, writeNFO]),
   /** OpenDataDirectory 打开配置与数据库所在目录。 */
@@ -1235,6 +1251,10 @@ export const App = {
   setMainWindow: bind<[Window | null], void>("App.SetMainWindow", (w: Window | null) => [w]),
   /** SetPlayed 设置剧集/电影或单集为已看 / 未看（episodeID 为空表示操作整部作品，非空表示操作单集）。 */
   setPlayed: bind<[string, string, string, boolean], void>("App.SetPlayed", (sourceID: string, itemID: string, episodeID: string, played: boolean) => [sourceID, itemID, episodeID, played]),
+  /** SetPrivacyPin 设置、修改或关闭隐私锁 PIN 码（newPin 为空表示关闭隐私锁）。 */
+  setPrivacyPin: bind<[string, string], PrivacyStatus>("App.SetPrivacyPin", (oldPin: string, newPin: string) => [oldPin, newPin]),
+  /** SetSourceHidden 切换单个播放源的隐藏状态；取消隐藏时若开启了隐私锁需处于已解锁状态。 */
+  setSourceHidden: bind<[string, boolean], PrivacyStatus>("App.SetSourceHidden", (sourceID: string, hidden: boolean) => [sourceID, hidden]),
   /** Shutdown 释放流服务、播放器与数据库连接。 */
   shutdown: bind<[], void>("App.Shutdown", () => []),
   /** StopPlayback 停止当前播放并卸载主窗口底层视频层，同时释放预读分片内存缓存。 */
@@ -1253,6 +1273,8 @@ export const App = {
   testWebDAVSync: bind<[WebDAVSyncConfig], WebDAVRemoteInfo>("App.TestWebDAVSync", (cfg: WebDAVSyncConfig) => [cfg]),
   /** ToggleFavorite 切换作品收藏状态：Emby / Jellyfin 纯走服务端接口，其余源走本地存储。 */
   toggleFavorite: bind<[string, string], boolean>("App.ToggleFavorite", (sourceID: string, itemID: string) => [sourceID, itemID]),
+  /** UnlockPrivacy 校验隐私锁 PIN 码并解锁当前会话（未设置密码时直接解锁显示隐藏播放源）。 */
+  unlockPrivacy: bind<[string], PrivacyStatus>("App.UnlockPrivacy", (pin: string) => [pin]),
   /**
    * UpdateLibraryCoverImage 更换 Emby / Jellyfin 指定媒体库的封面图片（需服务端管理员权限）。
    * dataURL 支持标准 data:image/(png|jpeg|webp);base64,... 字符串。
