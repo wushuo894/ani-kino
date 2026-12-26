@@ -2104,7 +2104,7 @@ onBeforeUnmount(() => {
                 <div class="row-title">缓存容量上限</div>
                 <div class="row-sub">超出上限时后台自动按最久未访问顺序清理至 85% 水位，避免磁盘无限增长</div>
               </div>
-              <div class="seg-group">
+              <div class="lang-segment" role="radiogroup" aria-label="缓存容量上限">
                 <button
                   v-for="opt in [
                     { label: '256 MB', value: 256 },
@@ -2115,8 +2115,8 @@ onBeforeUnmount(() => {
                   ]"
                   :key="opt.value"
                   type="button"
-                  class="seg-btn"
-                  :class="{ active: settings.imageCacheMaxMb === opt.value }"
+                  class="lang-seg-btn"
+                  :class="{ active: (settings.imageCacheMaxMb ?? 512) === opt.value }"
                   @click="settings.imageCacheMaxMb = opt.value"
                 >
                   {{ opt.label }}

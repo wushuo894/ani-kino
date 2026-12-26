@@ -469,15 +469,18 @@ func (a *App) ScanLocalSource(sourceID string) error {
 			var taskItemIdx []int
 			for i := range res.Items {
 				it := res.Items[i]
-				// 1. 已有本地 NFO 直接跳过在线刮削
-				if it.ScrapeStatus == "nfo" || it.MetadataLocked {
+				// 1. 手动锁定条目无条件跳过；已有本地 NFO 且已具备海报图时直接跳过（仅缺封面图时放行补齐 TMDB 图片）
+				if it.MetadataLocked {
+					continue
+				}
+				if it.ScrapeStatus == "nfo" && it.PosterPath != "" {
 					continue
 				}
 				// 2. 已有手动锁定元数据：保留人工修正元数据，仅刷新最新本地文件与字幕列表
 				if prev, ok := existingByID[it.ID]; ok {
-					// 3. 开启跳过已有元数据且指纹未变：已刮削成功或未命中仍在 7 天冷却期内，直接复用
+					// 3. 开启跳过已有元数据且指纹未变：已刮削成功（且具备海报图）或未命中仍在 7 天冷却期内，直接复用
 					if cfg.ScrapeSkipExisting && prev.Fingerprint != "" && prev.Fingerprint == it.Fingerprint {
-						if prev.ScrapeStatus == "scraped" ||
+						if (prev.ScrapeStatus == "scraped" && prev.PosterPath != "") ||
 							(prev.ScrapeStatus == "not_found" && nowSec-prev.LastScrapedAt < notFoundCooldownSec) {
 							res.Items[i] = mergePreservedMetadata(prev, it)
 							res.Episodes[it.ID] = mergePreservedEpisodes(existingEpsByID[it.ID], res.Episodes[it.ID])
@@ -489,7 +492,7 @@ func (a *App) ScanLocalSource(sourceID string) error {
 				hint := res.ScrapeHints[it.ID]
 				tasks = append(tasks, scraper.ScrapeTask{
 					Item:       it,
-					SkipNFO:    dirCounts[it.DirPath] > 1,
+					SkipNFO:    dirCounts[it.DirPath] > 1 || it.ScrapeStatus == "nfo",
 					Episodes:   res.Episodes[it.ID],
 					CleanTitle: hint.CleanTitle,
 					HintYear:   hint.HintYear,
