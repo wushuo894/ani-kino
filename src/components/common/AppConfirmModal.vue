@@ -108,16 +108,12 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
   border: 1px solid var(--border-subtle, rgba(15, 23, 42, 0.08));
   backdrop-filter: blur(28px) saturate(170%);
   -webkit-backdrop-filter: blur(28px) saturate(170%);
-  box-shadow:
-    0 24px 60px rgba(15, 23, 42, 0.16),
-    inset 0 1px 0 rgba(255, 255, 255, 0.85);
+  box-shadow: 0 24px 60px rgba(15, 23, 42, 0.16);
 }
 
 :global(:root[data-appearance="dark"]) .ak-confirm-card {
   border-color: rgba(255, 255, 255, 0.08);
-  box-shadow:
-    0 24px 64px rgba(0, 0, 0, 0.48),
-    inset 0 1px 0 rgba(255, 255, 255, 0.09);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.48);
 }
 
 .ak-confirm-body {

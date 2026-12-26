@@ -3,6 +3,7 @@ import { computed, ref } from 'vue'
 import { NIcon, NModal, useMessage } from 'naive-ui'
 import {
   CheckmarkCircleOutline,
+  ChevronDownOutline,
   CloseOutline,
   CloudDownloadOutline,
   FolderOpenOutline,
@@ -13,6 +14,42 @@ import {
 } from '@vicons/ionicons5'
 import { App, type DownloadTask } from '../../mygo'
 import { confirmAction, confirmDialog } from '../../composables/useConfirmDialog'
+
+interface SeasonBucket {
+  season: number
+  label: string
+  tasks: DownloadTask[]
+  hasDownloading: boolean
+}
+
+interface SeriesDownloadGroup {
+  kind: 'series'
+  key: string
+  title: string
+  posterUrl: string
+  sourceName: string
+  tasks: DownloadTask[]
+  seasons: SeasonBucket[]
+  totalBytes: number
+  downloadedBytes: number
+  speedBps: number
+  overallPct: number
+  downloadingCount: number
+  queuedCount: number
+  pausedCount: number
+  failedCount: number
+  hasRunningOrQueued: boolean
+  hasPausedOrFailed: boolean
+  seasonSummary: string
+}
+
+interface MovieDownloadEntry {
+  kind: 'movie'
+  key: string
+  task: DownloadTask
+}
+
+type DownloadListEntry = MovieDownloadEntry | SeriesDownloadGroup
 
 const props = defineProps<{
   show: boolean
@@ -27,6 +64,8 @@ const emit = defineEmits<{
 
 const message = useMessage()
 const activeTab = ref<'active' | 'completed'>('active')
+const expandedGroups = ref<Record<string, boolean>>({})
+const selectedSeasonByGroup = ref<Record<string, number>>({})
 
 const activeTasks = computed(() =>
   props.tasks.filter((t) => t.status !== 'completed'),
@@ -35,6 +74,230 @@ const activeTasks = computed(() =>
 const completedTasks = computed(() =>
   props.tasks.filter((t) => t.status === 'completed'),
 )
+
+function formatSeasonLabel(season: number): string {
+  return season === 0 ? '特别篇' : `第 ${season} 季`
+}
+
+function formatEpisodeBadge(t: DownloadTask): string {
+  if (!t.episode && t.episode !== 0) return 'EP'
+  const e = Number.isInteger(t.episode) ? String(t.episode).padStart(2, '0') : String(t.episode)
+  return `E${e}`
+}
+
+function buildGroupedEntries(list: DownloadTask[], tabKey: string): DownloadListEntry[] {
+  const result: DownloadListEntry[] = []
+  const seriesMap = new Map<string, DownloadTask[]>()
+  const orderKeys: { kind: 'movie' | 'series'; key: string; movie?: DownloadTask }[] = []
+
+  for (const t of list) {
+    if (t.mediaType === 'movie') {
+      orderKeys.push({ kind: 'movie', key: `${tabKey}:movie:${t.id}`, movie: t })
+      continue
+    }
+    const sKey = `${tabKey}:series:${t.sourceId || ''}:${t.itemId || t.title}`
+    let bucket = seriesMap.get(sKey)
+    if (!bucket) {
+      bucket = []
+      seriesMap.set(sKey, bucket)
+      orderKeys.push({ kind: 'series', key: sKey })
+    }
+    bucket.push(t)
+  }
+
+  for (const item of orderKeys) {
+    if (item.kind === 'movie' && item.movie) {
+      result.push({ kind: 'movie', key: item.key, task: item.movie })
+      continue
+    }
+    const tasks = seriesMap.get(item.key) || []
+    if (tasks.length === 0) continue
+
+    const seasonMap = new Map<number, DownloadTask[]>()
+    let totalBytes = 0
+    let downloadedBytes = 0
+    let speedBps = 0
+    let downloadingCount = 0
+    let queuedCount = 0
+    let pausedCount = 0
+    let failedCount = 0
+    let posterUrl = ''
+    let sourceName = ''
+
+    for (const t of tasks) {
+      const s = Number.isFinite(t.season) ? Math.max(0, t.season) : 1
+      let arr = seasonMap.get(s)
+      if (!arr) {
+        arr = []
+        seasonMap.set(s, arr)
+      }
+      arr.push(t)
+
+      if (!posterUrl && t.posterUrl) posterUrl = t.posterUrl
+      if (!sourceName && t.sourceName) sourceName = t.sourceName
+
+      const tb = t.totalBytes || 0
+      const db = t.status === 'completed' ? (tb || t.downloadedBytes || 0) : (t.downloadedBytes || 0)
+      totalBytes += tb > 0 ? tb : db
+      downloadedBytes += db
+      if (t.status === 'downloading') {
+        downloadingCount++
+        speedBps += t.speedBps || 0
+      } else if (t.status === 'queued') {
+        queuedCount++
+      } else if (t.status === 'paused') {
+        pausedCount++
+      } else if (t.status === 'failed') {
+        failedCount++
+      }
+    }
+
+    const seasons: SeasonBucket[] = Array.from(seasonMap.entries())
+      .sort(([a], [b]) => {
+        // 正片季按升序，特别篇（第 0 季）排在末尾
+        if (a === 0 && b !== 0) return 1
+        if (b === 0 && a !== 0) return -1
+        return a - b
+      })
+      .map(([season, list]) => {
+        const sorted = [...list].sort((x, y) => (x.episode || 0) - (y.episode || 0))
+        return {
+          season,
+          label: formatSeasonLabel(season),
+          tasks: sorted,
+          hasDownloading: sorted.some((x) => x.status === 'downloading'),
+        }
+      })
+
+    let overallPct = 0
+    if (tabKey === 'completed') {
+      overallPct = 100
+    } else if (totalBytes > 0) {
+      overallPct = Math.min(100, Math.round((downloadedBytes / totalBytes) * 100))
+    } else {
+      const sumPct = tasks.reduce((acc, t) => acc + progressPct(t), 0)
+      overallPct = Math.round(sumPct / tasks.length)
+    }
+
+    const seasonSummary =
+      seasons.length === 1
+        ? `${seasons[0].label} · 共 ${tasks.length} 集`
+        : `共 ${seasons.length} 季 · ${tasks.length} 集`
+
+    result.push({
+      kind: 'series',
+      key: item.key,
+      title: tasks[0].title,
+      posterUrl,
+      sourceName,
+      tasks,
+      seasons,
+      totalBytes,
+      downloadedBytes,
+      speedBps,
+      overallPct,
+      downloadingCount,
+      queuedCount,
+      pausedCount,
+      failedCount,
+      hasRunningOrQueued: downloadingCount > 0 || queuedCount > 0,
+      hasPausedOrFailed: pausedCount > 0 || failedCount > 0,
+      seasonSummary,
+    })
+  }
+
+  return result
+}
+
+const activeEntries = computed(() => buildGroupedEntries(activeTasks.value, 'active'))
+const completedEntries = computed(() => buildGroupedEntries(completedTasks.value, 'completed'))
+
+function isGroupExpanded(key: string): boolean {
+  return Boolean(expandedGroups.value[key])
+}
+
+function toggleGroupExpanded(key: string) {
+  expandedGroups.value = {
+    ...expandedGroups.value,
+    [key]: !expandedGroups.value[key],
+  }
+}
+
+function activeSeasonForGroup(g: SeriesDownloadGroup): SeasonBucket {
+  const picked = selectedSeasonByGroup.value[g.key]
+  if (picked !== undefined) {
+    const found = g.seasons.find((s) => s.season === picked)
+    if (found) return found
+  }
+  const running = g.seasons.find((s) => s.hasDownloading)
+  return running || g.seasons[0]
+}
+
+function selectGroupSeason(groupKey: string, season: number) {
+  selectedSeasonByGroup.value = {
+    ...selectedSeasonByGroup.value,
+    [groupKey]: season,
+  }
+}
+
+function groupActiveStatusText(g: SeriesDownloadGroup): string {
+  if (g.downloadingCount > 0) {
+    const speed = g.speedBps > 0 ? ` · ${formatSpeed(g.speedBps)}` : ''
+    return `${g.downloadingCount} 集下载中${speed}`
+  }
+  if (g.queuedCount > 0) return `${g.queuedCount} 集排队中`
+  if (g.failedCount > 0) return `${g.failedCount} 集失败`
+  if (g.pausedCount > 0) return `${g.pausedCount} 集已暂停`
+  return ''
+}
+
+function groupStatusClass(g: SeriesDownloadGroup): string {
+  if (g.downloadingCount > 0) return 'is-downloading'
+  if (g.failedCount > 0) return 'is-failed'
+  if (g.pausedCount > 0) return 'is-paused'
+  return 'is-queued'
+}
+
+async function handlePauseGroup(g: SeriesDownloadGroup) {
+  const targets = g.tasks.filter((t) => t.status === 'downloading' || t.status === 'queued')
+  await Promise.allSettled(targets.map((t) => App.pauseDownload(t.id)))
+  emit('refresh')
+}
+
+async function handleResumeGroup(g: SeriesDownloadGroup) {
+  const targets = g.tasks.filter((t) => t.status === 'paused' || t.status === 'failed')
+  await Promise.allSettled(targets.map((t) => App.resumeDownload(t.id)))
+  emit('refresh')
+}
+
+async function confirmDeleteGroup(g: SeriesDownloadGroup, isCompleted: boolean) {
+  if (isCompleted) {
+    const res = await confirmDialog({
+      title: '删除整剧下载记录',
+      content: `确定要删除「${g.title}」的全部 ${g.tasks.length} 集下载记录吗？`,
+      tone: 'warning',
+      confirmText: '仅删记录',
+      secondaryText: '连同文件删除',
+      secondaryTone: 'danger',
+    })
+    if (res === 'cancel') return
+    const deleteFile = res === 'secondary'
+    await Promise.allSettled(g.tasks.map((t) => App.deleteDownload(t.id, deleteFile)))
+    emit('refresh')
+    message.success(deleteFile ? `已删除「${g.title}」的记录与本地文件` : `已删除「${g.title}」的下载记录`)
+    return
+  }
+
+  const ok = await confirmAction({
+    title: '取消整剧下载',
+    content: `确定要取消并移除「${g.title}」的 ${g.tasks.length} 项进行中任务吗？`,
+    tone: 'danger',
+    confirmText: '确认移除',
+  })
+  if (!ok) return
+  await Promise.allSettled(g.tasks.map((t) => App.deleteDownload(t.id, false)))
+  emit('refresh')
+}
 
 const downloadingCount = computed(() =>
   activeTasks.value.filter((t) => t.status === 'downloading').length,
@@ -261,89 +524,280 @@ async function confirmClearCompleted() {
           </div>
 
           <div v-else class="dl-list">
-            <article
-              v-for="t in activeTasks"
-              :key="t.id"
-              class="dl-row"
-              :class="`is-${t.status}`"
-            >
-              <div class="dl-thumb">
-                <img v-if="t.posterUrl" :src="t.posterUrl" :alt="t.title" />
-                <div v-else class="dl-thumb-fallback">
-                  <NIcon :size="18"><CloudDownloadOutline /></NIcon>
+            <template v-for="entry in activeEntries" :key="entry.key">
+              <!-- 电影：独立单行 -->
+              <article
+                v-if="entry.kind === 'movie'"
+                class="dl-row"
+                :class="`is-${entry.task.status}`"
+              >
+                <div class="dl-thumb">
+                  <img v-if="entry.task.posterUrl" :src="entry.task.posterUrl" :alt="entry.task.title" />
+                  <div v-else class="dl-thumb-fallback">
+                    <NIcon :size="18"><CloudDownloadOutline /></NIcon>
+                  </div>
                 </div>
-              </div>
 
-              <div class="dl-row-body">
-                <div class="dl-row-top">
-                  <div class="dl-title-wrap">
-                    <span class="dl-title" :title="t.title">{{ t.title }}</span>
-                    <span v-if="t.videoResolution" class="dl-tag">{{ t.videoResolution }}</span>
-                    <span
-                      v-if="t.videoRange && t.videoRange !== 'SDR'"
-                      class="dl-tag"
-                      :class="videoRangeClass(t.videoRange)"
-                    >
-                      {{ t.videoRange === 'DV' ? '杜比视界' : t.videoRange }}
+                <div class="dl-row-body">
+                  <div class="dl-row-top">
+                    <div class="dl-title-wrap">
+                      <span class="dl-title" :title="entry.task.title">{{ entry.task.title }}</span>
+                      <span v-if="entry.task.videoResolution" class="dl-tag">{{ entry.task.videoResolution }}</span>
+                      <span
+                        v-if="entry.task.videoRange && entry.task.videoRange !== 'SDR'"
+                        class="dl-tag"
+                        :class="videoRangeClass(entry.task.videoRange)"
+                      >
+                        {{ entry.task.videoRange === 'DV' ? '杜比视界' : entry.task.videoRange }}
+                      </span>
+                    </div>
+                    <span class="dl-pct-text">{{ progressPct(entry.task) }}%</span>
+                  </div>
+
+                  <div class="dl-sub" :title="entry.task.savePath">{{ taskSubtitle(entry.task) }}</div>
+
+                  <div class="dl-bar-track">
+                    <div
+                      class="dl-bar-fill"
+                      :class="`is-${entry.task.status}`"
+                      :style="{ width: `${progressPct(entry.task)}%` }"
+                    />
+                  </div>
+
+                  <div class="dl-meta">
+                    <span class="dl-meta-bytes">
+                      {{ formatBytes(entry.task.downloadedBytes) }}
+                      <template v-if="entry.task.totalBytes > 0"> / {{ formatBytes(entry.task.totalBytes) }}</template>
+                    </span>
+                    <span class="dl-meta-status" :class="`is-${entry.task.status}`" :title="entry.task.errorMsg || ''">
+                      {{ statusText(entry.task) }}
+                      <template v-if="formatETA(entry.task)"> · 剩余 {{ formatETA(entry.task) }}</template>
                     </span>
                   </div>
-                  <span class="dl-pct-text">{{ progressPct(t) }}%</span>
                 </div>
 
-                <div class="dl-sub" :title="t.savePath">{{ taskSubtitle(t) }}</div>
-
-                <div class="dl-bar-track">
-                  <div
-                    class="dl-bar-fill"
-                    :class="`is-${t.status}`"
-                    :style="{ width: `${progressPct(t)}%` }"
-                  />
+                <div class="dl-row-actions">
+                  <button
+                    v-if="entry.task.status === 'downloading' || entry.task.status === 'queued'"
+                    type="button"
+                    class="dl-ghost-btn"
+                    title="暂停"
+                    @click="handlePause(entry.task)"
+                  >
+                    <NIcon :size="16"><PauseOutline /></NIcon>
+                  </button>
+                  <button
+                    v-else
+                    type="button"
+                    class="dl-ghost-btn is-accent"
+                    :title="entry.task.status === 'failed' ? '重试' : '继续'"
+                    @click="handleResume(entry.task)"
+                  >
+                    <NIcon :size="16">
+                      <RefreshOutline v-if="entry.task.status === 'failed'" />
+                      <PlayOutline v-else />
+                    </NIcon>
+                  </button>
+                  <button
+                    type="button"
+                    class="dl-ghost-btn is-danger"
+                    title="取消并移除"
+                    @click="confirmDelete(entry.task)"
+                  >
+                    <NIcon :size="15"><TrashOutline /></NIcon>
+                  </button>
                 </div>
+              </article>
 
-                <div class="dl-meta">
-                  <span class="dl-meta-bytes">
-                    {{ formatBytes(t.downloadedBytes) }}
-                    <template v-if="t.totalBytes > 0"> / {{ formatBytes(t.totalBytes) }}</template>
-                  </span>
-                  <span class="dl-meta-status" :class="`is-${t.status}`" :title="t.errorMsg || ''">
-                    {{ statusText(t) }}
-                    <template v-if="formatETA(t)"> · 剩余 {{ formatETA(t) }}</template>
-                  </span>
+              <!-- 剧集：一级折叠主卡片 + 季胶囊切换 + 精简子集行 -->
+              <div
+                v-else
+                class="dl-group"
+                :class="{ 'is-expanded': isGroupExpanded(entry.key) }"
+              >
+                <article
+                  class="dl-row dl-group-head"
+                  :class="groupStatusClass(entry)"
+                  @click="toggleGroupExpanded(entry.key)"
+                >
+                  <div class="dl-thumb">
+                    <img v-if="entry.posterUrl" :src="entry.posterUrl" :alt="entry.title" />
+                    <div v-else class="dl-thumb-fallback">
+                      <NIcon :size="18"><CloudDownloadOutline /></NIcon>
+                    </div>
+                  </div>
+
+                  <div class="dl-row-body">
+                    <div class="dl-row-top">
+                      <div class="dl-title-wrap">
+                        <span class="dl-title" :title="entry.title">{{ entry.title }}</span>
+                        <span class="dl-tag">{{ entry.seasonSummary }}</span>
+                      </div>
+                      <span class="dl-pct-text">{{ entry.overallPct }}%</span>
+                    </div>
+
+                    <div class="dl-sub">
+                      <template v-if="entry.sourceName">{{ entry.sourceName }}</template>
+                      <template v-else>剧集下载队列</template>
+                    </div>
+
+                    <div class="dl-bar-track">
+                      <div
+                        class="dl-bar-fill"
+                        :class="groupStatusClass(entry)"
+                        :style="{ width: `${entry.overallPct}%` }"
+                      />
+                    </div>
+
+                    <div class="dl-meta">
+                      <span class="dl-meta-bytes">
+                        {{ formatBytes(entry.downloadedBytes) }}
+                        <template v-if="entry.totalBytes > 0"> / {{ formatBytes(entry.totalBytes) }}</template>
+                      </span>
+                      <span class="dl-meta-status" :class="groupStatusClass(entry)">
+                        {{ groupActiveStatusText(entry) }}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div class="dl-row-actions" @click.stop>
+                    <button
+                      v-if="entry.hasRunningOrQueued"
+                      type="button"
+                      class="dl-ghost-btn"
+                      title="暂停整剧"
+                      @click="handlePauseGroup(entry)"
+                    >
+                      <NIcon :size="16"><PauseOutline /></NIcon>
+                    </button>
+                    <button
+                      v-if="entry.hasPausedOrFailed"
+                      type="button"
+                      class="dl-ghost-btn is-accent"
+                      title="继续整剧"
+                      @click="handleResumeGroup(entry)"
+                    >
+                      <NIcon :size="16"><PlayOutline /></NIcon>
+                    </button>
+                    <button
+                      type="button"
+                      class="dl-ghost-btn is-danger"
+                      title="取消整剧下载"
+                      @click="confirmDeleteGroup(entry, false)"
+                    >
+                      <NIcon :size="15"><TrashOutline /></NIcon>
+                    </button>
+                    <button
+                      type="button"
+                      class="dl-ghost-btn dl-chevron-btn"
+                      :class="{ 'is-open': isGroupExpanded(entry.key) }"
+                      :title="isGroupExpanded(entry.key) ? '收起分集' : '展开分集'"
+                      @click="toggleGroupExpanded(entry.key)"
+                    >
+                      <NIcon :size="15"><ChevronDownOutline /></NIcon>
+                    </button>
+                  </div>
+                </article>
+
+                <div v-if="isGroupExpanded(entry.key)" class="dl-group-panel">
+                  <div v-if="entry.seasons.length > 1" class="dl-season-tabs">
+                    <button
+                      v-for="sb in entry.seasons"
+                      :key="sb.season"
+                      type="button"
+                      class="dl-season-pill"
+                      :class="{ active: activeSeasonForGroup(entry).season === sb.season }"
+                      @click="selectGroupSeason(entry.key, sb.season)"
+                    >
+                      <span v-if="sb.hasDownloading" class="dl-season-dot" />
+                      <span>{{ sb.label }}</span>
+                      <span class="dl-season-cnt">{{ sb.tasks.length }}</span>
+                    </button>
+                  </div>
+
+                  <div class="dl-ep-list">
+                    <div
+                      v-for="t in activeSeasonForGroup(entry).tasks"
+                      :key="t.id"
+                      class="dl-ep-row"
+                      :class="`is-${t.status}`"
+                    >
+                      <span class="dl-ep-badge">{{ formatEpisodeBadge(t) }}</span>
+
+                      <div class="dl-ep-body">
+                        <div class="dl-ep-top">
+                          <div class="dl-title-wrap">
+                            <span class="dl-ep-title" :title="t.episodeTitle || t.title">
+                              {{ t.episodeTitle && t.episodeTitle !== t.title ? t.episodeTitle : `第 ${t.episode} 集` }}
+                            </span>
+                            <span v-if="t.videoResolution" class="dl-tag">{{ t.videoResolution }}</span>
+                            <span
+                              v-if="t.videoRange && t.videoRange !== 'SDR'"
+                              class="dl-tag"
+                              :class="videoRangeClass(t.videoRange)"
+                            >
+                              {{ t.videoRange === 'DV' ? '杜比视界' : t.videoRange }}
+                            </span>
+                          </div>
+                          <span class="dl-pct-text">{{ progressPct(t) }}%</span>
+                        </div>
+
+                        <div class="dl-bar-track is-thin">
+                          <div
+                            class="dl-bar-fill"
+                            :class="`is-${t.status}`"
+                            :style="{ width: `${progressPct(t)}%` }"
+                          />
+                        </div>
+
+                        <div class="dl-meta">
+                          <span class="dl-meta-bytes">
+                            {{ formatBytes(t.downloadedBytes) }}
+                            <template v-if="t.totalBytes > 0"> / {{ formatBytes(t.totalBytes) }}</template>
+                          </span>
+                          <span class="dl-meta-status" :class="`is-${t.status}`" :title="t.errorMsg || ''">
+                            {{ statusText(t) }}
+                            <template v-if="formatETA(t)"> · 剩余 {{ formatETA(t) }}</template>
+                          </span>
+                        </div>
+                      </div>
+
+                      <div class="dl-row-actions">
+                        <button
+                          v-if="t.status === 'downloading' || t.status === 'queued'"
+                          type="button"
+                          class="dl-ghost-btn is-sm"
+                          title="暂停"
+                          @click="handlePause(t)"
+                        >
+                          <NIcon :size="15"><PauseOutline /></NIcon>
+                        </button>
+                        <button
+                          v-else
+                          type="button"
+                          class="dl-ghost-btn is-sm is-accent"
+                          :title="t.status === 'failed' ? '重试' : '继续'"
+                          @click="handleResume(t)"
+                        >
+                          <NIcon :size="15">
+                            <RefreshOutline v-if="t.status === 'failed'" />
+                            <PlayOutline v-else />
+                          </NIcon>
+                        </button>
+                        <button
+                          type="button"
+                          class="dl-ghost-btn is-sm is-danger"
+                          title="取消并移除"
+                          @click="confirmDelete(t)"
+                        >
+                          <NIcon :size="14"><TrashOutline /></NIcon>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
                 </div>
               </div>
-
-              <div class="dl-row-actions">
-                <button
-                  v-if="t.status === 'downloading' || t.status === 'queued'"
-                  type="button"
-                  class="dl-ghost-btn"
-                  title="暂停"
-                  @click="handlePause(t)"
-                >
-                  <NIcon :size="16"><PauseOutline /></NIcon>
-                </button>
-                <button
-                  v-else
-                  type="button"
-                  class="dl-ghost-btn is-accent"
-                  :title="t.status === 'failed' ? '重试' : '继续'"
-                  @click="handleResume(t)"
-                >
-                  <NIcon :size="16">
-                    <RefreshOutline v-if="t.status === 'failed'" />
-                    <PlayOutline v-else />
-                  </NIcon>
-                </button>
-                <button
-                  type="button"
-                  class="dl-ghost-btn is-danger"
-                  title="取消并移除"
-                  @click="confirmDelete(t)"
-                >
-                  <NIcon :size="15"><TrashOutline /></NIcon>
-                </button>
-              </div>
-            </article>
+            </template>
           </div>
         </template>
 
@@ -357,64 +811,213 @@ async function confirmClearCompleted() {
           </div>
 
           <div v-else class="dl-list">
-            <article v-for="t in completedTasks" :key="t.id" class="dl-row is-completed">
-              <div class="dl-thumb">
-                <img v-if="t.posterUrl" :src="t.posterUrl" :alt="t.title" />
-                <div v-else class="dl-thumb-fallback">
-                  <NIcon :size="18"><CheckmarkCircleOutline /></NIcon>
-                </div>
-              </div>
-
-              <div class="dl-row-body">
-                <div class="dl-row-top">
-                  <div class="dl-title-wrap">
-                    <span class="dl-title" :title="t.title">{{ t.title }}</span>
-                    <span v-if="t.videoResolution" class="dl-tag">{{ t.videoResolution }}</span>
-                    <span
-                      v-if="t.videoRange && t.videoRange !== 'SDR'"
-                      class="dl-tag"
-                      :class="videoRangeClass(t.videoRange)"
-                    >
-                      {{ t.videoRange === 'DV' ? '杜比视界' : t.videoRange }}
-                    </span>
+            <template v-for="entry in completedEntries" :key="entry.key">
+              <!-- 电影：独立单行 -->
+              <article
+                v-if="entry.kind === 'movie'"
+                class="dl-row is-completed"
+              >
+                <div class="dl-thumb">
+                  <img v-if="entry.task.posterUrl" :src="entry.task.posterUrl" :alt="entry.task.title" />
+                  <div v-else class="dl-thumb-fallback">
+                    <NIcon :size="18"><CheckmarkCircleOutline /></NIcon>
                   </div>
                 </div>
 
-                <div class="dl-sub">{{ taskSubtitle(t) }}</div>
-                <div class="dl-meta">
-                  <span class="dl-meta-bytes">{{ formatBytes(t.totalBytes || t.downloadedBytes) }}</span>
-                  <span class="dl-path-hint" :title="t.savePath">{{ t.savePath }}</span>
+                <div class="dl-row-body">
+                  <div class="dl-row-top">
+                    <div class="dl-title-wrap">
+                      <span class="dl-title" :title="entry.task.title">{{ entry.task.title }}</span>
+                      <span v-if="entry.task.videoResolution" class="dl-tag">{{ entry.task.videoResolution }}</span>
+                      <span
+                        v-if="entry.task.videoRange && entry.task.videoRange !== 'SDR'"
+                        class="dl-tag"
+                        :class="videoRangeClass(entry.task.videoRange)"
+                      >
+                        {{ entry.task.videoRange === 'DV' ? '杜比视界' : entry.task.videoRange }}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div class="dl-sub">{{ taskSubtitle(entry.task) }}</div>
+                  <div class="dl-meta">
+                    <span class="dl-meta-bytes">{{ formatBytes(entry.task.totalBytes || entry.task.downloadedBytes) }}</span>
+                    <span class="dl-path-hint" :title="entry.task.savePath">{{ entry.task.savePath }}</span>
+                  </div>
+                </div>
+
+                <div class="dl-row-actions">
+                  <button
+                    type="button"
+                    class="dl-play-btn"
+                    title="直接播放"
+                    @click="emit('play-local', entry.task)"
+                  >
+                    <NIcon :size="13"><PlayOutline /></NIcon>
+                    <span>播放</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="dl-ghost-btn"
+                    title="在文件夹中显示"
+                    @click="handleOpenFolder(entry.task.id)"
+                  >
+                    <NIcon :size="15"><FolderOpenOutline /></NIcon>
+                  </button>
+                  <button
+                    type="button"
+                    class="dl-ghost-btn is-danger"
+                    title="删除"
+                    @click="confirmDelete(entry.task)"
+                  >
+                    <NIcon :size="15"><TrashOutline /></NIcon>
+                  </button>
+                </div>
+              </article>
+
+              <!-- 剧集：一级折叠主卡片 + 季胶囊切换 + 精简子集行 -->
+              <div
+                v-else
+                class="dl-group"
+                :class="{ 'is-expanded': isGroupExpanded(entry.key) }"
+              >
+                <article
+                  class="dl-row dl-group-head is-completed"
+                  @click="toggleGroupExpanded(entry.key)"
+                >
+                  <div class="dl-thumb">
+                    <img v-if="entry.posterUrl" :src="entry.posterUrl" :alt="entry.title" />
+                    <div v-else class="dl-thumb-fallback">
+                      <NIcon :size="18"><CheckmarkCircleOutline /></NIcon>
+                    </div>
+                  </div>
+
+                  <div class="dl-row-body">
+                    <div class="dl-row-top">
+                      <div class="dl-title-wrap">
+                        <span class="dl-title" :title="entry.title">{{ entry.title }}</span>
+                        <span class="dl-tag">{{ entry.seasonSummary }}</span>
+                      </div>
+                    </div>
+
+                    <div class="dl-sub">
+                      <template v-if="entry.sourceName">{{ entry.sourceName }}</template>
+                      <template v-else>已下载剧集</template>
+                    </div>
+
+                    <div class="dl-meta">
+                      <span class="dl-meta-bytes">{{ formatBytes(entry.totalBytes) }}</span>
+                      <span class="dl-path-hint">点击展开选择分集播放</span>
+                    </div>
+                  </div>
+
+                  <div class="dl-row-actions" @click.stop>
+                    <button
+                      type="button"
+                      class="dl-ghost-btn"
+                      title="打开所在文件夹"
+                      @click="handleOpenFolder(entry.tasks[0]?.id || '')"
+                    >
+                      <NIcon :size="15"><FolderOpenOutline /></NIcon>
+                    </button>
+                    <button
+                      type="button"
+                      class="dl-ghost-btn is-danger"
+                      title="删除整剧记录"
+                      @click="confirmDeleteGroup(entry, true)"
+                    >
+                      <NIcon :size="15"><TrashOutline /></NIcon>
+                    </button>
+                    <button
+                      type="button"
+                      class="dl-ghost-btn dl-chevron-btn"
+                      :class="{ 'is-open': isGroupExpanded(entry.key) }"
+                      :title="isGroupExpanded(entry.key) ? '收起分集' : '展开分集'"
+                      @click="toggleGroupExpanded(entry.key)"
+                    >
+                      <NIcon :size="15"><ChevronDownOutline /></NIcon>
+                    </button>
+                  </div>
+                </article>
+
+                <div v-if="isGroupExpanded(entry.key)" class="dl-group-panel">
+                  <div v-if="entry.seasons.length > 1" class="dl-season-tabs">
+                    <button
+                      v-for="sb in entry.seasons"
+                      :key="sb.season"
+                      type="button"
+                      class="dl-season-pill"
+                      :class="{ active: activeSeasonForGroup(entry).season === sb.season }"
+                      @click="selectGroupSeason(entry.key, sb.season)"
+                    >
+                      <span>{{ sb.label }}</span>
+                      <span class="dl-season-cnt">{{ sb.tasks.length }}</span>
+                    </button>
+                  </div>
+
+                  <div class="dl-ep-list">
+                    <div
+                      v-for="t in activeSeasonForGroup(entry).tasks"
+                      :key="t.id"
+                      class="dl-ep-row is-completed"
+                    >
+                      <span class="dl-ep-badge">{{ formatEpisodeBadge(t) }}</span>
+
+                      <div class="dl-ep-body">
+                        <div class="dl-ep-top">
+                          <div class="dl-title-wrap">
+                            <span class="dl-ep-title" :title="t.episodeTitle || t.title">
+                              {{ t.episodeTitle && t.episodeTitle !== t.title ? t.episodeTitle : `第 ${t.episode} 集` }}
+                            </span>
+                            <span v-if="t.videoResolution" class="dl-tag">{{ t.videoResolution }}</span>
+                            <span
+                              v-if="t.videoRange && t.videoRange !== 'SDR'"
+                              class="dl-tag"
+                              :class="videoRangeClass(t.videoRange)"
+                            >
+                              {{ t.videoRange === 'DV' ? '杜比视界' : t.videoRange }}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div class="dl-meta">
+                          <span class="dl-meta-bytes">{{ formatBytes(t.totalBytes || t.downloadedBytes) }}</span>
+                          <span class="dl-path-hint" :title="t.savePath">{{ t.savePath }}</span>
+                        </div>
+                      </div>
+
+                      <div class="dl-row-actions">
+                        <button
+                          type="button"
+                          class="dl-play-btn is-sm"
+                          title="直接播放"
+                          @click="emit('play-local', t)"
+                        >
+                          <NIcon :size="12"><PlayOutline /></NIcon>
+                          <span>播放</span>
+                        </button>
+                        <button
+                          type="button"
+                          class="dl-ghost-btn is-sm"
+                          title="在文件夹中显示"
+                          @click="handleOpenFolder(t.id)"
+                        >
+                          <NIcon :size="14"><FolderOpenOutline /></NIcon>
+                        </button>
+                        <button
+                          type="button"
+                          class="dl-ghost-btn is-sm is-danger"
+                          title="删除"
+                          @click="confirmDelete(t)"
+                        >
+                          <NIcon :size="14"><TrashOutline /></NIcon>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
                 </div>
               </div>
-
-              <div class="dl-row-actions">
-                <button
-                  type="button"
-                  class="dl-play-btn"
-                  title="直接播放"
-                  @click="emit('play-local', t)"
-                >
-                  <NIcon :size="13"><PlayOutline /></NIcon>
-                  <span>播放</span>
-                </button>
-                <button
-                  type="button"
-                  class="dl-ghost-btn"
-                  title="在文件夹中显示"
-                  @click="handleOpenFolder(t.id)"
-                >
-                  <NIcon :size="15"><FolderOpenOutline /></NIcon>
-                </button>
-                <button
-                  type="button"
-                  class="dl-ghost-btn is-danger"
-                  title="删除"
-                  @click="confirmDelete(t)"
-                >
-                  <NIcon :size="15"><TrashOutline /></NIcon>
-                </button>
-              </div>
-            </article>
+            </template>
           </div>
         </template>
       </section>
@@ -482,13 +1085,17 @@ async function confirmClearCompleted() {
   flex-direction: column;
   border-radius: 20px;
   overflow: hidden;
-  color: var(--text-primary);
-  background: var(--bg-elevated, rgba(20, 25, 38, 0.92));
+  color: var(--ink-primary);
+  background: var(--bg-modal-surface, rgba(255, 255, 255, 0.92));
+  border: 1px solid var(--border-subtle, rgba(15, 23, 42, 0.08));
   backdrop-filter: blur(28px) saturate(165%);
   -webkit-backdrop-filter: blur(28px) saturate(165%);
-  box-shadow:
-    0 28px 70px rgba(0, 0, 0, 0.45),
-    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  box-shadow: 0 24px 64px rgba(15, 23, 42, 0.16);
+}
+
+:global(:root[data-appearance="dark"]) .dl-shell {
+  border-color: rgba(255, 255, 255, 0.08);
+  box-shadow: 0 28px 70px rgba(0, 0, 0, 0.45);
 }
 
 .dl-topbar {
@@ -496,7 +1103,7 @@ async function confirmClearCompleted() {
   grid-template-columns: 1fr auto 1fr;
   align-items: center;
   padding: 16px 20px;
-  border-bottom: 1px solid rgba(148, 163, 184, 0.1);
+  border-bottom: 1px solid var(--border-subtle, rgba(15, 23, 42, 0.08));
 }
 
 .dl-topbar-left {
@@ -521,6 +1128,11 @@ async function confirmClearCompleted() {
   font-size: 11px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
+  color: #059669;
+  background: rgba(16, 185, 129, 0.12);
+}
+
+:global(:root[data-appearance="dark"]) .dl-live-chip {
   color: #34d399;
   background: rgba(16, 185, 129, 0.14);
 }
@@ -529,7 +1141,7 @@ async function confirmClearCompleted() {
   width: 6px;
   height: 6px;
   border-radius: 999px;
-  background: #34d399;
+  background: currentColor;
   animation: dl-pulse 1.5s ease-in-out infinite;
 }
 
@@ -542,8 +1154,12 @@ async function confirmClearCompleted() {
   display: inline-flex;
   padding: 3px;
   border-radius: 999px;
-  background: rgba(148, 163, 184, 0.12);
+  background: rgba(15, 23, 42, 0.06);
   gap: 2px;
+}
+
+:global(:root[data-appearance="dark"]) .dl-segmented {
+  background: rgba(148, 163, 184, 0.12);
 }
 
 .dl-seg-btn {
@@ -554,7 +1170,7 @@ async function confirmClearCompleted() {
   border-radius: 999px;
   border: none;
   background: transparent;
-  color: var(--text-secondary, #94a3b8);
+  color: var(--ink-secondary);
   font-size: 12.5px;
   font-weight: 600;
   cursor: pointer;
@@ -562,13 +1178,13 @@ async function confirmClearCompleted() {
 }
 
 .dl-seg-btn:hover:not(.active) {
-  color: var(--text-primary);
+  color: var(--ink-primary);
 }
 
 .dl-seg-btn.active {
-  background: var(--accent, #6366f1);
+  background: var(--accent, #4f46e5);
   color: #ffffff;
-  box-shadow: 0 2px 10px rgba(99, 102, 241, 0.35);
+  box-shadow: 0 2px 10px rgba(79, 70, 229, 0.28);
 }
 
 .dl-seg-num {
@@ -584,7 +1200,7 @@ async function confirmClearCompleted() {
   border-radius: 999px;
   border: none;
   background: transparent;
-  color: var(--text-tertiary, #94a3b8);
+  color: var(--ink-muted);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -593,8 +1209,12 @@ async function confirmClearCompleted() {
 }
 
 .dl-close-btn:hover {
+  background: rgba(15, 23, 42, 0.07);
+  color: var(--ink-primary);
+}
+
+:global(:root[data-appearance="dark"]) .dl-close-btn:hover {
   background: rgba(148, 163, 184, 0.16);
-  color: var(--text-primary);
 }
 
 .dl-content {
@@ -622,13 +1242,17 @@ async function confirmClearCompleted() {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: radial-gradient(circle, var(--accent-soft, rgba(99, 102, 241, 0.22)) 0%, transparent 72%);
-  color: var(--accent, #818cf8);
+  background: radial-gradient(circle, var(--accent-soft, rgba(79, 70, 229, 0.16)) 0%, transparent 72%);
+  color: var(--accent, #4f46e5);
   margin-bottom: 12px;
 }
 
 .dl-empty-glow.is-done {
-  background: radial-gradient(circle, rgba(16, 185, 129, 0.2) 0%, transparent 72%);
+  background: radial-gradient(circle, rgba(16, 185, 129, 0.18) 0%, transparent 72%);
+  color: #10b981;
+}
+
+:global(:root[data-appearance="dark"]) .dl-empty-glow.is-done {
   color: #34d399;
 }
 
@@ -640,7 +1264,7 @@ async function confirmClearCompleted() {
 
 .dl-empty-desc {
   font-size: 12.5px;
-  color: var(--text-tertiary, #94a3b8);
+  color: var(--ink-muted);
 }
 
 .dl-list {
@@ -659,11 +1283,15 @@ async function confirmClearCompleted() {
 }
 
 .dl-row:hover {
+  background: rgba(15, 23, 42, 0.045);
+}
+
+:global(:root[data-appearance="dark"]) .dl-row:hover {
   background: rgba(148, 163, 184, 0.09);
 }
 
 .dl-row.is-downloading {
-  background: linear-gradient(90deg, var(--accent-soft, rgba(99, 102, 241, 0.1)), transparent 85%);
+  background: linear-gradient(90deg, var(--accent-soft, rgba(79, 70, 229, 0.1)), transparent 85%);
 }
 
 .dl-thumb {
@@ -672,8 +1300,13 @@ async function confirmClearCompleted() {
   border-radius: 9px;
   overflow: hidden;
   flex-shrink: 0;
+  background: rgba(15, 23, 42, 0.06);
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.12);
+}
+
+:global(:root[data-appearance="dark"]) .dl-thumb {
   background: rgba(148, 163, 184, 0.12);
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.24);
 }
 
 .dl-thumb img {
@@ -689,7 +1322,7 @@ async function confirmClearCompleted() {
   display: flex;
   align-items: center;
   justify-content: center;
-  color: var(--text-tertiary, #94a3b8);
+  color: var(--ink-muted);
 }
 
 .dl-row-body {
@@ -728,6 +1361,11 @@ async function confirmClearCompleted() {
   font-weight: 700;
   padding: 1px 6px;
   border-radius: 5px;
+  color: var(--ink-secondary);
+  background: rgba(15, 23, 42, 0.08);
+}
+
+:global(:root[data-appearance="dark"]) .dl-tag {
   background: rgba(148, 163, 184, 0.16);
 }
 
@@ -737,6 +1375,11 @@ async function confirmClearCompleted() {
 }
 
 .dl-tag.is-hdr {
+  color: #c2410c;
+  background: rgba(234, 88, 12, 0.14);
+}
+
+:global(:root[data-appearance="dark"]) .dl-tag.is-hdr {
   color: #fed7aa;
   background: rgba(154, 52, 18, 0.48);
 }
@@ -745,13 +1388,13 @@ async function confirmClearCompleted() {
   font-size: 12px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
-  color: var(--accent, #818cf8);
+  color: var(--accent, #4f46e5);
   flex-shrink: 0;
 }
 
 .dl-sub {
   font-size: 12px;
-  color: var(--text-secondary, #94a3b8);
+  color: var(--ink-secondary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -761,15 +1404,19 @@ async function confirmClearCompleted() {
   position: relative;
   height: 4px;
   border-radius: 999px;
-  background: rgba(148, 163, 184, 0.16);
+  background: rgba(15, 23, 42, 0.1);
   overflow: hidden;
+}
+
+:global(:root[data-appearance="dark"]) .dl-bar-track {
+  background: rgba(148, 163, 184, 0.16);
 }
 
 .dl-bar-fill {
   position: relative;
   height: 100%;
   border-radius: 999px;
-  background: var(--accent, #6366f1);
+  background: var(--accent, #4f46e5);
   transition: width 0.28s ease;
 }
 
@@ -791,11 +1438,11 @@ async function confirmClearCompleted() {
 }
 
 .dl-bar-fill.is-failed {
-  background: #f87171;
+  background: #ef4444;
 }
 
 .dl-bar-fill.is-queued {
-  background: rgba(148, 163, 184, 0.45);
+  background: rgba(100, 116, 139, 0.45);
 }
 
 .dl-meta {
@@ -804,7 +1451,7 @@ async function confirmClearCompleted() {
   justify-content: space-between;
   gap: 12px;
   font-size: 11.5px;
-  color: var(--text-tertiary, #94a3b8);
+  color: var(--ink-muted);
   font-variant-numeric: tabular-nums;
 }
 
@@ -815,15 +1462,23 @@ async function confirmClearCompleted() {
 }
 
 .dl-meta-status.is-downloading {
-  color: var(--accent, #a5b4fc);
+  color: var(--accent, #4f46e5);
   font-weight: 600;
 }
 
 .dl-meta-status.is-paused {
+  color: #d97706;
+}
+
+:global(:root[data-appearance="dark"]) .dl-meta-status.is-paused {
   color: #fbbf24;
 }
 
 .dl-meta-status.is-failed {
+  color: #dc2626;
+}
+
+:global(:root[data-appearance="dark"]) .dl-meta-status.is-failed {
   color: #f87171;
 }
 
@@ -832,7 +1487,7 @@ async function confirmClearCompleted() {
   min-width: 0;
   text-align: right;
   font-size: 11px;
-  opacity: 0.7;
+  opacity: 0.75;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -850,7 +1505,7 @@ async function confirmClearCompleted() {
   padding: 0 12px;
   border-radius: 999px;
   border: none;
-  background: var(--accent, #6366f1);
+  background: var(--accent, #4f46e5);
   color: #ffffff;
   font-size: 12px;
   font-weight: 600;
@@ -863,7 +1518,7 @@ async function confirmClearCompleted() {
 }
 
 .dl-play-btn:hover {
-  filter: brightness(1.1);
+  filter: brightness(1.08);
   transform: translateY(-0.5px);
 }
 
@@ -873,7 +1528,7 @@ async function confirmClearCompleted() {
   border-radius: 999px;
   border: none;
   background: transparent;
-  color: var(--text-secondary, #94a3b8);
+  color: var(--ink-secondary);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -882,19 +1537,28 @@ async function confirmClearCompleted() {
 }
 
 .dl-ghost-btn:hover {
+  background: rgba(15, 23, 42, 0.07);
+  color: var(--ink-primary);
+}
+
+:global(:root[data-appearance="dark"]) .dl-ghost-btn:hover {
   background: rgba(148, 163, 184, 0.14);
-  color: var(--text-primary);
 }
 
 .dl-ghost-btn.is-accent {
-  color: var(--accent, #818cf8);
+  color: var(--accent, #4f46e5);
 }
 
 .dl-ghost-btn.is-accent:hover {
-  background: var(--accent-soft, rgba(99, 102, 241, 0.16));
+  background: var(--accent-soft, rgba(79, 70, 229, 0.14));
 }
 
 .dl-ghost-btn.is-danger:hover {
+  background: rgba(239, 68, 68, 0.12);
+  color: #dc2626;
+}
+
+:global(:root[data-appearance="dark"]) .dl-ghost-btn.is-danger:hover {
   background: rgba(248, 113, 113, 0.14);
   color: #f87171;
 }
@@ -905,13 +1569,17 @@ async function confirmClearCompleted() {
   justify-content: space-between;
   gap: 12px;
   padding: 11px 20px;
-  border-top: 1px solid rgba(148, 163, 184, 0.1);
+  border-top: 1px solid var(--border-subtle, rgba(15, 23, 42, 0.08));
+  background: rgba(15, 23, 42, 0.025);
+}
+
+:global(:root[data-appearance="dark"]) .dl-footer {
   background: rgba(148, 163, 184, 0.04);
 }
 
 .dl-footer-summary {
   font-size: 12px;
-  color: var(--text-tertiary, #94a3b8);
+  color: var(--ink-muted);
   font-variant-numeric: tabular-nums;
 }
 
@@ -927,7 +1595,7 @@ async function confirmClearCompleted() {
   border-radius: 8px;
   border: none;
   background: transparent;
-  color: var(--text-secondary, #94a3b8);
+  color: var(--ink-secondary);
   font-size: 12px;
   font-weight: 500;
   display: inline-flex;
@@ -938,15 +1606,201 @@ async function confirmClearCompleted() {
 }
 
 .dl-text-btn:hover {
+  background: rgba(15, 23, 42, 0.07);
+  color: var(--ink-primary);
+}
+
+:global(:root[data-appearance="dark"]) .dl-text-btn:hover {
   background: rgba(148, 163, 184, 0.14);
-  color: var(--text-primary);
 }
 
 .dl-text-btn.is-accent {
-  color: var(--accent, #818cf8);
+  color: var(--accent, #4f46e5);
 }
 
 .dl-text-btn.is-accent:hover {
-  background: var(--accent-soft, rgba(99, 102, 241, 0.16));
+  background: var(--accent-soft, rgba(79, 70, 229, 0.14));
+}
+
+/* 剧集一级折叠分组 + 季胶囊切换 + 精简子集行 */
+.dl-group {
+  border-radius: 15px;
+  border: 1px solid transparent;
+  transition: background-color 0.18s ease, border-color 0.18s ease;
+}
+
+.dl-group.is-expanded {
+  background: rgba(15, 23, 42, 0.025);
+  border-color: var(--border-subtle, rgba(15, 23, 42, 0.08));
+}
+
+:global(:root[data-appearance="dark"]) .dl-group.is-expanded {
+  background: rgba(255, 255, 255, 0.025);
+  border-color: rgba(255, 255, 255, 0.07);
+}
+
+.dl-group-head {
+  cursor: pointer;
+}
+
+.dl-chevron-btn {
+  transition: transform 0.2s ease, background-color 0.16s ease, color 0.16s ease;
+}
+
+.dl-chevron-btn.is-open {
+  transform: rotate(180deg);
+  color: var(--ink-primary);
+}
+
+.dl-group-panel {
+  padding: 2px 12px 10px 14px;
+  border-top: 1px solid var(--border-subtle, rgba(15, 23, 42, 0.06));
+}
+
+.dl-season-tabs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 0 6px;
+}
+
+.dl-season-pill {
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle, rgba(15, 23, 42, 0.08));
+  background: rgba(15, 23, 42, 0.04);
+  color: var(--ink-secondary);
+  font-size: 11.5px;
+  font-weight: 600;
+  font-family: inherit;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+:global(:root[data-appearance="dark"]) .dl-season-pill {
+  background: rgba(148, 163, 184, 0.09);
+  border-color: rgba(148, 163, 184, 0.12);
+}
+
+.dl-season-pill:hover:not(.active) {
+  color: var(--ink-primary);
+  background: rgba(15, 23, 42, 0.08);
+}
+
+:global(:root[data-appearance="dark"]) .dl-season-pill:hover:not(.active) {
+  background: rgba(148, 163, 184, 0.16);
+}
+
+.dl-season-pill.active {
+  background: var(--accent, #4f46e5);
+  border-color: transparent;
+  color: #ffffff;
+}
+
+.dl-season-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: #10b981;
+}
+
+.dl-season-pill.active .dl-season-dot {
+  background: #ffffff;
+}
+
+.dl-season-cnt {
+  font-size: 10.5px;
+  opacity: 0.78;
+}
+
+.dl-ep-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-top: 4px;
+}
+
+.dl-ep-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  transition: background-color 0.15s ease;
+}
+
+.dl-ep-row:hover {
+  background: rgba(15, 23, 42, 0.045);
+}
+
+:global(:root[data-appearance="dark"]) .dl-ep-row:hover {
+  background: rgba(148, 163, 184, 0.08);
+}
+
+.dl-ep-row.is-downloading {
+  background: linear-gradient(90deg, var(--accent-soft, rgba(79, 70, 229, 0.08)), transparent 85%);
+}
+
+.dl-ep-badge {
+  flex-shrink: 0;
+  min-width: 38px;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 7px;
+  background: rgba(15, 23, 42, 0.06);
+  color: var(--ink-secondary);
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+:global(:root[data-appearance="dark"]) .dl-ep-badge {
+  background: rgba(148, 163, 184, 0.14);
+}
+
+.dl-ep-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.dl-ep-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.dl-ep-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dl-bar-track.is-thin {
+  height: 3px;
+}
+
+.dl-play-btn.is-sm {
+  height: 26px;
+  padding: 0 10px;
+  font-size: 11.5px;
+}
+
+.dl-ghost-btn.is-sm {
+  width: 28px;
+  height: 28px;
 }
 </style>
