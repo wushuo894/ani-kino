@@ -30,6 +30,9 @@ const (
 	defaultTMDBImageBase = "https://image.tmdb.org/t/p"
 )
 
+// ErrInvalidAPIKey 表示 TMDB 返回 401，API Key 无效或已过期，批量刮削应立即熔断并提示用户。
+var ErrInvalidAPIKey = errors.New("TMDB API Key 无效或已过期")
+
 // Config 描述 TMDB 刮削客户端运行参数。
 type Config struct {
 	APIKey    string
@@ -207,7 +210,7 @@ func (c *Client) getJSON(ctx context.Context, reqPath string, query url.Values, 
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusUnauthorized {
-		return errors.New("TMDB API Key 无效或已过期")
+		return ErrInvalidAPIKey
 	}
 	if resp.StatusCode == http.StatusTooManyRequests {
 		return errors.New("TMDB 请求过于频繁，请适当调低刮削并发线程数")

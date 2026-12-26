@@ -87,6 +87,9 @@ func (e *Engine) ScrapeBatch(ctx context.Context, tasks []ScrapeTask, threads in
 	}
 	close(jobs)
 
+	batchCtx, batchCancel := context.WithCancel(ctx)
+	defer batchCancel()
+
 	var doneCount atomic.Int32
 	var wg sync.WaitGroup
 	for w := 0; w < workers; w++ {
@@ -94,11 +97,14 @@ func (e *Engine) ScrapeBatch(ctx context.Context, tasks []ScrapeTask, threads in
 		go func() {
 			defer wg.Done()
 			for idx := range jobs {
-				if ctx.Err() != nil {
-					outcomes[idx] = ScrapeOutcome{Item: tasks[idx].Item, Episodes: tasks[idx].Episodes, Err: ctx.Err()}
+				if batchCtx.Err() != nil {
+					outcomes[idx] = ScrapeOutcome{Item: tasks[idx].Item, Episodes: tasks[idx].Episodes, Err: batchCtx.Err()}
 					continue
 				}
-				outcomes[idx] = e.ScrapeOne(ctx, tasks[idx])
+				outcomes[idx] = e.ScrapeOne(batchCtx, tasks[idx])
+				if errors.Is(outcomes[idx].Err, ErrInvalidAPIKey) {
+					batchCancel()
+				}
 				cur := int(doneCount.Add(1))
 				if onProgress != nil {
 					onProgress(cur, n, outcomes[idx].Item.Title)

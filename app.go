@@ -1114,6 +1114,7 @@ func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptio
 			}
 		}
 		scrapeFailures := 0
+		scrapeAuthFailed := false
 		// 若开启在线刮削，对无 NFO 且未命中增量跳过的条目启动多线程 TMDB 刮削
 		scrapedMatched := 0
 		if onlyRewriteNFO && len(res.Items) > 0 {
@@ -1289,6 +1290,9 @@ func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptio
 					idx := taskItemIdx[k]
 					if out.Err != nil {
 						scrapeFailures++
+						if errors.Is(out.Err, scraper.ErrInvalidAPIKey) {
+							scrapeAuthFailed = true
+						}
 					}
 					// 查询失败或暂时未命中时复用旧元数据，清空指纹供下次重试。
 					it := res.Items[idx]
@@ -1322,6 +1326,11 @@ func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptio
 
 		if saveErr := a.store.ReplaceLocalLibrary(sourceID, res.Items, res.Episodes); saveErr != nil {
 			a.publishScanProgress(makeProg("error", false, res.Scanned, len(res.Items), epCount, 0, 0, "", "保存媒体索引失败", saveErr.Error()), true)
+			return
+		}
+		if scrapeAuthFailed {
+			msg := "TMDB API Key 无效或已过期，请前往「设置 → 刮削与媒体」检查"
+			a.publishScanProgress(makeProg("error", false, res.Scanned, len(res.Items), epCount, scrapedMatched, len(res.Items), "", msg, scraper.ErrInvalidAPIKey.Error()), true)
 			return
 		}
 		if scanCtx.Err() != nil {
@@ -1603,7 +1612,7 @@ func (a *App) SearchTMDB(query, mediaType string, year int) ([]model.TMDBSearchR
 		return nil, err
 	}
 	if strings.TrimSpace(cfg.TMDBAPIKey) == "" {
-		return nil, errors.New("请先在「设置 → 本地刮削」中配置 TMDB API Key")
+		return nil, errors.New("请先在「设置 → 刮削与媒体」中配置 TMDB API Key")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
