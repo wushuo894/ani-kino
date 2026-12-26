@@ -265,6 +265,7 @@ type AppSettings struct {
 	HomeShowContinue     bool    `json:"homeShowContinue"`     // 首页显示「继续观看」
 	HomeShowSchedule     bool    `json:"homeShowSchedule"`     // 首页显示「追番时间表」
 	HomeShowMyMedia      bool     `json:"homeShowMyMedia"`      // 首页显示「我的媒体」
+	MyMediaCoverStyle    string   `json:"myMediaCoverStyle"`    // 我的媒体卡片封面样式（wall | slant | fan | strips | coverflow | filmstrip | bento | polaroid | vinyl | mosaic | spotlight | ticket | minimal）
 	HomeSectionOrder     []string `json:"homeSectionOrder"`     // 首页模块排序（continue | schedule | mymedia | shelves）
 	HomeShelfOrder       []string `json:"homeShelfOrder"`       // 首页媒体库自定义排序（key 为 sourceId:shelfId）
 	HomeHiddenShelves    []string `json:"homeHiddenShelves"`    // 首页隐藏的媒体库 key 列表（sourceId:shelfId）
@@ -372,6 +373,7 @@ func DefaultSettings() AppSettings {
 		HomeShowContinue:     true,
 		HomeShowSchedule:     true,
 		HomeShowMyMedia:      true,
+		MyMediaCoverStyle:    "wall",
 		HomeSectionOrder:     []string{"continue", "schedule", "mymedia", "shelves"},
 		HomeShelfOrder:       []string{},
 		HomeHiddenShelves:    []string{},
@@ -618,10 +620,12 @@ type ConfigBackup struct {
 type MediaShelf struct {
 	ID         string      `json:"id"`
 	SourceID   string      `json:"sourceId"`
+	SourceType string      `json:"sourceType,omitempty"`
 	Title      string      `json:"title"`
 	CoverURL   string      `json:"coverUrl"`
 	Collection string      `json:"collection"`
 	CanScan    bool        `json:"canScan"`
+	TotalCount int         `json:"totalCount,omitempty"`
 	Items      []MediaItem `json:"items"`
 }
 

@@ -32,6 +32,8 @@ export interface AppSettings {
   homeShowSchedule: boolean;
   /** 首页显示「我的媒体」 */
   homeShowMyMedia: boolean;
+  /** 我的媒体卡片封面样式（wall | fan | strips | coverflow | filmstrip | bento | polaroid | vinyl | mosaic | spotlight | ticket | minimal） */
+  myMediaCoverStyle: string;
   /** 首页模块排序（continue | schedule | mymedia | shelves） */
   homeSectionOrder: string[];
   /** 首页媒体库自定义排序（key 为 sourceId:shelfId） */
@@ -465,10 +467,12 @@ export interface MediaItem {
 export interface MediaShelf {
   id: string;
   sourceId: string;
+  sourceType?: string;
   title: string;
   coverUrl: string;
   collection: string;
   canScan: boolean;
+  totalCount?: number;
   items: MediaItem[];
 }
 
@@ -913,7 +917,7 @@ export interface Window {}
 
 /** App 是通过 MyGo 绑定暴露给 Vue 前端的本机服务。 */
 export const App = {
-  /** BrowseRemoteDirs 统一浏览 WebDAV / SMB / NFS 在指定远程路径下的子目录列表（供前端远程目录浏览器使用）。 */
+  /** BrowseRemoteDirs 统一浏览 WebDAV / OpenList / SMB / NFS 在指定远程路径下的子目录列表（供前端远程目录浏览器使用）。 */
   browseRemoteDirs: bind<[MediaSource, string], RemoteDirEntry[]>("App.BrowseRemoteDirs", (src: MediaSource, dirPath: string) => [src, dirPath]),
   /** BrowseWebDAVDirs 兼容旧调用，委托给 BrowseRemoteDirs。 */
   browseWebDAVDirs: bind<[MediaSource, string], RemoteDirEntry[]>("App.BrowseWebDAVDirs", (src: MediaSource, dirPath: string) => [src, dirPath]),
@@ -942,6 +946,8 @@ export const App = {
   consumePendingDeepLink: bind<[], DeepLinkAction | null>("App.ConsumePendingDeepLink", () => []),
   /** CopyText 写入系统剪贴板。 */
   copyText: bind<[string], void>("App.CopyText", (text: string) => [text]),
+  /** CountShelfItems 极速查询指定媒体库的真实作品总数（用于 Emby / Jellyfin 封面生成等场景，避免仅统计首页货架前 24 条）。 */
+  countShelfItems: bind<[string, string], number>("App.CountShelfItems", (sourceID: string, libraryID: string) => [sourceID, libraryID]),
   /** DeleteLocalItemMetadata 快速删除单个本地作品磁盘上的刮削元数据（.nfo 与/或本地刮削图片），绝不删除视频或字幕文件。 */
   deleteLocalItemMetadata: bind<[string, string, boolean, boolean], string>("App.DeleteLocalItemMetadata", (sourceID: string, itemID: string, deleteNFO: boolean, deleteImages: boolean) => [sourceID, itemID, deleteNFO, deleteImages]),
   /** DeleteLocalSourceMetadata 快速删除整个本地播放源所有根目录下的刮削元数据（.nfo 与/或本地刮削图片），绝不删除视频或字幕文件。 */
@@ -1173,6 +1179,11 @@ export const App = {
   testWebDAVSync: bind<[WebDAVSyncConfig], WebDAVRemoteInfo>("App.TestWebDAVSync", (cfg: WebDAVSyncConfig) => [cfg]),
   /** ToggleFavorite 切换作品收藏状态：Emby / Jellyfin 纯走服务端接口，其余源走本地存储。 */
   toggleFavorite: bind<[string, string], boolean>("App.ToggleFavorite", (sourceID: string, itemID: string) => [sourceID, itemID]),
+  /**
+   * UpdateLibraryCoverImage 更换 Emby / Jellyfin 指定媒体库的封面图片（需服务端管理员权限）。
+   * dataURL 支持标准 data:image/(png|jpeg|webp);base64,... 字符串。
+   */
+  updateLibraryCoverImage: bind<[string, string, string], void>("App.UpdateLibraryCoverImage", (sourceID: string, libraryID: string, dataURL: string) => [sourceID, libraryID, dataURL]),
   /** WindowClose 关闭主窗口。 */
   windowClose: bind<[], void>("App.WindowClose", () => []),
   /** WindowMinimize 最小化主窗口（供 Windows 沉浸式胶囊控制按钮调用）。 */

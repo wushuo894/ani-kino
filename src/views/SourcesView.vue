@@ -750,9 +750,17 @@ defineExpose({ openCreate })
 
           <div class="src-modal-body" style="gap: 10px">
             <div class="remote-browser-bar">
-              <NButton size="small" secondary :disabled="remoteBrowserPath === '/' || remoteBrowserLoading" @click="goRemoteParentDir">
-                返回上级
-              </NButton>
+              <div style="display: flex; align-items: center; gap: 8px">
+                <NButton size="small" secondary :disabled="remoteBrowserPath === '/' || remoteBrowserLoading" @click="goRemoteParentDir">
+                  返回上级
+                </NButton>
+                <NButton size="small" secondary :disabled="remoteBrowserLoading" @click="loadRemoteDir(remoteBrowserPath)">
+                  <template #icon>
+                    <NIcon :size="14" :class="{ 'spin-icon': remoteBrowserLoading }"><RefreshOutline /></NIcon>
+                  </template>
+                  刷新
+                </NButton>
+              </div>
               <NButton size="small" type="primary" secondary @click="addRemoteDirPath(remoteBrowserPath)">
                 添加当前目录
               </NButton>
@@ -770,7 +778,13 @@ defineExpose({ openCreate })
 
             <div class="remote-dir-list">
               <div v-if="remoteBrowserLoading" class="remote-dir-empty">正在读取远程目录...</div>
-              <div v-else-if="remoteBrowserError" class="remote-dir-empty is-err">{{ remoteBrowserError }}</div>
+              <div v-else-if="remoteBrowserError" class="remote-dir-empty is-err">
+                <div>{{ remoteBrowserError }}</div>
+                <div style="margin-top: 10px; display: flex; justify-content: center; gap: 8px">
+                  <NButton size="tiny" secondary @click="loadRemoteDir(remoteBrowserPath)">重试</NButton>
+                  <NButton v-if="remoteBrowserPath !== '/'" size="tiny" secondary @click="loadRemoteDir('/')">返回根目录</NButton>
+                </div>
+              </div>
               <div v-else-if="remoteBrowserEntries.length === 0" class="remote-dir-empty">该目录下没有子目录</div>
               <div v-for="entry in remoteBrowserEntries" :key="entry.path" class="remote-dir-item">
                 <button type="button" class="remote-dir-open" @click="loadRemoteDir(entry.path)">

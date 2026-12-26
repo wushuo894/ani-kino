@@ -102,6 +102,9 @@ func ScanFSWithOptions(
 				res.Episodes[item.ID] = eps
 				res.ScrapeHints[item.ID] = ScrapeHint{CleanTitle: item.Title, HintYear: item.Year, HintTMDBID: item.TMDBID, HasNFO: true}
 				totalEps += len(eps)
+				if opts.OnItemDiscovered != nil {
+					opts.OnItemDiscovered(*item, eps)
+				}
 				if onProgress != nil {
 					onProgress(res.Scanned, len(res.Items), totalEps, "已扫描："+item.Title)
 				}
@@ -140,6 +143,9 @@ func ScanFSWithOptions(
 						res.Episodes[item.ID] = eps
 						res.ScrapeHints[item.ID] = ScrapeHint{CleanTitle: item.Title, HintYear: item.Year, HintTMDBID: item.TMDBID, HasNFO: true}
 						totalEps += len(eps)
+						if opts.OnItemDiscovered != nil {
+							opts.OnItemDiscovered(*item, eps)
+						}
 						if onProgress != nil {
 							onProgress(res.Scanned, len(res.Items), totalEps, "已扫描："+item.Title)
 						}
@@ -164,6 +170,9 @@ func ScanFSWithOptions(
 						res.ScrapeHints[it.ID] = h
 					}
 					totalEps += len(eps)
+					if opts.OnItemDiscovered != nil {
+						opts.OnItemDiscovered(it, eps)
+					}
 					if onProgress != nil {
 						onProgress(res.Scanned, len(res.Items), totalEps, "已识别："+it.Title)
 					}

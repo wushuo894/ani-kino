@@ -397,10 +397,14 @@ func isRemoteFSSource(srcType string) bool {
 	return srcType == model.SourceWebDAV || srcType == model.SourceOpenList || srcType == model.SourceSMB || srcType == model.SourceNFS
 }
 
-// BrowseRemoteDirs 统一浏览 WebDAV / SMB / NFS 在指定远程路径下的子目录列表（供前端远程目录浏览器使用）。
+// BrowseRemoteDirs 统一浏览 WebDAV / OpenList / SMB / NFS 在指定远程路径下的子目录列表（供前端远程目录浏览器使用）。
 func (a *App) BrowseRemoteDirs(src model.MediaSource, dirPath string) ([]model.RemoteDirEntry, error) {
 	if strings.TrimSpace(src.URL) == "" {
 		return nil, errors.New("请先填写服务器地址")
+	}
+	// 新建尚未保存的播放源 ID 为空，补临时占位 ID 以便 FormatRemotePath / ParseRemotePath 正确剥离协议前缀
+	if strings.TrimSpace(src.ID) == "" {
+		src.ID = "preview"
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
@@ -618,6 +622,62 @@ func (a *App) ScanMediaLibrary(sourceID, libraryID string) (string, error) {
 		return "已通知 Plex 服务端开始扫描该媒体库", nil
 	default:
 		return "", errors.New("当前播放源不支持媒体库扫描")
+	}
+}
+
+// UpdateLibraryCoverImage 更换 Emby / Jellyfin 指定媒体库的封面图片（需服务端管理员权限）。
+// dataURL 支持标准 data:image/(png|jpeg|webp);base64,... 字符串。
+func (a *App) UpdateLibraryCoverImage(sourceID, libraryID, dataURL string) error {
+	src, err := a.store.GetSource(sourceID)
+	if err != nil || src == nil {
+		return fmt.Errorf("未找到播放源：%w", err)
+	}
+	if src.Type != model.SourceEmby && src.Type != model.SourceJellyfin {
+		return errors.New("当前仅支持为 Emby / Jellyfin 媒体库更换服务端封面图片")
+	}
+
+	raw := strings.TrimSpace(dataURL)
+	if raw == "" {
+		return errors.New("请先选择或生成封面图片")
+	}
+	contentType := "image/jpeg"
+	b64Part := raw
+	if strings.HasPrefix(raw, "data:") {
+		commaIdx := strings.IndexByte(raw, ',')
+		if commaIdx < 0 {
+			return errors.New("图片数据格式无效")
+		}
+		header := raw[5:commaIdx]
+		b64Part = raw[commaIdx+1:]
+		if semiIdx := strings.IndexByte(header, ';'); semiIdx > 0 {
+			contentType = strings.TrimSpace(header[:semiIdx])
+		} else if header != "" {
+			contentType = strings.TrimSpace(header)
+		}
+	}
+	imgBytes, err := base64.StdEncoding.DecodeString(strings.TrimSpace(b64Part))
+	if err != nil || len(imgBytes) == 0 {
+		return errors.New("图片 Base64 解码失败")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	return a.emby.UploadLibraryPrimaryImage(ctx, *src, libraryID, imgBytes, contentType)
+}
+
+// CountShelfItems 极速查询指定媒体库的真实作品总数（用于 Emby / Jellyfin 封面生成等场景，避免仅统计首页货架前 24 条）。
+func (a *App) CountShelfItems(sourceID, libraryID string) (int, error) {
+	src, err := a.store.GetSource(sourceID)
+	if err != nil || src == nil {
+		return 0, fmt.Errorf("未找到播放源：%w", err)
+	}
+	switch src.Type {
+	case model.SourceEmby, model.SourceJellyfin:
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		return a.emby.CountLibraryItems(ctx, *src, libraryID)
+	default:
+		return 0, nil
 	}
 }
 
@@ -1061,6 +1121,22 @@ func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptio
 		progressCb := func(scanned, items, episodes int, msg string) {
 			a.publishScanProgress(makeProg("scanning", true, scanned, items, episodes, 0, 0, "", msg, ""), false)
 		}
+		// 扫描目录途中每发现一部作品即实时增量落库（已有刮削或锁定数据时保留原封面/元数据，不回退为空白），
+		// 确保扫描大目录或 OpenList / WebDAV 远程目录时，无需等整个目录树扫完就能提前浏览和播放。
+		onDiscovered := func(it model.MediaItem, eps []model.EpisodeItem) {
+			if len(eps) == 0 {
+				return
+			}
+			if prev, ok := existingByID[it.ID]; ok && (prev.MetadataLocked || prev.ScrapeStatus == "scraped") {
+				it = mergePreservedMetadata(prev, it)
+				eps = mergePreservedEpisodes(existingEpsByID[it.ID], eps)
+			}
+			_ = a.store.UpsertLocalItemWithEpisodes(sourceID, it, eps)
+		}
+		scanOpts := local.ScanOptions{
+			IncludeUnscraped: enableScrape,
+			OnItemDiscovered: onDiscovered,
+		}
 		switch src.Type {
 		case model.SourceWebDAV:
 			dav, davErr := mediafs.NewWebDAV(*src)
@@ -1071,9 +1147,7 @@ func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptio
 				if len(roots) == 0 {
 					roots = []string{"/"}
 				}
-				res, scanErr = local.ScanFSWithOptions(scanCtx, dav, sourceID, model.SourceWebDAV, roots, local.ScanOptions{
-					IncludeUnscraped: enableScrape,
-				}, progressCb)
+				res, scanErr = local.ScanFSWithOptions(scanCtx, dav, sourceID, model.SourceWebDAV, roots, scanOpts, progressCb)
 			}
 		case model.SourceOpenList:
 			ol, olErr := mediafs.NewOpenListFS(*src)
@@ -1082,9 +1156,7 @@ func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptio
 			} else if len(src.LocalPaths) == 0 {
 				scanErr = errors.New("请先在播放源配置中添加至少一个 OpenList 媒体目录")
 			} else {
-				res, scanErr = local.ScanFSWithOptions(scanCtx, ol, sourceID, model.SourceOpenList, src.LocalPaths, local.ScanOptions{
-					IncludeUnscraped: enableScrape,
-				}, progressCb)
+				res, scanErr = local.ScanFSWithOptions(scanCtx, ol, sourceID, model.SourceOpenList, src.LocalPaths, scanOpts, progressCb)
 			}
 		case model.SourceSMB:
 			smbFS, smbErr := mediafs.NewSMB(*src)
@@ -1095,9 +1167,7 @@ func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptio
 				if len(roots) == 0 {
 					roots = []string{"/"}
 				}
-				res, scanErr = local.ScanFSWithOptions(scanCtx, smbFS, sourceID, model.SourceSMB, roots, local.ScanOptions{
-					IncludeUnscraped: enableScrape,
-				}, progressCb)
+				res, scanErr = local.ScanFSWithOptions(scanCtx, smbFS, sourceID, model.SourceSMB, roots, scanOpts, progressCb)
 				_ = smbFS.Close()
 			}
 		case model.SourceNFS:
@@ -1109,15 +1179,11 @@ func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptio
 				if len(roots) == 0 {
 					roots = []string{"/"}
 				}
-				res, scanErr = local.ScanFSWithOptions(scanCtx, nfsFS, sourceID, model.SourceNFS, roots, local.ScanOptions{
-					IncludeUnscraped: enableScrape,
-				}, progressCb)
+				res, scanErr = local.ScanFSWithOptions(scanCtx, nfsFS, sourceID, model.SourceNFS, roots, scanOpts, progressCb)
 				_ = nfsFS.Close()
 			}
 		default:
-			res, scanErr = local.ScanDirsWithOptions(sourceID, src.LocalPaths, local.ScanOptions{
-				IncludeUnscraped: enableScrape,
-			}, progressCb)
+			res, scanErr = local.ScanDirsWithOptions(sourceID, src.LocalPaths, scanOpts, progressCb)
 		}
 
 		if scanCtx.Err() != nil {
@@ -1285,6 +1351,11 @@ func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptio
 			}
 
 			if len(tasks) > 0 {
+				// 先将已扫描出的基础作品/分集骨架与复用条目立即落库，确保刮削中途即可浏览与播放
+				if initErr := a.store.ReplaceLocalLibrary(sourceID, res.Items, res.Episodes); initErr != nil {
+					log.Printf("[AniKino][Scraper] 预写入媒体库骨架失败：%v", initErr)
+				}
+
 				srcScrape := resolveSourceScrapeOptions(cfg, src)
 				threads := srcScrape.threads
 				eng := a.newScraperEngineForSource(cfg, src)
@@ -1312,7 +1383,22 @@ func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptio
 					true,
 				)
 
-				outcomes := eng.ScrapeBatch(scanCtx, tasks, threads, func(done, total int, title string) {
+				outcomes := eng.ScrapeBatchWithCallback(scanCtx, tasks, threads, func(k int, out scraper.ScrapeOutcome) {
+					// 每刮削完一部作品立刻增量落盘，前端刷新即可立即看到封面并点开播放
+					if out.Err != nil {
+						return
+					}
+					idx := taskItemIdx[k]
+					it := res.Items[idx]
+					if prev, ok := existingByID[it.ID]; ok && !out.Matched && prev.ScrapeStatus == "scraped" {
+						preserved := mergePreservedMetadata(prev, it)
+						preserved.Fingerprint = ""
+						preservedEps := mergePreservedEpisodes(existingEpsByID[it.ID], res.Episodes[it.ID])
+						_ = a.store.UpsertLocalItemWithEpisodes(sourceID, preserved, preservedEps)
+						return
+					}
+					_ = a.store.UpsertLocalItemWithEpisodes(sourceID, out.Item, out.Episodes)
+				}, func(done, total int, title string) {
 					a.publishScanProgress(
 						makeProg(
 							"scraping",
@@ -2197,6 +2283,7 @@ func buildLocalDirShelf(id, sourceID, title string, items []model.MediaItem) mod
 		CoverURL:   cover,
 		Collection: collection,
 		CanScan:    true,
+		TotalCount: len(items),
 		Items:      preview,
 	}
 }

@@ -264,9 +264,11 @@ func (c *Client) ListShelves(ctx context.Context, src model.MediaSource, limit i
 		return model.MediaShelf{
 			ID:         id,
 			SourceID:   src.ID,
+			SourceType: src.Type,
 			Title:      title,
 			CoverURL:   "",
 			Collection: collection,
+			TotalCount: len(items),
 			Items:      sliced,
 		}
 	}

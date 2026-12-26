@@ -42,6 +42,7 @@ import {
 } from '@vicons/ionicons5'
 import { useTheme, type ThemeMode } from '../composables/useTheme'
 import { useAccent, ACCENT_PRESETS } from '../composables/useAccent'
+import MyMediaCoverCard from '../components/MyMediaCoverCard.vue'
 import WebDAVSyncModal from '../components/WebDAVSyncModal.vue'
 import {
   App,
@@ -88,6 +89,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   homeShowContinue: true,
   homeShowSchedule: true,
   homeShowMyMedia: true,
+  myMediaCoverStyle: 'wall',
   homeSectionOrder: ['continue', 'schedule', 'mymedia', 'shelves'],
   homeShelfOrder: [],
   homeHiddenShelves: [],
@@ -384,6 +386,110 @@ const heroIntervalOptions = [
   { label: '12 秒', value: 12 },
   { label: '15 秒', value: 15 },
 ]
+
+const myMediaCoverStyleOptions = [
+  { id: 'wall', label: '倾斜海报墙' },
+  { id: 'slant', label: '经典斜墙' },
+  { id: 'fan', label: '扇形层叠' },
+  { id: 'strips', label: '斜切切片' },
+  { id: 'coverflow', label: '3D 画廊' },
+  { id: 'filmstrip', label: '电影胶片' },
+  { id: 'bento', label: '杂志拼贴' },
+  { id: 'polaroid', label: '拍立得' },
+  { id: 'vinyl', label: '黑胶唱片' },
+  { id: 'mosaic', label: '六宫格' },
+  { id: 'spotlight', label: '聚光卡叠' },
+  { id: 'ticket', label: '影院票根' },
+  { id: 'minimal', label: '极简图文' },
+]
+
+// 空媒体库兜底用的 6 张内置渐变艺术海报（保证未扫描前也能直观预览 12 种排版差异）
+const FALLBACK_PREVIEW_POSTERS = [
+  ['#4f46e5', '#06b6d4'],
+  ['#ec4899', '#8b5cf6'],
+  ['#f59e0b', '#ef4444'],
+  ['#10b981', '#0ea5e9'],
+  ['#6366f1', '#a855f7'],
+  ['#14b8a6', '#2563eb'],
+].map(([c1, c2], idx) => {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="200" height="300" viewBox="0 0 200 300"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="${c1}"/><stop offset="100%" stop-color="${c2}"/></linearGradient></defs><rect width="200" height="300" fill="url(#g)"/><circle cx="${50 + idx * 18}" cy="${85 + idx * 12}" r="62" fill="rgba(255,255,255,0.16)"/><rect x="24" y="218" width="110" height="12" rx="6" fill="rgba(255,255,255,0.45)"/><rect x="24" y="240" width="72" height="8" rx="4" fill="rgba(255,255,255,0.28)"/></svg>`
+  return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`
+})
+
+// 优先从当前已有媒体库中抽取真实海报用于设置页实时预览，不足 6 张用内置渐变海报补齐
+const previewCoverData = computed(() => {
+  const posters: string[] = []
+  const seen = new Set<string>()
+  let ambient = ''
+  let sampleTitle = '番剧'
+  let sampleCount = 24
+  for (const sh of allHomeShelves.value) {
+    if (sh.id.startsWith('local-dir:') && sh.title) {
+      sampleTitle = sh.title
+      if (sh.totalCount && sh.totalCount > 0) sampleCount = sh.totalCount
+      else if (sh.items?.length) sampleCount = sh.items.length
+    }
+    for (const it of sh.items || []) {
+      if (!ambient && (it.backdropUrl || it.posterUrl)) {
+        ambient = it.backdropUrl || it.posterUrl
+      }
+      const p = (it.posterUrl || '').trim()
+      if (!p || seen.has(p)) continue
+      seen.add(p)
+      posters.push(p)
+      if (posters.length >= 6) break
+    }
+    if (posters.length >= 6) break
+  }
+  while (posters.length < 6) {
+    posters.push(FALLBACK_PREVIEW_POSTERS[posters.length % FALLBACK_PREVIEW_POSTERS.length])
+  }
+  const shelf: MediaShelf = {
+    id: 'local-dir:preview',
+    sourceId: 'preview',
+    title: sampleTitle,
+    coverUrl: '',
+    collection: 'tvshows',
+    canScan: false,
+    items: Array.from({ length: sampleCount }, (_, i) => ({
+      id: String(i),
+      sourceId: 'preview',
+      sourceType: 'local',
+      mediaType: 'series',
+      title: sampleTitle,
+      originalTitle: '',
+      plot: '',
+      rating: 0,
+      year: 0,
+      premiered: '',
+      runtime: 0,
+      genres: [],
+      collection: '',
+      actors: [],
+      posterUrl: '',
+      posterPath: '',
+      backdropUrl: '',
+      backdropPath: '',
+      backdropUrls: [],
+      logoUrl: '',
+      logoPath: '',
+      dirPath: '',
+      totalEpisodes: 0,
+      episodeCount: 0,
+      unplayedCount: 0,
+      played: false,
+      favorite: false,
+      updatedAt: 0,
+      tmdbId: 0,
+      scrapeStatus: '',
+      metadataLocked: false,
+      fingerprint: '',
+      lastScrapedAt: 0,
+      episodeGroupId: '',
+    })),
+  }
+  return { shelf, posters, ambient: ambient || posters[0] }
+})
 
 const posterDensityOptions = [
   { id: 'compact', label: '紧凑' },
@@ -1469,6 +1575,39 @@ onBeforeUnmount(() => {
                 <div class="row-sub">{{ homeShelvesSummary }}</div>
               </div>
               <NButton size="small" secondary @click="openShelfSortModal">自定义</NButton>
+            </div>
+
+            <div class="setting-row cover-style-row">
+              <div class="row-text">
+                <div class="row-title">「我的媒体」封面样式</div>
+                <div class="row-sub">实时预览并选择本地与网盘（OpenList / WebDAV / SMB / NFS）媒体库卡片的视觉风格</div>
+              </div>
+              <div class="cover-style-grid" role="radiogroup" aria-label="我的媒体封面样式">
+                <button
+                  v-for="opt in myMediaCoverStyleOptions"
+                  :key="opt.id"
+                  type="button"
+                  class="cover-style-card"
+                  :class="{ active: (settings.myMediaCoverStyle || 'wall') === opt.id }"
+                  @click="settings.myMediaCoverStyle = opt.id"
+                >
+                  <div class="cover-style-preview">
+                    <MyMediaCoverCard
+                      :shelf="previewCoverData.shelf"
+                      :style-mode="opt.id"
+                      :posters="previewCoverData.posters"
+                      :ambient="previewCoverData.ambient"
+                    />
+                    <span
+                      v-if="(settings.myMediaCoverStyle || 'wall') === opt.id"
+                      class="cover-style-check"
+                    >
+                      <NIcon :size="14"><CheckmarkCircleOutline /></NIcon>
+                    </span>
+                  </div>
+                  <span class="cover-style-label">{{ opt.label }}</span>
+                </button>
+              </div>
             </div>
           </div>
 
@@ -3598,6 +3737,78 @@ onBeforeUnmount(() => {
   color: #ffffff;
   font-weight: 600;
   box-shadow: 0 2px 8px rgba(79, 70, 229, 0.35);
+}
+
+.cover-style-row {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.cover-style-grid {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  gap: 12px;
+}
+
+.cover-style-card {
+  border: 1.5px solid var(--border-subtle);
+  border-radius: 12px;
+  padding: 6px 6px 8px;
+  background: var(--bg-glass);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  text-align: left;
+  transition: border-color 0.18s ease, background 0.18s ease, transform 0.18s ease;
+}
+
+.cover-style-card:hover {
+  border-color: color-mix(in srgb, var(--accent) 48%, var(--border-subtle));
+  background: var(--bg-glass-hover);
+  transform: translateY(-2px);
+}
+
+.cover-style-card.active {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent-soft) 55%, var(--bg-glass));
+}
+
+.cover-style-preview {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.cover-style-check {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  z-index: 6;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.35);
+}
+
+.cover-style-label {
+  padding: 0 4px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.cover-style-card.active .cover-style-label {
+  color: var(--accent);
 }
 
 .keycap {

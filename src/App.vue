@@ -42,6 +42,7 @@ export interface UIPreferences {
   homeShowContinue: boolean
   homeShowSchedule: boolean
   homeShowMyMedia: boolean
+  myMediaCoverStyle: string
   homeSectionOrder: string[]
   homeShelfOrder: string[]
   homeHiddenShelves: string[]
@@ -60,6 +61,7 @@ const uiPrefs = ref<UIPreferences>({
   homeShowContinue: true,
   homeShowSchedule: true,
   homeShowMyMedia: true,
+  myMediaCoverStyle: 'wall',
   homeSectionOrder: ['continue', 'schedule', 'mymedia', 'shelves'],
   homeShelfOrder: [],
   homeHiddenShelves: [],
@@ -81,6 +83,7 @@ function syncUIPrefsFromSettings(cfg: AppSettings | null | undefined) {
     homeShowContinue: cfg.homeShowContinue ?? true,
     homeShowSchedule: cfg.homeShowSchedule ?? true,
     homeShowMyMedia: cfg.homeShowMyMedia ?? true,
+    myMediaCoverStyle: cfg.myMediaCoverStyle || 'wall',
     homeSectionOrder:
       Array.isArray(cfg.homeSectionOrder) && cfg.homeSectionOrder.length > 0
         ? [...cfg.homeSectionOrder]
@@ -480,9 +483,11 @@ async function refreshWatchHistory() {
   }
 }
 
-async function refreshItems() {
+async function refreshItems(silent = false) {
   const sid = activeSourceId.value
-  loadingItems.value = true
+  if (!silent) {
+    loadingItems.value = true
+  }
   try {
     const [list, cw, shelves, schedule] = await Promise.all([
       Backend.listItems(sid),
@@ -501,7 +506,7 @@ async function refreshItems() {
       items.value = []
     }
   } finally {
-    if (sid === activeSourceId.value) {
+    if (!silent && sid === activeSourceId.value) {
       loadingItems.value = false
     }
   }
@@ -639,7 +644,7 @@ function handleOpenDetail(sourceId: string, itemId: string) {
   activeDetail.value = { sourceId, itemId, preview: findPreviewItem(itemId) }
 }
 
-async function handleOpenShelf(shelf: MediaShelf, forceRefresh = false) {
+async function handleOpenShelf(shelf: MediaShelf, forceRefresh = false, silent = false) {
   activeDetail.value = null
   actorFilter.value = ''
   activeShelf.value = shelf
@@ -652,9 +657,11 @@ async function handleOpenShelf(shelf: MediaShelf, forceRefresh = false) {
     return
   }
 
-  // 首次进入该媒体库时直接展示骨架屏，等完整列表返回后一次性渲染，避免先渲染 24 条再重排闪烁两次
-  shelfItems.value = []
-  loadingItems.value = true
+  // 首次进入该媒体库时直接展示骨架屏；静默刷新时原地无闪烁更新，不清空现有已展示作品
+  if (!silent) {
+    shelfItems.value = []
+    loadingItems.value = true
+  }
   try {
     const full = await Backend.listShelfItems(shelf.sourceId, shelf.id)
     shelfCache.set(cacheKey, full)
@@ -662,11 +669,11 @@ async function handleOpenShelf(shelf: MediaShelf, forceRefresh = false) {
       shelfItems.value = full
     }
   } catch {
-    if (activeShelf.value?.id === shelf.id && activeShelf.value.sourceId === shelf.sourceId) {
+    if (!silent && activeShelf.value?.id === shelf.id && activeShelf.value.sourceId === shelf.sourceId) {
       shelfItems.value = shelf.items || []
     }
   } finally {
-    if (activeShelf.value?.id === shelf.id && activeShelf.value.sourceId === shelf.sourceId) {
+    if (!silent && activeShelf.value?.id === shelf.id && activeShelf.value.sourceId === shelf.sourceId) {
       loadingItems.value = false
     }
   }
@@ -1026,11 +1033,59 @@ let stopDeepLinkListener: (() => void) | null = null
 let stopScanProgressListener: (() => void) | null = null
 let stopWebDAVSyncListener: (() => void) | null = null
 const scanTasks = ref<ScanProgress[]>([])
+const scanLiveRefreshAt = new Map<string, number>()
+let scanLiveRefreshInFlight = false
+const SCAN_LIVE_REFRESH_INTERVAL_MS = 15000
+
+async function refreshAfterScanProgress(sourceId: string, isFinal = false) {
+  clearAllHomeCache()
+  // 刮削途中若上一次静默刷新尚未返回，跳过本次避免请求堆积；终态（完成/中止）则始终执行
+  if (!isFinal && scanLiveRefreshInFlight) return
+
+  // 仅当当前视图正在查看「全部播放源」或该正在扫描的播放源时才拉取列表，避免切去别的源时做无用请求
+  const viewingAffectedSource = !activeSourceId.value || activeSourceId.value === sourceId
+  if (!isFinal && !viewingAffectedSource) {
+    return
+  }
+
+  scanLiveRefreshInFlight = true
+  try {
+    if (activeShelf.value && activeShelf.value.sourceId === sourceId) {
+      await handleOpenShelf(activeShelf.value, true, true)
+      if (isFinal) {
+        await refreshSources()
+      }
+      return
+    }
+    if (isFinal) {
+      await refreshSources()
+      if (viewingAffectedSource) {
+        await refreshItems(true)
+      }
+      return
+    }
+    // 刮削途中的静默增量刷新：只刷新 items 与 homeShelves，不重拉继续观看和追番时间表，避免页面抖动
+    const sid = activeSourceId.value
+    const [list, shelves] = await Promise.all([
+      Backend.listItems(sid),
+      Backend.listHomeShelves(sid).catch(() => homeShelves.value),
+    ])
+    if (sid !== activeSourceId.value) return
+    items.value = list
+    homeShelves.value = shelves
+    writeHomeCache(sid, list, continueWatching.value, shelves, animeSchedule.value)
+  } catch {
+    // 忽略刮削中途静默刷新偶发错误
+  } finally {
+    scanLiveRefreshInFlight = false
+  }
+}
 
 function upsertScanTask(prog: ScanProgress) {
   if (!prog?.sourceId) return
   const idx = scanTasks.value.findIndex((t) => t.sourceId === prog.sourceId)
-  const wasRunning = idx >= 0 ? scanTasks.value[idx].running : false
+  const prev = idx >= 0 ? scanTasks.value[idx] : null
+  const wasRunning = prev ? prev.running : false
   if (idx >= 0) {
     scanTasks.value.splice(idx, 1, prog)
   } else {
@@ -1040,13 +1095,27 @@ function upsertScanTask(prog: ScanProgress) {
     if (a.running !== b.running) return a.running ? -1 : 1
     return (b.updatedAt || 0) - (a.updatedAt || 0)
   })
+
+  // 扫描与刮削途中：首次发现作品立即刷新一次，之后严格按 15 秒节流 + 防并发堆积静默增量更新
+  if (prog.running && !activePlayer.value) {
+    const now = Date.now()
+    const lastAt = scanLiveRefreshAt.get(prog.sourceId) || 0
+    const firstItemDiscovered = prog.stage === 'scanning' && prog.items > 0 && (!prev || prev.items === 0)
+    const moreItemsDiscovered = prog.stage === 'scanning' && prog.items > (prev?.items ?? 0)
+    const scrapeProgressed = prog.stage === 'scraping' && prog.done > (prev?.done ?? 0)
+    if (
+      firstItemDiscovered ||
+      ((moreItemsDiscovered || scrapeProgressed) && now - lastAt >= SCAN_LIVE_REFRESH_INTERVAL_MS)
+    ) {
+      scanLiveRefreshAt.set(prog.sourceId, now)
+      void refreshAfterScanProgress(prog.sourceId, false)
+    }
+  }
+
   // 扫描/刮削结束时自动静默刷新媒体库数据与当前二级媒体库
   if (wasRunning && !prog.running && prog.stage !== 'error') {
-    clearAllHomeCache()
-    void refreshSources().then(() => refreshItems())
-    if (activeShelf.value && activeShelf.value.sourceId === prog.sourceId) {
-      void handleOpenShelf(activeShelf.value, true)
-    }
+    scanLiveRefreshAt.delete(prog.sourceId)
+    void refreshAfterScanProgress(prog.sourceId, true)
   }
 }
 
@@ -1235,7 +1304,7 @@ onBeforeUnmount(() => {
                   ref="sourcesViewRef"
                   key="tab:sources"
                   :sources="sources"
-                  @updated="clearAllHomeCache(); refreshSources().then(refreshItems)"
+                  @updated="clearAllHomeCache(); refreshSources().then(() => refreshItems())"
                   @open-source="handleSelectSource"
                 />
                 <HomeView

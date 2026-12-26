@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -166,6 +167,29 @@ func (c *Client) CountItems(ctx context.Context, src model.MediaSource) (int, er
 	reqPath := fmt.Sprintf(
 		"/Users/%s/Items?IncludeItemTypes=Series,Movie&Recursive=true&Limit=0",
 		url.PathEscape(src.UserID),
+	)
+	var resp struct {
+		TotalRecordCount int `json:"TotalRecordCount"`
+	}
+	if err := c.getJSON(ctx, httpClient, src, reqPath, &resp); err != nil {
+		return 0, err
+	}
+	return resp.TotalRecordCount, nil
+}
+
+// CountLibraryItems 极速查询 Emby / Jellyfin 指定媒体库下的真实作品总数（Limit=0 仅取 TotalRecordCount）。
+func (c *Client) CountLibraryItems(ctx context.Context, src model.MediaSource, libraryID string) (int, error) {
+	if err := c.ensureReady(ctx, &src); err != nil {
+		return 0, err
+	}
+	libID := strings.TrimSpace(libraryID)
+	if libID == "" {
+		return c.CountItems(ctx, src)
+	}
+	httpClient := BuildHTTPClient(src)
+	reqPath := fmt.Sprintf(
+		"/Users/%s/Items?ParentId=%s&IncludeItemTypes=Series,Movie&Recursive=true&Limit=0",
+		url.PathEscape(src.UserID), url.PathEscape(libID),
 	)
 	var resp struct {
 		TotalRecordCount int `json:"TotalRecordCount"`
@@ -556,13 +580,23 @@ func (c *Client) ListShelves(ctx context.Context, src model.MediaSource, perShel
 			converted = append(converted, c.convertMediaItem(src, it))
 		}
 
+		// 若命中单页上限，补充一次极速 Limit=0 计数以拿到该媒体库真实总作品数
+		totalCount := len(converted)
+		if len(converted) >= perShelfLimit {
+			if cnt, err := c.CountLibraryItems(ctx, src, v.ID); err == nil && cnt > totalCount {
+				totalCount = cnt
+			}
+		}
+
 		shelves = append(shelves, model.MediaShelf{
 			ID:         v.ID,
 			SourceID:   src.ID,
+			SourceType: src.Type,
 			Title:      v.Name,
 			CoverURL:   coverURL,
 			Collection: v.CollectionType,
 			CanScan:    canScan,
+			TotalCount: totalCount,
 			Items:      converted,
 		})
 	}
@@ -684,6 +718,61 @@ func (c *Client) RefreshLibrary(ctx context.Context, src model.MediaSource, libr
 		)
 	}
 	return c.doRequest(ctx, httpClient, src, http.MethodPost, reqPath)
+}
+
+// UploadLibraryPrimaryImage 上传并替换 Emby / Jellyfin 指定媒体库的 Primary 封面图（需管理员权限）。
+// Emby / Jellyfin 规范要求请求体为图片二进制数据的标准 Base64 编码字符串，Content-Type 为对应图片 MIME。
+func (c *Client) UploadLibraryPrimaryImage(ctx context.Context, src model.MediaSource, libraryID string, imageBytes []byte, contentType string) error {
+	if err := c.ensureReady(ctx, &src); err != nil {
+		return err
+	}
+	if !c.IsAdministrator(ctx, src) {
+		return errors.New("当前账号没有服务端管理员权限，无法更换媒体库封面")
+	}
+	libID := strings.TrimSpace(libraryID)
+	if libID == "" {
+		return errors.New("媒体库 ID 不能为空")
+	}
+	if len(imageBytes) == 0 {
+		return errors.New("封面图片数据不能为空")
+	}
+	const maxImageBytes = 15 * 1024 * 1024
+	if len(imageBytes) > maxImageBytes {
+		return errors.New("封面图片过大，请控制在 15MB 以内")
+	}
+	ct := strings.ToLower(strings.TrimSpace(contentType))
+	switch ct {
+	case "image/png", "image/jpeg", "image/webp":
+	case "image/jpg":
+		ct = "image/jpeg"
+	default:
+		ct = "image/jpeg"
+	}
+
+	encoded := base64.StdEncoding.EncodeToString(imageBytes)
+	fullURL := normalizeBaseURL(src.URL) + fmt.Sprintf("/Items/%s/Images/Primary", url.PathEscape(libID))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, fullURL, strings.NewReader(encoded))
+	if err != nil {
+		return err
+	}
+	token := effectiveToken(src)
+	req.Header.Set("Content-Type", ct)
+	req.Header.Set("User-Agent", model.UserAgent())
+	req.Header.Set("X-Emby-Token", token)
+	req.Header.Set("X-Emby-Authorization", authHeader(src.Type, token))
+
+	httpClient := BuildHTTPClient(src)
+	httpClient.Timeout = 30 * time.Second
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("上传封面图片失败：%w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return fmt.Errorf("服务端拒绝更换封面（HTTP %d）：%s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	return nil
 }
 
 // GetLibraryScanProgress 查询 Emby / Jellyfin 服务端媒体库扫描进度。

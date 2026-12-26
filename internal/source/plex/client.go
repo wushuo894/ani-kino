@@ -128,7 +128,8 @@ func (c *Client) ListShelves(ctx context.Context, src model.MediaSource, perShel
 	for _, sec := range sections {
 		var resp struct {
 			MediaContainer struct {
-				Metadata []plexMetadata `json:"Metadata"`
+				TotalSize int            `json:"totalSize"`
+				Metadata  []plexMetadata `json:"Metadata"`
 			} `json:"MediaContainer"`
 		}
 		path := fmt.Sprintf(
@@ -145,6 +146,10 @@ func (c *Client) ListShelves(ctx context.Context, src model.MediaSource, perShel
 		if len(items) == 0 {
 			continue
 		}
+		totalCount := resp.MediaContainer.TotalSize
+		if totalCount < len(items) {
+			totalCount = len(items)
+		}
 		collection := "tvshows"
 		if sec.Type == "movie" {
 			collection = "movies"
@@ -156,10 +161,12 @@ func (c *Client) ListShelves(ctx context.Context, src model.MediaSource, perShel
 		shelves = append(shelves, model.MediaShelf{
 			ID:         sec.Key,
 			SourceID:   src.ID,
+			SourceType: src.Type,
 			Title:      sec.Title,
 			CoverURL:   cover,
 			Collection: collection,
 			CanScan:    canScan,
+			TotalCount: totalCount,
 			Items:      items,
 		})
 	}

@@ -71,6 +71,17 @@ func (e *Engine) ScrapeOne(ctx context.Context, task ScrapeTask) ScrapeOutcome {
 
 // ScrapeBatch 使用可配置并发线程数（1..16）并行刮削多个本地条目。
 func (e *Engine) ScrapeBatch(ctx context.Context, tasks []ScrapeTask, threads int, onProgress func(done, total int, title string)) []ScrapeOutcome {
+	return e.ScrapeBatchWithCallback(ctx, tasks, threads, nil, onProgress)
+}
+
+// ScrapeBatchWithCallback 在每部作品刮削完成时立即触发 onItemDone（用于实时渐进落库，便于刮削途中提前浏览与播放），随后回调 onProgress。
+func (e *Engine) ScrapeBatchWithCallback(
+	ctx context.Context,
+	tasks []ScrapeTask,
+	threads int,
+	onItemDone func(taskIdx int, out ScrapeOutcome),
+	onProgress func(done, total int, title string),
+) []ScrapeOutcome {
 	n := len(tasks)
 	outcomes := make([]ScrapeOutcome, n)
 	if n == 0 {
@@ -101,13 +112,17 @@ func (e *Engine) ScrapeBatch(ctx context.Context, tasks []ScrapeTask, threads in
 					outcomes[idx] = ScrapeOutcome{Item: tasks[idx].Item, Episodes: tasks[idx].Episodes, Err: batchCtx.Err()}
 					continue
 				}
-				outcomes[idx] = e.ScrapeOne(batchCtx, tasks[idx])
-				if errors.Is(outcomes[idx].Err, ErrInvalidAPIKey) {
+				out := e.ScrapeOne(batchCtx, tasks[idx])
+				outcomes[idx] = out
+				if errors.Is(out.Err, ErrInvalidAPIKey) {
 					batchCancel()
+				}
+				if onItemDone != nil {
+					onItemDone(idx, out)
 				}
 				cur := int(doneCount.Add(1))
 				if onProgress != nil {
-					onProgress(cur, n, outcomes[idx].Item.Title)
+					onProgress(cur, n, out.Item.Title)
 				}
 			}
 		}()

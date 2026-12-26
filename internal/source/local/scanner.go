@@ -88,7 +88,8 @@ type ScrapeHint struct {
 
 // ScanOptions 控制本地目录扫描行为。
 type ScanOptions struct {
-	IncludeUnscraped bool // 是否将无 .nfo 的本地视频/目录纳入结果供在线刮削
+	IncludeUnscraped bool                                                      // 是否将无 .nfo 的本地视频/目录纳入结果供在线刮削
+	OnItemDiscovered func(item model.MediaItem, eps []model.EpisodeItem)       // 每扫出一部作品立即回调，便于扫描途中提前落库浏览与播放
 }
 
 // ScanResult 保存一次本地目录扫描的完整产出。
@@ -180,6 +181,9 @@ func ScanDirsWithOptions(sourceID string, rootDirs []string, opts ScanOptions, o
 					res.Episodes[item.ID] = eps
 					res.ScrapeHints[item.ID] = ScrapeHint{CleanTitle: item.Title, HintYear: item.Year, HasNFO: true}
 					totalEps += len(eps)
+					if opts.OnItemDiscovered != nil {
+						opts.OnItemDiscovered(*item, eps)
+					}
 					if onProgress != nil {
 						onProgress(res.Scanned, len(res.Items), totalEps, "正在扫描："+item.Title)
 					}
@@ -201,6 +205,9 @@ func ScanDirsWithOptions(sourceID string, rootDirs []string, opts ScanOptions, o
 					res.Episodes[item.ID] = eps
 					res.ScrapeHints[item.ID] = ScrapeHint{CleanTitle: item.Title, HintYear: item.Year, HasNFO: true}
 					totalEps += len(eps)
+					if opts.OnItemDiscovered != nil {
+						opts.OnItemDiscovered(*item, eps)
+					}
 					if onProgress != nil {
 						onProgress(res.Scanned, len(res.Items), totalEps, "正在扫描："+item.Title)
 					}
@@ -229,6 +236,9 @@ func ScanDirsWithOptions(sourceID string, rootDirs []string, opts ScanOptions, o
 							res.ScrapeHints[it.ID] = h
 						}
 						totalEps += len(eps)
+						if opts.OnItemDiscovered != nil {
+							opts.OnItemDiscovered(it, eps)
+						}
 						if onProgress != nil {
 							onProgress(res.Scanned, len(res.Items), totalEps, "正在识别："+it.Title)
 						}

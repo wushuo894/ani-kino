@@ -2,7 +2,9 @@ package emby
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -233,6 +235,59 @@ func TestRefreshLibrary(t *testing.T) {
 	// 普通非管理员账号应被拒绝扫描
 	isAdmin = false
 	if err := c.RefreshLibrary(context.Background(), src, "lib-anime-1"); err == nil {
+		t.Fatal("expected error for non-admin account")
+	}
+}
+
+func TestUploadLibraryPrimaryImage(t *testing.T) {
+	var gotMethod, gotPath, gotContentType, gotBody, gotToken string
+	isAdmin := true
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/Users/u1":
+			w.Header().Set("Content-Type", "application/json")
+			if isAdmin {
+				_, _ = w.Write([]byte(`{"Policy":{"IsAdministrator":true}}`))
+			} else {
+				_, _ = w.Write([]byte(`{"Policy":{"IsAdministrator":false}}`))
+			}
+		default:
+			gotMethod = r.Method
+			gotPath = r.URL.Path
+			gotContentType = r.Header.Get("Content-Type")
+			gotToken = r.Header.Get("X-Emby-Token")
+			raw, _ := io.ReadAll(r.Body)
+			gotBody = string(raw)
+			w.WriteHeader(http.StatusNoContent)
+		}
+	}))
+	defer srv.Close()
+
+	c := NewClient(nil)
+	src := model.MediaSource{
+		Type:   model.SourceEmby,
+		URL:    srv.URL,
+		APIKey: "emby-admin-key",
+		UserID: "u1",
+	}
+	sampleImg := []byte{0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10}
+	if err := c.UploadLibraryPrimaryImage(context.Background(), src, "lib-movie-1", sampleImg, "image/jpeg"); err != nil {
+		t.Fatalf("UploadLibraryPrimaryImage failed: %v", err)
+	}
+	if gotMethod != http.MethodPost || gotPath != "/Items/lib-movie-1/Images/Primary" {
+		t.Fatalf("unexpected request: method=%q path=%q", gotMethod, gotPath)
+	}
+	if gotContentType != "image/jpeg" || gotToken != "emby-admin-key" {
+		t.Fatalf("unexpected headers: content-type=%q token=%q", gotContentType, gotToken)
+	}
+	wantBody := base64.StdEncoding.EncodeToString(sampleImg)
+	if gotBody != wantBody {
+		t.Fatalf("body = %q, want base64 %q", gotBody, wantBody)
+	}
+
+	// 普通非管理员账号应被拒绝更换封面
+	isAdmin = false
+	if err := c.UploadLibraryPrimaryImage(context.Background(), src, "lib-movie-1", sampleImg, "image/jpeg"); err == nil {
 		t.Fatal("expected error for non-admin account")
 	}
 }
