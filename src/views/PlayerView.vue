@@ -76,6 +76,7 @@ const state = ref<PlayerPlaybackState>({
   positionSec: 0,
   durationSec: 0,
   cacheEndSec: 0,
+  cacheSpeedBytes: 0,
   volume: 100,
   speed: 1.0,
   subDelay: 0,
@@ -145,6 +146,7 @@ const danmakuApplyingKey = ref('')
 const danmakuResults = ref<DanmakuSearchEpisode[]>([])
 const danmakuPayload = shallowRef<PlayerDanmakuPayload | null>(null)
 const danmakuHeatmapEnabled = ref(false)
+const showPlaybackSpeed = ref(false)
 const danmakuAreaPct = ref(50)
 const danmakuAreaOptions = [
   { id: 25, label: '1/4 屏' },
@@ -1351,6 +1353,19 @@ async function handleToggleDanmakuHeatmap(val: boolean) {
   }
 }
 
+async function handleTogglePlaybackSpeed(val: boolean) {
+  showPlaybackSpeed.value = val
+  showToast(val ? '已开启常驻加载速度' : '已关闭常驻加载速度', 1200)
+  try {
+    const cfg = await Backend.getSettings()
+    if (cfg) {
+      await Backend.saveSettings({ ...cfg, showPlaybackSpeed: val })
+    }
+  } catch {
+    // 忽略持久化失败，不影响当前播放会话即时生效
+  }
+}
+
 async function handleSelectDanmakuArea(pct: number) {
   danmakuAreaPct.value = pct
   if (danmakuPayload.value) {
@@ -1366,6 +1381,30 @@ async function handleSelectDanmakuArea(pct: number) {
   }
 }
 
+function formatNetSpeed(bytesPerSec: number): string {
+  const b = Number.isFinite(bytesPerSec) && bytesPerSec > 0 ? bytesPerSec : 0
+  if (b < 1024) return `${Math.round(b)} B/s`
+  const kb = b / 1024
+  if (kb < 1024) return `${Math.round(kb)} KB/s`
+  return `${(kb / 1024).toFixed(1)} MB/s`
+}
+
+const playbackSpeedText = computed(() => formatNetSpeed(state.value.cacheSpeedBytes || 0))
+const isVideoReady = computed(() => state.value.videoWidth > 0 || state.value.durationSec > 0)
+const topControlsVisible = computed(
+  () =>
+    uiVisible.value ||
+    state.value.paused ||
+    showEpisodeDrawer.value ||
+    showQualityPanel.value ||
+    showChapterPanel.value ||
+    showSpeedPanel.value ||
+    showAudioPanel.value ||
+    showVersionPanel.value ||
+    showSubPanel.value ||
+    showDanmakuPanel.value,
+)
+
 useEventListener(window, 'keydown', handleKeydown)
 useEventListener(window, 'keyup', handleKeyup)
 useIntervalFn(pollState, 500)
@@ -1378,6 +1417,7 @@ onMounted(() => {
       autoSkipIntro.value = Boolean(cfg.autoSkipIntro)
       autoSkipCredits.value = Boolean(cfg.autoSkipCredits)
       danmakuHeatmapEnabled.value = Boolean(cfg.danmakuHeatmap)
+      showPlaybackSpeed.value = Boolean(cfg.showPlaybackSpeed)
       danmakuAreaPct.value = cfg.danmakuAreaPct || 50
       if (cfg.keybindings && Object.keys(cfg.keybindings).length > 0) {
         keybindings.value = { ...DEFAULT_KEYBINDINGS, ...cfg.keybindings }
@@ -1428,10 +1468,32 @@ onBeforeUnmount(() => {
     }"
     @mousemove="wakeUI"
   >
-    <!-- 视频首帧未就绪前的深色防透底幕布，出画后瞬间切全透明 -->
-    <div v-if="!(state.videoWidth > 0 || state.durationSec > 0)" class="player-boot-mask">
+    <!-- 视频首帧未就绪前的深色防透底幕布（载入阶段始终显示实时加载速度），出画后瞬间切全透明 -->
+    <div v-if="!isVideoReady" class="player-boot-mask">
       <div class="boot-spinner" />
       <span>正在加载视频流与渲染管线...</span>
+      <span class="boot-speed-pill">
+        {{ state.cacheSpeedBytes > 0 ? playbackSpeedText : '正在建立连接...' }}
+      </span>
+    </div>
+
+    <!-- 播放中途缓冲提示（缓冲/载入阶段始终显示实时加载速度） -->
+    <Transition name="toast-fade">
+      <div v-if="isVideoReady && state.buffering" class="player-buffer-pill">
+        <span class="buffer-spinner" />
+        <span>正在缓冲</span>
+        <span class="buffer-speed-val">{{ playbackSpeedText }}</span>
+      </div>
+    </Transition>
+
+    <!-- 播放中常驻加载速度浮标（默认关闭，可在设置 → 播放与操控中开启） -->
+    <div
+      v-if="showPlaybackSpeed && isVideoReady && !state.buffering"
+      class="player-speed-hud"
+      :class="{ 'controls-open': topControlsVisible }"
+    >
+      <span class="speed-dot" :class="{ active: state.cacheSpeedBytes > 0 }" />
+      <span>{{ playbackSpeedText }}</span>
     </div>
 
     <!-- 独立 Canvas 弹幕渲染层：与 mpv 主/副字幕彻底隔离，支持 60fps 滚动、彩色、顶部/底部、缓冲冻结与实时偏移 -->
@@ -1865,6 +1927,17 @@ onBeforeUnmount(() => {
               <div class="qp-slider-row">
                 <span>伽马 {{ state.videoGamma }}</span>
                 <NSlider :value="state.videoGamma" :min="-50" :max="50" :step="1" :tooltip="false" @update:value="(v: number) => applyVideoOptionPatch({ videoGamma: v })" />
+              </div>
+
+              <div class="qp-divider" />
+
+              <div class="qp-row">
+                <span class="qp-label">常驻加载速度</span>
+                <NSwitch
+                  size="small"
+                  :value="showPlaybackSpeed"
+                  @update:value="handleTogglePlaybackSpeed"
+                />
               </div>
             </div>
           </NPopover>
@@ -2351,6 +2424,87 @@ onBeforeUnmount(() => {
   border: 2.5px solid rgba(255, 255, 255, 0.16);
   border-top-color: #818cf8;
   animation: boot-spin 0.8s linear infinite;
+}
+
+.boot-speed-pill {
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: rgba(255, 255, 255, 0.9);
+  font-size: 12.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.player-buffer-pill {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 16;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 16px;
+  border-radius: 999px;
+  background: rgba(12, 16, 24, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: rgba(255, 255, 255, 0.94);
+  font-size: 13px;
+  font-weight: 500;
+  pointer-events: none;
+}
+
+.buffer-spinner {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.22);
+  border-top-color: #818cf8;
+  animation: boot-spin 0.75s linear infinite;
+  flex-shrink: 0;
+}
+
+.buffer-speed-val {
+  color: #a5b4fc;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.player-speed-hud {
+  position: fixed;
+  top: 16px;
+  right: 20px;
+  z-index: 14;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(12, 16, 24, 0.56);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: rgba(255, 255, 255, 0.88);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+  transition: transform 0.2s ease, opacity 0.2s ease;
+}
+
+.player-speed-hud.controls-open {
+  transform: translateY(52px);
+}
+
+.player-speed-hud .speed-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: rgba(148, 163, 184, 0.7);
+}
+
+.player-speed-hud .speed-dot.active {
+  background: #34d399;
 }
 
 @keyframes boot-spin {

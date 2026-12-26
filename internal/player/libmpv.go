@@ -1039,6 +1039,9 @@ func (m *Manager) GetPlaybackState() model.PlayerPlaybackState {
 	st.PositionSec = readFloatProp(api, ctx, "time-pos")
 	st.DurationSec = readFloatProp(api, ctx, "duration")
 	st.CacheEndSec = readFloatProp(api, ctx, "demuxer-cache-time")
+	if spd := readFloatProp(api, ctx, "cache-speed"); spd > 0 {
+		st.CacheSpeedBytes = int64(spd)
+	}
 	if v := readFloatProp(api, ctx, "volume"); v >= 0 {
 		st.Volume = int(v + 0.5)
 	}

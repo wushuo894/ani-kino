@@ -116,6 +116,8 @@ export interface AppSettings {
   seekStepSec: number;
   /** 长按右方向键临时倍速（2.0 / 2.5 / 3.0） */
   holdSpeed: number;
+  /** 播放中常驻显示视频流实时加载速度（默认关闭；载入与缓冲阶段始终显示） */
+  showPlaybackSpeed: boolean;
   /** 高码率缓冲（MB） */
   demuxerCacheMb: number;
   /** memory | disk（磁盘缓存适合 4K Remux） */
@@ -566,6 +568,7 @@ export interface PlayerPlaybackState {
   positionSec: number;
   durationSec: number;
   cacheEndSec: number;
+  cacheSpeedBytes: number;
   volume: number;
   speed: number;
   subDelay: number;

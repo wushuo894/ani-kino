@@ -308,6 +308,7 @@ type AppSettings struct {
 	DefaultSpeed         float64 `json:"defaultSpeed"`         // 默认播放倍速（0.5..2.0）
 	SeekStepSec          int     `json:"seekStepSec"`          // 方向键快进/快退步长（秒）
 	HoldSpeed            float64 `json:"holdSpeed"`            // 长按右方向键临时倍速（2.0 / 2.5 / 3.0）
+	ShowPlaybackSpeed    bool    `json:"showPlaybackSpeed"`    // 播放中常驻显示视频流实时加载速度（默认关闭；载入与缓冲阶段始终显示）
 	DemuxerCacheMB       int                `json:"demuxerCacheMb"`       // 高码率缓冲（MB）
 	CacheMode            string             `json:"cacheMode"`            // memory | disk（磁盘缓存适合 4K Remux）
 	CacheReadAheadSec    int                `json:"cacheReadAheadSec"`    // 前向预读秒数（60/120/300/600）
@@ -412,6 +413,7 @@ func DefaultSettings() AppSettings {
 		DefaultSpeed:         1.0,
 		SeekStepSec:          5,
 		HoldSpeed:            2.0,
+		ShowPlaybackSpeed:    false,
 		DemuxerCacheMB:       256,
 		CacheMode:            "memory",
 		CacheReadAheadSec:    120,
@@ -672,10 +674,11 @@ type PlayerPlaybackState struct {
 	Buffering     bool            `json:"buffering"`
 	Muted         bool            `json:"muted"`
 	Fullscreen    bool            `json:"fullscreen"`
-	PositionSec   float64         `json:"positionSec"`
-	DurationSec   float64         `json:"durationSec"`
-	CacheEndSec   float64         `json:"cacheEndSec"`
-	Volume        int             `json:"volume"`
+	PositionSec     float64         `json:"positionSec"`
+	DurationSec     float64         `json:"durationSec"`
+	CacheEndSec     float64         `json:"cacheEndSec"`
+	CacheSpeedBytes int64           `json:"cacheSpeedBytes"`
+	Volume          int             `json:"volume"`
 	Speed            float64         `json:"speed"`
 	SubDelay         float64         `json:"subDelay"`
 	AudioDelay       float64         `json:"audioDelay"`

@@ -132,6 +132,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   defaultSpeed: 1.0,
   seekStepSec: 5,
   holdSpeed: 2.0,
+  showPlaybackSpeed: false,
   demuxerCacheMb: 256,
   cacheMode: 'memory',
   cacheReadAheadSec: 120,
@@ -1809,6 +1810,14 @@ onBeforeUnmount(() => {
                 <div class="row-sub">允许软件增益超过 100% 应对低音量片源</div>
               </div>
               <NInputNumber v-model:value="settings.maxVolume" size="small" :min="100" :max="200" :step="10" style="width: 118px" />
+            </div>
+
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">播放时显示实时加载速度</div>
+                <div class="row-sub">视频载入与缓冲阶段始终显示；开启后正常播放时也会在右上角常驻显示实时网速（默认关闭）</div>
+              </div>
+              <NSwitch v-model:value="settings.showPlaybackSpeed" />
             </div>
           </div>
 

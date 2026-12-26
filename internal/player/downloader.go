@@ -76,6 +76,7 @@ func DownloadMPVRuntime(ctx context.Context, runtimeDir, proxyURL string, onProg
 
 	total := resp.ContentLength
 	var downloaded int64
+	tracker := newDownloadSpeedTracker()
 	buf := make([]byte, 64*1024)
 	for {
 		n, readErr := resp.Body.Read(buf)
@@ -86,9 +87,16 @@ func DownloadMPVRuntime(ctx context.Context, runtimeDir, proxyURL string, onProg
 				return writeErr
 			}
 			downloaded += int64(n)
-			if total > 0 && onProgress != nil {
-				pct := 8 + int(downloaded*48/total)
-				onProgress(fmt.Sprintf("正在下载 libmpv（%.1f / %.1f MB）...", float64(downloaded)/1048576, float64(total)/1048576), pct)
+			if onProgress != nil {
+				spdStr, shouldEmit := tracker.sample(downloaded)
+				if shouldEmit {
+					if total > 0 {
+						pct := 8 + int(downloaded*48/total)
+						onProgress(formatDownloadProgress("正在下载 libmpv", downloaded, total, spdStr), pct)
+					} else {
+						onProgress(formatDownloadProgress("正在下载 libmpv", downloaded, 0, spdStr), 30)
+					}
+				}
 			}
 		}
 		if readErr == io.EOF {
@@ -447,6 +455,7 @@ func downloadFallbackFontOnce(ctx context.Context, fontDir, proxyURL string, onP
 
 	total := resp.ContentLength
 	var downloaded int64
+	tracker := newDownloadSpeedTracker()
 	buf := make([]byte, 64*1024)
 	for {
 		n, readErr := resp.Body.Read(buf)
@@ -457,15 +466,18 @@ func downloadFallbackFontOnce(ctx context.Context, fontDir, proxyURL string, onP
 				return fmt.Errorf("写入兜底字体失败：%w", writeErr)
 			}
 			downloaded += int64(n)
-			if total > 0 && onProgress != nil {
-				pct := 5 + int(downloaded*95/total)
-				if pct > 100 {
-					pct = 100
+			if onProgress != nil {
+				spdStr, shouldEmit := tracker.sample(downloaded)
+				if shouldEmit {
+					pct := 50
+					if total > 0 {
+						pct = 5 + int(downloaded*95/total)
+						if pct > 100 {
+							pct = 100
+						}
+					}
+					onProgress(formatDownloadProgress("正在下载思源黑体兜底字体", downloaded, total, spdStr), pct)
 				}
-				onProgress(
-					fmt.Sprintf("正在下载思源黑体兜底字体（%.1f / %.1f MB）...", float64(downloaded)/1048576, float64(total)/1048576),
-					pct,
-				)
 			}
 		}
 		if readErr == io.EOF {
@@ -516,6 +528,7 @@ func DownloadShaders(ctx context.Context, shaderDir, proxyURL string, onProgress
 
 	total := resp.ContentLength
 	var downloaded int64
+	tracker := newDownloadSpeedTracker()
 	buf := make([]byte, 32*1024)
 	for {
 		n, readErr := resp.Body.Read(buf)
@@ -526,9 +539,15 @@ func DownloadShaders(ctx context.Context, shaderDir, proxyURL string, onProgress
 				return 0, writeErr
 			}
 			downloaded += int64(n)
-			if total > 0 && onProgress != nil {
-				pct := 10 + int(downloaded*70/total)
-				onProgress("正在下载 Anime4K 超分着色器包...", pct)
+			if onProgress != nil {
+				spdStr, shouldEmit := tracker.sample(downloaded)
+				if shouldEmit {
+					pct := 45
+					if total > 0 {
+						pct = 10 + int(downloaded*70/total)
+					}
+					onProgress(formatDownloadProgress("正在下载 Anime4K 超分着色器", downloaded, total, spdStr), pct)
+				}
 			}
 		}
 		if readErr == io.EOF {
@@ -938,4 +957,68 @@ func copyFile(src, dst string, perm os.FileMode) error {
 		return err
 	}
 	return out.Close()
+}
+
+// downloadSpeedTracker 按 250ms 窗口计算平滑下载速率，避免高频回调刷屏与速率跳变。
+type downloadSpeedTracker struct {
+	startTime  time.Time
+	lastTime   time.Time
+	lastBytes  int64
+	lastEmitAt time.Time
+	emaSpeed   float64
+}
+
+func newDownloadSpeedTracker() *downloadSpeedTracker {
+	now := time.Now()
+	return &downloadSpeedTracker{
+		startTime: now,
+		lastTime:  now,
+	}
+}
+
+func (t *downloadSpeedTracker) sample(downloaded int64) (string, bool) {
+	now := time.Now()
+	if !t.lastEmitAt.IsZero() && now.Sub(t.lastEmitAt) < 250*time.Millisecond {
+		return "", false
+	}
+	dt := now.Sub(t.lastTime).Seconds()
+	var inst float64
+	if dt > 0.05 {
+		inst = float64(downloaded-t.lastBytes) / dt
+		t.lastTime = now
+		t.lastBytes = downloaded
+	} else if totalDt := now.Sub(t.startTime).Seconds(); totalDt > 0 {
+		inst = float64(downloaded) / totalDt
+	}
+	if t.emaSpeed <= 0 {
+		t.emaSpeed = inst
+	} else if inst >= 0 {
+		t.emaSpeed = t.emaSpeed*0.6 + inst*0.4
+	}
+	t.lastEmitAt = now
+	return formatBytesSpeed(t.emaSpeed), true
+}
+
+func formatBytesSpeed(bytesPerSec float64) string {
+	if bytesPerSec < 1024 {
+		return fmt.Sprintf("%.0f B/s", bytesPerSec)
+	}
+	kb := bytesPerSec / 1024
+	if kb < 1024 {
+		return fmt.Sprintf("%.0f KB/s", kb)
+	}
+	return fmt.Sprintf("%.1f MB/s", kb/1024)
+}
+
+func formatDownloadProgress(label string, downloaded, total int64, speed string) string {
+	if total > 0 {
+		if speed != "" {
+			return fmt.Sprintf("%s（%.1f / %.1f MB · %s）...", label, float64(downloaded)/1048576, float64(total)/1048576, speed)
+		}
+		return fmt.Sprintf("%s（%.1f / %.1f MB）...", label, float64(downloaded)/1048576, float64(total)/1048576)
+	}
+	if speed != "" {
+		return fmt.Sprintf("%s（%.1f MB · %s）...", label, float64(downloaded)/1048576, speed)
+	}
+	return fmt.Sprintf("%s（%.1f MB）...", label, float64(downloaded)/1048576)
 }
