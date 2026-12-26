@@ -426,14 +426,15 @@ func (a *App) ScanMediaItem(sourceID, itemID string) (string, error) {
 			}
 		}
 		fileStem, skipLocalWrite := resolveLocalWritePrefix(sharedDir, *item, eps)
-		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), singleScrapeTimeout(src.ScrapeDelayMs, len(eps)))
 		defer cancel()
-		out := a.newScraperEngine(cfg).ScrapeOne(ctx, scraper.ScrapeTask{
+		out := a.newScraperEngineWithDelay(cfg, src.ScrapeDelayMs).ScrapeOne(ctx, scraper.ScrapeTask{
 			Item:           *item,
 			Episodes:       eps,
 			CleanTitle:     item.Title,
 			HintYear:       item.Year,
 			HintTMDBID:     item.TMDBID,
+			EpisodeGroupID: item.EpisodeGroupID,
 			SkipNFO:        skipLocalWrite,
 			SkipArtwork:    skipLocalWrite,
 			FileStemPrefix: fileStem,
@@ -612,9 +613,9 @@ func (a *App) ForceRescrapeLocalItem(sourceID, itemID string, opts model.ForceSc
 	if strings.TrimSpace(cfg.TMDBAPIKey) == "" {
 		return "", errors.New("请先在「设置 → 刮削与媒体」中配置 TMDB API Key")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), singleScrapeTimeout(src.ScrapeDelayMs, len(eps)))
 	defer cancel()
-	out := a.newScraperEngine(cfg).ScrapeOne(ctx, scraper.ScrapeTask{
+	out := a.newScraperEngineWithDelay(cfg, src.ScrapeDelayMs).ScrapeOne(ctx, scraper.ScrapeTask{
 		Item:                 *item,
 		Episodes:             eps,
 		CleanTitle:           item.Title,
@@ -1142,6 +1143,25 @@ func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptio
 	return nil
 }
 
+func singleScrapeTimeout(delayMs, epCount int) time.Duration {
+	timeout := 40 * time.Second
+	if delayMs > 0 {
+		// 估算搜索 + 详情 + 分季 + 海报/背景/单集封面请求次数，避免长流控间隔下提前超时
+		estReqs := 8 + epCount
+		if estReqs > 60 {
+			estReqs = 60
+		}
+		need := time.Duration(estReqs*delayMs)*time.Millisecond + 30*time.Second
+		if need > timeout {
+			timeout = need
+		}
+		if timeout > 5*time.Minute {
+			timeout = 5 * time.Minute
+		}
+	}
+	return timeout
+}
+
 func (a *App) newScraperEngine(cfg model.AppSettings) *scraper.Engine {
 	return a.newScraperEngineWithDelay(cfg, 0)
 }
@@ -1343,9 +1363,13 @@ func (a *App) ManualScrapeLocalItem(sourceID, itemID string, tmdbID int, mediaTy
 		return model.PlayDetail{}, errors.New("多部作品共用目录且无法区分文件名前缀，请取消写入 NFO 后重试")
 	}
 	egID := strings.TrimSpace(episodeGroupID)
-	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	delayMs := 0
+	if src, sErr := a.store.GetSource(item.SourceID); sErr == nil && src != nil {
+		delayMs = src.ScrapeDelayMs
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), singleScrapeTimeout(delayMs, len(eps)))
 	defer cancel()
-	out := a.newScraperEngine(cfg).ScrapeOne(ctx, scraper.ScrapeTask{
+	out := a.newScraperEngineWithDelay(cfg, delayMs).ScrapeOne(ctx, scraper.ScrapeTask{
 		Item:              *item,
 		Episodes:          eps,
 		HintTMDBID:        tmdbID,
