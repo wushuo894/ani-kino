@@ -355,7 +355,12 @@ watch(
 const downloadedEpSet = computed(() => {
   const set = new Set<string>()
   for (const t of props.downloadTasks || []) {
-    if (t.sourceId === props.sourceId && t.itemId === props.itemId && t.status === 'completed') {
+    if (
+      t.sourceId === props.sourceId &&
+      t.itemId === props.itemId &&
+      t.status === 'completed' &&
+      !t.fileMissing
+    ) {
       set.add(t.episodeId)
     }
   }
@@ -1663,8 +1668,14 @@ async function openExternal(playerUrl: string) {
                   <span v-else class="ep-unwatched-dot" />
                 </button>
                 <span class="ep-num-tag">EP {{ grp.primary.episode }}</span>
-                <span v-if="isEpisodeDownloaded(grp.primary)" class="ep-downloaded-tag" title="已下载到本地">
+                <span
+                  v-if="isEpisodeDownloaded(grp.primary)"
+                  class="ep-downloaded-tag"
+                  title="已下载到本地（点击查看下载管理）"
+                  @click.stop="emit('open-downloads')"
+                >
                   <NIcon :size="11"><CloudDownloadOutline /></NIcon>
+                  <span>已下载</span>
                 </span>
                 <span v-if="grp.versions.length > 1" class="ep-sub-tag">
                   {{ grp.versions.length }} 版本
@@ -2637,15 +2648,21 @@ async function openExternal(playerUrl: string) {
   position: absolute;
   left: 8px;
   top: 8px;
-  width: 22px;
-  height: 22px;
+  height: 21px;
+  padding: 0 7px;
   border-radius: 999px;
-  background: rgba(16, 185, 129, 0.88);
+  background: rgba(16, 185, 129, 0.9);
   color: #ffffff;
+  font-size: 10.5px;
+  font-weight: 600;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+  gap: 3px;
+  cursor: pointer;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.32);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
 }
 
 .batch-dl-seasons {

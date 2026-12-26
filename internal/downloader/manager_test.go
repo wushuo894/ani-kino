@@ -138,3 +138,151 @@ func TestManagerDownloadResumeAndUA(t *testing.T) {
 		t.Fatalf("Emby 授权头未标识下载客户端: %q", gotEmbyAuth)
 	}
 }
+
+// TestResumeSafeBackoffFixesCorruptedTail 验证断电/强杀导致 .part 末尾残留脏字节时，续传自动向前安全回退 64KB 并恢复完整无损文件。
+func TestResumeSafeBackoffFixesCorruptedTail(t *testing.T) {
+	payload := bytes.Repeat([]byte("ANIKINO-SAFE-RESUME-0123456789AB"), 8192) // 256 KB
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if rng := r.Header.Get("Range"); strings.HasPrefix(rng, "bytes=") {
+			var start int
+			_, _ = fmt.Sscanf(strings.TrimPrefix(rng, "bytes="), "%d-", &start)
+			if start >= 0 && start < len(payload) {
+				w.Header().Set("Content-Length", fmt.Sprintf("%d", len(payload)-start))
+				w.WriteHeader(http.StatusPartialContent)
+				_, _ = w.Write(payload[start:])
+				return
+			}
+		}
+		w.Header().Set("Content-Length", fmt.Sprintf("%d", len(payload)))
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(payload)
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	savePath := filepath.Join(dir, "Movie", "big.mkv")
+	tempPath := savePath + ".anikino.part"
+	if err := os.MkdirAll(filepath.Dir(savePath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// 模拟已写入 128 KB，但最后 4 KB 因停电变成全 0 脏页
+	corrupted := make([]byte, 128*1024)
+	copy(corrupted, payload[:128*1024])
+	for i := len(corrupted) - 4096; i < len(corrupted); i++ {
+		corrupted[i] = 0
+	}
+	if err := os.WriteFile(tempPath, corrupted, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	doneCh := make(chan model.DownloadTask, 1)
+	mgr := NewManager(nil, func(ctx context.Context, task model.DownloadTask) (ResolvedTarget, error) {
+		return ResolvedTarget{
+			Source:      model.MediaSource{ID: "src-1", Type: model.SourceEmby},
+			StreamURL:   srv.URL + "/big.mkv",
+			CanDownload: true,
+		}, nil
+	}, nil, func(task model.DownloadTask) {
+		doneCh <- task
+	})
+	defer mgr.Shutdown()
+
+	if _, err := mgr.Enqueue(model.DownloadTask{
+		ID:       "dl-safe-1",
+		SavePath: savePath,
+		TempPath: tempPath,
+	}); err != nil {
+		t.Fatalf("Enqueue 失败: %v", err)
+	}
+
+	select {
+	case finished := <-doneCh:
+		if finished.Status != model.DownloadStatusCompleted {
+			t.Fatalf("期望完成状态，实际: %s (%s)", finished.Status, finished.ErrorMsg)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("等待续传完成超时")
+	}
+
+	got, err := os.ReadFile(savePath)
+	if err != nil {
+		t.Fatalf("读取成品文件失败: %v", err)
+	}
+	if !bytes.Equal(got, payload) {
+		t.Fatalf("安全回退续传后文件内容应与原文件完全一致")
+	}
+}
+
+// TestAutoRetryOnTransientErrorAndFileMissingCheck 验证瞬时 503 自动指数退避重试，以及本地文件移除后 List() 自动标出 FileMissing。
+func TestAutoRetryOnTransientErrorAndFileMissingCheck(t *testing.T) {
+	origDelays := retryBackoffDelays
+	retryBackoffDelays = []time.Duration{20 * time.Millisecond, 20 * time.Millisecond}
+	defer func() { retryBackoffDelays = origDelays }()
+
+	payload := []byte("ANIKINO-RETRY-OK")
+	var attempts int
+	var mu sync.Mutex
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		attempts++
+		cur := attempts
+		mu.Unlock()
+		if cur == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Length", fmt.Sprintf("%d", len(payload)))
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(payload)
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	savePath := filepath.Join(dir, "retry.mkv")
+	doneCh := make(chan model.DownloadTask, 1)
+	mgr := NewManager(nil, func(ctx context.Context, task model.DownloadTask) (ResolvedTarget, error) {
+		return ResolvedTarget{
+			Source:      model.MediaSource{ID: "src-1", Type: model.SourceEmby},
+			StreamURL:   srv.URL + "/retry.mkv",
+			CanDownload: true,
+		}, nil
+	}, nil, func(task model.DownloadTask) {
+		doneCh <- task
+	})
+	defer mgr.Shutdown()
+
+	if _, err := mgr.Enqueue(model.DownloadTask{
+		ID:       "dl-retry-1",
+		SavePath: savePath,
+		TempPath: savePath + ".anikino.part",
+	}); err != nil {
+		t.Fatalf("Enqueue 失败: %v", err)
+	}
+
+	select {
+	case finished := <-doneCh:
+		if finished.Status != model.DownloadStatusCompleted {
+			t.Fatalf("期望重试后下载成功，实际: %s (%s)", finished.Status, finished.ErrorMsg)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("等待自动重试完成超时")
+	}
+
+	// 验证磁盘空间接口可执行且返回大于 0
+	if free, err := AvailableDiskBytes(dir); err != nil || free == 0 {
+		t.Fatalf("AvailableDiskBytes 异常: free=%d err=%v", free, err)
+	}
+
+	// 文件存在时 FileMissing 应为 false
+	list1 := mgr.List()
+	if len(list1) != 1 || list1[0].FileMissing {
+		t.Fatalf("文件存在时 FileMissing 应为 false: %+v", list1)
+	}
+	// 外部删除文件后，List() 应自动标出 FileMissing=true
+	_ = os.Remove(savePath)
+	list2 := mgr.List()
+	if len(list2) != 1 || !list2[0].FileMissing {
+		t.Fatalf("外部移除文件后 FileMissing 应为 true: %+v", list2)
+	}
+}

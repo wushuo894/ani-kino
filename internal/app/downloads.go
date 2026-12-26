@@ -204,6 +204,8 @@ func (a *App) EnqueueDownloads(reqs []model.DownloadEnqueueItem) ([]model.Downlo
 	defer cancel()
 
 	created := make([]model.DownloadTask, 0, len(reqs))
+	pendingTasks := make([]model.DownloadTask, 0, len(reqs))
+	var estimatedBytes int64
 	for _, req := range reqs {
 		sid := strings.TrimSpace(req.SourceID)
 		itemID := strings.TrimSpace(req.ItemID)
@@ -288,7 +290,10 @@ func (a *App) EnqueueDownloads(reqs []model.DownloadEnqueueItem) ([]model.Downlo
 			return created, err
 		}
 
-		task := model.DownloadTask{
+		if ep.FileSize > 0 {
+			estimatedBytes += ep.FileSize
+		}
+		pendingTasks = append(pendingTasks, model.DownloadTask{
 			ID:              newID(),
 			SourceID:        src.ID,
 			SourceName:      src.Name,
@@ -309,7 +314,28 @@ func (a *App) EnqueueDownloads(reqs []model.DownloadEnqueueItem) ([]model.Downlo
 			SavePath:        savePath,
 			TempPath:        savePath + ".anikino.part",
 			TotalBytes:      ep.FileSize,
+		})
+	}
+
+	// 入队前预检下载目录所在分区剩余磁盘空间（预留 512 MB 安全缓冲）
+	if estimatedBytes > 0 {
+		rootDir := strings.TrimSpace(cfg.DownloadDir)
+		if rootDir == "" {
+			rootDir = downloader.DefaultDownloadDir()
 		}
+		if freeBytes, err := downloader.AvailableDiskBytes(rootDir); err == nil {
+			const safetyMargin uint64 = 512 * 1024 * 1024
+			if uint64(estimatedBytes)+safetyMargin > freeBytes {
+				return created, fmt.Errorf(
+					"下载目录剩余磁盘空间不足：预计需要 %.1f GB，当前仅剩 %.1f GB",
+					float64(estimatedBytes)/(1024*1024*1024),
+					float64(freeBytes)/(1024*1024*1024),
+				)
+			}
+		}
+	}
+
+	for _, task := range pendingTasks {
 		enqueued, err := a.downloader.Enqueue(task)
 		if err != nil {
 			return created, err

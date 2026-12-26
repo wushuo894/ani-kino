@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { NIcon, NModal, useMessage } from 'naive-ui'
 import {
   CheckmarkCircleOutline,
@@ -69,6 +69,16 @@ const message = useMessage()
 const activeTab = ref<'active' | 'completed'>('active')
 const expandedGroups = ref<Record<string, boolean>>({})
 const selectedSeasonByGroup = ref<Record<string, number>>({})
+
+watch(
+  () => props.show,
+  (vis) => {
+    if (vis) {
+      // 打开下载管理弹窗时刷新一次，实时同步本地文件是否存在
+      emit('refresh')
+    }
+  },
+)
 
 function seriesGroupKey(t: DownloadTask): string {
   return `${t.sourceId || ''}:${t.itemId || t.title}`
@@ -413,7 +423,7 @@ function progressPct(t: DownloadTask): number {
 function statusText(t: DownloadTask): string {
   switch (t.status) {
     case 'downloading':
-      return formatSpeed(t.speedBps)
+      return t.errorMsg || formatSpeed(t.speedBps)
     case 'queued':
       return '排队中'
     case 'paused':
@@ -797,7 +807,8 @@ async function confirmClearCompleted() {
                               {{ t.videoRange === 'DV' ? '杜比视界' : t.videoRange }}
                             </span>
                           </div>
-                          <span v-if="t.status === 'completed'" class="dl-done-label">已完成</span>
+                          <span v-if="t.status === 'completed' && t.fileMissing" class="dl-missing-label">文件已移除</span>
+                          <span v-else-if="t.status === 'completed'" class="dl-done-label">已完成</span>
                           <span v-else class="dl-pct-text">{{ progressPct(t) }}%</span>
                         </div>
 
@@ -832,6 +843,7 @@ async function confirmClearCompleted() {
                       <div class="dl-row-actions">
                         <template v-if="t.status === 'completed'">
                           <button
+                            v-if="!t.fileMissing"
                             type="button"
                             class="dl-play-btn is-sm"
                             title="直接播放"
@@ -841,6 +853,7 @@ async function confirmClearCompleted() {
                             <span>播放</span>
                           </button>
                           <button
+                            v-if="!t.fileMissing"
                             type="button"
                             class="dl-ghost-btn is-sm"
                             title="在文件夹中显示"
@@ -932,6 +945,7 @@ async function confirmClearCompleted() {
                       >
                         {{ entry.task.videoRange === 'DV' ? '杜比视界' : entry.task.videoRange }}
                       </span>
+                      <span v-if="entry.task.fileMissing" class="dl-tag is-missing">文件已移除</span>
                     </div>
                   </div>
 
@@ -944,6 +958,7 @@ async function confirmClearCompleted() {
 
                 <div class="dl-row-actions">
                   <button
+                    v-if="!entry.task.fileMissing"
                     type="button"
                     class="dl-play-btn"
                     title="直接播放"
@@ -953,6 +968,7 @@ async function confirmClearCompleted() {
                     <span>播放</span>
                   </button>
                   <button
+                    v-if="!entry.task.fileMissing"
                     type="button"
                     class="dl-ghost-btn"
                     title="在文件夹中显示"
@@ -1073,6 +1089,7 @@ async function confirmClearCompleted() {
                             >
                               {{ t.videoRange === 'DV' ? '杜比视界' : t.videoRange }}
                             </span>
+                            <span v-if="t.fileMissing" class="dl-tag is-missing">文件已移除</span>
                           </div>
                         </div>
 
@@ -1084,6 +1101,7 @@ async function confirmClearCompleted() {
 
                       <div class="dl-row-actions">
                         <button
+                          v-if="!t.fileMissing"
                           type="button"
                           class="dl-play-btn is-sm"
                           title="直接播放"
@@ -1093,6 +1111,7 @@ async function confirmClearCompleted() {
                           <span>播放</span>
                         </button>
                         <button
+                          v-if="!t.fileMissing"
                           type="button"
                           class="dl-ghost-btn is-sm"
                           title="在文件夹中显示"
@@ -1881,6 +1900,23 @@ async function confirmClearCompleted() {
 
 :global(:root[data-appearance="dark"]) .dl-done-label {
   color: #34d399;
+}
+
+.dl-missing-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-muted);
+  flex-shrink: 0;
+}
+
+.dl-tag.is-missing {
+  color: #b45309;
+  background: rgba(245, 158, 11, 0.14);
+}
+
+:global(:root[data-appearance="dark"]) .dl-tag.is-missing {
+  color: #fbbf24;
+  background: rgba(245, 158, 11, 0.16);
 }
 
 .dl-ep-body {

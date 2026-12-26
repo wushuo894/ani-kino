@@ -384,6 +384,8 @@ export interface DownloadTask {
   /** queued | downloading | paused | completed | failed | cancelled */
   status: string;
   errorMsg?: string;
+  /** 本地已下载文件是否已被外部删除或移动 */
+  fileMissing?: boolean;
   createdAt: number;
   updatedAt: number;
 }

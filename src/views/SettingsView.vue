@@ -32,6 +32,7 @@ import {
   HardwareChipOutline,
   InformationCircleOutline,
   LibraryOutline,
+  CloseOutline,
   LockClosedOutline,
   LockOpenOutline,
   MoonOutline,
@@ -2715,64 +2716,111 @@ onBeforeUnmount(() => {
       @synced="handleWebDAVSynced"
     />
 
-    <!-- 隐私锁密码设置 / 修改 / 移除弹窗（固定 4 位数字密码格） -->
-    <NModal
-      v-model:show="showPrivacyPinModal"
-      preset="card"
-      :bordered="false"
-      style="width: 390px; max-width: 92vw"
-      :title="
-        privacyPinMode === 'set'
-          ? '设置 4 位数字隐私锁密码'
-          : privacyPinMode === 'change'
-            ? '修改隐私锁密码'
-            : '移除隐私锁密码'
-      "
-    >
-      <div style="display: flex; flex-direction: column; gap: 16px; align-items: center; padding: 4px 0">
-        <div v-if="privacyPinMode !== 'set'" style="width: 100%; text-align: center">
-          <div style="font-size: 12.5px; margin-bottom: 10px; opacity: 0.78">当前 4 位数字密码</div>
-          <PinCodeInput
-            ref="privacyOldPinRef"
-            v-model="privacyOldPin"
-            @complete="handleOldPinComplete"
-          />
-        </div>
-        <template v-if="privacyPinMode !== 'remove'">
-          <div style="width: 100%; text-align: center">
-            <div style="font-size: 12.5px; margin-bottom: 10px; opacity: 0.78">新密码（4 位数字）</div>
-            <PinCodeInput
-              ref="privacyNewPinRef"
-              v-model="privacyNewPin"
-              @complete="handleNewPinComplete"
-            />
+    <!-- 隐私锁密码设置 / 修改 / 移除弹窗（统一无预设毛玻璃风格 + 固定 4 位数字密码格） -->
+    <Teleport to="body">
+      <Transition name="pin-modal-fade">
+        <div
+          v-if="showPrivacyPinModal"
+          class="pin-modal-mask"
+          @mousedown.self="showPrivacyPinModal = false"
+        >
+          <div class="pin-modal-card" role="dialog" aria-modal="true">
+            <button
+              type="button"
+              class="pin-modal-close"
+              aria-label="关闭"
+              @click="showPrivacyPinModal = false"
+            >
+              <NIcon :size="15"><CloseOutline /></NIcon>
+            </button>
+
+            <div class="pin-modal-emblem" :class="{ 'is-danger': privacyPinMode === 'remove' }">
+              <div class="pin-modal-emblem-ring" />
+              <div class="pin-modal-emblem-core">
+                <NIcon :size="22"><LockClosedOutline /></NIcon>
+              </div>
+            </div>
+
+            <h3 class="pin-modal-title">
+              {{
+                privacyPinMode === 'set'
+                  ? '设置隐私锁密码'
+                  : privacyPinMode === 'change'
+                    ? '修改隐私锁密码'
+                    : '移除隐私锁密码'
+              }}
+            </h3>
+            <p class="pin-modal-sub">
+              {{
+                privacyPinMode === 'set'
+                  ? '请设置 4 位纯数字密码，重启应用后将自动重新锁定'
+                  : privacyPinMode === 'change'
+                    ? '输入满 4 位自动跳转下一行，确认后立即生效'
+                    : '输入当前 4 位数字密码以关闭隐私锁密码保护'
+              }}
+            </p>
+
+            <div class="pin-modal-fields">
+              <div v-if="privacyPinMode !== 'set'" class="pin-modal-field">
+                <div class="pin-modal-label">当前 4 位数字密码</div>
+                <PinCodeInput
+                  ref="privacyOldPinRef"
+                  v-model="privacyOldPin"
+                  :disabled="privacyPinSaving"
+                  @complete="handleOldPinComplete"
+                />
+              </div>
+              <template v-if="privacyPinMode !== 'remove'">
+                <div class="pin-modal-field">
+                  <div class="pin-modal-label">新密码（4 位数字）</div>
+                  <PinCodeInput
+                    ref="privacyNewPinRef"
+                    v-model="privacyNewPin"
+                    :disabled="privacyPinSaving"
+                    @complete="handleNewPinComplete"
+                  />
+                </div>
+                <div class="pin-modal-field">
+                  <div class="pin-modal-label">确认新密码</div>
+                  <PinCodeInput
+                    ref="privacyConfirmPinRef"
+                    v-model="privacyConfirmPin"
+                    :disabled="privacyPinSaving"
+                    @complete="submitPrivacyPinModal"
+                  />
+                </div>
+              </template>
+              <p v-if="privacyPinError" class="pin-modal-err">{{ privacyPinError }}</p>
+            </div>
+
+            <div class="pin-modal-actions">
+              <button
+                type="button"
+                class="pin-modal-btn ghost"
+                @click="showPrivacyPinModal = false"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                class="pin-modal-btn"
+                :class="privacyPinMode === 'remove' ? 'danger' : 'primary'"
+                :disabled="privacyPinSaving"
+                @click="submitPrivacyPinModal"
+              >
+                {{
+                  privacyPinSaving
+                    ? '处理中...'
+                    : privacyPinMode === 'remove'
+                      ? '确认移除'
+                      : '保存密码'
+                }}
+              </button>
+            </div>
           </div>
-          <div style="width: 100%; text-align: center">
-            <div style="font-size: 12.5px; margin-bottom: 10px; opacity: 0.78">确认新密码</div>
-            <PinCodeInput
-              ref="privacyConfirmPinRef"
-              v-model="privacyConfirmPin"
-              @complete="submitPrivacyPinModal"
-            />
-          </div>
-        </template>
-        <p v-if="privacyPinError" style="margin: 0; font-size: 12px; color: #f87171">
-          {{ privacyPinError }}
-        </p>
-      </div>
-      <template #footer>
-        <div style="display: flex; justify-content: flex-end; gap: 10px">
-          <NButton @click="showPrivacyPinModal = false">取消</NButton>
-          <NButton
-            :type="privacyPinMode === 'remove' ? 'error' : 'primary'"
-            :loading="privacyPinSaving"
-            @click="submitPrivacyPinModal"
-          >
-            {{ privacyPinMode === 'remove' ? '确认移除' : '保存密码' }}
-          </NButton>
         </div>
-      </template>
-    </NModal>
+      </Transition>
+    </Teleport>
   </div>
 </template>
 
@@ -3866,5 +3914,261 @@ onBeforeUnmount(() => {
   background: var(--bg-nav-hover);
   min-width: 44px;
   text-align: center;
+}
+
+/* 隐私锁密码设置/修改/移除统一毛玻璃弹窗（无窗口高光，深浅色自适应） */
+.pin-modal-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 3300;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(15, 23, 42, 0.34);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+
+:global(:root[data-appearance="dark"]) .pin-modal-mask {
+  background: rgba(5, 8, 16, 0.62);
+}
+
+.pin-modal-card {
+  position: relative;
+  width: 380px;
+  max-width: 92vw;
+  padding: 28px 26px 24px;
+  border-radius: 24px;
+  text-align: center;
+  color: var(--ink-primary);
+  background: var(--bg-modal-surface, rgba(255, 255, 255, 0.92));
+  border: 1px solid var(--border-subtle, rgba(15, 23, 42, 0.08));
+  backdrop-filter: blur(30px) saturate(180%);
+  -webkit-backdrop-filter: blur(30px) saturate(180%);
+  box-shadow:
+    0 24px 64px rgba(15, 23, 42, 0.16),
+    0 4px 16px rgba(15, 23, 42, 0.06);
+}
+
+:global(:root[data-appearance="dark"]) .pin-modal-card {
+  border-color: rgba(255, 255, 255, 0.08);
+  box-shadow:
+    0 32px 80px rgba(0, 0, 0, 0.52),
+    0 2px 10px rgba(0, 0, 0, 0.22);
+}
+
+.pin-modal-close {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  border: none;
+  background: rgba(15, 23, 42, 0.05);
+  color: var(--ink-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 0.16s ease, color 0.16s ease;
+}
+
+.pin-modal-close:hover {
+  background: rgba(15, 23, 42, 0.1);
+  color: var(--ink-primary);
+}
+
+:global(:root[data-appearance="dark"]) .pin-modal-close {
+  background: rgba(148, 163, 184, 0.08);
+}
+
+:global(:root[data-appearance="dark"]) .pin-modal-close:hover {
+  background: rgba(148, 163, 184, 0.18);
+}
+
+.pin-modal-emblem {
+  position: relative;
+  width: 58px;
+  height: 58px;
+  margin: 0 auto 14px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.pin-modal-emblem-ring {
+  position: absolute;
+  inset: 0;
+  border-radius: 999px;
+  border: 1px solid var(--accent-border, rgba(79, 70, 229, 0.28));
+  background: radial-gradient(circle at 50% 35%, var(--accent-soft, rgba(79, 70, 229, 0.14)), transparent 72%);
+}
+
+.pin-modal-emblem-core {
+  position: relative;
+  width: 44px;
+  height: 44px;
+  border-radius: 999px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--accent, #4f46e5);
+  background: linear-gradient(
+    145deg,
+    color-mix(in srgb, var(--accent) 18%, #ffffff),
+    color-mix(in srgb, var(--accent) 8%, #ffffff)
+  );
+  box-shadow: 0 6px 16px rgba(79, 70, 229, 0.14);
+}
+
+:global(:root[data-appearance="dark"]) .pin-modal-emblem-core {
+  color: var(--accent, #a5b4fc);
+  background: linear-gradient(145deg, var(--accent-soft, rgba(129, 140, 248, 0.28)), rgba(99, 102, 241, 0.08));
+}
+
+.pin-modal-emblem.is-danger .pin-modal-emblem-ring {
+  border-color: rgba(239, 68, 68, 0.3);
+  background: radial-gradient(circle at 50% 35%, rgba(239, 68, 68, 0.14), transparent 72%);
+}
+
+.pin-modal-emblem.is-danger .pin-modal-emblem-core {
+  color: #ef4444;
+  background: rgba(239, 68, 68, 0.12);
+  box-shadow: 0 6px 16px rgba(239, 68, 68, 0.14);
+}
+
+.pin-modal-title {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  color: var(--ink-primary);
+}
+
+.pin-modal-sub {
+  margin: 7px 0 20px;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--ink-muted);
+}
+
+.pin-modal-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  align-items: center;
+}
+
+.pin-modal-field {
+  width: 100%;
+  text-align: center;
+}
+
+.pin-modal-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-secondary);
+  margin-bottom: 8px;
+}
+
+.pin-modal-err {
+  margin: 2px 0 0;
+  font-size: 12px;
+  font-weight: 500;
+  color: #ef4444;
+}
+
+:global(:root[data-appearance="dark"]) .pin-modal-err {
+  color: #f87171;
+}
+
+.pin-modal-actions {
+  margin-top: 22px;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.pin-modal-btn {
+  height: 38px;
+  border-radius: 11px;
+  border: none;
+  font-size: 13px;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+  transition: background-color 0.16s ease, filter 0.16s ease, transform 0.14s ease;
+}
+
+.pin-modal-btn:active {
+  transform: scale(0.975);
+}
+
+.pin-modal-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.pin-modal-btn.ghost {
+  background: rgba(15, 23, 42, 0.055);
+  color: var(--ink-secondary);
+  border: 1px solid var(--border-subtle);
+}
+
+.pin-modal-btn.ghost:hover {
+  background: rgba(15, 23, 42, 0.1);
+  color: var(--ink-primary);
+}
+
+:global(:root[data-appearance="dark"]) .pin-modal-btn.ghost {
+  background: rgba(148, 163, 184, 0.12);
+  border-color: rgba(148, 163, 184, 0.1);
+}
+
+:global(:root[data-appearance="dark"]) .pin-modal-btn.ghost:hover {
+  background: rgba(148, 163, 184, 0.2);
+}
+
+.pin-modal-btn.primary {
+  background: linear-gradient(135deg, var(--accent, #4f46e5), #6366f1);
+  color: #ffffff;
+  box-shadow: 0 6px 16px rgba(79, 70, 229, 0.26);
+}
+
+.pin-modal-btn.primary:hover {
+  filter: brightness(1.06);
+}
+
+.pin-modal-btn.danger {
+  background: linear-gradient(135deg, #ef4444, #dc2626);
+  color: #ffffff;
+  box-shadow: 0 6px 16px rgba(239, 68, 68, 0.28);
+}
+
+.pin-modal-btn.danger:hover {
+  filter: brightness(1.06);
+}
+
+.pin-modal-fade-enter-active,
+.pin-modal-fade-leave-active {
+  transition: opacity 0.18s ease;
+}
+
+.pin-modal-fade-enter-active .pin-modal-card,
+.pin-modal-fade-leave-active .pin-modal-card {
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease;
+}
+
+.pin-modal-fade-enter-from,
+.pin-modal-fade-leave-to {
+  opacity: 0;
+}
+
+.pin-modal-fade-enter-from .pin-modal-card,
+.pin-modal-fade-leave-to .pin-modal-card {
+  opacity: 0;
+  transform: scale(0.95) translateY(8px);
 }
 </style>

@@ -66,7 +66,22 @@ type Manager struct {
 	closed        bool
 }
 
-// NewManager 初始化下载管理器，加载历史持久化任务并将上次未完成的任务自动置为已暂停。
+const (
+	// resumeSafeBackoffBytes 断点续传时向前安全回退的字节数（64 KB），
+	// 用于覆盖异常断电或强杀时文件末尾可能残留的未刷盘脏页。
+	resumeSafeBackoffBytes int64 = 64 * 1024
+	// progressPersistInterval 下载过程中定期将进度写入 SQLite 的节流间隔。
+	progressPersistInterval = 3 * time.Second
+)
+
+// retryBackoffDelays 定义网络瞬断时的指数退避自动重试间隔（3s -> 10s -> 30s），可在测试中覆盖。
+var retryBackoffDelays = []time.Duration{
+	3 * time.Second,
+	10 * time.Second,
+	30 * time.Second,
+}
+
+// NewManager 初始化下载管理器，加载历史持久化任务并将上次未完成的任务自动置为已暂停，同时按本地 .part 文件真实大小校准进度。
 func NewManager(st TaskStore, resolver ResolverFunc, onProgress ProgressCallback, onComplete CompleteCallback) *Manager {
 	m := &Manager{
 		store:         st,
@@ -82,6 +97,22 @@ func NewManager(st TaskStore, resolver ResolverFunc, onProgress ProgressCallback
 		if list, err := st.ListDownloadTasks(); err == nil {
 			for i := range list {
 				t := list[i]
+				if t.Status != model.DownloadStatusCompleted {
+					tp := t.TempPath
+					if tp == "" && t.SavePath != "" {
+						tp = t.SavePath + ".anikino.part"
+					}
+					if tp != "" {
+						var diskSize int64
+						if info, statErr := os.Stat(tp); statErr == nil && !info.IsDir() {
+							diskSize = info.Size()
+						}
+						if diskSize != t.DownloadedBytes {
+							t.DownloadedBytes = diskSize
+							_ = st.UpsertDownloadTask(t)
+						}
+					}
+				}
 				m.tasks[t.ID] = &t
 			}
 		}
@@ -140,17 +171,26 @@ func (m *Manager) ActiveCount() int {
 // List 返回全部任务快照（按创建时间倒序）。
 func (m *Manager) List() []model.DownloadTask {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	out := make([]model.DownloadTask, 0, len(m.tasks))
 	for _, t := range m.tasks {
 		cp := *t
 		out = append(out, cp)
 	}
+	m.mu.Unlock()
+
 	// 按创建时间倒序排列
 	for i := 0; i < len(out); i++ {
 		for j := i + 1; j < len(out); j++ {
 			if out[j].CreatedAt > out[i].CreatedAt {
 				out[i], out[j] = out[j], out[i]
+			}
+		}
+	}
+	// 轻量检测已完成任务的本地文件是否仍存在（锁外执行避免阻塞调度）
+	for i := range out {
+		if out[i].Status == model.DownloadStatusCompleted && out[i].SavePath != "" {
+			if info, err := os.Stat(out[i].SavePath); err != nil || info.IsDir() {
+				out[i].FileMissing = true
 			}
 		}
 	}
@@ -564,7 +604,46 @@ func (m *Manager) runTask(ctx context.Context, entry *runningEntry, snap model.D
 		m.schedule()
 	}()
 
-	err := m.downloadOne(ctx, snap)
+	var err error
+	maxRetries := len(retryBackoffDelays)
+	for attempt := 0; ; attempt++ {
+		err = m.downloadOne(ctx, snap)
+		if err == nil || ctx.Err() != nil || !isRetryableDownloadError(err) || attempt >= maxRetries {
+			break
+		}
+		wait := retryBackoffDelays[attempt]
+		m.mu.Lock()
+		if t, ok := m.tasks[snap.ID]; ok {
+			t.SpeedBps = 0
+			t.ErrorMsg = fmt.Sprintf("网络波动，%d 秒后自动重试 (%d/%d)...", max(1, int(wait.Seconds())), attempt+1, maxRetries)
+			t.UpdatedAt = time.Now().UnixMilli()
+			ev := m.buildSummaryLocked(t)
+			m.mu.Unlock()
+			m.emit(ev)
+		} else {
+			m.mu.Unlock()
+			return
+		}
+
+		select {
+		case <-ctx.Done():
+			err = ctx.Err()
+		case <-time.After(wait):
+			m.mu.Lock()
+			if t, ok := m.tasks[snap.ID]; ok {
+				t.ErrorMsg = ""
+				t.UpdatedAt = time.Now().UnixMilli()
+				ev := m.buildSummaryLocked(t)
+				m.mu.Unlock()
+				m.emit(ev)
+			} else {
+				m.mu.Unlock()
+				return
+			}
+			continue
+		}
+		break
+	}
 
 	m.mu.Lock()
 	t, exists := m.tasks[snap.ID]
@@ -636,6 +715,13 @@ func (m *Manager) downloadOne(ctx context.Context, snap model.DownloadTask) erro
 	var offset int64
 	if st, err := os.Stat(tempPath); err == nil && !st.IsDir() {
 		offset = st.Size()
+		// 续传且已有数据大于 64 KB 时向前安全回退截断 64 KB，避免断电末尾半写脏块导致视频损坏
+		if offset > resumeSafeBackoffBytes {
+			safeOffset := offset - resumeSafeBackoffBytes
+			if truncErr := os.Truncate(tempPath, safeOffset); truncErr == nil {
+				offset = safeOffset
+			}
+		}
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.StreamURL, nil)
@@ -718,6 +804,7 @@ func (m *Manager) downloadOne(ctx context.Context, snap model.DownloadTask) erro
 
 	buf := make([]byte, 128*1024)
 	lastTick := time.Now()
+	lastPersist := time.Now()
 	lastBytes := downloaded
 	windowStart := time.Now()
 	var windowBytes int64
@@ -726,6 +813,7 @@ func (m *Manager) downloadOne(ctx context.Context, snap model.DownloadTask) erro
 		n, readErr := resp.Body.Read(buf)
 		if n > 0 {
 			if _, wErr := f.Write(buf[:n]); wErr != nil {
+				_ = f.Sync()
 				_ = f.Close()
 				return fmt.Errorf("写入本地文件失败：%w", wErr)
 			}
@@ -740,7 +828,9 @@ func (m *Manager) downloadOne(ctx context.Context, snap model.DownloadTask) erro
 				if expected > elapsed {
 					select {
 					case <-ctx.Done():
+						_ = f.Sync()
 						_ = f.Close()
+						m.updateProgress(snap.ID, downloaded, totalBytes, 0, true)
 						return ctx.Err()
 					case <-time.After(expected - elapsed):
 					}
@@ -756,14 +846,20 @@ func (m *Manager) downloadOne(ctx context.Context, snap model.DownloadTask) erro
 				speed := int64(float64(downloaded-lastBytes) / dt.Seconds())
 				lastTick = now
 				lastBytes = downloaded
-				m.updateProgress(snap.ID, downloaded, totalBytes, speed, false)
+				shouldPersist := now.Sub(lastPersist) >= progressPersistInterval
+				if shouldPersist {
+					lastPersist = now
+				}
+				m.updateProgress(snap.ID, downloaded, totalBytes, speed, shouldPersist)
 			}
 		}
 		if readErr != nil {
 			if errors.Is(readErr, io.EOF) {
 				break
 			}
+			_ = f.Sync()
 			_ = f.Close()
+			m.updateProgress(snap.ID, downloaded, totalBytes, 0, true)
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
@@ -771,6 +867,10 @@ func (m *Manager) downloadOne(ctx context.Context, snap model.DownloadTask) erro
 		}
 	}
 
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return fmt.Errorf("同步文件落盘失败：%w", err)
+	}
 	if err := f.Close(); err != nil {
 		return fmt.Errorf("保存文件失败：%w", err)
 	}
@@ -793,6 +893,38 @@ func (m *Manager) downloadOne(ctx context.Context, snap model.DownloadTask) erro
 	return nil
 }
 
+// isRetryableDownloadError 判断下载错误是否属于可自动重试的网络/瞬时服务端波动。
+func isRetryableDownloadError(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return false
+	}
+	msg := err.Error()
+	// 明确不可重试的业务/本地错误
+	for _, fatal := range []string{
+		"服务端未开启允许下载权限",
+		"该播放源已隐藏",
+		"未找到对应的",
+		"无法解析有效",
+		"创建下载目录失败",
+		"打开临时文件失败",
+		"写入本地文件失败",
+		"同步文件落盘失败",
+		"保存文件失败",
+		"移动成品文件失败",
+		"磁盘空间不足",
+	} {
+		if strings.Contains(msg, fatal) {
+			return false
+		}
+	}
+	// HTTP 4xx 客户端错误（除 429 限流外）不重试
+	if strings.Contains(msg, "HTTP 4") && !strings.Contains(msg, "HTTP 429") {
+		return false
+	}
+	return true
+}
+
+// isRetryablePlaceholder 保留边界
 func (m *Manager) perTaskSpeedLimitBps() int64 {
 	m.mu.Lock()
 	defer m.mu.Unlock()

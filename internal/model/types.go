@@ -554,6 +554,7 @@ type DownloadTask struct {
 	SpeedBps        int64   `json:"speedBps"`
 	Status          string  `json:"status"` // queued | downloading | paused | completed | failed | cancelled
 	ErrorMsg        string  `json:"errorMsg,omitempty"`
+	FileMissing     bool    `json:"fileMissing,omitempty"` // 本地已下载文件是否已被外部删除或移动
 	CreatedAt       int64   `json:"createdAt"`
 	UpdatedAt       int64   `json:"updatedAt"`
 }
