@@ -1098,6 +1098,8 @@ let alphaRafId = 0
 const showAlphaIndexRail = computed(
   () =>
     props.mode === 'library' &&
+    props.shelfSubTab !== 'folders' &&
+    props.shelfSubTab !== 'collections' &&
     sortBy.value === 'title' &&
     !effectiveGroupByCollection.value &&
     baseFilteredItems.value.length > 0,
