@@ -227,8 +227,11 @@ func (s *Server) handleSeekThumb(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
 	defer cancel()
 	tmpPath := fmt.Sprintf("%s.%d.tmp.jpg", outPath, time.Now().UnixNano())
-	cmd := exec.CommandContext(ctx, s.ffmpegPath,
-		"-hide_banner", "-loglevel", "error", "-y",
+	args := []string{"-hide_banner", "-loglevel", "error", "-y"}
+	if strings.HasPrefix(target, "http://") || strings.HasPrefix(target, "https://") {
+		args = append(args, "-user_agent", model.UserAgent())
+	}
+	args = append(args,
 		"-ss", strconv.Itoa(sec),
 		"-i", target,
 		"-frames:v", "1",
@@ -236,6 +239,7 @@ func (s *Server) handleSeekThumb(w http.ResponseWriter, r *http.Request) {
 		"-q:v", "5",
 		tmpPath,
 	)
+	cmd := exec.CommandContext(ctx, s.ffmpegPath, args...)
 	hideCommandWindow(cmd)
 	if runErr := cmd.Run(); runErr != nil {
 		_ = os.Remove(tmpPath)

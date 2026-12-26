@@ -244,6 +244,7 @@ func loadArtworkBytes(src string) []byte {
 	if err != nil {
 		return nil
 	}
+	req.Header.Set("User-Agent", model.UserAgent())
 	client := &http.Client{Timeout: 5 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
