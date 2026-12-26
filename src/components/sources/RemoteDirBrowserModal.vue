@@ -177,7 +177,7 @@ function handleAddManualRemoteDir() {
   display: flex;
   flex-direction: column;
   border-radius: 18px;
-  background: color-mix(in srgb, var(--bg-surface-strong) 92%, transparent);
+  background: var(--bg-modal-surface, color-mix(in srgb, var(--bg-surface-strong) 92%, transparent));
   backdrop-filter: blur(28px) saturate(165%);
   -webkit-backdrop-filter: blur(28px) saturate(165%);
   border: 1px solid var(--border-strong);

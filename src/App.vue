@@ -1459,7 +1459,6 @@ onBeforeUnmount(() => {
 
 .app-shell.win10-rounded {
   border-radius: 10px;
-  clip-path: inset(0 round 10px);
 }
 
 .app-shell.win10-rounded.is-light:not(.player-mode) {
