@@ -105,6 +105,10 @@ type App struct {
 	scanEmitAt   map[string]time.Time
 	countMu      sync.RWMutex
 	remoteCounts map[string]int
+
+	npMu         sync.Mutex
+	npMeta       nowPlayingMeta
+	npLastSyncAt time.Time
 }
 
 // SetMainWindow 注入主窗口实例，供单窗口同进程 libmpv 视频层嵌入，并监听全屏状态避免轮询抢占主线程。
@@ -211,6 +215,7 @@ func newApp() (*App, error) {
 // Shutdown 释放流服务、播放器与数据库连接。
 func (a *App) Shutdown() {
 	a.syncTray(false)
+	a.clearNowPlaying()
 	if a.player != nil {
 		if err := a.player.Stop(); err != nil {
 			log.Printf("[AniKino] 停止播放失败：%v", err)
@@ -2915,6 +2920,7 @@ func (a *App) playEpisode(seq uint64, sourceID, itemID, episodeID, presetID stri
 
 	allEpisodes := detail.Episodes
 	curEpIndex := findEpisodeIndexInSlice(allEpisodes, ep.ID)
+	prevAutoEp := findPrevEpisodeInSlice(allEpisodes, ep.ID)
 	nextAutoEp := findNextEpisodeInSlice(allEpisodes, ep.ID)
 
 	// 再次确认未被更新的切集请求抢占，避免过时请求覆盖当前播放
@@ -2930,6 +2936,7 @@ func (a *App) playEpisode(seq uint64, sourceID, itemID, episodeID, presetID stri
 	var lastSavedAt time.Time
 	var lastSavedPos float64
 	onProgress := func(posSec, durSec float64) {
+		a.syncNowPlayingState(false)
 		if posSec < 5 {
 			return
 		}
@@ -3021,6 +3028,23 @@ func (a *App) playEpisode(seq uint64, sourceID, itemID, episodeID, presetID stri
 				}()
 			}
 
+			// 同步 macOS 系统媒体中心（灵动岛 / 控制中心 / 媒体键）
+			npTitle, npArtist, npAlbum := formatNowPlayingEpisode(item, *ep)
+			artURL := item.PosterURL
+			if artURL == "" {
+				artURL = ep.ThumbURL
+			}
+			if artURL == "" {
+				artURL = item.BackdropURL
+			}
+			prevID, nextID := "", ""
+			if prevAutoEp != nil {
+				prevID = prevAutoEp.ID
+			}
+			if nextAutoEp != nil {
+				nextID = nextAutoEp.ID
+			}
+			a.setNowPlayingMeta(npTitle, npArtist, npAlbum, artURL, item.SourceID, item.ID, prevID, nextID, presetID)
 		},
 		Title:            title,
 		SourceID:         item.SourceID,
@@ -3085,6 +3109,8 @@ func (a *App) playEpisode(seq uint64, sourceID, itemID, episodeID, presetID stri
 						log.Printf("[AniKino][Player] 自动连播下一集失败：%v", err)
 					}
 				}(nextAutoEp.ID)
+			} else if a.player.IsCurrent(seq) {
+				a.clearNowPlaying()
 			}
 		},
 	})
@@ -3428,6 +3454,20 @@ func collectPlayableSubtitles(sourceType string, allEpisodes []model.EpisodeItem
 	return out
 }
 
+func findPrevEpisodeInSlice(eps []model.EpisodeItem, currentEpID string) *model.EpisodeItem {
+	for i, ep := range eps {
+		if ep.ID == currentEpID {
+			for j := i - 1; j >= 0; j-- {
+				if eps[j].Season != ep.Season || eps[j].Episode != ep.Episode {
+					return &eps[j]
+				}
+			}
+			break
+		}
+	}
+	return nil
+}
+
 func findNextEpisodeInSlice(eps []model.EpisodeItem, currentEpID string) *model.EpisodeItem {
 	for i, ep := range eps {
 		if ep.ID == currentEpID {
@@ -3444,6 +3484,7 @@ func findNextEpisodeInSlice(eps []model.EpisodeItem, currentEpID string) *model.
 
 // StopPlayback 停止当前播放并卸载主窗口底层视频层。
 func (a *App) StopPlayback() {
+	a.clearNowPlaying()
 	if err := a.player.Stop(); err != nil {
 		log.Printf("[AniKino] 停止播放失败：%v", err)
 	}
@@ -3459,7 +3500,14 @@ func (a *App) GetPlaybackState() model.PlayerPlaybackState {
 
 // PlayerTogglePause 切换播放 / 暂停。
 func (a *App) PlayerTogglePause() error {
-	return a.player.Command("cycle pause")
+	err := a.player.Command("cycle pause")
+	if err == nil {
+		go func() {
+			time.Sleep(80 * time.Millisecond)
+			a.syncNowPlayingState(true)
+		}()
+	}
+	return err
 }
 
 // PlayerSeek 跳转到指定绝对秒数。
@@ -3467,12 +3515,26 @@ func (a *App) PlayerSeek(sec float64) error {
 	if sec < 0 {
 		sec = 0
 	}
-	return a.player.SetProperty("time-pos", fmt.Sprintf("%.2f", sec))
+	err := a.player.SetProperty("time-pos", fmt.Sprintf("%.2f", sec))
+	if err == nil {
+		go func() {
+			time.Sleep(120 * time.Millisecond)
+			a.syncNowPlayingState(true)
+		}()
+	}
+	return err
 }
 
 // PlayerSeekRelative 相对当前进度快进或快退指定秒数。
 func (a *App) PlayerSeekRelative(delta float64) error {
-	return a.player.Command(fmt.Sprintf("seek %.2f relative", delta))
+	err := a.player.Command(fmt.Sprintf("seek %.2f relative", delta))
+	if err == nil {
+		go func() {
+			time.Sleep(120 * time.Millisecond)
+			a.syncNowPlayingState(true)
+		}()
+	}
+	return err
 }
 
 // PlayerSetVolume 设置音量（0 ~ 150），若开启记忆音量则自动保存。
@@ -3512,7 +3574,14 @@ func (a *App) PlayerSetSpeed(speed float64) error {
 	if speed <= 0 {
 		speed = 1.0
 	}
-	return a.player.SetProperty("speed", fmt.Sprintf("%.2f", speed))
+	err := a.player.SetProperty("speed", fmt.Sprintf("%.2f", speed))
+	if err == nil {
+		go func() {
+			time.Sleep(80 * time.Millisecond)
+			a.syncNowPlayingState(true)
+		}()
+	}
+	return err
 }
 
 // PlayerSetAudioTrack 切换指定音轨 ID。
@@ -4874,7 +4943,7 @@ func (a *App) PlayDirectURL(rawURL, title, subURL string, startSec float64, pres
 			a.curDmAPIEp = 0
 			a.curDmOffset = 0
 			a.dmMu.Unlock()
-
+			a.setNowPlayingMeta(title, "AniKino", "本地 / 直链播放", "", "", "", "", "", presetID)
 		},
 		Title:        title,
 		SourceID:     "direct",
@@ -4887,6 +4956,14 @@ func (a *App) PlayDirectURL(rawURL, title, subURL string, startSec float64, pres
 		PresetID:     presetID,
 		Settings:     cfg,
 		WindowHandle: a.mainWindowHandle(),
+		OnProgress: func(_, _ float64) {
+			a.syncNowPlayingState(false)
+		},
+		OnFinished: func(_, _ float64, _ bool) {
+			if a.player.IsCurrent(seq) {
+				a.clearNowPlaying()
+			}
+		},
 	})
 }
 

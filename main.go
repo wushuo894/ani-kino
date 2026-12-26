@@ -137,6 +137,7 @@ func main() {
 			_ = window.SetIcon(appIconPNG)
 		}
 		app.SetMainWindow(window)
+		app.initMacIsland()
 		if cfg, err := app.GetSettings(); err == nil && cfg.EnableTray {
 			app.syncTray(true)
 		}
