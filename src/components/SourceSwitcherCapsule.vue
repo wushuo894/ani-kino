@@ -60,6 +60,8 @@ function sourceBadgeMeta(type: string) {
       return { label: 'AR', typeName: 'ANI-RSS', color: '#6366f1' }
     case 'webdav':
       return { label: 'WD', typeName: 'WebDAV', color: '#0ea5e9' }
+    case 'openlist':
+      return { label: 'OL', typeName: 'OpenList', color: '#06b6d4' }
     case 'smb':
       return { label: 'SM', typeName: 'SMB', color: '#14b8a6' }
     case 'nfs':

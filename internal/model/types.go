@@ -4,6 +4,7 @@ package model
 const (
 	SourceLocal    = "local"
 	SourceWebDAV   = "webdav"
+	SourceOpenList = "openlist"
 	SourceSMB      = "smb"
 	SourceNFS      = "nfs"
 	SourceEmby     = "emby"

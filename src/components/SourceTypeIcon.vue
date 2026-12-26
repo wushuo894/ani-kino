@@ -19,6 +19,7 @@ const COLOR_MAP: Record<string, string> = {
   plex: '#e5a00d',
   anirss: '#6366f1',
   webdav: '#0ea5e9',
+  openlist: '#06b6d4',
   smb: '#14b8a6',
   nfs: '#f97316',
   local: '#38bdf8',
@@ -111,6 +112,29 @@ const iconPx = computed(() => Math.round(props.size * 0.56))
         d="M9.5 13.5h5M12 11v5"
         stroke="currentColor"
         stroke-width="1.8"
+        stroke-linecap="round"
+      />
+    </svg>
+
+    <!-- OpenList / AList：云盘聚合列表 -->
+    <svg v-else-if="type === 'openlist'" :width="iconPx" :height="iconPx" viewBox="0 0 24 24" fill="none">
+      <rect
+        x="3.5"
+        y="4.5"
+        width="17"
+        height="15"
+        rx="3.2"
+        fill="currentColor"
+        fill-opacity="0.18"
+        stroke="currentColor"
+        stroke-width="1.8"
+      />
+      <circle cx="8" cy="9.5" r="1.35" fill="currentColor" />
+      <circle cx="8" cy="14.5" r="1.35" fill="currentColor" />
+      <path
+        d="M11.5 9.5h5.2M11.5 14.5h5.2"
+        stroke="currentColor"
+        stroke-width="1.9"
         stroke-linecap="round"
       />
     </svg>

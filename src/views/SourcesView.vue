@@ -112,6 +112,7 @@ const sourceTypeCards: {
   { value: 'jellyfin', label: 'Jellyfin', badge: 'JF', color: '#aa5cc3', desc: '开源媒体库', group: 'server' },
   { value: 'plex', label: 'Plex', badge: 'PX', color: '#e5a00d', desc: 'Token 接入', group: 'server' },
   { value: 'anirss', label: 'ANI-RSS', badge: 'AR', color: '#6366f1', desc: 'API Key 接入', group: 'server' },
+  { value: 'openlist', label: 'OpenList', badge: 'OL', color: '#06b6d4', desc: '网盘聚合 / AList', group: 'storage' },
   { value: 'webdav', label: 'WebDAV', badge: 'WD', color: '#0ea5e9', desc: '网盘 / NAS', group: 'storage' },
   { value: 'smb', label: 'SMB', badge: 'SM', color: '#14b8a6', desc: '局域网共享', group: 'storage' },
   { value: 'nfs', label: 'NFS', badge: 'NF', color: '#f97316', desc: 'Linux / NAS', group: 'storage' },
@@ -131,7 +132,7 @@ function switchTypeGroup(group: SourceTypeGroup) {
 }
 
 function isRemoteFSType(t: string): boolean {
-  return t === 'webdav' || t === 'smb' || t === 'nfs'
+  return t === 'webdav' || t === 'openlist' || t === 'smb' || t === 'nfs'
 }
 
 function isIndexedSourceType(t: string): boolean {
@@ -198,7 +199,14 @@ function emptyForm(): MediaSource {
 const form = ref<MediaSource>(emptyForm())
 
 function supportsHTTPAdvancedOptions(type: string): boolean {
-  return type === 'emby' || type === 'jellyfin' || type === 'plex' || type === 'anirss' || type === 'webdav'
+  return (
+    type === 'emby' ||
+    type === 'jellyfin' ||
+    type === 'plex' ||
+    type === 'anirss' ||
+    type === 'webdav' ||
+    type === 'openlist'
+  )
 }
 
 async function refreshGlobalProxyInfo() {
@@ -271,8 +279,8 @@ function openEdit(src: MediaSource) {
 
 function selectSourceType(type: string) {
   form.value.type = type
-  // 新建 WebDAV 源时默认启用温和流控（2 线程 + 500ms），降低网盘风控风险
-  if (!form.value.id && type === 'webdav' && !form.value.scrapeThreads && !form.value.scrapeDelayMs) {
+  // 新建 WebDAV / OpenList 源时默认启用温和流控（2 线程 + 500ms），降低网盘风控风险
+  if (!form.value.id && (type === 'webdav' || type === 'openlist') && !form.value.scrapeThreads && !form.value.scrapeDelayMs) {
     form.value.scrapeThreads = 2
     form.value.scrapeDelayMs = 500
   }
@@ -794,8 +802,10 @@ defineExpose({ openCreate })
                   :placeholder="
                     form.type === 'anirss'
                       ? 'http://127.0.0.1:7789'
-                      : form.type === 'webdav'
-                        ? 'https://nas.example.com:5006/dav'
+                      : form.type === 'openlist'
+                        ? 'http://192.168.1.2:5244'
+                        : form.type === 'webdav'
+                          ? 'https://nas.example.com:5006/dav'
                         : form.type === 'smb'
                           ? 'smb://192.168.1.2:445'
                           : form.type === 'nfs'
@@ -852,9 +862,72 @@ defineExpose({ openCreate })
               </div>
             </template>
 
-            <!-- 3B. WebDAV / SMB / NFS 远程文件系统配置 -->
+            <!-- 3B. OpenList / WebDAV / SMB / NFS 远程文件系统配置 -->
             <template v-else-if="isRemoteFSType(form.type)">
-              <div v-if="form.type !== 'nfs'" class="field-row two-col">
+              <template v-if="form.type === 'openlist'">
+                <div class="field-group">
+                  <div class="auth-head">
+                    <label class="field-label" style="margin: 0">认证方式</label>
+                    <div class="auth-mode-tabs">
+                      <button
+                        type="button"
+                        class="auth-mode-btn"
+                        :class="{ active: authMode === 'password' }"
+                        @click="authMode = 'password'; form.apiKey = ''"
+                      >
+                        账号密码
+                      </button>
+                      <button
+                        type="button"
+                        class="auth-mode-btn"
+                        :class="{ active: authMode === 'apikey' }"
+                        @click="authMode = 'apikey'; form.username = ''"
+                      >
+                        静态 Token
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div v-if="authMode === 'password'" class="field-row two-col">
+                  <div class="field-group">
+                    <label class="field-label">用户名（公开目录可留空）</label>
+                    <NInput v-model:value="form.username" placeholder="OpenList / AList 用户名" />
+                  </div>
+                  <div class="field-group">
+                    <label class="field-label">密码（可选）</label>
+                    <NInput
+                      v-model:value="form.password"
+                      type="password"
+                      show-password-on="click"
+                      placeholder="登录密码"
+                    />
+                  </div>
+                </div>
+
+                <div v-else class="field-row two-col">
+                  <div class="field-group">
+                    <label class="field-label">OpenList Token</label>
+                    <NInput
+                      v-model:value="form.apiKey"
+                      type="password"
+                      show-password-on="click"
+                      placeholder="后台设置中的静态令牌"
+                    />
+                  </div>
+                  <div class="field-group">
+                    <label class="field-label">目录访问密码（可选）</label>
+                    <NInput
+                      v-model:value="form.password"
+                      type="password"
+                      show-password-on="click"
+                      placeholder="仅加密挂载目录需要"
+                    />
+                  </div>
+                </div>
+              </template>
+
+              <div v-else-if="form.type !== 'nfs'" class="field-row two-col">
                 <div class="field-group">
                   <label class="field-label">
                     {{ form.type === 'smb' ? '用户名（可选，支持 DOMAIN\\user）' : '用户名（可选）' }}
@@ -916,6 +989,9 @@ defineExpose({ openCreate })
                 </template>
                 <template v-else-if="form.type === 'smb'">
                   支持 SMB2 / SMB3 与断线自动重连；默认仅缓存元数据与图片于本机，不修改远端共享目录。
+                </template>
+                <template v-else-if="form.type === 'openlist'">
+                  基于 OpenList / AList 原生 API，支持真实 302 网盘直链播放与自动分页；默认仅缓存元数据于本机，保护网盘免触发风控。
                 </template>
                 <template v-else>
                   WebDAV 源默认将元数据与图片缓存于本机，不修改远端目录；115/网盘建议调低线程并设置 500ms~2s 流控。

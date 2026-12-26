@@ -586,6 +586,31 @@ func (s *Server) serveRemoteVideo(w http.ResponseWriter, r *http.Request, remote
 		if r.Method != http.MethodHead {
 			_, _ = io.Copy(w, resp.Body)
 		}
+	case model.SourceOpenList:
+		ol, err := mediafs.NewOpenListFS(*src)
+		if err != nil {
+			http.Error(w, "invalid openlist source", http.StatusBadGateway)
+			return
+		}
+		resp, err := ol.OpenStream(r.Context(), remotePath, r.Header.Get("Range"))
+		if err != nil {
+			http.Error(w, "fetch openlist stream failed", http.StatusBadGateway)
+			return
+		}
+		defer resp.Body.Close()
+
+		for _, hdr := range []string{"Content-Type", "Content-Length", "Content-Range", "Accept-Ranges", "ETag", "Last-Modified"} {
+			if val := resp.Header.Get(hdr); val != "" {
+				w.Header().Set(hdr, val)
+			}
+		}
+		if w.Header().Get("Accept-Ranges") == "" {
+			w.Header().Set("Accept-Ranges", "bytes")
+		}
+		w.WriteHeader(resp.StatusCode)
+		if r.Method != http.MethodHead {
+			_, _ = io.Copy(w, resp.Body)
+		}
 	case model.SourceSMB:
 		smbFS, err := mediafs.NewSMB(*src)
 		if err != nil {
@@ -701,6 +726,13 @@ func (s *Server) serveRemoteFile(w http.ResponseWriter, r *http.Request, remoteP
 			return
 		}
 		data, err = dav.ReadFile(r.Context(), remotePath)
+	case model.SourceOpenList:
+		ol, cErr := mediafs.NewOpenListFS(*src)
+		if cErr != nil {
+			http.Error(w, "invalid openlist source", http.StatusBadGateway)
+			return
+		}
+		data, err = ol.ReadFile(r.Context(), remotePath)
 	case model.SourceSMB:
 		smbFS, cErr := mediafs.NewSMB(*src)
 		if cErr != nil {

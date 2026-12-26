@@ -252,7 +252,7 @@ func (s *Store) ListSources() ([]model.MediaSource, error) {
 			CreatedAt: r.CreatedAt,
 			UpdatedAt: r.UpdatedAt,
 			ItemCount: int(r.ItemCount),
-			Online:    r.Type == model.SourceLocal || r.Type == model.SourceWebDAV || r.Type == model.SourceSMB || r.Type == model.SourceNFS,
+			Online:    r.Type == model.SourceLocal || r.Type == model.SourceWebDAV || r.Type == model.SourceOpenList || r.Type == model.SourceSMB || r.Type == model.SourceNFS,
 		}
 		if err := s.decodeSourceExtras(&src, r.AuthJson, r.LocalPathsJson); err != nil {
 			return nil, err
@@ -277,7 +277,7 @@ func (s *Store) GetSource(id string) (*model.MediaSource, error) {
 		CreatedAt: r.CreatedAt,
 		UpdatedAt: r.UpdatedAt,
 		ItemCount: int(r.ItemCount),
-		Online:    r.Type == model.SourceLocal || r.Type == model.SourceWebDAV || r.Type == model.SourceSMB || r.Type == model.SourceNFS,
+		Online:    r.Type == model.SourceLocal || r.Type == model.SourceWebDAV || r.Type == model.SourceOpenList || r.Type == model.SourceSMB || r.Type == model.SourceNFS,
 	}
 	if err := s.decodeSourceExtras(&src, r.AuthJson, r.LocalPathsJson); err != nil {
 		return nil, err

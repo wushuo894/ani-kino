@@ -349,7 +349,7 @@ func (a *App) SaveSource(src model.MediaSource) (model.MediaSource, error) {
 		saved.Online = saved.Token != "" || saved.APIKey != ""
 	} else if saved.Type == model.SourceAniRSS {
 		saved.Online = strings.TrimSpace(saved.APIKey) != ""
-	} else if saved.Type == model.SourceWebDAV || saved.Type == model.SourceSMB || saved.Type == model.SourceNFS {
+	} else if isRemoteFSSource(saved.Type) {
 		saved.Online = strings.TrimSpace(saved.URL) != ""
 	}
 	return *saved, nil
@@ -360,9 +360,9 @@ func isLocalIndexedSource(srcType string) bool {
 	return srcType == model.SourceLocal || isRemoteFSSource(srcType)
 }
 
-// isRemoteFSSource 判断播放源是否为远程文件系统（WebDAV / SMB / NFS），用于启用防网盘风控策略。
+// isRemoteFSSource 判断播放源是否为远程文件系统（WebDAV / OpenList / SMB / NFS），用于启用防网盘风控策略。
 func isRemoteFSSource(srcType string) bool {
-	return srcType == model.SourceWebDAV || srcType == model.SourceSMB || srcType == model.SourceNFS
+	return srcType == model.SourceWebDAV || srcType == model.SourceOpenList || srcType == model.SourceSMB || srcType == model.SourceNFS
 }
 
 // BrowseRemoteDirs 统一浏览 WebDAV / SMB / NFS 在指定远程路径下的子目录列表（供前端远程目录浏览器使用）。
@@ -385,6 +385,12 @@ func (a *App) BrowseRemoteDirs(src model.MediaSource, dirPath string) ([]model.R
 			return nil, cErr
 		}
 		entries, err = dav.ListSubDirs(ctx, target)
+	case model.SourceOpenList:
+		ol, cErr := mediafs.NewOpenListFS(src)
+		if cErr != nil {
+			return nil, cErr
+		}
+		entries, err = ol.ListSubDirs(ctx, target)
 	case model.SourceSMB:
 		smbFS, cErr := mediafs.NewSMB(src)
 		if cErr != nil {
@@ -487,7 +493,7 @@ func (a *App) ScanMediaItem(sourceID, itemID string) (string, error) {
 			return "", err
 		}
 		return "已触发 ANI-RSS 刷新该订阅", nil
-	case model.SourceLocal, model.SourceWebDAV, model.SourceSMB, model.SourceNFS:
+	case model.SourceLocal, model.SourceWebDAV, model.SourceOpenList, model.SourceSMB, model.SourceNFS:
 		cfg, err := a.store.GetSettings()
 		if err != nil {
 			return "", err
@@ -552,7 +558,7 @@ func (a *App) ScanMediaLibrary(sourceID, libraryID string) (string, error) {
 		return "", fmt.Errorf("未找到播放源：%w", err)
 	}
 	switch src.Type {
-	case model.SourceLocal, model.SourceWebDAV, model.SourceSMB, model.SourceNFS:
+	case model.SourceLocal, model.SourceWebDAV, model.SourceOpenList, model.SourceSMB, model.SourceNFS:
 		if err := a.ScanLocalSource(sourceID); err != nil {
 			return "", err
 		}
@@ -588,7 +594,7 @@ func (a *App) GetLibraryScanProgress(sourceID, libraryID string) model.LibrarySc
 		return out
 	}
 	switch src.Type {
-	case model.SourceLocal, model.SourceWebDAV, model.SourceSMB, model.SourceNFS:
+	case model.SourceLocal, model.SourceWebDAV, model.SourceOpenList, model.SourceSMB, model.SourceNFS:
 		p := a.GetScanProgress(sourceID)
 		out.Running = p.Running
 		out.Message = p.Message
@@ -1010,6 +1016,19 @@ func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptio
 					roots = []string{"/"}
 				}
 				res, scanErr = local.ScanFSWithOptions(scanCtx, dav, sourceID, model.SourceWebDAV, roots, local.ScanOptions{
+					IncludeUnscraped: enableScrape,
+				}, progressCb)
+			}
+		case model.SourceOpenList:
+			ol, olErr := mediafs.NewOpenListFS(*src)
+			if olErr != nil {
+				scanErr = olErr
+			} else {
+				roots := src.LocalPaths
+				if len(roots) == 0 {
+					roots = []string{"/"}
+				}
+				res, scanErr = local.ScanFSWithOptions(scanCtx, ol, sourceID, model.SourceOpenList, roots, local.ScanOptions{
 					IncludeUnscraped: enableScrape,
 				}, progressCb)
 			}

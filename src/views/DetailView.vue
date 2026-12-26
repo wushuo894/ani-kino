@@ -1159,6 +1159,7 @@ async function openExternal(playerUrl: string) {
                     v-if="
                       item.sourceType === 'local' ||
                       item.sourceType === 'webdav' ||
+                      item.sourceType === 'openlist' ||
                       item.sourceType === 'smb' ||
                       item.sourceType === 'nfs'
                     "
@@ -1311,6 +1312,7 @@ async function openExternal(playerUrl: string) {
                 v-if="
                   (item.sourceType === 'local' ||
                     item.sourceType === 'webdav' ||
+                    item.sourceType === 'openlist' ||
                     item.sourceType === 'smb' ||
                     item.sourceType === 'nfs') &&
                   item.metadataLocked

@@ -112,6 +112,7 @@ function canScanItem(item: MediaItem): boolean {
   if (
     item.sourceType === 'local' ||
     item.sourceType === 'webdav' ||
+    item.sourceType === 'openlist' ||
     item.sourceType === 'smb' ||
     item.sourceType === 'nfs' ||
     item.sourceType === 'anirss'
@@ -143,6 +144,7 @@ const ctxMenuItems = computed<ContextMenuItem[]>(() => {
   if (
     it.sourceType === 'local' ||
     it.sourceType === 'webdav' ||
+    it.sourceType === 'openlist' ||
     it.sourceType === 'smb' ||
     it.sourceType === 'nfs'
   ) {

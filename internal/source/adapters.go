@@ -242,7 +242,7 @@ type RemoteFSAdapter struct {
 }
 
 func (a *RemoteFSAdapter) Types() []string {
-	return []string{model.SourceWebDAV, model.SourceSMB, model.SourceNFS}
+	return []string{model.SourceWebDAV, model.SourceOpenList, model.SourceSMB, model.SourceNFS}
 }
 
 func (a *RemoteFSAdapter) TestConnection(ctx context.Context, src model.MediaSource) (model.MediaSource, error) {
@@ -261,6 +261,19 @@ func (a *RemoteFSAdapter) TestConnection(ctx context.Context, src model.MediaSou
 			return src, err
 		}
 		fsys = dav
+	case model.SourceOpenList:
+		ol, cErr := mediafs.NewOpenListFS(src)
+		if cErr != nil {
+			return src, cErr
+		}
+		testRoot := "/"
+		if len(src.LocalPaths) > 0 && strings.TrimSpace(src.LocalPaths[0]) != "" {
+			testRoot = src.LocalPaths[0]
+		}
+		if err = ol.Test(ctx, testRoot); err != nil {
+			return src, err
+		}
+		fsys = ol
 	case model.SourceSMB:
 		smbFS, cErr := mediafs.NewSMB(src)
 		if cErr != nil {

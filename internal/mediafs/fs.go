@@ -47,7 +47,7 @@ func ParseRemotePath(full string) (scheme, sourceID, relPath string, ok bool) {
 	}
 	scheme = strings.ToLower(strings.TrimSpace(full[:idx]))
 	switch scheme {
-	case "webdav", "smb", "nfs":
+	case "webdav", "openlist", "smb", "nfs":
 	default:
 		return "", "", "", false
 	}
