@@ -65,16 +65,34 @@ const normalizedStyle = computed(() => {
   return VALID_STYLES.has(s) ? s : 'wall'
 })
 
-// 仅当媒体库属于本地/远程文件系统（或显式启用预览 forceArt）且至少抽取到 2 张海报时启用多封面艺术样式
-const hasArtPosters = computed(
-  () => (props.forceArt || props.shelf.id.startsWith('local-dir:')) && props.posters.length >= 2,
+const ANIRSS_SHELF_IDS = new Set(['recent', 'watching', 'ova', 'all'])
+
+// 仅当媒体库属于本地/网盘/ANI-RSS（或显式启用预览 forceArt）且至少抽取到 2 张海报时启用多封面艺术样式
+const isArtEligibleShelf = computed(
+  () =>
+    props.forceArt ||
+    props.shelf.id.startsWith('local-dir:') ||
+    props.shelf.sourceType === 'anirss' ||
+    ANIRSS_SHELF_IDS.has(props.shelf.id),
 )
+
+const hasArtPosters = computed(() => isArtEligibleShelf.value && props.posters.length >= 2)
 
 const ambientUrl = computed(() => props.ambient || props.posters[0] || '')
 
 const slantSubLabel = computed(() => {
   if (props.customSubtitle !== undefined) {
     return props.customSubtitle.trim().toUpperCase()
+  }
+  switch (props.shelf.id) {
+    case 'recent':
+      return 'RECENT'
+    case 'watching':
+      return 'WATCHING'
+    case 'ova':
+      return 'MOVIE & OVA'
+    case 'all':
+      return 'SUBSCRIPTIONS'
   }
   const t = (props.shelf.title || '').toLowerCase()
   if (t.includes('动画电影') || t.includes('剧场')) return 'ANIMATION'

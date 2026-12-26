@@ -1141,14 +1141,24 @@ const showMyMediaBlock = computed(
   () => props.mode === 'home' && prefs.value.homeShowMyMedia && visibleShelves.value.length > 0 && !props.keyword && !props.actorFilter,
 )
 
-// 为本地 / OpenList / WebDAV / SMB / NFS 媒体库（local-dir:*）抽取最多 6 张竖版海报生成影院级斜切海报墙，
+const ANIRSS_SHELF_IDS = new Set(['recent', 'watching', 'ova', 'all'])
+
+function isCustomArtShelf(sh: MediaShelf): boolean {
+  return (
+    sh.id.startsWith('local-dir:') ||
+    sh.sourceType === 'anirss' ||
+    ANIRSS_SHELF_IDS.has(sh.id)
+  )
+}
+
+// 为本地 / 网盘（OpenList / WebDAV / SMB / NFS）与 ANI-RSS 媒体库抽取最多 9 张竖版海报生成艺术封面，
 // 同时优先跨媒体库错开选图避免撞图。
 const shelfFanPostersMap = computed<Record<string, { posters: string[]; ambient: string }>>(() => {
   const result: Record<string, { posters: string[]; ambient: string }> = {}
   const globalUsed = new Set<string>()
 
   for (const sh of visibleShelves.value) {
-    if (!sh.id.startsWith('local-dir:')) continue
+    if (!isCustomArtShelf(sh)) continue
     const key = `${sh.sourceId}:${sh.id}`
     const candidates: string[] = []
     const localSeen = new Set<string>()

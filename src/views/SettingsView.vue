@@ -1580,7 +1580,7 @@ onBeforeUnmount(() => {
             <div class="setting-row cover-style-row">
               <div class="row-text">
                 <div class="row-title">「我的媒体」封面样式</div>
-                <div class="row-sub">实时预览并选择本地与网盘（OpenList / WebDAV / SMB / NFS）媒体库卡片的视觉风格</div>
+                <div class="row-sub">实时预览并选择本地、网盘（OpenList / WebDAV / SMB / NFS）与 ANI-RSS 媒体库卡片的视觉风格</div>
               </div>
               <div class="cover-style-grid" role="radiogroup" aria-label="我的媒体封面样式">
                 <button
