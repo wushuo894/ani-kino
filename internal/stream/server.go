@@ -69,6 +69,7 @@ type Server struct {
 	writtenSince   atomic.Int64
 	lastPruneUnix  atomic.Int64
 	pruningRunning atomic.Bool
+	lastImgErrUnix atomic.Int64
 }
 
 type cachedRemoteClient struct {
@@ -540,9 +541,12 @@ func (s *Server) handleRemoteImage(w http.ResponseWriter, r *http.Request) {
 	}
 	resp, err := httpClient.Do(req)
 	if err != nil || resp.StatusCode >= 400 {
+		status := 0
 		if resp != nil {
+			status = resp.StatusCode
 			_ = resp.Body.Close()
 		}
+		s.logRemoteImageError(targetURL, status, err)
 		http.Error(w, "fetch remote image failed", http.StatusBadGateway)
 		return
 	}
@@ -550,6 +554,7 @@ func (s *Server) handleRemoteImage(w http.ResponseWriter, r *http.Request) {
 
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 15<<20))
 	if err != nil || len(data) == 0 {
+		s.logRemoteImageError(targetURL, resp.StatusCode, err)
 		http.Error(w, "empty image", http.StatusBadGateway)
 		return
 	}
@@ -967,6 +972,24 @@ func serveLocalFile(w http.ResponseWriter, r *http.Request, filePath string) {
 		}
 	}
 	http.ServeContent(w, r, info.Name(), info.ModTime(), f)
+}
+
+// logRemoteImageError 节流记录远端图片回源失败原因（剥离 api_key 等查询参数，避免泄露凭据与刷屏）。
+func (s *Server) logRemoteImageError(rawURL string, status int, err error) {
+	now := time.Now().Unix()
+	prev := s.lastImgErrUnix.Load()
+	if now-prev < 5 || !s.lastImgErrUnix.CompareAndSwap(prev, now) {
+		return
+	}
+	safeTarget := rawURL
+	if u, pErr := url.Parse(rawURL); pErr == nil {
+		safeTarget = u.Scheme + "://" + u.Host + u.Path
+	}
+	if err != nil {
+		log.Printf("[AniKino][Image] 远端图片回源失败 (%s): %v", safeTarget, err)
+	} else {
+		log.Printf("[AniKino][Image] 远端图片回源失败 (%s): HTTP %d", safeTarget, status)
+	}
 }
 
 func withCORS(next http.Handler) http.Handler {

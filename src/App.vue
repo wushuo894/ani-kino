@@ -242,6 +242,7 @@ const homeShelves = ref<MediaShelf[]>([])
 const animeSchedule = ref<ScheduleDay[]>([])
 // 初始置为加载中，避免冷启动首帧尚未完成 bootstrap/读缓存前闪现「添加播放源」空态页
 const loadingItems = ref(true)
+const loadError = ref('')
 const streamBaseURL = ref('')
 const presets = ref<PlayerPreset[]>([])
 
@@ -492,16 +493,33 @@ async function refreshWatchHistory() {
   }
 }
 
+function formatLoadError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : typeof err === 'string' ? err : ''
+  const cleaned = raw.replace(/\s+/g, ' ').trim()
+  if (!cleaned) return '请求播放源失败，请检查网络连接或代理设置。'
+  return cleaned.length > 180 ? cleaned.slice(0, 180) + '…' : cleaned
+}
+
 async function refreshItems(silent = false) {
   const sid = activeSourceId.value
   if (!silent) {
     loadingItems.value = true
   }
   try {
+    let firstErr: unknown = null
+    const captureErr = (e: unknown) => {
+      if (!firstErr && e) firstErr = e
+    }
     const [listRes, cw, shelves, schedule] = await Promise.all([
-      Backend.listItems(sid).catch(() => null),
+      Backend.listItems(sid).catch((e) => {
+        captureErr(e)
+        return null
+      }),
       Backend.listContinueWatching(sid, 24).catch(() => []),
-      Backend.listHomeShelves(sid).catch(() => []),
+      Backend.listHomeShelves(sid).catch((e) => {
+        captureErr(e)
+        return []
+      }),
       Backend.listAnimeSchedule(sid).catch(() => []),
     ])
     if (sid !== activeSourceId.value) return
@@ -524,18 +542,26 @@ async function refreshItems(silent = false) {
     }
 
     const hasFreshData = list.length > 0 || shelves.length > 0 || cw.length > 0 || schedule.length > 0
-    if (hasFreshData || (items.value.length === 0 && homeShelves.value.length === 0)) {
+    if (hasFreshData) {
+      loadError.value = ''
       items.value = list
       continueWatching.value = cw
       homeShelves.value = shelves
       animeSchedule.value = schedule
-      if (hasFreshData) {
-        writeHomeCache(sid, list, cw, shelves, schedule)
-      }
+      writeHomeCache(sid, list, cw, shelves, schedule)
+    } else if (firstErr) {
+      // 保留已有缓存不清空；若当前无缓存则透传错误信息，避免误落入「添加播放源」空态页
+      loadError.value = formatLoadError(firstErr)
+    } else if (items.value.length === 0 && homeShelves.value.length === 0) {
+      loadError.value = ''
+      items.value = list
+      continueWatching.value = cw
+      homeShelves.value = shelves
+      animeSchedule.value = schedule
     }
-  } catch {
-    if (sid === activeSourceId.value && items.value.length === 0 && homeShelves.value.length === 0) {
-      items.value = []
+  } catch (e) {
+    if (sid === activeSourceId.value) {
+      loadError.value = formatLoadError(e)
     }
   } finally {
     if (!silent && sid === activeSourceId.value) {
@@ -636,6 +662,7 @@ function handleSelectSource(sourceId: string) {
     shelfSubTab.value = 'all'
     activeSourceId.value = sourceId
     actorFilter.value = ''
+    loadError.value = ''
     if (activeTab.value === 'sources') {
       activeTab.value = 'home'
     }
@@ -1350,6 +1377,8 @@ onBeforeUnmount(() => {
                   :ui-prefs="uiPrefs"
                   :is-dark="isDark"
                   :loading="loadingItems"
+                  :has-sources="sources.length > 0"
+                  :load-error="loadError"
                   :title="mainTabTitle"
                   :keyword="searchKeyword"
                   :mode="activeTab === 'favorites' ? 'favorites' : activeTab === 'library' ? 'library' : 'home'"
@@ -1378,6 +1407,7 @@ onBeforeUnmount(() => {
                 :ui-prefs="uiPrefs"
                 :is-dark="isDark"
                 :loading="loadingItems"
+                :has-sources="sources.length > 0"
                 :title="activeShelf.title"
                 :keyword="searchKeyword"
                 mode="library"

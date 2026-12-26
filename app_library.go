@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"github.com/wushuo894/ani-kino/internal/mediafs"
 	"github.com/wushuo894/ani-kino/internal/model"
+	"log"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -55,7 +56,11 @@ func (a *App) ListItems(sourceID string) ([]model.MediaItem, error) {
 		if src.Type == model.SourceEmby || src.Type == model.SourceJellyfin {
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
-			return a.emby.ListItems(ctx, *src)
+			list, err := a.emby.ListItems(ctx, *src)
+			if err != nil {
+				log.Printf("[AniKino][Library] ListItems(%s/%s) 失败：%v", src.Type, src.Name, err)
+			}
+			return list, err
 		}
 		if src.Type == model.SourcePlex {
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -63,6 +68,8 @@ func (a *App) ListItems(sourceID string) ([]model.MediaItem, error) {
 			list, err := a.plex.ListItems(ctx, *src)
 			if err == nil {
 				a.applyLocalFavorites(list)
+			} else {
+				log.Printf("[AniKino][Library] ListItems(%s/%s) 失败：%v", src.Type, src.Name, err)
 			}
 			return list, err
 		}
@@ -72,6 +79,8 @@ func (a *App) ListItems(sourceID string) ([]model.MediaItem, error) {
 			list, err := a.anirss.ListItems(ctx, *src)
 			if err == nil {
 				a.applyLocalFavorites(list)
+			} else {
+				log.Printf("[AniKino][Library] ListItems(%s/%s) 失败：%v", src.Type, src.Name, err)
 			}
 			return list, err
 		}
@@ -111,16 +120,22 @@ func (a *App) ListItems(sourceID string) ([]model.MediaItem, error) {
 				case model.SourceEmby, model.SourceJellyfin:
 					if remoteItems, err := a.emby.ListItems(ctx, s); err == nil {
 						results[i] = remoteItems
+					} else {
+						log.Printf("[AniKino][Library] ListItems(%s/%s) 失败：%v", s.Type, s.Name, err)
 					}
 				case model.SourcePlex:
 					if remoteItems, err := a.plex.ListItems(ctx, s); err == nil {
 						a.applyLocalFavorites(remoteItems)
 						results[i] = remoteItems
+					} else {
+						log.Printf("[AniKino][Library] ListItems(%s/%s) 失败：%v", s.Type, s.Name, err)
 					}
 				case model.SourceAniRSS:
 					if remoteItems, err := a.anirss.ListItems(ctx, s); err == nil {
 						a.applyLocalFavorites(remoteItems)
 						results[i] = remoteItems
+					} else {
+						log.Printf("[AniKino][Library] ListItems(%s/%s) 失败：%v", s.Type, s.Name, err)
 					}
 				}
 			}(idx, src)
@@ -266,7 +281,11 @@ func (a *App) ListHomeShelves(sourceID string) ([]model.MediaShelf, error) {
 		if sp, ok := a.registry.AsShelf(src.Type); ok {
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
-			return sp.ListHomeShelves(ctx, *src)
+			out, err := sp.ListHomeShelves(ctx, *src)
+			if err != nil {
+				log.Printf("[AniKino][Library] ListHomeShelves(%s/%s) 失败：%v", src.Type, src.Name, err)
+			}
+			return out, err
 		}
 		return append(shelves, buildLocalSourceShelves(*src)...), nil
 	}
@@ -286,6 +305,8 @@ func (a *App) ListHomeShelves(sourceID string) ([]model.MediaShelf, error) {
 					defer cancel()
 					if remoteShelves, err := provider.ListHomeShelves(ctx, s); err == nil {
 						results[i] = remoteShelves
+					} else {
+						log.Printf("[AniKino][Library] ListHomeShelves(%s/%s) 失败：%v", s.Type, s.Name, err)
 					}
 				}(idx, src, sp)
 			} else if isLocalIndexedSource(src.Type) {
