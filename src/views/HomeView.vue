@@ -11,7 +11,9 @@ import {
   ChevronBackOutline,
   ChevronForwardOutline,
   CloseCircleOutline,
+  CloudDownloadOutline,
   CopyOutline,
+  FilmOutline,
   FolderOpenOutline,
   FunnelOutline,
   GridOutline,
@@ -21,9 +23,11 @@ import {
   LockClosedOutline,
   LockOpenOutline,
   PlayOutline,
+  RadioOutline,
   RefreshOutline,
   ReorderThreeOutline,
   ShuffleOutline,
+  SparklesOutline,
   Star,
   TrashOutline,
 } from '@vicons/ionicons5'
@@ -1116,6 +1120,22 @@ const showScheduleBlock = computed(
 const showMyMediaBlock = computed(
   () => props.mode === 'home' && prefs.value.homeShowMyMedia && visibleShelves.value.length > 0 && !props.keyword && !props.actorFilter,
 )
+
+// 为无原生横图的分类货架（如 ANI-RSS 的最近下载 / 追番中 / 剧场版与OVA / 全部订阅）提供极简渐变图文卡样式。
+function getShelfIconCard(sh: MediaShelf) {
+  switch (sh.id) {
+    case 'recent':
+      return { variant: 'anirss-recent', icon: CloudDownloadOutline, sub: 'RECENT' }
+    case 'watching':
+      return { variant: 'anirss-watching', icon: SparklesOutline, sub: 'WATCHING' }
+    case 'ova':
+      return { variant: 'anirss-ova', icon: FilmOutline, sub: 'MOVIE & OVA' }
+    case 'all':
+      return { variant: 'anirss-all', icon: RadioOutline, sub: 'SUBSCRIPTIONS' }
+    default:
+      return null
+  }
+}
 const showShelvesBlock = computed(
   () => props.mode === 'home' && visibleShelves.value.length > 0 && !props.keyword && !props.actorFilter,
 )
@@ -1532,6 +1552,22 @@ function formatRelativeUpdate(ts: number): string {
           >
             <div class="view-cover-thumb">
               <img v-if="sh.coverUrl" :src="sh.coverUrl" :alt="sh.title" loading="lazy" />
+              <div
+                v-else-if="getShelfIconCard(sh)"
+                class="view-cover-icon-card"
+                :class="getShelfIconCard(sh)!.variant"
+              >
+                <div class="view-cover-icon-copy">
+                  <span class="view-cover-icon-sub">{{ getShelfIconCard(sh)!.sub }}</span>
+                  <span class="view-cover-icon-name">{{ sh.title }}</span>
+                  <span v-if="sh.items?.length" class="view-cover-icon-count">
+                    {{ sh.items.length }} 部作品
+                  </span>
+                </div>
+                <NIcon :size="58" class="view-cover-glyph">
+                  <component :is="getShelfIconCard(sh)!.icon" />
+                </NIcon>
+              </div>
               <div v-else class="view-cover-fallback">{{ sh.title }}</div>
               <template v-if="getShelfScan(sh)">
                 <div class="view-scan-badge" :title="getShelfScan(sh)?.message || '正在扫描媒体库...'">
@@ -2916,6 +2952,99 @@ function formatRelativeUpdate(ts: number): string {
   font-size: 18px;
   font-weight: 800;
   color: #ffffff;
+}
+
+/* ANI-RSS 极简渐变图文卡（左文右图错落排版） */
+.view-cover-icon-card {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  padding: 16px 18px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  overflow: hidden;
+  box-sizing: border-box;
+}
+
+.view-cover-icon-card::before {
+  content: '';
+  position: absolute;
+  width: 156px;
+  height: 156px;
+  right: -34px;
+  top: -42px;
+  border-radius: 999px;
+  background: radial-gradient(circle, rgba(255, 255, 255, 0.24) 0%, rgba(255, 255, 255, 0) 72%);
+  pointer-events: none;
+}
+
+.view-cover-icon-copy {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.view-cover-icon-sub {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  color: rgba(255, 255, 255, 0.68);
+  line-height: 1.2;
+}
+
+.view-cover-icon-name {
+  font-size: 19px;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+  color: #ffffff;
+  line-height: 1.22;
+  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.18);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.view-cover-icon-count {
+  margin-top: 2px;
+  font-size: 11px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.78);
+}
+
+.view-cover-glyph {
+  position: absolute;
+  right: 12px;
+  top: 12px;
+  z-index: 1;
+  color: rgba(255, 255, 255, 0.26);
+  transform: rotate(-8deg);
+  transition: transform 0.24s ease, color 0.24s ease;
+  pointer-events: none;
+}
+
+.view-cover-card:hover .view-cover-glyph {
+  color: rgba(255, 255, 255, 0.36);
+  transform: rotate(-4deg) scale(1.06);
+}
+
+.view-cover-icon-card.anirss-recent {
+  background: linear-gradient(135deg, #2563eb 0%, #0891b2 100%);
+}
+
+.view-cover-icon-card.anirss-watching {
+  background: linear-gradient(135deg, #5b4ef0 0%, #9333ea 100%);
+}
+
+.view-cover-icon-card.anirss-ova {
+  background: linear-gradient(135deg, #ea580c 0%, #db2777 100%);
+}
+
+.view-cover-icon-card.anirss-all {
+  background: linear-gradient(135deg, #0d9488 0%, #2563eb 100%);
 }
 
 .view-cover-title {

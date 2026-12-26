@@ -260,15 +260,12 @@ func (c *Client) ListShelves(ctx context.Context, src model.MediaSource, limit i
 		if len(sliced) > limit {
 			sliced = sliced[:limit]
 		}
-		cover := ""
-		if len(sliced) > 0 {
-			cover = sliced[0].PosterURL
-		}
+		// ANI-RSS 分类货架留空 CoverURL，由前端渲染专属极简渐变图标卡
 		return model.MediaShelf{
 			ID:         id,
 			SourceID:   src.ID,
 			Title:      title,
-			CoverURL:   cover,
+			CoverURL:   "",
 			Collection: collection,
 			Items:      sliced,
 		}
