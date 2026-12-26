@@ -56,6 +56,30 @@ func (s *Store) Close() error {
 	return s.db.Close()
 }
 
+// 新库与旧库重建共用表定义，视频路径仅在同一作品内唯一。
+const createEpisodesSQL = `CREATE TABLE IF NOT EXISTS local_episodes (
+			id TEXT PRIMARY KEY,
+			item_id TEXT NOT NULL,
+			season INTEGER DEFAULT 1,
+			season_title TEXT DEFAULT '',
+			episode REAL DEFAULT 1,
+			episode_title TEXT DEFAULT '',
+			overview TEXT DEFAULT '',
+			aired TEXT DEFAULT '',
+			runtime TEXT DEFAULT '',
+			file_path TEXT NOT NULL,
+			file_name TEXT NOT NULL,
+			ext_name TEXT DEFAULT '',
+			file_size INTEGER DEFAULT 0,
+			thumb_path TEXT DEFAULT '',
+			version_label TEXT DEFAULT '',
+			danmaku_path TEXT DEFAULT '',
+			subtitles_json TEXT DEFAULT '[]',
+			last_modify INTEGER DEFAULT 0,
+			UNIQUE (item_id, file_path),
+			FOREIGN KEY (item_id) REFERENCES local_items(id) ON DELETE CASCADE
+		);`
+
 func (s *Store) migrate() error {
 	stmts := []string{
 		`CREATE TABLE IF NOT EXISTS media_sources (
@@ -97,27 +121,7 @@ func (s *Store) migrate() error {
 			FOREIGN KEY (source_id) REFERENCES media_sources(id) ON DELETE CASCADE
 		);`,
 		`CREATE INDEX IF NOT EXISTS idx_local_items_source ON local_items(source_id);`,
-		`CREATE TABLE IF NOT EXISTS local_episodes (
-			id TEXT PRIMARY KEY,
-			item_id TEXT NOT NULL,
-			season INTEGER DEFAULT 1,
-			season_title TEXT DEFAULT '',
-			episode REAL DEFAULT 1,
-			episode_title TEXT DEFAULT '',
-			overview TEXT DEFAULT '',
-			aired TEXT DEFAULT '',
-			runtime TEXT DEFAULT '',
-			file_path TEXT NOT NULL UNIQUE,
-			file_name TEXT NOT NULL,
-			ext_name TEXT DEFAULT '',
-			file_size INTEGER DEFAULT 0,
-			thumb_path TEXT DEFAULT '',
-			version_label TEXT DEFAULT '',
-			danmaku_path TEXT DEFAULT '',
-			subtitles_json TEXT DEFAULT '[]',
-			last_modify INTEGER DEFAULT 0,
-			FOREIGN KEY (item_id) REFERENCES local_items(id) ON DELETE CASCADE
-		);`,
+		createEpisodesSQL,
 		`CREATE INDEX IF NOT EXISTS idx_local_episodes_item ON local_episodes(item_id);`,
 		`CREATE TABLE IF NOT EXISTS watch_history (
 			id TEXT PRIMARY KEY,
@@ -191,9 +195,51 @@ func (s *Store) migrate() error {
 	for _, alt := range alters {
 		_, _ = s.db.Exec(alt)
 	}
+	// 先补齐历史版本缺失的列，再按列名迁移，避免旧库列顺序不同导致数据错位。
+	if err := s.migrateEpisodePaths(); err != nil {
+		return fmt.Errorf("迁移分集路径约束失败：%w", err)
+	}
 	// 将历史误写为 10 位秒级的 updated_at 统一升级为 13 位毫秒级，避免刮削后排序掉队
 	_, _ = s.db.Exec(`UPDATE local_items SET updated_at = updated_at * 1000 WHERE updated_at > 0 AND updated_at < 100000000000`)
 	return nil
+}
+
+// migrateEpisodePaths 仅重建带有全局 file_path 唯一索引的旧表，失败时回滚全部变更。
+func (s *Store) migrateEpisodePaths() error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var legacy bool
+	if err := tx.QueryRow(`SELECT EXISTS (
+		SELECT 1 FROM pragma_index_list('local_episodes') AS idx
+		JOIN pragma_index_info(idx.name) AS col
+		WHERE idx."unique" = 1 GROUP BY idx.name
+		HAVING COUNT(*) = 1 AND MAX(col.name) = 'file_path'
+	)`).Scan(&legacy); err != nil {
+		return err
+	}
+	if !legacy {
+		return nil
+	}
+
+	// SQLite 无法直接删除表内 UNIQUE 约束，保留原始分集 ID、字幕、弹幕和版本信息。
+	const columns = `id, item_id, season, season_title, episode, episode_title, overview,
+		aired, runtime, file_path, file_name, ext_name, file_size, thumb_path,
+		version_label, danmaku_path, subtitles_json, last_modify`
+	for _, stmt := range []string{
+		`ALTER TABLE local_episodes RENAME TO local_episodes_legacy`,
+		createEpisodesSQL,
+		`INSERT INTO local_episodes (` + columns + `) SELECT ` + columns + ` FROM local_episodes_legacy`,
+		`DROP TABLE local_episodes_legacy`,
+		`CREATE INDEX idx_local_episodes_item ON local_episodes(item_id)`,
+	} {
+		if _, err := tx.Exec(stmt); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 type sourceAuthPayload struct {
@@ -362,9 +408,29 @@ func (s *Store) SaveSource(src model.MediaSource) error {
 	})
 }
 
-// DeleteSource 删除播放源及其关联的本地媒体索引。
+// DeleteSource 在事务内删除播放源及其关联的观看历史、收藏、已看标记与本地媒体索引，避免残留失效记录。
 func (s *Store) DeleteSource(id string) error {
-	return s.q.DeleteSource(context.Background(), id)
+	ctx := context.Background()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	qtx := s.q.WithTx(tx)
+
+	if err := qtx.ClearWatchHistoryBySource(ctx, id); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM favorites WHERE source_id = ?`, id); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM played_items WHERE source_id = ?`, id); err != nil {
+		return err
+	}
+	if err := qtx.DeleteSource(ctx, id); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // ReplaceLocalLibrary 事务替换某个本地播放源的全部扫描结果。
@@ -434,7 +500,7 @@ func (s *Store) ReplaceLocalLibrary(sourceID string, items []model.MediaItem, ep
 		_, _ = tx.ExecContext(ctx, `UPDATE local_items SET episode_group_id = ? WHERE id = ?`, strings.TrimSpace(item.EpisodeGroupID), item.ID)
 		for _, ep := range episodes[item.ID] {
 			subBytes, _ := json.Marshal(ep.Subtitles)
-			if err := qtx.UpsertLocalEpisode(ctx, dbgen.UpsertLocalEpisodeParams{
+			if err := qtx.InsertLocalEpisode(ctx, dbgen.InsertLocalEpisodeParams{
 				ID:            ep.ID,
 				ItemID:        item.ID,
 				Season:        int64(ep.Season),
@@ -462,7 +528,39 @@ func (s *Store) ReplaceLocalLibrary(sourceID string, items []model.MediaItem, ep
 	return tx.Commit()
 }
 
-// UpsertLocalItemWithEpisodes 原子更新单个本地媒体的元数据及其全部单集（用于手动重新识别后即时落库）。
+// UpdateCleanedMetadata 仅更新清理涉及的字段，保留作品、分集及其播放关联。
+func (s *Store) UpdateCleanedMetadata(item model.MediaItem, eps []model.EpisodeItem, images bool) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`UPDATE local_items SET fingerprint='', scrape_status=? WHERE id=? AND source_id=?`,
+		item.ScrapeStatus, item.ID, item.SourceID); err != nil {
+		return err
+	}
+	if images {
+		paths, err := json.Marshal(item.BackdropPaths)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`UPDATE local_items SET poster_path=?, backdrop_path=?, logo_path=?, backdrop_paths_json=?
+			WHERE id=? AND source_id=?`, item.PosterPath, item.BackdropPath, item.LogoPath, string(paths), item.ID, item.SourceID); err != nil {
+			return err
+		}
+		// 仅清空已经失效的缩略图，避免重写分集中的字幕和弹幕字段。
+		for _, ep := range eps {
+			if ep.ThumbPath == "" {
+				if _, err := tx.Exec(`UPDATE local_episodes SET thumb_path='' WHERE id=? AND item_id=? AND thumb_path!=''`, ep.ID, item.ID); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return tx.Commit()
+}
+
+// UpsertLocalItemWithEpisodes 原地更新作品，仅传入非空分集列表时替换分集。
 func (s *Store) UpsertLocalItemWithEpisodes(sourceID string, item model.MediaItem, eps []model.EpisodeItem) error {
 	ctx := context.Background()
 	tx, err := s.db.Begin()
@@ -519,7 +617,7 @@ func (s *Store) UpsertLocalItemWithEpisodes(sourceID string, item model.MediaIte
 		}
 		for _, ep := range eps {
 			subBytes, _ := json.Marshal(ep.Subtitles)
-			if err := qtx.UpsertLocalEpisode(ctx, dbgen.UpsertLocalEpisodeParams{
+			if err := qtx.InsertLocalEpisode(ctx, dbgen.InsertLocalEpisodeParams{
 				ID:            ep.ID,
 				ItemID:        item.ID,
 				Season:        int64(ep.Season),
@@ -938,7 +1036,7 @@ func (s *Store) ListWatchHistory(sourceID string, limit int) ([]model.ContinueWa
 		} else if entry.Completed {
 			entry.ProgressPct = 100
 		}
-		if r.EpisodeID != "" && media.SourceType == model.SourceLocal {
+		if r.EpisodeID != "" && (media.SourceType == model.SourceLocal || media.SourceType == model.SourceWebDAV || media.SourceType == model.SourceOpenList || media.SourceType == model.SourceSMB || media.SourceType == model.SourceNFS) {
 			if ep, err := s.GetLocalEpisode(r.EpisodeID); err == nil && ep != nil {
 				entry.Season = ep.Season
 				entry.Episode = ep.Episode
@@ -950,47 +1048,18 @@ func (s *Store) ListWatchHistory(sourceID string, limit int) ([]model.ContinueWa
 	return out, nil
 }
 
-// ListContinueWatching 返回最近观看记录列表（关联本地作品与单集详情）。
-func (s *Store) ListContinueWatching(limit int) ([]model.ContinueWatchingItem, error) {
+// ListContinueWatchingForSource 按播放源先过滤再限制数量返回继续观看列表，
+// 同时兼容本地索引源（local / webdav / openlist / smb / nfs）与依赖观看历史快照的 ANI-RSS 源。
+func (s *Store) ListContinueWatchingForSource(sourceID string, limit int) ([]model.ContinueWatchingItem, error) {
 	if limit <= 0 {
 		limit = 30
 	}
-	rawList, err := s.q.ListWatchHistoryAll(context.Background(), int64(limit))
-	if err != nil {
-		return nil, err
-	}
-	out := make([]model.ContinueWatchingItem, 0, len(rawList))
-	for _, r := range rawList {
-		item, err := s.GetLocalItem(r.ItemID)
-		if err != nil || item == nil {
-			continue
-		}
-		entry := model.ContinueWatchingItem{
-			HistoryID:   r.ID,
-			Item:        *item,
-			EpisodeID:   r.EpisodeID,
-			PositionSec: r.PositionSec,
-			DurationSec: r.DurationSec,
-			Completed:   r.Completed == 1,
-			UpdatedAt:   r.UpdatedAt,
-		}
-		if r.DurationSec > 0 {
-			pct := int(r.PositionSec * 100 / r.DurationSec)
-			if pct > 100 {
-				pct = 100
-			}
-			entry.ProgressPct = pct
-		}
-		if r.EpisodeID != "" {
-			if ep, err := s.GetLocalEpisode(r.EpisodeID); err == nil && ep != nil {
-				entry.Season = ep.Season
-				entry.Episode = ep.Episode
-				entry.EpisodeTitle = ep.EpisodeTitle
-			}
-		}
-		out = append(out, entry)
-	}
-	return out, nil
+	return s.ListWatchHistory(strings.TrimSpace(sourceID), limit)
+}
+
+// ListContinueWatching 返回全源最近继续观看记录列表（兼容旧调用）。
+func (s *Store) ListContinueWatching(limit int) ([]model.ContinueWatchingItem, error) {
+	return s.ListContinueWatchingForSource("", limit)
 }
 
 // DeleteWatchHistory 删除单条观看记录。

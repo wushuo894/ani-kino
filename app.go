@@ -762,17 +762,22 @@ func (a *App) DeleteLocalItemMetadata(sourceID, itemID string, deleteNFO, delete
 	if err != nil || item == nil {
 		return "", fmt.Errorf("未找到本地作品：%w", err)
 	}
+	if item.SourceID != sourceID {
+		return "", errors.New("作品不属于当前播放源")
+	}
 	eps, err := a.store.ListLocalEpisodes(itemID)
 	if err != nil {
 		return "", err
 	}
 	sharedDir := false
-	if all, listErr := a.store.ListLocalItems(item.SourceID); listErr == nil {
-		for _, other := range all {
-			if other.ID != item.ID && other.DirPath == item.DirPath {
-				sharedDir = true
-				break
-			}
+	all, listErr := a.store.ListLocalItems(item.SourceID)
+	if listErr != nil {
+		return "", listErr
+	}
+	for _, other := range all {
+		if other.ID != item.ID && other.DirPath == item.DirPath {
+			sharedDir = true
+			break
 		}
 	}
 	fileStem, skipLocal := resolveLocalWritePrefix(sharedDir, *item, eps)
@@ -787,7 +792,9 @@ func (a *App) DeleteLocalItemMetadata(sourceID, itemID string, deleteNFO, delete
 
 	// 同步清理库内已失效的本地图片路径、NFO 状态与增量指纹，避免 404 死链及下次扫描被跳过
 	if reconcileDeletedItemMetadata(item, eps, deleteNFO, deleteImages) {
-		_ = a.store.UpsertLocalItemWithEpisodes(item.SourceID, *item, eps)
+		if err := a.store.UpdateCleanedMetadata(*item, eps, deleteImages); err != nil {
+			return "", fmt.Errorf("清理后同步作品索引失败：%w", err)
+		}
 	}
 	return formatDeleteMetadataSummary(res), nil
 }
@@ -810,18 +817,27 @@ func (a *App) DeleteLocalSourceMetadata(sourceID string, deleteNFO, deleteImages
 	}
 
 	// 同步清理该本地源在 SQLite 中所有已失效的本地图片路径、NFO 状态与增量指纹
-	if items, listErr := a.store.ListLocalItems(sourceID); listErr == nil {
-		for i := range items {
-			it := items[i]
-			var eps []model.EpisodeItem
-			if deleteImages {
-				if full, getErr := a.store.GetLocalItem(it.ID); getErr == nil && full != nil {
-					it = *full
-				}
-				eps, _ = a.store.ListLocalEpisodes(it.ID)
+	items, err := a.store.ListLocalItems(sourceID)
+	if err != nil {
+		return "", fmt.Errorf("清理后读取作品列表失败：%w", err)
+	}
+	for _, it := range items {
+		var eps []model.EpisodeItem
+		// 仅清理 NFO 时无需加载或替换分集，清理图片才需要完整背景图和缩略图路径。
+		if deleteImages {
+			full, err := a.store.GetLocalItem(it.ID)
+			if err != nil {
+				return "", fmt.Errorf("读取作品 %s 失败：%w", it.Title, err)
 			}
-			if reconcileDeletedItemMetadata(&it, eps, deleteNFO, deleteImages) {
-				_ = a.store.UpsertLocalItemWithEpisodes(sourceID, it, eps)
+			it = *full
+			eps, err = a.store.ListLocalEpisodes(it.ID)
+			if err != nil {
+				return "", fmt.Errorf("读取 %s 分集失败：%w", it.Title, err)
+			}
+		}
+		if reconcileDeletedItemMetadata(&it, eps, deleteNFO, deleteImages) {
+			if err := a.store.UpdateCleanedMetadata(it, eps, deleteImages); err != nil {
+				return "", fmt.Errorf("清理后同步 %s 索引失败：%w", it.Title, err)
 			}
 		}
 	}
@@ -2443,12 +2459,17 @@ func (a *App) ListContinueWatching(sourceID string, limit int) ([]model.Continue
 	seen := map[string]bool{}
 
 	if sourceID == "" {
-		if localList, err := a.store.ListContinueWatching(limit); err == nil {
+		// 全部视角下先多取余量，避免被需要跳过的 Emby/Jellyfin/Plex 本机快照挤占本地与 ANI-RSS 续播名额
+		fetchLimit := limit * 3
+		if fetchLimit < 60 {
+			fetchLimit = 60
+		}
+		if localList, err := a.store.ListContinueWatchingForSource("", fetchLimit); err == nil {
 			for i := range localList {
 				if isRemoteHistorySource(localList[i].Item.SourceType) {
 					continue
 				}
-				if localList[i].Item.SourceType == model.SourceLocal {
+				if isLocalIndexedSource(localList[i].Item.SourceType) {
 					a.hydrateItemURLs(&localList[i].Item)
 				}
 				seen[localList[i].Item.SourceID+":"+localList[i].Item.ID] = true
@@ -2505,17 +2526,15 @@ func (a *App) ListContinueWatching(sourceID string, limit int) ([]model.Continue
 		defer cancel()
 		return a.plex.ListResume(ctx, *src, limit)
 	}
-	localList, err := a.store.ListContinueWatching(limit)
+	localList, err := a.store.ListContinueWatchingForSource(sourceID, limit)
 	if err != nil {
 		return nil, err
 	}
 	for i := range localList {
-		if localList[i].Item.SourceID == sourceID {
-			if localList[i].Item.SourceType == model.SourceLocal {
-				a.hydrateItemURLs(&localList[i].Item)
-			}
-			list = append(list, localList[i])
+		if isLocalIndexedSource(localList[i].Item.SourceType) {
+			a.hydrateItemURLs(&localList[i].Item)
 		}
+		list = append(list, localList[i])
 	}
 	return list, nil
 }
