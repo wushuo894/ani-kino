@@ -2516,25 +2516,23 @@ onBeforeUnmount(() => {
         <section v-else-if="activeGroup === 'system'" class="setting-pane">
           <div class="pane-head">
             <h2>网络与系统</h2>
-            <p>程序全局代理、预缓存与多线程流加速、外部协议唤起及数据备份</p>
+            <p>配置全局代理、播放缓冲加速、云同步与外部唤起</p>
           </div>
 
-          <div class="sub-heading">程序网络代理</div>
+          <div class="sub-heading">网络代理</div>
           <div class="group-box">
             <div class="setting-row">
               <div class="row-text">
-                <div class="row-title">启用程序全局代理</div>
-                <div class="row-sub">
-                  默认作用于所有网络请求与未单独配置的播放源（封面、TMDB、弹幕、Bangumi、更新等）；单个播放源可在其高级网络选项中单独覆盖或设为强制直连
-                </div>
+                <div class="row-title">全局代理</div>
+                <div class="row-sub">默认作用于所有网络请求，单个播放源可单独覆盖或设为直连</div>
               </div>
               <NSwitch v-model:value="settings.proxyEnabled" />
             </div>
 
             <div class="setting-row">
               <div class="row-text">
-                <div class="row-title">代理服务器地址</div>
-                <div class="row-sub">支持 HTTP / HTTPS / SOCKS5 协议（例如 http://127.0.0.1:7890 或 socks5://127.0.0.1:7891）</div>
+                <div class="row-title">代理地址</div>
+                <div class="row-sub">支持 HTTP、HTTPS 与 SOCKS5 协议</div>
               </div>
               <div class="row-control wide" style="display: flex; gap: 8px; align-items: center">
                 <NInput
@@ -2558,16 +2556,16 @@ onBeforeUnmount(() => {
 
             <div class="setting-row">
               <div class="row-text">
-                <div class="row-title">视频播放（libmpv）使用代理</div>
-                <div class="row-sub">HTTP/HTTPS 代理直接透传给 mpv；SOCKS5 自动经内置本地代理转发（局域网地址默认直连）</div>
+                <div class="row-title">播放器走代理</div>
+                <div class="row-sub">将视频流一并经代理转发，局域网地址默认直连</div>
               </div>
               <NSwitch v-model:value="settings.proxyForMpv" :disabled="!settings.proxyEnabled" />
             </div>
 
             <div class="setting-row">
               <div class="row-text">
-                <div class="row-title">不走代理列表（No Proxy）</div>
-                <div class="row-sub">逗号分隔，已内置 localhost / 127.x / 192.168.x / 10.x / 172.16-31.x 自动直连</div>
+                <div class="row-title">直连名单</div>
+                <div class="row-sub">逗号分隔，已内置常见局域网段自动直连</div>
               </div>
               <div class="row-control wide">
                 <NInput
@@ -2579,12 +2577,12 @@ onBeforeUnmount(() => {
             </div>
           </div>
 
-          <div class="sub-heading">预缓存与网络加速</div>
+          <div class="sub-heading">缓冲与加速</div>
           <div class="group-box">
             <div class="setting-row">
               <div class="row-text">
-                <div class="row-title">播放缓存模式</div>
-                <div class="row-sub">内存模式读写最快；磁盘模式将大缓冲落盘并在退出后自动清理，适合 4K Remux 蓝光原盘</div>
+                <div class="row-title">缓存位置</div>
+                <div class="row-sub">内存模式最快；磁盘模式可缓存大体积原盘，退出自动清理</div>
               </div>
               <div class="lang-segment" role="radiogroup" aria-label="播放缓存模式">
                 <button
@@ -2602,8 +2600,8 @@ onBeforeUnmount(() => {
 
             <div class="setting-row">
               <div class="row-text">
-                <div class="row-title">双向缓冲上限（MB）与前向预读时长</div>
-                <div class="row-sub">自动分配 1/3 作为后向回退缓存，按左方向键回看零重新拉流</div>
+                <div class="row-title">缓冲大小（MB）与预读时长</div>
+                <div class="row-sub">自动保留 1/3 用于回退，短距离回看无需重新缓冲</div>
               </div>
               <NSpace size="small" align="center">
                 <NInputNumber v-model:value="settings.demuxerCacheMb" size="small" :min="64" :max="4096" :step="64" style="width: 108px" />
@@ -2618,16 +2616,16 @@ onBeforeUnmount(() => {
 
             <div class="setting-row">
               <div class="row-text">
-                <div class="row-title">下一集静默预热</div>
-                <div class="row-sub">当前集稳定播放后在后台提前预热下一集直链、首分片与在线弹幕，切集更流畅</div>
+                <div class="row-title">下一集预热</div>
+                <div class="row-sub">提前预热下一集链接与弹幕，切集更流畅</div>
               </div>
               <NSwitch v-model:value="settings.prefetchNextEpisode" />
             </div>
 
             <div class="setting-row">
               <div class="row-text">
-                <div class="row-title">多线程分片预读代理（HTTP Range）</div>
-                <div class="row-sub">专治公网 Emby / 网盘 .strm 单连接限速，本地并发预读 2MB 分片并滑窗缓存</div>
+                <div class="row-title">多线程流加速</div>
+                <div class="row-sub">通过并发分片提升公网 Emby 与网盘的单连接速度</div>
               </div>
               <NSpace size="small" align="center">
                 <NSelect
@@ -2642,11 +2640,11 @@ onBeforeUnmount(() => {
             </div>
           </div>
 
-          <div class="sub-heading">数据、备份与日志</div>
+          <div class="sub-heading">数据与维护</div>
           <div class="group-box">
             <div class="setting-row">
               <div class="row-text">
-                <div class="row-title">本地配置与数据目录</div>
+                <div class="row-title">本地数据目录</div>
                 <div class="row-sub">存放媒体索引、加密凭据与偏好设置</div>
               </div>
               <NButton size="small" secondary @click="App.openDataDirectory()">
@@ -2659,8 +2657,8 @@ onBeforeUnmount(() => {
 
             <div class="setting-row">
               <div class="row-text">
-                <div class="row-title">配置备份与迁移</div>
-                <div class="row-sub">一键导出或导入全部播放源、画质参数与本地收藏（JSON）</div>
+                <div class="row-title">备份与迁移</div>
+                <div class="row-sub">导出或导入播放源、画质参数与本地收藏</div>
               </div>
               <NSpace size="small" :wrap="false" style="flex-shrink: 0">
                 <NButton size="small" secondary @click="handleExportBackup">导出配置</NButton>
@@ -2670,8 +2668,8 @@ onBeforeUnmount(() => {
 
             <div class="setting-row">
               <div class="row-text">
-                <div class="row-title">云同步（WebDAV / iCloud Drive）</div>
-                <div class="row-sub">通过 WebDAV 或 iCloud Drive 手动/自动同步非本地播放源、设置、收藏与观看历史（ZIP 归档、可选加密与历史快照）</div>
+                <div class="row-title">云同步</div>
+                <div class="row-sub">通过 WebDAV 或 iCloud Drive 同步播放源、设置、收藏与历史</div>
               </div>
               <NButton size="small" secondary @click="showWebDAVSyncModal = true">
                 <template #icon>
@@ -2683,8 +2681,8 @@ onBeforeUnmount(() => {
 
             <div class="setting-row">
               <div class="row-text">
-                <div class="row-title">数据库无效记录清理</div>
-                <div class="row-sub">手动扫描并清理已删除播放源残留的孤儿观看历史、收藏与索引记录（扫描或播放中将自动阻止）</div>
+                <div class="row-title">清理冗余数据</div>
+                <div class="row-sub">清理已删除播放源残留的历史、收藏与索引记录</div>
               </div>
               <NButton
                 size="small"
@@ -2698,8 +2696,8 @@ onBeforeUnmount(() => {
 
             <div class="setting-row">
               <div class="row-text">
-                <div class="row-title">应用与内核日志目录</div>
-                <div class="row-sub">用于排查解码、HDR 色彩或网络异常，支持一键打包诊断信息</div>
+                <div class="row-title">日志与诊断</div>
+                <div class="row-sub">查看运行日志或一键打包诊断信息</div>
               </div>
               <NSpace size="small" :wrap="false" style="flex-shrink: 0">
                 <NButton size="small" secondary @click="App.openLogDirectory()">
@@ -2713,21 +2711,19 @@ onBeforeUnmount(() => {
             </div>
           </div>
 
-          <div class="sub-heading">外部协议唤起（URL Scheme）</div>
+          <div class="sub-heading">外部唤起</div>
           <div class="group-box">
             <div class="setting-row scheme-row">
               <div class="scheme-top">
                 <div class="row-text">
                   <div class="row-title scheme-title-line">
-                    <span>anikino:// 协议关联</span>
+                    <span>anikino:// 协议</span>
                     <span class="scheme-status-pill" :class="{ ok: urlSchemeStatus.registered }">
                       <span class="scheme-status-dot" />
                       {{ urlSchemeStatus.registered ? '已注册' : '未注册' }}
                     </span>
                   </div>
-                  <div class="row-sub">
-                    支持从 ANI-RSS、浏览器或外置链接一键唤起 AniKino 播放（支持 play 直链与 open 订阅）
-                  </div>
+                  <div class="row-sub">支持从 ANI-RSS 或浏览器一键唤起播放</div>
                 </div>
                 <div class="scheme-actions">
                   <NButton size="small" secondary round @click="handleCopySchemeExample">
