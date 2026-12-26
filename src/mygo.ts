@@ -328,6 +328,20 @@ export interface DonatePromptStatus {
   watchedEpisodes: number;
 }
 
+/** EmbyEpisodeGroupInfo 描述 Emby 剧集的神医助手（StrmAssistant）剧集组检测结果与可选列表。 */
+export interface EmbyEpisodeGroupInfo {
+  /** 服务端是否检测到神医助手等剧集组外部 ID 字段 */
+  supported: boolean;
+  /** Emby 服务端注册的外部 ID Key（由 ExternalIdInfos 自动识别） */
+  providerKey: string;
+  /** 当前剧集已设置的剧集组 ID */
+  currentGroupId: string;
+  /** 当前剧集在 Emby 中绑定的 TMDB ID */
+  tmdbId: number;
+  /** 可选 TMDB 剧集组列表（配置了本地 TMDB Key 时自动拉取） */
+  groups: TMDBEpisodeGroup[];
+}
+
 /** EpisodeItem 单集（或电影正片）详情。 */
 export interface EpisodeItem {
   id: string;
@@ -521,6 +535,8 @@ export interface PlayDetail {
   episodes: EpisodeItem[];
   lastEpisodeId: string;
   lastPosition: number;
+  /** 当前播放源账号是否具备服务端管理员权限（本地源默认为 true） */
+  isAdmin: boolean;
 }
 
 /** PlayerAssetGuide 描述当前平台手动下载与导入播放内核、着色器、字体的指引信息。 */
@@ -942,6 +958,8 @@ export const App = {
   checkDonatePrompt: bind<[], DonatePromptStatus>("App.CheckDonatePrompt", () => []),
   /** CheckForUpdates 使用 mygo.Updater 检查新版本；若当前为未签名开发构建，自动回退查询 GitHub Releases。 */
   checkForUpdates: bind<[], AppUpdateStatus>("App.CheckForUpdates", () => []),
+  /** CheckSourceAdmin 供前端查询指定播放源当前账号是否具备管理员权限。 */
+  checkSourceAdmin: bind<[string], boolean>("App.CheckSourceAdmin", (sourceID: string) => [sourceID]),
   /**
    * CleanupOrphanDatabase 手动触发清理已删除播放源残留的无关联数据库记录；
    * 若当前正在扫描/刮削或播放视频，则主动拒绝以防止中途清理干扰写入。
@@ -979,6 +997,8 @@ export const App = {
   forceRescrapeLocalSource: bind<[string, ForceScrapeOptions], void>("App.ForceRescrapeLocalSource", (sourceID: string, opts: ForceScrapeOptions) => [sourceID, opts]),
   /** GetAppVersion 返回当前应用版本号。 */
   getAppVersion: bind<[], string>("App.GetAppVersion", () => []),
+  /** GetEmbyEpisodeGroupInfo 检测 Emby 服务端神医助手（StrmAssistant）剧集组外部 ID 并返回可选 TMDB 剧集组列表（仅 Emby 管理员可用）。 */
+  getEmbyEpisodeGroupInfo: bind<[string, string], EmbyEpisodeGroupInfo>("App.GetEmbyEpisodeGroupInfo", (sourceID: string, itemID: string) => [sourceID, itemID]),
   /** GetICloudDriveStatus 检测当前设备 iCloud Drive 是否可用及同步目录路径。 */
   getICloudDriveStatus: bind<[], ICloudDriveStatus>("App.GetICloudDriveStatus", () => []),
   /** GetImageCacheStats 返回远端图片本地磁盘缓存占用统计。 */
@@ -1143,10 +1163,17 @@ export const App = {
   recordDonatePromptAction: bind<[string], void>("App.RecordDonatePromptAction", (action: string) => [action]),
   /** RefreshAniRSSItem 在详情页一键触发 ANI-RSS 刷新指定订阅。 */
   refreshAniRSSItem: bind<[string, string], void>("App.RefreshAniRSSItem", (sourceID: string, itemID: string) => [sourceID, itemID]),
+  /**
+   * RefreshRemoteTarget 触发 Emby / Jellyfin / Plex 服务端对指定媒体库、作品或单集执行普通刮削或强制刮削（需管理员权限）。
+   * targetKind: "library" | "item" | "episode"；force=true 表示覆盖全部元数据与图片。
+   */
+  refreshRemoteTarget: bind<[string, string, string, boolean], string>("App.RefreshRemoteTarget", (sourceID: string, targetID: string, targetKind: string, force: boolean) => [sourceID, targetID, targetKind, force]),
   /** RegisterURLScheme 手动重新将当前应用注册为 anikino:// 协议默认处理程序。 */
   registerURLScheme: bind<[], void>("App.RegisterURLScheme", () => []),
   /** RelaunchApp 安装更新完成后立即重启应用。 */
   relaunchApp: bind<[], void>("App.RelaunchApp", () => []),
+  /** RematchRemoteItem 更改 Emby / Jellyfin / Plex 服务端作品的 TMDB 匹配并触发强制刷新（需管理员权限）。 */
+  rematchRemoteItem: bind<[string, string, string, number, string, number], void>("App.RematchRemoteItem", (sourceID: string, itemID: string, mediaType: string, tmdbID: number, title: string, year: number) => [sourceID, itemID, mediaType, tmdbID, title, year]),
   /** RestoreWebDAVSnapshot 从指定的远端历史快照恢复数据到本地。 */
   restoreWebDAVSnapshot: bind<[string], WebDAVSyncResult>("App.RestoreWebDAVSnapshot", (snapshotName: string) => [snapshotName]),
   /** SaveSettings 保存全局应用与播放器设置。 */
@@ -1167,8 +1194,12 @@ export const App = {
   scanMediaLibrary: bind<[string, string], string>("App.ScanMediaLibrary", (sourceID: string, libraryID: string) => [sourceID, libraryID]),
   /** SearchRemoteItems 调用 Emby / Jellyfin / Plex 远端服务端全库搜索接口。 */
   searchRemoteItems: bind<[string, string], MediaItem[]>("App.SearchRemoteItems", (sourceID: string, keyword: string) => [sourceID, keyword]),
+  /** SearchRemoteMatchCandidates 为服务端更改匹配搜索 TMDB 候选列表（优先使用本地 TMDB Key，未配置时对 Emby/Jellyfin 自动回退服务端搜索）。 */
+  searchRemoteMatchCandidates: bind<[string, string, string, number], TMDBSearchResult[]>("App.SearchRemoteMatchCandidates", (sourceID: string, query: string, mediaType: string, year: number) => [sourceID, query, mediaType, year]),
   /** SearchTMDB 在 TMDB 中搜索电影或剧集候选，供详情页手动重新识别使用。 */
   searchTMDB: bind<[string, string, number], TMDBSearchResult[]>("App.SearchTMDB", (query: string, mediaType: string, year: number) => [query, mediaType, year]),
+  /** SetEmbyEpisodeGroup 通过 Emby 神医助手插件外部 ID 写入剧集组 ID 并触发强制刷新（仅 Emby 管理员可用）。 */
+  setEmbyEpisodeGroup: bind<[string, string, string], void>("App.SetEmbyEpisodeGroup", (sourceID: string, itemID: string, episodeGroupID: string) => [sourceID, itemID, episodeGroupID]),
   /** SetLocalMetadataLocked 切换单个本地作品的元数据锁定状态（锁定后自动扫描与默认批量强制刮削均跳过该条目）。 */
   setLocalMetadataLocked: bind<[string, string, boolean], void>("App.SetLocalMetadataLocked", (sourceID: string, itemID: string, locked: boolean) => [sourceID, itemID, locked]),
   /** SetMainWindow 注入主窗口实例，供单窗口同进程 libmpv 视频层嵌入，并监听全屏状态避免轮询抢占主线程。 */

@@ -642,6 +642,7 @@ func (a *App) fetchPlayDetail(sourceID, itemID string) (model.PlayDetail, error)
 						}
 					}
 				}
+				res.IsAdmin = a.isSourceAdmin(ctx, *src)
 				return *res, nil
 			}
 		}
@@ -673,6 +674,7 @@ func (a *App) fetchPlayDetail(sourceID, itemID string) (model.PlayDetail, error)
 
 	detail.Item = *item
 	detail.Episodes = eps
+	detail.IsAdmin = true
 
 	if hist, err := a.store.GetWatchHistory(item.SourceID, item.ID); err == nil && hist != nil {
 		if hist.Completed {

@@ -225,6 +225,16 @@ type PlayDetail struct {
 	Episodes      []EpisodeItem `json:"episodes"`
 	LastEpisodeID string        `json:"lastEpisodeId"`
 	LastPosition  float64       `json:"lastPosition"`
+	IsAdmin       bool          `json:"isAdmin"` // 当前播放源账号是否具备服务端管理员权限（本地源默认为 true）
+}
+
+// EmbyEpisodeGroupInfo 描述 Emby 剧集的神医助手（StrmAssistant）剧集组检测结果与可选列表。
+type EmbyEpisodeGroupInfo struct {
+	Supported      bool               `json:"supported"`      // 服务端是否检测到神医助手等剧集组外部 ID 字段
+	ProviderKey    string             `json:"providerKey"`    // Emby 服务端注册的外部 ID Key（由 ExternalIdInfos 自动识别）
+	CurrentGroupID string             `json:"currentGroupId"` // 当前剧集已设置的剧集组 ID
+	TMDBID         int                `json:"tmdbId"`         // 当前剧集在 Emby 中绑定的 TMDB ID
+	Groups         []TMDBEpisodeGroup `json:"groups"`         // 可选 TMDB 剧集组列表（配置了本地 TMDB Key 时自动拉取）
 }
 
 // WatchHistoryItem 观看历史记录（含轻量化作品与单集快照，支持跨本地与远端源的独立本机历史展示）。

@@ -61,6 +61,11 @@ type playDetailFlight struct {
 	err    error
 }
 
+type adminCacheEntry struct {
+	isAdmin   bool
+	expiresAt time.Time
+}
+
 // App 是通过 MyGo 绑定暴露给 Vue 前端的本机服务。
 type App struct {
 	paths    *paths.AppPaths
@@ -127,6 +132,8 @@ type App struct {
 	detailCacheMu sync.Mutex
 	detailCache   map[string]playDetailCacheEntry
 	detailFlights map[string]*playDetailFlight
+	adminCacheMu  sync.RWMutex
+	adminCache    map[string]adminCacheEntry
 
 	npMu              sync.Mutex
 	npMeta            nowPlayingMeta
@@ -255,6 +262,7 @@ func New(iconPNG []byte) (*App, error) {
 		remoteCounts:  make(map[string]remoteCountEntry),
 		detailCache:   make(map[string]playDetailCacheEntry),
 		detailFlights: make(map[string]*playDetailFlight),
+		adminCache:    make(map[string]adminCacheEntry),
 		itemLibCache:  make(map[string]string),
 	}, nil
 }

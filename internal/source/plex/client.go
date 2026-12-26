@@ -454,6 +454,11 @@ func (c *Client) IsAdministrator(ctx context.Context, src model.MediaSource) boo
 
 // RefreshLibrary 触发 Plex 服务端扫描指定媒体库分区（需管理员权限；sectionKey 为空时扫描全部分区）。
 func (c *Client) RefreshLibrary(ctx context.Context, src model.MediaSource, sectionKey string) error {
+	return c.RefreshLibraryWithMode(ctx, src, sectionKey, false)
+}
+
+// RefreshLibraryWithMode 触发 Plex 服务端扫描或强制刷新指定媒体库分区（force=true 时附加 ?force=1 强制重刮）。
+func (c *Client) RefreshLibraryWithMode(ctx context.Context, src model.MediaSource, sectionKey string, force bool) error {
 	if !c.IsAdministrator(ctx, src) {
 		return errors.New("当前账号没有 Plex 服务端管理员权限，无法扫描媒体库")
 	}
@@ -463,11 +468,19 @@ func (c *Client) RefreshLibrary(ctx context.Context, src model.MediaSource, sect
 	if key != "" {
 		reqPath = fmt.Sprintf("/library/sections/%s/refresh", url.PathEscape(key))
 	}
+	if force {
+		reqPath += "?force=1"
+	}
 	return c.doRequest(ctx, httpClient, src, http.MethodGet, reqPath)
 }
 
 // RefreshItem 触发 Plex 服务端刷新单个作品（电影或剧集）元数据与文件（需管理员权限）。
 func (c *Client) RefreshItem(ctx context.Context, src model.MediaSource, ratingKey string) error {
+	return c.RefreshItemWithMode(ctx, src, ratingKey, false)
+}
+
+// RefreshItemWithMode 触发 Plex 服务端刷新或强制重刮单个作品/单集元数据（force=true 时附加 ?force=1）。
+func (c *Client) RefreshItemWithMode(ctx context.Context, src model.MediaSource, ratingKey string, force bool) error {
 	if !c.IsAdministrator(ctx, src) {
 		return errors.New("当前账号没有 Plex 服务端管理员权限，无法扫描该作品")
 	}
@@ -477,7 +490,68 @@ func (c *Client) RefreshItem(ctx context.Context, src model.MediaSource, ratingK
 	}
 	httpClient := BuildHTTPClient(src)
 	reqPath := fmt.Sprintf("/library/metadata/%s/refresh", url.PathEscape(realKey))
+	if force {
+		reqPath += "?force=1"
+	}
 	return c.doRequest(ctx, httpClient, src, http.MethodPut, reqPath)
+}
+
+// RematchItem 更改 Plex 作品的 TMDB 匹配（先查 /matches 获取官方 GUID，再调 PUT /match 应用）。
+func (c *Client) RematchItem(ctx context.Context, src model.MediaSource, ratingKey string, tmdbID int, title string, year int) error {
+	if !c.IsAdministrator(ctx, src) {
+		return errors.New("当前账号没有 Plex 服务端管理员权限，无法更改匹配")
+	}
+	realKey := strings.TrimSpace(strings.SplitN(ratingKey, "::", 2)[0])
+	if realKey == "" || tmdbID <= 0 {
+		return errors.New("作品 ID 或 TMDB ID 无效")
+	}
+	httpClient := BuildHTTPClient(src)
+
+	queryMatches := func(qTitle string, qYear int) (string, string, int) {
+		params := url.Values{"manual": {"1"}, "title": {qTitle}}
+		if qYear > 1800 {
+			params.Set("year", strconv.Itoa(qYear))
+		}
+		var resp struct {
+			MediaContainer struct {
+				SearchResult []struct {
+					GUID string `json:"guid"`
+					Name string `json:"name"`
+					Year int    `json:"year"`
+				} `json:"SearchResult"`
+			} `json:"MediaContainer"`
+		}
+		path := fmt.Sprintf("/library/metadata/%s/matches?%s", url.PathEscape(realKey), params.Encode())
+		if err := c.getJSON(ctx, httpClient, src, path, &resp); err != nil || len(resp.MediaContainer.SearchResult) == 0 {
+			return "", "", 0
+		}
+		hit := resp.MediaContainer.SearchResult[0]
+		return strings.TrimSpace(hit.GUID), strings.TrimSpace(hit.Name), hit.Year
+	}
+
+	// 1. 优先用 Plex 新版 Agent 原生支持的 tmdb-{id} 精准查询
+	guid, matchedName, matchedYear := queryMatches(fmt.Sprintf("tmdb-%d", tmdbID), 0)
+	if guid == "" && strings.TrimSpace(title) != "" {
+		// 2. 兜底按标题 + 年份匹配
+		guid, matchedName, matchedYear = queryMatches(strings.TrimSpace(title), year)
+	}
+	if guid == "" {
+		return fmt.Errorf("未在 Plex 匹配代理中检索到 TMDB #%d，请确认该库已启用 Plex Movie / Plex TV Series 代理", tmdbID)
+	}
+	if matchedName == "" {
+		matchedName = strings.TrimSpace(title)
+	}
+	params := url.Values{"guid": {guid}}
+	if matchedName != "" {
+		params.Set("name", matchedName)
+	}
+	if matchedYear > 0 {
+		params.Set("year", strconv.Itoa(matchedYear))
+	} else if year > 1800 {
+		params.Set("year", strconv.Itoa(year))
+	}
+	matchPath := fmt.Sprintf("/library/metadata/%s/match?%s", url.PathEscape(realKey), params.Encode())
+	return c.doRequest(ctx, httpClient, src, http.MethodPut, matchPath)
 }
 
 // GetLibraryScanProgress 查询 Plex 服务端媒体库扫描进度（优先读取 /activities 百分比，兜底读取分区 refreshing 状态）。

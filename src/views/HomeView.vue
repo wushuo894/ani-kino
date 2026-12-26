@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useStorage } from '@vueuse/core'
-import { NButton, NDropdown, NIcon, NPopover, NProgress, NSelect, NTag, useMessage } from 'naive-ui'
+import { NButton, NDropdown, NIcon, NPopover, NProgress, NSelect, NTag, useDialog, useMessage } from 'naive-ui'
 import {
   AddOutline,
   ArrowDownOutline,
@@ -20,11 +20,13 @@ import {
   HeartOutline,
   ImageOutline,
   InformationCircleOutline,
+  LayersOutline,
   LockClosedOutline,
   LockOpenOutline,
   PlayOutline,
   RefreshOutline,
   ReorderThreeOutline,
+  SearchOutline,
   ShuffleOutline,
   Star,
   TrashOutline,
@@ -33,12 +35,14 @@ import AlphaIndexRail from '../components/home/AlphaIndexRail.vue'
 import AnimeScheduleSection from '../components/home/AnimeScheduleSection.vue'
 import ContextMenu, { type ContextMenuItem } from '../components/common/ContextMenu.vue'
 import DeleteMetadataModal from '../components/common/DeleteMetadataModal.vue'
+import EpisodeGroupModal from '../components/detail/EpisodeGroupModal.vue'
 import ForceScrapeModal from '../components/home/ForceScrapeModal.vue'
 import HomeHeroBanner from '../components/home/HomeHeroBanner.vue'
 import HorizontalShelf from '../components/common/HorizontalShelf.vue'
 import LibraryCoverModal from '../components/home/LibraryCoverModal.vue'
 import MyMediaCoverCard from '../components/home/MyMediaCoverCard.vue'
 import PosterCard from '../components/common/PosterCard.vue'
+import TmdbRematchModal from '../components/detail/TmdbRematchModal.vue'
 import type { ShelfSubTab } from '../components/layout/TopNavBar.vue'
 import {
   App,
@@ -82,6 +86,7 @@ const emit = defineEmits<{
 }>()
 
 const message = useMessage()
+const dialog = useDialog()
 const { copyText } = useCopy()
 const pageScrollRef = ref<HTMLElement | null>(null)
 let savedScrollTop = 0
@@ -117,6 +122,45 @@ const ctxMenuX = ref(0)
 const ctxMenuY = ref(0)
 const ctxMenuTarget = ref<{ item: MediaItem; episodeId?: string } | null>(null)
 const scanningItemKey = ref('')
+const sourceAdminMap = ref<Record<string, boolean>>({})
+const sourceAdminPending = new Set<string>()
+
+// 服务端右键更改匹配（TMDB）与 Emby 剧集组弹窗状态
+const remoteRematchShow = ref(false)
+const remoteRematchTarget = ref<MediaItem | null>(null)
+const remoteEgShow = ref(false)
+const remoteEgTarget = ref<MediaItem | null>(null)
+
+function isRemoteServerType(srcType?: string): boolean {
+  return srcType === 'emby' || srcType === 'jellyfin' || srcType === 'plex'
+}
+
+function ensureSourceAdminChecked(sourceId: string, srcType?: string) {
+  if (!sourceId || !isRemoteServerType(srcType)) return
+  if (sourceId in sourceAdminMap.value || sourceAdminPending.has(sourceId)) return
+  // 若首页 shelves 已经带回 canScan，则直接同步无需额外请求
+  const matchedShelf = props.shelves.find((s) => s.sourceId === sourceId)
+  if (matchedShelf) {
+    sourceAdminMap.value = { ...sourceAdminMap.value, [sourceId]: Boolean(matchedShelf.canScan) }
+    return
+  }
+  sourceAdminPending.add(sourceId)
+  void App.checkSourceAdmin(sourceId)
+    .then((ok) => {
+      sourceAdminMap.value = { ...sourceAdminMap.value, [sourceId]: Boolean(ok) }
+    })
+    .catch(() => {})
+    .finally(() => {
+      sourceAdminPending.delete(sourceId)
+    })
+}
+
+function isRemoteAdminForItem(item: MediaItem): boolean {
+  if (!isRemoteServerType(item.sourceType)) return false
+  const matchedShelf = props.shelves.find((s) => s.sourceId === item.sourceId)
+  if (matchedShelf) return Boolean(matchedShelf.canScan)
+  return Boolean(sourceAdminMap.value[item.sourceId])
+}
 
 function canScanItem(item: MediaItem): boolean {
   if (
@@ -129,28 +173,63 @@ function canScanItem(item: MediaItem): boolean {
   ) {
     return true
   }
-  const matchedShelf = props.shelves.find((s) => s.sourceId === item.sourceId)
-  if (matchedShelf) return Boolean(matchedShelf.canScan)
-  return true
+  return isRemoteAdminForItem(item)
 }
 
 const ctxMenuItems = computed<ContextMenuItem[]>(() => {
   const target = ctxMenuTarget.value
   if (!target) return []
   const it = target.item
-  const canScan = canScanItem(it)
+  const isRemote = isRemoteServerType(it.sourceType)
+  const isAdmin = isRemote ? isRemoteAdminForItem(it) : canScanItem(it)
   const isScanning = scanningItemKey.value === `${it.sourceId}:${it.id}`
-  let scanLabel = it.sourceType === 'anirss' ? '刷新此订阅' : '扫描此作品'
-  if (!canScan) {
-    scanLabel = '扫描此作品（需管理权限）'
-  } else if (isScanning) {
-    scanLabel = '正在扫描...'
-  }
+
   const items: ContextMenuItem[] = [
     { key: 'play', label: target.episodeId ? '继续播放' : '立即播放', icon: PlayOutline },
     { key: 'detail', label: '查看详情', icon: InformationCircleOutline },
-    { key: 'scan-item', label: scanLabel, icon: RefreshOutline, disabled: !canScan || isScanning },
   ]
+
+  // 服务端刮削、强制刮削、更改匹配与 Emby 剧集组入口仅对管理员开放，单独成组（非管理员完全隐藏）
+  if (isRemote) {
+    if (isAdmin) {
+      items.push(
+        { key: 'd-admin', type: 'divider' },
+        {
+          key: 'remote-refresh-item',
+          label: isScanning ? '正在提交刮削...' : '重新刮削',
+          icon: RefreshOutline,
+          disabled: isScanning,
+        },
+        {
+          key: 'remote-force-item',
+          label: '强制刮削',
+          icon: RefreshOutline,
+          disabled: isScanning,
+        },
+        {
+          key: 'remote-rematch-item',
+          label: '更改匹配（TMDB）...',
+          icon: SearchOutline,
+          disabled: isScanning,
+        },
+      )
+      if (it.sourceType === 'emby' && it.mediaType === 'series') {
+        items.push({
+          key: 'remote-episode-group',
+          label: '维护剧集组（神医助手）...',
+          icon: LayersOutline,
+          disabled: isScanning,
+        })
+      }
+    }
+  } else {
+    const scanLabel = isScanning
+      ? '正在扫描...'
+      : it.sourceType === 'anirss'
+        ? '刷新此订阅'
+        : '扫描此作品'
+    items.push({ key: 'scan-item', label: scanLabel, icon: RefreshOutline, disabled: isScanning })
+  }
   if (
     it.sourceType === 'local' ||
     it.sourceType === 'webdav' ||
@@ -216,6 +295,7 @@ const ctxMenuSubtitle = computed(() => {
 function openCoverMenu(e: MouseEvent, item: MediaItem, episodeId?: string) {
   shelfMenuShow.value = false
   ctxMenuShow.value = false
+  ensureSourceAdminChecked(item.sourceId, item.sourceType)
   ctxMenuTarget.value = { item, episodeId }
   nextTick(() => {
     ctxMenuX.value = e.clientX
@@ -328,27 +408,47 @@ const shelfMenuItems = computed<ContextMenuItem[]>(() => {
   const isTriggering = !!k && scanningShelfKey.value === k
   const isRunning = !!k && Boolean(activeScans.value[k]?.running)
   const canScan = Boolean(sh?.canScan)
-  let scanLabel = '扫描媒体库'
-  if (!canScan) {
-    scanLabel = '扫描媒体库（需管理权限）'
-  } else if (isTriggering) {
-    scanLabel = '正在触发扫描...'
-  } else if (isRunning) {
-    const pct = activeScans.value[k]?.progress ?? -1
-    scanLabel = pct >= 0 ? `正在扫描 (${Math.round(pct)}%)` : '正在扫描中...'
-  }
+  const srcType = (sh?.sourceType || sh?.items?.[0]?.sourceType || '').toLowerCase()
+  const isRemote = isRemoteServerType(srcType)
+
+  const dmKey = sh ? shelfDanmakuKey(sh) : ''
+  const dmDisabled = !!dmKey && disabledDanmakuShelves.value.includes(dmKey)
+
   const items: ContextMenuItem[] = [
     { key: 'open', label: '打开媒体库', icon: FolderOpenOutline },
-    { key: 'scan', label: scanLabel, icon: RefreshOutline, disabled: !canScan || isTriggering || isRunning },
+    {
+      key: 'toggle-shelf-danmaku',
+      label: dmDisabled ? '开启此库自动弹幕' : '关闭此库自动弹幕',
+      icon: ChatbubbleEllipsesOutline,
+    },
   ]
-  const srcType = (sh?.sourceType || sh?.items?.[0]?.sourceType || '').toLowerCase()
-  if (srcType === 'emby' || srcType === 'jellyfin') {
-    items.push({
-      key: 'edit-cover',
-      label: canScan ? '更换媒体库封面...' : '更换媒体库封面（需管理权限）',
-      icon: ImageOutline,
-      disabled: !canScan,
-    })
+  if (canScan) {
+    let scanLabel = isRemote ? '扫描刮削媒体库' : '扫描媒体库'
+    if (isTriggering) {
+      scanLabel = '正在触发扫描...'
+    } else if (isRunning) {
+      const pct = activeScans.value[k]?.progress ?? -1
+      scanLabel = pct >= 0 ? `正在扫描 (${Math.round(pct)}%)` : '正在扫描中...'
+    }
+    items.push(
+      { key: 'd-admin', type: 'divider' },
+      { key: 'scan', label: scanLabel, icon: RefreshOutline, disabled: isTriggering || isRunning },
+    )
+    if (isRemote) {
+      items.push({
+        key: 'remote-force-shelf',
+        label: '强制刮削媒体库...',
+        icon: RefreshOutline,
+        disabled: isTriggering || isRunning,
+      })
+    }
+    if (srcType === 'emby' || srcType === 'jellyfin') {
+      items.push({
+        key: 'edit-cover',
+        label: '更换媒体库封面...',
+        icon: ImageOutline,
+      })
+    }
   }
   if (sh && sh.id.startsWith('local-dir:')) {
     items.push(
@@ -367,14 +467,7 @@ const shelfMenuItems = computed<ContextMenuItem[]>(() => {
       },
     )
   }
-  const dmKey = sh ? shelfDanmakuKey(sh) : ''
-  const dmDisabled = !!dmKey && disabledDanmakuShelves.value.includes(dmKey)
   items.push(
-    {
-      key: 'toggle-shelf-danmaku',
-      label: dmDisabled ? '开启此库自动弹幕' : '关闭此库自动弹幕',
-      icon: ChatbubbleEllipsesOutline,
-    },
     { key: 'd1', type: 'divider' },
     { key: 'copy-title', label: '复制媒体库名称', icon: CopyOutline },
   )
@@ -525,6 +618,40 @@ async function handleShelfMenuSelect(key: string) {
         scanningShelfKey.value = ''
       }
     }
+  } else if (key === 'remote-force-shelf') {
+    if (!sh.canScan) return
+    dialog.warning({
+      title: `强制重新刮削「${sh.title}」`,
+      content: '将向服务端提交整库强制刷新任务，覆盖该媒体库内所有作品的元数据与图像，耗时较长。确定继续？',
+      positiveText: '确认强制刮削',
+      negativeText: '取消',
+      onPositiveClick: async () => {
+        const k = shelfKey(sh)
+        scanningShelfKey.value = k
+        try {
+          const msg = await App.refreshRemoteTarget(sh.sourceId, sh.id, 'library', true)
+          activeScans.value[k] = {
+            sourceId: sh.sourceId,
+            libraryId: sh.id,
+            running: true,
+            seenRunning: false,
+            progress: -1,
+            message: '正在强制刮削媒体库...',
+            lastError: '',
+            title: sh.title,
+            startedAt: Date.now(),
+          }
+          ensureScanPolling()
+          message.success(msg || `已开始强制刮削媒体库「${sh.title}」`)
+        } catch (err: any) {
+          message.error(err?.message || '触发强制刮削失败')
+        } finally {
+          if (scanningShelfKey.value === k) {
+            scanningShelfKey.value = ''
+          }
+        }
+      },
+    })
   } else if (key === 'edit-cover') {
     if (!sh.canScan) {
       message.warning('当前账号没有管理员权限，无法更换该媒体库封面')
@@ -569,6 +696,31 @@ async function handleCoverMenuSelect(key: string) {
     emit('quick-play', it.sourceId, it.id, target.episodeId || '')
   } else if (key === 'detail') {
     emit('open-detail', it.sourceId, it.id)
+  } else if (key === 'remote-refresh-item' || key === 'remote-force-item') {
+    if (!isRemoteAdminForItem(it)) return
+    const force = key === 'remote-force-item'
+    const k = `${it.sourceId}:${it.id}`
+    if (scanningItemKey.value === k) return
+    scanningItemKey.value = k
+    try {
+      const msg = await App.refreshRemoteTarget(it.sourceId, it.id, 'item', force)
+      message.success(msg || (force ? `已触发强制刮削「${it.title}」` : `已触发刮削刷新「${it.title}」`))
+      setTimeout(() => emit('refresh'), 1600)
+    } catch (err: any) {
+      message.error(err?.message || (force ? '强制刮削失败' : '刮削刷新失败'))
+    } finally {
+      if (scanningItemKey.value === k) {
+        scanningItemKey.value = ''
+      }
+    }
+  } else if (key === 'remote-rematch-item') {
+    if (!isRemoteAdminForItem(it)) return
+    remoteRematchTarget.value = it
+    remoteRematchShow.value = true
+  } else if (key === 'remote-episode-group') {
+    if (!isRemoteAdminForItem(it) || it.sourceType !== 'emby' || it.mediaType !== 'series') return
+    remoteEgTarget.value = it
+    remoteEgShow.value = true
   } else if (key === 'scan-item') {
     if (!canScanItem(it)) {
       message.warning('当前账号没有管理员权限，无法扫描该作品')
@@ -1889,6 +2041,24 @@ function homeSectionTopClass(key: HomeSectionKey) {
       :shelf="coverModalShelf"
       :default-style="myMediaCoverStyle"
       @updated="emit('refresh')"
+    />
+
+    <!-- 服务端作品右键更改匹配（TMDB）弹窗 -->
+    <TmdbRematchModal
+      v-model:show="remoteRematchShow"
+      :source-id="remoteRematchTarget?.sourceId || ''"
+      :item-id="remoteRematchTarget?.id || ''"
+      :item="remoteRematchTarget"
+      @remote-applied="emit('refresh')"
+    />
+
+    <!-- Emby 剧集右键维护剧集组（神医助手）弹窗 -->
+    <EpisodeGroupModal
+      v-model:show="remoteEgShow"
+      :source-id="remoteEgTarget?.sourceId || ''"
+      :item-id="remoteEgTarget?.id || ''"
+      :item="remoteEgTarget"
+      @remote-applied="emit('refresh')"
     />
 
     <!-- 二级媒体库标题排序：右侧悬浮拼音首字母自动滚动索引条 -->

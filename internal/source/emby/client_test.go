@@ -291,3 +291,102 @@ func TestUploadLibraryPrimaryImage(t *testing.T) {
 		t.Fatal("expected error for non-admin account")
 	}
 }
+
+func TestRefreshItemForceAndEpisodeGroup(t *testing.T) {
+	isAdmin := true
+	var lastRefreshQuery string
+	var savedItem map[string]any
+	var appliedTMDB string
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/Users/u1":
+			if isAdmin {
+				_, _ = w.Write([]byte(`{"Policy":{"IsAdministrator":true}}`))
+			} else {
+				_, _ = w.Write([]byte(`{"Policy":{"IsAdministrator":false}}`))
+			}
+		case r.URL.Path == "/Items/ep-1/Refresh" && r.Method == http.MethodPost:
+			lastRefreshQuery = r.URL.RawQuery
+			w.WriteHeader(http.StatusNoContent)
+		case r.URL.Path == "/Items/series-1/Refresh" && r.Method == http.MethodPost:
+			lastRefreshQuery = r.URL.RawQuery
+			w.WriteHeader(http.StatusNoContent)
+		case r.URL.Path == "/Items/RemoteSearch/Apply/series-1" && r.Method == http.MethodPost:
+			var body struct {
+				ProviderIds map[string]string `json:"ProviderIds"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			appliedTMDB = body.ProviderIds["Tmdb"]
+			w.WriteHeader(http.StatusNoContent)
+		case r.URL.Path == "/Items/series-1/ExternalIdInfos":
+			_, _ = w.Write([]byte(`[{"Name":"TheMovieDb Episode Group","Key":"TmdbEpisodeGroup","UrlFormatString":"https://www.themoviedb.org/episode_group/{0}"}]`))
+		case r.URL.Path == "/Users/u1/Items/series-1" && r.Method == http.MethodGet:
+			_, _ = w.Write([]byte(`{"Id":"series-1","Name":"测试番剧","DisplayOrder":"dvd","ProviderIds":{"Tmdb":"12345","TmdbEpisodeGroup":"oldgrp"}}`))
+		case r.URL.Path == "/Items/series-1" && r.Method == http.MethodPost:
+			_ = json.NewDecoder(r.Body).Decode(&savedItem)
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	c := NewClient(nil)
+	src := model.MediaSource{
+		Type:   model.SourceEmby,
+		URL:    srv.URL,
+		APIKey: "emby-key",
+		UserID: "u1",
+	}
+
+	// 1. 单集强制刮削应带 Recursive=false & FullRefresh & ReplaceAllMetadata=true
+	if err := c.RefreshItem(context.Background(), src, "ep-1", false, true); err != nil {
+		t.Fatalf("RefreshItem(force) failed: %v", err)
+	}
+	if !strings.Contains(lastRefreshQuery, "Recursive=false") ||
+		!strings.Contains(lastRefreshQuery, "MetadataRefreshMode=FullRefresh") ||
+		!strings.Contains(lastRefreshQuery, "ReplaceAllMetadata=true") {
+		t.Fatalf("unexpected force refresh query: %q", lastRefreshQuery)
+	}
+
+	// 2. 更改匹配 TMDB
+	if err := c.RematchItem(context.Background(), src, "series-1", model.MediaSeries, 99887, "测试番剧", 2025); err != nil {
+		t.Fatalf("RematchItem failed: %v", err)
+	}
+	if appliedTMDB != "99887" {
+		t.Fatalf("appliedTMDB = %q, want 99887", appliedTMDB)
+	}
+
+	// 3. 神医助手剧集组探测与写入
+	info, err := c.GetEpisodeGroupInfo(context.Background(), src, "series-1")
+	if err != nil {
+		t.Fatalf("GetEpisodeGroupInfo failed: %v", err)
+	}
+	if !info.Supported || info.ProviderKey != "TmdbEpisodeGroup" || info.CurrentGroupID != "oldgrp" || info.TMDBID != 12345 {
+		t.Fatalf("unexpected episode group info: %+v", info)
+	}
+	if err := c.SetEpisodeGroup(context.Background(), src, "series-1", "5eb730dfca7ec6001f7beb51"); err != nil {
+		t.Fatalf("SetEpisodeGroup failed: %v", err)
+	}
+	pids, _ := savedItem["ProviderIds"].(map[string]any)
+	if pids["TmdbEpisodeGroup"] != "5eb730dfca7ec6001f7beb51" {
+		t.Fatalf("saved ProviderIds = %+v", pids)
+	}
+	if savedItem["DisplayOrder"] != "" {
+		t.Fatalf("expected DisplayOrder reset to empty, got %v", savedItem["DisplayOrder"])
+	}
+
+	// 4. 非管理员账号全部拒绝
+	isAdmin = false
+	if err := c.RefreshItem(context.Background(), src, "ep-1", false, true); err == nil {
+		t.Fatal("expected error for non-admin RefreshItem")
+	}
+	if err := c.RematchItem(context.Background(), src, "series-1", model.MediaSeries, 99887, "测试番剧", 2025); err == nil {
+		t.Fatal("expected error for non-admin RematchItem")
+	}
+	if err := c.SetEpisodeGroup(context.Background(), src, "series-1", "5eb730dfca7ec6001f7beb51"); err == nil {
+		t.Fatal("expected error for non-admin SetEpisodeGroup")
+	}
+}

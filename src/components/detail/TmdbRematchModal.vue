@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useMessage } from 'naive-ui'
 import { App, type MediaItem, type PlayDetail, type TMDBEpisodeGroup, type TMDBSearchResult } from '../../mygo'
 
@@ -13,9 +13,15 @@ const props = defineProps<{
 const emit = defineEmits<{
   'update:show': [value: boolean]
   applied: [updated: PlayDetail]
+  'remote-applied': []
 }>()
 
 const message = useMessage()
+
+const isRemoteServer = computed(() => {
+  const t = props.item?.sourceType
+  return t === 'emby' || t === 'jellyfin' || t === 'plex'
+})
 
 const identifyQuery = ref('')
 const identifyYear = ref('')
@@ -74,9 +80,11 @@ async function handleSearchIdentify() {
   identifySearching.value = true
   try {
     const yr = parseInt(identifyYear.value.trim(), 10) || 0
-    identifyResults.value = await App.searchTMDB(q, identifyType.value, yr)
+    identifyResults.value = isRemoteServer.value
+      ? await App.searchRemoteMatchCandidates(props.sourceId, q, identifyType.value, yr)
+      : await App.searchTMDB(q, identifyType.value, yr)
     if (identifyResults.value.length === 0) {
-      message.warning('未在 TMDB 搜到匹配条目，可尝试去掉年份或切换电影/剧集类型')
+      message.warning('未搜到匹配条目，可尝试去掉年份、切换电影/剧集类型或直接输入 TMDB ID')
     }
   } catch (err: any) {
     message.error(err?.message || 'TMDB 搜索失败')
@@ -87,6 +95,11 @@ async function handleSearchIdentify() {
 
 async function handlePickCandidate(cand: TMDBSearchResult) {
   if (identifyApplying.value) return
+  // 服务端更改匹配直接提交 TMDB ID 触发服务端重刮（Emby 神医助手剧集组由独立入口维护）
+  if (isRemoteServer.value) {
+    await handleApplyRemoteRematch(cand)
+    return
+  }
   if (cand.mediaType === 'series') {
     pickedCandidate.value = cand
     selectedEpisodeGroupId.value = ''
@@ -106,6 +119,28 @@ async function handlePickCandidate(cand: TMDBSearchResult) {
     return
   }
   await handleApplyIdentify(cand.tmdbId, cand.mediaType, '')
+}
+
+async function handleApplyRemoteRematch(cand: TMDBSearchResult) {
+  if (!props.item || identifyApplying.value) return
+  identifyApplying.value = true
+  try {
+    await App.rematchRemoteItem(
+      props.sourceId,
+      props.itemId,
+      cand.mediaType,
+      cand.tmdbId,
+      cand.title,
+      cand.year || 0,
+    )
+    emit('update:show', false)
+    message.success(`已向服务端提交 TMDB #${cand.tmdbId} 匹配并触发重刮，稍后自动更新`)
+    emit('remote-applied')
+  } catch (err: any) {
+    message.error(err?.message || '更改服务端匹配失败')
+  } finally {
+    identifyApplying.value = false
+  }
 }
 
 async function handleApplyIdentify(tmdbId: number, mediaType: string, episodeGroupId = '') {
@@ -140,8 +175,14 @@ async function handleApplyIdentify(tmdbId: number, mediaType: string, episodeGro
     <div class="identify-modal-card" role="dialog" aria-modal="true" aria-label="手动重新识别（TMDB）">
       <div class="identify-modal-head">
         <div>
-          <h3 class="identify-modal-title">手动重新识别（TMDB）</h3>
-          <p class="identify-modal-sub">支持输入片名搜索，或直接输入纯数字 TMDB ID 精准匹配；识别后自动锁定元数据</p>
+          <h3 class="identify-modal-title">{{ isRemoteServer ? '更改服务端匹配（TMDB）' : '手动重新识别（TMDB）' }}</h3>
+          <p class="identify-modal-sub">
+            {{
+              isRemoteServer
+                ? '支持输入片名搜索，或直接输入纯数字 TMDB ID；应用后将触发服务端重新刮削'
+                : '支持输入片名搜索，或直接输入纯数字 TMDB ID 精准匹配；识别后自动锁定元数据'
+            }}
+          </p>
         </div>
         <button type="button" class="identify-close-btn" :disabled="identifyApplying" @click="closeModal">×</button>
       </div>
@@ -189,7 +230,7 @@ async function handleApplyIdentify(tmdbId: number, mediaType: string, episodeGro
         </button>
       </div>
 
-      <label class="identify-nfo-opt">
+      <label v-if="!isRemoteServer" class="identify-nfo-opt">
         <input v-model="identifyWriteNFO" type="checkbox" />
         <span>同时在本地作品目录写入 movie.nfo / tvshow.nfo</span>
       </label>

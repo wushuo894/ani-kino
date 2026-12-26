@@ -119,6 +119,10 @@ function handleIdentifyApplied(updated: PlayDetail) {
 function openEpisodeGroupModal() {
   const cur = item.value
   if (!cur) return
+  if (cur.sourceType === 'emby') {
+    showEpisodeGroupModal.value = true
+    return
+  }
   if (!cur.tmdbId || cur.tmdbId <= 0) {
     message.info('当前作品尚未绑定 TMDB ID，请先通过「手动重新识别」绑定')
     openIdentifyModal()
@@ -131,6 +135,13 @@ function handleEpisodeGroupApplied(updated: PlayDetail) {
   detail.value = updated
   applyMonetFromUrl(updated.item.backdropUrl || updated.item.posterUrl)
   emit('favorite-changed')
+}
+
+function handleRemoteMetadataApplied() {
+  emit('favorite-changed')
+  setTimeout(() => {
+    void loadDetail({ preserveState: true })
+  }, 1600)
 }
 
 // 清除单个本地作品磁盘元数据弹窗状态
@@ -315,9 +326,29 @@ onMounted(() => {
 defineExpose({ reload: loadDetail })
 
 const item = computed(() => detail.value?.item ?? props.previewItem ?? null)
+const isRemoteServer = computed(() => {
+  const t = item.value?.sourceType
+  return t === 'emby' || t === 'jellyfin' || t === 'plex'
+})
+const isRemoteAdmin = computed(() => isRemoteServer.value && Boolean(detail.value?.isAdmin))
+const remoteScraping = ref(false)
 const backdropLowRes = ref(false)
 const refreshingAniRSS = ref(false)
 const syncingBangumi = ref(false)
+
+async function handleRemoteScrape(targetId: string, targetKind: 'item' | 'episode', force: boolean) {
+  if (!item.value || !isRemoteAdmin.value || remoteScraping.value) return
+  remoteScraping.value = true
+  try {
+    const msg = await App.refreshRemoteTarget(item.value.sourceId, targetId, targetKind, force)
+    message.success(msg || (force ? '已触发服务端强制重新刮削' : '已触发服务端刮削刷新'))
+    handleRemoteMetadataApplied()
+  } catch (err: any) {
+    message.error(err?.message || (force ? '触发强制刮削失败' : '触发刮削刷新失败'))
+  } finally {
+    remoteScraping.value = false
+  }
+}
 
 async function handleRefreshAniRSS() {
   if (!item.value || item.value.sourceType !== 'anirss') return
@@ -390,6 +421,10 @@ function handleMoreActionSelect(key: string) {
     void handleManualSyncBangumi()
   } else if (key === 'refresh-anirss') {
     void handleRefreshAniRSS()
+  } else if (key === 'remote-refresh') {
+    if (item.value) void handleRemoteScrape(item.value.id, 'item', false)
+  } else if (key === 'remote-force') {
+    if (item.value) void handleRemoteScrape(item.value.id, 'item', true)
   } else if (key === 'identify-tmdb') {
     openIdentifyModal()
   } else if (key === 'episode-group') {
@@ -794,7 +829,7 @@ async function handleToggleEpisodePlayed(ep: EpisodeItem, played: boolean) {
 const epMenuItems = computed<ContextMenuItem[]>(() => {
   const ep = epMenuTarget.value
   if (!ep) return []
-  return [
+  const items: ContextMenuItem[] = [
     {
       key: 'play',
       label: getEpisodeStatus(ep) === 'watching' ? `继续播放（${formatClock(ep.positionSec)}）` : '立即播放此集',
@@ -807,10 +842,30 @@ const epMenuItems = computed<ContextMenuItem[]>(() => {
       icon: ep.played ? CloseCircleOutline : CheckmarkCircleOutline,
       iconColor: ep.played ? undefined : '#818cf8',
     },
+  ]
+  if (isRemoteAdmin.value) {
+    items.push(
+      { key: 'd-admin', type: 'divider' },
+      {
+        key: 'remote-refresh-ep',
+        label: remoteScraping.value ? '正在提交刮削...' : '重新刮削此集',
+        icon: RefreshOutline,
+        disabled: remoteScraping.value,
+      },
+      {
+        key: 'remote-force-ep',
+        label: '强制刮削此集',
+        icon: RefreshOutline,
+        disabled: remoteScraping.value,
+      },
+    )
+  }
+  items.push(
     { key: 'd2', type: 'divider' },
     { key: 'copy-title', label: '复制集标题', icon: CopyOutline },
     ...(ep.filePath ? [{ key: 'copy-path', label: '复制文件路径', icon: DocumentTextOutline }] : []),
-  ]
+  )
+  return items
 })
 
 const epMenuTitle = computed(() => {
@@ -840,6 +895,8 @@ function handleEpisodeMenuSelect(key: string) {
   if (!ep) return
   if (key === 'play') handlePlayEpisode(ep)
   else if (key === 'toggle-played') handleToggleEpisodePlayed(ep, !ep.played)
+  else if (key === 'remote-refresh-ep') void handleRemoteScrape(ep.id, 'episode', false)
+  else if (key === 'remote-force-ep') void handleRemoteScrape(ep.id, 'episode', true)
   else if (key === 'copy-title') handleCopy(ep.episodeTitle, '集标题')
   else if (key === 'copy-path') handleCopy(ep.filePath, '文件路径')
 }
@@ -1012,6 +1069,51 @@ async function openExternal(playerUrl: string) {
                       {{ refreshingAniRSS ? '正在刷新 ANI-RSS...' : '刷新 ANI-RSS 订阅' }}
                     </span>
                   </button>
+
+                  <template v-if="isRemoteAdmin">
+                    <button
+                      type="button"
+                      class="more-menu-item"
+                      :disabled="remoteScraping"
+                      @click="handleMoreActionSelect('remote-refresh')"
+                    >
+                      <NIcon :size="15" class="more-menu-icon" :class="{ 'spin-icon': remoteScraping }">
+                        <RefreshOutline />
+                      </NIcon>
+                      <span class="more-menu-label">重新刮削</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      class="more-menu-item"
+                      :disabled="remoteScraping"
+                      @click="handleMoreActionSelect('remote-force')"
+                    >
+                      <NIcon :size="15" class="more-menu-icon"><RefreshOutline /></NIcon>
+                      <span class="more-menu-label">强制刮削</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      class="more-menu-item"
+                      @click="handleMoreActionSelect('identify-tmdb')"
+                    >
+                      <NIcon :size="15" class="more-menu-icon"><SearchOutline /></NIcon>
+                      <span class="more-menu-label">更改匹配</span>
+                      <span class="more-menu-meta">TMDB</span>
+                    </button>
+
+                    <button
+                      v-if="item.sourceType === 'emby' && item.mediaType === 'series'"
+                      type="button"
+                      class="more-menu-item"
+                      @click="handleMoreActionSelect('episode-group')"
+                    >
+                      <NIcon :size="15" class="more-menu-icon"><LayersOutline /></NIcon>
+                      <span class="more-menu-label">维护剧集组</span>
+                      <span class="more-menu-meta">神医助手</span>
+                    </button>
+                  </template>
 
                   <template
                     v-if="
@@ -1602,15 +1704,17 @@ async function openExternal(playerUrl: string) {
         :item-id="itemId"
         :item="item"
         @applied="handleIdentifyApplied"
+        @remote-applied="handleRemoteMetadataApplied"
       />
 
-      <!-- 维护剧集组弹窗（仅本地剧集） -->
+      <!-- 维护剧集组弹窗（本地剧集 / Emby 神医助手） -->
       <EpisodeGroupModal
         v-model:show="showEpisodeGroupModal"
         :source-id="sourceId"
         :item-id="itemId"
         :item="item"
         @applied="handleEpisodeGroupApplied"
+        @remote-applied="handleRemoteMetadataApplied"
       />
 
       <!-- 清除本地元数据确认弹窗 -->
