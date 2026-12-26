@@ -116,6 +116,14 @@ async function handleTestBangumi() {
       <template v-if="settings.danmakuEnabled">
         <div class="setting-row">
           <div class="row-text">
+            <div class="row-title">进度条弹幕热力图</div>
+            <div class="row-sub">在播放器进度条上方显示全片弹幕密度曲线，快速定位高能片段（默认关闭）</div>
+          </div>
+          <NSwitch v-model:value="settings.danmakuHeatmap" />
+        </div>
+
+        <div class="setting-row">
+          <div class="row-text">
             <div class="row-title">启用在线弹幕 API</div>
             <div class="row-sub">无本地 .xml 弹幕时自动通过弹弹Play 兼容接口按剧集匹配并加载在线弹幕</div>
           </div>

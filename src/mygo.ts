@@ -154,6 +154,8 @@ export interface AppSettings {
   autoSkipCredits: boolean;
   /** 是否启用弹幕叠加 */
   danmakuEnabled: boolean;
+  /** 是否在播放器进度条上方显示弹幕热力图（默认关闭） */
+  danmakuHeatmap: boolean;
   /** 是否启用在线弹幕 API */
   danmakuApiEnabled: boolean;
   /** 在线弹幕 API 请求超时秒数（3..60，默认 15） */

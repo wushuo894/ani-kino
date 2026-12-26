@@ -43,6 +43,7 @@ import {
   type PlayerPreset,
 } from '../mygo'
 import DanmakuCanvas from '../components/player/DanmakuCanvas.vue'
+import DanmakuHeatmap from '../components/player/DanmakuHeatmap.vue'
 import PlayerEpisodeDrawer from '../components/player/PlayerEpisodeDrawer.vue'
 import PlayerStatsOverlay from '../components/player/PlayerStatsOverlay.vue'
 import WinControlsCapsule from '../components/layout/WinControlsCapsule.vue'
@@ -144,6 +145,7 @@ const danmakuApplying = ref(false)
 const danmakuApplyingKey = ref('')
 const danmakuResults = ref<DanmakuSearchEpisode[]>([])
 const danmakuPayload = shallowRef<PlayerDanmakuPayload | null>(null)
+const danmakuHeatmapEnabled = ref(false)
 let loadedDanmakuVersion = 0
 let fetchingDanmakuVersion = 0
 let danmakuPayloadFetchSeq = 0
@@ -1315,6 +1317,26 @@ watch(
   },
 )
 
+const showDanmakuHeatmap = computed(
+  () =>
+    danmakuHeatmapEnabled.value &&
+    state.value.danmakuLoaded &&
+    state.value.durationSec > 1 &&
+    Boolean(danmakuPayload.value?.comments?.length),
+)
+
+async function handleToggleDanmakuHeatmap(val: boolean) {
+  danmakuHeatmapEnabled.value = val
+  try {
+    const cfg = await Backend.getSettings()
+    if (cfg) {
+      await Backend.saveSettings({ ...cfg, danmakuHeatmap: val })
+    }
+  } catch {
+    // 忽略持久化失败，不影响当前播放会话即时生效
+  }
+}
+
 useEventListener(window, 'keydown', handleKeydown)
 useEventListener(window, 'keyup', handleKeyup)
 useIntervalFn(pollState, 500)
@@ -1326,6 +1348,7 @@ onMounted(() => {
     .then((cfg) => {
       autoSkipIntro.value = Boolean(cfg.autoSkipIntro)
       autoSkipCredits.value = Boolean(cfg.autoSkipCredits)
+      danmakuHeatmapEnabled.value = Boolean(cfg.danmakuHeatmap)
       if (cfg.keybindings && Object.keys(cfg.keybindings).length > 0) {
         keybindings.value = { ...DEFAULT_KEYBINDINGS, ...cfg.keybindings }
       }
@@ -1574,7 +1597,10 @@ onBeforeUnmount(() => {
         <div
           v-if="(hoverSeek || draggingSeek) && state.durationSec > 0"
           class="seek-preview-tip"
-          :class="{ 'has-thumb': Boolean(hoverThumbUrl && !hoverThumbFailed) }"
+          :class="{
+            'has-thumb': Boolean(hoverThumbUrl && !hoverThumbFailed),
+            'with-heatmap': showDanmakuHeatmap,
+          }"
           :style="{ left: `${Math.min(92, Math.max(8, (draggingSeek ? dragPct : hoverPct) * 100))}%` }"
         >
           <img
@@ -1586,6 +1612,14 @@ onBeforeUnmount(() => {
           />
           <span class="seek-preview-label">{{ hoverPreviewLabel }}</span>
         </div>
+
+        <DanmakuHeatmap
+          v-if="showDanmakuHeatmap"
+          :payload="danmakuPayload"
+          :duration-sec="state.durationSec"
+          :progress-pct="progressPct"
+          :expanded="hoverSeek || draggingSeek"
+        />
 
         <div class="seek-track" :class="{ expanded: hoverSeek || draggingSeek }">
           <div class="seek-cache" :style="{ width: `${cachePct}%` }" />
@@ -2110,6 +2144,15 @@ onBeforeUnmount(() => {
                 </div>
               </div>
 
+              <div class="qp-row">
+                <span class="qp-label">弹幕热力图</span>
+                <NSwitch
+                  size="small"
+                  :value="danmakuHeatmapEnabled"
+                  @update:value="handleToggleDanmakuHeatmap"
+                />
+              </div>
+
               <div class="qp-divider" />
 
               <div class="qp-search-row">
@@ -2507,6 +2550,10 @@ onBeforeUnmount(() => {
   padding: 5px 5px 6px;
   border-radius: 10px;
   box-shadow: 0 12px 28px rgba(0, 0, 0, 0.52);
+}
+
+.seek-preview-tip.with-heatmap {
+  bottom: 58px;
 }
 
 .seek-preview-thumb {

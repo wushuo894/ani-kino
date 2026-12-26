@@ -151,6 +151,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   autoSkipIntro: false,
   autoSkipCredits: false,
   danmakuEnabled: true,
+  danmakuHeatmap: false,
   danmakuApiEnabled: false,
   danmakuApiTimeoutSec: 15,
   danmakuApiSources: [],
