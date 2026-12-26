@@ -320,6 +320,9 @@ function openEdit(src: MediaSource) {
 
 function selectSourceType(type: string) {
   form.value.type = type
+  if (type === 'openlist') {
+    form.value.username = ''
+  }
   // 新建 WebDAV / OpenList 源时默认启用温和流控（2 线程 + 500ms），降低网盘风控风险
   if (!form.value.id && (type === 'webdav' || type === 'openlist') && !form.value.scrapeThreads && !form.value.scrapeDelayMs) {
     form.value.scrapeThreads = 2
@@ -882,68 +885,26 @@ defineExpose({ openCreate })
 
             <!-- 3B. OpenList / WebDAV / SMB / NFS 远程文件系统配置 -->
             <template v-else-if="isRemoteFSType(form.type)">
-              <template v-if="form.type === 'openlist'">
+              <div v-if="form.type === 'openlist'" class="field-row two-col">
                 <div class="field-group">
-                  <div class="auth-head">
-                    <label class="field-label" style="margin: 0">认证方式</label>
-                    <div class="auth-mode-tabs">
-                      <button
-                        type="button"
-                        class="auth-mode-btn"
-                        :class="{ active: authMode === 'password' }"
-                        @click="authMode = 'password'; form.apiKey = ''"
-                      >
-                        账号密码
-                      </button>
-                      <button
-                        type="button"
-                        class="auth-mode-btn"
-                        :class="{ active: authMode === 'apikey' }"
-                        @click="authMode = 'apikey'; form.username = ''"
-                      >
-                        静态 Token
-                      </button>
-                    </div>
-                  </div>
+                  <label class="field-label">OpenList Token</label>
+                  <NInput
+                    v-model:value="form.apiKey"
+                    type="password"
+                    show-password-on="click"
+                    placeholder="后台设置中的静态令牌（必填）"
+                  />
                 </div>
-
-                <div v-if="authMode === 'password'" class="field-row two-col">
-                  <div class="field-group">
-                    <label class="field-label">用户名（公开目录可留空）</label>
-                    <NInput v-model:value="form.username" placeholder="OpenList / AList 用户名" />
-                  </div>
-                  <div class="field-group">
-                    <label class="field-label">密码（可选）</label>
-                    <NInput
-                      v-model:value="form.password"
-                      type="password"
-                      show-password-on="click"
-                      placeholder="登录密码"
-                    />
-                  </div>
+                <div class="field-group">
+                  <label class="field-label">目录访问密码（可选）</label>
+                  <NInput
+                    v-model:value="form.password"
+                    type="password"
+                    show-password-on="click"
+                    placeholder="仅加密挂载目录需要"
+                  />
                 </div>
-
-                <div v-else class="field-row two-col">
-                  <div class="field-group">
-                    <label class="field-label">OpenList Token</label>
-                    <NInput
-                      v-model:value="form.apiKey"
-                      type="password"
-                      show-password-on="click"
-                      placeholder="后台设置中的静态令牌"
-                    />
-                  </div>
-                  <div class="field-group">
-                    <label class="field-label">目录访问密码（可选）</label>
-                    <NInput
-                      v-model:value="form.password"
-                      type="password"
-                      show-password-on="click"
-                      placeholder="仅加密挂载目录需要"
-                    />
-                  </div>
-                </div>
-              </template>
+              </div>
 
               <div v-else-if="form.type !== 'nfs'" class="field-row two-col">
                 <div class="field-group">
@@ -965,7 +926,13 @@ defineExpose({ openCreate })
 
               <div class="field-group">
                 <label class="field-label">
-                  {{ form.type === 'smb' ? 'SMB 共享与子目录（默认列出全部共享）' : '远程媒体目录（默认 / 根目录）' }}
+                  {{
+                    form.type === 'smb'
+                      ? 'SMB 共享与子目录（默认列出全部共享）'
+                      : form.type === 'openlist'
+                        ? '远程媒体目录'
+                        : '远程媒体目录（默认 / 根目录）'
+                  }}
                 </label>
                 <div class="dir-picker-box">
                   <div v-for="(dir, idx) in form.localPaths" :key="dir" class="picked-dir">

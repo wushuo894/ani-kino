@@ -13,7 +13,6 @@ import (
 	"path"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/wushuo894/ani-kino/internal/model"
@@ -21,30 +20,25 @@ import (
 )
 
 // OpenListFS 基于 OpenList / AList v3 原生 REST API 实现 mediafs.FS，
-// 支持自动分页列目录、JWT 登录与自动续期、静态 Token、以及 302 真实网盘直链流式播放。
+// 仅支持静态 Token 认证，支持自动分页列目录以及 302 真实网盘直链流式播放。
 type OpenListFS struct {
 	sourceID   string
 	baseURL    *url.URL
-	username   string
-	password   string
-	staticTok  string
+	token      string
 	dirPass    string
 	httpClient *http.Client
-
-	tokMu      sync.RWMutex
-	cachedTok  string
 	rawBaseURL string
 }
 
-// NewOpenListFS 根据播放源配置构造 OpenList / AList 原生客户端。
-// 认证优先级：
-// 1) 若填写了 APIKey，则作为静态 Token 使用（此时若同时填写了 Password，将其作为目录访问密码）；
-// 2) 否则若填写了 Username，则通过 /api/auth/login 登录换取 JWT；
-// 3) 若两者均为空，则以匿名访客模式访问（适用于公开挂载的目录）。
+// NewOpenListFS 根据播放源配置构造 OpenList / AList 原生客户端（仅支持 Token 认证，Password 可选作目录访问密码）。
 func NewOpenListFS(src model.MediaSource) (*OpenListFS, error) {
 	rawBase := strings.TrimSpace(src.URL)
 	if rawBase == "" {
 		return nil, errors.New("OpenList 服务器地址不能为空")
+	}
+	token := strings.TrimSpace(src.APIKey)
+	if token == "" {
+		return nil, errors.New("OpenList Token 不能为空")
 	}
 	if !strings.Contains(rawBase, "://") {
 		rawBase = "http://" + rawBase
@@ -79,22 +73,11 @@ func NewOpenListFS(src model.MediaSource) (*OpenListFS, error) {
 		},
 	}
 
-	staticTok := strings.TrimSpace(src.APIKey)
-	username := strings.TrimSpace(src.Username)
-	password := src.Password
-	dirPass := ""
-	if staticTok != "" && username == "" && password != "" {
-		dirPass = password
-		password = ""
-	}
-
 	return &OpenListFS{
 		sourceID:   src.ID,
 		baseURL:    u,
-		username:   username,
-		password:   password,
-		staticTok:  staticTok,
-		dirPass:    dirPass,
+		token:      token,
+		dirPass:    src.Password,
 		httpClient: client,
 		rawBaseURL: strings.TrimRight(u.String(), "/"),
 	}, nil
@@ -107,98 +90,13 @@ func (o *OpenListFS) apiEndpoint(ep string) string {
 }
 
 func (o *OpenListFS) currentToken() string {
-	if o.staticTok != "" {
-		return o.staticTok
-	}
-	o.tokMu.RLock()
-	tok := o.cachedTok
-	o.tokMu.RUnlock()
-	return tok
-}
-
-func (o *OpenListFS) clearToken() {
-	o.tokMu.Lock()
-	o.cachedTok = ""
-	o.tokMu.Unlock()
-}
-
-func (o *OpenListFS) login(ctx context.Context) (string, error) {
-	if o.staticTok != "" {
-		return o.staticTok, nil
-	}
-	if o.username == "" {
-		return "", nil
-	}
-	payload := map[string]string{
-		"username": o.username,
-		"password": o.password,
-	}
-	bodyBytes, _ := json.Marshal(payload)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, o.apiEndpoint("/api/auth/login"), bytes.NewReader(bodyBytes))
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", model.UserAgent())
-
-	resp, err := o.httpClient.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode >= 400 {
-		return "", fmt.Errorf("OpenList 登录失败（HTTP %d）", resp.StatusCode)
-	}
-	var out struct {
-		Code    int    `json:"code"`
-		Message string `json:"message"`
-		Data    struct {
-			Token string `json:"token"`
-		} `json:"data"`
-	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&out); err != nil {
-		return "", fmt.Errorf("解析 OpenList 登录响应失败：%w", err)
-	}
-	if out.Code != 200 || strings.TrimSpace(out.Data.Token) == "" {
-		msg := strings.TrimSpace(out.Message)
-		if msg == "" {
-			msg = fmt.Sprintf("错误码 %d", out.Code)
-		}
-		return "", fmt.Errorf("OpenList 登录失败：%s", msg)
-	}
-	o.tokMu.Lock()
-	o.cachedTok = out.Data.Token
-	o.tokMu.Unlock()
-	return out.Data.Token, nil
-}
-
-func (o *OpenListFS) ensureToken(ctx context.Context) (string, error) {
-	if tok := o.currentToken(); tok != "" {
-		return tok, nil
-	}
-	return o.login(ctx)
+	return o.token
 }
 
 func (o *OpenListFS) postAPI(ctx context.Context, endpoint string, reqBody any, outData any) error {
-	tok, err := o.ensureToken(ctx)
+	code, msg, err := o.doPostAPI(ctx, endpoint, o.token, reqBody, outData)
 	if err != nil {
 		return err
-	}
-	code, msg, err := o.doPostAPI(ctx, endpoint, tok, reqBody, outData)
-	if err != nil {
-		return err
-	}
-	// JWT 过期时自动重新登录并重试一次
-	if code == 401 && o.staticTok == "" && o.username != "" {
-		o.clearToken()
-		tok, loginErr := o.login(ctx)
-		if loginErr != nil {
-			return loginErr
-		}
-		code, msg, err = o.doPostAPI(ctx, endpoint, tok, reqBody, outData)
-		if err != nil {
-			return err
-		}
 	}
 	if code != 200 {
 		if msg == "" {

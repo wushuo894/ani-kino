@@ -6,17 +6,26 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync/atomic"
 	"testing"
 
 	"github.com/wushuo894/ani-kino/internal/model"
 )
 
-func TestOpenListFSLoginListAndDirectStream(t *testing.T) {
-	var loginCalls atomic.Int32
-	const validToken = "jwt-openlist-token"
+func TestOpenListFSTokenOnlyListAndDirectStream(t *testing.T) {
+	const validToken = "openlist-static-token"
 
-	// 模拟独立网盘直链服务器，验证 302 / raw_url 播放与自定义 Header 透传
+	// 校验未填写 Token 时直接报错
+	if _, err := NewOpenListFS(model.MediaSource{
+		ID:       "ol-no-tok",
+		Type:     model.SourceOpenList,
+		URL:      "http://127.0.0.1:5244",
+		Username: "admin",
+		Password: "secret",
+	}); err == nil {
+		t.Fatalf("期望未填写 Token 时 NewOpenListFS 返回错误")
+	}
+
+	// 模拟独立网盘直链服务器，验证 302 / raw_url 播放与自定义 Header 透传且不泄露 Token
 	cdnSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Referer") != "https://pan.example.com/" {
 			http.Error(w, "missing referer", http.StatusForbidden)
@@ -34,18 +43,6 @@ func TestOpenListFSLoginListAndDirectStream(t *testing.T) {
 	apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
-		case "/api/auth/login":
-			loginCalls.Add(1)
-			var req map[string]string
-			_ = json.NewDecoder(r.Body).Decode(&req)
-			if req["username"] != "admin" || req["password"] != "secret" {
-				_ = json.NewEncoder(w).Encode(map[string]any{"code": 400, "message": "wrong password"})
-				return
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"code": 200,
-				"data": map[string]any{"token": validToken},
-			})
 		case "/api/fs/list":
 			if r.Header.Get("Authorization") != validToken {
 				_ = json.NewEncoder(w).Encode(map[string]any{"code": 401, "message": "unauthorized"})
@@ -89,11 +86,10 @@ func TestOpenListFSLoginListAndDirectStream(t *testing.T) {
 	defer apiSrv.Close()
 
 	ol, err := NewOpenListFS(model.MediaSource{
-		ID:       "ol1",
-		Type:     model.SourceOpenList,
-		URL:      apiSrv.URL,
-		Username: "admin",
-		Password: "secret",
+		ID:     "ol1",
+		Type:   model.SourceOpenList,
+		URL:    apiSrv.URL,
+		APIKey: validToken,
 	})
 	if err != nil {
 		t.Fatalf("NewOpenListFS failed: %v", err)
@@ -117,9 +113,6 @@ func TestOpenListFSLoginListAndDirectStream(t *testing.T) {
 	}
 	if string(raw) != "fake-mp4-video-stream" {
 		t.Fatalf("unexpected stream content: %q", string(raw))
-	}
-	if loginCalls.Load() != 1 {
-		t.Fatalf("expected token cached after single login, got %d", loginCalls.Load())
 	}
 	if !strings.HasPrefix(ol.Join(entries[0].Path, "ep01.mkv"), "openlist://ol1/Anime/Frieren/ep01.mkv") {
 		t.Fatalf("unexpected Join result")

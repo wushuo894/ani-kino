@@ -333,7 +333,12 @@ func (a *App) SaveSource(src model.MediaSource) (model.MediaSource, error) {
 		}
 	}
 	if isLocalIndexedSource(src.Type) {
-		if src.Type != model.SourceLocal && len(src.LocalPaths) == 0 {
+		if src.Type == model.SourceOpenList {
+			src.Username = ""
+			if strings.TrimSpace(src.APIKey) == "" {
+				return src, errors.New("请填写 OpenList Token")
+			}
+		} else if src.Type != model.SourceLocal && len(src.LocalPaths) == 0 {
 			src.LocalPaths = []string{"/"}
 		}
 		src.ScrapeLanguage = strings.TrimSpace(src.ScrapeLanguage)
@@ -371,6 +376,8 @@ func (a *App) SaveSource(src model.MediaSource) (model.MediaSource, error) {
 		saved.Online = saved.Token != "" || saved.APIKey != ""
 	} else if saved.Type == model.SourceAniRSS {
 		saved.Online = strings.TrimSpace(saved.APIKey) != ""
+	} else if saved.Type == model.SourceOpenList {
+		saved.Online = strings.TrimSpace(saved.URL) != "" && strings.TrimSpace(saved.APIKey) != ""
 	} else if isRemoteFSSource(saved.Type) {
 		saved.Online = strings.TrimSpace(saved.URL) != ""
 	}
@@ -1072,12 +1079,10 @@ func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptio
 			ol, olErr := mediafs.NewOpenListFS(*src)
 			if olErr != nil {
 				scanErr = olErr
+			} else if len(src.LocalPaths) == 0 {
+				scanErr = errors.New("请先在播放源配置中添加至少一个 OpenList 媒体目录")
 			} else {
-				roots := src.LocalPaths
-				if len(roots) == 0 {
-					roots = []string{"/"}
-				}
-				res, scanErr = local.ScanFSWithOptions(scanCtx, ol, sourceID, model.SourceOpenList, roots, local.ScanOptions{
+				res, scanErr = local.ScanFSWithOptions(scanCtx, ol, sourceID, model.SourceOpenList, src.LocalPaths, local.ScanOptions{
 					IncludeUnscraped: enableScrape,
 				}, progressCb)
 			}
