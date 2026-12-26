@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/wushuo894/ani-kino/internal/model"
@@ -97,5 +100,92 @@ func TestTMDBClient_ScrapeBatchMovieAndTV(t *testing.T) {
 	engOutcomes := eng.ScrapeBatch(context.Background(), tasks, 2, nil)
 	if len(engOutcomes) != 2 || !engOutcomes[0].Matched || !engOutcomes[1].Matched {
 		t.Fatalf("unexpected engine batch outcomes: %+v", engOutcomes)
+	}
+}
+
+func TestTMDBClient_PreDownloadImagesOnlyWhenWriteNFOEnabled(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/tv/209867":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{
+				"id": 209867,
+				"name": "葬送的芙莉莲",
+				"poster_path": "/frierenPoster.jpg",
+				"backdrop_path": "/frierenBg.jpg",
+				"seasons": [{"season_number": 1, "name": "第 1 季"}]
+			}`))
+		case r.URL.Path == "/tv/209867/season/1":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{
+				"season_number": 1,
+				"episodes": [{"episode_number": 1, "name": "冒险的终点", "still_path": "/ep1Still.jpg"}]
+			}`))
+		case strings.HasPrefix(r.URL.Path, "/img/"):
+			w.Header().Set("Content-Type", "image/jpeg")
+			_, _ = w.Write([]byte("fake-jpg"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	// 1. WriteNFO=false 时，即使 DownloadImages=true 也不应下载图片到媒体目录
+	mediaDir1 := t.TempDir()
+	epPath1 := filepath.Join(mediaDir1, "S01E01.mkv")
+	cliLazy := NewClient(Config{
+		APIKey:         "test-key",
+		CacheDir:       t.TempDir(),
+		WriteNFO:       false,
+		DownloadImages: true,
+		APIBase:        srv.URL,
+		ImageBase:      srv.URL + "/img",
+	})
+	out1 := cliLazy.ScrapeOne(context.Background(), ScrapeTask{
+		Item:       model.MediaItem{ID: "t1", MediaType: "series", DirPath: mediaDir1},
+		Episodes:   []model.EpisodeItem{{ID: "e1", Season: 1, Episode: 1, FilePath: epPath1}},
+		HintTMDBID: 209867,
+	})
+	if !out1.Matched || out1.Err != nil {
+		t.Fatalf("lazy scrape failed: %+v", out1)
+	}
+	if _, err := os.Stat(filepath.Join(mediaDir1, "poster.jpg")); !os.IsNotExist(err) {
+		t.Fatalf("expected no poster.jpg in media dir when WriteNFO=false")
+	}
+
+	// 2. WriteNFO=true 且 DownloadImages=true 时，应预先将 poster/fanart/ep-thumb 写入作品目录
+	mediaDir2 := t.TempDir()
+	epPath2 := filepath.Join(mediaDir2, "S01E01.mkv")
+	cliPre := NewClient(Config{
+		APIKey:         "test-key",
+		CacheDir:       t.TempDir(),
+		WriteNFO:       true,
+		DownloadImages: true,
+		APIBase:        srv.URL,
+		ImageBase:      srv.URL + "/img",
+	})
+	out2 := cliPre.ScrapeOne(context.Background(), ScrapeTask{
+		Item:       model.MediaItem{ID: "t2", MediaType: "series", DirPath: mediaDir2},
+		Episodes:   []model.EpisodeItem{{ID: "e2", Season: 1, Episode: 1, FilePath: epPath2}},
+		HintTMDBID: 209867,
+	})
+	if !out2.Matched || out2.Err != nil {
+		t.Fatalf("pre-download scrape failed: %+v", out2)
+	}
+	for _, want := range []string{
+		filepath.Join(mediaDir2, "tvshow.nfo"),
+		filepath.Join(mediaDir2, "poster.jpg"),
+		filepath.Join(mediaDir2, "fanart.jpg"),
+		filepath.Join(mediaDir2, "S01E01-thumb.jpg"),
+	} {
+		if _, err := os.Stat(want); err != nil {
+			t.Fatalf("expected file %s to exist: %v", want, err)
+		}
+	}
+	if out2.Item.PosterPath != filepath.Join(mediaDir2, "poster.jpg") ||
+		out2.Item.BackdropPath != filepath.Join(mediaDir2, "fanart.jpg") ||
+		out2.Episodes[0].ThumbPath != filepath.Join(mediaDir2, "S01E01-thumb.jpg") {
+		t.Fatalf("unexpected local artwork paths: poster=%s backdrop=%s thumb=%s",
+			out2.Item.PosterPath, out2.Item.BackdropPath, out2.Episodes[0].ThumbPath)
 	}
 }

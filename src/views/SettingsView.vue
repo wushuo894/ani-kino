@@ -186,6 +186,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   scrapeThreads: 4,
   scrapeSkipExisting: true,
   scrapeWriteNfo: false,
+  scrapeDownloadImages: false,
   imageCacheMaxMb: 512,
 }
 
@@ -2080,6 +2081,14 @@ onBeforeUnmount(() => {
                 <div class="row-sub">默认仅存应用本地索引不改动原目录；开启后会同时在作品目录写入 movie.nfo / tvshow.nfo</div>
               </div>
               <NSwitch v-model:value="settings.scrapeWriteNfo" />
+            </div>
+
+            <div v-if="settings.scrapeWriteNfo" class="setting-row">
+              <div class="row-text">
+                <div class="row-title">预先下载图像</div>
+                <div class="row-sub">刮削时预先将海报（poster）、剧照（fanart）与分集封面下载到作品目录</div>
+              </div>
+              <NSwitch v-model:value="settings.scrapeDownloadImages" />
             </div>
           </div>
 

@@ -35,9 +35,10 @@ type Config struct {
 	APIKey    string
 	Language  string
 	ProxyURL  string
-	CacheDir  string
-	WriteNFO  bool
-	Threads   int
+	CacheDir       string
+	WriteNFO       bool
+	DownloadImages bool // 仅在 WriteNFO 为 true 时生效：刮削时预先下载海报/剧照/分集封面到作品目录
+	Threads        int
 	APIBase   string // 留空使用官方地址（供单元测试注入 mock server）
 	ImageBase string
 }
@@ -46,9 +47,10 @@ type Config struct {
 type Client struct {
 	apiKey    string
 	language  string
-	cacheDir  string
-	writeNFO  bool
-	apiBase   string
+	cacheDir       string
+	writeNFO       bool
+	downloadImages bool
+	apiBase        string
 	imageBase string
 	http      *http.Client
 
@@ -79,9 +81,10 @@ func NewClient(cfg Config) *Client {
 	return &Client{
 		apiKey:    strings.TrimSpace(cfg.APIKey),
 		language:  lang,
-		cacheDir:  cfg.CacheDir,
-		writeNFO:  cfg.WriteNFO,
-		apiBase:   apiBase,
+		cacheDir:       cfg.CacheDir,
+		writeNFO:       cfg.WriteNFO,
+		downloadImages: cfg.WriteNFO && cfg.DownloadImages,
+		apiBase:        apiBase,
 		imageBase: imgBase,
 		http: &http.Client{
 			Transport: tr,
@@ -310,7 +313,8 @@ type ScrapeTask struct {
 	HintIMDbID     string
 	EpisodeGroupID string // 可选：TMDB 剧集组 ID（用于按 DVD/篇章/绝对顺序匹配分季分集）
 	ForceType      string // 可选：movie | series（手动识别时强制指定）
-	SkipNFO        bool   // 多作品共享目录时禁止写入目录级元数据。
+	SkipNFO        bool   // 多作品共享目录或已有 NFO 时跳过写入 .nfo，避免覆盖
+	SkipArtwork    bool   // 多作品共享目录时跳过向目录写入 poster / fanart
 	LockResult     bool   // 手动识别时置为 true，避免后续自动扫描覆盖
 }
 
@@ -419,10 +423,11 @@ func (c *Client) ScrapeOne(ctx context.Context, task ScrapeTask) ScrapeOutcome {
 	}
 
 	var err error
+	saveLocalArtwork := c.writeNFO && c.downloadImages && !task.SkipArtwork && item.DirPath != ""
 	if targetType == "series" {
-		item, eps, err = c.applyTVDetail(ctx, item, eps, tmdbID, strings.TrimSpace(task.EpisodeGroupID))
+		item, eps, err = c.applyTVDetail(ctx, item, eps, tmdbID, strings.TrimSpace(task.EpisodeGroupID), saveLocalArtwork)
 	} else {
-		item, err = c.applyMovieDetail(ctx, item, tmdbID)
+		item, err = c.applyMovieDetail(ctx, item, tmdbID, saveLocalArtwork)
 	}
 	if err != nil {
 		return ScrapeOutcome{Item: item, Episodes: eps, Err: err}
@@ -447,7 +452,7 @@ func (c *Client) ScrapeOne(ctx context.Context, task ScrapeTask) ScrapeOutcome {
 	return ScrapeOutcome{Item: item, Episodes: eps, Matched: true}
 }
 
-func (c *Client) applyMovieDetail(ctx context.Context, item model.MediaItem, tmdbID int) (model.MediaItem, error) {
+func (c *Client) applyMovieDetail(ctx context.Context, item model.MediaItem, tmdbID int, saveLocalArtwork bool) (model.MediaItem, error) {
 	var detail struct {
 		ID            int     `json:"id"`
 		Title         string  `json:"title"`
@@ -511,12 +516,12 @@ func (c *Client) applyMovieDetail(ctx context.Context, item model.MediaItem, tmd
 	}
 	item.Actors = buildActors(detail.Credits.Cast, c.imageBase)
 	if detail.PosterPath != "" {
-		if localPath := c.downloadImage(ctx, "w500", detail.PosterPath); localPath != "" {
+		if localPath := c.resolveArtwork(ctx, "w500", detail.PosterPath, saveLocalArtwork, item.DirPath, "poster"); localPath != "" {
 			item.PosterPath = localPath
 		}
 	}
 	if detail.BackdropPath != "" {
-		if localPath := c.downloadImage(ctx, "w1280", detail.BackdropPath); localPath != "" {
+		if localPath := c.resolveArtwork(ctx, "w1280", detail.BackdropPath, saveLocalArtwork, item.DirPath, "fanart"); localPath != "" {
 			item.BackdropPath = localPath
 		}
 	}
@@ -577,7 +582,7 @@ func tmdbEpisodeGroupTypeLabel(t int) string {
 	}
 }
 
-func (c *Client) applyTVDetail(ctx context.Context, item model.MediaItem, eps []model.EpisodeItem, tmdbID int, episodeGroupID string) (model.MediaItem, []model.EpisodeItem, error) {
+func (c *Client) applyTVDetail(ctx context.Context, item model.MediaItem, eps []model.EpisodeItem, tmdbID int, episodeGroupID string, saveLocalArtwork bool) (model.MediaItem, []model.EpisodeItem, error) {
 	var detail struct {
 		ID               int     `json:"id"`
 		Name             string  `json:"name"`
@@ -633,12 +638,12 @@ func (c *Client) applyTVDetail(ctx context.Context, item model.MediaItem, eps []
 	}
 	item.Actors = buildActors(detail.Credits.Cast, c.imageBase)
 	if detail.PosterPath != "" {
-		if localPath := c.downloadImage(ctx, "w500", detail.PosterPath); localPath != "" {
+		if localPath := c.resolveArtwork(ctx, "w500", detail.PosterPath, saveLocalArtwork, item.DirPath, "poster"); localPath != "" {
 			item.PosterPath = localPath
 		}
 	}
 	if detail.BackdropPath != "" {
-		if localPath := c.downloadImage(ctx, "w1280", detail.BackdropPath); localPath != "" {
+		if localPath := c.resolveArtwork(ctx, "w1280", detail.BackdropPath, saveLocalArtwork, item.DirPath, "fanart"); localPath != "" {
 			item.BackdropPath = localPath
 		}
 	}
@@ -768,7 +773,13 @@ func (c *Client) applyTVDetail(ctx context.Context, item model.MediaItem, eps []
 				eps[i].Runtime = fmt.Sprintf("%d 分钟", meta.Runtime)
 			}
 			if meta.StillPath != "" && eps[i].ThumbPath == "" {
-				if localPath := c.downloadImage(ctx, "w500", meta.StillPath); localPath != "" {
+				epDir := ""
+				epStem := ""
+				if saveLocalArtwork && eps[i].FilePath != "" {
+					epDir = filepath.Dir(eps[i].FilePath)
+					epStem = strings.TrimSuffix(filepath.Base(eps[i].FilePath), filepath.Ext(eps[i].FilePath)) + "-thumb"
+				}
+				if localPath := c.resolveArtwork(ctx, "w500", meta.StillPath, saveLocalArtwork && epDir != "" && epStem != "", epDir, epStem); localPath != "" {
 					eps[i].ThumbPath = localPath
 				}
 			}
@@ -810,6 +821,66 @@ func tmdbCacheFileName(size, remotePath string) (string, bool) {
 	}
 	sum := sha1.Sum([]byte(size + ":" + remotePath))
 	return hex.EncodeToString(sum[:12]) + ext, false
+}
+
+// resolveArtwork 决定刮削图像的存储方式：
+// 开启本地元数据且启用「预先下载图像」时，直接下载保存到作品目录（poster / fanart / <ep>-thumb）；
+// 否则返回可逆的缓存路径，由本地流服务在首次浏览时按需懒加载。
+func (c *Client) resolveArtwork(ctx context.Context, size, remotePath string, saveToMediaDir bool, mediaDir, stem string) string {
+	if remotePath == "" {
+		return ""
+	}
+	if saveToMediaDir && mediaDir != "" && stem != "" {
+		ext := strings.ToLower(filepath.Ext(remotePath))
+		switch ext {
+		case ".jpg", ".jpeg", ".png", ".webp", ".avif":
+		default:
+			ext = ".jpg"
+		}
+		dst := filepath.Join(mediaDir, stem+ext)
+		if c.downloadImageToFile(ctx, size, remotePath, dst) {
+			return dst
+		}
+	}
+	return c.downloadImage(ctx, size, remotePath)
+}
+
+func (c *Client) downloadImageToFile(ctx context.Context, size, remotePath, dst string) bool {
+	if info, err := os.Stat(dst); err == nil && info.Size() > 0 {
+		return true
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return false
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.imageBase+"/"+size+remotePath, nil)
+	if err != nil {
+		return false
+	}
+	req.Header.Set("User-Agent", model.UserAgent())
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return false
+	}
+	tmp := dst + ".anikino.tmp"
+	f, err := os.Create(tmp)
+	if err != nil {
+		return false
+	}
+	if _, err := io.Copy(f, resp.Body); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return false
+	}
+	_ = f.Close()
+	if err := os.Rename(tmp, dst); err != nil {
+		_ = os.Remove(tmp)
+		return false
+	}
+	return true
 }
 
 // downloadImage 解析 TMDB 图片的本地缓存路径：

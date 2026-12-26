@@ -328,7 +328,8 @@ type AppSettings struct {
 	TMDBLanguage         string  `json:"tmdbLanguage"`         // TMDB 刮削首选语言（默认 zh-CN）
 	ScrapeThreads        int     `json:"scrapeThreads"`        // 本地刮削并发线程数（1..16，默认 4）
 	ScrapeSkipExisting   bool    `json:"scrapeSkipExisting"`   // 跳过已有 NFO 或已刮削的条目（增量扫描）
-	ScrapeWriteNFO       bool    `json:"scrapeWriteNfo"`       // 刮削成功后同时写入本地 .nfo 与海报（可选）
+	ScrapeWriteNFO       bool    `json:"scrapeWriteNfo"`       // 刮削成功后同时写入本地 .nfo 元数据
+	ScrapeDownloadImages bool    `json:"scrapeDownloadImages"` // 写入本地元数据时预先下载海报、剧照与分集封面到作品目录
 	ImageCacheMaxMB      int     `json:"imageCacheMaxMb"`      // 图片与缩略图缓存上限（MB，0 表示不限制，默认 512）
 }
 
@@ -422,6 +423,7 @@ func DefaultSettings() AppSettings {
 		ScrapeThreads:        4,
 		ScrapeSkipExisting:   true,
 		ScrapeWriteNFO:       false,
+		ScrapeDownloadImages: false,
 		ImageCacheMaxMB:      512,
 	}
 }
