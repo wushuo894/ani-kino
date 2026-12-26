@@ -114,6 +114,10 @@ type App struct {
 	webdavAutoMu      sync.Mutex
 	webdavAutoTimer   *time.Timer
 	webdavAutoDirty   bool
+	powerMu           sync.Mutex
+	releasePlayAwake  func()
+	releaseScanAwake  func()
+	powerOffs         []func()
 }
 
 // SetMainWindow 注入主窗口实例，供单窗口同进程 libmpv 视频层嵌入，并监听全屏状态避免轮询抢占主线程。
@@ -221,6 +225,7 @@ func newApp() (*App, error) {
 func (a *App) Shutdown() {
 	a.syncTray(false)
 	a.clearNowPlaying()
+	a.shutdownPowerManagement()
 	if a.player != nil {
 		if err := a.player.Stop(); err != nil {
 			log.Printf("[AniKino] 停止播放失败：%v", err)
@@ -1413,6 +1418,7 @@ func (a *App) publishScanProgress(prog model.ScanProgress, forceEmit bool) {
 	if prev.Running && !prog.Running {
 		a.notifyScanCompleted(prog)
 	}
+	a.syncScanKeepRunning()
 }
 
 // ListScanProgresses 返回所有正在进行或最近结束的扫描/刮削进度快照（按更新时间倒序）。

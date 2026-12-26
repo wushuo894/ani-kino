@@ -141,6 +141,7 @@ func main() {
 		}
 		app.SetMainWindow(window)
 		app.initMacIsland()
+		app.initPowerManagement()
 		app.startAutoWebDAVSync()
 		if cfg, err := app.GetSettings(); err == nil && cfg.EnableTray {
 			app.syncTray(true)

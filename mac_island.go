@@ -135,8 +135,10 @@ func (a *App) syncNowPlayingState(force bool) {
 
 	st := a.player.GetPlaybackState()
 	if !st.Active {
+		a.syncPlaybackKeepAwake(false)
 		return
 	}
+	a.syncPlaybackKeepAwake(!st.Paused)
 	rate := st.Speed
 	if rate <= 0 {
 		rate = 1.0
@@ -176,6 +178,7 @@ func (a *App) syncNowPlayingState(force bool) {
 
 // clearNowPlaying 停止播放时清空系统媒体中心信息。
 func (a *App) clearNowPlaying() {
+	a.syncPlaybackKeepAwake(false)
 	a.npMu.Lock()
 	a.npMeta = nowPlayingMeta{}
 	a.npLastSyncAt = time.Time{}
