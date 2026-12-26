@@ -202,7 +202,7 @@ export interface AppSettings {
   scrapeWriteNfo: boolean;
   /** 写入本地元数据时预先下载海报、剧照与分集封面到作品目录 */
   scrapeDownloadImages: boolean;
-  /** 图片与缩略图缓存上限（MB，0 表示不限制，默认 512） */
+  /** 图片与缩略图缓存上限（MB，0 表示不限制，默认 2048） */
   imageCacheMaxMb: number;
 }
 

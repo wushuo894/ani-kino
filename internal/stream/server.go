@@ -30,7 +30,7 @@ import (
 
 const (
 	defaultTMDBImageBase = "https://image.tmdb.org/t/p"
-	defaultMaxCacheMB    = 512
+	defaultMaxCacheMB    = 2048
 	cacheEvictLowRatio   = 0.85            // 超限时一次清理至上限的 85%，避免边界频繁扫描
 	cachePruneWriteStep  = 16 << 20        // 每累计写入 16 MB 触发一次后台上限检查
 	cachePruneMinElapsed = 5 * time.Minute // 或距上次检查满 5 分钟且有新写入时触发

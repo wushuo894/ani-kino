@@ -187,7 +187,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   scrapeSkipExisting: true,
   scrapeWriteNfo: false,
   scrapeDownloadImages: false,
-  imageCacheMaxMb: 512,
+  imageCacheMaxMb: 2048,
 }
 
 const tmdbLangOptions = [
@@ -2116,16 +2116,22 @@ onBeforeUnmount(() => {
               <div class="lang-segment" role="radiogroup" aria-label="缓存容量上限">
                 <button
                   v-for="opt in [
-                    { label: '256 MB', value: 256 },
                     { label: '512 MB', value: 512 },
                     { label: '1 GB', value: 1024 },
                     { label: '2 GB', value: 2048 },
+                    { label: '4 GB', value: 4096 },
+                    { label: '8 GB', value: 8192 },
                     { label: '不限制', value: 0 },
                   ]"
                   :key="opt.value"
                   type="button"
                   class="lang-seg-btn"
-                  :class="{ active: (settings.imageCacheMaxMb ?? 512) === opt.value }"
+                  :class="{
+                    active:
+                      ([0, 512, 1024, 2048, 4096, 8192].includes(settings.imageCacheMaxMb)
+                        ? settings.imageCacheMaxMb
+                        : 2048) === opt.value,
+                  }"
                   @click="settings.imageCacheMaxMb = opt.value"
                 >
                   {{ opt.label }}
