@@ -251,12 +251,17 @@ func (m *Manager) DownloadAssets(proxyURL string) error {
 		}
 
 		if !HasFallbackFont(m.fontDir) {
-			_ = DownloadFallbackFont(ctx, m.fontDir, proxyURL, func(stage string, pct int) {
+			if err := DownloadFallbackFont(ctx, m.fontDir, proxyURL, func(stage string, pct int) {
 				m.mu.Lock()
 				m.downloadStage = stage
 				m.downloadPct = 85 + pct*15/100
 				m.mu.Unlock()
-			})
+			}); err != nil {
+				m.mu.Lock()
+				m.downloadErr = err.Error()
+				m.mu.Unlock()
+				return
+			}
 		}
 
 		m.mu.Lock()

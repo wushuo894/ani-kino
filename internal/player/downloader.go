@@ -387,7 +387,7 @@ func isFontFileName(name string) bool {
 	return ext == ".otf" || ext == ".ttf" || ext == ".ttc"
 }
 
-// DownloadFallbackFont 自动下载开源思源黑体作为 ASS 字幕缺字兜底字体。
+// DownloadFallbackFont 自动下载开源思源黑体作为 ASS 字幕缺字兜底字体（含实时进度与自动重试）。
 func DownloadFallbackFont(ctx context.Context, fontDir, proxyURL string, onProgress func(stage string, pct int)) error {
 	if HasFallbackFont(fontDir) {
 		return nil
@@ -395,8 +395,34 @@ func DownloadFallbackFont(ctx context.Context, fontDir, proxyURL string, onProgr
 	if err := os.MkdirAll(fontDir, 0o700); err != nil {
 		return err
 	}
+
+	var lastErr error
+	for attempt := 1; attempt <= 2; attempt++ {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if attempt > 1 {
+			if onProgress != nil {
+				onProgress("兜底字体下载中断，正在自动重试...", 5)
+			}
+			select {
+			case <-time.After(1 * time.Second):
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		if err := downloadFallbackFontOnce(ctx, fontDir, proxyURL, onProgress); err == nil {
+			return nil
+		} else {
+			lastErr = err
+		}
+	}
+	return lastErr
+}
+
+func downloadFallbackFontOnce(ctx context.Context, fontDir, proxyURL string, onProgress func(stage string, pct int)) error {
 	if onProgress != nil {
-		onProgress("正在下载思源黑体兜底字体...", 82)
+		onProgress("正在下载思源黑体兜底字体...", 5)
 	}
 	client := buildHTTPClient(proxyURL)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, notoFontURL, nil)
@@ -418,12 +444,47 @@ func DownloadFallbackFont(ctx context.Context, fontDir, proxyURL string, onProgr
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(out, resp.Body); err != nil {
-		_ = out.Close()
+
+	total := resp.ContentLength
+	var downloaded int64
+	buf := make([]byte, 64*1024)
+	for {
+		n, readErr := resp.Body.Read(buf)
+		if n > 0 {
+			if _, writeErr := out.Write(buf[:n]); writeErr != nil {
+				_ = out.Close()
+				_ = os.Remove(tmpPath)
+				return fmt.Errorf("写入兜底字体失败：%w", writeErr)
+			}
+			downloaded += int64(n)
+			if total > 0 && onProgress != nil {
+				pct := 5 + int(downloaded*95/total)
+				if pct > 100 {
+					pct = 100
+				}
+				onProgress(
+					fmt.Sprintf("正在下载思源黑体兜底字体（%.1f / %.1f MB）...", float64(downloaded)/1048576, float64(total)/1048576),
+					pct,
+				)
+			}
+		}
+		if readErr == io.EOF {
+			break
+		}
+		if readErr != nil {
+			_ = out.Close()
+			_ = os.Remove(tmpPath)
+			return fmt.Errorf("读取兜底字体数据中断：%w", readErr)
+		}
+	}
+	if err := out.Close(); err != nil {
 		_ = os.Remove(tmpPath)
 		return err
 	}
-	_ = out.Close()
+	if downloaded < 100*1024 {
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("下载的兜底字体文件不完整（仅 %d 字节）", downloaded)
+	}
 	return os.Rename(tmpPath, filepath.Join(fontDir, notoFontFileName))
 }
 
