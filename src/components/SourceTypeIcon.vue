@@ -196,7 +196,5 @@ const iconPx = computed(() => Math.round(props.size * 0.56))
     color-mix(in srgb, var(--sti-color) 24%, transparent),
     color-mix(in srgb, var(--sti-color) 10%, transparent)
   );
-  border: 1px solid color-mix(in srgb, var(--sti-color) 32%, transparent);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
 }
 </style>

@@ -2196,7 +2196,9 @@ onBeforeUnmount(() => {
             <div class="setting-row">
               <div class="row-text">
                 <div class="row-title">启用程序全局代理</div>
-                <div class="row-sub">统一作用于媒体源默认连接、封面拉取、弹幕、Bangumi、更新检查与内核下载（单源独立代理优先）</div>
+                <div class="row-sub">
+                  默认作用于所有网络请求与未单独配置的播放源（封面、TMDB、弹幕、Bangumi、更新等）；单个播放源可在其高级网络选项中单独覆盖或设为强制直连
+                </div>
               </div>
               <NSwitch v-model:value="settings.proxyEnabled" />
             </div>

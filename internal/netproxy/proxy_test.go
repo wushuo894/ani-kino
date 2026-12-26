@@ -54,4 +54,13 @@ func TestGlobalProxyAndBypass(t *testing.T) {
 	if pLan, _ := ResolveForStream("http://192.168.1.50:8096/Videos/1/stream", ""); pLan != "" {
 		t.Fatalf("expected LAN stream to bypass proxy, got %q", pLan)
 	}
+
+	// 单源配置 direct 时应强制直连，绕过全局代理
+	pfDirect := ProxyFunc(DirectSentinel)
+	if gotDirect, err := pfDirect(&http.Request{URL: u}); err != nil || gotDirect != nil {
+		t.Fatalf("expected direct override to bypass global proxy, got %v err=%v", gotDirect, err)
+	}
+	if pDirect, _ := ResolveForStream("https://cdn.example.com/video.mkv", DirectSentinel); pDirect != "" {
+		t.Fatalf("expected direct stream override to bypass global proxy, got %q", pDirect)
+	}
 }

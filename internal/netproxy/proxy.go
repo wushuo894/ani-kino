@@ -56,12 +56,23 @@ func EffectiveDownloadProxy(s model.AppSettings) string {
 	return strings.TrimSpace(s.DownloadProxy)
 }
 
+// DirectSentinel 表示单播放源显式配置的「强制直连」标记，用于绕过全局代理与系统环境变量代理。
+const DirectSentinel = "direct"
+
+// IsDirectProxy 判断代理配置是否为「强制直连」哨兵值。
+func IsDirectProxy(raw string) bool {
+	return strings.EqualFold(strings.TrimSpace(raw), DirectSentinel)
+}
+
 // ProxyFunc 返回带局域网自动直连与自定义 NoProxy 绕过的标准 http.Transport.Proxy 函数。
-// 当 overrideURL 非空时优先使用该代理（例如单播放源独立配置的代理），否则使用全局代理或系统环境变量。
+// 当 overrideURL 为 "direct" 时强制直连；当 overrideURL 为其他非空地址时优先使用该独立代理；否则遵循全局代理或系统环境变量。
 func ProxyFunc(overrideURL string) func(*http.Request) (*url.URL, error) {
 	overrideURL = strings.TrimSpace(overrideURL)
 	return func(req *http.Request) (*url.URL, error) {
 		if req == nil || req.URL == nil {
+			return nil, nil
+		}
+		if IsDirectProxy(overrideURL) {
 			return nil, nil
 		}
 		host := req.URL.Hostname()
@@ -107,6 +118,9 @@ func ResolveForStream(rawURL, sourceProxy string) (proxyURL string, isSocks bool
 	}
 
 	sourceProxy = strings.TrimSpace(sourceProxy)
+	if IsDirectProxy(sourceProxy) {
+		return "", false
+	}
 	if sourceProxy != "" {
 		if parsed, pErr := parseProxyURL(sourceProxy); pErr == nil {
 			return parsed.String(), isSocksScheme(parsed.Scheme)

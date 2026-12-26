@@ -72,6 +72,10 @@ const saving = ref(false)
 const testing = ref(false)
 const authMode = ref<'password' | 'apikey'>('password')
 const showAdvanced = ref(false)
+type SourceProxyMode = 'global' | 'direct' | 'custom'
+const proxyMode = ref<SourceProxyMode>('global')
+const customProxyUrl = ref('')
+const globalProxyInfo = ref<{ enabled: boolean; url: string }>({ enabled: false, url: '' })
 const plexPinCode = ref('')
 const plexPinPolling = ref(false)
 let plexPinTimer: ReturnType<typeof setInterval> | null = null
@@ -193,12 +197,61 @@ function emptyForm(): MediaSource {
 
 const form = ref<MediaSource>(emptyForm())
 
+function supportsHTTPAdvancedOptions(type: string): boolean {
+  return type === 'emby' || type === 'jellyfin' || type === 'plex' || type === 'anirss' || type === 'webdav'
+}
+
+async function refreshGlobalProxyInfo() {
+  try {
+    const cfg = await App.getSettings()
+    globalProxyInfo.value = {
+      enabled: Boolean(cfg?.proxyEnabled && cfg?.proxyUrl?.trim()),
+      url: (cfg?.proxyUrl || '').trim(),
+    }
+  } catch {
+    globalProxyInfo.value = { enabled: false, url: '' }
+  }
+}
+
+function initProxyModeFromForm(rawProxy?: string) {
+  const trimmed = (rawProxy || '').trim()
+  if (trimmed.toLowerCase() === 'direct') {
+    proxyMode.value = 'direct'
+    customProxyUrl.value = ''
+  } else if (trimmed !== '') {
+    proxyMode.value = 'custom'
+    customProxyUrl.value = trimmed
+  } else {
+    proxyMode.value = 'global'
+    customProxyUrl.value = ''
+  }
+}
+
+function setProxyMode(mode: SourceProxyMode) {
+  proxyMode.value = mode
+  if (mode === 'global') {
+    form.value.proxyUrl = ''
+  } else if (mode === 'direct') {
+    form.value.proxyUrl = 'direct'
+  } else {
+    form.value.proxyUrl = customProxyUrl.value.trim()
+  }
+}
+
+watch(customProxyUrl, (val) => {
+  if (proxyMode.value === 'custom') {
+    form.value.proxyUrl = val.trim()
+  }
+})
+
 function openCreate() {
   form.value = emptyForm()
   activeTypeGroup.value = 'server'
   authMode.value = 'password'
+  initProxyModeFromForm('')
   showAdvanced.value = false
   showModal.value = true
+  void refreshGlobalProxyInfo()
 }
 
 function openEdit(src: MediaSource) {
@@ -210,8 +263,10 @@ function openEdit(src: MediaSource) {
   }
   activeTypeGroup.value = getTypeMeta(src.type).group
   authMode.value = src.apiKey && !src.username ? 'apikey' : 'password'
+  initProxyModeFromForm(src.proxyUrl)
   showAdvanced.value = Boolean(src.proxyUrl || src.skipTlsVerify)
   showModal.value = true
+  void refreshGlobalProxyInfo()
 }
 
 function selectSourceType(type: string) {
@@ -866,32 +921,6 @@ defineExpose({ openCreate })
                   WebDAV 源默认将元数据与图片缓存于本机，不修改远端目录；115/网盘建议调低线程并设置 500ms~2s 流控。
                 </template>
               </div>
-
-              <div v-if="form.type === 'webdav'" class="advanced-box">
-                <button
-                  type="button"
-                  class="advanced-toggle"
-                  :class="{ open: showAdvanced }"
-                  @click="showAdvanced = !showAdvanced"
-                >
-                  <span>高级网络选项（代理 / 自签名证书）</span>
-                  <NIcon :size="14" class="adv-arrow"><ChevronDownOutline /></NIcon>
-                </button>
-
-                <div v-if="showAdvanced" class="advanced-body">
-                  <div class="field-group">
-                    <label class="field-label">HTTP / SOCKS5 代理（可选）</label>
-                    <NInput v-model:value="form.proxyUrl" placeholder="http://127.0.0.1:7890" />
-                  </div>
-                  <div class="tls-row">
-                    <div>
-                      <div class="tls-title">允许自签名 HTTPS 证书</div>
-                      <div class="tls-desc">内网自签或未受信任证书时开启</div>
-                    </div>
-                    <NSwitch v-model:value="form.skipTlsVerify" />
-                  </div>
-                </div>
-              </div>
             </template>
 
             <!-- 3C. Plex Token 认证（支持一键网页 PIN 授权） -->
@@ -911,119 +940,141 @@ defineExpose({ openCreate })
               />
             </div>
 
-            <!-- 3C. ANI-RSS 仅支持 API Key 认证 -->
-            <template v-else-if="form.type === 'anirss'">
-              <div class="field-group">
-                <label class="field-label">ANI-RSS API Key</label>
+            <!-- 3D. ANI-RSS 仅支持 API Key 认证 -->
+            <div v-else-if="form.type === 'anirss'" class="field-group">
+              <label class="field-label">ANI-RSS API Key</label>
+              <NInput
+                v-model:value="form.apiKey"
+                type="password"
+                show-password-on="click"
+                placeholder="在 ANI-RSS「设置 → 登录设置」中生成的 API Key"
+              />
+            </div>
+
+            <!-- 3E. Emby / Jellyfin 认证方式切换 -->
+            <div v-else class="field-group">
+              <div class="auth-head">
+                <label class="field-label" style="margin: 0">认证方式</label>
+                <div class="auth-segment">
+                  <button
+                    type="button"
+                    class="auth-seg-btn"
+                    :class="{ active: authMode === 'password' }"
+                    @click="authMode = 'password'"
+                  >
+                    <NIcon :size="13"><PersonOutline /></NIcon>
+                    账号密码
+                  </button>
+                  <button
+                    type="button"
+                    class="auth-seg-btn"
+                    :class="{ active: authMode === 'apikey' }"
+                    @click="authMode = 'apikey'"
+                  >
+                    <NIcon :size="13"><KeyOutline /></NIcon>
+                    API Key
+                  </button>
+                </div>
+              </div>
+
+              <div v-if="authMode === 'password'" class="field-row two-col" style="margin-top: 8px">
+                <NInput v-model:value="form.username" placeholder="用户名" />
+                <NInput
+                  v-model:value="form.password"
+                  type="password"
+                  show-password-on="click"
+                  placeholder="密码"
+                />
+              </div>
+
+              <div v-else style="margin-top: 8px">
                 <NInput
                   v-model:value="form.apiKey"
                   type="password"
                   show-password-on="click"
-                  placeholder="在 ANI-RSS「设置 → 登录设置」中生成的 API Key"
+                  placeholder="输入 Emby / Jellyfin 控制台生成的 API Key"
                 />
               </div>
+            </div>
 
-              <div class="advanced-box">
-                <button
-                  type="button"
-                  class="advanced-toggle"
-                  :class="{ open: showAdvanced }"
-                  @click="showAdvanced = !showAdvanced"
-                >
-                  <span>高级网络选项（代理 / 自签名证书）</span>
-                  <NIcon :size="14" class="adv-arrow"><ChevronDownOutline /></NIcon>
-                </button>
+            <!-- 4. 统一高级网络选项（Emby / Jellyfin / Plex / ANI-RSS / WebDAV 共享） -->
+            <div v-if="supportsHTTPAdvancedOptions(form.type)" class="advanced-box">
+              <button
+                type="button"
+                class="advanced-toggle"
+                :class="{ open: showAdvanced }"
+                @click="showAdvanced = !showAdvanced"
+              >
+                <span>高级网络选项（代理策略 / 自签名证书）</span>
+                <NIcon :size="14" class="adv-arrow"><ChevronDownOutline /></NIcon>
+              </button>
 
-                <div v-if="showAdvanced" class="advanced-body">
-                  <div class="field-group">
-                    <label class="field-label">HTTP / SOCKS5 代理（可选）</label>
-                    <NInput v-model:value="form.proxyUrl" placeholder="http://127.0.0.1:7890" />
-                  </div>
-                  <div class="tls-row">
-                    <div>
-                      <div class="tls-title">允许自签名 HTTPS 证书</div>
-                      <div class="tls-desc">内网自签或未受信任证书时开启</div>
+              <div v-if="showAdvanced" class="advanced-body">
+                <div class="field-group">
+                  <div class="auth-head">
+                    <label class="field-label" style="margin: 0">网络代理策略</label>
+                    <div class="auth-segment">
+                      <button
+                        type="button"
+                        class="auth-seg-btn"
+                        :class="{ active: proxyMode === 'global' }"
+                        @click="setProxyMode('global')"
+                      >
+                        跟随全局
+                      </button>
+                      <button
+                        type="button"
+                        class="auth-seg-btn"
+                        :class="{ active: proxyMode === 'direct' }"
+                        @click="setProxyMode('direct')"
+                      >
+                        强制直连
+                      </button>
+                      <button
+                        type="button"
+                        class="auth-seg-btn"
+                        :class="{ active: proxyMode === 'custom' }"
+                        @click="setProxyMode('custom')"
+                      >
+                        自定义
+                      </button>
                     </div>
-                    <NSwitch v-model:value="form.skipTlsVerify" />
                   </div>
-                </div>
-              </div>
-            </template>
 
-            <!-- 3D. Emby / Jellyfin 认证方式切换 -->
-            <template v-else>
-              <div class="field-group">
-                <div class="auth-head">
-                  <label class="field-label" style="margin: 0">认证方式</label>
-                  <div class="auth-segment">
-                    <button
-                      type="button"
-                      class="auth-seg-btn"
-                      :class="{ active: authMode === 'password' }"
-                      @click="authMode = 'password'"
-                    >
-                      <NIcon :size="13"><PersonOutline /></NIcon>
-                      账号密码
-                    </button>
-                    <button
-                      type="button"
-                      class="auth-seg-btn"
-                      :class="{ active: authMode === 'apikey' }"
-                      @click="authMode = 'apikey'"
-                    >
-                      <NIcon :size="13"><KeyOutline /></NIcon>
-                      API Key
-                    </button>
+                  <div v-if="proxyMode === 'global'" class="proxy-policy-note">
+                    <template v-if="globalProxyInfo.enabled">
+                      当前已在「设置 → 网络与系统」开启全局代理（{{ globalProxyInfo.url }}），局域网与 NoProxy 地址将自动直连。
+                    </template>
+                    <template v-else>
+                      当前全局代理未开启，将直接连接；若后续在「设置 → 网络与系统」开启全局代理，此源会自动跟随生效。
+                    </template>
                   </div>
-                </div>
 
-                <div v-if="authMode === 'password'" class="field-row two-col" style="margin-top: 8px">
-                  <NInput v-model:value="form.username" placeholder="用户名" />
-                  <NInput
-                    v-model:value="form.password"
-                    type="password"
-                    show-password-on="click"
-                    placeholder="密码"
-                  />
-                </div>
-
-                <div v-else style="margin-top: 8px">
-                  <NInput
-                    v-model:value="form.apiKey"
-                    type="password"
-                    show-password-on="click"
-                    placeholder="输入 Emby / Jellyfin 控制台生成的 API Key"
-                  />
-                </div>
-              </div>
-
-              <!-- 4. 高级网络选项（默认折叠） -->
-              <div class="advanced-box">
-                <button
-                  type="button"
-                  class="advanced-toggle"
-                  :class="{ open: showAdvanced }"
-                  @click="showAdvanced = !showAdvanced"
-                >
-                  <span>高级网络选项（代理 / 自签名证书）</span>
-                  <NIcon :size="14" class="adv-arrow"><ChevronDownOutline /></NIcon>
-                </button>
-
-                <div v-if="showAdvanced" class="advanced-body">
-                  <div class="field-group">
-                    <label class="field-label">HTTP / SOCKS5 代理（可选）</label>
-                    <NInput v-model:value="form.proxyUrl" placeholder="http://127.0.0.1:7890" />
+                  <div v-else-if="proxyMode === 'direct'" class="proxy-policy-note">
+                    忽略程序全局代理与系统代理，此播放源的接口与视频流均强制直连（适合公网自建 NAS/DDNS）。
                   </div>
-                  <div class="tls-row">
-                    <div>
-                      <div class="tls-title">允许自签名 HTTPS 证书</div>
-                      <div class="tls-desc">内网自签或未受信任证书时开启</div>
+
+                  <template v-else>
+                    <NInput
+                      v-model:value="customProxyUrl"
+                      placeholder="http://127.0.0.1:7890 或 socks5://127.0.0.1:7891"
+                      style="margin-top: 6px"
+                    />
+                    <div class="proxy-policy-note">
+                      独立代理优先级高于全局代理，同时作用于该播放源的接口请求与视频播放流。
                     </div>
-                    <NSwitch v-model:value="form.skipTlsVerify" />
+                  </template>
+                </div>
+
+                <div class="tls-row">
+                  <div>
+                    <div class="tls-title">允许自签名 HTTPS 证书</div>
+                    <div class="tls-desc">内网自签或未受信任证书时开启</div>
                   </div>
+                  <NSwitch v-model:value="form.skipTlsVerify" />
                 </div>
               </div>
-            </template>
+            </div>
           </div>
 
           <div class="src-modal-foot">
@@ -1561,6 +1612,13 @@ defineExpose({ openCreate })
 
 .local-policy-hint {
   margin-top: -6px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--ink-muted);
+}
+
+.proxy-policy-note {
+  margin-top: 6px;
   font-size: 11.5px;
   line-height: 1.5;
   color: var(--ink-muted);
