@@ -51,10 +51,11 @@ let sortedComments: DanmakuComment[] = []
 let cursor = 0
 let activeList: ActiveDanmaku[] = []
 const spritePool: HTMLCanvasElement[] = []
-let scrollTrackEnd: number[] = []
 let scrollTrackLast: (ActiveDanmaku | null)[] = []
 let topTrackEnd: number[] = []
 let bottomTrackEnd: number[] = []
+// 高能刷屏去重节流：记录近期已发射文本的计数窗口，避免满屏重复短句占满全部轨道
+const recentTextCounts = new Map<string, { windowStart: number; count: number }>()
 
 function formatColor(rgb: number): string {
   if (!rgb || rgb <= 0) return '#FFFFFF'
@@ -114,12 +115,7 @@ function clearActiveList() {
   activeList.length = 0
 }
 
-// 将单条弹幕（描边 + 填充）一次性预渲染到复用的离屏画布，滚动阶段每帧仅需像素对齐的 drawImage
-function createDanmakuSprite(
-  text: string,
-  color: string,
-  fontSize: number,
-): { sprite: HTMLCanvasElement; width: number; spriteW: number; spriteH: number; pad: number } {
+function measureDanmakuWidth(text: string, fontSize: number): number {
   const font = `600 ${fontSize}px ${FONT_FAMILY}`
   if (!measureCtx) {
     measureCanvas = document.createElement('canvas')
@@ -129,7 +125,17 @@ function createDanmakuSprite(
   }
   const mctx = measureCtx || mainCtx!
   mctx.font = font
-  const textWidth = Math.ceil(mctx.measureText(text).width)
+  return Math.ceil(mctx.measureText(text).width)
+}
+
+// 将单条弹幕（描边 + 填充）一次性预渲染到复用的离屏画布，滚动阶段每帧仅需像素对齐的 drawImage
+function createDanmakuSprite(
+  text: string,
+  color: string,
+  fontSize: number,
+  textWidth: number,
+): { sprite: HTMLCanvasElement; width: number; spriteW: number; spriteH: number; pad: number } {
+  const font = `600 ${fontSize}px ${FONT_FAMILY}`
   const strokeW = Math.max(2, fontSize * 0.1)
   const pad = Math.ceil(strokeW) + 2
   const spriteW = textWidth + pad * 2
@@ -166,10 +172,31 @@ function createDanmakuSprite(
 function resetTracks() {
   const { maxScrollTracks } = getLayoutMetrics()
   clearActiveList()
-  scrollTrackEnd = new Array(maxScrollTracks).fill(-1e9)
   scrollTrackLast = new Array(maxScrollTracks).fill(null)
-  topTrackEnd = new Array(6).fill(-1e9)
-  bottomTrackEnd = new Array(6).fill(-1e9)
+  topTrackEnd = new Array(Math.min(6, maxScrollTracks)).fill(-1e9)
+  bottomTrackEnd = new Array(Math.min(6, maxScrollTracks)).fill(-1e9)
+  recentTextCounts.clear()
+}
+
+// 高能区同文刷屏节流：同一文本在 1.2 秒窗口内最多放行 2 条，避免刷屏占满所有防重叠轨道
+function allowTextBurst(text: string, nowSec: number): boolean {
+  const key = text.trim()
+  if (!key) return false
+  if (recentTextCounts.size > 160) {
+    for (const [k, v] of recentTextCounts) {
+      if (nowSec - v.windowStart > 1.5) recentTextCounts.delete(k)
+    }
+  }
+  const entry = recentTextCounts.get(key)
+  if (!entry || nowSec - entry.windowStart > 1.2) {
+    recentTextCounts.set(key, { windowStart: nowSec, count: 1 })
+    return true
+  }
+  if (entry.count >= 2) {
+    return false
+  }
+  entry.count++
+  return true
 }
 
 function findStartIndex(targetTime: number): number {
@@ -202,17 +229,19 @@ function getCurrentTimeSec(wallNowMs: number): number {
   return syncPosSec + elapsedSec
 }
 
-function pickScrollRow(nowSec: number, width: number, duration: number): number {
+/**
+ * 为滚动弹幕分配一条数学上严格无碰撞（入场不重叠 + 全程不追尾）的轨道；
+ * 当所有轨道均被占用时返回 -1（主动丢弃该条弹幕），彻底杜绝高密度场景下的重叠糊字。
+ */
+function pickScrollRow(nowSec: number, startSec: number, width: number, duration: number): number {
   const { maxScrollTracks } = getLayoutMetrics()
-  if (scrollTrackEnd.length !== maxScrollTracks) {
-    scrollTrackEnd = new Array(maxScrollTracks).fill(-1e9)
+  if (scrollTrackLast.length !== maxScrollTracks) {
     scrollTrackLast = new Array(maxScrollTracks).fill(null)
   }
 
-  const gap = 28
-  const speedCur = (cssWidth + width) / duration
-  let bestRow = 0
-  let bestFreeAt = Infinity
+  const gap = Math.max(24, Math.round(cssWidth * 0.022))
+  const curSpeed = (cssWidth + width) / duration
+  const curLeftNow = cssWidth - curSpeed * Math.max(0, nowSec - startSec)
 
   for (let i = 0; i < maxScrollTracks; i++) {
     const prev = scrollTrackLast[i]
@@ -221,35 +250,30 @@ function pickScrollRow(nowSec: number, width: number, duration: number): number 
     }
     const prevElapsed = nowSec - prev.startTime
     const prevSpeed = (cssWidth + prev.width) / prev.duration
-    const prevRight = cssWidth - prevSpeed * prevElapsed + prev.width
-    // 1. 前一条弹幕的尾部必须已经完全进入屏幕右侧并留出间距
-    if (prevRight + gap <= cssWidth) {
-      // 2. 校验后续飞行过程中当前弹幕不会追尾撞上前一条弹幕
-      const prevRemain = prev.startTime + prev.duration - nowSec
-      const curArriveLeft = cssWidth / speedCur
-      if (curArriveLeft >= prevRemain) {
-        return i
-      }
+    const prevRightNow = cssWidth - prevSpeed * prevElapsed + prev.width
+
+    // 1. 当前时刻前一条弹幕尾部必须已让出新弹幕左边缘 + 安全间距
+    if (prevRightNow + gap > curLeftNow) {
+      continue
     }
-    if (scrollTrackEnd[i] < bestFreeAt) {
-      bestFreeAt = scrollTrackEnd[i]
-      bestRow = i
+    // 2. 前一条完全离屏（右边缘到达 x=0）时，新弹幕左边缘仍须保持至少 gap 间距，保证匀速飞行全程永不追尾
+    const prevRemain = prev.startTime + prev.duration - nowSec
+    const curLeftAtPrevExit = curLeftNow - curSpeed * prevRemain
+    if (curLeftAtPrevExit >= gap) {
+      return i
     }
   }
-  return bestRow
+  return -1
 }
 
+/**
+ * 为顶部/底部固定弹幕分配空闲轨道；满轨时返回 -1 主动丢弃，防止固定弹幕互相叠字。
+ */
 function pickFixedRow(tracks: number[], nowSec: number): number {
-  let bestIdx = 0
-  let earliest = tracks[0]
   for (let i = 0; i < tracks.length; i++) {
     if (tracks[i] <= nowSec) return i
-    if (tracks[i] < earliest) {
-      earliest = tracks[i]
-      bestIdx = i
-    }
   }
-  return bestIdx
+  return -1
 }
 
 function clearCanvas() {
@@ -315,23 +339,28 @@ function drawFrame(wallNowMs: number) {
     const dur = item.m === 4 || item.m === 5 ? fixedDur : scrollDur
     if (nowSec - startSec >= dur) continue
     // 高密度弹幕池保护：避免单屏瞬间爆量造成卡顿或完全遮挡画面
-    if (activeList.length >= MAX_ACTIVE || emitted >= 24) continue
-    emitted++
+    if (activeList.length >= MAX_ACTIVE || emitted >= 18) continue
+    if (!allowTextBurst(item.text, nowSec)) continue
 
-    const color = formatColor(item.c)
-    const { sprite, width, spriteW, spriteH, pad } = createDanmakuSprite(item.text, color, fontSize)
-    let row = 0
+    // 先测宽并尝试分配严格无碰撞轨道；满轨时直接跳过，不创建离屏画布，彻底杜绝重叠
+    const textWidth = measureDanmakuWidth(item.text, fontSize)
+    let row = -1
     if (item.m === 5) {
       row = pickFixedRow(topTrackEnd, nowSec)
+      if (row < 0) continue
       topTrackEnd[row] = startSec + dur
     } else if (item.m === 4) {
       row = pickFixedRow(bottomTrackEnd, nowSec)
+      if (row < 0) continue
       bottomTrackEnd[row] = startSec + dur
     } else {
-      row = pickScrollRow(nowSec, width, dur)
-      const clearTime = dur * ((width + 36) / (cssWidth + width))
-      scrollTrackEnd[row] = startSec + clearTime
+      row = pickScrollRow(nowSec, startSec, textWidth, dur)
+      if (row < 0) continue
     }
+    emitted++
+
+    const color = formatColor(item.c)
+    const { sprite, width, spriteW, spriteH, pad } = createDanmakuSprite(item.text, color, fontSize, textWidth)
 
     const dm: ActiveDanmaku = {
       text: item.text,
