@@ -25,29 +25,35 @@ func (a *App) invalidateSourceAdminCache(sourceID string) {
 	delete(a.adminCache, sourceID)
 }
 
-// isSourceAdmin 判断指定播放源当前账号是否具备管理权限（带 5 分钟内存缓存）。
-func (a *App) isSourceAdmin(ctx context.Context, src model.MediaSource) bool {
-	if isLocalIndexedSource(src.Type) {
-		return true
+// getSourcePermissions 一次性查询并缓存（5 分钟）指定播放源的管理员权限与服务端媒体下载权限。
+func (a *App) getSourcePermissions(ctx context.Context, src model.MediaSource) (isAdmin bool, canDownload bool) {
+	if src.Type == model.SourceLocal {
+		return true, false
+	}
+	if isRemoteFSSource(src.Type) {
+		return true, true
+	}
+	if src.Type == model.SourceAniRSS {
+		return false, true
 	}
 	if src.Type != model.SourceEmby && src.Type != model.SourceJellyfin && src.Type != model.SourcePlex {
-		return false
+		return false, false
 	}
 
 	now := time.Now()
 	a.adminCacheMu.RLock()
 	if entry, ok := a.adminCache[src.ID]; ok && now.Before(entry.expiresAt) {
 		a.adminCacheMu.RUnlock()
-		return entry.isAdmin
+		return entry.isAdmin, entry.canDownload
 	}
 	a.adminCacheMu.RUnlock()
 
-	var isAdmin bool
 	switch src.Type {
 	case model.SourceEmby, model.SourceJellyfin:
-		isAdmin = a.emby.IsAdministrator(ctx, src)
+		isAdmin, canDownload = a.emby.GetUserPolicy(ctx, src)
 	case model.SourcePlex:
 		isAdmin = a.plex.IsAdministrator(ctx, src)
+		canDownload = a.plex.CanDownload(ctx, src)
 	}
 
 	a.adminCacheMu.Lock()
@@ -55,11 +61,24 @@ func (a *App) isSourceAdmin(ctx context.Context, src model.MediaSource) bool {
 		a.adminCache = make(map[string]adminCacheEntry)
 	}
 	a.adminCache[src.ID] = adminCacheEntry{
-		isAdmin:   isAdmin,
-		expiresAt: time.Now().Add(sourceAdminCacheTTL),
+		isAdmin:     isAdmin,
+		canDownload: canDownload,
+		expiresAt:   time.Now().Add(sourceAdminCacheTTL),
 	}
 	a.adminCacheMu.Unlock()
+	return isAdmin, canDownload
+}
+
+// isSourceAdmin 判断指定播放源当前账号是否具备管理权限（带 5 分钟内存缓存）。
+func (a *App) isSourceAdmin(ctx context.Context, src model.MediaSource) bool {
+	isAdmin, _ := a.getSourcePermissions(ctx, src)
 	return isAdmin
+}
+
+// canDownloadFromSource 判断指定播放源当前账号是否具备服务端允许下载权限（Emby/Jellyfin/Plex 遵循服务端策略，本地目录禁止）。
+func (a *App) canDownloadFromSource(ctx context.Context, src model.MediaSource) bool {
+	_, canDownload := a.getSourcePermissions(ctx, src)
+	return canDownload
 }
 
 // CheckSourceAdmin 供前端查询指定播放源当前账号是否具备管理员权限。

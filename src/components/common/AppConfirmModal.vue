@@ -1,0 +1,258 @@
+<script setup lang="ts">
+import { useEventListener } from '@vueuse/core'
+import { NIcon } from 'naive-ui'
+import {
+  AlertCircleOutline,
+  InformationCircleOutline,
+  WarningOutline,
+} from '@vicons/ionicons5'
+import { confirmDialogState, resolveConfirmDialog } from '../../composables/useConfirmDialog'
+
+useEventListener(window, 'keydown', (e: KeyboardEvent) => {
+  if (!confirmDialogState.show) return
+  if (e.key === 'Escape') {
+    e.preventDefault()
+    resolveConfirmDialog('cancel')
+  } else if (e.key === 'Enter' && !confirmDialogState.secondaryText) {
+    e.preventDefault()
+    resolveConfirmDialog('confirm')
+  }
+})
+</script>
+
+<template>
+  <Teleport to="body">
+    <Transition name="ak-confirm-fade">
+      <div
+        v-if="confirmDialogState.show"
+        class="ak-confirm-mask"
+        @mousedown.self="resolveConfirmDialog('cancel')"
+      >
+        <div
+          class="ak-confirm-card"
+          role="dialog"
+          aria-modal="true"
+          :aria-label="confirmDialogState.title"
+        >
+          <div class="ak-confirm-body">
+            <div class="ak-confirm-icon" :class="`is-${confirmDialogState.tone}`">
+              <NIcon :size="22">
+                <AlertCircleOutline v-if="confirmDialogState.tone === 'danger'" />
+                <WarningOutline v-else-if="confirmDialogState.tone === 'warning'" />
+                <InformationCircleOutline v-else />
+              </NIcon>
+            </div>
+            <div class="ak-confirm-copy">
+              <h3 class="ak-confirm-title">{{ confirmDialogState.title }}</h3>
+              <p class="ak-confirm-desc">{{ confirmDialogState.content }}</p>
+            </div>
+          </div>
+
+          <div class="ak-confirm-actions">
+            <button
+              type="button"
+              class="ak-cbtn ghost"
+              @click="resolveConfirmDialog('cancel')"
+            >
+              {{ confirmDialogState.cancelText }}
+            </button>
+            <button
+              v-if="confirmDialogState.secondaryText"
+              type="button"
+              class="ak-cbtn"
+              :class="confirmDialogState.secondaryTone === 'danger' ? 'danger-soft' : 'soft'"
+              @click="resolveConfirmDialog('secondary')"
+            >
+              {{ confirmDialogState.secondaryText }}
+            </button>
+            <button
+              type="button"
+              class="ak-cbtn"
+              :class="confirmDialogState.tone === 'danger' ? 'danger' : 'primary'"
+              @click="resolveConfirmDialog('confirm')"
+            >
+              {{ confirmDialogState.confirmText }}
+            </button>
+          </div>
+        </div>
+      </div>
+    </Transition>
+  </Teleport>
+</template>
+
+<style scoped>
+.ak-confirm-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 3200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(6, 10, 18, 0.56);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+
+.ak-confirm-card {
+  width: 420px;
+  max-width: 92vw;
+  border-radius: 20px;
+  padding: 22px 22px 18px;
+  color: var(--text-primary);
+  background: var(--bg-elevated, rgba(22, 27, 40, 0.94));
+  backdrop-filter: blur(28px) saturate(170%);
+  -webkit-backdrop-filter: blur(28px) saturate(170%);
+  box-shadow:
+    0 24px 64px rgba(0, 0, 0, 0.48),
+    inset 0 1px 0 rgba(255, 255, 255, 0.09);
+}
+
+.ak-confirm-body {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+}
+
+.ak-confirm-icon {
+  width: 42px;
+  height: 42px;
+  border-radius: 14px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.ak-confirm-icon.is-info {
+  color: var(--accent, #818cf8);
+  background: radial-gradient(circle at 30% 30%, var(--accent-soft, rgba(99, 102, 241, 0.24)), rgba(99, 102, 241, 0.06));
+}
+
+.ak-confirm-icon.is-warning {
+  color: #fbbf24;
+  background: radial-gradient(circle at 30% 30%, rgba(245, 158, 11, 0.24), rgba(245, 158, 11, 0.06));
+}
+
+.ak-confirm-icon.is-danger {
+  color: #f87171;
+  background: radial-gradient(circle at 30% 30%, rgba(248, 113, 113, 0.24), rgba(248, 113, 113, 0.06));
+}
+
+.ak-confirm-copy {
+  flex: 1;
+  min-width: 0;
+  padding-top: 2px;
+}
+
+.ak-confirm-title {
+  margin: 0;
+  font-size: 15.5px;
+  font-weight: 700;
+  line-height: 1.35;
+  letter-spacing: -0.01em;
+}
+
+.ak-confirm-desc {
+  margin: 7px 0 0;
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--text-secondary, #94a3b8);
+  white-space: pre-line;
+  word-break: break-word;
+}
+
+.ak-confirm-actions {
+  margin-top: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.ak-cbtn {
+  height: 34px;
+  padding: 0 16px;
+  border-radius: 10px;
+  border: none;
+  font-size: 13px;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+  transition: background-color 0.16s ease, filter 0.16s ease, transform 0.14s ease;
+}
+
+.ak-cbtn:active {
+  transform: scale(0.98);
+}
+
+.ak-cbtn.ghost {
+  background: rgba(148, 163, 184, 0.12);
+  color: var(--text-secondary, #cbd5e1);
+}
+
+.ak-cbtn.ghost:hover {
+  background: rgba(148, 163, 184, 0.2);
+  color: var(--text-primary);
+}
+
+.ak-cbtn.soft {
+  background: var(--accent-soft, rgba(99, 102, 241, 0.16));
+  color: var(--accent, #a5b4fc);
+}
+
+.ak-cbtn.soft:hover {
+  background: var(--accent-soft, rgba(99, 102, 241, 0.24));
+}
+
+.ak-cbtn.danger-soft {
+  background: rgba(248, 113, 113, 0.15);
+  color: #fca5a5;
+}
+
+.ak-cbtn.danger-soft:hover {
+  background: rgba(248, 113, 113, 0.25);
+  color: #fecaca;
+}
+
+.ak-cbtn.primary {
+  background: var(--accent, #6366f1);
+  color: #ffffff;
+  box-shadow: 0 4px 14px rgba(99, 102, 241, 0.35);
+}
+
+.ak-cbtn.primary:hover {
+  filter: brightness(1.08);
+}
+
+.ak-cbtn.danger {
+  background: linear-gradient(135deg, #ef4444, #dc2626);
+  color: #ffffff;
+  box-shadow: 0 4px 14px rgba(239, 68, 68, 0.35);
+}
+
+.ak-cbtn.danger:hover {
+  filter: brightness(1.08);
+}
+
+.ak-confirm-fade-enter-active,
+.ak-confirm-fade-leave-active {
+  transition: opacity 0.16s ease;
+}
+
+.ak-confirm-fade-enter-active .ak-confirm-card,
+.ak-confirm-fade-leave-active .ak-confirm-card {
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.16s ease;
+}
+
+.ak-confirm-fade-enter-from,
+.ak-confirm-fade-leave-to {
+  opacity: 0;
+}
+
+.ak-confirm-fade-enter-from .ak-confirm-card,
+.ak-confirm-fade-leave-to .ak-confirm-card {
+  opacity: 0;
+  transform: scale(0.95) translateY(6px);
+}
+</style>

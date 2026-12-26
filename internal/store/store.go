@@ -205,6 +205,35 @@ func (s *Store) migrate() error {
 			value TEXT NOT NULL,
 			updated_at INTEGER NOT NULL
 		);`,
+		`CREATE TABLE IF NOT EXISTS download_tasks (
+			id TEXT PRIMARY KEY,
+			source_id TEXT NOT NULL,
+			source_name TEXT DEFAULT '',
+			source_type TEXT DEFAULT '',
+			item_id TEXT NOT NULL,
+			episode_id TEXT NOT NULL,
+			media_type TEXT DEFAULT '',
+			title TEXT DEFAULT '',
+			original_title TEXT DEFAULT '',
+			year INTEGER DEFAULT 0,
+			episode_title TEXT DEFAULT '',
+			season INTEGER DEFAULT 0,
+			episode REAL DEFAULT 0,
+			poster_url TEXT DEFAULT '',
+			version_label TEXT DEFAULT '',
+			video_resolution TEXT DEFAULT '',
+			video_range TEXT DEFAULT '',
+			save_path TEXT NOT NULL,
+			temp_path TEXT DEFAULT '',
+			total_bytes INTEGER DEFAULT 0,
+			downloaded_bytes INTEGER DEFAULT 0,
+			status TEXT NOT NULL,
+			error_msg TEXT DEFAULT '',
+			created_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_download_tasks_source ON download_tasks(source_id, item_id, episode_id);`,
+		`CREATE INDEX IF NOT EXISTS idx_download_tasks_updated ON download_tasks(updated_at DESC);`,
 	}
 
 	for _, stmt := range stmts {

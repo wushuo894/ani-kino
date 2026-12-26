@@ -191,6 +191,7 @@ type EpisodeItem struct {
 	VideoCodec      string          `json:"videoCodec,omitempty"`      // HEVC / H.264 / AV1 / VP9 等
 	VideoRange      string          `json:"videoRange,omitempty"`      // DV / HDR10+ / HDR Vivid / HDR10 / HLG / HDR / SDR
 	Bitrate         int64           `json:"bitrate,omitempty"`         // 码率（bps，优先容器总码率）
+	CanDownload     *bool           `json:"canDownload,omitempty"`     // 服务端条目级下载权限（nil 表示跟随播放源权限）
 	DanmakuPath     string          `json:"danmakuPath"`
 	Subtitles    []SubtitleTrack `json:"subtitles"`
 	Markers      []EpisodeMarker `json:"markers,omitempty"`
@@ -400,6 +401,12 @@ type AppSettings struct {
 	ScrapeDownloadImages bool    `json:"scrapeDownloadImages"` // 写入本地元数据时预先下载海报、剧照与分集封面到作品目录
 	ScrapeMaxBackdrops   int     `json:"scrapeMaxBackdrops"`   // 每部作品最多刮削的背景图数量（1..10，默认 3）
 	ImageCacheMaxMB      int     `json:"imageCacheMaxMb"`      // 图片与缩略图缓存上限（MB，0 表示不限制，默认 2048）
+	DownloadDir            string `json:"downloadDir"`            // 媒体下载根目录（留空默认 ~/Downloads/AniKino）
+	DownloadMovieTemplate  string `json:"downloadMovieTemplate"`  // 电影保存相对路径模板（支持 ${title} / ${year} / ${filename} 等占位符）
+	DownloadSeriesTemplate string `json:"downloadSeriesTemplate"` // 剧集保存相对路径模板（支持 ${title} / ${season00} / ${episode00} 等占位符）
+	DownloadMaxConcurrent  int    `json:"downloadMaxConcurrent"`  // 最大同时下载任务数（1..5，默认 2）
+	DownloadSpeedLimitMB   int    `json:"downloadSpeedLimitMb"`   // 下载限速上限（MB/s，0 表示不限速）
+	DownloadWithSubtitles  bool   `json:"downloadWithSubtitles"`  // 下载视频时同步下载匹配的外挂字幕（默认开启）
 }
 
 // DefaultSettings 返回默认应用设置。
@@ -501,7 +508,67 @@ func DefaultSettings() AppSettings {
 		ScrapeDownloadImages: false,
 		ScrapeMaxBackdrops:   3,
 		ImageCacheMaxMB:      2048,
+		DownloadDir:            "",
+		DownloadMovieTemplate:  "${initial}/${title} (${year})/${filename}",
+		DownloadSeriesTemplate: "${initial}/${title} (${year})/Season ${season00}/${filename}",
+		DownloadMaxConcurrent:  2,
+		DownloadSpeedLimitMB:   0,
+		DownloadWithSubtitles:  true,
 	}
+}
+
+// DownloadStatus 下载任务状态常量。
+const (
+	DownloadStatusQueued      = "queued"
+	DownloadStatusDownloading = "downloading"
+	DownloadStatusPaused      = "paused"
+	DownloadStatusCompleted   = "completed"
+	DownloadStatusFailed      = "failed"
+	DownloadStatusCancelled   = "cancelled"
+)
+
+// DownloadTask 描述单个持久化媒体下载任务实体。
+type DownloadTask struct {
+	ID              string  `json:"id"`
+	SourceID        string  `json:"sourceId"`
+	SourceName      string  `json:"sourceName"`
+	SourceType      string  `json:"sourceType"`
+	ItemID          string  `json:"itemId"`
+	EpisodeID       string  `json:"episodeId"`
+	MediaType       string  `json:"mediaType"` // movie | series
+	Title           string  `json:"title"`
+	OriginalTitle   string  `json:"originalTitle,omitempty"`
+	Year            int     `json:"year,omitempty"`
+	EpisodeTitle    string  `json:"episodeTitle"`
+	Season          int     `json:"season"`
+	Episode         float64 `json:"episode"`
+	PosterURL       string  `json:"posterUrl"`
+	VersionLabel    string  `json:"versionLabel,omitempty"`
+	VideoResolution string  `json:"videoResolution,omitempty"`
+	VideoRange      string  `json:"videoRange,omitempty"`
+	SavePath        string  `json:"savePath"`
+	TempPath        string  `json:"tempPath,omitempty"`
+	TotalBytes      int64   `json:"totalBytes"`
+	DownloadedBytes int64   `json:"downloadedBytes"`
+	SpeedBps        int64   `json:"speedBps"`
+	Status          string  `json:"status"` // queued | downloading | paused | completed | failed | cancelled
+	ErrorMsg        string  `json:"errorMsg,omitempty"`
+	CreatedAt       int64   `json:"createdAt"`
+	UpdatedAt       int64   `json:"updatedAt"`
+}
+
+// DownloadEnqueueItem 描述前端提交的单个待下载分集/影片条目。
+type DownloadEnqueueItem struct {
+	SourceID  string `json:"sourceId"`
+	ItemID    string `json:"itemId"`
+	EpisodeID string `json:"episodeId"`
+}
+
+// DownloadSummaryEvent 描述向前端实时推送的下载队列全局状态与变更任务。
+type DownloadSummaryEvent struct {
+	ActiveCount int           `json:"activeCount"` // downloading + queued 数量
+	TotalSpeed  int64         `json:"totalSpeed"`  // 当前全部任务实时总速率（bytes/s）
+	Task        *DownloadTask `json:"task,omitempty"`
 }
 
 // VideoQualityOptions 播放画质、色彩与解码独立开关组（支持播放中实时热切换）。

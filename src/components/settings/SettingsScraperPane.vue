@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref } from 'vue'
-import { NButton, NIcon, NInput, NSelect, useDialog, useMessage } from 'naive-ui'
+import { NButton, NIcon, NInput, NSelect, useMessage } from 'naive-ui'
+import { confirmAction } from '../../composables/useConfirmDialog'
 import { TrashOutline } from '@vicons/ionicons5'
 import { App, type AppSettings, type ImageCacheStats } from '../../mygo'
 import { formatFileSize } from '../../utils/externalPlayer'
@@ -15,7 +16,6 @@ const emit = defineEmits<{
   'update:cacheStats': [stats: ImageCacheStats]
 }>()
 
-const dialog = useDialog()
 const message = useMessage()
 const clearingCache = ref(false)
 
@@ -35,14 +35,16 @@ const cacheLimitOptions = [
   { label: '不限制', value: 0 },
 ]
 
-function confirmClearCache() {
-  dialog.warning({
+async function confirmClearCache() {
+  const ok = await confirmAction({
     title: '清理本地缓存',
     content: `确定清理全部 ${props.cacheStats.fileCount} 个本地缓存文件（含海报、剧照、进度条缩略图与繁转简字幕）？清理后浏览时将按需重新生成。`,
-    positiveText: '清理',
-    negativeText: '取消',
-    onPositiveClick: () => handleClearCache(),
+    tone: 'warning',
+    confirmText: '清理',
   })
+  if (ok) {
+    await handleClearCache()
+  }
 }
 
 async function handleClearCache() {

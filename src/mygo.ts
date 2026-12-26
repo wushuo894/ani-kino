@@ -216,6 +216,18 @@ export interface AppSettings {
   scrapeMaxBackdrops: number;
   /** 图片与缩略图缓存上限（MB，0 表示不限制，默认 2048） */
   imageCacheMaxMb: number;
+  /** 媒体下载根目录（留空默认 ~/Downloads/AniKino） */
+  downloadDir: string;
+  /** 电影保存相对路径模板（支持 ${title} / ${year} / ${filename} 等占位符） */
+  downloadMovieTemplate: string;
+  /** 剧集保存相对路径模板（支持 ${title} / ${season00} / ${episode00} 等占位符） */
+  downloadSeriesTemplate: string;
+  /** 最大同时下载任务数（1..5，默认 2） */
+  downloadMaxConcurrent: number;
+  /** 下载限速上限（MB/s，0 表示不限速） */
+  downloadSpeedLimitMb: number;
+  /** 下载视频时同步下载匹配的外挂字幕（默认开启） */
+  downloadWithSubtitles: boolean;
 }
 
 /** AppUpdateStatus 描述自定义应用更新弹窗的实时状态快照。 */
@@ -328,6 +340,54 @@ export interface DonatePromptStatus {
   watchedEpisodes: number;
 }
 
+/** DownloadEnqueueItem 描述前端提交的单个待下载分集/影片条目。 */
+export interface DownloadEnqueueItem {
+  sourceId: string;
+  itemId: string;
+  episodeId: string;
+}
+
+/** DownloadSummaryEvent 描述向前端实时推送的下载队列全局状态与变更任务。 */
+export interface DownloadSummaryEvent {
+  /** downloading + queued 数量 */
+  activeCount: number;
+  /** 当前全部任务实时总速率（bytes/s） */
+  totalSpeed: number;
+  task?: DownloadTask;
+}
+
+/** DownloadTask 描述单个持久化媒体下载任务实体。 */
+export interface DownloadTask {
+  id: string;
+  sourceId: string;
+  sourceName: string;
+  sourceType: string;
+  itemId: string;
+  episodeId: string;
+  /** movie | series */
+  mediaType: string;
+  title: string;
+  originalTitle?: string;
+  year?: number;
+  episodeTitle: string;
+  season: number;
+  episode: number;
+  posterUrl: string;
+  versionLabel?: string;
+  videoResolution?: string;
+  videoRange?: string;
+  savePath: string;
+  tempPath?: string;
+  totalBytes: number;
+  downloadedBytes: number;
+  speedBps: number;
+  /** queued | downloading | paused | completed | failed | cancelled */
+  status: string;
+  errorMsg?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
 /** EmbyEpisodeGroupInfo 描述 Emby 剧集的神医助手（StrmAssistant）剧集组检测结果与可选列表。 */
 export interface EmbyEpisodeGroupInfo {
   /** 服务端是否检测到神医助手等剧集组外部 ID 字段 */
@@ -373,6 +433,8 @@ export interface EpisodeItem {
   videoRange?: string;
   /** 码率（bps，优先容器总码率） */
   bitrate?: number;
+  /** 服务端条目级下载权限（nil 表示跟随播放源权限） */
+  canDownload?: boolean;
   danmakuPath: string;
   subtitles: SubtitleTrack[];
   markers?: EpisodeMarker[];
@@ -997,6 +1059,8 @@ export const App = {
    * folderID 为空时返回该媒体库根目录内容；非空时进入对应子目录。
    */
   browseShelfFolder: bind<[string, string, string], FolderBrowseResult>("App.BrowseShelfFolder", (sourceID: string, shelfID: string, folderID: string) => [sourceID, shelfID, folderID]),
+  /** CanDownloadSource 供前端查询指定播放源是否允许下载（严格遵循 Emby/Jellyfin/Plex 服务端权限，本地目录源返回 false）。 */
+  canDownloadSource: bind<[string], boolean>("App.CanDownloadSource", (sourceID: string) => [sourceID]),
   /** CancelAppUpdate 取消正在进行的应用更新下载。 */
   cancelAppUpdate: bind<[], void>("App.CancelAppUpdate", () => []),
   /** CancelLocalScan 手动中止指定播放源正在执行的扫描或刮削任务（已刮削结果仍会安全保存）。 */
@@ -1014,6 +1078,8 @@ export const App = {
    * 若当前正在扫描/刮削或播放视频，则主动拒绝以防止中途清理干扰写入。
    */
   cleanupOrphanDatabase: bind<[], DBCleanupReport>("App.CleanupOrphanDatabase", () => []),
+  /** ClearCompletedDownloads 批量清理已完成的下载任务记录（可选连同文件删除）。 */
+  clearCompletedDownloads: bind<[boolean], void>("App.ClearCompletedDownloads", (deleteFiles: boolean) => [deleteFiles]),
   /** ClearImageCache 清空本地图片缓存。 */
   clearImageCache: bind<[], void>("App.ClearImageCache", () => []),
   /** ClearPlayerAssets 删除已下载的内置播放内核、超分着色器与兜底字体。 */
@@ -1026,6 +1092,8 @@ export const App = {
   copyText: bind<[string], void>("App.CopyText", (text: string) => [text]),
   /** CountShelfItems 极速查询指定媒体库的真实作品总数（用于 Emby / Jellyfin 封面生成等场景，避免仅统计首页货架前 24 条）。 */
   countShelfItems: bind<[string, string], number>("App.CountShelfItems", (sourceID: string, libraryID: string) => [sourceID, libraryID]),
+  /** DeleteDownload 删除指定下载任务；deleteFile=true 时同时删除本地已下载文件。 */
+  deleteDownload: bind<[string, boolean], void>("App.DeleteDownload", (taskID: string, deleteFile: boolean) => [taskID, deleteFile]),
   /** DeleteLocalItemMetadata 快速删除单个本地作品磁盘上的刮削元数据（.nfo 与/或本地刮削图片），绝不删除视频或字幕文件。 */
   deleteLocalItemMetadata: bind<[string, string, boolean, boolean], string>("App.DeleteLocalItemMetadata", (sourceID: string, itemID: string, deleteNFO: boolean, deleteImages: boolean) => [sourceID, itemID, deleteNFO, deleteImages]),
   /** DeleteLocalSourceMetadata 快速删除整个本地播放源所有根目录下的刮削元数据（.nfo 与/或本地刮削图片），绝不删除视频或字幕文件。 */
@@ -1036,6 +1104,8 @@ export const App = {
   deleteWatchHistory: bind<[string], void>("App.DeleteWatchHistory", (historyID: string) => [historyID]),
   /** DownloadPlayerAssets 一键下载 Anime4K 超分着色器包、内置 libmpv 内核与兜底字体。 */
   downloadPlayerAssets: bind<[], void>("App.DownloadPlayerAssets", () => []),
+  /** EnqueueDownloads 将一部电影或一个/多个剧集分集加入持久化下载队列。 */
+  enqueueDownloads: bind<[DownloadEnqueueItem[]], DownloadTask[]>("App.EnqueueDownloads", (reqs: DownloadEnqueueItem[]) => [reqs]),
   /** ExportConfigBackup 将播放源配置、全局设置与本地收藏一键导出为 JSON 备份文件。 */
   exportConfigBackup: bind<[], string>("App.ExportConfigBackup", () => []),
   /** ExportDiagnosticsZip 打包运行环境信息、脱敏设置摘要与应用日志为诊断 zip 包。 */
@@ -1046,6 +1116,8 @@ export const App = {
   forceRescrapeLocalSource: bind<[string, ForceScrapeOptions], void>("App.ForceRescrapeLocalSource", (sourceID: string, opts: ForceScrapeOptions) => [sourceID, opts]),
   /** GetAppVersion 返回当前应用版本号。 */
   getAppVersion: bind<[], string>("App.GetAppVersion", () => []),
+  /** GetDefaultDownloadDir 返回当前系统默认下载根目录（~/Downloads/AniKino）。 */
+  getDefaultDownloadDir: bind<[], string>("App.GetDefaultDownloadDir", () => []),
   /** GetEmbyEpisodeGroupInfo 检测 Emby 服务端神医助手（StrmAssistant）剧集组外部 ID 并返回可选 TMDB 剧集组列表（仅 Emby 管理员可用）。 */
   getEmbyEpisodeGroupInfo: bind<[string, string], EmbyEpisodeGroupInfo>("App.GetEmbyEpisodeGroupInfo", (sourceID: string, itemID: string) => [sourceID, itemID]),
   /** GetICloudDriveStatus 检测当前设备 iCloud Drive 是否可用及同步目录路径。 */
@@ -1105,6 +1177,8 @@ export const App = {
   listCollectionItems: bind<[string, string, string], MediaItem[]>("App.ListCollectionItems", (sourceID: string, shelfID: string, collectionID: string) => [sourceID, shelfID, collectionID]),
   /** ListContinueWatching 返回首页继续观看列表（Emby/Jellyfin/Plex 纯走服务端，本地/ANI-RSS 走本地存储）。 */
   listContinueWatching: bind<[string, number], ContinueWatchingItem[]>("App.ListContinueWatching", (sourceID: string, limit: number) => [sourceID, limit]),
+  /** ListDownloadTasks 返回当前隐私锁状态下可见的全部下载任务列表。 */
+  listDownloadTasks: bind<[], DownloadTask[]>("App.ListDownloadTasks", () => []),
   /** ListHomeShelves 返回首页按媒体库分排展示的横向海报货架（Emby/Jellyfin/Plex 真实媒体库 + 本地源按添加的目录拆分媒体库）。 */
   listHomeShelves: bind<[string], MediaShelf[]>("App.ListHomeShelves", (sourceID: string) => [sourceID]),
   /** ListItems 返回指定播放源（为空时聚合全部播放源）的媒体列表。 */
@@ -1129,12 +1203,20 @@ export const App = {
   manualScrapeLocalItem: bind<[string, string, number, string, string, boolean], PlayDetail>("App.ManualScrapeLocalItem", (sourceID: string, itemID: string, tmdbID: number, mediaType: string, episodeGroupID: string, writeNFO: boolean) => [sourceID, itemID, tmdbID, mediaType, episodeGroupID, writeNFO]),
   /** OpenDataDirectory 打开配置与数据库所在目录。 */
   openDataDirectory: bind<[], void>("App.OpenDataDirectory", () => []),
+  /** OpenDownloadFolder 打开指定任务所在目录；taskID 为空时打开默认下载根目录。 */
+  openDownloadFolder: bind<[string], void>("App.OpenDownloadFolder", (taskID: string) => [taskID]),
   /** OpenExternalURL 使用系统协议唤起外部播放器或打开链接。 */
   openExternalURL: bind<[string], void>("App.OpenExternalURL", (targetURL: string) => [targetURL]),
   /** OpenLogDirectory 打开日志目录。 */
   openLogDirectory: bind<[], void>("App.OpenLogDirectory", () => []),
   /** OpenRuntimeDirectory 打开内置播放引擎、着色器与字体资源所在目录。 */
   openRuntimeDirectory: bind<[], void>("App.OpenRuntimeDirectory", () => []),
+  /** PauseAllDownloads 暂停全部进行中或排队中的下载任务。 */
+  pauseAllDownloads: bind<[], void>("App.PauseAllDownloads", () => []),
+  /** PauseDownload 暂停单个下载任务。 */
+  pauseDownload: bind<[string], void>("App.PauseDownload", (taskID: string) => [taskID]),
+  /** PickDownloadDirectory 打开原生系统目录选择器以设置媒体下载根目录。 */
+  pickDownloadDirectory: bind<[], string>("App.PickDownloadDirectory", () => []),
   /** PickLibmpvFile 手动选择本地 libmpv 动态库文件。 */
   pickLibmpvFile: bind<[], string>("App.PickLibmpvFile", () => []),
   /** PickLocalDirectory 打开系统目录选择器。 */
@@ -1212,6 +1294,8 @@ export const App = {
   plexPollPIN: bind<[number, string], string>("App.PlexPollPIN", (pinID: number, code: string) => [pinID, code]),
   /** PlexRequestPIN 申请 Plex 官方网页 PIN 授权码并自动打开浏览器登录页。 */
   plexRequestPIN: bind<[], PlexPINInfo>("App.PlexRequestPIN", () => []),
+  /** PreviewDownloadPath 根据给定的根目录与 ${} 模板实时渲染示例保存路径，供设置页预览。 */
+  previewDownloadPath: bind<[string, string, boolean], string>("App.PreviewDownloadPath", (rootDir: string, tmpl: string, isMovie: boolean) => [rootDir, tmpl, isMovie]),
   /** PullWebDAVSync 手动从 WebDAV 拉取远端主同步文件并合并到本地（保留本机本地目录源与硬件/路径专属设置）。 */
   pullWebDAVSync: bind<[], WebDAVSyncResult>("App.PullWebDAVSync", () => []),
   /** PushWebDAVSync 手动将本机非本地播放源、跨设备设置、收藏、观看历史与已看标记打包上传到 WebDAV。 */
@@ -1233,6 +1317,10 @@ export const App = {
   rematchRemoteItem: bind<[string, string, string, number, string, number], void>("App.RematchRemoteItem", (sourceID: string, itemID: string, mediaType: string, tmdbID: number, title: string, year: number) => [sourceID, itemID, mediaType, tmdbID, title, year]),
   /** RestoreWebDAVSnapshot 从指定的远端历史快照恢复数据到本地。 */
   restoreWebDAVSnapshot: bind<[string], WebDAVSyncResult>("App.RestoreWebDAVSnapshot", (snapshotName: string) => [snapshotName]),
+  /** ResumeAllDownloads 恢复全部已暂停或失败的下载任务。 */
+  resumeAllDownloads: bind<[], void>("App.ResumeAllDownloads", () => []),
+  /** ResumeDownload 恢复单个下载任务（自动断点续传）。 */
+  resumeDownload: bind<[string], void>("App.ResumeDownload", (taskID: string) => [taskID]),
   /** SaveSettings 保存全局应用与播放器设置。 */
   saveSettings: bind<[AppSettings], void>("App.SaveSettings", (cfg: AppSettings) => [cfg]),
   /** SaveSource 新增或更新播放源，返回保存后的实体；未填写名称时自动按地址或目录推导默认名称。 */
@@ -1312,4 +1400,6 @@ export const events = {
   webdavSync: event<WebDAVSyncResult>("webdavSync"),
   /** windowFullscreenEvent 在原生主窗口进入或退出全屏时通知前端同步移除/恢复无边框圆角。 */
   windowFullscreen: event<boolean>("windowFullscreen"),
+  /** downloadProgressEvent 向前端实时推送媒体下载任务队列的进度、速率与状态变更。 */
+  downloadProgress: event<DownloadSummaryEvent>("downloadProgress"),
 } as const;

@@ -9,6 +9,7 @@ import (
 	"github.com/wushuo894/ani-kino/internal/bangumi"
 	secret "github.com/wushuo894/ani-kino/internal/crypto"
 	"github.com/wushuo894/ani-kino/internal/danmaku"
+	"github.com/wushuo894/ani-kino/internal/downloader"
 	"github.com/wushuo894/ani-kino/internal/logger"
 	"github.com/wushuo894/ani-kino/internal/model"
 	"github.com/wushuo894/ani-kino/internal/netproxy"
@@ -44,6 +45,9 @@ var webdavSyncEvent = mygo.NewEvent[model.WebDAVSyncResult]("webdavSync")
 // windowFullscreenEvent 在原生主窗口进入或退出全屏时通知前端同步移除/恢复无边框圆角。
 var windowFullscreenEvent = mygo.NewEvent[bool]("windowFullscreen")
 
+// downloadProgressEvent 向前端实时推送媒体下载任务队列的进度、速率与状态变更。
+var downloadProgressEvent = mygo.NewEvent[model.DownloadSummaryEvent]("downloadProgress")
+
 type remoteCountEntry struct {
 	count     int
 	expiresAt time.Time
@@ -62,8 +66,9 @@ type playDetailFlight struct {
 }
 
 type adminCacheEntry struct {
-	isAdmin   bool
-	expiresAt time.Time
+	isAdmin     bool
+	canDownload bool
+	expiresAt   time.Time
 }
 
 // App 是通过 MyGo 绑定暴露给 Vue 前端的本机服务。
@@ -76,8 +81,9 @@ type App struct {
 	registry *source.Registry
 	emby     *emby.Client
 	plex     *plex.Client
-	anirss   *anirss.Client
-	bangumi  *bangumi.Client
+	anirss     *anirss.Client
+	bangumi    *bangumi.Client
+	downloader *downloader.Manager
 
 	winMu         sync.RWMutex
 	mainWin       *mygo.Window
@@ -246,26 +252,28 @@ func New(iconPNG []byte) (*App, error) {
 	plexCli := plex.NewClient(srv.RemoteImageURL)
 	aniCli := anirss.NewClient(srv.RemoteImageURL)
 
-	return &App{
-		paths:        p,
-		logger:       fl,
-		store:        st,
-		stream:       srv,
-		player:       player.NewManager(p.RuntimeDir, p.ShaderDir, p.FontDir, p.CacheDir, p.LogDir),
-		registry:     source.NewDefaultRegistry(st, embyCli, plexCli, aniCli),
-		emby:         embyCli,
-		plex:         plexCli,
-		anirss:       aniCli,
-		bangumi:      bangumi.NewClient(),
-		scanProgress: make(map[string]model.ScanProgress),
-		scanCancels:  make(map[string]context.CancelFunc),
-		scanEmitAt:   make(map[string]time.Time),
+	app := &App{
+		paths:         p,
+		logger:        fl,
+		store:         st,
+		stream:        srv,
+		player:        player.NewManager(p.RuntimeDir, p.ShaderDir, p.FontDir, p.CacheDir, p.LogDir),
+		registry:      source.NewDefaultRegistry(st, embyCli, plexCli, aniCli),
+		emby:          embyCli,
+		plex:          plexCli,
+		anirss:        aniCli,
+		bangumi:       bangumi.NewClient(),
+		scanProgress:  make(map[string]model.ScanProgress),
+		scanCancels:   make(map[string]context.CancelFunc),
+		scanEmitAt:    make(map[string]time.Time),
 		remoteCounts:  make(map[string]remoteCountEntry),
 		detailCache:   make(map[string]playDetailCacheEntry),
 		detailFlights: make(map[string]*playDetailFlight),
 		adminCache:    make(map[string]adminCacheEntry),
 		itemLibCache:  make(map[string]string),
-	}, nil
+	}
+	app.initDownloader()
+	return app, nil
 }
 
 // InitWindowLifecycle 在主窗口创建完成后初始化平台桌面集成（灵动岛、防休眠、托盘与 WebDAV 自动同步）。
@@ -326,6 +334,9 @@ func HandleWindowClose(a *App, w *mygo.Window, e *mygo.CloseEvent) {
 
 // Shutdown 释放流服务、播放器与数据库连接。
 func (a *App) Shutdown() {
+	if a.downloader != nil {
+		a.downloader.Shutdown()
+	}
 	a.syncTray(false)
 	a.clearNowPlaying()
 	a.shutdownPowerManagement()

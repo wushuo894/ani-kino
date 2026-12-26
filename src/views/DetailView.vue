@@ -33,13 +33,15 @@ import {
   SyncOutline,
   TrashOutline,
 } from '@vicons/ionicons5'
+import BatchDownloadModal from '../components/common/BatchDownloadModal.vue'
 import ContextMenu, { type ContextMenuItem } from '../components/common/ContextMenu.vue'
 import DeleteMetadataModal from '../components/common/DeleteMetadataModal.vue'
 import EpisodeGroupModal from '../components/detail/EpisodeGroupModal.vue'
 import HorizontalShelf from '../components/common/HorizontalShelf.vue'
 import TmdbRematchModal from '../components/detail/TmdbRematchModal.vue'
-import { App, type EpisodeItem, type MediaItem, type PlayDetail, type PlayerPreset, type RelatedMedia } from '../mygo'
+import { App, type DownloadTask, type EpisodeItem, type MediaItem, type PlayDetail, type PlayerPreset, type RelatedMedia } from '../mygo'
 import { applyMonetFromUrl } from '../composables/useMonetColor'
+import { confirmAction } from '../composables/useConfirmDialog'
 import { EXTERNAL_PLAYERS, formatDateCN, formatFileSize } from '../utils/externalPlayer'
 
 const props = defineProps<{
@@ -50,6 +52,7 @@ const props = defineProps<{
   presets: PlayerPreset[]
   defaultPresetId: string
   showOriginalTitle?: boolean
+  downloadTasks?: DownloadTask[]
 }>()
 
 const emit = defineEmits<{
@@ -57,6 +60,7 @@ const emit = defineEmits<{
   'favorite-changed': []
   'filter-actor': [actorName: string]
   'open-detail': [sourceId: string, itemId: string]
+  'open-downloads': []
   'play-started': [
     payload: {
       sourceId: string
@@ -80,12 +84,11 @@ let savedDetailScrollTop = 0
 const selectedEpisodeId = ref('')
 const activeSeason = ref<number>(1)
 const viewMode = useStorage<'row' | 'grid'>('anikino:detail-episode-view-mode', 'row')
-// 剧集卡片可见字段偏好（默认隐藏与封面右上角角标重复的「未看/已看」文字胶囊）
+// 剧集卡片可见字段偏好
 const epCardFields = useStorage(
   'anikino:detail-episode-card-fields',
   {
     showOverview: true,
-    showStatusPill: false,
     showAired: true,
     showFileName: true,
     showFileSize: true,
@@ -332,6 +335,101 @@ const isRemoteServer = computed(() => {
   return t === 'emby' || t === 'jellyfin' || t === 'plex'
 })
 const isRemoteAdmin = computed(() => isRemoteServer.value && Boolean(detail.value?.isAdmin))
+
+// 服务端下载权限检查（严格遵循 Emby/Jellyfin EnableContentDownloading 与 Plex allowSync，本地源自动隐藏）
+const canDownloadFromSource = ref(false)
+watch(
+  () => props.sourceId,
+  async (sid) => {
+    canDownloadFromSource.value = false
+    if (!sid) return
+    try {
+      canDownloadFromSource.value = await App.canDownloadSource(sid)
+    } catch {
+      canDownloadFromSource.value = false
+    }
+  },
+  { immediate: true },
+)
+
+const downloadedEpSet = computed(() => {
+  const set = new Set<string>()
+  for (const t of props.downloadTasks || []) {
+    if (t.sourceId === props.sourceId && t.itemId === props.itemId && t.status === 'completed') {
+      set.add(t.episodeId)
+    }
+  }
+  return set
+})
+
+function isEpisodeDownloaded(ep?: EpisodeItem | null): boolean {
+  if (!ep) return false
+  return downloadedEpSet.value.has(ep.id)
+}
+
+function canDownloadEpisode(ep?: EpisodeItem | null): boolean {
+  if (!canDownloadFromSource.value || !ep) return false
+  if (ep.canDownload === false) return false
+  return true
+}
+
+const canDownloadCurrentMovie = computed(() => {
+  if (item.value?.mediaType !== 'movie') return false
+  return canDownloadEpisode(selectedEpisode.value)
+})
+
+const canBatchDownloadSeries = computed(() => {
+  if (item.value?.mediaType === 'movie' || !canDownloadFromSource.value) return false
+  return episodeGroups.value.some((g) => canDownloadEpisode(g.primary))
+})
+
+const downloadingAction = ref(false)
+const batchDownloadShow = ref(false)
+
+async function handleDownloadEpisodes(eps: EpisodeItem[]) {
+  if (!item.value || eps.length === 0 || downloadingAction.value) return
+  downloadingAction.value = true
+  try {
+    const reqs = eps.map((ep) => ({
+      sourceId: props.sourceId,
+      itemId: props.itemId,
+      episodeId: ep.id,
+    }))
+    const added = await App.enqueueDownloads(reqs)
+    message.success(
+      added.length === 1
+        ? `已加入下载队列：${eps[0].episodeTitle || item.value.title}`
+        : `已添加 ${added.length} 集到下载队列`,
+    )
+    batchDownloadShow.value = false
+  } catch (err: any) {
+    message.error(err?.message || '添加下载任务失败')
+  } finally {
+    downloadingAction.value = false
+  }
+}
+
+function openBatchDownloadModal() {
+  batchDownloadShow.value = true
+}
+
+async function confirmDownloadMovie(ep: EpisodeItem | null) {
+  if (!ep || !item.value) return
+  const meta: string[] = []
+  if (ep.videoResolution) meta.push(ep.videoResolution)
+  if (ep.videoRange && ep.videoRange !== 'SDR') meta.push(ep.videoRange === 'DV' ? '杜比视界' : ep.videoRange)
+  if (ep.fileSize > 0) meta.push(formatFileSize(ep.fileSize))
+  const suffix = meta.length > 0 ? `（${meta.join(' · ')}）` : ''
+  const ok = await confirmAction({
+    title: '确认下载影片',
+    content: `确定要下载电影「${item.value.title}」${suffix} 吗？`,
+    tone: 'info',
+    confirmText: '开始下载',
+  })
+  if (ok) {
+    void handleDownloadEpisodes([ep])
+  }
+}
 const remoteScraping = ref(false)
 const backdropLowRes = ref(false)
 const refreshingAniRSS = ref(false)
@@ -889,6 +987,14 @@ const epMenuItems = computed<ContextMenuItem[]>(() => {
       iconColor: ep.played ? undefined : '#818cf8',
     },
   ]
+  if (canDownloadEpisode(ep)) {
+    items.push({
+      key: 'download-ep',
+      label: isEpisodeDownloaded(ep) ? '已下载（查看下载管理）' : '下载此集',
+      icon: CloudDownloadOutline,
+      iconColor: isEpisodeDownloaded(ep) ? '#34d399' : undefined,
+    })
+  }
   if (isRemoteAdmin.value) {
     items.push(
       { key: 'd-admin', type: 'divider' },
@@ -941,6 +1047,10 @@ function handleEpisodeMenuSelect(key: string) {
   if (!ep) return
   if (key === 'play') handlePlayEpisode(ep)
   else if (key === 'toggle-played') handleToggleEpisodePlayed(ep, !ep.played)
+  else if (key === 'download-ep') {
+    if (isEpisodeDownloaded(ep)) emit('open-downloads')
+    else void handleDownloadEpisodes([ep])
+  }
   else if (key === 'remote-refresh-ep') void handleRemoteScrape(ep.id, 'episode', false)
   else if (key === 'remote-force-ep') void handleRemoteScrape(ep.id, 'episode', true)
   else if (key === 'copy-title') handleCopy(ep.episodeTitle, '集标题')
@@ -1055,6 +1165,24 @@ async function openExternal(playerUrl: string) {
                 <NIcon :size="18">
                   <Heart v-if="item.favorite" color="#fb7185" />
                   <HeartOutline v-else />
+                </NIcon>
+              </button>
+
+              <button
+                v-if="canDownloadCurrentMovie"
+                type="button"
+                class="tool-circle"
+                :class="{ active: isEpisodeDownloaded(selectedEpisode) }"
+                :disabled="downloadingAction"
+                :title="isEpisodeDownloaded(selectedEpisode) ? '已下载（点击查看下载管理）' : '下载此影片'"
+                @click="
+                  isEpisodeDownloaded(selectedEpisode)
+                    ? emit('open-downloads')
+                    : confirmDownloadMovie(selectedEpisode)
+                "
+              >
+                <NIcon :size="18" :color="isEpisodeDownloaded(selectedEpisode) ? '#34d399' : undefined">
+                  <CloudDownloadOutline />
                 </NIcon>
               </button>
 
@@ -1419,6 +1547,15 @@ async function openExternal(playerUrl: string) {
               </span>
             </div>
             <div class="ep-toolbar-actions">
+              <button
+                v-if="canBatchDownloadSeries"
+                type="button"
+                class="ep-fields-btn"
+                title="批量下载本季剧集"
+                @click="openBatchDownloadModal"
+              >
+                <NIcon :size="15"><CloudDownloadOutline /></NIcon>
+              </button>
               <NPopover trigger="click" placement="bottom-end" :show-arrow="false">
                 <template #trigger>
                   <button
@@ -1434,10 +1571,6 @@ async function openExternal(playerUrl: string) {
                   <label class="ep-fields-row">
                     <span>简介</span>
                     <NSwitch v-model:value="epCardFields.showOverview" size="small" />
-                  </label>
-                  <label class="ep-fields-row">
-                    <span>状态标签（未看/已看）</span>
-                    <NSwitch v-model:value="epCardFields.showStatusPill" size="small" />
                   </label>
                   <label class="ep-fields-row">
                     <span>播出日期</span>
@@ -1530,6 +1663,9 @@ async function openExternal(playerUrl: string) {
                   <span v-else class="ep-unwatched-dot" />
                 </button>
                 <span class="ep-num-tag">EP {{ grp.primary.episode }}</span>
+                <span v-if="isEpisodeDownloaded(grp.primary)" class="ep-downloaded-tag" title="已下载到本地">
+                  <NIcon :size="11"><CloudDownloadOutline /></NIcon>
+                </span>
                 <span v-if="grp.versions.length > 1" class="ep-sub-tag">
                   {{ grp.versions.length }} 版本
                 </span>
@@ -1555,11 +1691,6 @@ async function openExternal(playerUrl: string) {
                 >
                   {{ grp.primary.overview }}
                 </p>
-                <div v-if="epCardFields.showStatusPill" class="ep-status-row">
-                  <span class="ep-status-pill" :class="getEpisodeStatus(grp.primary)">
-                    {{ formatEpisodeStatusText(grp.primary) }}
-                  </span>
-                </div>
                 <div
                   v-if="epCardFields.showFileName && grp.primary.versionLabel"
                   class="ep-filename"
@@ -1886,6 +2017,17 @@ async function openExternal(playerUrl: string) {
         :subtitle="epMenuSubtitle"
         :items="epMenuItems"
         @select="handleEpisodeMenuSelect"
+      />
+
+      <!-- 剧集批量下载弹窗（与封面右键共享同一组件） -->
+      <BatchDownloadModal
+        v-model:show="batchDownloadShow"
+        :source-id="sourceId"
+        :item-id="itemId"
+        :title="item.title"
+        :episodes="episodes"
+        :initial-season="activeSeason"
+        :download-tasks="downloadTasks"
       />
     </template>
   </div>
@@ -2491,6 +2633,281 @@ async function openExternal(playerUrl: string) {
   height: 7px;
 }
 
+.ep-downloaded-tag {
+  position: absolute;
+  left: 8px;
+  top: 8px;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  background: rgba(16, 185, 129, 0.88);
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+}
+
+.batch-dl-seasons {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  padding-bottom: 10px;
+  margin-bottom: 10px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+  scrollbar-width: none;
+}
+
+.batch-dl-seasons::-webkit-scrollbar {
+  display: none;
+}
+
+.batch-season-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  border: none;
+  background: rgba(148, 163, 184, 0.1);
+  color: var(--text-secondary, #94a3b8);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: all 0.15s ease;
+}
+
+.batch-season-pill:hover:not(.active) {
+  color: var(--text-primary);
+  background: rgba(148, 163, 184, 0.16);
+}
+
+.batch-season-pill.active {
+  background: var(--accent, #6366f1);
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.batch-season-cnt {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.22);
+}
+
+.batch-dl-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+
+.batch-dl-quick {
+  display: flex;
+  gap: 6px;
+}
+
+.batch-dl-count {
+  font-size: 12px;
+  color: var(--text-tertiary, #94a3b8);
+}
+
+.batch-dl-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.batch-view-toggle {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 8px;
+  background: rgba(148, 163, 184, 0.12);
+  gap: 2px;
+}
+
+.batch-view-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary, #94a3b8);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.batch-view-btn.active {
+  background: var(--accent, #6366f1);
+  color: #ffffff;
+}
+
+.batch-dl-scroll {
+  max-height: 52vh;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding-right: 2px;
+}
+
+.batch-dl-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.batch-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 2px 2px 4px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+}
+
+.batch-section-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.batch-section-meta {
+  font-size: 11.5px;
+  color: var(--text-tertiary, #94a3b8);
+  font-variant-numeric: tabular-nums;
+}
+
+.batch-dl-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(84px, 1fr));
+  gap: 8px;
+  padding: 2px;
+}
+
+.batch-grid-cell {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  padding: 10px 6px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background: rgba(148, 163, 184, 0.09);
+  color: var(--text-primary);
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.batch-grid-cell:hover:not(.disabled) {
+  background: rgba(148, 163, 184, 0.16);
+}
+
+.batch-grid-cell.selected {
+  background: var(--accent-soft, rgba(99, 102, 241, 0.18));
+  border-color: var(--accent, #6366f1);
+  color: var(--accent, #a5b4fc);
+}
+
+.batch-grid-cell.downloaded:not(.selected) {
+  background: rgba(16, 185, 129, 0.1);
+}
+
+.batch-grid-cell.disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.batch-grid-ep {
+  font-size: 12.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.batch-grid-sub {
+  font-size: 10.5px;
+  color: var(--text-tertiary, #94a3b8);
+  font-variant-numeric: tabular-nums;
+}
+
+.batch-grid-sub.is-done {
+  color: #34d399;
+  font-weight: 600;
+}
+
+.batch-grid-check {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 15px;
+  height: 15px;
+  border-radius: 999px;
+  background: var(--accent, #6366f1);
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.batch-dl-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.batch-dl-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: rgba(148, 163, 184, 0.08);
+  cursor: pointer;
+  user-select: none;
+  font-size: 12.5px;
+}
+
+.batch-dl-row.disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.batch-dl-ep {
+  font-weight: 700;
+  color: var(--accent, #818cf8);
+  min-width: 44px;
+  flex-shrink: 0;
+}
+
+.batch-dl-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.batch-dl-size {
+  font-size: 11.5px;
+  color: var(--text-tertiary, #94a3b8);
+  flex-shrink: 0;
+}
+
+.batch-dl-done {
+  font-size: 11px;
+  font-weight: 600;
+  color: #34d399;
+  flex-shrink: 0;
+}
+
 .episodes-section {
   position: relative;
   z-index: 2;
@@ -2780,37 +3197,6 @@ async function openExternal(playerUrl: string) {
 .ep-progress-fill {
   height: 100%;
   background: var(--accent);
-}
-
-.ep-status-row {
-  margin-top: 5px;
-  display: flex;
-  align-items: center;
-}
-
-.ep-status-pill {
-  display: inline-flex;
-  align-items: center;
-  padding: 1px 7px;
-  border-radius: 999px;
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 1.5;
-}
-
-.ep-status-pill.played {
-  background: rgba(255, 255, 255, 0.14);
-  color: #e2e8f0;
-}
-
-.ep-status-pill.watching {
-  background: rgba(129, 140, 248, 0.22);
-  color: #c7d2fe;
-}
-
-.ep-status-pill.unwatched {
-  background: rgba(148, 163, 184, 0.14);
-  color: var(--ink-muted);
 }
 
 .ep-body {

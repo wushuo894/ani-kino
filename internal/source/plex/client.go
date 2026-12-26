@@ -565,6 +565,30 @@ func (c *Client) IsAdministrator(ctx context.Context, src model.MediaSource) boo
 	return c.doRequest(ctx, httpClient, src, http.MethodGet, "/activities") == nil
 }
 
+// CanDownload 查询当前 Plex 账号在服务端是否开启了允许下载（allowSync）权限。
+func (c *Client) CanDownload(ctx context.Context, src model.MediaSource) bool {
+	httpClient := BuildHTTPClient(src)
+	var resp struct {
+		MediaContainer struct {
+			AllowSync any `json:"allowSync"`
+		} `json:"MediaContainer"`
+	}
+	if err := c.getJSON(ctx, httpClient, src, "/", &resp); err != nil {
+		return false
+	}
+	switch v := resp.MediaContainer.AllowSync.(type) {
+	case bool:
+		return v
+	case float64:
+		return v != 0
+	case string:
+		s := strings.TrimSpace(strings.ToLower(v))
+		return s == "1" || s == "true"
+	default:
+		return false
+	}
+}
+
 // RefreshLibrary 触发 Plex 服务端扫描指定媒体库分区（需管理员权限；sectionKey 为空时扫描全部分区）。
 func (c *Client) RefreshLibrary(ctx context.Context, src model.MediaSource, sectionKey string) error {
 	return c.RefreshLibraryWithMode(ctx, src, sectionKey, false)

@@ -1,18 +1,19 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useCopy } from '../composables/useCopy'
+import { confirmAction } from '../composables/useConfirmDialog'
 import {
   NButton,
   NIcon,
   NInput,
   NInputNumber,
   NModal,
+  NPopover,
   NProgress,
   NSelect,
   NSlider,
   NSpace,
   NSwitch,
-  useDialog,
   useMessage,
 } from 'naive-ui'
 import {
@@ -63,7 +64,7 @@ import {
   type URLSchemeStatus,
 } from '../mygo'
 
-type SettingGroup = 'appearance' | 'engine' | 'playback' | 'danmaku' | 'scraper' | 'system' | 'about'
+type SettingGroup = 'appearance' | 'engine' | 'playback' | 'danmaku' | 'scraper' | 'download' | 'system' | 'about'
 
 const props = defineProps<{
   presets: PlayerPreset[]
@@ -83,7 +84,6 @@ const emit = defineEmits<{
 }>()
 
 const message = useMessage()
-const dialog = useDialog()
 const { isDark, themeMode, setThemeMode } = useTheme()
 const { setAccentColor } = useAccent()
 
@@ -209,6 +209,12 @@ const DEFAULT_SETTINGS: AppSettings = {
   scrapeDownloadImages: false,
   scrapeMaxBackdrops: 3,
   imageCacheMaxMb: 2048,
+  downloadDir: '',
+  downloadMovieTemplate: '${initial}/${title} (${year})/${filename}',
+  downloadSeriesTemplate: '${initial}/${title} (${year})/Season ${season00}/${filename}',
+  downloadMaxConcurrent: 2,
+  downloadSpeedLimitMb: 0,
+  downloadWithSubtitles: true,
 }
 
 const tmdbLangOptions = [
@@ -288,6 +294,7 @@ const navGroups: { id: SettingGroup; label: string; icon: any }[] = [
   { id: 'playback', label: '播放与操控', icon: PlayCircleOutline },
   { id: 'danmaku', label: '弹幕与追番', icon: ChatbubbleEllipsesOutline },
   { id: 'scraper', label: '刮削与媒体', icon: LibraryOutline },
+  { id: 'download', label: '媒体下载', icon: CloudDownloadOutline },
   { id: 'system', label: '网络与系统', icon: GlobeOutline },
   { id: 'about', label: '关于', icon: InformationCircleOutline },
 ]
@@ -645,6 +652,88 @@ type HomeSectionKey = (typeof DEFAULT_HOME_SECTIONS)[number]['key']
 
 const allHomeShelves = ref<MediaShelf[]>([])
 const loadingHomeShelves = ref(false)
+// 媒体下载路径模板与实时预览
+const defaultDownloadDir = ref('')
+const moviePathPreview = ref('')
+const seriesPathPreview = ref('')
+
+const movieTemplateTokens: { token: string; label: string }[] = [
+  { token: '${initial}', label: '首字母' },
+  { token: '${source}', label: '播放源' },
+  { token: '${title}', label: '作品名' },
+  { token: '${originalTitle}', label: '原名' },
+  { token: '${year}', label: '年份' },
+  { token: '${resolution}', label: '分辨率' },
+  { token: '${videoRange}', label: 'HDR/DV' },
+  { token: '${filename}', label: '原文件名' },
+  { token: '${ext}', label: '扩展名' },
+]
+
+const seriesTemplateTokens: { token: string; label: string }[] = [
+  { token: '${initial}', label: '首字母' },
+  { token: '${source}', label: '播放源' },
+  { token: '${title}', label: '作品名' },
+  { token: '${originalTitle}', label: '原名' },
+  { token: '${year}', label: '年份' },
+  { token: '${season}', label: '季号' },
+  { token: '${season00}', label: '两位季号' },
+  { token: '${episode}', label: '集号' },
+  { token: '${episode00}', label: '两位集号' },
+  { token: '${episodeTitle}', label: '单集标题' },
+  { token: '${resolution}', label: '分辨率' },
+  { token: '${videoRange}', label: 'HDR/DV' },
+  { token: '${filename}', label: '原文件名' },
+  { token: '${ext}', label: '扩展名' },
+]
+
+async function refreshDownloadPreviews() {
+  try {
+    if (!defaultDownloadDir.value) {
+      defaultDownloadDir.value = await App.getDefaultDownloadDir()
+    }
+    const [mPrev, sPrev] = await Promise.all([
+      App.previewDownloadPath(settings.value.downloadDir || '', settings.value.downloadMovieTemplate || '', true),
+      App.previewDownloadPath(settings.value.downloadDir || '', settings.value.downloadSeriesTemplate || '', false),
+    ])
+    moviePathPreview.value = mPrev
+    seriesPathPreview.value = sPrev
+  } catch {
+    // 忽略预览失败
+  }
+}
+
+watch(
+  () => [settings.value.downloadDir, settings.value.downloadMovieTemplate, settings.value.downloadSeriesTemplate],
+  () => {
+    void refreshDownloadPreviews()
+  },
+  { immediate: true },
+)
+
+async function pickDownloadDir() {
+  try {
+    const picked = await App.pickDownloadDirectory()
+    if (picked) {
+      settings.value.downloadDir = picked
+    }
+  } catch (err: any) {
+    message.error(err?.message || '选择下载目录失败')
+  }
+}
+
+function appendTemplateToken(kind: 'movie' | 'series', token: string) {
+  if (kind === 'movie') {
+    settings.value.downloadMovieTemplate = (settings.value.downloadMovieTemplate || '') + token
+  } else {
+    settings.value.downloadSeriesTemplate = (settings.value.downloadSeriesTemplate || '') + token
+  }
+}
+
+function resetDownloadTemplates() {
+  settings.value.downloadMovieTemplate = '${initial}/${title} (${year})/${filename}'
+  settings.value.downloadSeriesTemplate = '${initial}/${title} (${year})/Season ${season00}/${filename}'
+}
+
 // 隐私锁 PIN 码管理弹窗状态
 const showPrivacyPinModal = ref(false)
 const privacyPinMode = ref<'set' | 'change' | 'remove'>('set')
@@ -1069,14 +1158,16 @@ async function startDownloadAssets() {
   }
 }
 
-function confirmClearAssets() {
-  dialog.warning({
+async function confirmClearAssets() {
+  const ok = await confirmAction({
     title: '删除内核与资源',
     content: '确定删除已下载的内置播放内核、Anime4K 超分着色器与兜底字体？删除后需重新下载才能播放。',
-    positiveText: '删除',
-    negativeText: '取消',
-    onPositiveClick: () => handleClearAssets(),
+    tone: 'danger',
+    confirmText: '删除',
   })
+  if (ok) {
+    await handleClearAssets()
+  }
 }
 
 async function handleClearAssets() {
@@ -2152,7 +2243,159 @@ onBeforeUnmount(() => {
           @update:cache-stats="(st) => (cacheStats = st)"
         />
 
-        <!-- 6. 网络与系统 -->
+        <!-- 6. 媒体下载 -->
+        <section v-else-if="activeGroup === 'download'" class="setting-pane">
+          <div class="pane-head">
+            <h2>媒体下载</h2>
+            <p>管理本地保存位置、文件命名规则与下载队列</p>
+          </div>
+
+          <div class="sub-heading-row">
+            <div class="sub-heading">保存位置与命名</div>
+            <NButton size="tiny" quaternary @click="resetDownloadTemplates">恢复默认模板</NButton>
+          </div>
+          <div class="group-box">
+            <div class="setting-row setting-row-stack">
+              <div class="row-text">
+                <div class="row-title">下载保存根目录</div>
+                <div class="row-sub">
+                  留空默认保存至 {{ defaultDownloadDir || '~/Downloads/AniKino' }}
+                </div>
+              </div>
+              <div class="dl-tmpl-input-row">
+                <NInput
+                  v-model:value="settings.downloadDir"
+                  size="small"
+                  clearable
+                  :placeholder="defaultDownloadDir || '~/Downloads/AniKino'"
+                />
+                <NButton size="small" secondary @click="pickDownloadDir">
+                  <template #icon><NIcon><FolderOpenOutline /></NIcon></template>
+                  选择
+                </NButton>
+              </div>
+            </div>
+
+            <div class="setting-row setting-row-stack">
+              <div class="row-text">
+                <div class="row-title">电影保存路径模板</div>
+                <div class="row-sub">支持 ${} 变量，无年份时自动省略空括号</div>
+              </div>
+              <div class="dl-tmpl-editor">
+                <div class="dl-tmpl-input-row">
+                  <NInput
+                    v-model:value="settings.downloadMovieTemplate"
+                    size="small"
+                    placeholder="${initial}/${title} (${year})/${filename}"
+                  />
+                  <NPopover trigger="click" placement="bottom-end" :show-arrow="false">
+                    <template #trigger>
+                      <NButton size="small" secondary>插入变量</NButton>
+                    </template>
+                    <div class="dl-token-popover">
+                      <div class="dl-token-pop-title">点击追加占位符</div>
+                      <div class="dl-token-grid">
+                        <button
+                          v-for="tk in movieTemplateTokens"
+                          :key="'m:' + tk.token"
+                          type="button"
+                          class="dl-token-chip"
+                          @click="appendTemplateToken('movie', tk.token)"
+                        >
+                          <span class="dl-tk-code">{{ tk.token }}</span>
+                          <span class="dl-tk-desc">{{ tk.label }}</span>
+                        </button>
+                      </div>
+                    </div>
+                  </NPopover>
+                </div>
+                <div v-if="moviePathPreview" class="dl-preview-line" :title="moviePathPreview">
+                  示例：{{ moviePathPreview }}
+                </div>
+              </div>
+            </div>
+
+            <div class="setting-row setting-row-stack">
+              <div class="row-text">
+                <div class="row-title">剧集保存路径模板</div>
+                <div class="row-sub">支持首字母、季集补零与画质等变量</div>
+              </div>
+              <div class="dl-tmpl-editor">
+                <div class="dl-tmpl-input-row">
+                  <NInput
+                    v-model:value="settings.downloadSeriesTemplate"
+                    size="small"
+                    placeholder="${initial}/${title} (${year})/Season ${season00}/${filename}"
+                  />
+                  <NPopover trigger="click" placement="bottom-end" :show-arrow="false">
+                    <template #trigger>
+                      <NButton size="small" secondary>插入变量</NButton>
+                    </template>
+                    <div class="dl-token-popover">
+                      <div class="dl-token-pop-title">点击追加占位符</div>
+                      <div class="dl-token-grid">
+                        <button
+                          v-for="tk in seriesTemplateTokens"
+                          :key="'s:' + tk.token"
+                          type="button"
+                          class="dl-token-chip"
+                          @click="appendTemplateToken('series', tk.token)"
+                        >
+                          <span class="dl-tk-code">{{ tk.token }}</span>
+                          <span class="dl-tk-desc">{{ tk.label }}</span>
+                        </button>
+                      </div>
+                    </div>
+                  </NPopover>
+                </div>
+                <div v-if="seriesPathPreview" class="dl-preview-line" :title="seriesPathPreview">
+                  示例：{{ seriesPathPreview }}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="sub-heading">队列与限速</div>
+          <div class="group-box">
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">最大同时下载任务数</div>
+                <div class="row-sub">同时进行的下载任务上限（1~5，默认 2）</div>
+              </div>
+              <NInputNumber
+                v-model:value="settings.downloadMaxConcurrent"
+                size="small"
+                :min="1"
+                :max="5"
+                style="width: 110px"
+              />
+            </div>
+
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">下载速度上限（MB/s）</div>
+                <div class="row-sub">0 表示不限速，可避免后台下载抢占播放带宽</div>
+              </div>
+              <NInputNumber
+                v-model:value="settings.downloadSpeedLimitMb"
+                size="small"
+                :min="0"
+                :max="500"
+                style="width: 110px"
+              />
+            </div>
+
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">同步下载外挂字幕</div>
+                <div class="row-sub">下载完成时自动保存匹配的外挂字幕至同目录</div>
+              </div>
+              <NSwitch v-model:value="settings.downloadWithSubtitles" />
+            </div>
+          </div>
+        </section>
+
+        <!-- 7. 网络与系统 -->
         <section v-else-if="activeGroup === 'system'" class="setting-pane">
           <div class="pane-head">
             <h2>网络与系统</h2>
@@ -2534,6 +2777,87 @@ onBeforeUnmount(() => {
   grid-template-columns: 196px minmax(0, 1fr);
   gap: 28px;
   align-items: start;
+}
+
+.setting-row-stack {
+  flex-direction: column;
+  align-items: stretch !important;
+  gap: 10px !important;
+}
+
+.dl-tmpl-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+}
+
+.dl-tmpl-input-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.dl-token-popover {
+  width: 340px;
+  max-width: 82vw;
+  padding: 4px 2px;
+}
+
+.dl-token-pop-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-tertiary, #94a3b8);
+  margin-bottom: 8px;
+}
+
+.dl-token-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.dl-token-chip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  border: none;
+  background: rgba(148, 163, 184, 0.1);
+  color: var(--text-primary);
+  font-size: 11px;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.dl-token-chip:hover {
+  color: var(--accent, #818cf8);
+  background: var(--accent-soft, rgba(99, 102, 241, 0.16));
+}
+
+.dl-tk-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-weight: 600;
+}
+
+.dl-tk-desc {
+  font-size: 10.5px;
+  color: var(--text-tertiary, #94a3b8);
+  flex-shrink: 0;
+}
+
+.dl-preview-line {
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text-tertiary, #94a3b8);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  white-space: normal;
+  word-break: break-all;
+  padding: 5px 9px;
+  border-radius: 7px;
+  background: rgba(148, 163, 184, 0.07);
 }
 
 .settings-nav {

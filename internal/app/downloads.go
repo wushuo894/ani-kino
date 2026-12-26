@@ -1,0 +1,413 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/egoist/mygo"
+	"github.com/wushuo894/ani-kino/internal/downloader"
+	"github.com/wushuo894/ani-kino/internal/model"
+)
+
+func (a *App) initDownloader() {
+	a.downloader = downloader.NewManager(
+		a.store,
+		a.resolveDownloadTarget,
+		func(ev model.DownloadSummaryEvent) {
+			a.winMu.RLock()
+			w := a.mainWin
+			a.winMu.RUnlock()
+			if w != nil && !w.IsDestroyed() {
+				_ = downloadProgressEvent.Emit(w, ev)
+			}
+		},
+		func(task model.DownloadTask) {
+			label := task.Title
+			if task.MediaType != model.MediaMovie && task.EpisodeTitle != "" {
+				label = fmt.Sprintf("%s · %s", task.Title, task.EpisodeTitle)
+			}
+			if task.Status == model.DownloadStatusCompleted {
+				a.sendSystemNotification(
+					"dl-done-"+task.ID,
+					"downloads",
+					"下载完成",
+					label,
+					"已保存至 "+filepath.Base(task.SavePath),
+				)
+			} else if task.Status == model.DownloadStatusFailed {
+				a.sendSystemNotification(
+					"dl-fail-"+task.ID,
+					"downloads",
+					"下载失败",
+					label,
+					task.ErrorMsg,
+				)
+			}
+		},
+	)
+	if a.store != nil {
+		if cfg, err := a.store.GetSettings(); err == nil {
+			a.syncDownloaderConfig(cfg)
+		}
+	}
+}
+
+func (a *App) syncDownloaderConfig(cfg model.AppSettings) {
+	if a.downloader == nil {
+		return
+	}
+	a.downloader.Configure(cfg.DownloadMaxConcurrent, cfg.DownloadSpeedLimitMB)
+}
+
+// resolveDownloadTarget 在下载启动或断点续传时实时解析最新流地址、外挂字幕与服务端下载权限。
+func (a *App) resolveDownloadTarget(ctx context.Context, task model.DownloadTask) (downloader.ResolvedTarget, error) {
+	src, err := a.store.GetSource(task.SourceID)
+	if err != nil || src == nil {
+		return downloader.ResolvedTarget{}, errors.New("未找到对应的播放源")
+	}
+	if !a.isSourceVisible(*src) {
+		return downloader.ResolvedTarget{}, errors.New("该播放源已隐藏")
+	}
+	if !a.canDownloadFromSource(ctx, *src) {
+		return downloader.ResolvedTarget{Source: *src, CanDownload: false}, nil
+	}
+
+	detail, err := a.getPlayDetailCached(task.SourceID, task.ItemID, false)
+	if err != nil {
+		return downloader.ResolvedTarget{}, fmt.Errorf("解析媒体下载信息失败：%w", err)
+	}
+
+	var matched *model.EpisodeItem
+	for i := range detail.Episodes {
+		if detail.Episodes[i].ID == task.EpisodeID {
+			matched = &detail.Episodes[i]
+			break
+		}
+	}
+	if matched == nil && len(detail.Episodes) > 0 && task.MediaType == model.MediaMovie {
+		matched = &detail.Episodes[0]
+	}
+	if matched == nil {
+		return downloader.ResolvedTarget{}, errors.New("未找到对应的下载分集或版本")
+	}
+	if matched.CanDownload != nil && !*matched.CanDownload {
+		return downloader.ResolvedTarget{Source: *src, CanDownload: false}, nil
+	}
+
+	withSubs := true
+	if cfg, err := a.store.GetSettings(); err == nil {
+		withSubs = cfg.DownloadWithSubtitles
+	}
+	return downloader.ResolvedTarget{
+		Source:        *src,
+		StreamURL:     matched.StreamURL,
+		Subtitles:     matched.Subtitles,
+		CanDownload:   true,
+		WithSubtitles: withSubs,
+	}, nil
+}
+
+// CanDownloadSource 供前端查询指定播放源是否允许下载（严格遵循 Emby/Jellyfin/Plex 服务端权限，本地目录源返回 false）。
+func (a *App) CanDownloadSource(sourceID string) bool {
+	sid := strings.TrimSpace(sourceID)
+	if sid == "" {
+		return false
+	}
+	src, err := a.store.GetSource(sid)
+	if err != nil || src == nil || !a.isSourceVisible(*src) {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return a.canDownloadFromSource(ctx, *src)
+}
+
+// GetDefaultDownloadDir 返回当前系统默认下载根目录（~/Downloads/AniKino）。
+func (a *App) GetDefaultDownloadDir() string {
+	return downloader.DefaultDownloadDir()
+}
+
+// PreviewDownloadPath 根据给定的根目录与 ${} 模板实时渲染示例保存路径，供设置页预览。
+func (a *App) PreviewDownloadPath(rootDir, tmpl string, isMovie bool) string {
+	var vars downloader.TemplateVars
+	if isMovie {
+		vars = downloader.TemplateVars{
+			Source:        "NAS Emby",
+			Title:         "沙丘2",
+			OriginalTitle: "Dune: Part Two",
+			Year:          2024,
+			Resolution:    "4K",
+			VideoRange:    "DV",
+			FileName:      "Dune.Part.Two.2024.2160p.DV.mkv",
+			Ext:           "mkv",
+		}
+	} else {
+		vars = downloader.TemplateVars{
+			Source:        "NAS Emby",
+			Title:         "葬送的芙莉莲",
+			OriginalTitle: "Sousou no Frieren",
+			Year:          2023,
+			Season:        1,
+			Episode:       1,
+			EpisodeTitle:  "冒险的终点",
+			Resolution:    "1080P",
+			VideoRange:    "SDR",
+			FileName:      "Sousou.no.Frieren.S01E01.1080p.mkv",
+			Ext:           "mkv",
+		}
+	}
+	p, err := downloader.ResolveSavePath(rootDir, tmpl, isMovie, vars)
+	if err != nil {
+		return err.Error()
+	}
+	return p
+}
+
+// PickDownloadDirectory 打开原生系统目录选择器以设置媒体下载根目录。
+func (a *App) PickDownloadDirectory() (string, error) {
+	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+		Title:                      "选择媒体下载保存目录",
+		Directory:                  true,
+		TreatPackagesAsDirectories: true,
+	})
+	if err != nil || len(paths) == 0 {
+		return "", err
+	}
+	return paths[0], nil
+}
+
+// EnqueueDownloads 将一部电影或一个/多个剧集分集加入持久化下载队列。
+func (a *App) EnqueueDownloads(reqs []model.DownloadEnqueueItem) ([]model.DownloadTask, error) {
+	if a.downloader == nil {
+		return nil, errors.New("下载服务未初始化")
+	}
+	if len(reqs) == 0 {
+		return nil, errors.New("请选择要下载的内容")
+	}
+	cfg, err := a.store.GetSettings()
+	if err != nil {
+		cfg = model.DefaultSettings()
+	}
+
+	// 按 sourceId:itemId 分组，避免批量下载同一部剧集时重复请求服务端详情
+	detailCache := make(map[string]model.PlayDetail)
+	srcCache := make(map[string]*model.MediaSource)
+	permCache := make(map[string]bool)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	created := make([]model.DownloadTask, 0, len(reqs))
+	for _, req := range reqs {
+		sid := strings.TrimSpace(req.SourceID)
+		itemID := strings.TrimSpace(req.ItemID)
+		epID := strings.TrimSpace(req.EpisodeID)
+		if sid == "" || itemID == "" {
+			continue
+		}
+
+		src, ok := srcCache[sid]
+		if !ok {
+			s, err := a.store.GetSource(sid)
+			if err != nil || s == nil {
+				return created, errors.New("未找到指定播放源")
+			}
+			src = s
+			srcCache[sid] = s
+		}
+		if !a.isSourceVisible(*src) {
+			return created, errors.New("该播放源已隐藏")
+		}
+
+		allowed, ok := permCache[sid]
+		if !ok {
+			allowed = a.canDownloadFromSource(ctx, *src)
+			permCache[sid] = allowed
+		}
+		if !allowed {
+			return created, fmt.Errorf("播放源「%s」未开启允许下载权限", src.Name)
+		}
+
+		dKey := sid + ":" + itemID
+		detail, ok := detailCache[dKey]
+		if !ok {
+			d, err := a.getPlayDetailCached(sid, itemID, true)
+			if err != nil {
+				return created, fmt.Errorf("获取媒体详情失败：%w", err)
+			}
+			detail = d
+			detailCache[dKey] = d
+		}
+
+		var ep *model.EpisodeItem
+		for i := range detail.Episodes {
+			if detail.Episodes[i].ID == epID {
+				ep = &detail.Episodes[i]
+				break
+			}
+		}
+		if ep == nil && epID == "" && len(detail.Episodes) > 0 {
+			ep = &detail.Episodes[0]
+		}
+		if ep == nil {
+			continue
+		}
+		if ep.CanDownload != nil && !*ep.CanDownload {
+			return created, fmt.Errorf("服务端禁止下载「%s」", ep.EpisodeTitle)
+		}
+
+		isMovie := detail.Item.MediaType == model.MediaMovie
+		tmpl := cfg.DownloadSeriesTemplate
+		if isMovie {
+			tmpl = cfg.DownloadMovieTemplate
+		}
+		fileName := ep.FileName
+		if strings.TrimSpace(fileName) == "" && ep.FilePath != "" {
+			fileName = filepath.Base(ep.FilePath)
+		}
+		savePath, err := downloader.ResolveSavePath(cfg.DownloadDir, tmpl, isMovie, downloader.TemplateVars{
+			Source:        src.Name,
+			Title:         detail.Item.Title,
+			OriginalTitle: detail.Item.OriginalTitle,
+			Year:          detail.Item.Year,
+			Season:        ep.Season,
+			Episode:       ep.Episode,
+			EpisodeTitle:  ep.EpisodeTitle,
+			Resolution:    ep.VideoResolution,
+			VideoRange:    ep.VideoRange,
+			FileName:      fileName,
+			Ext:           ep.ExtName,
+		})
+		if err != nil {
+			return created, err
+		}
+
+		task := model.DownloadTask{
+			ID:              newID(),
+			SourceID:        src.ID,
+			SourceName:      src.Name,
+			SourceType:      src.Type,
+			ItemID:          detail.Item.ID,
+			EpisodeID:       ep.ID,
+			MediaType:       detail.Item.MediaType,
+			Title:           detail.Item.Title,
+			OriginalTitle:   detail.Item.OriginalTitle,
+			Year:            detail.Item.Year,
+			EpisodeTitle:    ep.EpisodeTitle,
+			Season:          ep.Season,
+			Episode:         ep.Episode,
+			PosterURL:       detail.Item.PosterURL,
+			VersionLabel:    ep.VersionLabel,
+			VideoResolution: ep.VideoResolution,
+			VideoRange:      ep.VideoRange,
+			SavePath:        savePath,
+			TempPath:        savePath + ".anikino.part",
+			TotalBytes:      ep.FileSize,
+		}
+		enqueued, err := a.downloader.Enqueue(task)
+		if err != nil {
+			return created, err
+		}
+		created = append(created, enqueued)
+	}
+	return created, nil
+}
+
+// ListDownloadTasks 返回当前隐私锁状态下可见的全部下载任务列表。
+func (a *App) ListDownloadTasks() ([]model.DownloadTask, error) {
+	if a.downloader == nil {
+		return []model.DownloadTask{}, nil
+	}
+	raw := a.downloader.List()
+	hiddenSet := a.hiddenSourceIDSet()
+	if len(hiddenSet) == 0 {
+		return raw, nil
+	}
+	out := make([]model.DownloadTask, 0, len(raw))
+	for _, t := range raw {
+		if hiddenSet[t.SourceID] {
+			continue
+		}
+		out = append(out, t)
+	}
+	return out, nil
+}
+
+// PauseDownload 暂停单个下载任务。
+func (a *App) PauseDownload(taskID string) error {
+	if a.downloader == nil {
+		return nil
+	}
+	return a.downloader.Pause(strings.TrimSpace(taskID))
+}
+
+// ResumeDownload 恢复单个下载任务（自动断点续传）。
+func (a *App) ResumeDownload(taskID string) error {
+	if a.downloader == nil {
+		return nil
+	}
+	return a.downloader.Resume(strings.TrimSpace(taskID))
+}
+
+// PauseAllDownloads 暂停全部进行中或排队中的下载任务。
+func (a *App) PauseAllDownloads() error {
+	if a.downloader == nil {
+		return nil
+	}
+	a.downloader.PauseAll()
+	return nil
+}
+
+// ResumeAllDownloads 恢复全部已暂停或失败的下载任务。
+func (a *App) ResumeAllDownloads() error {
+	if a.downloader == nil {
+		return nil
+	}
+	a.downloader.ResumeAll()
+	return nil
+}
+
+// DeleteDownload 删除指定下载任务；deleteFile=true 时同时删除本地已下载文件。
+func (a *App) DeleteDownload(taskID string, deleteFile bool) error {
+	if a.downloader == nil {
+		return nil
+	}
+	return a.downloader.Delete(strings.TrimSpace(taskID), deleteFile)
+}
+
+// ClearCompletedDownloads 批量清理已完成的下载任务记录（可选连同文件删除）。
+func (a *App) ClearCompletedDownloads(deleteFiles bool) error {
+	if a.downloader == nil {
+		return nil
+	}
+	a.downloader.ClearCompleted(deleteFiles)
+	return nil
+}
+
+// OpenDownloadFolder 打开指定任务所在目录；taskID 为空时打开默认下载根目录。
+func (a *App) OpenDownloadFolder(taskID string) error {
+	tid := strings.TrimSpace(taskID)
+	if tid != "" && a.store != nil {
+		if t, err := a.store.GetDownloadTask(tid); err == nil && t != nil && t.SavePath != "" {
+			if _, statErr := os.Stat(t.SavePath); statErr == nil {
+				mygo.Shell.ShowItemInFolder(t.SavePath)
+				return nil
+			}
+			dir := filepath.Dir(t.SavePath)
+			if _, statErr := os.Stat(dir); statErr == nil {
+				return mygo.Shell.OpenPath(dir)
+			}
+		}
+	}
+	root := downloader.DefaultDownloadDir()
+	if cfg, err := a.store.GetSettings(); err == nil && strings.TrimSpace(cfg.DownloadDir) != "" {
+		root = cfg.DownloadDir
+	}
+	_ = os.MkdirAll(root, 0o755)
+	return mygo.Shell.OpenPath(root)
+}

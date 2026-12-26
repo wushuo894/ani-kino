@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { NButton, NIcon, NProgress, NTag, useDialog, useMessage } from 'naive-ui'
+import { NButton, NIcon, NProgress, NTag, useMessage } from 'naive-ui'
 import { PlayOutline, TrashOutline } from '@vicons/ionicons5'
 import { App, type ContinueWatchingItem, type MediaSource } from '../mygo'
+import { confirmAction } from '../composables/useConfirmDialog'
 
 const props = defineProps<{
   records: ContinueWatchingItem[]
@@ -75,7 +76,6 @@ const emit = defineEmits<{
 }>()
 
 const message = useMessage()
-const dialog = useDialog()
 
 function formatDuration(sec: number): string {
   if (!sec || sec <= 0) return '00:00'
@@ -95,22 +95,24 @@ async function doRemove(rec: ContinueWatchingItem) {
   }
 }
 
-function handleRemove(rec: ContinueWatchingItem) {
+async function handleRemove(rec: ContinueWatchingItem) {
   if (isRemoteSourceType(rec.item.sourceType)) {
-    dialog.warning({
+    const ok = await confirmAction({
       title: '清除服务端观看记录',
       content: `确定移除《${rec.item.title}》的观看记录？此操作将同步清除服务端该条目的观看进度与已看状态。`,
-      positiveText: '确认清除',
-      negativeText: '取消',
-      onPositiveClick: () => doRemove(rec),
+      tone: 'warning',
+      confirmText: '确认清除',
     })
+    if (ok) {
+      await doRemove(rec)
+    }
     return
   }
   void doRemove(rec)
 }
 
 // 确认时冻结播放源范围，避免根据最近 50 条记录猜测是否涉及远端。
-function confirmClearAll() {
+async function confirmClearAll() {
   const sourceId = props.activeSourceId || ''
   const remote = (props.sources || []).filter(s =>
     isRemoteSourceType(s.type) && (!sourceId || sourceId === s.id),
@@ -118,15 +120,17 @@ function confirmClearAll() {
   const remoteIds = remote.map(s => s.id)
   const local = !sourceId || !remote.length
   const scope = currentSource.value?.name || '全部播放源'
-  dialog.warning({
+  const ok = await confirmAction({
     title: '清空观看记录',
     content: remote.length
       ? `将重置「${remote.map(s => s.name).join('、')}」服务端全部观看进度和已看状态（包括列表以外的分集）${local ? '，同时清空本机观看记录' : ''}。服务器可能仍保留播放日志。确定继续？`
       : `确定清空「${scope}」的本机观看记录？`,
-    positiveText: '清空',
-    negativeText: '取消',
-    onPositiveClick: () => handleClearAll(sourceId, remoteIds),
+    tone: 'danger',
+    confirmText: '清空',
   })
+  if (ok) {
+    await handleClearAll(sourceId, remoteIds)
+  }
 }
 
 // 部分失败也刷新列表，展示服务端已执行的操作。

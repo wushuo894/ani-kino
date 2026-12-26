@@ -818,7 +818,7 @@ func (c *Client) GetPlayDetail(ctx context.Context, src model.MediaSource, itemI
 
 	var rawItem embyItem
 	itemPath := fmt.Sprintf(
-		"/Users/%s/Items/%s?Fields=Overview,Genres,ProductionYear,PremiereDate,RunTimeTicks,CommunityRating,People,MediaSources,OriginalTitle,RecursiveItemCount,UserData",
+		"/Users/%s/Items/%s?Fields=Overview,Genres,ProductionYear,PremiereDate,RunTimeTicks,CommunityRating,People,MediaSources,OriginalTitle,RecursiveItemCount,UserData,CanDownload",
 		url.PathEscape(src.UserID),
 		url.PathEscape(itemID),
 	)
@@ -831,7 +831,7 @@ func (c *Client) GetPlayDetail(ctx context.Context, src model.MediaSource, itemI
 
 	if strings.EqualFold(rawItem.Type, "Series") {
 		epPath := fmt.Sprintf(
-			"/Shows/%s/Episodes?UserId=%s&Fields=Overview,PremiereDate,RunTimeTicks,MediaSources,Path,UserData",
+			"/Shows/%s/Episodes?UserId=%s&Fields=Overview,PremiereDate,RunTimeTicks,MediaSources,Path,UserData,CanDownload",
 			url.PathEscape(itemID),
 			url.QueryEscape(src.UserID),
 		)
@@ -863,24 +863,47 @@ func (c *Client) GetPlayDetail(ctx context.Context, src model.MediaSource, itemI
 }
 
 // IsAdministrator 判断当前 Emby / Jellyfin 账号是否具备服务端管理员权限。
-func (c *Client) IsAdministrator(ctx context.Context, src model.MediaSource) bool {
+// GetUserPolicy 一次查询当前 Emby / Jellyfin 账号的管理员权限与媒体下载权限（Policy.EnableContentDownloading）。
+func (c *Client) GetUserPolicy(ctx context.Context, src model.MediaSource) (isAdmin bool, canDownload bool) {
 	if err := c.ensureReady(ctx, &src); err != nil {
-		return false
+		return false, false
 	}
 	if src.UserID == "" {
 		// 仅配置全局 API Key 且未绑定具体用户时默认视为管理员令牌
-		return strings.TrimSpace(src.APIKey) != ""
+		hasKey := strings.TrimSpace(src.APIKey) != ""
+		return hasKey, hasKey
 	}
 	httpClient := BuildHTTPClient(src)
 	var user struct {
 		Policy struct {
-			IsAdministrator bool `json:"IsAdministrator"`
+			IsAdministrator          bool `json:"IsAdministrator"`
+			EnableContentDownloading bool `json:"EnableContentDownloading"`
 		} `json:"Policy"`
 	}
 	if err := c.getJSON(ctx, httpClient, src, "/Users/"+url.PathEscape(src.UserID), &user); err != nil {
-		return false
+		return false, false
 	}
-	return user.Policy.IsAdministrator
+	return user.Policy.IsAdministrator, user.Policy.EnableContentDownloading
+}
+
+// IsAdministrator 判断当前 Emby / Jellyfin 账号是否具备管理员权限。
+func (c *Client) IsAdministrator(ctx context.Context, src model.MediaSource) bool {
+	isAdmin, _ := c.GetUserPolicy(ctx, src)
+	return isAdmin
+}
+
+// DownloadAuthHeader 构造下载通道专用的 X-Emby-Authorization 请求头（客户端名标识为 AniKino-Download）。
+func DownloadAuthHeader(srcType, token string) string {
+	scheme := "MediaBrowser"
+	if srcType == model.SourceJellyfin {
+		scheme = "MediaBrowser"
+	}
+	header := fmt.Sprintf(`%s Client="%s", Device="%s", DeviceId="anikino-dl-desktop", Version="%s"`,
+		scheme, model.DownloadClientName, model.PlatformLabel(), model.AppVersion)
+	if token != "" {
+		header += fmt.Sprintf(`, Token="%s"`, token)
+	}
+	return header
 }
 
 // RefreshLibrary 触发 Emby / Jellyfin 服务端扫描指定媒体库（需管理员权限；libraryID 为空时扫描全部媒体库）。
@@ -1904,6 +1927,7 @@ func (c *Client) expandEpisodeVersions(src model.MediaSource, itemID string, ep 
 			VideoCodec:      videoCodec,
 			VideoRange:      videoRange,
 			Bitrate:         bitrate,
+			CanDownload:     ep.CanDownload,
 			Subtitles:       subs,
 			Played:          ep.UserData.Played,
 			PositionSec:     posSec,
@@ -2113,6 +2137,7 @@ type embyItem struct {
 	SeasonName              string            `json:"SeasonName"`
 	Path                    string            `json:"Path"`
 	RecursiveItemCount      int               `json:"RecursiveItemCount"`
+	CanDownload             *bool             `json:"CanDownload"`
 	ImageTags               map[string]string `json:"ImageTags"`
 	BackdropImageTags       []string          `json:"BackdropImageTags"`
 	UserData                struct {

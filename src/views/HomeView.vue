@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useStorage } from '@vueuse/core'
-import { NButton, NDropdown, NIcon, NPopover, NProgress, NSelect, NTag, useDialog, useMessage } from 'naive-ui'
+import { NButton, NDropdown, NIcon, NPopover, NProgress, NSelect, NTag, useMessage } from 'naive-ui'
 import {
   AddOutline,
   ArrowDownOutline,
@@ -12,6 +12,7 @@ import {
   ChevronBackOutline,
   ChevronForwardOutline,
   CloseCircleOutline,
+  CloudDownloadOutline,
   CopyOutline,
   FolderOpenOutline,
   FunnelOutline,
@@ -57,6 +58,7 @@ import {
 } from '../mygo'
 import type { UIPreferences } from '../App.vue'
 import { useCopy } from '../composables/useCopy'
+import { confirmAction } from '../composables/useConfirmDialog'
 import { getTitleInitial, getTitleSortKey, matchMediaItem } from '../utils/search'
 
 const props = defineProps<{
@@ -81,6 +83,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   'open-detail': [sourceId: string, itemId: string]
+  'open-batch-download': [sourceId: string, itemId: string]
   'open-shelf': [shelf: MediaShelf]
   'quick-play': [sourceId: string, itemId: string, episodeId: string]
   'add-source': []
@@ -90,7 +93,6 @@ const emit = defineEmits<{
 }>()
 
 const message = useMessage()
-const dialog = useDialog()
 const { copyText } = useCopy()
 const pageScrollRef = ref<HTMLElement | null>(null)
 let savedScrollTop = 0
@@ -159,6 +161,28 @@ function ensureSourceAdminChecked(sourceId: string, srcType?: string) {
     })
 }
 
+const sourceDownloadMap = ref<Record<string, boolean>>({})
+const sourceDownloadPending = new Set<string>()
+
+function ensureSourceDownloadChecked(sourceId: string, srcType?: string) {
+  if (!sourceId || srcType === 'local') return
+  if (sourceId in sourceDownloadMap.value || sourceDownloadPending.has(sourceId)) return
+  sourceDownloadPending.add(sourceId)
+  void App.canDownloadSource(sourceId)
+    .then((ok) => {
+      sourceDownloadMap.value = { ...sourceDownloadMap.value, [sourceId]: Boolean(ok) }
+    })
+    .catch(() => {})
+    .finally(() => {
+      sourceDownloadPending.delete(sourceId)
+    })
+}
+
+function canDownloadItem(item: MediaItem): boolean {
+  if (!item.sourceId || item.sourceType === 'local') return false
+  return Boolean(sourceDownloadMap.value[item.sourceId])
+}
+
 function isRemoteAdminForItem(item: MediaItem): boolean {
   if (!isRemoteServerType(item.sourceType)) return false
   const matchedShelf = props.shelves.find((s) => s.sourceId === item.sourceId)
@@ -192,6 +216,13 @@ const ctxMenuItems = computed<ContextMenuItem[]>(() => {
     { key: 'play', label: target.episodeId ? '继续播放' : '立即播放', icon: PlayOutline },
     { key: 'detail', label: '查看详情', icon: InformationCircleOutline },
   ]
+  if (canDownloadItem(it)) {
+    items.push({
+      key: it.mediaType === 'movie' ? 'download-movie' : 'batch-download',
+      label: it.mediaType === 'movie' ? '下载此影片' : '批量下载...',
+      icon: CloudDownloadOutline,
+    })
+  }
 
   // 服务端刮削、强制刮削、更改匹配与 Emby 剧集组入口仅对管理员开放，单独成组（非管理员完全隐藏）
   if (isRemote) {
@@ -300,6 +331,7 @@ function openCoverMenu(e: MouseEvent, item: MediaItem, episodeId?: string) {
   shelfMenuShow.value = false
   ctxMenuShow.value = false
   ensureSourceAdminChecked(item.sourceId, item.sourceType)
+  ensureSourceDownloadChecked(item.sourceId, item.sourceType)
   ctxMenuTarget.value = { item, episodeId }
   nextTick(() => {
     ctxMenuX.value = e.clientX
@@ -624,38 +656,37 @@ async function handleShelfMenuSelect(key: string) {
     }
   } else if (key === 'remote-force-shelf') {
     if (!sh.canScan) return
-    dialog.warning({
+    const confirmed = await confirmAction({
       title: `强制重新刮削「${sh.title}」`,
       content: '将向服务端提交整库强制刷新任务，覆盖该媒体库内所有作品的元数据与图像，耗时较长。确定继续？',
-      positiveText: '确认强制刮削',
-      negativeText: '取消',
-      onPositiveClick: async () => {
-        const k = shelfKey(sh)
-        scanningShelfKey.value = k
-        try {
-          const msg = await App.refreshRemoteTarget(sh.sourceId, sh.id, 'library', true)
-          activeScans.value[k] = {
-            sourceId: sh.sourceId,
-            libraryId: sh.id,
-            running: true,
-            seenRunning: false,
-            progress: -1,
-            message: '正在强制刮削媒体库...',
-            lastError: '',
-            title: sh.title,
-            startedAt: Date.now(),
-          }
-          ensureScanPolling()
-          message.success(msg || `已开始强制刮削媒体库「${sh.title}」`)
-        } catch (err: any) {
-          message.error(err?.message || '触发强制刮削失败')
-        } finally {
-          if (scanningShelfKey.value === k) {
-            scanningShelfKey.value = ''
-          }
-        }
-      },
+      tone: 'warning',
+      confirmText: '确认强制刮削',
     })
+    if (!confirmed) return
+    const k = shelfKey(sh)
+    scanningShelfKey.value = k
+    try {
+      const msg = await App.refreshRemoteTarget(sh.sourceId, sh.id, 'library', true)
+      activeScans.value[k] = {
+        sourceId: sh.sourceId,
+        libraryId: sh.id,
+        running: true,
+        seenRunning: false,
+        progress: -1,
+        message: '正在强制刮削媒体库...',
+        lastError: '',
+        title: sh.title,
+        startedAt: Date.now(),
+      }
+      ensureScanPolling()
+      message.success(msg || `已开始强制刮削媒体库「${sh.title}」`)
+    } catch (err: any) {
+      message.error(err?.message || '触发强制刮削失败')
+    } finally {
+      if (scanningShelfKey.value === k) {
+        scanningShelfKey.value = ''
+      }
+    }
   } else if (key === 'edit-cover') {
     if (!sh.canScan) {
       message.warning('当前账号没有管理员权限，无法更换该媒体库封面')
@@ -700,6 +731,22 @@ async function handleCoverMenuSelect(key: string) {
     emit('quick-play', it.sourceId, it.id, target.episodeId || '')
   } else if (key === 'detail') {
     emit('open-detail', it.sourceId, it.id)
+  } else if (key === 'batch-download') {
+    emit('open-batch-download', it.sourceId, it.id)
+  } else if (key === 'download-movie') {
+    const ok = await confirmAction({
+      title: '确认下载影片',
+      content: `确定要将电影「${it.title}」加入下载队列吗？`,
+      tone: 'info',
+      confirmText: '开始下载',
+    })
+    if (!ok) return
+    try {
+      await App.enqueueDownloads([{ sourceId: it.sourceId, itemId: it.id, episodeId: '' }])
+      message.success(`已加入下载队列：${it.title}`)
+    } catch (err: any) {
+      message.error(err?.message || '添加下载任务失败')
+    }
   } else if (key === 'remote-refresh-item' || key === 'remote-force-item') {
     if (!isRemoteAdminForItem(it)) return
     const force = key === 'remote-force-item'

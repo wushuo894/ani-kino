@@ -5,6 +5,7 @@ import { NIcon, NTooltip } from 'naive-ui'
 import {
   ArrowBackOutline,
   CloseOutline,
+  CloudDownloadOutline,
   HeartOutline,
   HomeOutline,
   LockOpenOutline,
@@ -39,6 +40,9 @@ const props = defineProps<{
   refreshing?: boolean
   scanTasks?: ScanProgress[]
   privacyUnlocked?: boolean
+  downloadActiveCount?: number
+  downloadTotalSpeed?: number
+  downloadTaskCount?: number
 }>()
 
 const emit = defineEmits<{
@@ -53,10 +57,18 @@ const emit = defineEmits<{
   'cancel-scan': [sourceId: string]
   'clear-finished-scans': []
   'lock-privacy': []
+  'open-downloads': []
 }>()
 
 const searchOpen = ref(false)
 const searchInputRef = ref<HTMLInputElement | null>(null)
+
+const downloadSpeedText = computed(() => {
+  const bps = props.downloadTotalSpeed || 0
+  if (bps <= 0) return ''
+  if (bps >= 1024 * 1024) return `${(bps / (1024 * 1024)).toFixed(1)} MB/s`
+  return `${Math.max(1, Math.round(bps / 1024))} KB/s`
+})
 
 const centerTabs: { id: NavTab; label: string; icon: any }[] = [
   { id: 'home', label: '首页', icon: HomeOutline },
@@ -233,6 +245,38 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
           </button>
         </template>
         搜索（⌘K）
+      </NTooltip>
+
+      <NTooltip placement="bottom">
+        <template #trigger>
+          <button
+            v-if="(downloadActiveCount || 0) > 0"
+            type="button"
+            class="download-pill-capsule"
+            aria-label="打开下载管理"
+            @click="emit('open-downloads')"
+          >
+            <NIcon :size="14" class="dl-pulse-icon"><CloudDownloadOutline /></NIcon>
+            <span>{{ downloadActiveCount }}</span>
+            <span v-if="downloadSpeedText" class="dl-pill-speed">{{ downloadSpeedText }}</span>
+          </button>
+          <button
+            v-else
+            type="button"
+            class="circle-capsule"
+            aria-label="打开下载管理"
+            @click="emit('open-downloads')"
+          >
+            <NIcon :size="15"><CloudDownloadOutline /></NIcon>
+          </button>
+        </template>
+        {{
+          (downloadActiveCount || 0) > 0
+            ? `正在下载 ${downloadActiveCount} 项任务 · 点击管理`
+            : (downloadTaskCount || 0) > 0
+              ? `下载管理（共 ${downloadTaskCount} 项记录）`
+              : '下载管理'
+        }}
       </NTooltip>
 
       <template v-if="!inShelfView">
@@ -518,6 +562,40 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
   color: var(--accent, #818cf8);
   border-color: var(--accent-border, rgba(129, 140, 248, 0.45));
   background: var(--accent-soft, rgba(129, 140, 248, 0.18));
+}
+
+.download-pill-capsule {
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid var(--accent-border, rgba(99, 102, 241, 0.4));
+  background: var(--accent-soft, rgba(99, 102, 241, 0.16));
+  color: var(--accent, #6366f1);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  backdrop-filter: blur(18px) saturate(160%);
+  -webkit-backdrop-filter: blur(18px) saturate(160%);
+  transition: all 0.18s ease;
+}
+
+.top-nav-shell.is-dark .download-pill-capsule {
+  color: var(--accent, #a5b4fc);
+  background: var(--accent-soft, rgba(99, 102, 241, 0.22));
+}
+
+.download-pill-capsule:hover {
+  transform: translateY(-0.5px);
+  filter: brightness(1.08);
+}
+
+.dl-pill-speed {
+  opacity: 0.9;
+  font-size: 11.5px;
 }
 
 .spin-icon {

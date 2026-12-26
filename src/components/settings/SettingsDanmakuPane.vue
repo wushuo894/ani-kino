@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { NButton, NIcon, NInput, NInputNumber, NSpace, NSwitch, useDialog, useMessage } from 'naive-ui'
+import { NButton, NIcon, NInput, NInputNumber, NSpace, NSwitch, useMessage } from 'naive-ui'
+import { confirmAction } from '../../composables/useConfirmDialog'
 import { AddOutline, ArrowDownOutline, ArrowUpOutline, TrashOutline } from '@vicons/ionicons5'
 import { App, type AppSettings, type DanmakuAPISource, type MediaShelf, type MediaSource } from '../../mygo'
 
@@ -57,7 +58,6 @@ function setShelfDanmakuEnabled(key: string, enabled: boolean) {
 }
 
 const message = useMessage()
-const dialog = useDialog()
 
 const danmakuAreaOptions = [
   { id: 25, label: '1/4 屏' },
@@ -93,18 +93,18 @@ function moveDanmakuSource(index: number, delta: number) {
   list.splice(target, 0, item)
 }
 
-function confirmRemoveDanmakuSource(index: number) {
+async function confirmRemoveDanmakuSource(index: number) {
   const src = props.settings.danmakuApiSources?.[index]
   if (!src) return
-  dialog.warning({
+  const ok = await confirmAction({
     title: '删除弹幕源',
     content: `确定删除在线弹幕源「${src.name || src.url || '未命名'}」？`,
-    positiveText: '删除',
-    negativeText: '取消',
-    onPositiveClick: () => {
-      props.settings.danmakuApiSources?.splice(index, 1)
-    },
+    tone: 'danger',
+    confirmText: '删除',
   })
+  if (ok) {
+    props.settings.danmakuApiSources?.splice(index, 1)
+  }
 }
 
 async function handleTestDanmakuSource(src: DanmakuAPISource) {

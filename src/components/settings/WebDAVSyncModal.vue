@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { NButton, NIcon, NInput, NSpace, NSwitch, useDialog, useMessage } from 'naive-ui'
+import { NButton, NIcon, NInput, NSpace, NSwitch, useMessage } from 'naive-ui'
+import { confirmAction } from '../../composables/useConfirmDialog'
 import {
   CheckmarkCircleOutline,
   CloseOutline,
@@ -29,7 +30,6 @@ const emit = defineEmits<{
 }>()
 
 const message = useMessage()
-const dialog = useDialog()
 
 const loading = ref(false)
 const saving = ref(false)
@@ -248,38 +248,37 @@ async function handlePush() {
   }
 }
 
-function handlePull() {
+async function handlePull() {
   if (busy.value) return
   if (!isConfigured.value) {
     message.warning(isICloud.value ? (icloudStatus.value?.reason || '未检测到可用的 iCloud Drive') : '请先填写 WebDAV 服务地址')
     return
   }
-  dialog.warning({
+  const ok = await confirmAction({
     title: '确认从云端拉取同步？',
     content:
       '拉取会将云端非本地播放源、全局偏好与收藏合并到本机，观看历史与已看标记按更新时间较新者保留；本机的本地目录源及硬件/窗口设置不会被覆盖。',
-    positiveText: '开始拉取',
-    negativeText: '取消',
-    onPositiveClick: async () => {
-      pulling.value = true
-      try {
-        const ok = await persistConfigSilent()
-        if (!ok) return
-        const res = await Backend.pullWebDAVSync()
-        if (res.warnings && res.warnings.length > 0) {
-          message.warning(`${res.summary}（${res.warnings.join('；')}）`, { duration: 7000 })
-        } else {
-          message.success(res.summary)
-        }
-        await loadConfig()
-        emit('synced')
-      } catch (err: any) {
-        message.error(err?.message || '拉取同步失败')
-      } finally {
-        pulling.value = false
-      }
-    },
+    tone: 'warning',
+    confirmText: '开始拉取',
   })
+  if (!ok) return
+  pulling.value = true
+  try {
+    const saved = await persistConfigSilent()
+    if (!saved) return
+    const res = await Backend.pullWebDAVSync()
+    if (res.warnings && res.warnings.length > 0) {
+      message.warning(`${res.summary}（${res.warnings.join('；')}）`, { duration: 7000 })
+    } else {
+      message.success(res.summary)
+    }
+    await loadConfig()
+    emit('synced')
+  } catch (err: any) {
+    message.error(err?.message || '拉取同步失败')
+  } finally {
+    pulling.value = false
+  }
 }
 
 function openSnapshotsModal() {
@@ -313,30 +312,29 @@ async function loadSnapshots() {
   }
 }
 
-function handleRestoreSnapshot(item: WebDAVSnapshotItem) {
+async function handleRestoreSnapshot(item: WebDAVSnapshotItem) {
   if (busy.value) return
-  dialog.warning({
+  const ok = await confirmAction({
     title: '恢复历史快照',
     content: `确定从快照「${item.name}」恢复数据到本机吗？本机本地目录源与硬件/窗口设置将保留。`,
-    positiveText: '确认恢复',
-    negativeText: '取消',
-    onPositiveClick: async () => {
-      restoringName.value = item.name
-      try {
-        const ok = await persistConfigSilent()
-        if (!ok) return
-        const res = await Backend.restoreWebDAVSnapshot(item.name)
-        message.success(res.summary)
-        showSnapshots.value = false
-        await loadConfig()
-        emit('synced')
-      } catch (err: any) {
-        message.error(err?.message || '恢复快照失败')
-      } finally {
-        restoringName.value = ''
-      }
-    },
+    tone: 'warning',
+    confirmText: '确认恢复',
   })
+  if (!ok) return
+  restoringName.value = item.name
+  try {
+    const saved = await persistConfigSilent()
+    if (!saved) return
+    const res = await Backend.restoreWebDAVSnapshot(item.name)
+    message.success(res.summary)
+    showSnapshots.value = false
+    await loadConfig()
+    emit('synced')
+  } catch (err: any) {
+    message.error(err?.message || '恢复快照失败')
+  } finally {
+    restoringName.value = ''
+  }
 }
 </script>
 

@@ -4,6 +4,7 @@ import { useEventListener, watchDebounced } from '@vueuse/core'
 import { createDiscreteApi, dateZhCN, NConfigProvider, NDialogProvider, NMessageProvider, zhCN, type GlobalThemeOverrides } from 'naive-ui'
 import { isMyGo, runtime } from 'mygo-runtime'
 import TopNavBar, { type NavTab, type ShelfSubTab } from './components/layout/TopNavBar.vue'
+import AppConfirmModal from './components/common/AppConfirmModal.vue'
 import HomeView from './views/HomeView.vue'
 import type DetailViewType from './views/DetailView.vue'
 import type SettingsViewType from './views/SettingsView.vue'
@@ -13,6 +14,8 @@ import type SourcesViewType from './views/SourcesView.vue'
 const UpdateModal = defineAsyncComponent(() => import('./components/layout/UpdateModal.vue'))
 const DonateModal = defineAsyncComponent(() => import('./components/layout/DonateModal.vue'))
 const PrivacyUnlockModal = defineAsyncComponent(() => import('./components/common/PrivacyUnlockModal.vue'))
+const DownloadManagerModal = defineAsyncComponent(() => import('./components/layout/DownloadManagerModal.vue'))
+const BatchDownloadModal = defineAsyncComponent(() => import('./components/common/BatchDownloadModal.vue'))
 const DetailView = defineAsyncComponent(() => import('./views/DetailView.vue'))
 const HistoryView = defineAsyncComponent(() => import('./views/HistoryView.vue'))
 const loadPlayerViewChunk = () => import('./views/PlayerView.vue')
@@ -37,6 +40,7 @@ import {
   type AppUpdateStatus,
   type ContinueWatchingItem,
   type DeepLinkAction,
+  type DownloadTask,
   type EpisodeItem,
   type MediaItem,
   type MediaShelf,
@@ -228,6 +232,12 @@ const activeTab = ref<NavTab>('home')
 const settingsOpen = ref(false)
 const activeSourceId = ref('')
 const activeDetail = ref<{ sourceId: string; itemId: string; preview?: MediaItem } | null>(null)
+const quickBatchDownload = ref<{
+  show: boolean
+  sourceId: string
+  itemId: string
+  title: string
+}>({ show: false, sourceId: '', itemId: '', title: '' })
 const activePlayer = ref<{
   sourceId: string
   itemId: string
@@ -542,7 +552,51 @@ const privacyStatus = ref<PrivacyStatus>({
   hiddenSourceCount: 0,
 })
 const privacyUnlockShow = ref(false)
+const downloadModalShow = ref(false)
+const downloadTasks = ref<DownloadTask[]>([])
+const downloadActiveCount = ref(0)
+const downloadTotalSpeed = ref(0)
+let stopDownloadListener: (() => void) | null = null
 let notifyAppInfo: ((msg: string) => void) | null = null
+
+async function refreshDownloadTasks() {
+  try {
+    const list = await Backend.listDownloadTasks()
+    downloadTasks.value = Array.isArray(list) ? list : []
+    downloadActiveCount.value = downloadTasks.value.filter(
+      (t) => t.status === 'downloading' || t.status === 'queued',
+    ).length
+    downloadTotalSpeed.value = downloadTasks.value.reduce(
+      (acc, t) => acc + (t.status === 'downloading' ? t.speedBps || 0 : 0),
+      0,
+    )
+  } catch {
+    downloadTasks.value = []
+    downloadActiveCount.value = 0
+    downloadTotalSpeed.value = 0
+  }
+}
+
+async function handlePlayDownloadedLocal(task: DownloadTask) {
+  if (!task?.savePath) return
+  downloadModalShow.value = false
+  const title =
+    task.mediaType !== 'movie' && task.episodeTitle && task.episodeTitle !== task.title
+      ? `${task.title} · ${task.episodeTitle}`
+      : task.title || '本地已下载视频'
+  await handleDeepLinkAction({
+    rawUrl: task.savePath,
+    action: 'play',
+    source: '',
+    itemId: '',
+    episode: 0,
+    url: task.savePath,
+    title,
+    subUrl: '',
+    startSec: 0,
+    autoplay: true,
+  })
+}
 
 async function refreshPrivacyStatus() {
   try {
@@ -566,7 +620,7 @@ async function applyPrivacyVisibilityChange(status: PrivacyStatus) {
       activeDetail.value = null
     }
   }
-  await Promise.all([refreshItems(true), refreshWatchHistory()])
+  await Promise.all([refreshItems(true), refreshWatchHistory(), refreshDownloadTasks()])
 }
 
 async function handlePrivacyUnlocked(status: PrivacyStatus) {
@@ -856,6 +910,16 @@ function handleOpenDetail(sourceId: string, itemId: string) {
   }
   preloadPlayerView()
   activeDetail.value = { sourceId, itemId, preview: findPreviewItem(itemId) }
+}
+
+function handleOpenBatchDownload(sourceId: string, itemId: string) {
+  const preview = findPreviewItem(itemId)
+  quickBatchDownload.value = {
+    show: true,
+    sourceId,
+    itemId,
+    title: preview?.title || '',
+  }
 }
 
 async function handleOpenShelf(shelf: MediaShelf, forceRefresh = false, silent = false) {
@@ -1449,6 +1513,22 @@ onMounted(async () => {
     appMessage.info(msg)
   }
   void refreshPrivacyStatus()
+  void refreshDownloadTasks()
+  stopDownloadListener = events.downloadProgress.on((ev) => {
+    if (!ev) return
+    downloadActiveCount.value = ev.activeCount || 0
+    downloadTotalSpeed.value = ev.totalSpeed || 0
+    if (ev.task) {
+      const idx = downloadTasks.value.findIndex((t) => t.id === ev.task!.id)
+      if (idx >= 0) {
+        downloadTasks.value[idx] = ev.task
+      } else {
+        downloadTasks.value = [ev.task, ...downloadTasks.value]
+      }
+    } else {
+      void refreshDownloadTasks()
+    }
+  })
   stopWindowFullscreenListener = events.windowFullscreen.on((full) => {
     isNativeFullscreen.value = Boolean(full)
     syncWinMaximizedState()
@@ -1504,6 +1584,10 @@ onBeforeUnmount(() => {
   if (stopWebDAVSyncListener) {
     stopWebDAVSyncListener()
     stopWebDAVSyncListener = null
+  }
+  if (stopDownloadListener) {
+    stopDownloadListener()
+    stopDownloadListener = null
   }
   if (stopWindowFullscreenListener) {
     stopWindowFullscreenListener()
@@ -1574,6 +1658,9 @@ onBeforeUnmount(() => {
             :refreshing="isRefreshing"
             :scan-tasks="scanTasks"
             :privacy-unlocked="privacyStatus.unlocked"
+            :download-active-count="downloadActiveCount"
+            :download-total-speed="downloadTotalSpeed"
+            :download-task-count="downloadTasks.length"
             @select-tab="handleSelectTab"
             @select-source="handleSelectSource"
             @update:shelf-sub-tab="(t) => (shelfSubTab = t)"
@@ -1585,6 +1672,7 @@ onBeforeUnmount(() => {
             @cancel-scan="handleCancelScan"
             @clear-finished-scans="handleClearFinishedScans"
             @lock-privacy="handleLockPrivacy"
+            @open-downloads="downloadModalShow = true"
           />
 
           <main class="app-main">
@@ -1631,6 +1719,7 @@ onBeforeUnmount(() => {
                   shelf-sub-tab="all"
                   :actor-filter="actorFilter"
                   @open-detail="handleOpenDetail"
+                  @open-batch-download="handleOpenBatchDownload"
                   @open-shelf="handleOpenShelf"
                   @quick-play="handleQuickPlay"
                   @add-source="handleOpenAddSource"
@@ -1662,6 +1751,7 @@ onBeforeUnmount(() => {
                 :shelf-id="activeShelf.id"
                 actor-filter=""
                 @open-detail="handleOpenDetail"
+                @open-batch-download="handleOpenBatchDownload"
                 @open-shelf="handleOpenShelf"
                 @quick-play="handleQuickPlay"
                 @add-source="handleOpenAddSource"
@@ -1685,11 +1775,13 @@ onBeforeUnmount(() => {
                 :presets="presets"
                 :default-preset-id="defaultPresetId"
                 :show-original-title="uiPrefs.showOriginalTitle"
+                :download-tasks="downloadTasks"
                 @back="handleGoBack"
                 @favorite-changed="refreshItems"
                 @filter-actor="handleFilterActor"
                 @open-detail="handleOpenDetail"
                 @play-started="handlePlayStarted"
+                @open-downloads="downloadModalShow = true"
               />
             </Transition>
 
@@ -1730,6 +1822,20 @@ onBeforeUnmount(() => {
           :hidden-count="privacyStatus.hiddenSourceCount"
           @unlocked="handlePrivacyUnlocked"
         />
+        <DownloadManagerModal
+          v-model:show="downloadModalShow"
+          :tasks="downloadTasks"
+          @play-local="handlePlayDownloadedLocal"
+          @refresh="refreshDownloadTasks"
+        />
+        <BatchDownloadModal
+          v-model:show="quickBatchDownload.show"
+          :source-id="quickBatchDownload.sourceId"
+          :item-id="quickBatchDownload.itemId"
+          :title="quickBatchDownload.title"
+          :download-tasks="downloadTasks"
+        />
+        <AppConfirmModal />
 
         <!-- 离开设置页未保存确认弹窗（无动画居中毛玻璃风格） -->
         <div

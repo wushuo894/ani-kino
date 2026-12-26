@@ -1,0 +1,761 @@
+package downloader
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/wushuo894/ani-kino/internal/model"
+	"github.com/wushuo894/ani-kino/internal/netproxy"
+	"github.com/wushuo894/ani-kino/internal/source/emby"
+)
+
+// ResolvedTarget 描述下载器开始或恢复下载前实时解析出的远端地址与上下文。
+type ResolvedTarget struct {
+	Source        model.MediaSource
+	StreamURL     string
+	Subtitles     []model.SubtitleTrack
+	CanDownload   bool
+	WithSubtitles bool
+}
+
+// TaskStore 定义下载任务持久化接口（由 internal/store.Store 实现）。
+type TaskStore interface {
+	UpsertDownloadTask(task model.DownloadTask) error
+	ListDownloadTasks() ([]model.DownloadTask, error)
+	GetDownloadTask(id string) (*model.DownloadTask, error)
+	DeleteDownloadTask(id string) error
+	PauseActiveDownloadTasksOnStartup() error
+}
+
+// ResolverFunc 按任务实时解析最新流地址、外挂字幕与服务端下载权限。
+type ResolverFunc func(ctx context.Context, task model.DownloadTask) (ResolvedTarget, error)
+
+// ProgressCallback 在下载进度、速率或状态变化时通知上层广播事件。
+type ProgressCallback func(ev model.DownloadSummaryEvent)
+
+// CompleteCallback 在单个任务完成或失败时触发（可用于桌面系统通知）。
+type CompleteCallback func(task model.DownloadTask)
+
+type runningEntry struct {
+	cancel context.CancelFunc
+	reason string // "pause" | "cancel" | "shutdown"
+}
+
+// Manager 负责管理全部媒体下载任务的并发调度、断点续传、限速、独立 UA 与状态持久化。
+type Manager struct {
+	store      TaskStore
+	resolver   ResolverFunc
+	onProgress ProgressCallback
+	onComplete CompleteCallback
+
+	mu            sync.Mutex
+	tasks         map[string]*model.DownloadTask
+	order         []string // 按入队顺序记录排队任务 ID
+	running       map[string]*runningEntry
+	maxConcurrent int
+	speedLimitBps int64 // 0 表示不限速
+	closed        bool
+}
+
+// NewManager 初始化下载管理器，加载历史持久化任务并将上次未完成的任务自动置为已暂停。
+func NewManager(st TaskStore, resolver ResolverFunc, onProgress ProgressCallback, onComplete CompleteCallback) *Manager {
+	m := &Manager{
+		store:         st,
+		resolver:      resolver,
+		onProgress:    onProgress,
+		onComplete:    onComplete,
+		tasks:         make(map[string]*model.DownloadTask),
+		running:       make(map[string]*runningEntry),
+		maxConcurrent: 2,
+	}
+	if st != nil {
+		_ = st.PauseActiveDownloadTasksOnStartup()
+		if list, err := st.ListDownloadTasks(); err == nil {
+			for i := range list {
+				t := list[i]
+				m.tasks[t.ID] = &t
+			}
+		}
+	}
+	return m
+}
+
+// Configure 动态更新最大并发下载数（1..5）与全局限速（MB/s，0 为不限速）。
+func (m *Manager) Configure(maxConcurrent int, speedLimitMB int) {
+	if maxConcurrent < 1 {
+		maxConcurrent = 1
+	} else if maxConcurrent > 5 {
+		maxConcurrent = 5
+	}
+	if speedLimitMB < 0 {
+		speedLimitMB = 0
+	}
+	m.mu.Lock()
+	m.maxConcurrent = maxConcurrent
+	m.speedLimitBps = int64(speedLimitMB) * 1024 * 1024
+	m.mu.Unlock()
+	m.schedule()
+}
+
+// ActiveCount 返回当前正在下载或排队中的任务数量。
+func (m *Manager) ActiveCount() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cnt := 0
+	for _, t := range m.tasks {
+		if t.Status == model.DownloadStatusDownloading || t.Status == model.DownloadStatusQueued {
+			cnt++
+		}
+	}
+	return cnt
+}
+
+// List 返回全部任务快照（按创建时间倒序）。
+func (m *Manager) List() []model.DownloadTask {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]model.DownloadTask, 0, len(m.tasks))
+	for _, t := range m.tasks {
+		cp := *t
+		out = append(out, cp)
+	}
+	// 按创建时间倒序排列
+	for i := 0; i < len(out); i++ {
+		for j := i + 1; j < len(out); j++ {
+			if out[j].CreatedAt > out[i].CreatedAt {
+				out[i], out[j] = out[j], out[i]
+			}
+		}
+	}
+	return out
+}
+
+// Enqueue 添加一个下载任务并触发调度；若同源同集已有未完成任务则直接唤醒或返回。
+func (m *Manager) Enqueue(task model.DownloadTask) (model.DownloadTask, error) {
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return task, errors.New("下载管理器已关闭")
+	}
+	// 检查是否已有相同 source+item+episode 的进行中/排队/已完成任务
+	for _, existing := range m.tasks {
+		if existing.SourceID == task.SourceID && existing.ItemID == task.ItemID && existing.EpisodeID == task.EpisodeID {
+			if existing.Status == model.DownloadStatusDownloading || existing.Status == model.DownloadStatusQueued {
+				cp := *existing
+				m.mu.Unlock()
+				return cp, nil
+			}
+			if existing.Status == model.DownloadStatusCompleted {
+				if _, err := os.Stat(existing.SavePath); err == nil {
+					cp := *existing
+					m.mu.Unlock()
+					return cp, nil
+				}
+			}
+			// 若处于 paused / failed / cancelled，复用任务 ID 重新入队
+			task.ID = existing.ID
+			task.CreatedAt = existing.CreatedAt
+			break
+		}
+	}
+
+	now := time.Now().UnixMilli()
+	if task.CreatedAt == 0 {
+		task.CreatedAt = now
+	}
+	task.UpdatedAt = now
+	task.Status = model.DownloadStatusQueued
+	task.ErrorMsg = ""
+	task.SpeedBps = 0
+	if task.TempPath == "" {
+		task.TempPath = task.SavePath + ".anikino.part"
+	}
+	// 若已有临时续传文件，恢复其当前已下载字节数
+	if st, err := os.Stat(task.TempPath); err == nil && !st.IsDir() {
+		task.DownloadedBytes = st.Size()
+	}
+
+	cp := task
+	m.tasks[task.ID] = &cp
+	m.enqueueOrderLocked(task.ID)
+	m.persistLocked(&cp)
+	ev := m.buildSummaryLocked(&cp)
+	m.mu.Unlock()
+
+	m.emit(ev)
+	m.schedule()
+	return cp, nil
+}
+
+// Pause 暂停单个下载中或排队中的任务。
+func (m *Manager) Pause(taskID string) error {
+	m.mu.Lock()
+	t, ok := m.tasks[taskID]
+	if !ok {
+		m.mu.Unlock()
+		return errors.New("未找到下载任务")
+	}
+	if entry, running := m.running[taskID]; running {
+		entry.reason = "pause"
+		entry.cancel()
+		m.mu.Unlock()
+		return nil
+	}
+	if t.Status == model.DownloadStatusQueued || t.Status == model.DownloadStatusDownloading {
+		t.Status = model.DownloadStatusPaused
+		t.SpeedBps = 0
+		t.UpdatedAt = time.Now().UnixMilli()
+		m.persistLocked(t)
+		ev := m.buildSummaryLocked(t)
+		m.mu.Unlock()
+		m.emit(ev)
+		return nil
+	}
+	m.mu.Unlock()
+	return nil
+}
+
+// Resume 恢复已暂停或失败的下载任务（自动从 .part 断点续传）。
+func (m *Manager) Resume(taskID string) error {
+	m.mu.Lock()
+	t, ok := m.tasks[taskID]
+	if !ok {
+		m.mu.Unlock()
+		return errors.New("未找到下载任务")
+	}
+	if t.Status == model.DownloadStatusDownloading || t.Status == model.DownloadStatusQueued || t.Status == model.DownloadStatusCompleted {
+		m.mu.Unlock()
+		return nil
+	}
+	t.Status = model.DownloadStatusQueued
+	t.ErrorMsg = ""
+	t.SpeedBps = 0
+	t.UpdatedAt = time.Now().UnixMilli()
+	m.enqueueOrderLocked(taskID)
+	m.persistLocked(t)
+	ev := m.buildSummaryLocked(t)
+	m.mu.Unlock()
+
+	m.emit(ev)
+	m.schedule()
+	return nil
+}
+
+// PauseAll 暂停全部下载中与排队中的任务。
+func (m *Manager) PauseAll() {
+	m.mu.Lock()
+	ids := make([]string, 0)
+	for id, t := range m.tasks {
+		if t.Status == model.DownloadStatusDownloading || t.Status == model.DownloadStatusQueued {
+			ids = append(ids, id)
+		}
+	}
+	m.mu.Unlock()
+	for _, id := range ids {
+		_ = m.Pause(id)
+	}
+}
+
+// ResumeAll 恢复全部已暂停或失败的任务。
+func (m *Manager) ResumeAll() {
+	m.mu.Lock()
+	ids := make([]string, 0)
+	for id, t := range m.tasks {
+		if t.Status == model.DownloadStatusPaused || t.Status == model.DownloadStatusFailed {
+			ids = append(ids, id)
+		}
+	}
+	m.mu.Unlock()
+	for _, id := range ids {
+		_ = m.Resume(id)
+	}
+}
+
+// Delete 删除下载任务记录，同时清理临时 .part 文件；deleteFile=true 时连同已完成的视频文件一并删除。
+func (m *Manager) Delete(taskID string, deleteFile bool) error {
+	m.mu.Lock()
+	t, ok := m.tasks[taskID]
+	if !ok {
+		m.mu.Unlock()
+		return nil
+	}
+	if entry, running := m.running[taskID]; running {
+		entry.reason = "cancel"
+		entry.cancel()
+	}
+	savePath := t.SavePath
+	tempPath := t.TempPath
+	delete(m.tasks, taskID)
+	m.removeOrderLocked(taskID)
+	if m.store != nil {
+		_ = m.store.DeleteDownloadTask(taskID)
+	}
+	ev := m.buildSummaryLocked(nil)
+	m.mu.Unlock()
+
+	if tempPath != "" {
+		_ = os.Remove(tempPath)
+	}
+	if deleteFile && savePath != "" {
+		_ = os.Remove(savePath)
+	}
+	m.emit(ev)
+	m.schedule()
+	return nil
+}
+
+// ClearCompleted 批量清除所有已完成的下载记录（可选同步删除本地视频文件）。
+func (m *Manager) ClearCompleted(deleteFiles bool) {
+	m.mu.Lock()
+	ids := make([]string, 0)
+	for id, t := range m.tasks {
+		if t.Status == model.DownloadStatusCompleted {
+			ids = append(ids, id)
+		}
+	}
+	m.mu.Unlock()
+	for _, id := range ids {
+		_ = m.Delete(id, deleteFiles)
+	}
+}
+
+// Shutdown 优雅停止全部运行中的下载任务并将其状态持久化为 paused。
+func (m *Manager) Shutdown() {
+	m.mu.Lock()
+	m.closed = true
+	for _, entry := range m.running {
+		entry.reason = "shutdown"
+		entry.cancel()
+	}
+	for _, t := range m.tasks {
+		if t.Status == model.DownloadStatusDownloading || t.Status == model.DownloadStatusQueued {
+			t.Status = model.DownloadStatusPaused
+			t.SpeedBps = 0
+			m.persistLocked(t)
+		}
+	}
+	m.mu.Unlock()
+}
+
+func (m *Manager) enqueueOrderLocked(id string) {
+	for _, existing := range m.order {
+		if existing == id {
+			return
+		}
+	}
+	m.order = append(m.order, id)
+}
+
+func (m *Manager) removeOrderLocked(id string) {
+	out := m.order[:0]
+	for _, existing := range m.order {
+		if existing != id {
+			out = append(out, existing)
+		}
+	}
+	m.order = out
+}
+
+func (m *Manager) persistLocked(t *model.DownloadTask) {
+	if m.store != nil && t != nil {
+		_ = m.store.UpsertDownloadTask(*t)
+	}
+}
+
+func (m *Manager) buildSummaryLocked(changed *model.DownloadTask) model.DownloadSummaryEvent {
+	var active int
+	var totalSpeed int64
+	for _, t := range m.tasks {
+		if t.Status == model.DownloadStatusDownloading || t.Status == model.DownloadStatusQueued {
+			active++
+		}
+		if t.Status == model.DownloadStatusDownloading {
+			totalSpeed += t.SpeedBps
+		}
+	}
+	ev := model.DownloadSummaryEvent{
+		ActiveCount: active,
+		TotalSpeed:  totalSpeed,
+	}
+	if changed != nil {
+		cp := *changed
+		ev.Task = &cp
+	}
+	return ev
+}
+
+func (m *Manager) emit(ev model.DownloadSummaryEvent) {
+	if m.onProgress != nil {
+		m.onProgress(ev)
+	}
+}
+
+func (m *Manager) schedule() {
+	for {
+		m.mu.Lock()
+		if m.closed || len(m.running) >= m.maxConcurrent {
+			m.mu.Unlock()
+			return
+		}
+		var nextID string
+		for len(m.order) > 0 {
+			cand := m.order[0]
+			m.order = m.order[1:]
+			t, ok := m.tasks[cand]
+			if !ok || t.Status != model.DownloadStatusQueued {
+				continue
+			}
+			nextID = cand
+			break
+		}
+		if nextID == "" {
+			m.mu.Unlock()
+			return
+		}
+		t := m.tasks[nextID]
+		ctx, cancel := context.WithCancel(context.Background())
+		entry := &runningEntry{cancel: cancel}
+		m.running[nextID] = entry
+		t.Status = model.DownloadStatusDownloading
+		t.ErrorMsg = ""
+		t.SpeedBps = 0
+		t.UpdatedAt = time.Now().UnixMilli()
+		m.persistLocked(t)
+		snap := *t
+		ev := m.buildSummaryLocked(t)
+		m.mu.Unlock()
+
+		m.emit(ev)
+		go m.runTask(ctx, entry, snap)
+	}
+}
+
+func (m *Manager) runTask(ctx context.Context, entry *runningEntry, snap model.DownloadTask) {
+	defer func() {
+		m.mu.Lock()
+		delete(m.running, snap.ID)
+		m.mu.Unlock()
+		m.schedule()
+	}()
+
+	err := m.downloadOne(ctx, snap)
+
+	m.mu.Lock()
+	t, exists := m.tasks[snap.ID]
+	if !exists {
+		m.mu.Unlock()
+		return
+	}
+	t.SpeedBps = 0
+	t.UpdatedAt = time.Now().UnixMilli()
+
+	var notifyTask *model.DownloadTask
+	if err == nil {
+		t.Status = model.DownloadStatusCompleted
+		t.ErrorMsg = ""
+		if t.TotalBytes > 0 {
+			t.DownloadedBytes = t.TotalBytes
+		}
+		cp := *t
+		notifyTask = &cp
+	} else if errors.Is(err, context.Canceled) {
+		switch entry.reason {
+		case "cancel":
+			m.mu.Unlock()
+			return
+		default:
+			t.Status = model.DownloadStatusPaused
+			t.ErrorMsg = ""
+		}
+	} else {
+		t.Status = model.DownloadStatusFailed
+		t.ErrorMsg = err.Error()
+		cp := *t
+		notifyTask = &cp
+	}
+	m.persistLocked(t)
+	ev := m.buildSummaryLocked(t)
+	m.mu.Unlock()
+
+	m.emit(ev)
+	if notifyTask != nil && m.onComplete != nil {
+		m.onComplete(*notifyTask)
+	}
+}
+
+func (m *Manager) downloadOne(ctx context.Context, snap model.DownloadTask) error {
+	if m.resolver == nil {
+		return errors.New("下载解析器未初始化")
+	}
+	target, err := m.resolver(ctx, snap)
+	if err != nil {
+		return err
+	}
+	if !target.CanDownload {
+		return errors.New("服务端未开启允许下载权限")
+	}
+	if strings.TrimSpace(target.StreamURL) == "" {
+		return errors.New("无法解析有效的媒体下载链接")
+	}
+
+	if err := os.MkdirAll(filepath.Dir(snap.SavePath), 0o755); err != nil {
+		return fmt.Errorf("创建下载目录失败：%w", err)
+	}
+
+	tempPath := snap.TempPath
+	if tempPath == "" {
+		tempPath = snap.SavePath + ".anikino.part"
+	}
+
+	var offset int64
+	if st, err := os.Stat(tempPath); err == nil && !st.IsDir() {
+		offset = st.Size()
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.StreamURL, nil)
+	if err != nil {
+		return fmt.Errorf("构造下载请求失败：%w", err)
+	}
+	// 使用独立下载 User-Agent 与客户端标识，便于服务端/反代精细控制下载流量
+	req.Header.Set("User-Agent", model.DownloadUserAgent())
+	if target.Source.Type == model.SourceEmby || target.Source.Type == model.SourceJellyfin {
+		tok := target.Source.Token
+		if tok == "" {
+			tok = target.Source.APIKey
+		}
+		req.Header.Set("X-Emby-Authorization", emby.DownloadAuthHeader(target.Source.Type, tok))
+		if tok != "" {
+			req.Header.Set("X-Emby-Token", tok)
+		}
+	} else if target.Source.Type == model.SourcePlex {
+		req.Header.Set("X-Plex-Product", model.DownloadClientName)
+		req.Header.Set("X-Plex-Version", model.AppVersion)
+	}
+	if offset > 0 {
+		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", offset))
+	}
+
+	// 下载属于长连接流传输，Timeout 设为 0，由 ctx 控制取消与暂停
+	httpClient := netproxy.SharedHTTPClient(target.Source.ProxyURL, target.Source.SkipTLSVerify, 0)
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("下载连接失败：%w", err)
+	}
+	defer resp.Body.Close()
+
+	// 若续传偏移超出服务端文件长度（416），从头重新下载
+	if resp.StatusCode == http.StatusRequestedRangeNotSatisfiable && offset > 0 {
+		_ = resp.Body.Close()
+		_ = os.Remove(tempPath)
+		offset = 0
+		req2, err2 := http.NewRequestWithContext(ctx, http.MethodGet, target.StreamURL, nil)
+		if err2 != nil {
+			return err2
+		}
+		req2.Header = req.Header.Clone()
+		req2.Header.Del("Range")
+		resp, err = httpClient.Do(req2)
+		if err != nil {
+			return fmt.Errorf("重新下载失败：%w", err)
+		}
+		defer resp.Body.Close()
+	}
+
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
+		return fmt.Errorf("下载失败（HTTP %d）", resp.StatusCode)
+	}
+
+	var (
+		fileFlags  = os.O_CREATE | os.O_WRONLY
+		totalBytes = snap.TotalBytes
+	)
+	if resp.StatusCode == http.StatusPartialContent && offset > 0 {
+		fileFlags |= os.O_APPEND
+		if resp.ContentLength > 0 {
+			totalBytes = offset + resp.ContentLength
+		}
+	} else {
+		offset = 0
+		fileFlags |= os.O_TRUNC
+		if resp.ContentLength > 0 {
+			totalBytes = resp.ContentLength
+		}
+	}
+
+	f, err := os.OpenFile(tempPath, fileFlags, 0o644)
+	if err != nil {
+		return fmt.Errorf("打开临时文件失败：%w", err)
+	}
+
+	downloaded := offset
+	m.updateProgress(snap.ID, downloaded, totalBytes, 0, true)
+
+	buf := make([]byte, 128*1024)
+	lastTick := time.Now()
+	lastBytes := downloaded
+	windowStart := time.Now()
+	var windowBytes int64
+
+	for {
+		n, readErr := resp.Body.Read(buf)
+		if n > 0 {
+			if _, wErr := f.Write(buf[:n]); wErr != nil {
+				_ = f.Close()
+				return fmt.Errorf("写入本地文件失败：%w", wErr)
+			}
+			downloaded += int64(n)
+			windowBytes += int64(n)
+
+			// 轻量单任务限速（按当前活跃任务均分全局限速上限）
+			limitBps := m.perTaskSpeedLimitBps()
+			if limitBps > 0 {
+				expected := time.Duration(float64(windowBytes) / float64(limitBps) * float64(time.Second))
+				elapsed := time.Since(windowStart)
+				if expected > elapsed {
+					select {
+					case <-ctx.Done():
+						_ = f.Close()
+						return ctx.Err()
+					case <-time.After(expected - elapsed):
+					}
+				}
+				if time.Since(windowStart) >= time.Second {
+					windowStart = time.Now()
+					windowBytes = 0
+				}
+			}
+
+			now := time.Now()
+			if dt := now.Sub(lastTick); dt >= 350*time.Millisecond {
+				speed := int64(float64(downloaded-lastBytes) / dt.Seconds())
+				lastTick = now
+				lastBytes = downloaded
+				m.updateProgress(snap.ID, downloaded, totalBytes, speed, false)
+			}
+		}
+		if readErr != nil {
+			if errors.Is(readErr, io.EOF) {
+				break
+			}
+			_ = f.Close()
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return fmt.Errorf("读取视频流中断：%w", readErr)
+		}
+	}
+
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("保存文件失败：%w", err)
+	}
+
+	// 原子重命名落盘（Windows 下若目标已存在需先移除）
+	_ = os.Remove(snap.SavePath)
+	if err := os.Rename(tempPath, snap.SavePath); err != nil {
+		return fmt.Errorf("移动成品文件失败：%w", err)
+	}
+
+	if totalBytes <= 0 {
+		totalBytes = downloaded
+	}
+	m.updateProgress(snap.ID, downloaded, totalBytes, 0, true)
+
+	// 可选同步下载匹配的外挂字幕至同目录同名文件
+	if target.WithSubtitles && len(target.Subtitles) > 0 {
+		m.downloadSubtitles(ctx, httpClient, target.Source, snap.SavePath, target.Subtitles)
+	}
+	return nil
+}
+
+func (m *Manager) perTaskSpeedLimitBps() int64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.speedLimitBps <= 0 {
+		return 0
+	}
+	active := len(m.running)
+	if active < 1 {
+		active = 1
+	}
+	return m.speedLimitBps / int64(active)
+}
+
+func (m *Manager) updateProgress(taskID string, downloaded, total, speed int64, persist bool) {
+	m.mu.Lock()
+	t, ok := m.tasks[taskID]
+	if !ok {
+		m.mu.Unlock()
+		return
+	}
+	t.DownloadedBytes = downloaded
+	if total > 0 {
+		t.TotalBytes = total
+	}
+	t.SpeedBps = speed
+	t.UpdatedAt = time.Now().UnixMilli()
+	if persist {
+		m.persistLocked(t)
+	}
+	ev := m.buildSummaryLocked(t)
+	m.mu.Unlock()
+	m.emit(ev)
+}
+
+func (m *Manager) downloadSubtitles(ctx context.Context, httpClient *http.Client, src model.MediaSource, videoSavePath string, subs []model.SubtitleTrack) {
+	baseNoExt := strings.TrimSuffix(videoSavePath, filepath.Ext(videoSavePath))
+	used := make(map[string]int)
+	for _, sub := range subs {
+		if strings.TrimSpace(sub.URL) == "" {
+			continue
+		}
+		ext := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(sub.Format)), ".")
+		if ext == "" || len(ext) > 6 {
+			ext = "srt"
+		}
+		lang := SanitizeSegment(sub.Language)
+		if lang == "" {
+			lang = "sub"
+		}
+		key := lang + "." + ext
+		used[key]++
+		suffix := "." + lang + "." + ext
+		if used[key] > 1 {
+			suffix = fmt.Sprintf(".%s.%d.%s", lang, used[key], ext)
+		}
+		dst := baseNoExt + suffix
+
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, sub.URL, nil)
+		if err != nil {
+			continue
+		}
+		req.Header.Set("User-Agent", model.DownloadUserAgent())
+		if src.Type == model.SourceEmby || src.Type == model.SourceJellyfin {
+			tok := src.Token
+			if tok == "" {
+				tok = src.APIKey
+			}
+			if tok != "" {
+				req.Header.Set("X-Emby-Token", tok)
+			}
+		}
+		resp, err := httpClient.Do(req)
+		if err != nil {
+			continue
+		}
+		if resp.StatusCode == http.StatusOK {
+			if out, err := os.Create(dst); err == nil {
+				_, _ = io.Copy(out, io.LimitReader(resp.Body, 20*1024*1024))
+				_ = out.Close()
+			}
+		}
+		_ = resp.Body.Close()
+	}
+}

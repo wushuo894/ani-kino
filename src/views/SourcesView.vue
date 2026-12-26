@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { NButton, NIcon, useDialog, useMessage } from 'naive-ui'
+import { NButton, NIcon, useMessage } from 'naive-ui'
 import {
   AddOutline,
   ArrowForwardOutline,
@@ -14,6 +14,7 @@ import {
   TrashOutline,
 } from '@vicons/ionicons5'
 import { App, events, type MediaSource, type PrivacyStatus, type ScanProgress } from '../mygo'
+import { confirmAction } from '../composables/useConfirmDialog'
 import DeleteMetadataModal from '../components/common/DeleteMetadataModal.vue'
 import SourceEditorModal from '../components/sources/SourceEditorModal.vue'
 import SourceTypeIcon from '../components/common/SourceTypeIcon.vue'
@@ -32,7 +33,6 @@ const emit = defineEmits<{
 }>()
 
 const message = useMessage()
-const dialog = useDialog()
 
 // 清除本地播放源元数据弹窗状态
 const delMetaShow = ref(false)
@@ -121,7 +121,7 @@ function openEdit(src: MediaSource) {
   showModal.value = true
 }
 
-function handleSourceSaved(saved: MediaSource, isCreate: boolean) {
+async function handleSourceSaved(saved: MediaSource, isCreate: boolean) {
   emit('updated')
   if (
     isCreate &&
@@ -129,26 +129,29 @@ function handleSourceSaved(saved: MediaSource, isCreate: boolean) {
     saved.scrapeEnabled !== false &&
     (saved.localPaths?.length ?? 0) > 0
   ) {
-    dialog.info({
+    const ok = await confirmAction({
       title: '立即开始扫描与刮削？',
       content: `播放源「${saved.name}」已添加并开启自动刮削，是否立即扫描目录并拉取 TMDB 元数据？`,
-      positiveText: '立即开始',
-      negativeText: '稍后再说',
-      onPositiveClick: () => {
-        void triggerScan(saved.id)
-      },
+      tone: 'info',
+      confirmText: '立即开始',
+      cancelText: '稍后再说',
     })
+    if (ok) {
+      void triggerScan(saved.id)
+    }
   }
 }
 
-function confirmDelete(src: MediaSource) {
-  dialog.warning({
+async function confirmDelete(src: MediaSource) {
+  const ok = await confirmAction({
     title: '删除播放源',
     content: `确定删除播放源「${src.name}」？本地刮削索引与登录凭据将被一并移除。`,
-    positiveText: '删除',
-    negativeText: '取消',
-    onPositiveClick: () => handleDelete(src.id),
+    tone: 'danger',
+    confirmText: '删除',
   })
+  if (ok) {
+    await handleDelete(src.id)
+  }
 }
 
 async function handleDelete(id: string) {
