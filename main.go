@@ -76,6 +76,60 @@ func main() {
 	})
 
 	mygo.App.WhenReady(func() {
+		// macOS 自定义精简原生菜单栏，移除默认「显示」菜单中的浏览器重载、开发者工具与页面缩放项，并新增「文件 → 打开视频文件…」
+		if runtime.GOOS == "darwin" {
+			mygo.App.SetMenu(mygo.NewMenu([]*mygo.MenuItem{
+				{Role: mygo.RoleAppMenu},
+				{
+					Label: "文件",
+					Submenu: []*mygo.MenuItem{
+						{
+							ID:          "open-video-file",
+							Label:       "打开视频文件...",
+							Accelerator: "CmdOrCtrl+O",
+							Click: func(_ *mygo.MenuItem, win *mygo.Window) {
+								go func() {
+									parent := win
+									if parent == nil {
+										parent = window
+									}
+									entries, openErr := mygo.Dialog.Open(mygo.OpenDialogOptions{
+										Parent:      parent,
+										Title:       "选择要播放的视频文件",
+										ButtonLabel: "播放",
+										Filters: []mygo.FileFilter{
+											{
+												Name:       "视频文件",
+												Extensions: []string{"mkv", "mp4", "webm", "mov", "avi", "ts", "m2ts", "flv", "m4v", "strm"},
+											},
+										},
+									})
+									if openErr != nil || len(entries) == 0 {
+										return
+									}
+									if window != nil {
+										window.Show()
+										window.Focus()
+									}
+									svc.HandleOpenFiles(entries)
+								}()
+							},
+						},
+						mygo.Separator(),
+						{Role: mygo.RoleClose},
+					},
+				},
+				{Role: mygo.RoleEditMenu},
+				{
+					Label: "显示",
+					Submenu: []*mygo.MenuItem{
+						{Role: mygo.RoleToggleFullScreen},
+					},
+				},
+				{Role: mygo.RoleWindowMenu},
+			}))
+		}
+
 		winW, winH := 1280, 820
 		winX, winY := -1, -1
 		if cfg, err := svc.GetSettings(); err == nil && cfg.RememberWindowBounds {
