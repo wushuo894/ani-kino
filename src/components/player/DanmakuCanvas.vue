@@ -77,10 +77,12 @@ function getLayoutMetrics() {
   const fontSize = getEffectiveFontSize()
   const lineHeight = Math.round(fontSize * 1.28)
   const topPadding = Math.max(16, Math.round(cssHeight * 0.03))
-  const bottomSafe = Math.max(48, Math.round(cssHeight * 0.1))
+  const bottomSafe = Math.max(48, Math.round(cssHeight * 0.08))
   const areaPct = Math.max(25, Math.min(100, props.payload?.areaPct || 50))
-  const usableH = Math.max(lineHeight * 3, Math.floor((cssHeight - topPadding - bottomSafe) * (areaPct / 100)))
-  const maxScrollTracks = Math.max(3, Math.min(18, Math.floor(usableH / lineHeight)))
+  // 按真实屏幕高度比例计算下边界，仅在接近底部时避让字幕安全区，避免 25%/50%/75% 缩水或 100% 被硬截断
+  const areaBottom = Math.min(cssHeight - bottomSafe, Math.round(cssHeight * (areaPct / 100)))
+  const usableH = Math.max(lineHeight * 2, areaBottom - topPadding)
+  const maxScrollTracks = Math.max(2, Math.min(36, Math.floor(usableH / lineHeight)))
   return { fontSize, lineHeight, topPadding, bottomSafe, maxScrollTracks }
 }
 

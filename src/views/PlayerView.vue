@@ -146,6 +146,13 @@ const danmakuApplyingKey = ref('')
 const danmakuResults = ref<DanmakuSearchEpisode[]>([])
 const danmakuPayload = shallowRef<PlayerDanmakuPayload | null>(null)
 const danmakuHeatmapEnabled = ref(false)
+const danmakuAreaPct = ref(50)
+const danmakuAreaOptions = [
+  { id: 25, label: '1/4 屏' },
+  { id: 50, label: '半屏' },
+  { id: 75, label: '3/4 屏' },
+  { id: 100, label: '全屏' },
+]
 let loadedDanmakuVersion = 0
 let fetchingDanmakuVersion = 0
 let danmakuPayloadFetchSeq = 0
@@ -166,6 +173,9 @@ async function refreshDanmakuPayload(expectedVersion?: number) {
     const payload = await Backend.playerGetDanmakuPayload()
     if (seq !== danmakuPayloadFetchSeq) return
     danmakuPayload.value = payload ? markRaw(payload) : null
+    if (payload?.areaPct) {
+      danmakuAreaPct.value = payload.areaPct
+    }
     loadedDanmakuVersion = payload.version || targetVer || loadedDanmakuVersion
   } catch {
     // 拉取失败不更新 loadedDanmakuVersion，下次 500ms 轮询会自动重试
@@ -1337,6 +1347,21 @@ async function handleToggleDanmakuHeatmap(val: boolean) {
   }
 }
 
+async function handleSelectDanmakuArea(pct: number) {
+  danmakuAreaPct.value = pct
+  if (danmakuPayload.value) {
+    danmakuPayload.value = markRaw({ ...danmakuPayload.value, areaPct: pct })
+  }
+  try {
+    const cfg = await Backend.getSettings()
+    if (cfg) {
+      await Backend.saveSettings({ ...cfg, danmakuAreaPct: pct })
+    }
+  } catch {
+    // 忽略持久化失败，不影响当前播放会话即时生效
+  }
+}
+
 useEventListener(window, 'keydown', handleKeydown)
 useEventListener(window, 'keyup', handleKeyup)
 useIntervalFn(pollState, 500)
@@ -1349,6 +1374,7 @@ onMounted(() => {
       autoSkipIntro.value = Boolean(cfg.autoSkipIntro)
       autoSkipCredits.value = Boolean(cfg.autoSkipCredits)
       danmakuHeatmapEnabled.value = Boolean(cfg.danmakuHeatmap)
+      danmakuAreaPct.value = cfg.danmakuAreaPct || 50
       if (cfg.keybindings && Object.keys(cfg.keybindings).length > 0) {
         keybindings.value = { ...DEFAULT_KEYBINDINGS, ...cfg.keybindings }
       }
@@ -2141,6 +2167,22 @@ onBeforeUnmount(() => {
                   <button type="button" class="qp-mini-btn" @click="handleDanmakuOffsetChange(-0.5)">-0.5s</button>
                   <button type="button" class="qp-mini-btn" @click="handleDanmakuOffsetChange(0)">归零</button>
                   <button type="button" class="qp-mini-btn" @click="handleDanmakuOffsetChange(0.5)">+0.5s</button>
+                </div>
+              </div>
+
+              <div class="qp-row col">
+                <span class="qp-label">显示区域</span>
+                <div class="qp-segment">
+                  <button
+                    v-for="opt in danmakuAreaOptions"
+                    :key="opt.id"
+                    type="button"
+                    class="qp-seg-btn"
+                    :class="{ active: danmakuAreaPct === opt.id }"
+                    @click="handleSelectDanmakuArea(opt.id)"
+                  >
+                    {{ opt.label }}
+                  </button>
                 </div>
               </div>
 

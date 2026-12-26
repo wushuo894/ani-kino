@@ -74,6 +74,12 @@ func (a *App) SaveSettings(cfg model.AppSettings) error {
 		a.stream.EnforceCacheLimitAsync()
 	}
 	a.syncTray(cfg.EnableTray)
+	// 若当前正在播放且已加载弹幕，递增版本号让前端 Canvas 即时热更新弹幕区域/字号/透明度/速度/屏蔽规则
+	a.dmMu.Lock()
+	if len(a.curDmComments) > 0 {
+		a.curDmVersion++
+	}
+	a.dmMu.Unlock()
 	a.scheduleAutoWebDAVPush("save-settings")
 	return nil
 }
