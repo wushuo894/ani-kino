@@ -1,6 +1,7 @@
 package local
 
 import (
+	"context"
 	"crypto/sha1"
 	"encoding/hex"
 	"encoding/xml"
@@ -107,6 +108,14 @@ func ScanDirs(sourceID string, rootDirs []string, onProgress func(scanned, items
 
 // ScanDirsWithOptions 扫描本地播放源配置的所有根目录；当 IncludeUnscraped=true 时支持透明穿透任意多层分组目录（如 A/阿凡达、2021/阿凡达）并识别无 NFO 作品供在线刮削。
 func ScanDirsWithOptions(sourceID string, rootDirs []string, opts ScanOptions, onProgress func(scanned, items, episodes int, msg string)) (*ScanResult, error) {
+	return ScanDirsWithContext(context.Background(), sourceID, rootDirs, opts, onProgress)
+}
+
+// ScanDirsWithContext 支持中止目录扫描，取消时不返回可用于清理旧索引的部分结果。
+func ScanDirsWithContext(ctx context.Context, sourceID string, rootDirs []string, opts ScanOptions, onProgress func(scanned, items, episodes int, msg string)) (*ScanResult, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	res := &ScanResult{
 		Items:       make([]model.MediaItem, 0),
 		Episodes:    make(map[string][]model.EpisodeItem),
@@ -119,6 +128,9 @@ func ScanDirsWithOptions(sourceID string, rootDirs []string, opts ScanOptions, o
 
 	// 先校验所有配置的根目录：NAS 断开、移动硬盘拔出或无读取权限时中止扫描，避免清空已有媒体库索引
 	for _, root := range rootDirs {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		root = strings.TrimSpace(root)
 		if root == "" {
 			continue
@@ -149,6 +161,9 @@ func ScanDirsWithOptions(sourceID string, rootDirs []string, opts ScanOptions, o
 	// 任一目录读取失败都不能用部分结果替换完整索引。
 	for _, root := range validRoots {
 		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			if walkErr != nil {
 				return walkErr
 			}
@@ -170,7 +185,7 @@ func ScanDirsWithOptions(sourceID string, rootDirs []string, opts ScanOptions, o
 			}
 			if hasSeries && !visitedMediaDirs[path] {
 				visitedMediaDirs[path] = true
-				item, eps, err := parseSeriesDir(sourceID, path, tvNFOPath)
+				item, eps, err := parseSeriesDir(ctx, sourceID, path, tvNFOPath)
 				if err != nil {
 					return err
 				}
@@ -193,7 +208,7 @@ func ScanDirsWithOptions(sourceID string, rootDirs []string, opts ScanOptions, o
 
 			// 2. 识别电影 / 剧场版目录（包含 movie.nfo 或与视频同名的 .nfo）
 			if !visitedMediaDirs[path] {
-				item, eps, err := parseMovieDir(sourceID, path)
+				item, eps, err := parseMovieDir(ctx, sourceID, path)
 				if err != nil {
 					return err
 				}
@@ -220,7 +235,7 @@ func ScanDirsWithOptions(sourceID string, rootDirs []string, opts ScanOptions, o
 
 			// 3. 当开启在线刮削时，对无 NFO 目录执行容器透明穿透与电影/剧集边界识别
 			if opts.IncludeUnscraped && !visitedMediaDirs[path] {
-				unItems, unEps, unHints, skipDir, err := parseUnscrapedDir(sourceID, path)
+				unItems, unEps, unHints, skipDir, err := parseUnscrapedDir(ctx, sourceID, path)
 				if err != nil {
 					return err
 				}
@@ -229,6 +244,9 @@ func ScanDirsWithOptions(sourceID string, rootDirs []string, opts ScanOptions, o
 						visitedMediaDirs[path] = true
 					}
 					for _, it := range unItems {
+						if err := ctx.Err(); err != nil {
+							return err
+						}
 						eps := unEps[it.ID]
 						res.Items = append(res.Items, it)
 						res.Episodes[it.ID] = eps
@@ -255,6 +273,9 @@ func ScanDirsWithOptions(sourceID string, rootDirs []string, opts ScanOptions, o
 		}
 	}
 
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	return res, nil
 }
 
@@ -271,7 +292,7 @@ func metadataExists(path string) (bool, error) {
 }
 
 // parseSeriesDir 收集剧集，遍历失败时丢弃本次不完整结果。
-func parseSeriesDir(sourceID, dirPath, nfoPath string) (*model.MediaItem, []model.EpisodeItem, error) {
+func parseSeriesDir(ctx context.Context, sourceID, dirPath, nfoPath string) (*model.MediaItem, []model.EpisodeItem, error) {
 	var meta tvshowNFO
 	if err := readXMLFile(nfoPath, &meta); err != nil {
 		return nil, nil, fmt.Errorf("无法解析 %s：%w", nfoPath, err)
@@ -314,6 +335,9 @@ func parseSeriesDir(sourceID, dirPath, nfoPath string) (*model.MediaItem, []mode
 	seasonTitles := map[int]string{}
 	eps := make([]model.EpisodeItem, 0)
 	walkErr := filepath.WalkDir(dirPath, func(p string, d fs.DirEntry, err error) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if err != nil {
 			return err
 		}
@@ -368,7 +392,7 @@ func parseSeriesDir(sourceID, dirPath, nfoPath string) (*model.MediaItem, []mode
 }
 
 // parseMovieDir 区分未刮削目录和读盘失败，后者须中止本次扫描。
-func parseMovieDir(sourceID, dirPath string) (*model.MediaItem, []model.EpisodeItem, error) {
+func parseMovieDir(ctx context.Context, sourceID, dirPath string) (*model.MediaItem, []model.EpisodeItem, error) {
 	entries, err := os.ReadDir(dirPath)
 	if err != nil {
 		return nil, nil, err
@@ -376,6 +400,9 @@ func parseMovieDir(sourceID, dirPath string) (*model.MediaItem, []model.EpisodeI
 
 	videos := make([]os.DirEntry, 0)
 	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
 		if entry.IsDir() {
 			continue
 		}
@@ -459,6 +486,9 @@ func parseMovieDir(sourceID, dirPath string) (*model.MediaItem, []model.EpisodeI
 
 	eps := make([]model.EpisodeItem, 0, len(videos))
 	for idx, v := range videos {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
 		info, statErr := v.Info()
 		if statErr != nil {
 			return nil, nil, statErr

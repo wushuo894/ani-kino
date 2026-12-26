@@ -1,6 +1,7 @@
 package local
 
 import (
+	"context"
 	"fmt"
 	"io/fs"
 	"os"
@@ -405,7 +406,7 @@ func computeItemFingerprint(eps []model.EpisodeItem) string {
 // - 直接含带集数标记的视频 → 剧集；
 // - 直接含 1 个视频或同片多版本视频 → 电影（若目录本身是分组名如 A/2021，则以视频文件名作片名）；
 // - 直接平铺多部不同电影文件（如 2021/阿凡达.mkv、2021/沙丘.mkv）→ 拆分为多部独立电影。
-func parseUnscrapedDir(sourceID, dirPath string) (
+func parseUnscrapedDir(ctx context.Context, sourceID, dirPath string) (
 	items []model.MediaItem,
 	epMap map[string][]model.EpisodeItem,
 	hints map[string]ScrapeHint,
@@ -420,6 +421,9 @@ func parseUnscrapedDir(sourceID, dirPath string) (
 	var seasonSubDirs []string
 	var directVideos []fs.DirEntry
 	for _, e := range entries {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, nil, false, err
+		}
 		name := e.Name()
 		if strings.HasPrefix(name, ".") || name == "@eaDir" || name == "#recycle" {
 			continue
@@ -451,6 +455,9 @@ func parseUnscrapedDir(sourceID, dirPath string) (
 		eps := make([]model.EpisodeItem, 0)
 		var latestMod int64
 		walkErr := filepath.WalkDir(dirPath, func(p string, d fs.DirEntry, wErr error) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			if wErr != nil {
 				return wErr
 			}
@@ -518,6 +525,9 @@ func parseUnscrapedDir(sourceID, dirPath string) (
 	videoNames := make([]string, 0, len(directVideos))
 	seasonEpHits := 0
 	for _, v := range directVideos {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, nil, false, err
+		}
 		videoNames = append(videoNames, v.Name())
 		stem := strings.TrimSuffix(v.Name(), filepath.Ext(v.Name()))
 		if ParseMediaName(stem).HasSeasonEp {
@@ -533,6 +543,9 @@ func parseUnscrapedDir(sourceID, dirPath string) (
 		eps := make([]model.EpisodeItem, 0, len(directVideos))
 		var latestMod int64
 		for _, v := range directVideos {
+			if err := ctx.Err(); err != nil {
+				return nil, nil, nil, false, err
+			}
 			info, iErr := v.Info()
 			if iErr != nil {
 				return nil, nil, nil, false, iErr
@@ -613,6 +626,9 @@ func parseUnscrapedDir(sourceID, dirPath string) (
 		eps := make([]model.EpisodeItem, 0, len(directVideos))
 		var latestMod int64
 		for _, v := range directVideos {
+			if err := ctx.Err(); err != nil {
+				return nil, nil, nil, false, err
+			}
 			info, iErr := v.Info()
 			if iErr != nil {
 				return nil, nil, nil, false, iErr
@@ -674,6 +690,9 @@ func parseUnscrapedDir(sourceID, dirPath string) (
 
 	// 情况 D：目录内直接平铺了多部不同电影文件（如 2021/阿凡达.mkv、2021/沙丘.mkv）→ 逐文件拆分为独立电影
 	for _, v := range directVideos {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, nil, false, err
+		}
 		info, iErr := v.Info()
 		if iErr != nil {
 			return nil, nil, nil, false, iErr

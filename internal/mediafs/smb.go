@@ -432,21 +432,16 @@ func (s *SMBFS) OpenSeekable(ctx context.Context, p string) (io.ReadSeekCloser, 
 	return &smbStreamFile{file: f}, info.Name(), info.ModTime(), nil
 }
 
+// smbStreamFile 仅持有本次请求打开的文件，共享挂载、会话和连接由 SMBFS 统一释放。
 type smbStreamFile struct {
-	file    *smb2.File
-	share   *smb2.Share
-	session *smb2.Session
-	conn    net.Conn
+	file *smb2.File
 }
 
 func (f *smbStreamFile) Read(p []byte) (int, error)               { return f.file.Read(p) }
 func (f *smbStreamFile) Seek(off int64, whence int) (int64, error) { return f.file.Seek(off, whence) }
-func (f *smbStreamFile) Close() error {
-	_ = f.file.Close()
-	_ = f.share.Umount()
-	_ = f.session.Logoff()
-	return f.conn.Close()
-}
+
+// Close 结束一次 Range 请求，不影响使用同一会话的其他文件流。
+func (f *smbStreamFile) Close() error { return f.file.Close() }
 
 func (s *SMBFS) WriteFile(ctx context.Context, p string, data []byte) error {
 	shareName, inner := s.splitSharePath(p)

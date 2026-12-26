@@ -704,10 +704,14 @@ func (s *Store) UpsertLocalItemWithEpisodes(sourceID string, item model.MediaIte
 
 // UpsertLocalItemsBatch 在单个 SQLite 事务内批量增量更新多部作品与分集，大幅降低扫描/刮削写放大。
 func (s *Store) UpsertLocalItemsBatch(sourceID string, batch []LocalItemWithEpisodes) error {
+	return s.UpsertLocalItemsBatchContext(context.Background(), sourceID, batch)
+}
+
+// UpsertLocalItemsBatchContext 让取消信号中止等待写锁及尚未提交的扫描批次。
+func (s *Store) UpsertLocalItemsBatchContext(ctx context.Context, sourceID string, batch []LocalItemWithEpisodes) error {
 	if len(batch) == 0 {
 		return nil
 	}
-	ctx := context.Background()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -724,7 +728,21 @@ func (s *Store) UpsertLocalItemsBatch(sourceID string, batch []LocalItemWithEpis
 
 // PruneLocalItemsNotIn 删除指定源中已不存在于 keepIDs 集合的旧作品（外键级联清理对应分集），避免全表删插重建。
 func (s *Store) PruneLocalItemsNotIn(sourceID string, keepIDs map[string]struct{}) error {
-	ctx := context.Background()
+	return s.PruneLocalItemsNotInContext(context.Background(), sourceID, keepIDs)
+}
+
+// PruneLocalItemsNotInContext 仅清理完整扫描确认过期的条目，拒绝用空结果覆盖已有索引。
+func (s *Store) PruneLocalItemsNotInContext(ctx context.Context, sourceID string, keepIDs map[string]struct{}) error {
+	if len(keepIDs) == 0 {
+		has, err := s.rq.HasLocalItemsForSource(ctx, sourceID)
+		if err != nil {
+			return err
+		}
+		if has != 0 {
+			return errors.New("未扫描到作品，已保留原索引，请检查挂载状态和 NFO 文件")
+		}
+		return nil
+	}
 	rows, err := s.readDB.QueryContext(ctx, `SELECT id FROM local_items WHERE source_id = ?`, sourceID)
 	if err != nil {
 		return err
@@ -738,7 +756,13 @@ func (s *Store) PruneLocalItemsNotIn(sourceID string, keepIDs map[string]struct{
 			}
 		}
 	}
-	_ = rows.Close()
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
 	if len(toDelete) == 0 {
 		return nil
 	}

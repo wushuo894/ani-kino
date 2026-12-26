@@ -1,6 +1,10 @@
 package local
 
 import (
+	"context"
+	"errors"
+	"github.com/wushuo894/ani-kino/internal/model"
+
 	"os"
 	"path/filepath"
 	"testing"
@@ -163,5 +167,28 @@ func TestScanDirs_FansubEpisodesWithTVShowNFO(t *testing.T) {
 			t.Fatalf("ep[%d] = S%02dE%02.0f (%s), want S%02dE%02d",
 				i, eps[i].Season, eps[i].Episode, eps[i].FileName, w[0], w[1])
 		}
+	}
+}
+
+// TestScanDirsCancel 在发现第一部作品后立即取消，不能继续分发后续作品或返回部分索引。
+func TestScanDirsCancel(t *testing.T) {
+	root := t.TempDir()
+	for _, name := range []string{"a", "b"} {
+		dir := filepath.Join(root, name)
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		for file, body := range map[string]string{"movie.nfo": "<movie><title>demo</title></movie>", "movie.mkv": "video"} {
+			if err := os.WriteFile(filepath.Join(dir, file), []byte(body), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	count := 0
+	result, err := ScanDirsWithContext(ctx, "s", []string{root}, ScanOptions{OnItemDiscovered: func(model.MediaItem, []model.EpisodeItem) { count++; cancel() }}, nil)
+	if !errors.Is(err, context.Canceled) || result != nil || count != 1 {
+		t.Fatalf("取消后回调次数=%d，结果=%v，错误=%v", count, result, err)
 	}
 }

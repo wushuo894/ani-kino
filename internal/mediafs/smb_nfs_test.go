@@ -1,6 +1,8 @@
 package mediafs
 
 import (
+	"github.com/hirochachacha/go-smb2"
+
 	"testing"
 
 	"github.com/wushuo894/ani-kino/internal/model"
@@ -45,5 +47,13 @@ func TestParseSMBAndNFSAddresses(t *testing.T) {
 	sh, inner := smbFS.splitSharePath("smb://s1/Media/Anime/01.mkv")
 	if sh != "Media" || inner != "Anime/01.mkv" {
 		t.Fatalf("splitSharePath 异常: share=%q inner=%q", sh, inner)
+	}
+}
+
+// TestSMBStreamCloseOnlyFile 无独立会话时只返回底层文件的关闭错误，不触碰共享连接。
+func TestSMBStreamCloseOnlyFile(t *testing.T) {
+	stream := &smbStreamFile{file: &smb2.File{}}
+	if err := stream.Close(); err == nil {
+		t.Fatal("无效句柄的关闭错误未返回")
 	}
 }

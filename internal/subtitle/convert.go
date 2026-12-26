@@ -15,6 +15,9 @@ import (
 	"github.com/siongui/gojianfan"
 )
 
+// 限制远程字幕下载大小，避免超大响应占用过多内存。
+const maxRemoteSubtitleBytes = 10 << 20
+
 // ConvertFileToSimplified 读取本地或 HTTP(S) 外挂字幕（.ass/.ssa/.srt/.vtt），将繁体中文转换为简体中文并写入缓存目录。
 func ConvertFileToSimplified(srcPathOrURL, cacheDir string) (string, error) {
 	src := strings.TrimSpace(srcPathOrURL)
@@ -37,7 +40,11 @@ func ConvertFileToSimplified(srcPathOrURL, cacheDir string) (string, error) {
 		if resp.StatusCode >= 400 {
 			return "", fmt.Errorf("下载外挂字幕失败（HTTP %d）", resp.StatusCode)
 		}
-		raw, err = io.ReadAll(io.LimitReader(resp.Body, 10<<20))
+		// 多读一个字节区分恰好达到上限和被截断的响应，禁止挂载不完整字幕。
+		raw, err = io.ReadAll(io.LimitReader(resp.Body, maxRemoteSubtitleBytes+1))
+		if len(raw) > maxRemoteSubtitleBytes {
+			return "", fmt.Errorf("远程字幕超过 %d MiB，已停止转换，请下载到本地后再转换", maxRemoteSubtitleBytes>>20)
+		}
 		ext = filepath.Ext(strings.Split(src, "?")[0])
 	} else {
 		raw, err = os.ReadFile(src)

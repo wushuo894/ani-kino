@@ -1,6 +1,9 @@
 package subtitle
 
 import (
+	"net/http"
+	"net/http/httptest"
+
 	"os"
 	"path/filepath"
 	"strings"
@@ -28,5 +31,32 @@ func TestTraditionalToSimplified(t *testing.T) {
 	}
 	if !strings.Contains(string(raw), "欢迎来到这里") {
 		t.Fatalf("unexpected converted file content: %q", string(raw))
+	}
+}
+
+// TestRemoteSubtitleSizeLimit 验证恰好达到上限时完整转换，多一个字节时拒绝生成残缺缓存。
+func TestRemoteSubtitleSizeLimit(t *testing.T) {
+	raw := strings.Repeat("a", maxRemoteSubtitleBytes) + "Z"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/exact.srt" {
+			w.Write([]byte(raw[:maxRemoteSubtitleBytes]))
+			return
+		}
+		w.Write([]byte(raw))
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	if path, err := ConvertFileToSimplified(srv.URL+"/large.srt", dir); err == nil || path != "" {
+		t.Fatalf("超限字幕未拒绝 %q %v", path, err)
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+		t.Fatal("超限字幕留下了缓存文件")
+	}
+	path, err := ConvertFileToSimplified(srv.URL+"/exact.srt", dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st, err := os.Stat(path); err != nil || st.Size() != maxRemoteSubtitleBytes {
+		t.Fatalf("边界字幕不完整 %v", err)
 	}
 }

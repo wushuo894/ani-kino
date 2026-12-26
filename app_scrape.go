@@ -627,13 +627,14 @@ func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptio
 		// 微批落库缓冲：扫描/刮削途中按条数（maxBatch）或时间（1s）合并为单事务提交，
 		// 兼顾「边扫边看」实时性与极低 SQLite 写放大。
 		type batchFlusher struct {
+			ctx       context.Context
 			mu        sync.Mutex
 			maxBatch  int
 			buf       []store.LocalItemWithEpisodes
 			lastFlush time.Time
 		}
-		newBatchFlusher := func(maxBatch int) *batchFlusher {
-			return &batchFlusher{maxBatch: maxBatch, lastFlush: time.Now()}
+		newBatchFlusher := func(ctx context.Context, maxBatch int) *batchFlusher {
+			return &batchFlusher{ctx: ctx, maxBatch: maxBatch, lastFlush: time.Now()}
 		}
 		flushBatch := func(bf *batchFlusher, force bool) {
 			bf.mu.Lock()
@@ -645,26 +646,18 @@ func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptio
 			bf.buf = nil
 			bf.lastFlush = time.Now()
 			bf.mu.Unlock()
-			if err := a.store.UpsertLocalItemsBatch(sourceID, chunk); err != nil {
+			if err := a.store.UpsertLocalItemsBatchContext(bf.ctx, sourceID, chunk); err != nil && bf.ctx.Err() == nil {
 				log.Printf("[AniKino][Scanner] 批量增量落库失败：%v", err)
 			}
 		}
 		pushBatch := func(bf *batchFlusher, it model.MediaItem, eps []model.EpisodeItem) {
+			if bf.ctx.Err() != nil {
+				return
+			}
 			bf.mu.Lock()
 			bf.buf = append(bf.buf, store.LocalItemWithEpisodes{Item: it, Episodes: eps})
-			shouldFlush := len(bf.buf) >= bf.maxBatch || time.Since(bf.lastFlush) >= time.Second
-			var chunk []store.LocalItemWithEpisodes
-			if shouldFlush {
-				chunk = bf.buf
-				bf.buf = nil
-				bf.lastFlush = time.Now()
-			}
 			bf.mu.Unlock()
-			if len(chunk) > 0 {
-				if err := a.store.UpsertLocalItemsBatch(sourceID, chunk); err != nil {
-					log.Printf("[AniKino][Scanner] 批量增量落库失败：%v", err)
-				}
-			}
+			flushBatch(bf, false)
 		}
 
 		var (
@@ -676,7 +669,7 @@ func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptio
 		}
 		// 扫描目录途中每发现一部作品即进入微批队列（已有刮削或锁定数据时保留原封面/元数据，不回退为空白），
 		// 确保扫描大目录或 OpenList / WebDAV 远程目录时，无需等整个目录树扫完就能提前浏览和播放。
-		scanFlusher := newBatchFlusher(20)
+		scanFlusher := newBatchFlusher(scanCtx, 20)
 		onDiscovered := func(it model.MediaItem, eps []model.EpisodeItem) {
 			if len(eps) == 0 {
 				return
@@ -737,7 +730,7 @@ func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptio
 				_ = nfsFS.Close()
 			}
 		default:
-			res, scanErr = local.ScanDirsWithOptions(sourceID, src.LocalPaths, scanOpts, progressCb)
+			res, scanErr = local.ScanDirsWithContext(scanCtx, sourceID, src.LocalPaths, scanOpts, progressCb)
 		}
 
 		if scanCtx.Err() != nil {
@@ -746,6 +739,9 @@ func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptio
 		}
 
 		// 部分挂载点掉线时，其他根目录仍可能扫描到有效作品。
+		if scanErr == nil && len(res.Items) == 0 && len(prevItems) > 0 {
+			scanErr = errors.New("未扫描到作品，已保留原索引，请检查挂载状态和 NFO 文件")
+		}
 		if scanErr == nil && len(src.LocalPaths) > 1 {
 			scanErr = a.checkScannedRoots(sourceID, src.LocalPaths, res.Items)
 		}
@@ -782,6 +778,9 @@ func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptio
 		scrapedMatched := 0
 		if onlyRewriteNFO && len(res.Items) > 0 {
 			for i := range res.Items {
+				if scanCtx.Err() != nil {
+					break
+				}
 				it := res.Items[i]
 				if prev, ok := existingByID[it.ID]; ok {
 					res.Items[i] = mergePreservedMetadata(prev, it)
@@ -812,6 +811,9 @@ func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptio
 			var tasks []scraper.ScrapeTask
 			var taskItemIdx []int
 			for i := range res.Items {
+				if scanCtx.Err() != nil {
+					break
+				}
 				it := res.Items[i]
 				fileStem, skipNFO := resolveLocalWritePrefix(dirCounts[it.DirPath] > 1, it, res.Episodes[it.ID])
 
@@ -935,7 +937,8 @@ func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptio
 					true,
 				)
 
-				scrapeFlusher := newBatchFlusher(10)
+				// 已完成的刮削结果独立提交，取消后不再执行最终全库更新和清理。
+				scrapeFlusher := newBatchFlusher(context.Background(), 10)
 				outcomes := eng.ScrapeBatchWithCallback(scanCtx, tasks, threads, func(k int, out scraper.ScrapeOutcome) {
 					// 刮削结果经微批队列（每 10 部或每 1 秒单事务）增量落盘，前端刷新即可立即可见
 					if out.Err != nil {
@@ -1014,22 +1017,22 @@ func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptio
 		}
 		a.publishScanProgress(makeProg("saving", true, res.Scanned, len(res.Items), epCount, len(res.Items), len(res.Items), "", "正在保存媒体库索引...", ""), true)
 
-		if saveErr := a.store.UpsertLocalItemsBatch(sourceID, finalBatch); saveErr != nil {
-			a.publishScanProgress(makeProg("error", false, res.Scanned, len(res.Items), epCount, 0, 0, "", "保存媒体索引失败", saveErr.Error()), true)
+		// 取消期间不再用目录扫描快照覆盖已完成的刮削，也不执行过期分集清理。
+		saveErr := a.store.UpsertLocalItemsBatchContext(scanCtx, sourceID, finalBatch)
+		if saveErr == nil {
+			saveErr = a.store.PruneLocalItemsNotInContext(scanCtx, sourceID, keepIDs)
+		}
+		if scanCtx.Err() != nil {
+			a.publishScanProgress(makeProg("canceled", false, res.Scanned, len(res.Items), epCount, scrapedMatched, len(res.Items), "", "已停止扫描，保留已提交的结果", ""), true)
 			return
 		}
-		if pruneErr := a.store.PruneLocalItemsNotIn(sourceID, keepIDs); pruneErr != nil {
-			a.publishScanProgress(makeProg("error", false, res.Scanned, len(res.Items), epCount, 0, 0, "", "清理过期媒体索引失败", pruneErr.Error()), true)
+		if saveErr != nil {
+			a.publishScanProgress(makeProg("error", false, res.Scanned, len(res.Items), epCount, 0, 0, "", "保存媒体索引失败", saveErr.Error()), true)
 			return
 		}
 		if scrapeAuthFailed {
 			msg := "TMDB API Key 无效或已过期，请前往「设置 → 刮削与媒体」检查"
 			a.publishScanProgress(makeProg("error", false, res.Scanned, len(res.Items), epCount, scrapedMatched, len(res.Items), "", msg, scraper.ErrInvalidAPIKey.Error()), true)
-			return
-		}
-		if scanCtx.Err() != nil {
-			msg := fmt.Sprintf("已停止刮削，已保存 %d 部作品（本次新刮削 %d 部）", len(res.Items), scrapedMatched)
-			a.publishScanProgress(makeProg("canceled", false, res.Scanned, len(res.Items), epCount, scrapedMatched, len(res.Items), "", msg, ""), true)
 			return
 		}
 		msg := fmt.Sprintf("扫描完成，共入库 %d 部作品 / %d 集", len(res.Items), epCount)
