@@ -41,6 +41,7 @@ type MediaSource struct {
 	SkipTLSVerify bool     `json:"skipTlsVerify"`
 	ProxyURL      string   `json:"proxyUrl"`
 	LocalPaths           []string `json:"localPaths"`
+	ScrapeEnabled        bool     `json:"scrapeEnabled"`                  // 是否对此播放源启用 TMDB 自动刮削（默认开启）
 	ScrapeLanguage       string   `json:"scrapeLanguage,omitempty"`       // 播放源独立刮削语言（空=跟随全局设置）
 	ScrapeThreads        int      `json:"scrapeThreads,omitempty"`        // 播放源独立刮削并发线程数（1~16，0=默认 4）
 	ScrapeDelayMs        int      `json:"scrapeDelayMs,omitempty"`        // 播放源独立请求间隔流控毫秒数（0=不限速，0~30000）

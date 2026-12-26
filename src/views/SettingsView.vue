@@ -65,6 +65,7 @@ const emit = defineEmits<{
   'settings-saved': [cfg: AppSettings]
   'status-updated': [status: PlayerRuntimeStatus]
   'check-updates': []
+  'open-sources': []
 }>()
 
 const message = useMessage()
@@ -2023,19 +2024,11 @@ onBeforeUnmount(() => {
         <section v-else-if="activeGroup === 'scraper'" class="setting-pane">
           <div class="pane-head">
             <h2>刮削与媒体</h2>
-            <p>本地目录 TMDB 自动刮削、并发线程数控制、增量跳过与封面图片缓存管理</p>
+            <p>TMDB 在线刮削凭据、默认语言与封面图片缓存管理</p>
           </div>
 
-          <div class="sub-heading">本地媒体刮削（TMDB）</div>
+          <div class="sub-heading">TMDB 在线刮削</div>
           <div class="group-box">
-            <div class="setting-row">
-              <div class="row-text">
-                <div class="row-title">启用本地自动刮削</div>
-                <div class="row-sub">扫描本地目录时自动识别无 .nfo 的电影与剧集，支持 A/阿凡达、2021/阿凡达 等多层分组目录</div>
-              </div>
-              <NSwitch v-model:value="settings.enableLocalScrape" />
-            </div>
-
             <div class="setting-row">
               <div class="row-text">
                 <div class="row-title">TMDB API Key</div>
@@ -2065,8 +2058,9 @@ onBeforeUnmount(() => {
             <div class="setting-row">
               <div class="row-text">
                 <div class="row-title">播放源独立刮削策略</div>
-                <div class="row-sub">并发线程、请求间隔、增量扫描、NFO / 图像落盘与最多背景图数量已改为按播放源独立配置，请前往「播放源管理」编辑各目录或网盘源</div>
+                <div class="row-sub">单源自动刮削开关、并发线程、请求间隔、增量扫描、NFO / 图像落盘与背景图数量均按播放源独立配置</div>
               </div>
+              <NButton size="small" secondary @click="emit('open-sources')">前往管理</NButton>
             </div>
           </div>
 

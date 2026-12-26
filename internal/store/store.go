@@ -205,6 +205,7 @@ type sourceAuthPayload struct {
 	AvatarTag     string `json:"avatarTag,omitempty"`
 	SkipTLSVerify        bool   `json:"skipTlsVerify,omitempty"`
 	ProxyURL             string `json:"proxyUrl,omitempty"`
+	ScrapeEnabled        *bool  `json:"scrapeEnabled,omitempty"`
 	ScrapeLanguage       string `json:"scrapeLanguage,omitempty"`
 	ScrapeThreads        int    `json:"scrapeThreads,omitempty"`
 	ScrapeDelayMs        int    `json:"scrapeDelayMs,omitempty"`
@@ -216,6 +217,7 @@ type sourceAuthPayload struct {
 
 func (s *Store) decodeSourceExtras(src *model.MediaSource, authCipher, pathsJSON string) error {
 	src.LocalPaths = []string{}
+	src.ScrapeEnabled = true
 	src.ScrapeSkipExisting = true
 	if pathsJSON != "" {
 		_ = json.Unmarshal([]byte(pathsJSON), &src.LocalPaths)
@@ -233,6 +235,9 @@ func (s *Store) decodeSourceExtras(src *model.MediaSource, authCipher, pathsJSON
 				src.AvatarTag = auth.AvatarTag
 				src.SkipTLSVerify = auth.SkipTLSVerify
 				src.ProxyURL = auth.ProxyURL
+				if auth.ScrapeEnabled != nil {
+					src.ScrapeEnabled = *auth.ScrapeEnabled
+				}
 				src.ScrapeLanguage = auth.ScrapeLanguage
 				src.ScrapeThreads = auth.ScrapeThreads
 				src.ScrapeDelayMs = auth.ScrapeDelayMs
@@ -313,6 +318,7 @@ func (s *Store) SaveSource(src model.MediaSource) error {
 	if err != nil {
 		return err
 	}
+	scrapeEnabled := src.ScrapeEnabled
 	skipExisting := src.ScrapeSkipExisting
 	authBytes, err := json.Marshal(sourceAuthPayload{
 		Username:             src.Username,
@@ -323,6 +329,7 @@ func (s *Store) SaveSource(src model.MediaSource) error {
 		AvatarTag:            src.AvatarTag,
 		SkipTLSVerify:        src.SkipTLSVerify,
 		ProxyURL:             src.ProxyURL,
+		ScrapeEnabled:        &scrapeEnabled,
 		ScrapeLanguage:       strings.TrimSpace(src.ScrapeLanguage),
 		ScrapeThreads:        src.ScrapeThreads,
 		ScrapeDelayMs:        src.ScrapeDelayMs,

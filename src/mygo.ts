@@ -453,6 +453,8 @@ export interface MediaSource {
   skipTlsVerify: boolean;
   proxyUrl: string;
   localPaths: string[];
+  /** 是否对此播放源启用 TMDB 自动刮削（默认开启） */
+  scrapeEnabled: boolean;
   /** 播放源独立刮削语言（空=跟随全局设置） */
   scrapeLanguage?: string;
   /** 播放源独立刮削并发线程数（1~16，0=默认 4） */

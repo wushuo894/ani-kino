@@ -213,6 +213,7 @@ function emptyForm(): MediaSource {
     skipTlsVerify: false,
     proxyUrl: '',
     localPaths: [],
+    scrapeEnabled: true,
     scrapeLanguage: '',
     scrapeThreads: 0,
     scrapeDelayMs: 0,
@@ -300,6 +301,7 @@ function openEdit(src: MediaSource) {
   form.value = {
     ...src,
     localPaths: [...(src.localPaths || [])],
+    scrapeEnabled: src.scrapeEnabled ?? true,
     scrapeLanguage: src.scrapeLanguage ?? '',
     scrapeThreads: src.scrapeThreads ?? 0,
     scrapeDelayMs: src.scrapeDelayMs ?? 0,
@@ -1059,8 +1061,15 @@ defineExpose({ openCreate })
             <!-- 4. 统一高级网络选项（Emby / Jellyfin / Plex / ANI-RSS / WebDAV 共享） -->
             <!-- 3F. 播放源独立刮削与元数据策略（本地目录 / OpenList / WebDAV / SMB / NFS 共用） -->
             <div v-if="isIndexedSourceType(form.type)" class="scrape-policy-box">
-              <div class="scrape-policy-title">刮削与元数据策略</div>
+              <div class="scrape-switch-row">
+                <div class="scrape-switch-text">
+                  <div class="scrape-policy-title">启用 TMDB 自动刮削</div>
+                  <div class="scrape-switch-sub">扫描此播放源时自动通过 TMDB 识别无 .nfo 的电影与剧集；关闭后仅读取已有 .nfo 与文件名</div>
+                </div>
+                <NSwitch v-model:value="form.scrapeEnabled" size="small" />
+              </div>
 
+              <template v-if="form.scrapeEnabled">
               <div class="field-row two-col">
                 <div class="field-group">
                   <label class="field-label">刮削语言</label>
@@ -1126,6 +1135,7 @@ defineExpose({ openCreate })
                   </div>
                 </template>
               </div>
+              </template>
 
               <div class="local-policy-hint" style="margin-top: 0">
                 <template v-if="form.type === 'local'">

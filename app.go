@@ -508,11 +508,11 @@ func (a *App) ScanMediaItem(sourceID, itemID string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		if !cfg.EnableLocalScrape || strings.TrimSpace(cfg.TMDBAPIKey) == "" {
+		if !src.ScrapeEnabled || strings.TrimSpace(cfg.TMDBAPIKey) == "" {
 			if err := a.ScanLocalSource(sourceID); err != nil {
 				return "", err
 			}
-			return "已开始重新扫描本地媒体库", nil
+			return "已开始重新扫描媒体库", nil
 		}
 		item, err := a.store.GetLocalItem(itemID)
 		if err != nil || item == nil {
@@ -989,7 +989,7 @@ func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptio
 
 		cfg, _ := a.store.GetSettings()
 		tmdbKey := strings.TrimSpace(cfg.TMDBAPIKey)
-		enableScrape := (cfg.EnableLocalScrape || forceOpts != nil) && tmdbKey != ""
+		enableScrape := (src.ScrapeEnabled || forceOpts != nil) && tmdbKey != ""
 		onlyRewriteNFO := forceOpts != nil && forceOpts.OverwriteNFO && !forceOpts.OverwriteMetadata && !forceOpts.OverwriteImages
 
 		// 先读取已有索引，用于增量跳过、保留手动锁定元数据与冷却期过滤
