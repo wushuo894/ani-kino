@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/wushuo894/ani-kino/internal/model"
@@ -113,54 +114,78 @@ func (c *Client) ListShelves(ctx context.Context, src model.MediaSource, perShel
 	if err != nil {
 		return nil, err
 	}
-	canScan := c.IsAdministrator(ctx, src)
 	httpClient := BuildHTTPClient(src)
-	shelves := make([]model.MediaShelf, 0, len(sections))
+	var (
+		canScan     bool
+		slotShelves = make([]*model.MediaShelf, len(sections))
+		sem         = make(chan struct{}, 4)
+		wg          sync.WaitGroup
+	)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		canScan = c.IsAdministrator(ctx, src)
+	}()
 
-	for _, sec := range sections {
-		var resp struct {
-			MediaContainer struct {
-				TotalSize int            `json:"totalSize"`
-				Metadata  []plexMetadata `json:"Metadata"`
-			} `json:"MediaContainer"`
+	for idx, sec := range sections {
+		wg.Add(1)
+		go func(i int, secKey, secTitle, secType string) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+
+			var resp struct {
+				MediaContainer struct {
+					TotalSize int            `json:"totalSize"`
+					Metadata  []plexMetadata `json:"Metadata"`
+				} `json:"MediaContainer"`
+			}
+			path := fmt.Sprintf(
+				"/library/sections/%s/all?sort=addedAt:desc&X-Plex-Container-Start=0&X-Plex-Container-Size=%d",
+				url.PathEscape(secKey), perShelfLimit,
+			)
+			if err := c.getJSON(ctx, httpClient, src, path, &resp); err != nil {
+				return
+			}
+			items := make([]model.MediaItem, 0, len(resp.MediaContainer.Metadata))
+			for _, m := range resp.MediaContainer.Metadata {
+				items = append(items, c.convertMediaItem(src, m))
+			}
+			if len(items) == 0 {
+				return
+			}
+			totalCount := resp.MediaContainer.TotalSize
+			if totalCount < len(items) {
+				totalCount = len(items)
+			}
+			collection := "tvshows"
+			if secType == "movie" {
+				collection = "movies"
+			}
+			cover := items[0].BackdropURL
+			if cover == "" {
+				cover = items[0].PosterURL
+			}
+			slotShelves[i] = &model.MediaShelf{
+				ID:         secKey,
+				SourceID:   src.ID,
+				SourceType: src.Type,
+				Title:      secTitle,
+				CoverURL:   cover,
+				Collection: collection,
+				TotalCount: totalCount,
+				Items:      items,
+			}
+		}(idx, sec.Key, sec.Title, sec.Type)
+	}
+	wg.Wait()
+
+	shelves := make([]model.MediaShelf, 0, len(sections))
+	for _, sh := range slotShelves {
+		if sh != nil {
+			sh.CanScan = canScan
+			shelves = append(shelves, *sh)
 		}
-		path := fmt.Sprintf(
-			"/library/sections/%s/all?sort=addedAt:desc&X-Plex-Container-Start=0&X-Plex-Container-Size=%d",
-			url.PathEscape(sec.Key), perShelfLimit,
-		)
-		if err := c.getJSON(ctx, httpClient, src, path, &resp); err != nil {
-			continue
-		}
-		items := make([]model.MediaItem, 0, len(resp.MediaContainer.Metadata))
-		for _, m := range resp.MediaContainer.Metadata {
-			items = append(items, c.convertMediaItem(src, m))
-		}
-		if len(items) == 0 {
-			continue
-		}
-		totalCount := resp.MediaContainer.TotalSize
-		if totalCount < len(items) {
-			totalCount = len(items)
-		}
-		collection := "tvshows"
-		if sec.Type == "movie" {
-			collection = "movies"
-		}
-		cover := items[0].BackdropURL
-		if cover == "" {
-			cover = items[0].PosterURL
-		}
-		shelves = append(shelves, model.MediaShelf{
-			ID:         sec.Key,
-			SourceID:   src.ID,
-			SourceType: src.Type,
-			Title:      sec.Title,
-			CoverURL:   cover,
-			Collection: collection,
-			CanScan:    canScan,
-			TotalCount: totalCount,
-			Items:      items,
-		})
 	}
 	return shelves, nil
 }
@@ -190,11 +215,25 @@ func (c *Client) ListItems(ctx context.Context, src model.MediaSource) ([]model.
 	if err != nil {
 		return nil, err
 	}
+	slots := make([][]model.MediaItem, len(sections))
+	sem := make(chan struct{}, 4)
+	var wg sync.WaitGroup
+	for idx, sec := range sections {
+		wg.Add(1)
+		go func(i int, secKey string) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			if items, err := c.ListShelfItems(ctx, src, secKey); err == nil {
+				slots[i] = items
+			}
+		}(idx, sec.Key)
+	}
+	wg.Wait()
 	out := make([]model.MediaItem, 0)
-	for _, sec := range sections {
-		items, err := c.ListShelfItems(ctx, src, sec.Key)
-		if err == nil {
-			out = append(out, items...)
+	for _, batch := range slots {
+		if len(batch) > 0 {
+			out = append(out, batch...)
 		}
 	}
 	sort.Slice(out, func(i, j int) bool {

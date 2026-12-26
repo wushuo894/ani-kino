@@ -1363,18 +1363,58 @@ func (a *App) GetRelatedItems(sourceID, itemID string) (model.RelatedMedia, erro
 		CollectionItems: []model.MediaItem{},
 		SimilarItems:    []model.MediaItem{},
 	}
-	detail, err := a.GetPlayDetail(sourceID, itemID)
-	if err != nil {
+
+	src, sErr := a.store.GetSource(sourceID)
+	if sErr != nil || src == nil {
 		return out, nil
 	}
-	cur := detail.Item
+
+	var cur model.MediaItem
+	isLocal := isLocalIndexedSource(src.Type)
+	if isLocal {
+		// 本地索引源直接查主记录，避免重复查全部分集与扫描目录
+		localItem, err := a.store.GetLocalItem(itemID)
+		if err != nil || localItem == nil {
+			return out, nil
+		}
+		cur = *localItem
+		cur.SourceType = src.Type
+	} else {
+		detail, err := a.GetPlayDetail(sourceID, itemID)
+		if err != nil {
+			return out, nil
+		}
+		cur = detail.Item
+	}
 	out.CollectionName = strings.TrimSpace(cur.Collection)
 
-	// 1. 拉取同源条目列表，用于组装同系列作品及通用相关推荐兜底
-	allItems, _ := a.ListItems(sourceID)
 	seenInCollection := map[string]bool{cur.ID: true}
+	var (
+		allItems       []model.MediaItem
+		allItemsLoaded bool
+	)
+	loadAllItems := func() []model.MediaItem {
+		if allItemsLoaded {
+			return allItems
+		}
+		allItemsLoaded = true
+		if isLocal {
+			// 本地源先直接从 SQLite 读取裸记录用于打分，仅对最终选出的少量结果调用 hydrateItemURLs（避免全库 os.Stat）
+			if raw, err := a.store.ListLocalItems(sourceID); err == nil {
+				for i := range raw {
+					raw[i].SourceType = src.Type
+				}
+				allItems = raw
+			}
+		} else {
+			allItems, _ = a.ListItems(sourceID)
+		}
+		return allItems
+	}
+
+	// 1. 仅当当前作品存在合集名时，组装同系列作品列表
 	if out.CollectionName != "" {
-		for _, it := range allItems {
+		for _, it := range loadAllItems() {
 			if it.ID == cur.ID {
 				continue
 			}
@@ -1391,80 +1431,91 @@ func (a *App) GetRelatedItems(sourceID, itemID string) (model.RelatedMedia, erro
 		})
 	}
 
-	// 2. Emby / Jellyfin 优先调用服务端原生相似推荐接口
-	if src, sErr := a.store.GetSource(sourceID); sErr == nil && src != nil {
-		if src.Type == model.SourceEmby || src.Type == model.SourceJellyfin {
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			sim, simErr := a.emby.ListSimilar(ctx, *src, itemID, 14)
-			cancel()
-			if simErr == nil && len(sim) > 0 {
-				for _, it := range sim {
-					if seenInCollection[it.ID] {
-						continue
-					}
-					out.SimilarItems = append(out.SimilarItems, it)
-					if len(out.SimilarItems) >= 12 {
-						break
-					}
+	// 2. Emby / Jellyfin 优先调用服务端原生相似推荐接口（若无合集名且命中，彻底省去全库 ListItems 请求）
+	if src.Type == model.SourceEmby || src.Type == model.SourceJellyfin {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		sim, simErr := a.emby.ListSimilar(ctx, *src, itemID, 14)
+		cancel()
+		if simErr == nil && len(sim) > 0 {
+			for _, it := range sim {
+				if seenInCollection[it.ID] {
+					continue
+				}
+				out.SimilarItems = append(out.SimilarItems, it)
+				if len(out.SimilarItems) >= 12 {
+					break
 				}
 			}
 		}
 	}
 
 	// 3. 若服务端未返回或非 Emby/Jellyfin 源，基于类型重合度 + 同导演/演职员 + 评分计算库内相关推荐
-	if len(out.SimilarItems) == 0 && len(allItems) > 1 {
-		curGenres := map[string]bool{}
-		for _, g := range cur.Genres {
-			if g != "" {
-				curGenres[strings.ToLower(g)] = true
-			}
-		}
-		curActors := map[string]bool{}
-		for _, act := range cur.Actors {
-			if act.Name != "" {
-				curActors[strings.ToLower(act.Name)] = true
-			}
-		}
-		type scoredItem struct {
-			item  model.MediaItem
-			score float64
-		}
-		var cands []scoredItem
-		for _, it := range allItems {
-			if seenInCollection[it.ID] {
-				continue
-			}
-			sc := 0.0
-			if it.MediaType == cur.MediaType {
-				sc += 2.0
-			}
-			if cur.Director != "" && strings.EqualFold(cur.Director, it.Director) {
-				sc += 8.0
-			}
-			for _, g := range it.Genres {
-				if curGenres[strings.ToLower(g)] {
-					sc += 3.0
+	if len(out.SimilarItems) == 0 {
+		items := loadAllItems()
+		if len(items) > 1 {
+			curGenres := map[string]bool{}
+			for _, g := range cur.Genres {
+				if g != "" {
+					curGenres[strings.ToLower(g)] = true
 				}
 			}
-			for _, act := range it.Actors {
-				if curActors[strings.ToLower(act.Name)] {
-					sc += 2.5
+			curActors := map[string]bool{}
+			for _, act := range cur.Actors {
+				if act.Name != "" {
+					curActors[strings.ToLower(act.Name)] = true
 				}
 			}
-			if sc <= 2.0 {
-				continue
+			type scoredItem struct {
+				item  model.MediaItem
+				score float64
 			}
-			sc += it.Rating * 0.2
-			cands = append(cands, scoredItem{item: it, score: sc})
+			var cands []scoredItem
+			for _, it := range items {
+				if seenInCollection[it.ID] {
+					continue
+				}
+				sc := 0.0
+				if it.MediaType == cur.MediaType {
+					sc += 2.0
+				}
+				if cur.Director != "" && strings.EqualFold(cur.Director, it.Director) {
+					sc += 8.0
+				}
+				for _, g := range it.Genres {
+					if curGenres[strings.ToLower(g)] {
+						sc += 3.0
+					}
+				}
+				for _, act := range it.Actors {
+					if curActors[strings.ToLower(act.Name)] {
+						sc += 2.5
+					}
+				}
+				if sc <= 2.0 {
+					continue
+				}
+				sc += it.Rating * 0.2
+				cands = append(cands, scoredItem{item: it, score: sc})
+			}
+			sort.SliceStable(cands, func(i, j int) bool {
+				return cands[i].score > cands[j].score
+			})
+			for _, c := range cands {
+				out.SimilarItems = append(out.SimilarItems, c.item)
+				if len(out.SimilarItems) >= 12 {
+					break
+				}
+			}
 		}
-		sort.SliceStable(cands, func(i, j int) bool {
-			return cands[i].score > cands[j].score
-		})
-		for _, c := range cands {
-			out.SimilarItems = append(out.SimilarItems, c.item)
-			if len(out.SimilarItems) >= 12 {
-				break
-			}
+	}
+
+	// 本地源仅对最终返回的合集与相似推荐卡片补全图片 URL
+	if isLocal {
+		for i := range out.CollectionItems {
+			a.hydrateItemURLs(&out.CollectionItems[i])
+		}
+		for i := range out.SimilarItems {
+			a.hydrateItemURLs(&out.SimilarItems[i])
 		}
 	}
 

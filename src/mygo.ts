@@ -1024,7 +1024,7 @@ export const App = {
   listScanProgresses: bind<[], ScanProgress[]>("App.ListScanProgresses", () => []),
   /** ListShelfItems 按具体媒体库（shelfID）拉取该库全部作品。 */
   listShelfItems: bind<[string, string], MediaItem[]>("App.ListShelfItems", (sourceID: string, shelfID: string) => [sourceID, shelfID]),
-  /** ListSources 返回全部播放源并附加当前扫描状态。 */
+  /** ListSources 返回全部播放源并附加当前扫描状态；远端作品计数采用锁外异步刷新与失败负缓存，避免阻塞启动与扫描进度锁。 */
   listSources: bind<[], MediaSource[]>("App.ListSources", () => []),
   /** ListTMDBEpisodeGroups 查询指定 TMDB 剧集的可用剧集组列表（如 TV 顺序 / DVD 顺序 / 绝对集数 / 篇章分季）。 */
   listTMDBEpisodeGroups: bind<[number], TMDBEpisodeGroup[]>("App.ListTMDBEpisodeGroups", (tmdbID: number) => [tmdbID]),

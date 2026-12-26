@@ -144,6 +144,8 @@ const emit = defineEmits<{
 .poster-card {
   cursor: pointer;
   transition: transform 0.2s ease;
+  content-visibility: auto;
+  contain-intrinsic-size: 180px 300px;
 }
 
 .poster-card:hover {

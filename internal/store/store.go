@@ -179,6 +179,8 @@ func (s *Store) migrate() error {
 			updated_at INTEGER NOT NULL
 		);`,
 		`CREATE INDEX IF NOT EXISTS idx_watch_history_item ON watch_history(source_id, item_id);`,
+		`CREATE INDEX IF NOT EXISTS idx_watch_history_item_ep ON watch_history(item_id, episode_id);`,
+		`CREATE INDEX IF NOT EXISTS idx_watch_history_updated ON watch_history(updated_at DESC);`,
 		`CREATE TABLE IF NOT EXISTS favorites (
 			id TEXT PRIMARY KEY,
 			source_id TEXT NOT NULL,
@@ -195,6 +197,7 @@ func (s *Store) migrate() error {
 			updated_at INTEGER NOT NULL
 		);`,
 		`CREATE INDEX IF NOT EXISTS idx_played_items_lookup ON played_items(source_id, item_id);`,
+		`CREATE INDEX IF NOT EXISTS idx_played_items_item_ep ON played_items(item_id, episode_id);`,
 		`CREATE TABLE IF NOT EXISTS app_kv (
 			key TEXT PRIMARY KEY,
 			value TEXT NOT NULL,
@@ -973,32 +976,46 @@ func (s *Store) UpsertWatchHistory(item model.WatchHistoryItem) error {
 	return tx.Commit()
 }
 
-// SetPlayed 设置本地作品或单集的已看 / 未看状态（episodeID 为空时同步作用到整部作品及全部单集）。
+// SetPlayed 设置本地作品或单集的已看 / 未看状态（episodeID 为空时在单事务内同步作用到整部作品及全部单集）。
 func (s *Store) SetPlayed(sourceID, itemID, episodeID string, played bool) error {
 	ctx := context.Background()
 	now := time.Now().UnixMilli()
 	if episodeID == "" {
+		var eps []model.EpisodeItem
+		if played {
+			eps, _ = s.ListLocalEpisodes(itemID)
+		}
+		tx, err := s.db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		qtx := s.q.WithTx(tx)
+
 		if !played {
-			if err := s.q.DeletePlayedByItem(ctx, dbgen.DeletePlayedByItemParams{SourceID: sourceID, ItemID: itemID}); err != nil {
+			if err := qtx.DeletePlayedByItem(ctx, dbgen.DeletePlayedByItemParams{SourceID: sourceID, ItemID: itemID}); err != nil {
 				return err
 			}
-			return s.q.DeleteWatchHistoryByItem(ctx, dbgen.DeleteWatchHistoryByItemParams{SourceID: sourceID, ItemID: itemID})
+			if err := qtx.DeleteWatchHistoryByItem(ctx, dbgen.DeleteWatchHistoryByItemParams{SourceID: sourceID, ItemID: itemID}); err != nil {
+				return err
+			}
+			return tx.Commit()
 		}
 		key := sourceID + ":" + itemID + ":"
-		if err := s.q.UpsertPlayedItem(ctx, dbgen.UpsertPlayedItemParams{
+		if err := qtx.UpsertPlayedItem(ctx, dbgen.UpsertPlayedItemParams{
 			ID: key, SourceID: sourceID, ItemID: itemID, EpisodeID: "", UpdatedAt: now,
 		}); err != nil {
 			return err
 		}
-		if eps, err := s.ListLocalEpisodes(itemID); err == nil {
-			for _, ep := range eps {
-				epKey := sourceID + ":" + itemID + ":" + ep.ID
-				_ = s.q.UpsertPlayedItem(ctx, dbgen.UpsertPlayedItemParams{
-					ID: epKey, SourceID: sourceID, ItemID: itemID, EpisodeID: ep.ID, UpdatedAt: now,
-				})
+		for _, ep := range eps {
+			epKey := sourceID + ":" + itemID + ":" + ep.ID
+			if err := qtx.UpsertPlayedItem(ctx, dbgen.UpsertPlayedItemParams{
+				ID: epKey, SourceID: sourceID, ItemID: itemID, EpisodeID: ep.ID, UpdatedAt: now,
+			}); err != nil {
+				return err
 			}
 		}
-		return nil
+		return tx.Commit()
 	}
 
 	epKey := sourceID + ":" + itemID + ":" + episodeID
@@ -1069,9 +1086,27 @@ func (s *Store) listWatchHistory(sourceID string, limit int, aggregate bool) ([]
 	}
 
 	out := make([]model.ContinueWatchingItem, 0, len(rawList))
+	localItemCache := make(map[string]*model.MediaItem, len(rawList))
+	localItemMissed := make(map[string]bool, len(rawList))
+	localEpCache := make(map[string]*model.EpisodeItem, len(rawList))
+	localEpMissed := make(map[string]bool, len(rawList))
+	var sourceTypeMap map[string]string
+
 	for _, r := range rawList {
 		var media model.MediaItem
-		if localItem, err := s.GetLocalItem(r.ItemID); err == nil && localItem != nil {
+		var localItem *model.MediaItem
+		if cached, ok := localItemCache[r.ItemID]; ok {
+			localItem = cached
+		} else if !localItemMissed[r.ItemID] {
+			if loaded, err := s.GetLocalItem(r.ItemID); err == nil && loaded != nil {
+				localItem = loaded
+				localItemCache[r.ItemID] = loaded
+			} else {
+				localItemMissed[r.ItemID] = true
+			}
+		}
+
+		if localItem != nil {
 			media = *localItem
 		} else {
 			if strings.TrimSpace(r.Title) == "" {
@@ -1083,12 +1118,19 @@ func (s *Store) listWatchHistory(sourceID string, limit int, aggregate bool) ([]
 			}
 			sType := r.SourceType
 			if sType == "" {
-				// 历史快照可能缺少类型，按当前播放源恢复，避免误过滤 ANI-RSS。
-				src, err := s.GetSource(r.SourceID)
-				if err != nil || src == nil {
+				// 历史快照可能缺少类型，按当前播放源恢复，避免误过滤 ANI-RSS（仅首次按需加载一次源映射）。
+				if sourceTypeMap == nil {
+					sourceTypeMap = make(map[string]string)
+					if sources, err := s.ListSources(); err == nil {
+						for _, src := range sources {
+							sourceTypeMap[src.ID] = src.Type
+						}
+					}
+				}
+				sType = sourceTypeMap[r.SourceID]
+				if sType == "" {
 					continue
 				}
-				sType = src.Type
 			}
 			media = model.MediaItem{
 				ID:          r.ItemID,
@@ -1123,7 +1165,18 @@ func (s *Store) listWatchHistory(sourceID string, limit int, aggregate bool) ([]
 			entry.ProgressPct = 100
 		}
 		if r.EpisodeID != "" && (media.SourceType == model.SourceLocal || media.SourceType == model.SourceWebDAV || media.SourceType == model.SourceOpenList || media.SourceType == model.SourceSMB || media.SourceType == model.SourceNFS) {
-			if ep, err := s.GetLocalEpisode(r.EpisodeID); err == nil && ep != nil {
+			var ep *model.EpisodeItem
+			if cachedEp, ok := localEpCache[r.EpisodeID]; ok {
+				ep = cachedEp
+			} else if !localEpMissed[r.EpisodeID] {
+				if loadedEp, err := s.GetLocalEpisode(r.EpisodeID); err == nil && loadedEp != nil {
+					ep = loadedEp
+					localEpCache[r.EpisodeID] = loadedEp
+				} else {
+					localEpMissed[r.EpisodeID] = true
+				}
+			}
+			if ep != nil {
 				entry.Season = ep.Season
 				entry.Episode = ep.Episode
 				entry.EpisodeTitle = ep.EpisodeTitle

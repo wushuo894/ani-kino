@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/wushuo894/ani-kino/internal/model"
@@ -516,79 +517,112 @@ func (c *Client) ListShelves(ctx context.Context, src model.MediaSource, perShel
 	}
 	httpClient := BuildHTTPClient(src)
 	token := url.QueryEscape(effectiveToken(src))
-	canScan := c.IsAdministrator(ctx, src)
 
-	var viewsResp struct {
-		Items []struct {
-			ID             string            `json:"Id"`
-			Name           string            `json:"Name"`
-			CollectionType string            `json:"CollectionType"`
-			ImageTags      map[string]string `json:"ImageTags"`
-		} `json:"Items"`
-	}
-	viewsPath := fmt.Sprintf("/Users/%s/Views", url.PathEscape(src.UserID))
-	if err := c.getJSON(ctx, httpClient, src, viewsPath, &viewsResp); err != nil {
-		return nil, err
+	// 并发拉取管理员状态与媒体库视图列表，减少首屏串行 RTT
+	var (
+		canScan   bool
+		viewsResp struct {
+			Items []struct {
+				ID             string            `json:"Id"`
+				Name           string            `json:"Name"`
+				CollectionType string            `json:"CollectionType"`
+				ImageTags      map[string]string `json:"ImageTags"`
+			} `json:"Items"`
+		}
+		viewsErr error
+		metaWG   sync.WaitGroup
+	)
+	metaWG.Add(2)
+	go func() {
+		defer metaWG.Done()
+		canScan = c.IsAdministrator(ctx, src)
+	}()
+	go func() {
+		defer metaWG.Done()
+		viewsPath := fmt.Sprintf("/Users/%s/Views", url.PathEscape(src.UserID))
+		viewsErr = c.getJSON(ctx, httpClient, src, viewsPath, &viewsResp)
+	}()
+	metaWG.Wait()
+	if viewsErr != nil {
+		return nil, viewsErr
 	}
 
-	shelves := make([]model.MediaShelf, 0, len(viewsResp.Items))
-	for _, v := range viewsResp.Items {
+	// 有限并发（最多 4 路）拉取各媒体库最新入库列表及真实作品总数，按原始顺序组装
+	slotShelves := make([]*model.MediaShelf, len(viewsResp.Items))
+	sem := make(chan struct{}, 4)
+	var wg sync.WaitGroup
+
+	for idx, v := range viewsResp.Items {
 		// 跳过音乐、相册、书籍、直播等非影视库
 		ct := strings.ToLower(v.CollectionType)
 		if ct == "music" || ct == "photos" || ct == "books" || ct == "livetv" || ct == "playlists" {
 			continue
 		}
+		wg.Add(1)
+		go func(i int, viewID, viewName, collType, primaryTag string) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
 
-		coverURL := ""
-		if tag := v.ImageTags["Primary"]; tag != "" {
-			coverURL = c.wrapImage(src, fmt.Sprintf("%s/Items/%s/Images/Primary?maxWidth=560&quality=90&tag=%s&api_key=%s",
-				src.URL, url.PathEscape(v.ID), url.QueryEscape(tag), token))
-		}
+			coverURL := ""
+			if primaryTag != "" {
+				coverURL = c.wrapImage(src, fmt.Sprintf("%s/Items/%s/Images/Primary?maxWidth=560&quality=90&tag=%s&api_key=%s",
+					src.URL, url.PathEscape(viewID), url.QueryEscape(primaryTag), token))
+			}
 
-		// 优先使用 Emby / Jellyfin 官方 /Items/Latest?GroupItems=true，按「最新一集更新/入库时间」自动把追更番剧顶到最前
-		latestPath := fmt.Sprintf(
-			"/Users/%s/Items/Latest?ParentId=%s&GroupItems=true&IncludeItemTypes=Series,Movie&Fields=Overview,Genres,ProductionYear,PremiereDate,RunTimeTicks,CommunityRating,CriticRating,OfficialRating,DateCreated,DateLastMediaAdded,People,OriginalTitle,RecursiveItemCount,UserData&Limit=%d",
-			url.PathEscape(src.UserID), url.QueryEscape(v.ID), perShelfLimit,
-		)
-		var latestItems []embyItem
-		if err := c.getJSON(ctx, httpClient, src, latestPath, &latestItems); err != nil || len(latestItems) == 0 {
-			fallbackPath := fmt.Sprintf(
-				"/Users/%s/Items?ParentId=%s&IncludeItemTypes=Series,Movie&Recursive=true&Fields=Overview,Genres,ProductionYear,PremiereDate,RunTimeTicks,CommunityRating,CriticRating,OfficialRating,DateCreated,DateLastMediaAdded,People,OriginalTitle,RecursiveItemCount,UserData&SortBy=DateLastContentAdded,DateCreated,SortName&SortOrder=Descending&Limit=%d",
-				url.PathEscape(src.UserID), url.QueryEscape(v.ID), perShelfLimit,
+			// 优先使用 Emby / Jellyfin 官方 /Items/Latest?GroupItems=true，按「最新一集更新/入库时间」自动把追更番剧顶到最前
+			latestPath := fmt.Sprintf(
+				"/Users/%s/Items/Latest?ParentId=%s&GroupItems=true&IncludeItemTypes=Series,Movie&Fields=Overview,Genres,ProductionYear,PremiereDate,RunTimeTicks,CommunityRating,CriticRating,OfficialRating,DateCreated,DateLastMediaAdded,People,OriginalTitle,RecursiveItemCount,UserData&Limit=%d",
+				url.PathEscape(src.UserID), url.PathEscape(viewID), perShelfLimit,
 			)
-			var itemsResp struct {
-				Items []embyItem `json:"Items"`
+			var latestItems []embyItem
+			if err := c.getJSON(ctx, httpClient, src, latestPath, &latestItems); err != nil || len(latestItems) == 0 {
+				fallbackPath := fmt.Sprintf(
+					"/Users/%s/Items?ParentId=%s&IncludeItemTypes=Series,Movie&Recursive=true&Fields=Overview,Genres,ProductionYear,PremiereDate,RunTimeTicks,CommunityRating,CriticRating,OfficialRating,DateCreated,DateLastMediaAdded,People,OriginalTitle,RecursiveItemCount,UserData&SortBy=DateLastContentAdded,DateCreated,SortName&SortOrder=Descending&Limit=%d",
+					url.PathEscape(src.UserID), url.PathEscape(viewID), perShelfLimit,
+				)
+				var itemsResp struct {
+					Items []embyItem `json:"Items"`
+				}
+				if err := c.getJSON(ctx, httpClient, src, fallbackPath, &itemsResp); err != nil || len(itemsResp.Items) == 0 {
+					return
+				}
+				latestItems = itemsResp.Items
 			}
-			if err := c.getJSON(ctx, httpClient, src, fallbackPath, &itemsResp); err != nil || len(itemsResp.Items) == 0 {
-				continue
+
+			converted := make([]model.MediaItem, 0, len(latestItems))
+			for _, it := range latestItems {
+				converted = append(converted, c.convertMediaItem(src, it))
 			}
-			latestItems = itemsResp.Items
-		}
 
-		converted := make([]model.MediaItem, 0, len(latestItems))
-		for _, it := range latestItems {
-			converted = append(converted, c.convertMediaItem(src, it))
-		}
-
-		// 若命中单页上限，补充一次极速 Limit=0 计数以拿到该媒体库真实总作品数
-		totalCount := len(converted)
-		if len(converted) >= perShelfLimit {
-			if cnt, err := c.CountLibraryItems(ctx, src, v.ID); err == nil && cnt > totalCount {
-				totalCount = cnt
+			// 若命中单页上限，补充一次极速 Limit=0 计数以拿到该媒体库真实总作品数
+			totalCount := len(converted)
+			if len(converted) >= perShelfLimit {
+				if cnt, err := c.CountLibraryItems(ctx, src, viewID); err == nil && cnt > totalCount {
+					totalCount = cnt
+				}
 			}
-		}
 
-		shelves = append(shelves, model.MediaShelf{
-			ID:         v.ID,
-			SourceID:   src.ID,
-			SourceType: src.Type,
-			Title:      v.Name,
-			CoverURL:   coverURL,
-			Collection: v.CollectionType,
-			CanScan:    canScan,
-			TotalCount: totalCount,
-			Items:      converted,
-		})
+			slotShelves[i] = &model.MediaShelf{
+				ID:         viewID,
+				SourceID:   src.ID,
+				SourceType: src.Type,
+				Title:      viewName,
+				CoverURL:   coverURL,
+				Collection: collType,
+				CanScan:    canScan,
+				TotalCount: totalCount,
+				Items:      converted,
+			}
+		}(idx, v.ID, v.Name, v.CollectionType, v.ImageTags["Primary"])
+	}
+	wg.Wait()
+
+	shelves := make([]model.MediaShelf, 0, len(viewsResp.Items))
+	for _, sh := range slotShelves {
+		if sh != nil {
+			shelves = append(shelves, *sh)
+		}
 	}
 	return shelves, nil
 }

@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -94,29 +95,40 @@ func (a *App) ListItems(sourceID string) ([]model.MediaItem, error) {
 		a.hydrateItemURLs(&items[i])
 	}
 	sources, _ := a.store.ListSources()
-	for _, src := range sources {
-		if src.Type == model.SourceEmby || src.Type == model.SourceJellyfin {
-			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
-			remoteItems, err := a.emby.ListItems(ctx, src)
-			cancel()
-			if err == nil {
-				items = append(items, remoteItems...)
+	if len(sources) > 0 {
+		results := make([][]model.MediaItem, len(sources))
+		var wg sync.WaitGroup
+		for idx, src := range sources {
+			if src.Type != model.SourceEmby && src.Type != model.SourceJellyfin && src.Type != model.SourcePlex && src.Type != model.SourceAniRSS {
+				continue
 			}
-		} else if src.Type == model.SourcePlex {
-			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
-			remoteItems, err := a.plex.ListItems(ctx, src)
-			cancel()
-			if err == nil {
-				a.applyLocalFavorites(remoteItems)
-				items = append(items, remoteItems...)
-			}
-		} else if src.Type == model.SourceAniRSS {
-			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
-			remoteItems, err := a.anirss.ListItems(ctx, src)
-			cancel()
-			if err == nil {
-				a.applyLocalFavorites(remoteItems)
-				items = append(items, remoteItems...)
+			wg.Add(1)
+			go func(i int, s model.MediaSource) {
+				defer wg.Done()
+				ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+				defer cancel()
+				switch s.Type {
+				case model.SourceEmby, model.SourceJellyfin:
+					if remoteItems, err := a.emby.ListItems(ctx, s); err == nil {
+						results[i] = remoteItems
+					}
+				case model.SourcePlex:
+					if remoteItems, err := a.plex.ListItems(ctx, s); err == nil {
+						a.applyLocalFavorites(remoteItems)
+						results[i] = remoteItems
+					}
+				case model.SourceAniRSS:
+					if remoteItems, err := a.anirss.ListItems(ctx, s); err == nil {
+						a.applyLocalFavorites(remoteItems)
+						results[i] = remoteItems
+					}
+				}
+			}(idx, src)
+		}
+		wg.Wait()
+		for _, batch := range results {
+			if len(batch) > 0 {
+				items = append(items, batch...)
 			}
 		}
 	}
@@ -187,25 +199,25 @@ func (a *App) ListAnimeSchedule(sourceID string) ([]model.ScheduleDay, error) {
 func (a *App) ListHomeShelves(sourceID string) ([]model.MediaShelf, error) {
 	shelves := make([]model.MediaShelf, 0)
 
-	appendLocalSourceShelves := func(src model.MediaSource) {
+	buildLocalSourceShelves := func(src model.MediaSource) []model.MediaShelf {
 		items, err := a.store.ListLocalItems(src.ID)
 		if err != nil || len(items) == 0 {
-			return
+			return nil
 		}
 		for i := range items {
 			items[i].SourceType = src.Type
-			a.hydrateItemURLs(&items[i])
 		}
 
 		// 若未配置多目录，直接以播放源名称作为单个媒体库
 		if len(src.LocalPaths) == 0 {
-			shelves = append(shelves, buildLocalDirShelf(
-				fmt.Sprintf("local-dir:%s:all", src.ID),
-				src.ID,
-				src.Name,
-				items,
-			))
-			return
+			return []model.MediaShelf{
+				a.buildLocalDirShelf(
+					fmt.Sprintf("local-dir:%s:all", src.ID),
+					src.ID,
+					src.Name,
+					items,
+				),
+			}
 		}
 
 		buckets := make([][]model.MediaItem, len(src.LocalPaths))
@@ -219,6 +231,7 @@ func (a *App) ListHomeShelves(sourceID string) ([]model.MediaShelf, error) {
 			}
 		}
 
+		out := make([]model.MediaShelf, 0, len(src.LocalPaths)+1)
 		for idx, rootDir := range src.LocalPaths {
 			if len(buckets[idx]) == 0 {
 				continue
@@ -227,7 +240,7 @@ func (a *App) ListHomeShelves(sourceID string) ([]model.MediaShelf, error) {
 			if title == "" || title == "." || title == string(filepath.Separator) {
 				title = src.Name
 			}
-			shelves = append(shelves, buildLocalDirShelf(
+			out = append(out, a.buildLocalDirShelf(
 				fmt.Sprintf("local-dir:%s:%d", src.ID, idx),
 				src.ID,
 				title,
@@ -235,13 +248,14 @@ func (a *App) ListHomeShelves(sourceID string) ([]model.MediaShelf, error) {
 			))
 		}
 		if len(orphans) > 0 {
-			shelves = append(shelves, buildLocalDirShelf(
+			out = append(out, a.buildLocalDirShelf(
 				fmt.Sprintf("local-dir:%s:other", src.ID),
 				src.ID,
 				src.Name,
 				orphans,
 			))
 		}
+		return out
 	}
 
 	if sourceID != "" {
@@ -254,48 +268,69 @@ func (a *App) ListHomeShelves(sourceID string) ([]model.MediaShelf, error) {
 			defer cancel()
 			return sp.ListHomeShelves(ctx, *src)
 		}
-		appendLocalSourceShelves(*src)
-		return shelves, nil
+		return append(shelves, buildLocalSourceShelves(*src)...), nil
 	}
 
 	sources, _ := a.store.ListSources()
-	for _, src := range sources {
-		if sp, ok := a.registry.AsShelf(src.Type); ok {
-			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-			remoteShelves, err := sp.ListHomeShelves(ctx, src)
-			cancel()
-			if err == nil {
-				shelves = append(shelves, remoteShelves...)
+	if len(sources) > 0 {
+		results := make([][]model.MediaShelf, len(sources))
+		var wg sync.WaitGroup
+		for idx, src := range sources {
+			if sp, ok := a.registry.AsShelf(src.Type); ok {
+				wg.Add(1)
+				go func(i int, s model.MediaSource, provider interface {
+					ListHomeShelves(context.Context, model.MediaSource) ([]model.MediaShelf, error)
+				}) {
+					defer wg.Done()
+					ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+					defer cancel()
+					if remoteShelves, err := provider.ListHomeShelves(ctx, s); err == nil {
+						results[i] = remoteShelves
+					}
+				}(idx, src, sp)
+			} else if isLocalIndexedSource(src.Type) {
+				results[idx] = buildLocalSourceShelves(src)
 			}
-		} else if isLocalIndexedSource(src.Type) {
-			appendLocalSourceShelves(src)
+		}
+		wg.Wait()
+		for _, batch := range results {
+			if len(batch) > 0 {
+				shelves = append(shelves, batch...)
+			}
 		}
 	}
 	return shelves, nil
 }
 
-func buildLocalDirShelf(id, sourceID, title string, items []model.MediaItem) model.MediaShelf {
+// buildLocalDirShelf 构造本地目录货架：仅对实际展示的前 24 部作品执行 hydrateItemURLs（避免对整库几千部做多余的 os.Stat）。
+func (a *App) buildLocalDirShelf(id, sourceID, title string, items []model.MediaItem) model.MediaShelf {
 	allMovies := true
-	cover := ""
 	for _, it := range items {
 		if it.MediaType != model.MediaMovie {
 			allMovies = false
+			break
 		}
+	}
+	preview := items
+	if len(preview) > 24 {
+		preview = preview[:24]
+	}
+	hydrated := make([]model.MediaItem, len(preview))
+	copy(hydrated, preview)
+	cover := ""
+	for i := range hydrated {
+		a.hydrateItemURLs(&hydrated[i])
 		if cover == "" {
-			if it.BackdropURL != "" {
-				cover = it.BackdropURL
-			} else if it.PosterURL != "" {
-				cover = it.PosterURL
+			if hydrated[i].BackdropURL != "" {
+				cover = hydrated[i].BackdropURL
+			} else if hydrated[i].PosterURL != "" {
+				cover = hydrated[i].PosterURL
 			}
 		}
 	}
 	collection := "tvshows"
 	if allMovies {
 		collection = "movies"
-	}
-	preview := items
-	if len(preview) > 24 {
-		preview = preview[:24]
 	}
 	return model.MediaShelf{
 		ID:         id,
@@ -305,7 +340,7 @@ func buildLocalDirShelf(id, sourceID, title string, items []model.MediaItem) mod
 		Collection: collection,
 		CanScan:    true,
 		TotalCount: len(items),
-		Items:      preview,
+		Items:      hydrated,
 	}
 }
 
@@ -619,23 +654,31 @@ func (a *App) ListContinueWatching(sourceID string, limit int) ([]model.Continue
 			}
 		}
 		sources, _ := a.store.ListSources()
-		for _, src := range sources {
-			var (
-				remote []model.ContinueWatchingItem
-				err    error
-			)
-			if src.Type == model.SourceEmby || src.Type == model.SourceJellyfin {
-				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-				remote, err = a.emby.ListResume(ctx, src, limit)
-				cancel()
-			} else if src.Type == model.SourcePlex {
-				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-				remote, err = a.plex.ListResume(ctx, src, limit)
-				cancel()
-			} else {
-				continue
+		if len(sources) > 0 {
+			results := make([][]model.ContinueWatchingItem, len(sources))
+			var wg sync.WaitGroup
+			for idx, src := range sources {
+				if src.Type != model.SourceEmby && src.Type != model.SourceJellyfin && src.Type != model.SourcePlex {
+					continue
+				}
+				wg.Add(1)
+				go func(i int, s model.MediaSource) {
+					defer wg.Done()
+					ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+					defer cancel()
+					if s.Type == model.SourceEmby || s.Type == model.SourceJellyfin {
+						if remote, err := a.emby.ListResume(ctx, s, limit); err == nil {
+							results[i] = remote
+						}
+					} else if s.Type == model.SourcePlex {
+						if remote, err := a.plex.ListResume(ctx, s, limit); err == nil {
+							results[i] = remote
+						}
+					}
+				}(idx, src)
 			}
-			if err == nil {
+			wg.Wait()
+			for _, remote := range results {
 				for _, r := range remote {
 					k := r.Item.SourceID + ":" + r.Item.ID
 					if !seen[k] {
@@ -723,23 +766,31 @@ func (a *App) ListWatchHistory(sourceID string, limit int) ([]model.ContinueWatc
 		}
 	}
 	sources, _ := a.store.ListSources()
-	for _, src := range sources {
-		var (
-			remote []model.ContinueWatchingItem
-			err    error
-		)
-		if src.Type == model.SourceEmby || src.Type == model.SourceJellyfin {
-			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
-			remote, err = a.emby.ListHistory(ctx, src, limit)
-			cancel()
-		} else if src.Type == model.SourcePlex {
-			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
-			remote, err = a.plex.ListHistory(ctx, src, limit)
-			cancel()
-		} else {
-			continue
+	if len(sources) > 0 {
+		results := make([][]model.ContinueWatchingItem, len(sources))
+		var wg sync.WaitGroup
+		for idx, src := range sources {
+			if src.Type != model.SourceEmby && src.Type != model.SourceJellyfin && src.Type != model.SourcePlex {
+				continue
+			}
+			wg.Add(1)
+			go func(i int, s model.MediaSource) {
+				defer wg.Done()
+				ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+				defer cancel()
+				if s.Type == model.SourceEmby || s.Type == model.SourceJellyfin {
+					if remote, err := a.emby.ListHistory(ctx, s, limit); err == nil {
+						results[i] = remote
+					}
+				} else if s.Type == model.SourcePlex {
+					if remote, err := a.plex.ListHistory(ctx, s, limit); err == nil {
+						results[i] = remote
+					}
+				}
+			}(idx, src)
 		}
-		if err == nil {
+		wg.Wait()
+		for _, remote := range results {
 			for _, r := range remote {
 				k := r.Item.SourceID + ":" + r.Item.ID
 				if !seen[k] {

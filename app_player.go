@@ -1287,14 +1287,26 @@ func (a *App) PlayerSearchDanmaku(keyword string) ([]model.DanmakuSearchEpisode,
 		return nil, errors.New("尚未启用任何在线弹幕 API 源，请先在「设置 → 播放与弹幕」中添加")
 	}
 	dmTimeout := danmakuAPITimeout(cfg)
+	results := make([][]model.DanmakuSearchEpisode, len(sources))
+	var wg sync.WaitGroup
+	for idx, src := range sources {
+		i, s := idx, src
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ctx, cancel := context.WithTimeout(context.Background(), dmTimeout)
+			defer cancel()
+			cli := danmaku.NewClientWithTimeout(s.URL, s.APIKey, dmTimeout)
+			if list, err := cli.SearchEpisodes(ctx, s.Name, keyword); err == nil {
+				results[i] = list
+			}
+		}()
+	}
+	wg.Wait()
 	out := make([]model.DanmakuSearchEpisode, 0, 32)
-	for _, src := range sources {
-		ctx, cancel := context.WithTimeout(context.Background(), dmTimeout)
-		cli := danmaku.NewClientWithTimeout(src.URL, src.APIKey, dmTimeout)
-		list, err := cli.SearchEpisodes(ctx, src.Name, keyword)
-		cancel()
-		if err == nil {
-			out = append(out, list...)
+	for _, batch := range results {
+		if len(batch) > 0 {
+			out = append(out, batch...)
 		}
 	}
 	return out, nil

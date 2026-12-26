@@ -81,12 +81,12 @@ const emit = defineEmits<{
 const message = useMessage()
 const { copyText } = useCopy()
 const pageScrollRef = ref<HTMLElement | null>(null)
-const savedScrollTop = ref(0)
+let savedScrollTop = 0
 
 function handlePageScroll() {
   if (props.visible === false) return
   if (pageScrollRef.value) {
-    savedScrollTop.value = pageScrollRef.value.scrollTop
+    savedScrollTop = pageScrollRef.value.scrollTop
     scheduleAlphaScrollSync()
   }
 }
@@ -97,11 +97,11 @@ watch(
     if (vis) {
       await nextTick()
       if (pageScrollRef.value) {
-        pageScrollRef.value.scrollTop = savedScrollTop.value
+        pageScrollRef.value.scrollTop = savedScrollTop
       }
       requestAnimationFrame(() => {
         if (pageScrollRef.value) {
-          pageScrollRef.value.scrollTop = savedScrollTop.value
+          pageScrollRef.value.scrollTop = savedScrollTop
         }
       })
     }
@@ -593,7 +593,7 @@ watch(
   () => [props.mode, props.title, props.shelfSubTab],
   () => {
     if (props.visible === false) return
-    savedScrollTop.value = 0
+    savedScrollTop = 0
     pageScrollRef.value?.scrollTo({ top: 0 })
   },
 )
@@ -603,7 +603,7 @@ watch(
   () => props.keyword,
   (kw) => {
     if (kw.trim()) {
-      savedScrollTop.value = 0
+      savedScrollTop = 0
       pageScrollRef.value?.scrollTo({ top: 0 })
     }
   },

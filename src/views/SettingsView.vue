@@ -571,20 +571,31 @@ function formatKeyCode(code: string): string {
     .replace('Equal', '=')
 }
 
+let activeKeyRecorder: ((e: KeyboardEvent) => void) | null = null
+
+function stopRecordKey() {
+  if (activeKeyRecorder) {
+    window.removeEventListener('keydown', activeKeyRecorder, true)
+    activeKeyRecorder = null
+  }
+  recordingKeyAction.value = ''
+}
+
 function startRecordKey(action: string) {
+  stopRecordKey()
   recordingKeyAction.value = action
   const onKey = (e: KeyboardEvent) => {
     e.preventDefault()
     e.stopPropagation()
-    window.removeEventListener('keydown', onKey, true)
+    stopRecordKey()
     if (e.key !== 'Escape' && e.code) {
       if (!settings.value.keybindings) {
         settings.value.keybindings = { ...DEFAULT_SETTINGS.keybindings }
       }
       settings.value.keybindings[action] = e.code
     }
-    recordingKeyAction.value = ''
   }
+  activeKeyRecorder = onKey
   window.addEventListener('keydown', onKey, true)
 }
 
@@ -1032,6 +1043,7 @@ async function handleOpenRuntimeDir() {
 onMounted(loadAll)
 onBeforeUnmount(() => {
   if (pollTimer) clearInterval(pollTimer)
+  stopRecordKey()
 })
 </script>
 

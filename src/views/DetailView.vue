@@ -45,6 +45,7 @@ import { EXTERNAL_PLAYERS, formatDateCN, formatFileSize } from '../utils/externa
 const props = defineProps<{
   sourceId: string
   itemId: string
+  visible?: boolean
   previewItem?: MediaItem
   presets: PlayerPreset[]
   defaultPresetId: string
@@ -472,9 +473,21 @@ function advanceBackdrop() {
 
 function startBackdropCarousel() {
   stopBackdropCarousel()
-  if (backdropList.value.length <= 1) return
+  if (props.visible === false || backdropList.value.length <= 1) return
   backdropTimer = setInterval(advanceBackdrop, 15000)
 }
+
+// 详情页被播放页/设置页遮挡隐藏时立即暂停背景轮播，避免看番期间后台持续预加载大图
+watch(
+  () => props.visible,
+  (vis) => {
+    if (vis === false) {
+      stopBackdropCarousel()
+    } else {
+      startBackdropCarousel()
+    }
+  },
+)
 
 watch(
   backdropList,

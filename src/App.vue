@@ -1368,6 +1368,7 @@ onBeforeUnmount(() => {
                 ref="detailViewRef"
                 :key="'detail:' + activeDetail.sourceId + ':' + activeDetail.itemId"
                 class="detail-overlay-layer"
+                :visible="detailVisible && !activePlayer"
                 :source-id="activeDetail.sourceId"
                 :item-id="activeDetail.itemId"
                 :preview-item="activeDetail.preview"

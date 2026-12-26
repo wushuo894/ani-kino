@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, markRaw, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useEventListener, useIntervalFn, useStorage, useTimeoutFn } from '@vueuse/core'
 import { NButton, NIcon, NInput, NPopover, NSlider, NSwitch, useMessage } from 'naive-ui'
 import {
@@ -143,7 +143,7 @@ const danmakuSearching = ref(false)
 const danmakuApplying = ref(false)
 const danmakuApplyingKey = ref('')
 const danmakuResults = ref<DanmakuSearchEpisode[]>([])
-const danmakuPayload = ref<PlayerDanmakuPayload | null>(null)
+const danmakuPayload = shallowRef<PlayerDanmakuPayload | null>(null)
 let loadedDanmakuVersion = 0
 let fetchingDanmakuVersion = 0
 let danmakuPayloadFetchSeq = 0
@@ -163,7 +163,7 @@ async function refreshDanmakuPayload(expectedVersion?: number) {
   try {
     const payload = await Backend.playerGetDanmakuPayload()
     if (seq !== danmakuPayloadFetchSeq) return
-    danmakuPayload.value = payload
+    danmakuPayload.value = payload ? markRaw(payload) : null
     loadedDanmakuVersion = payload.version || targetVer || loadedDanmakuVersion
   } catch {
     // 拉取失败不更新 loadedDanmakuVersion，下次 500ms 轮询会自动重试
@@ -572,8 +572,12 @@ const { start: startRightHold, stop: stopRightHold } = useTimeoutFn(
 let inactivePollStreak = 0
 let lastDanmakuEpID = ''
 let lastDanmakuStatus = ''
+let pollInFlight = false
+let lastMediaSessionState: MediaSessionPlaybackState | '' = ''
 
 async function pollState() {
+  if (pollInFlight) return
+  pollInFlight = true
   try {
     const next = await Backend.getPlaybackState()
     if (!next.active) {
@@ -618,7 +622,11 @@ async function pollState() {
 
     state.value = next
     if ('mediaSession' in navigator) {
-      navigator.mediaSession.playbackState = next.paused ? 'paused' : 'playing'
+      const nextSessionState: MediaSessionPlaybackState = next.paused ? 'paused' : 'playing'
+      if (nextSessionState !== lastMediaSessionState) {
+        lastMediaSessionState = nextSessionState
+        navigator.mediaSession.playbackState = nextSessionState
+      }
     }
     // 自动跳过片头 / 片尾（同一集同类型仅自动触发一次）
     if (next.skipKind) {
@@ -633,6 +641,8 @@ async function pollState() {
     }
   } catch {
     // 忽略单次轮询抖动
+  } finally {
+    pollInFlight = false
   }
 }
 
@@ -1323,6 +1333,16 @@ onBeforeUnmount(() => {
   }
   window.removeEventListener('mousemove', onSeekDragMove)
   window.removeEventListener('mouseup', onSeekDragUp)
+  if ('mediaSession' in navigator) {
+    for (const action of ['play', 'pause', 'previoustrack', 'nexttrack', 'seekbackward', 'seekforward'] as const) {
+      try {
+        navigator.mediaSession.setActionHandler(action, null)
+      } catch {
+        // 忽略不支持的 action
+      }
+    }
+    navigator.mediaSession.playbackState = 'none'
+  }
 })
 </script>
 
