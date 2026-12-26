@@ -728,6 +728,7 @@ func (a *App) recordWebDAVSyncError(cfg model.WebDAVSyncConfig, err error) {
 		Error:    err.Error(),
 		SyncedAt: time.Now().UnixMilli(),
 	})
+	a.sendSystemNotification("cloud-sync-error", "sync", "自动云同步失败", "", err.Error())
 }
 
 func (a *App) emitWebDAVSynced(res model.WebDAVSyncResult) {

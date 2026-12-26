@@ -1409,6 +1409,10 @@ func (a *App) publishScanProgress(prog model.ScanProgress, forceEmit bool) {
 	if w != nil && !w.IsDestroyed() {
 		_ = scanProgressEvent.Emit(w, prog)
 	}
+	// 仅在任务从运行态切换到终态（done / error）时触发后台系统通知
+	if prev.Running && !prog.Running {
+		a.notifyScanCompleted(prog)
+	}
 }
 
 // ListScanProgresses 返回所有正在进行或最近结束的扫描/刮削进度快照（按更新时间倒序）。
@@ -2863,10 +2867,35 @@ func (a *App) GetPlayerStatus() model.PlayerRuntimeStatus {
 	return a.player.Status(cfg.LibmpvPath)
 }
 
-// DownloadPlayerAssets 一键下载 Anime4K 超分着色器包。
+// DownloadPlayerAssets 一键下载 Anime4K 超分着色器包、内置 libmpv 内核与兜底字体。
 func (a *App) DownloadPlayerAssets() error {
 	cfg, _ := a.store.GetSettings()
-	return a.player.DownloadAssets(netproxy.EffectiveDownloadProxy(cfg))
+	if err := a.player.DownloadAssets(netproxy.EffectiveDownloadProxy(cfg)); err != nil {
+		return err
+	}
+	go func(libPath string) {
+		ticker := time.NewTicker(500 * time.Millisecond)
+		defer ticker.Stop()
+		timeout := time.NewTimer(30 * time.Minute)
+		defer timeout.Stop()
+		for {
+			select {
+			case <-timeout.C:
+				return
+			case <-ticker.C:
+				st := a.player.Status(libPath)
+				if !st.Downloading {
+					if strings.TrimSpace(st.DownloadError) != "" {
+						a.sendSystemNotification("asset-download", "download", "播放组件下载失败", "", st.DownloadError)
+					} else {
+						a.sendSystemNotification("asset-download", "download", "播放组件下载完成", "", "内置播放内核、超分着色器与字幕字体已准备就绪")
+					}
+					return
+				}
+			}
+		}
+	}(cfg.LibmpvPath)
+	return nil
 }
 
 // CancelPlayerDownload 取消下载任务。

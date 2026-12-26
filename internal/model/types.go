@@ -278,6 +278,7 @@ type AppSettings struct {
 	RememberWindowBounds bool    `json:"rememberWindowBounds"` // 记住上次窗口大小与位置
 	EnableTray           bool    `json:"enableTray"`           // 启用系统托盘图标
 	CloseToTray          bool    `json:"closeToTray"`          // 关闭主窗口时最小化到系统托盘
+	EnableSystemNotify   bool    `json:"enableSystemNotify"`   // 后台任务完成或异常时发送桌面系统通知
 	WindowWidth          int     `json:"windowWidth"`          // 上次窗口宽度
 	WindowHeight         int     `json:"windowHeight"`         // 上次窗口高度
 	WindowX              int     `json:"windowX"`              // 上次窗口 X 坐标（-1 表示默认居中）
@@ -384,6 +385,7 @@ func DefaultSettings() AppSettings {
 		RememberWindowBounds: true,
 		EnableTray:           false,
 		CloseToTray:          true,
+		EnableSystemNotify:   true,
 		WindowWidth:          1280,
 		WindowHeight:         820,
 		WindowX:              -1,

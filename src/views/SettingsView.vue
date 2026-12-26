@@ -101,6 +101,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   rememberWindowBounds: true,
   enableTray: false,
   closeToTray: true,
+  enableSystemNotify: true,
   windowWidth: 1280,
   windowHeight: 820,
   windowX: -1,
@@ -1378,6 +1379,14 @@ onBeforeUnmount(() => {
                 <div class="row-sub">点击关闭按钮时隐藏主窗口并在后台继续运行（刮削不中断），可从托盘菜单彻底退出</div>
               </div>
               <NSwitch v-model:value="settings.closeToTray" />
+            </div>
+
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">启用桌面系统通知</div>
+                <div class="row-sub">仅在窗口退至后台或托盘时，推送扫描刮削完成、播放组件下载完成及自动云同步异常提醒</div>
+              </div>
+              <NSwitch v-model:value="settings.enableSystemNotify" />
             </div>
           </div>
 

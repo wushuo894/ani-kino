@@ -58,6 +58,8 @@ export interface AppSettings {
   enableTray: boolean;
   /** 关闭主窗口时最小化到系统托盘 */
   closeToTray: boolean;
+  /** 后台任务完成或异常时发送桌面系统通知 */
+  enableSystemNotify: boolean;
   /** 上次窗口宽度 */
   windowWidth: number;
   /** 上次窗口高度 */
@@ -948,7 +950,7 @@ export const App = {
   deleteSource: bind<[string], void>("App.DeleteSource", (sourceID: string) => [sourceID]),
   /** DeleteWatchHistory 删除单条观看记录（远端源同步清除服务端记录与续播进度，本地源删除本地记录）。 */
   deleteWatchHistory: bind<[string], void>("App.DeleteWatchHistory", (historyID: string) => [historyID]),
-  /** DownloadPlayerAssets 一键下载 Anime4K 超分着色器包。 */
+  /** DownloadPlayerAssets 一键下载 Anime4K 超分着色器包、内置 libmpv 内核与兜底字体。 */
   downloadPlayerAssets: bind<[], void>("App.DownloadPlayerAssets", () => []),
   /** ExportConfigBackup 将播放源配置、全局设置与本地收藏一键导出为 JSON 备份文件。 */
   exportConfigBackup: bind<[], string>("App.ExportConfigBackup", () => []),
