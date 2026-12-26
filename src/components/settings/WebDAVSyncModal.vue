@@ -17,7 +17,7 @@ import {
   type WebDAVRemoteInfo,
   type WebDAVSnapshotItem,
   type WebDAVSyncConfig,
-} from '../mygo'
+} from '../../mygo'
 
 const props = defineProps<{
   show: boolean

@@ -42,10 +42,10 @@ import {
   type PlayerPlaybackState,
   type PlayerPreset,
 } from '../mygo'
-import DanmakuCanvas from '../components/DanmakuCanvas.vue'
-import PlayerEpisodeDrawer from '../components/PlayerEpisodeDrawer.vue'
-import PlayerStatsOverlay from '../components/PlayerStatsOverlay.vue'
-import WinControlsCapsule from '../components/WinControlsCapsule.vue'
+import DanmakuCanvas from '../components/player/DanmakuCanvas.vue'
+import PlayerEpisodeDrawer from '../components/player/PlayerEpisodeDrawer.vue'
+import PlayerStatsOverlay from '../components/player/PlayerStatsOverlay.vue'
+import WinControlsCapsule from '../components/layout/WinControlsCapsule.vue'
 
 const props = defineProps<{
   immersiveWindow: boolean

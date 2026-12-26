@@ -1,0 +1,1019 @@
+package main
+
+import (
+	"context"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"github.com/wushuo894/ani-kino/internal/mediafs"
+	"github.com/wushuo894/ani-kino/internal/model"
+	"net/url"
+	"os"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strings"
+	"time"
+)
+
+func isRemoteHistorySource(t string) bool {
+	return t == model.SourceEmby || t == model.SourceJellyfin || t == model.SourcePlex
+}
+
+func isRemoteFavoriteSource(t string) bool {
+	return t == model.SourceEmby || t == model.SourceJellyfin
+}
+
+// applyLocalFavorites 为使用本地收藏存储的播放源（Plex / ANI-RSS 等）回填收藏标记。
+func (a *App) applyLocalFavorites(items []model.MediaItem) {
+	if len(items) == 0 {
+		return
+	}
+	favs, err := a.store.ListFavorites()
+	if err != nil || len(favs) == 0 {
+		return
+	}
+	favSet := make(map[string]bool, len(favs))
+	for _, f := range favs {
+		favSet[f.SourceID+":"+f.ItemID] = true
+	}
+	for i := range items {
+		if !isRemoteFavoriteSource(items[i].SourceType) && favSet[items[i].SourceID+":"+items[i].ID] {
+			items[i].Favorite = true
+		}
+	}
+}
+
+// ListItems 返回指定播放源（为空时聚合全部播放源）的媒体列表。
+func (a *App) ListItems(sourceID string) ([]model.MediaItem, error) {
+	if sourceID != "" {
+		src, err := a.store.GetSource(sourceID)
+		if err != nil {
+			return nil, err
+		}
+		if src.Type == model.SourceEmby || src.Type == model.SourceJellyfin {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			return a.emby.ListItems(ctx, *src)
+		}
+		if src.Type == model.SourcePlex {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			list, err := a.plex.ListItems(ctx, *src)
+			if err == nil {
+				a.applyLocalFavorites(list)
+			}
+			return list, err
+		}
+		if src.Type == model.SourceAniRSS {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			list, err := a.anirss.ListItems(ctx, *src)
+			if err == nil {
+				a.applyLocalFavorites(list)
+			}
+			return list, err
+		}
+		items, err := a.store.ListLocalItems(sourceID)
+		if err != nil {
+			return nil, err
+		}
+		for i := range items {
+			items[i].SourceType = src.Type
+			a.hydrateItemURLs(&items[i])
+		}
+		return items, nil
+	}
+
+	// 全部视图：合并本地播放源与所有已配置的 Emby / Jellyfin / Plex / ANI-RSS 源
+	items, err := a.store.ListLocalItems("")
+	if err != nil {
+		return nil, err
+	}
+	for i := range items {
+		a.hydrateItemURLs(&items[i])
+	}
+	sources, _ := a.store.ListSources()
+	for _, src := range sources {
+		if src.Type == model.SourceEmby || src.Type == model.SourceJellyfin {
+			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+			remoteItems, err := a.emby.ListItems(ctx, src)
+			cancel()
+			if err == nil {
+				items = append(items, remoteItems...)
+			}
+		} else if src.Type == model.SourcePlex {
+			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+			remoteItems, err := a.plex.ListItems(ctx, src)
+			cancel()
+			if err == nil {
+				a.applyLocalFavorites(remoteItems)
+				items = append(items, remoteItems...)
+			}
+		} else if src.Type == model.SourceAniRSS {
+			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+			remoteItems, err := a.anirss.ListItems(ctx, src)
+			cancel()
+			if err == nil {
+				a.applyLocalFavorites(remoteItems)
+				items = append(items, remoteItems...)
+			}
+		}
+	}
+	return items, nil
+}
+
+// ListAnimeSchedule 返回首页「今日更新 / 追番时间表」（聚合 ANI-RSS 在追番剧按周一至周日分组）。
+func (a *App) ListAnimeSchedule(sourceID string) ([]model.ScheduleDay, error) {
+	var targets []model.MediaSource
+	if sourceID != "" {
+		src, err := a.store.GetSource(sourceID)
+		if err != nil || src == nil || src.Type != model.SourceAniRSS {
+			return []model.ScheduleDay{}, nil
+		}
+		targets = append(targets, *src)
+	} else {
+		sources, err := a.store.ListSources()
+		if err != nil {
+			return []model.ScheduleDay{}, nil
+		}
+		for _, s := range sources {
+			if s.Type == model.SourceAniRSS {
+				targets = append(targets, s)
+			}
+		}
+	}
+	if len(targets) == 0 {
+		return []model.ScheduleDay{}, nil
+	}
+
+	now := time.Now()
+	if len(targets) == 1 {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		days, err := a.anirss.ListSchedule(ctx, targets[0], now)
+		if err != nil || len(days) == 0 {
+			return []model.ScheduleDay{}, nil
+		}
+		return days, nil
+	}
+
+	// 多个 ANI-RSS 实例时按星期合并
+	var merged []model.ScheduleDay
+	for _, src := range targets {
+		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+		days, err := a.anirss.ListSchedule(ctx, src, now)
+		cancel()
+		if err != nil || len(days) == 0 {
+			continue
+		}
+		if len(merged) == 0 {
+			merged = days
+			continue
+		}
+		for i := range merged {
+			if i < len(days) {
+				merged[i].Items = append(merged[i].Items, days[i].Items...)
+			}
+		}
+	}
+	if merged == nil {
+		return []model.ScheduleDay{}, nil
+	}
+	return merged, nil
+}
+
+// ListHomeShelves 返回首页按媒体库分排展示的横向海报货架（Emby/Jellyfin/Plex 真实媒体库 + 本地源按添加的目录拆分媒体库）。
+func (a *App) ListHomeShelves(sourceID string) ([]model.MediaShelf, error) {
+	shelves := make([]model.MediaShelf, 0)
+
+	appendLocalSourceShelves := func(src model.MediaSource) {
+		items, err := a.store.ListLocalItems(src.ID)
+		if err != nil || len(items) == 0 {
+			return
+		}
+		for i := range items {
+			items[i].SourceType = src.Type
+			a.hydrateItemURLs(&items[i])
+		}
+
+		// 若未配置多目录，直接以播放源名称作为单个媒体库
+		if len(src.LocalPaths) == 0 {
+			shelves = append(shelves, buildLocalDirShelf(
+				fmt.Sprintf("local-dir:%s:all", src.ID),
+				src.ID,
+				src.Name,
+				items,
+			))
+			return
+		}
+
+		buckets := make([][]model.MediaItem, len(src.LocalPaths))
+		orphans := make([]model.MediaItem, 0)
+		for _, it := range items {
+			idx := matchLocalRootIndex(it.DirPath, src.LocalPaths)
+			if idx >= 0 {
+				buckets[idx] = append(buckets[idx], it)
+			} else {
+				orphans = append(orphans, it)
+			}
+		}
+
+		for idx, rootDir := range src.LocalPaths {
+			if len(buckets[idx]) == 0 {
+				continue
+			}
+			title := filepath.Base(filepath.Clean(rootDir))
+			if title == "" || title == "." || title == string(filepath.Separator) {
+				title = src.Name
+			}
+			shelves = append(shelves, buildLocalDirShelf(
+				fmt.Sprintf("local-dir:%s:%d", src.ID, idx),
+				src.ID,
+				title,
+				buckets[idx],
+			))
+		}
+		if len(orphans) > 0 {
+			shelves = append(shelves, buildLocalDirShelf(
+				fmt.Sprintf("local-dir:%s:other", src.ID),
+				src.ID,
+				src.Name,
+				orphans,
+			))
+		}
+	}
+
+	if sourceID != "" {
+		src, err := a.store.GetSource(sourceID)
+		if err != nil {
+			return shelves, nil
+		}
+		if sp, ok := a.registry.AsShelf(src.Type); ok {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			return sp.ListHomeShelves(ctx, *src)
+		}
+		appendLocalSourceShelves(*src)
+		return shelves, nil
+	}
+
+	sources, _ := a.store.ListSources()
+	for _, src := range sources {
+		if sp, ok := a.registry.AsShelf(src.Type); ok {
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			remoteShelves, err := sp.ListHomeShelves(ctx, src)
+			cancel()
+			if err == nil {
+				shelves = append(shelves, remoteShelves...)
+			}
+		} else if isLocalIndexedSource(src.Type) {
+			appendLocalSourceShelves(src)
+		}
+	}
+	return shelves, nil
+}
+
+func buildLocalDirShelf(id, sourceID, title string, items []model.MediaItem) model.MediaShelf {
+	allMovies := true
+	cover := ""
+	for _, it := range items {
+		if it.MediaType != model.MediaMovie {
+			allMovies = false
+		}
+		if cover == "" {
+			if it.BackdropURL != "" {
+				cover = it.BackdropURL
+			} else if it.PosterURL != "" {
+				cover = it.PosterURL
+			}
+		}
+	}
+	collection := "tvshows"
+	if allMovies {
+		collection = "movies"
+	}
+	preview := items
+	if len(preview) > 24 {
+		preview = preview[:24]
+	}
+	return model.MediaShelf{
+		ID:         id,
+		SourceID:   sourceID,
+		Title:      title,
+		CoverURL:   cover,
+		Collection: collection,
+		CanScan:    true,
+		TotalCount: len(items),
+		Items:      preview,
+	}
+}
+
+// matchLocalRootIndex 返回 itemDir 归属的最佳（最长前缀）根目录索引，未命中返回 -1。
+func matchLocalRootIndex(itemDir string, roots []string) int {
+	if _, _, relItem, ok := mediafs.ParseRemotePath(itemDir); ok {
+		bestIdx := -1
+		bestLen := -1
+		for i, r := range roots {
+			cleanRoot := mediafs.CleanRemoteRelPath(r)
+			matched := cleanRoot == "/" || relItem == cleanRoot || strings.HasPrefix(relItem, cleanRoot+"/")
+			if matched && len(cleanRoot) > bestLen {
+				bestLen = len(cleanRoot)
+				bestIdx = i
+			}
+		}
+		return bestIdx
+	}
+	cleanItem := filepath.Clean(strings.TrimSpace(itemDir))
+	if cleanItem == "" || cleanItem == "." {
+		return -1
+	}
+	sep := string(filepath.Separator)
+	bestIdx := -1
+	bestLen := -1
+	for i, r := range roots {
+		cleanRoot := filepath.Clean(strings.TrimSpace(r))
+		if cleanRoot == "" || cleanRoot == "." {
+			continue
+		}
+		if cleanItem == cleanRoot || strings.HasPrefix(cleanItem, cleanRoot+sep) {
+			if len(cleanRoot) > bestLen {
+				bestLen = len(cleanRoot)
+				bestIdx = i
+			}
+		}
+	}
+	return bestIdx
+}
+
+// ListShelfItems 按具体媒体库（shelfID）拉取该库全部作品。
+func (a *App) ListShelfItems(sourceID, shelfID string) ([]model.MediaItem, error) {
+	if strings.HasPrefix(shelfID, "local-dir:") {
+		parts := strings.SplitN(shelfID, ":", 3)
+		if len(parts) == 3 {
+			sid := parts[1]
+			key := parts[2]
+			src, err := a.store.GetSource(sid)
+			if err != nil {
+				return nil, err
+			}
+			all, err := a.store.ListLocalItems(sid)
+			if err != nil {
+				return nil, err
+			}
+			out := make([]model.MediaItem, 0, len(all))
+			for i := range all {
+				a.hydrateItemURLs(&all[i])
+				if key == "all" {
+					out = append(out, all[i])
+					continue
+				}
+				idx := matchLocalRootIndex(all[i].DirPath, src.LocalPaths)
+				if key == "other" {
+					if idx < 0 {
+						out = append(out, all[i])
+					}
+					continue
+				}
+				if fmt.Sprintf("%d", idx) == key {
+					out = append(out, all[i])
+				}
+			}
+			return out, nil
+		}
+	}
+	if strings.HasPrefix(shelfID, "local-movies-") || strings.HasPrefix(shelfID, "local-series-") {
+		wantType := model.MediaSeries
+		if strings.HasPrefix(shelfID, "local-movies-") {
+			wantType = model.MediaMovie
+		}
+		all, err := a.store.ListLocalItems(sourceID)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]model.MediaItem, 0)
+		for i := range all {
+			if all[i].MediaType == wantType {
+				a.hydrateItemURLs(&all[i])
+				out = append(out, all[i])
+			}
+		}
+		return out, nil
+	}
+
+	if sourceID != "" {
+		src, err := a.store.GetSource(sourceID)
+		if err != nil {
+			return nil, err
+		}
+		if sp, ok := a.registry.AsShelf(src.Type); ok {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			return sp.ListShelfItems(ctx, *src, shelfID)
+		}
+	}
+	return a.ListItems(sourceID)
+}
+
+// GetPlayDetail 聚合指定作品的剧场详情页数据与单集列表（兼容本地与 Emby/Jellyfin/Plex/ANI-RSS）。
+func (a *App) GetPlayDetail(sourceID, itemID string) (model.PlayDetail, error) {
+	var detail model.PlayDetail
+	var localSrcType string
+	if sourceID != "" {
+		if src, err := a.store.GetSource(sourceID); err == nil && src != nil {
+			localSrcType = src.Type
+			if !isLocalIndexedSource(src.Type) {
+				provider, pErr := a.registry.Get(src.Type)
+				if pErr != nil {
+					return detail, pErr
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+				defer cancel()
+				res, err := provider.GetPlayDetail(ctx, *src, itemID)
+				if err != nil {
+					return detail, err
+				}
+				// 非 Emby/Jellyfin 源回填本地收藏状态
+				if !isRemoteFavoriteSource(src.Type) {
+					tmp := []model.MediaItem{res.Item}
+					a.applyLocalFavorites(tmp)
+					res.Item.Favorite = tmp[0].Favorite
+				}
+				// 仅 ANI-RSS 等无服务端观看记录的源合并本地进度；Emby/Jellyfin/Plex 直接以服务端为准
+				if !isRemoteHistorySource(src.Type) {
+					if hist, err := a.store.GetWatchHistory(src.ID, itemID); err == nil && hist != nil && hist.EpisodeID != "" {
+						for i := range res.Episodes {
+							if res.Episodes[i].ID == hist.EpisodeID {
+								if hist.Completed {
+									res.Episodes[i].Played = true
+								} else if hist.PositionSec > res.Episodes[i].PositionSec {
+									res.Episodes[i].PositionSec = hist.PositionSec
+									if hist.DurationSec > 0 {
+										res.Episodes[i].DurationSec = hist.DurationSec
+									}
+								}
+							}
+						}
+						if !hist.Completed && hist.PositionSec > 5 {
+							res.LastEpisodeID = hist.EpisodeID
+							res.LastPosition = hist.PositionSec
+						} else if res.LastEpisodeID == "" {
+							res.LastEpisodeID = hist.EpisodeID
+							res.LastPosition = hist.PositionSec
+						}
+					}
+				}
+				return *res, nil
+			}
+		}
+	}
+
+	item, err := a.store.GetLocalItem(itemID)
+	if err != nil {
+		return detail, err
+	}
+	if localSrcType != "" {
+		item.SourceType = localSrcType
+	} else if src, sErr := a.store.GetSource(item.SourceID); sErr == nil && src != nil {
+		item.SourceType = src.Type
+	}
+	a.hydrateItemURLs(item)
+	item.BackdropURLs = a.collectLocalBackdropURLs(item)
+
+	eps, err := a.store.ListLocalEpisodes(itemID)
+	if err != nil {
+		return detail, err
+	}
+	for i := range eps {
+		eps[i].ThumbURL = a.stream.FileURL(eps[i].ThumbPath)
+		eps[i].StreamURL = a.stream.VideoURL(eps[i].ID)
+		for j := range eps[i].Subtitles {
+			eps[i].Subtitles[j].URL = a.stream.FileURL(eps[i].Subtitles[j].FilePath)
+		}
+	}
+
+	detail.Item = *item
+	detail.Episodes = eps
+
+	if hist, err := a.store.GetWatchHistory(item.SourceID, item.ID); err == nil && hist != nil {
+		if hist.Completed {
+			// 本地记录上一集已看完时，自动定位到下一集
+			if nextEp := findNextEpisodeInSlice(eps, hist.EpisodeID); nextEp != nil {
+				detail.LastEpisodeID = nextEp.ID
+				detail.LastPosition = 0
+			} else {
+				detail.LastEpisodeID = hist.EpisodeID
+				detail.LastPosition = 0
+			}
+		} else {
+			detail.LastEpisodeID = hist.EpisodeID
+			detail.LastPosition = hist.PositionSec
+		}
+	} else {
+		// 若无 watch_history，根据单集已看标记推导下一集
+		lastPlayedIdx := -1
+		for i, ep := range eps {
+			if ep.Season > 0 && ep.Played {
+				lastPlayedIdx = i
+			}
+		}
+		if lastPlayedIdx >= 0 {
+			if nextEp := findNextEpisodeInSlice(eps, eps[lastPlayedIdx].ID); nextEp != nil {
+				detail.LastEpisodeID = nextEp.ID
+			} else {
+				detail.LastEpisodeID = eps[lastPlayedIdx].ID
+			}
+		}
+	}
+	return detail, nil
+}
+
+// ToggleFavorite 切换作品收藏状态：Emby / Jellyfin 纯走服务端接口，其余源走本地存储。
+func (a *App) ToggleFavorite(sourceID, itemID string) (bool, error) {
+	if sourceID != "" {
+		if src, sErr := a.store.GetSource(sourceID); sErr == nil && src != nil && isRemoteFavoriteSource(src.Type) {
+			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+			defer cancel()
+			curFav, err := a.emby.GetItemFavorite(ctx, *src, itemID)
+			if err != nil {
+				return false, err
+			}
+			nextFav := !curFav
+			if err := a.emby.SetFavorite(ctx, *src, itemID, nextFav); err != nil {
+				return curFav, err
+			}
+			return nextFav, nil
+		}
+	}
+	fav, err := a.store.ToggleFavorite(sourceID, itemID)
+	if err == nil {
+		a.scheduleAutoWebDAVPushForSource(sourceID, "toggle-favorite")
+	}
+	return fav, err
+}
+
+// SetPlayed 设置剧集/电影或单集为已看 / 未看（episodeID 为空表示操作整部作品，非空表示操作单集）。
+func (a *App) SetPlayed(sourceID, itemID, episodeID string, played bool) error {
+	if sourceID != "" {
+		if src, err := a.store.GetSource(sourceID); err == nil && src != nil {
+			if src.Type == model.SourceEmby || src.Type == model.SourceJellyfin {
+				targetID := itemID
+				if episodeID != "" {
+					targetID = episodeID
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+				defer cancel()
+				if err := a.emby.SetPlayed(ctx, *src, targetID, played); err != nil {
+					return err
+				}
+				// 同步更新本地状态缓存
+				_ = a.store.SetPlayed(sourceID, itemID, episodeID, played)
+				return nil
+			}
+			if src.Type == model.SourcePlex {
+				targetID := itemID
+				if episodeID != "" {
+					// 剥离多版本后缀 ::mediaID 还原 ratingKey
+					targetID = strings.Split(episodeID, "::")[0]
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+				defer cancel()
+				if err := a.plex.SetPlayed(ctx, *src, targetID, played); err != nil {
+					return err
+				}
+				_ = a.store.SetPlayed(sourceID, itemID, episodeID, played)
+				return nil
+			}
+		}
+	}
+	if err := a.store.SetPlayed(sourceID, itemID, episodeID, played); err != nil {
+		return err
+	}
+	a.scheduleAutoWebDAVPushForSource(sourceID, "set-played")
+	return nil
+}
+
+// SaveWatchProgress 保存观看进度。
+func (a *App) SaveWatchProgress(item model.WatchHistoryItem) error {
+	return a.store.UpsertWatchHistory(item)
+}
+
+// ListContinueWatching 返回首页继续观看列表（Emby/Jellyfin/Plex 纯走服务端，本地/ANI-RSS 走本地存储）。
+func (a *App) ListContinueWatching(sourceID string, limit int) ([]model.ContinueWatchingItem, error) {
+	if limit <= 0 {
+		limit = 24
+	}
+	list := make([]model.ContinueWatchingItem, 0)
+	seen := map[string]bool{}
+
+	if sourceID == "" {
+		// 本机记录已在 SQL 限量前排除服务端快照，随后与各服务端的续播结果合并。
+		if localList, err := a.store.ListContinueWatchingForSource("", limit); err == nil {
+			for i := range localList {
+				if isRemoteHistorySource(localList[i].Item.SourceType) {
+					continue
+				}
+				a.hydrateHistoryItemMedia(&localList[i].Item)
+				seen[localList[i].Item.SourceID+":"+localList[i].Item.ID] = true
+				list = append(list, localList[i])
+			}
+		}
+		sources, _ := a.store.ListSources()
+		for _, src := range sources {
+			var (
+				remote []model.ContinueWatchingItem
+				err    error
+			)
+			if src.Type == model.SourceEmby || src.Type == model.SourceJellyfin {
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				remote, err = a.emby.ListResume(ctx, src, limit)
+				cancel()
+			} else if src.Type == model.SourcePlex {
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				remote, err = a.plex.ListResume(ctx, src, limit)
+				cancel()
+			} else {
+				continue
+			}
+			if err == nil {
+				for _, r := range remote {
+					k := r.Item.SourceID + ":" + r.Item.ID
+					if !seen[k] {
+						seen[k] = true
+						list = append(list, r)
+					}
+				}
+			}
+		}
+		sort.SliceStable(list, func(i, j int) bool {
+			return list[i].UpdatedAt > list[j].UpdatedAt
+		})
+		if len(list) > limit {
+			list = list[:limit]
+		}
+		return list, nil
+	}
+
+	src, err := a.store.GetSource(sourceID)
+	if err != nil {
+		return list, nil
+	}
+	if src.Type == model.SourceEmby || src.Type == model.SourceJellyfin {
+		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+		defer cancel()
+		return a.emby.ListResume(ctx, *src, limit)
+	}
+	if src.Type == model.SourcePlex {
+		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+		defer cancel()
+		return a.plex.ListResume(ctx, *src, limit)
+	}
+	localList, err := a.store.ListContinueWatchingForSource(sourceID, limit)
+	if err != nil {
+		return nil, err
+	}
+	for i := range localList {
+		a.hydrateHistoryItemMedia(&localList[i].Item)
+		list = append(list, localList[i])
+	}
+	return list, nil
+}
+
+// ListWatchHistory 返回统一观看记录（Emby/Jellyfin/Plex 纯走服务端历史，本地/ANI-RSS 走本地存储，全部视角按时间聚合）。
+func (a *App) ListWatchHistory(sourceID string, limit int) ([]model.ContinueWatchingItem, error) {
+	if limit <= 0 {
+		limit = 60
+	}
+	if sourceID != "" {
+		src, err := a.store.GetSource(sourceID)
+		if err == nil && src != nil {
+			if src.Type == model.SourceEmby || src.Type == model.SourceJellyfin {
+				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+				defer cancel()
+				return a.emby.ListHistory(ctx, *src, limit)
+			}
+			if src.Type == model.SourcePlex {
+				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+				defer cancel()
+				return a.plex.ListHistory(ctx, *src, limit)
+			}
+		}
+		list, err := a.store.ListWatchHistory(sourceID, limit)
+		if err != nil {
+			return nil, err
+		}
+		for i := range list {
+			a.hydrateHistoryItemMedia(&list[i].Item)
+		}
+		return list, nil
+	}
+
+	// 全部播放源视角：聚合本地源 + 各 Emby / Jellyfin / Plex 服务端观看记录
+	out := make([]model.ContinueWatchingItem, 0)
+	seen := map[string]bool{}
+	if localList, err := a.store.ListContinueWatchingForSource("", limit); err == nil {
+		for i := range localList {
+			if isRemoteHistorySource(localList[i].Item.SourceType) {
+				continue
+			}
+			a.hydrateHistoryItemMedia(&localList[i].Item)
+			k := localList[i].Item.SourceID + ":" + localList[i].Item.ID
+			seen[k] = true
+			out = append(out, localList[i])
+		}
+	}
+	sources, _ := a.store.ListSources()
+	for _, src := range sources {
+		var (
+			remote []model.ContinueWatchingItem
+			err    error
+		)
+		if src.Type == model.SourceEmby || src.Type == model.SourceJellyfin {
+			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+			remote, err = a.emby.ListHistory(ctx, src, limit)
+			cancel()
+		} else if src.Type == model.SourcePlex {
+			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+			remote, err = a.plex.ListHistory(ctx, src, limit)
+			cancel()
+		} else {
+			continue
+		}
+		if err == nil {
+			for _, r := range remote {
+				k := r.Item.SourceID + ":" + r.Item.ID
+				if !seen[k] {
+					seen[k] = true
+					out = append(out, r)
+				}
+			}
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		return out[i].UpdatedAt > out[j].UpdatedAt
+	})
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+// DeleteWatchHistory 删除单条观看记录（远端源同步清除服务端记录与续播进度，本地源删除本地记录）。
+func (a *App) DeleteWatchHistory(historyID string) error {
+	if strings.HasPrefix(historyID, "remote:") {
+		parts := strings.SplitN(historyID, ":", 3)
+		if len(parts) == 3 {
+			src, err := a.store.GetSource(parts[1])
+			if err != nil || src == nil {
+				return errors.New("未找到对应的播放源")
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+			defer cancel()
+			if src.Type == model.SourceEmby || src.Type == model.SourceJellyfin {
+				return a.emby.ClearWatchRecord(ctx, *src, parts[2])
+			}
+			if src.Type == model.SourcePlex {
+				return a.plex.ClearWatchRecord(ctx, *src, parts[2])
+			}
+		}
+	}
+	if err := a.store.DeleteWatchHistory(historyID); err != nil {
+		return err
+	}
+	srcID := ""
+	if idx := strings.IndexByte(historyID, ':'); idx > 0 {
+		srcID = historyID[:idx]
+	}
+	a.scheduleAutoWebDAVPushForSource(srcID, "delete-history")
+	return nil
+}
+
+// ClearWatchHistory 只操作确认框列出的远端源；空列表明确表示仅清理本机。
+func (a *App) ClearWatchHistory(sourceID string, remoteIDs []string) error {
+	// 先取得全部目标，远端不可用时不先删除本机数据。
+	type plan struct {
+		src model.MediaSource
+		ids []string
+	}
+	var plans []plan
+	seen := map[string]bool{}
+	for _, id := range remoteIDs {
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		src, err := a.store.GetSource(id)
+		if err != nil {
+			return err
+		}
+		if src == nil || !isRemoteHistorySource(src.Type) || (sourceID != "" && sourceID != id) {
+			return errors.New("播放源已变化，请重新确认")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		var ids []string
+		if src.Type == model.SourcePlex {
+			ids, err = a.plex.HistoryTargets(ctx, *src)
+		} else {
+			ids, err = a.emby.HistoryTargets(ctx, *src)
+		}
+		cancel()
+		if err != nil {
+			return fmt.Errorf("读取 %s 的观看记录失败：%w", src.Name, err)
+		}
+		plans = append(plans, plan{*src, ids})
+	}
+	if sourceID != "" && len(plans) == 0 {
+		src, err := a.store.GetSource(sourceID)
+		if err != nil {
+			return err
+		}
+		if src == nil || isRemoteHistorySource(src.Type) {
+			return errors.New("请重新确认要清理的远端播放源")
+		}
+	}
+	cleared := 0
+	for _, p := range plans {
+		for _, id := range p.ids {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			var err error
+			if p.src.Type == model.SourcePlex {
+				err = a.plex.ClearWatchRecord(ctx, p.src, id)
+			} else {
+				err = a.emby.ClearWatchRecord(ctx, p.src, id)
+			}
+			cancel()
+			if err != nil {
+				return fmt.Errorf("已处理 %d 条，清理 %s 失败：%w", cleared, p.src.Name, err)
+			}
+			cleared++
+		}
+	}
+	if sourceID != "" && len(plans) > 0 {
+		return nil
+	}
+	if err := a.store.ClearWatchHistoryBySource(sourceID); err != nil {
+		return err
+	}
+	a.scheduleAutoWebDAVPushForSource(sourceID, "clear-history")
+	return nil
+}
+
+func (a *App) hydrateItemURLs(item *model.MediaItem) {
+	item.PosterURL = a.stream.FileURL(item.PosterPath)
+	item.BackdropURL = a.stream.FileURL(item.BackdropPath)
+	item.LogoURL = a.stream.FileURL(item.LogoPath)
+}
+
+// collectLocalBackdropURLs 扫描本地作品目录及 extrafanart 子目录中的多张背景图，供详情页定时淡入淡出轮播。
+func (a *App) collectLocalBackdropURLs(item *model.MediaItem) []string {
+	if item == nil {
+		return nil
+	}
+	seen := make(map[string]struct{}, 8)
+	out := make([]string, 0, 8)
+	addPath := func(p string) {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			return
+		}
+		key := filepath.Clean(p)
+		if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
+			key = strings.ToLower(key)
+		}
+		if _, ok := seen[key]; ok {
+			return
+		}
+		u := a.stream.FileURL(p)
+		if u == "" {
+			return
+		}
+		seen[key] = struct{}{}
+		out = append(out, u)
+	}
+
+	if item.BackdropPath != "" {
+		addPath(item.BackdropPath)
+	}
+	for _, bp := range item.BackdropPaths {
+		addPath(bp)
+	}
+	dir := strings.TrimSpace(item.DirPath)
+	if dir == "" {
+		return out
+	}
+	isImgExt := func(name string) bool {
+		switch strings.ToLower(filepath.Ext(name)) {
+		case ".jpg", ".jpeg", ".png", ".webp":
+			return true
+		default:
+			return false
+		}
+	}
+	isBackdropName := func(name string) bool {
+		stem := strings.ToLower(strings.TrimSuffix(name, filepath.Ext(name)))
+		return strings.HasPrefix(stem, "fanart") ||
+			strings.HasPrefix(stem, "backdrop") ||
+			strings.HasPrefix(stem, "background")
+	}
+
+	if entries, err := os.ReadDir(dir); err == nil {
+		for _, e := range entries {
+			if e.IsDir() {
+				if strings.EqualFold(e.Name(), "extrafanart") {
+					subDir := filepath.Join(dir, e.Name())
+					if subEntries, sErr := os.ReadDir(subDir); sErr == nil {
+						for _, se := range subEntries {
+							if !se.IsDir() && isImgExt(se.Name()) {
+								addPath(filepath.Join(subDir, se.Name()))
+								if len(out) >= 12 {
+									return out
+								}
+							}
+						}
+					}
+				}
+				continue
+			}
+			if isImgExt(e.Name()) && isBackdropName(e.Name()) {
+				addPath(filepath.Join(dir, e.Name()))
+				if len(out) >= 12 {
+					return out
+				}
+			}
+		}
+	}
+	return out
+}
+
+// hydrateHistoryItemMedia 统一修复观看历史与继续观看条目的封面/剧照 URL：
+// 1) 本地或已在本机扫描的远程文件系统源优先用本机 PosterPath/BackdropPath；
+// 2) 若本机尚未扫描（例如跨设备云同步刚拉取完），保留快照 URL 并自动重映射旧端口与跨设备 TMDB 缓存路径。
+func (a *App) hydrateHistoryItemMedia(item *model.MediaItem) {
+	if item == nil {
+		return
+	}
+	if isLocalIndexedSource(item.SourceType) {
+		if item.PosterPath != "" {
+			item.PosterURL = a.stream.FileURL(item.PosterPath)
+		} else {
+			item.PosterURL = a.remapStreamURL(item.PosterURL)
+		}
+		if item.BackdropPath != "" {
+			item.BackdropURL = a.stream.FileURL(item.BackdropPath)
+		} else {
+			item.BackdropURL = a.remapStreamURL(item.BackdropURL)
+		}
+		if item.LogoPath != "" {
+			item.LogoURL = a.stream.FileURL(item.LogoPath)
+		} else {
+			item.LogoURL = a.remapStreamURL(item.LogoURL)
+		}
+		return
+	}
+	item.PosterURL = a.remapStreamURL(item.PosterURL)
+	item.BackdropURL = a.remapStreamURL(item.BackdropURL)
+	item.LogoURL = a.remapStreamURL(item.LogoURL)
+}
+
+// remapStreamURL 将历史快照中可能残留的旧随机端口（http://127.0.0.1:<oldPort>）重映射为当前流服务地址，
+// 并将跨设备同步过来的 TMDB 缓存图片路径重定位到本机缓存目录（支持缺失时自动回源下载）。
+func (a *App) remapStreamURL(raw string) string {
+	if raw == "" || !strings.HasPrefix(raw, "http://127.0.0.1:") {
+		return raw
+	}
+	rest := strings.TrimPrefix(raw, "http://127.0.0.1:")
+	slashIdx := strings.IndexByte(rest, '/')
+	if slashIdx <= 0 {
+		return raw
+	}
+	remapped := a.stream.BaseURL() + rest[slashIdx:]
+	if a.paths == nil || a.paths.CacheDir == "" || !strings.HasPrefix(rest[slashIdx:], "/stream/file?") {
+		return remapped
+	}
+	u, err := url.Parse(remapped)
+	if err != nil {
+		return remapped
+	}
+	encoded := u.Query().Get("p")
+	if encoded == "" {
+		return remapped
+	}
+	decodedBytes, err := base64.RawURLEncoding.DecodeString(encoded)
+	if err != nil {
+		return remapped
+	}
+	normalized := strings.ReplaceAll(string(decodedBytes), "\\", "/")
+	const tmdbMarker = "/tmdb/"
+	idx := strings.LastIndex(normalized, tmdbMarker)
+	if idx < 0 {
+		return remapped
+	}
+	fileName := normalized[idx+len(tmdbMarker):]
+	if fileName == "" || strings.Contains(fileName, "/") || strings.Contains(fileName, "..") {
+		return remapped
+	}
+	localTMDBPath := filepath.Join(a.paths.CacheDir, "tmdb", fileName)
+	return a.stream.FileURL(localTMDBPath)
+}
+
+// ---- 播放内核与画质控制 ----

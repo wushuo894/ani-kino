@@ -8,14 +8,14 @@ import {
   ImageOutline,
   ShuffleOutline,
 } from '@vicons/ionicons5'
-import { App, type MediaShelf } from '../mygo'
+import { App, type MediaShelf } from '../../mygo'
 import MyMediaCoverCard from './MyMediaCoverCard.vue'
 import {
   MY_MEDIA_COVER_STYLES,
   exportCanvasDataURL,
   inferCoverSubtitle,
   renderLibraryCoverToCanvas,
-} from '../utils/coverRenderer'
+} from '../../utils/coverRenderer'
 
 const props = defineProps<{
   show: boolean

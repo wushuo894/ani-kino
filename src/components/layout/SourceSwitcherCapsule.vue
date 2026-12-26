@@ -8,8 +8,8 @@ import {
   ChevronDownOutline,
   ServerOutline,
 } from '@vicons/ionicons5'
-import type { MediaSource } from '../mygo'
-import SourceTypeIcon from './SourceTypeIcon.vue'
+import type { MediaSource } from '../../mygo'
+import SourceTypeIcon from '../common/SourceTypeIcon.vue'
 
 const props = defineProps<{
   isDark: boolean

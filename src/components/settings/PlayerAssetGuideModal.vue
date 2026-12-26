@@ -7,8 +7,8 @@ import {
   FolderOpenOutline,
   OpenOutline,
 } from '@vicons/ionicons5'
-import { useCopy } from '../composables/useCopy'
-import { App, type PlayerAssetGuide, type PlayerRuntimeStatus } from '../mygo'
+import { useCopy } from '../../composables/useCopy'
+import { App, type PlayerAssetGuide, type PlayerRuntimeStatus } from '../../mygo'
 
 const props = defineProps<{
   show: boolean

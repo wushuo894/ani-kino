@@ -9,7 +9,7 @@ import {
   RadioOutline,
   SparklesOutline,
 } from '@vicons/ionicons5'
-import type { MediaShelf } from '../mygo'
+import type { MediaShelf } from '../../mygo'
 
 const VALID_STYLES = new Set([
   'wall',

@@ -2,8 +2,8 @@
 import { computed, ref, watch } from 'vue'
 import { NButton, NIcon, NInput, NModal, NSelect, NSwitch } from 'naive-ui'
 import { ReorderTwoOutline } from '@vicons/ionicons5'
-import SourceTypeIcon from './SourceTypeIcon.vue'
-import type { MediaShelf, MediaSource } from '../mygo'
+import SourceTypeIcon from '../common/SourceTypeIcon.vue'
+import type { MediaShelf, MediaSource } from '../../mygo'
 
 const props = defineProps<{
   show: boolean

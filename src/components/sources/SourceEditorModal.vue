@@ -12,9 +12,9 @@ import {
   PersonOutline,
   WifiOutline,
 } from '@vicons/ionicons5'
-import { App, type MediaSource } from '../mygo'
+import { App, type MediaSource } from '../../mygo'
 import RemoteDirBrowserModal from './RemoteDirBrowserModal.vue'
-import SourceTypeIcon from './SourceTypeIcon.vue'
+import SourceTypeIcon from '../common/SourceTypeIcon.vue'
 
 const props = defineProps<{
   show: boolean

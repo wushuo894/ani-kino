@@ -10,8 +10,8 @@ import {
   RefreshOutline,
   WarningOutline,
 } from '@vicons/ionicons5'
-import { App as Backend, type AppUpdateStatus } from '../mygo'
-import { formatFileSize } from '../utils/externalPlayer'
+import { App as Backend, type AppUpdateStatus } from '../../mygo'
+import { formatFileSize } from '../../utils/externalPlayer'
 
 const props = defineProps<{
   show: boolean

@@ -2,8 +2,8 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { NIcon } from 'naive-ui'
 import { ChevronBackOutline, ChevronForwardOutline, PlayOutline, Star } from '@vicons/ionicons5'
-import type { MediaItem } from '../mygo'
-import { applyMonetFromUrl } from '../composables/useMonetColor'
+import type { MediaItem } from '../../mygo'
+import { applyMonetFromUrl } from '../../composables/useMonetColor'
 
 const props = withDefaults(
   defineProps<{

@@ -2,7 +2,7 @@
 import { ref, watch } from 'vue'
 import { NButton, NIcon, NInput, useMessage } from 'naive-ui'
 import { CloseOutline, FolderOpenOutline, RefreshOutline } from '@vicons/ionicons5'
-import { App, type MediaSource, type RemoteDirEntry } from '../mygo'
+import { App, type MediaSource, type RemoteDirEntry } from '../../mygo'
 
 const props = withDefaults(
   defineProps<{

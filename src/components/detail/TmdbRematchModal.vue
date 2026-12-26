@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
 import { useMessage } from 'naive-ui'
-import { App, type MediaItem, type PlayDetail, type TMDBEpisodeGroup, type TMDBSearchResult } from '../mygo'
+import { App, type MediaItem, type PlayDetail, type TMDBEpisodeGroup, type TMDBSearchResult } from '../../mygo'
 
 const props = defineProps<{
   show: boolean

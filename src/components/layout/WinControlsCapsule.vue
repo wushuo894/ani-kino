@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref } from 'vue'
-import { App as Backend } from '../mygo'
+import { App as Backend } from '../../mygo'
 
 defineProps<{
   dark?: boolean

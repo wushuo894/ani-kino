@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { NIcon, useMessage } from 'naive-ui'
 import { CloseOutline, SparklesOutline } from '@vicons/ionicons5'
-import { App as Backend } from '../mygo'
+import { App as Backend } from '../../mygo'
 
 defineProps<{
   show: boolean

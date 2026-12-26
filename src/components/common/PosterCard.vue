@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { NIcon } from 'naive-ui'
 import { CheckmarkOutline, Star } from '@vicons/ionicons5'
-import type { MediaItem } from '../mygo'
+import type { MediaItem } from '../../mygo'
 
 withDefaults(
   defineProps<{

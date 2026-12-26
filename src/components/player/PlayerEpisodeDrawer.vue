@@ -2,7 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { NIcon } from 'naive-ui'
 import { CheckmarkOutline, CloseOutline } from '@vicons/ionicons5'
-import type { EpisodeItem } from '../mygo'
+import type { EpisodeItem } from '../../mygo'
 
 const props = defineProps<{
   show: boolean

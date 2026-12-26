@@ -14,10 +14,10 @@ import (
 )
 
 var (
-	trayIconOnce         sync.Once
-	trayIconBytes        []byte
-	macTrayIconOnce      sync.Once
-	macTrayIconBytes     []byte
+	trayIconOnce     sync.Once
+	trayIconBytes    []byte
+	macTrayIconOnce  sync.Once
+	macTrayIconBytes []byte
 )
 
 // getMacTemplateTrayIconPNG 从应用图标中提取像素猫主体剪影并裁剪缩放为 36x36（18pt@2x）透明模板图，

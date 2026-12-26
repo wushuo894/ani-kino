@@ -10,9 +10,9 @@ import {
   TrashOutline,
 } from '@vicons/ionicons5'
 import { App, events, type MediaSource, type ScanProgress } from '../mygo'
-import DeleteMetadataModal from '../components/DeleteMetadataModal.vue'
-import SourceEditorModal from '../components/SourceEditorModal.vue'
-import SourceTypeIcon from '../components/SourceTypeIcon.vue'
+import DeleteMetadataModal from '../components/common/DeleteMetadataModal.vue'
+import SourceEditorModal from '../components/sources/SourceEditorModal.vue'
+import SourceTypeIcon from '../components/common/SourceTypeIcon.vue'
 
 const props = defineProps<{
   sources: MediaSource[]

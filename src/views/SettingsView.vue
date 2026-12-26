@@ -41,13 +41,13 @@ import {
 } from '@vicons/ionicons5'
 import { useTheme, type ThemeMode } from '../composables/useTheme'
 import { useAccent, ACCENT_PRESETS } from '../composables/useAccent'
-import HomeShelfSortModal from '../components/HomeShelfSortModal.vue'
-import MyMediaCoverCard from '../components/MyMediaCoverCard.vue'
-import PlayerAssetGuideModal from '../components/PlayerAssetGuideModal.vue'
+import HomeShelfSortModal from '../components/settings/HomeShelfSortModal.vue'
+import MyMediaCoverCard from '../components/home/MyMediaCoverCard.vue'
+import PlayerAssetGuideModal from '../components/settings/PlayerAssetGuideModal.vue'
 import SettingsAboutPane from '../components/settings/SettingsAboutPane.vue'
 import SettingsDanmakuPane from '../components/settings/SettingsDanmakuPane.vue'
 import SettingsScraperPane from '../components/settings/SettingsScraperPane.vue'
-import WebDAVSyncModal from '../components/WebDAVSyncModal.vue'
+import WebDAVSyncModal from '../components/settings/WebDAVSyncModal.vue'
 import {
   App,
   type AppSettings,

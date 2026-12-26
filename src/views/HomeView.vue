@@ -28,17 +28,17 @@ import {
   Star,
   TrashOutline,
 } from '@vicons/ionicons5'
-import AlphaIndexRail from '../components/AlphaIndexRail.vue'
-import AnimeScheduleSection from '../components/AnimeScheduleSection.vue'
-import ContextMenu, { type ContextMenuItem } from '../components/ContextMenu.vue'
-import DeleteMetadataModal from '../components/DeleteMetadataModal.vue'
-import ForceScrapeModal from '../components/ForceScrapeModal.vue'
-import HomeHeroBanner from '../components/HomeHeroBanner.vue'
-import HorizontalShelf from '../components/HorizontalShelf.vue'
-import LibraryCoverModal from '../components/LibraryCoverModal.vue'
-import MyMediaCoverCard from '../components/MyMediaCoverCard.vue'
-import PosterCard from '../components/PosterCard.vue'
-import type { ShelfSubTab } from '../components/TopNavBar.vue'
+import AlphaIndexRail from '../components/home/AlphaIndexRail.vue'
+import AnimeScheduleSection from '../components/home/AnimeScheduleSection.vue'
+import ContextMenu, { type ContextMenuItem } from '../components/common/ContextMenu.vue'
+import DeleteMetadataModal from '../components/common/DeleteMetadataModal.vue'
+import ForceScrapeModal from '../components/home/ForceScrapeModal.vue'
+import HomeHeroBanner from '../components/home/HomeHeroBanner.vue'
+import HorizontalShelf from '../components/common/HorizontalShelf.vue'
+import LibraryCoverModal from '../components/home/LibraryCoverModal.vue'
+import MyMediaCoverCard from '../components/home/MyMediaCoverCard.vue'
+import PosterCard from '../components/common/PosterCard.vue'
+import type { ShelfSubTab } from '../components/layout/TopNavBar.vue'
 import {
   App,
   type ContinueWatchingItem,

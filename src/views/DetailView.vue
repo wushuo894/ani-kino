@@ -33,11 +33,11 @@ import {
   SyncOutline,
   TrashOutline,
 } from '@vicons/ionicons5'
-import ContextMenu, { type ContextMenuItem } from '../components/ContextMenu.vue'
-import DeleteMetadataModal from '../components/DeleteMetadataModal.vue'
-import EpisodeGroupModal from '../components/EpisodeGroupModal.vue'
-import HorizontalShelf from '../components/HorizontalShelf.vue'
-import TmdbRematchModal from '../components/TmdbRematchModal.vue'
+import ContextMenu, { type ContextMenuItem } from '../components/common/ContextMenu.vue'
+import DeleteMetadataModal from '../components/common/DeleteMetadataModal.vue'
+import EpisodeGroupModal from '../components/detail/EpisodeGroupModal.vue'
+import HorizontalShelf from '../components/common/HorizontalShelf.vue'
+import TmdbRematchModal from '../components/detail/TmdbRematchModal.vue'
 import { App, type EpisodeItem, type MediaItem, type PlayDetail, type PlayerPreset, type RelatedMedia } from '../mygo'
 import { applyMonetFromUrl } from '../composables/useMonetColor'
 import { EXTERNAL_PLAYERS, formatDateCN, formatFileSize } from '../utils/externalPlayer'

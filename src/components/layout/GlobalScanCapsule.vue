@@ -6,8 +6,8 @@ import {
   CheckmarkCircleOutline,
   StopCircleOutline,
 } from '@vicons/ionicons5'
-import type { ScanProgress } from '../mygo'
-import SourceTypeIcon from './SourceTypeIcon.vue'
+import type { ScanProgress } from '../../mygo'
+import SourceTypeIcon from '../common/SourceTypeIcon.vue'
 
 const props = defineProps<{
   tasks: ScanProgress[]

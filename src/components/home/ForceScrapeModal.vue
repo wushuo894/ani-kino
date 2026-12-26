@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { NButton, NCheckbox, NModal } from 'naive-ui'
-import type { ForceScrapeOptions } from '../mygo'
+import type { ForceScrapeOptions } from '../../mygo'
 
 const props = defineProps<{
   show: boolean

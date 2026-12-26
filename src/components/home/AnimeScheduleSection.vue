@@ -2,8 +2,8 @@
 import { computed, ref, watch } from 'vue'
 import { NIcon } from 'naive-ui'
 import { PlayOutline, Star } from '@vicons/ionicons5'
-import HorizontalShelf from './HorizontalShelf.vue'
-import type { MediaItem, ScheduleDay } from '../mygo'
+import HorizontalShelf from '../common/HorizontalShelf.vue'
+import type { MediaItem, ScheduleDay } from '../../mygo'
 
 const props = withDefaults(
   defineProps<{

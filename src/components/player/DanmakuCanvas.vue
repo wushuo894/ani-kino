@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import type { DanmakuComment, PlayerDanmakuPayload } from '../mygo'
+import type { DanmakuComment, PlayerDanmakuPayload } from '../../mygo'
 
 const props = defineProps<{
   visible: boolean

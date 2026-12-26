@@ -12,7 +12,7 @@ import {
   SettingsOutline,
   TimeOutline,
 } from '@vicons/ionicons5'
-import type { MediaSource, PlayerRuntimeStatus, ScanProgress } from '../mygo'
+import type { MediaSource, PlayerRuntimeStatus, ScanProgress } from '../../mygo'
 import GlobalScanCapsule from './GlobalScanCapsule.vue'
 import SourceSwitcherCapsule from './SourceSwitcherCapsule.vue'
 import WinControlsCapsule from './WinControlsCapsule.vue'
