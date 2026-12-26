@@ -408,11 +408,11 @@ type AppSettings struct {
 	DownloadMaxConcurrent  int    `json:"downloadMaxConcurrent"`  // 最大同时下载任务数（1..5，默认 2）
 	DownloadSpeedLimitMB   int    `json:"downloadSpeedLimitMb"`   // 下载限速上限（MB/s，0 表示不限速）
 	DownloadWithSubtitles  bool   `json:"downloadWithSubtitles"`  // 下载视频时同步下载匹配的外挂字幕（默认开启）
-	DownloadPauseOnPlay    bool   `json:"downloadPauseOnPlay"`    // 播放视频时自动暂停下载，退出播放后恢复（默认关闭）
-	DownloadNotifyMode     string `json:"downloadNotifyMode"`     // 下载完成通知模式：each（每项通知）| batch（仅全部完成）| off（关闭）
-	DownloadAutoResume     bool   `json:"downloadAutoResume"`     // 启动应用时自动继续上次未完成任务（默认关闭）
-	DownloadPreventSleep   bool   `json:"downloadPreventSleep"`   // 下载进行中阻止系统自动休眠（默认关闭）
-	DownloadConflictPolicy string `json:"downloadConflictPolicy"` // 同名文件冲突策略：overwrite（覆盖）| skip（跳过）| rename（自动重命名）
+	DownloadPauseOnPlay    bool   `json:"downloadPauseOnPlay"`    // 播放视频时自动暂停下载，退出播放后恢复（默认开启）
+	DownloadNotifyMode     string `json:"downloadNotifyMode"`     // 下载完成通知模式：batch（整部作品完成）| each（每项通知）| off（关闭）
+	DownloadAutoResume     bool   `json:"downloadAutoResume"`     // 启动应用时自动继续上次未完成任务（默认开启）
+	DownloadPreventSleep   bool   `json:"downloadPreventSleep"`   // 下载进行中阻止系统自动休眠（默认开启）
+	DownloadConflictPolicy string `json:"downloadConflictPolicy"` // 同名文件冲突策略：auto（大小一致跳过否则覆盖）| skip（跳过）| overwrite（覆盖）
 	DownloadMaxRetries     int    `json:"downloadMaxRetries"`     // 网络波动自动重试次数（0..5，默认 3）
 	DownloadCleanEmptyDirs bool   `json:"downloadCleanEmptyDirs"` // 删除本地文件时自动向上清理空文件夹（默认开启）
 }
@@ -522,11 +522,11 @@ func DefaultSettings() AppSettings {
 		DownloadMaxConcurrent:  2,
 		DownloadSpeedLimitMB:   0,
 		DownloadWithSubtitles:  true,
-		DownloadPauseOnPlay:    false,
-		DownloadNotifyMode:     "each",
-		DownloadAutoResume:     false,
-		DownloadPreventSleep:   false,
-		DownloadConflictPolicy: "overwrite",
+		DownloadPauseOnPlay:    true,
+		DownloadNotifyMode:     "batch",
+		DownloadAutoResume:     true,
+		DownloadPreventSleep:   true,
+		DownloadConflictPolicy: "auto",
 		DownloadMaxRetries:     3,
 		DownloadCleanEmptyDirs: true,
 	}

@@ -28,7 +28,7 @@ func (a *App) initDownloader() {
 			}
 		},
 		func(task model.DownloadTask) {
-			notifyMode := "each"
+			notifyMode := "batch"
 			if a.store != nil {
 				if cfg, err := a.store.GetSettings(); err == nil && cfg.DownloadNotifyMode != "" {
 					notifyMode = cfg.DownloadNotifyMode
@@ -37,18 +37,33 @@ func (a *App) initDownloader() {
 			if notifyMode == "off" {
 				return
 			}
-			if notifyMode == "batch" {
-				// 仅在队列全部完成时发送一条汇总通知（失败仍单独提醒）
-				if task.Status == model.DownloadStatusCompleted {
-					if a.downloader != nil && a.downloader.ActiveCount() > 0 {
+			if notifyMode == "batch" && task.Status == model.DownloadStatusCompleted {
+				if task.MediaType == model.MediaMovie {
+					a.sendSystemNotification(
+						"dl-done-"+task.ID,
+						"downloads",
+						"下载完成",
+						task.Title,
+						"已保存至 "+filepath.Base(task.SavePath),
+					)
+					return
+				}
+				// 剧集按「整部剧」汇总：仅当该剧所有分集均已下载完成时发送一条通知
+				if a.downloader != nil {
+					remaining, total := a.downloader.SeriesProgressCounts(task.SourceID, task.ItemID)
+					if remaining > 0 {
 						return
 					}
+					body := "已全部下载完成"
+					if total > 1 {
+						body = fmt.Sprintf("共 %d 集已全部下载完成", total)
+					}
 					a.sendSystemNotification(
-						"dl-batch-done",
+						"dl-series-done-"+task.SourceID+"-"+task.ItemID,
 						"downloads",
-						"下载队列已全部完成",
+						"整剧下载完成",
 						task.Title,
-						"全部媒体文件已保存至下载目录",
+						body,
 					)
 					return
 				}

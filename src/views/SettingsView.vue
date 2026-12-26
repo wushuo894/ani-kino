@@ -217,11 +217,11 @@ const DEFAULT_SETTINGS: AppSettings = {
   downloadMaxConcurrent: 2,
   downloadSpeedLimitMb: 0,
   downloadWithSubtitles: true,
-  downloadPauseOnPlay: false,
-  downloadNotifyMode: 'each',
-  downloadAutoResume: false,
-  downloadPreventSleep: false,
-  downloadConflictPolicy: 'overwrite',
+  downloadPauseOnPlay: true,
+  downloadNotifyMode: 'batch',
+  downloadAutoResume: true,
+  downloadPreventSleep: true,
+  downloadConflictPolicy: 'auto',
   downloadMaxRetries: 3,
   downloadCleanEmptyDirs: true,
 }
@@ -2281,7 +2281,7 @@ onBeforeUnmount(() => {
         <section v-else-if="activeGroup === 'download'" class="setting-pane">
           <div class="pane-head">
             <h2>媒体下载</h2>
-            <p>管理本地保存位置、文件命名规则与下载队列</p>
+            <p>配置本地保存目录、命名规则与下载行为</p>
           </div>
 
           <div class="sub-heading-row">
@@ -2291,7 +2291,7 @@ onBeforeUnmount(() => {
           <div class="group-box">
             <div class="setting-row setting-row-stack">
               <div class="row-text">
-                <div class="row-title">下载保存根目录</div>
+                <div class="row-title">下载目录</div>
                 <div class="row-sub">
                   留空默认保存至 {{ defaultDownloadDir || '~/Downloads/AniKino' }}
                 </div>
@@ -2312,7 +2312,7 @@ onBeforeUnmount(() => {
 
             <div class="setting-row setting-row-stack">
               <div class="row-text">
-                <div class="row-title">电影保存路径模板</div>
+                <div class="row-title">电影命名模板</div>
                 <div class="row-sub">支持 ${} 变量，无年份时自动省略空括号</div>
               </div>
               <div class="dl-tmpl-editor">
@@ -2351,8 +2351,8 @@ onBeforeUnmount(() => {
 
             <div class="setting-row setting-row-stack">
               <div class="row-text">
-                <div class="row-title">剧集保存路径模板</div>
-                <div class="row-sub">支持首字母、季集补零与画质等变量</div>
+                <div class="row-title">剧集命名模板</div>
+                <div class="row-sub">支持首字母、季集补零与画质规格等变量</div>
               </div>
               <div class="dl-tmpl-editor">
                 <div class="dl-tmpl-input-row">
@@ -2393,8 +2393,8 @@ onBeforeUnmount(() => {
           <div class="group-box">
             <div class="setting-row">
               <div class="row-text">
-                <div class="row-title">最大同时下载任务数</div>
-                <div class="row-sub">同时进行的下载任务上限（1~5，默认 2）</div>
+                <div class="row-title">同时下载任务数</div>
+                <div class="row-sub">并发下载上限（1~5）</div>
               </div>
               <NInputNumber
                 v-model:value="settings.downloadMaxConcurrent"
@@ -2407,8 +2407,8 @@ onBeforeUnmount(() => {
 
             <div class="setting-row">
               <div class="row-text">
-                <div class="row-title">下载速度上限（MB/s）</div>
-                <div class="row-sub">0 表示不限速，可避免后台下载抢占播放带宽</div>
+                <div class="row-title">下载限速（MB/s）</div>
+                <div class="row-sub">设为 0 不限速</div>
               </div>
               <NInputNumber
                 v-model:value="settings.downloadSpeedLimitMb"
@@ -2421,8 +2421,8 @@ onBeforeUnmount(() => {
 
             <div class="setting-row">
               <div class="row-text">
-                <div class="row-title">网络波动自动重试次数</div>
-                <div class="row-sub">遇断流或服务端瞬时错误时自动指数退避续传（0 表示关闭，默认 3 次）</div>
+                <div class="row-title">断流自动重试次数</div>
+                <div class="row-sub">网络波动时自动续传的次数，设为 0 不重试</div>
               </div>
               <NInputNumber
                 v-model:value="settings.downloadMaxRetries"
@@ -2435,33 +2435,33 @@ onBeforeUnmount(() => {
 
             <div class="setting-row">
               <div class="row-text">
-                <div class="row-title">同名文件冲突策略</div>
-                <div class="row-sub">目标保存路径已存在同名视频文件时的处理方式</div>
+                <div class="row-title">已有同名文件</div>
+                <div class="row-sub">自动：文件名与大小均一致则跳过，否则覆盖</div>
               </div>
               <NSelect
                 v-model:value="settings.downloadConflictPolicy"
                 size="small"
-                style="width: 168px"
+                style="width: 140px"
                 :options="[
-                  { label: '覆盖原文件', value: 'overwrite' },
-                  { label: '跳过并标为已完成', value: 'skip' },
-                  { label: '自动重命名 (1)', value: 'rename' },
+                  { label: '自动', value: 'auto' },
+                  { label: '跳过', value: 'skip' },
+                  { label: '覆盖', value: 'overwrite' },
                 ]"
               />
             </div>
 
             <div class="setting-row">
               <div class="row-text">
-                <div class="row-title">同步下载外挂字幕</div>
-                <div class="row-sub">下载完成时自动保存匹配的外挂字幕至同目录</div>
+                <div class="row-title">同时下载外挂字幕</div>
+                <div class="row-sub">将匹配的外挂字幕按视频同名保存到同目录</div>
               </div>
               <NSwitch v-model:value="settings.downloadWithSubtitles" />
             </div>
 
             <div class="setting-row">
               <div class="row-text">
-                <div class="row-title">删除本地文件时清理空文件夹</div>
-                <div class="row-sub">删除视频与配套字幕后自动向上清理空目录，最多清理到下载根目录为止</div>
+                <div class="row-title">删除文件时清理空目录</div>
+                <div class="row-sub">向上清理残留的空文件夹，保留下载根目录</div>
               </div>
               <NSwitch v-model:value="settings.downloadCleanEmptyDirs" />
             </div>
@@ -2471,41 +2471,41 @@ onBeforeUnmount(() => {
           <div class="group-box">
             <div class="setting-row">
               <div class="row-text">
-                <div class="row-title">播放视频时自动暂停下载</div>
-                <div class="row-sub">进入播放器时临时暂停后台下载，退出播放后自动恢复</div>
+                <div class="row-title">播放时暂停下载</div>
+                <div class="row-sub">开始播放后暂停队列，退出播放自动恢复</div>
               </div>
               <NSwitch v-model:value="settings.downloadPauseOnPlay" />
             </div>
 
             <div class="setting-row">
               <div class="row-text">
-                <div class="row-title">启动应用自动继续未完成任务</div>
-                <div class="row-sub">重新打开 AniKino 后自动恢复上次未下完的队列</div>
+                <div class="row-title">启动时自动续传</div>
+                <div class="row-sub">重新打开应用后自动继续未完成的下载</div>
               </div>
               <NSwitch v-model:value="settings.downloadAutoResume" />
             </div>
 
             <div class="setting-row">
               <div class="row-text">
-                <div class="row-title">下载进行中阻止系统休眠</div>
-                <div class="row-sub">后台有活跃下载任务时保持系统运行，防止挂机下载中途休眠断流</div>
+                <div class="row-title">下载时阻止休眠</div>
+                <div class="row-sub">有进行中的下载任务时保持电脑唤醒</div>
               </div>
               <NSwitch v-model:value="settings.downloadPreventSleep" />
             </div>
 
             <div class="setting-row">
               <div class="row-text">
-                <div class="row-title">下载完成系统通知</div>
-                <div class="row-sub">批量下载多集时可选「仅全部完成通知」减少打扰</div>
+                <div class="row-title">完成通知</div>
+                <div class="row-sub">整部完成：剧集全部下完提醒一次，电影下完立即提醒</div>
               </div>
               <NSelect
                 v-model:value="settings.downloadNotifyMode"
                 size="small"
-                style="width: 168px"
+                style="width: 140px"
                 :options="[
-                  { label: '每项完成通知', value: 'each' },
-                  { label: '仅全部完成通知', value: 'batch' },
-                  { label: '关闭通知', value: 'off' },
+                  { label: '整部完成', value: 'batch' },
+                  { label: '每集完成', value: 'each' },
+                  { label: '关闭', value: 'off' },
                 ]"
               />
             </div>

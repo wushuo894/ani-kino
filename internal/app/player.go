@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"github.com/egoist/mygo"
 	"github.com/wushuo894/ani-kino/internal/danmaku"
+	"github.com/wushuo894/ani-kino/internal/downloader"
 	"github.com/wushuo894/ani-kino/internal/model"
 	"github.com/wushuo894/ani-kino/internal/netproxy"
 	"github.com/wushuo894/ani-kino/internal/player"
@@ -226,16 +227,30 @@ func (a *App) playEpisode(seq uint64, sourceID, itemID, episodeID, presetID stri
 		playSrc = *loadedSrc
 	}
 	target := ep.FilePath
-	if item.SourceType != model.SourceLocal || target == "" {
-		target = ep.StreamURL
-	} else if strings.EqualFold(filepath.Ext(target), ".strm") {
-		resolved, resolveErr := local.ResolveSTRMTarget(target)
-		if resolveErr != nil {
-			return resolveErr
-		}
-		target = resolved
+	var mpvHTTPProxy string
+	offlineFile := ""
+	if item.SourceType != model.SourceLocal && a.downloader != nil {
+		offlineFile = a.downloader.FindCompletedFile(item.SourceID, item.ID, ep.ID)
 	}
-	target, mpvHTTPProxy := a.resolvePlayTargetAndProxy(target, cfg, playSrc)
+	if offlineFile != "" {
+		// 命中本地已下载文件时离线优先播放（零缓冲秒开，仍保留弹幕匹配与观看进度同步）
+		target = offlineFile
+		if localSubs := downloader.FindCompanionSubtitles(offlineFile); len(localSubs) > 0 {
+			subs = append(localSubs, subs...)
+		}
+		log.Printf("[AniKino] 命中本地已下载文件，离线优先播放：%s", offlineFile)
+	} else {
+		if item.SourceType != model.SourceLocal || target == "" {
+			target = ep.StreamURL
+		} else if strings.EqualFold(filepath.Ext(target), ".strm") {
+			resolved, resolveErr := local.ResolveSTRMTarget(target)
+			if resolveErr != nil {
+				return resolveErr
+			}
+			target = resolved
+		}
+		target, mpvHTTPProxy = a.resolvePlayTargetAndProxy(target, cfg, playSrc)
+	}
 
 	title := item.Title
 	if ep.EpisodeTitle != "" && ep.EpisodeTitle != item.Title {

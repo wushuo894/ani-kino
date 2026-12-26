@@ -228,15 +228,15 @@ export interface AppSettings {
   downloadSpeedLimitMb: number;
   /** 下载视频时同步下载匹配的外挂字幕（默认开启） */
   downloadWithSubtitles: boolean;
-  /** 播放视频时自动暂停下载，退出播放后恢复（默认关闭） */
+  /** 播放视频时自动暂停下载，退出播放后恢复（默认开启） */
   downloadPauseOnPlay: boolean;
-  /** 下载完成通知模式：each（每项通知）| batch（仅全部完成）| off（关闭） */
+  /** 下载完成通知模式：batch（整部作品完成）| each（每项通知）| off（关闭） */
   downloadNotifyMode: string;
-  /** 启动应用时自动继续上次未完成任务（默认关闭） */
+  /** 启动应用时自动继续上次未完成任务（默认开启） */
   downloadAutoResume: boolean;
-  /** 下载进行中阻止系统自动休眠（默认关闭） */
+  /** 下载进行中阻止系统自动休眠（默认开启） */
   downloadPreventSleep: boolean;
-  /** 同名文件冲突策略：overwrite（覆盖）| skip（跳过）| rename（自动重命名） */
+  /** 同名文件冲突策略：auto（大小一致跳过否则覆盖）| skip（跳过）| overwrite（覆盖） */
   downloadConflictPolicy: string;
   /** 网络波动自动重试次数（0..5，默认 3） */
   downloadMaxRetries: number;

@@ -384,6 +384,10 @@ const completedTotalBytes = computed(() =>
   completedTasks.value.reduce((acc, t) => acc + (t.totalBytes || t.downloadedBytes || 0), 0),
 )
 
+const missingCompletedTasks = computed(() =>
+  completedTasks.value.filter((t) => t.fileMissing),
+)
+
 function formatBytes(bytes?: number): string {
   if (!bytes || bytes <= 0) return '0 B'
   const units = ['B', 'KB', 'MB', 'GB', 'TB']
@@ -508,6 +512,21 @@ async function confirmDelete(t: DownloadTask) {
     return
   }
   void App.deleteDownload(t.id, false).then(() => emit('refresh'))
+}
+
+async function confirmClearMissingCompleted() {
+  const targets = missingCompletedTasks.value
+  if (targets.length === 0) return
+  const ok = await confirmAction({
+    title: '清理失效下载记录',
+    content: `确定要清理 ${targets.length} 条本地文件已被移除的失效记录吗？`,
+    tone: 'warning',
+    confirmText: '确认清理',
+  })
+  if (!ok) return
+  await Promise.allSettled(targets.map((t) => App.deleteDownload(t.id, false)))
+  emit('refresh')
+  message.success(`已清理 ${targets.length} 条失效记录`)
 }
 
 async function confirmClearCompleted() {
@@ -1168,6 +1187,14 @@ async function confirmClearCompleted() {
             </button>
           </template>
           <template v-else>
+            <button
+              v-if="missingCompletedTasks.length > 0"
+              type="button"
+              class="dl-text-btn is-accent"
+              @click="confirmClearMissingCompleted"
+            >
+              清理失效记录 ({{ missingCompletedTasks.length }})
+            </button>
             <button
               v-if="completedTasks.length > 0"
               type="button"

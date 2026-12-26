@@ -106,7 +106,7 @@ func NewManager(st TaskStore, resolver ResolverFunc, onProgress ProgressCallback
 		maxConcurrent:  2,
 		maxRetries:     3,
 		cleanEmptyDirs: true,
-		conflictPolicy: "overwrite",
+		conflictPolicy: "auto",
 	}
 	if st != nil {
 		_ = st.PauseActiveDownloadTasksOnStartup()
@@ -172,8 +172,8 @@ func (m *Manager) ConfigureOptions(opts ManagerOptions) {
 		retries = 5
 	}
 	policy := strings.TrimSpace(strings.ToLower(opts.ConflictPolicy))
-	if policy != "skip" && policy != "rename" {
-		policy = "overwrite"
+	if policy != "skip" && policy != "overwrite" {
+		policy = "auto"
 	}
 
 	m.mu.Lock()
@@ -245,6 +245,90 @@ func (m *Manager) ActiveCount() int {
 		}
 	}
 	return cnt
+}
+
+// SeriesProgressCounts 返回指定剧集当前剩余未完成集数与总集数，用于判断整部剧是否已全部下载完成。
+func (m *Manager) SeriesProgressCounts(sourceID, itemID string) (remaining int, total int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, t := range m.tasks {
+		if t.MediaType == model.MediaMovie {
+			continue
+		}
+		if t.SourceID == sourceID && t.ItemID == itemID {
+			total++
+			if t.Status != model.DownloadStatusCompleted {
+				remaining++
+			}
+		}
+	}
+	return remaining, total
+}
+
+// FindCompletedFile 查找指定播放源/作品/分集对应的本地已下载视频路径；若未下载或文件已被移除则返回空字符串。
+func (m *Manager) FindCompletedFile(sourceID, itemID, episodeID string) string {
+	m.mu.Lock()
+	var candidate string
+	for _, t := range m.tasks {
+		if t.Status == model.DownloadStatusCompleted &&
+			t.SourceID == sourceID &&
+			t.ItemID == itemID &&
+			t.EpisodeID == episodeID &&
+			t.SavePath != "" {
+			candidate = t.SavePath
+			break
+		}
+	}
+	m.mu.Unlock()
+	if candidate == "" {
+		return ""
+	}
+	if info, err := os.Stat(candidate); err == nil && !info.IsDir() && info.Size() > 0 {
+		return candidate
+	}
+	return ""
+}
+
+// FindCompanionSubtitles 扫描与已下载视频文件同目录同前缀的本地外挂字幕列表，供离线优先播放直接加载。
+func FindCompanionSubtitles(videoSavePath string) []model.SubtitleTrack {
+	dir := filepath.Dir(videoSavePath)
+	fileName := filepath.Base(videoSavePath)
+	baseNoExt := strings.TrimSuffix(fileName, filepath.Ext(fileName))
+	if dir == "" || baseNoExt == "" {
+		return nil
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	prefix := baseNoExt + "."
+	var out []model.SubtitleTrack
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		if name == fileName || !strings.HasPrefix(name, prefix) {
+			continue
+		}
+		ext := strings.ToLower(filepath.Ext(name))
+		if !companionSubtitleExts[ext] {
+			continue
+		}
+		lang := strings.TrimSuffix(strings.TrimPrefix(name, prefix), filepath.Ext(name))
+		if lang == "" {
+			lang = "外挂字幕"
+		}
+		fullPath := filepath.Join(dir, name)
+		out = append(out, model.SubtitleTrack{
+			Title:    "本地 · " + lang,
+			Language: lang,
+			Format:   strings.TrimPrefix(ext, "."),
+			FilePath: fullPath,
+			URL:      fullPath,
+		})
+	}
+	return out
 }
 
 // List 返回全部任务快照（按创建时间倒序）。
@@ -798,31 +882,21 @@ func (m *Manager) downloadOne(ctx context.Context, snap model.DownloadTask) erro
 		return fmt.Errorf("创建下载目录失败：%w", err)
 	}
 
-	// 同名成品文件冲突策略处理（skip / rename / overwrite）
+	// 同名成品文件冲突策略处理（auto / skip / overwrite）
 	m.mu.Lock()
 	policy := m.conflictPolicy
 	m.mu.Unlock()
+	var existingFileSize int64 = -1
 	if info, statErr := os.Stat(snap.SavePath); statErr == nil && !info.IsDir() {
-		switch policy {
-		case "skip":
-			if info.Size() > 0 {
+		existingFileSize = info.Size()
+		if existingFileSize > 0 {
+			if policy == "skip" || (policy == "auto" && snap.TotalBytes > 0 && existingFileSize == snap.TotalBytes) {
 				if snap.TempPath != "" {
 					_ = os.Remove(snap.TempPath)
 				}
-				m.updateProgress(snap.ID, info.Size(), info.Size(), 0, true)
+				m.updateProgress(snap.ID, existingFileSize, existingFileSize, 0, true)
 				return nil
 			}
-		case "rename":
-			newPath := nextAvailablePath(snap.SavePath)
-			snap.SavePath = newPath
-			snap.TempPath = newPath + ".anikino.part"
-			m.mu.Lock()
-			if t, ok := m.tasks[snap.ID]; ok {
-				t.SavePath = snap.SavePath
-				t.TempPath = snap.TempPath
-				m.persistLocked(t)
-			}
-			m.mu.Unlock()
 		}
 	}
 
@@ -894,6 +968,15 @@ func (m *Manager) downloadOne(ctx context.Context, snap model.DownloadTask) erro
 
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
 		return fmt.Errorf("下载失败（HTTP %d）", resp.StatusCode)
+	}
+
+	// 若入队前未知文件大小，在收到响应 ContentLength 后再执行一次 auto 同大小跳过判定
+	if policy == "auto" && existingFileSize > 0 && resp.StatusCode == http.StatusOK && resp.ContentLength > 0 && existingFileSize == resp.ContentLength {
+		if tempPath != "" {
+			_ = os.Remove(tempPath)
+		}
+		m.updateProgress(snap.ID, existingFileSize, existingFileSize, 0, true)
+		return nil
 	}
 
 	var (
@@ -1010,19 +1093,6 @@ func (m *Manager) downloadOne(ctx context.Context, snap model.DownloadTask) erro
 		m.downloadSubtitles(ctx, httpClient, target.Source, snap.SavePath, target.Subtitles)
 	}
 	return nil
-}
-
-// nextAvailablePath 在目标文件已存在时于扩展名前依次追加 (1)、(2)... 返回不重名的路径。
-func nextAvailablePath(path string) string {
-	ext := filepath.Ext(path)
-	base := strings.TrimSuffix(path, ext)
-	for i := 1; i < 1000; i++ {
-		cand := fmt.Sprintf("%s (%d)%s", base, i, ext)
-		if _, err := os.Stat(cand); os.IsNotExist(err) {
-			return cand
-		}
-	}
-	return fmt.Sprintf("%s (%d)%s", base, time.Now().Unix(), ext)
 }
 
 // isRetryableDownloadError 判断下载错误是否属于可自动重试的网络/瞬时服务端波动。

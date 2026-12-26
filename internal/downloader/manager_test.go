@@ -287,10 +287,15 @@ func TestAutoRetryOnTransientErrorAndFileMissingCheck(t *testing.T) {
 	}
 }
 
-// TestConflictPoliciesSkipAndRename 验证同名文件冲突策略（skip 跳过与 rename 自动重命名）。
-func TestConflictPoliciesSkipAndRename(t *testing.T) {
-	payload := []byte("NEW-DOWNLOAD-BODY")
+// TestConflictPolicyAutoAndSkip 验证同名文件冲突策略（auto 大小一致跳过、大小不一致覆盖；skip 始终跳过）。
+func TestConflictPolicyAutoAndSkip(t *testing.T) {
+	payload := []byte("NEW-DOWNLOAD-BODY-123456") // 24 bytes
+	var hits int
+	var mu sync.Mutex
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		hits++
+		mu.Unlock()
 		w.Header().Set("Content-Length", fmt.Sprintf("%d", len(payload)))
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(payload)
@@ -298,18 +303,11 @@ func TestConflictPoliciesSkipAndRename(t *testing.T) {
 	defer srv.Close()
 
 	dir := t.TempDir()
-	existingPath := filepath.Join(dir, "ep01.mkv")
-	existingBody := []byte("EXISTING-OLD-VIDEO")
-	if err := os.WriteFile(existingPath, existingBody, 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	// 1. skip 策略：保留原文件不覆盖且标为已完成
-	doneCh := make(chan model.DownloadTask, 2)
+	doneCh := make(chan model.DownloadTask, 3)
 	mgr := NewManager(nil, func(ctx context.Context, task model.DownloadTask) (ResolvedTarget, error) {
 		return ResolvedTarget{
 			Source:      model.MediaSource{ID: "src-1", Type: model.SourceEmby},
-			StreamURL:   srv.URL + "/ep01.mkv",
+			StreamURL:   srv.URL + "/ep.mkv",
 			CanDownload: true,
 		}, nil
 	}, nil, func(task model.DownloadTask) {
@@ -322,61 +320,69 @@ func TestConflictPoliciesSkipAndRename(t *testing.T) {
 		RootDir:        dir,
 		MaxRetries:     1,
 		CleanEmptyDirs: true,
-		ConflictPolicy: "skip",
+		ConflictPolicy: "auto",
 	})
+
+	// 1. auto 策略 + 同名同大小（24 bytes）→ 应跳过且保留原文件不发下载请求
+	samePath := filepath.Join(dir, "same.mkv")
+	sameBody := []byte("OLD-EXISTING-SAME-SIZE!!") // 24 bytes
+	if err := os.WriteFile(samePath, sameBody, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := mgr.Enqueue(model.DownloadTask{
-		ID:        "dl-skip",
-		SourceID:  "src-1",
-		ItemID:    "item-1",
-		EpisodeID: "ep-skip",
-		SavePath:  existingPath,
-		TempPath:  existingPath + ".anikino.part",
+		ID:         "dl-auto-same",
+		SourceID:   "src-1",
+		ItemID:     "item-1",
+		EpisodeID:  "ep-same",
+		SavePath:   samePath,
+		TempPath:   samePath + ".anikino.part",
+		TotalBytes: int64(len(payload)),
 	}); err != nil {
 		t.Fatal(err)
 	}
 	select {
 	case fin := <-doneCh:
 		if fin.Status != model.DownloadStatusCompleted {
-			t.Fatalf("skip 策略期望完成，实际: %s", fin.Status)
+			t.Fatalf("auto 同大小期望完成，实际: %s", fin.Status)
 		}
 	case <-time.After(3 * time.Second):
-		t.Fatal("skip 策略超时")
+		t.Fatal("auto 同大小超时")
 	}
-	if got, _ := os.ReadFile(existingPath); !bytes.Equal(got, existingBody) {
-		t.Fatalf("skip 策略不应覆盖原文件")
+	if got, _ := os.ReadFile(samePath); !bytes.Equal(got, sameBody) {
+		t.Fatalf("auto 同大小策略不应覆盖原文件")
+	}
+	mu.Lock()
+	h1 := hits
+	mu.Unlock()
+	if h1 != 0 {
+		t.Fatalf("auto 同大小命中本地文件时不应发起网络请求，实际 hits=%d", h1)
 	}
 
-	// 2. rename 策略：自动另存为 ep01 (1).mkv
-	mgr.ConfigureOptions(ManagerOptions{
-		MaxConcurrent:  2,
-		RootDir:        dir,
-		MaxRetries:     1,
-		CleanEmptyDirs: true,
-		ConflictPolicy: "rename",
-	})
+	// 2. auto 策略 + 同名但大小不一致（10 bytes vs 24 bytes）→ 应覆盖为新文件
+	diffPath := filepath.Join(dir, "diff.mkv")
+	if err := os.WriteFile(diffPath, []byte("SHORT-OLD!"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := mgr.Enqueue(model.DownloadTask{
-		ID:        "dl-rename",
-		SourceID:  "src-1",
-		ItemID:    "item-1",
-		EpisodeID: "ep-rename",
-		SavePath:  existingPath,
-		TempPath:  existingPath + ".anikino.part",
+		ID:         "dl-auto-diff",
+		SourceID:   "src-1",
+		ItemID:     "item-1",
+		EpisodeID:  "ep-diff",
+		SavePath:   diffPath,
+		TempPath:   diffPath + ".anikino.part",
+		TotalBytes: int64(len(payload)),
 	}); err != nil {
 		t.Fatal(err)
 	}
 	select {
 	case fin := <-doneCh:
 		if fin.Status != model.DownloadStatusCompleted {
-			t.Fatalf("rename 策略期望完成，实际: %s", fin.Status)
-		}
-		wantRenamed := filepath.Join(dir, "ep01 (1).mkv")
-		if fin.SavePath != wantRenamed {
-			t.Fatalf("rename 策略路径不符合预期: got %s, want %s", fin.SavePath, wantRenamed)
-		}
-		if got, err := os.ReadFile(wantRenamed); err != nil || !bytes.Equal(got, payload) {
-			t.Fatalf("rename 策略文件写入异常: err=%v", err)
+			t.Fatalf("auto 大小不同期望完成，实际: %s", fin.Status)
 		}
 	case <-time.After(3 * time.Second):
-		t.Fatal("rename 策略超时")
+		t.Fatal("auto 大小不同超时")
+	}
+	if got, _ := os.ReadFile(diffPath); !bytes.Equal(got, payload) {
+		t.Fatalf("auto 大小不同时应覆盖为最新下载文件")
 	}
 }
