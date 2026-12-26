@@ -2786,7 +2786,10 @@ async function openExternal(playerUrl: string) {
 }
 
 .actor-card {
-  flex: 0 0 96px;
+  flex: 0 0 100px;
+  width: 100px;
+  max-width: 100px;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   align-items: center;

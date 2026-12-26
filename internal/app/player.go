@@ -28,6 +28,15 @@ func (a *App) GetPlayerPresets() []model.PlayerPreset {
 	return player.BuiltinPresets()
 }
 
+// GetSystemUsage 按需采样当前主机的实时 CPU 与 GPU 利用率（供播放器统计浮层按 2 秒周期轮询，关闭面板时零开销）。
+func (a *App) GetSystemUsage() model.SystemUsage {
+	snap := sysinfo.SampleUsage()
+	return model.SystemUsage{
+		CPUPercent: snap.CPUPercent,
+		GPUPercent: snap.GPUPercent,
+	}
+}
+
 // GetPlayerStatus 返回 libmpv 动态库、着色器、当前播放状态与主机硬件环境信息。
 func (a *App) GetPlayerStatus() model.PlayerRuntimeStatus {
 	cfg, _ := a.store.GetSettings()

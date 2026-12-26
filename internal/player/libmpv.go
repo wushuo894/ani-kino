@@ -136,6 +136,8 @@ type Manager struct {
 	cachedWidth        int
 	cachedHeight       int
 	cachedFPS          float64
+	cachedColorInfo    string
+	cachedAudioInfo    string
 	cachedTracksAt     time.Time
 	cachedTrackCount   int
 	cachedTrackAID     int
@@ -983,6 +985,8 @@ func (m *Manager) GetPlaybackState() model.PlayerPlaybackState {
 	cachedWidth := m.cachedWidth
 	cachedHeight := m.cachedHeight
 	cachedFPS := m.cachedFPS
+	cachedColorInfo := m.cachedColorInfo
+	cachedAudioInfo := m.cachedAudioInfo
 	tracksAt := m.cachedTracksAt
 	cachedTrackCount := m.cachedTrackCount
 	cachedTrackAID := m.cachedTrackAID
@@ -1039,9 +1043,19 @@ func (m *Manager) GetPlaybackState() model.PlayerPlaybackState {
 	st.PositionSec = readFloatProp(api, ctx, "time-pos")
 	st.DurationSec = readFloatProp(api, ctx, "duration")
 	st.CacheEndSec = readFloatProp(api, ctx, "demuxer-cache-time")
+	if cd := readFloatProp(api, ctx, "demuxer-cache-duration"); cd > 0 {
+		st.CacheDurationSec = cd
+	}
 	if spd := readFloatProp(api, ctx, "cache-speed"); spd > 0 {
 		st.CacheSpeedBytes = int64(spd)
 	}
+	if vb := readFloatProp(api, ctx, "video-bitrate"); vb > 0 {
+		st.VideoBitrate = vb
+	}
+	if ab := readFloatProp(api, ctx, "audio-bitrate"); ab > 0 {
+		st.AudioBitrate = ab
+	}
+	st.AVSyncSec = readFloatProp(api, ctx, "avsync")
 	if v := readFloatProp(api, ctx, "volume"); v >= 0 {
 		st.Volume = int(v + 0.5)
 	}
@@ -1069,12 +1083,24 @@ func (m *Manager) GetPlaybackState() model.PlayerPlaybackState {
 		st.VideoWidth = cachedWidth
 		st.VideoHeight = cachedHeight
 		st.FPS = cachedFPS
+		st.ColorInfo = cachedColorInfo
+		st.AudioInfo = cachedAudioInfo
 	} else {
 		st.VideoCodec = readStringProp(api, ctx, "video-codec")
 		st.HwdecCurrent = readStringProp(api, ctx, "hwdec-current")
 		st.VideoWidth = int(readFloatProp(api, ctx, "width"))
 		st.VideoHeight = int(readFloatProp(api, ctx, "height"))
 		st.FPS = readFloatProp(api, ctx, "container-fps")
+		st.ColorInfo = formatColorInfo(
+			readStringProp(api, ctx, "video-params/pixelformat"),
+			readStringProp(api, ctx, "video-params/primaries"),
+			readStringProp(api, ctx, "video-params/gamma"),
+		)
+		st.AudioInfo = formatAudioInfo(
+			readStringProp(api, ctx, "audio-codec-name"),
+			int(readFloatProp(api, ctx, "audio-params/channel-count")),
+			int(readFloatProp(api, ctx, "audio-params/samplerate")),
+		)
 		if st.VideoWidth > 0 {
 			m.mu.Lock()
 			if m.stateCacheSession == curSession {
@@ -1084,6 +1110,8 @@ func (m *Manager) GetPlaybackState() model.PlayerPlaybackState {
 				m.cachedWidth = st.VideoWidth
 				m.cachedHeight = st.VideoHeight
 				m.cachedFPS = st.FPS
+				m.cachedColorInfo = st.ColorInfo
+				m.cachedAudioInfo = st.AudioInfo
 			}
 			m.mu.Unlock()
 		}
@@ -1988,6 +2016,76 @@ func detectChapterSkipKind(title string) string {
 		return "ed"
 	}
 	return ""
+}
+
+// formatColorInfo 将 libmpv 像素格式、色域与传输曲线整理为简洁规格标签（如 10-bit · BT.2020 · HDR10）。
+func formatColorInfo(pixfmt, primaries, gamma string) string {
+	var parts []string
+	pf := strings.ToLower(strings.TrimSpace(pixfmt))
+	switch {
+	case strings.Contains(pf, "12") || strings.Contains(pf, "p012"):
+		parts = append(parts, "12-bit")
+	case strings.Contains(pf, "10") || strings.Contains(pf, "p010") || strings.Contains(pf, "p016"):
+		parts = append(parts, "10-bit")
+	case pf != "":
+		parts = append(parts, "8-bit")
+	}
+
+	pr := strings.ToLower(strings.TrimSpace(primaries))
+	switch {
+	case strings.Contains(pr, "2020"):
+		parts = append(parts, "BT.2020")
+	case strings.Contains(pr, "p3") || strings.Contains(pr, "dci"):
+		parts = append(parts, "DCI-P3")
+	case strings.Contains(pr, "709"):
+		parts = append(parts, "BT.709")
+	case pr != "":
+		parts = append(parts, strings.ToUpper(pr))
+	}
+
+	gm := strings.ToLower(strings.TrimSpace(gamma))
+	switch {
+	case strings.Contains(gm, "pq") || strings.Contains(gm, "2084"):
+		parts = append(parts, "HDR10")
+	case strings.Contains(gm, "hlg"):
+		parts = append(parts, "HLG")
+	case strings.Contains(gm, "dolby") || strings.Contains(gm, "dovi"):
+		parts = append(parts, "Dolby Vision")
+	case gm != "":
+		parts = append(parts, "SDR")
+	}
+	return strings.Join(parts, " · ")
+}
+
+// formatAudioInfo 将音频编码、声道数与采样率整理为紧凑标签（如 FLAC · 5.1 · 48 kHz）。
+func formatAudioInfo(codec string, channels, sampleRate int) string {
+	var parts []string
+	if c := strings.ToUpper(strings.TrimSpace(codec)); c != "" {
+		parts = append(parts, c)
+	}
+	switch channels {
+	case 1:
+		parts = append(parts, "1.0")
+	case 2:
+		parts = append(parts, "2.0")
+	case 6:
+		parts = append(parts, "5.1")
+	case 8:
+		parts = append(parts, "7.1")
+	default:
+		if channels > 0 {
+			parts = append(parts, fmt.Sprintf("%dch", channels))
+		}
+	}
+	if sampleRate > 0 {
+		khz := float64(sampleRate) / 1000.0
+		if sampleRate%1000 == 0 {
+			parts = append(parts, fmt.Sprintf("%.0f kHz", khz))
+		} else {
+			parts = append(parts, fmt.Sprintf("%.1f kHz", khz))
+		}
+	}
+	return strings.Join(parts, " · ")
 }
 
 func readStringProp(api *libmpvAPI, ctx uintptr, name string) string {

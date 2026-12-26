@@ -568,7 +568,13 @@ export interface PlayerPlaybackState {
   positionSec: number;
   durationSec: number;
   cacheEndSec: number;
+  cacheDurationSec: number;
   cacheSpeedBytes: number;
+  videoBitrate: number;
+  audioBitrate: number;
+  avSyncSec: number;
+  colorInfo: string;
+  audioInfo: string;
   volume: number;
   speed: number;
   subDelay: number;
@@ -754,6 +760,12 @@ export interface SyncPayloadStats {
   favorites: number;
   watchHistory: number;
   playedItems: number;
+}
+
+/** SystemUsage 描述当前主机的实时 CPU 与 GPU 利用率（-1 表示不可获取）。 */
+export interface SystemUsage {
+  cpuPercent: number;
+  gpuPercent: number;
 }
 
 /** TMDBEpisodeGroup 表示 TMDB 剧集的可用剧集组（如 DVD 顺序、绝对集数、篇章分季等）。 */
@@ -989,6 +1001,8 @@ export const App = {
   getSettings: bind<[], AppSettings>("App.GetSettings", () => []),
   /** GetStreamBaseURL 返回当前本地回环流媒体与图片缓存服务根地址，供前端持久化缓存重映射图片端口。 */
   getStreamBaseURL: bind<[], string>("App.GetStreamBaseURL", () => []),
+  /** GetSystemUsage 按需采样当前主机的实时 CPU 与 GPU 利用率（供播放器统计浮层按 2 秒周期轮询，关闭面板时零开销）。 */
+  getSystemUsage: bind<[], SystemUsage>("App.GetSystemUsage", () => []),
   /** GetURLSchemeStatus 查询 anikino:// 自定义协议在当前系统的注册状态。 */
   getURLSchemeStatus: bind<[], URLSchemeStatus>("App.GetURLSchemeStatus", () => []),
   /** GetUpdateStatus 返回当前应用更新状态快照（供自定义 Vue 更新弹窗实时轮询）。 */

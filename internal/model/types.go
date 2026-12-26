@@ -667,6 +667,12 @@ type PlayerDanmakuPayload struct {
 	Comments  []DanmakuComment `json:"comments"`
 }
 
+// SystemUsage 描述当前主机的实时 CPU 与 GPU 利用率（-1 表示不可获取）。
+type SystemUsage struct {
+	CPUPercent float64 `json:"cpuPercent"`
+	GPUPercent float64 `json:"gpuPercent"`
+}
+
 // PlayerPlaybackState 实时播放状态快照，供 Vue 自制播放页高频同步渲染。
 type PlayerPlaybackState struct {
 	Active        bool            `json:"active"`
@@ -674,11 +680,17 @@ type PlayerPlaybackState struct {
 	Buffering     bool            `json:"buffering"`
 	Muted         bool            `json:"muted"`
 	Fullscreen    bool            `json:"fullscreen"`
-	PositionSec     float64         `json:"positionSec"`
-	DurationSec     float64         `json:"durationSec"`
-	CacheEndSec     float64         `json:"cacheEndSec"`
-	CacheSpeedBytes int64           `json:"cacheSpeedBytes"`
-	Volume          int             `json:"volume"`
+	PositionSec      float64         `json:"positionSec"`
+	DurationSec      float64         `json:"durationSec"`
+	CacheEndSec      float64         `json:"cacheEndSec"`
+	CacheDurationSec float64         `json:"cacheDurationSec"`
+	CacheSpeedBytes  int64           `json:"cacheSpeedBytes"`
+	VideoBitrate     float64         `json:"videoBitrate"`
+	AudioBitrate     float64         `json:"audioBitrate"`
+	AVSyncSec        float64         `json:"avSyncSec"`
+	ColorInfo        string          `json:"colorInfo"`
+	AudioInfo        string          `json:"audioInfo"`
+	Volume           int             `json:"volume"`
 	Speed            float64         `json:"speed"`
 	SubDelay         float64         `json:"subDelay"`
 	AudioDelay       float64         `json:"audioDelay"`

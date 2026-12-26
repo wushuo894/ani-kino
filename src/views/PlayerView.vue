@@ -20,7 +20,6 @@ import {
   ListOutline,
   MusicalNotesOutline,
   Pause,
-  PinOutline,
   Play,
   PlaySkipBackOutline,
   PlaySkipForwardOutline,
@@ -76,7 +75,13 @@ const state = ref<PlayerPlaybackState>({
   positionSec: 0,
   durationSec: 0,
   cacheEndSec: 0,
+  cacheDurationSec: 0,
   cacheSpeedBytes: 0,
+  videoBitrate: 0,
+  audioBitrate: 0,
+  avSyncSec: 0,
+  colorInfo: '',
+  audioInfo: '',
   volume: 100,
   speed: 1.0,
   subDelay: 0,
@@ -1391,6 +1396,18 @@ function formatNetSpeed(bytesPerSec: number): string {
 
 const playbackSpeedText = computed(() => formatNetSpeed(state.value.cacheSpeedBytes || 0))
 const isVideoReady = computed(() => state.value.videoWidth > 0 || state.value.durationSec > 0)
+// 预计播完时间（按剩余时长与当前倍速动态计算）
+const estimatedEndTimeText = computed(() => {
+  const dur = state.value.durationSec
+  if (!Number.isFinite(dur) || dur <= 0) return ''
+  const remainSec = dur - displayPositionSec.value
+  if (remainSec <= 15) return ''
+  const spd = Math.max(0.25, state.value.speed || 1)
+  const endDate = new Date(Date.now() + (remainSec / spd) * 1000)
+  const hh = String(endDate.getHours()).padStart(2, '0')
+  const mm = String(endDate.getMinutes()).padStart(2, '0')
+  return `${hh}:${mm}`
+})
 const topControlsVisible = computed(
   () =>
     uiVisible.value ||
@@ -1540,7 +1557,6 @@ onBeforeUnmount(() => {
       </div>
 
       <div class="top-right">
-        <span class="preset-badge">{{ qualitySummaryLabel }}</span>
         <NPopover
           v-if="currentVersions.length > 1"
           v-model:show="showVersionPanel"
@@ -1600,7 +1616,20 @@ onBeforeUnmount(() => {
           :title="alwaysOnTop ? '取消窗口置顶' : '窗口置顶'"
           @click="handleToggleAlwaysOnTop"
         >
-          <NIcon :size="16"><PinOutline /></NIcon>
+          <svg
+            width="16"
+            height="16"
+            viewBox="0 0 24 24"
+            :fill="alwaysOnTop ? 'currentColor' : 'none'"
+            stroke="currentColor"
+            stroke-width="1.9"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M12 17v5" />
+            <path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z" />
+          </svg>
         </button>
         <button
           type="button"
@@ -1635,6 +1664,13 @@ onBeforeUnmount(() => {
       :video-codec="state.videoCodec"
       :hwdec-current="state.hwdecCurrent"
       :fps="state.fps"
+      :color-info="state.colorInfo"
+      :audio-info="state.audioInfo"
+      :video-bitrate="state.videoBitrate"
+      :audio-bitrate="state.audioBitrate"
+      :cache-duration-sec="state.cacheDurationSec"
+      :cache-speed-bytes="state.cacheSpeedBytes"
+      :av-sync-sec="state.avSyncSec"
       :quality-summary="qualitySummaryLabel"
       :sub-delay="state.subDelay"
     />
@@ -1785,6 +1821,9 @@ onBeforeUnmount(() => {
             <span>{{ formatClock(displayPositionSec) }}</span>
             <span class="time-sep">/</span>
             <span class="time-total">{{ formatClock(state.durationSec) }}</span>
+            <span v-if="estimatedEndTimeText" class="time-end-eta hide-compact">
+              · 预计 {{ estimatedEndTimeText }} 播完
+            </span>
           </div>
         </div>
 
@@ -2625,19 +2664,6 @@ onBeforeUnmount(() => {
   white-space: nowrap;
 }
 
-.preset-badge {
-  padding: 4px 10px;
-  border-radius: 999px;
-  background: rgba(129, 140, 248, 0.24);
-  border: 1px solid rgba(129, 140, 248, 0.45);
-  color: #e0e7ff;
-  font-size: 11.5px;
-  font-weight: 600;
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-
-/* 实时统计浮层 */
 /* 居中 Toast */
 .player-toast {
   position: absolute;
@@ -2911,6 +2937,13 @@ onBeforeUnmount(() => {
   color: rgba(226, 232, 240, 0.65);
 }
 
+.time-end-eta {
+  margin-left: 4px;
+  font-size: 11.5px;
+  color: rgba(226, 232, 240, 0.52);
+  white-space: nowrap;
+}
+
 .ctrl-pill-btn {
   height: 30px;
   padding: 0 11px;
@@ -2934,7 +2967,6 @@ onBeforeUnmount(() => {
 /* 窄窗口自适应：自动折叠按钮文字仅显示图标，彻底杜绝按钮文字换行与挤压 */
 @media (max-width: 1020px) {
   .btn-label,
-  .preset-badge,
   .speed-icon {
     display: none;
   }
