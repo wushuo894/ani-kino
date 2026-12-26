@@ -183,9 +183,15 @@ type EpisodeItem struct {
 	FileSize     int64           `json:"fileSize"`
 	ThumbPath    string          `json:"thumbPath"`
 	ThumbURL     string          `json:"thumbUrl"`
-	StreamURL    string          `json:"streamUrl"`
-	VersionLabel string          `json:"versionLabel"`
-	DanmakuPath  string          `json:"danmakuPath"`
+	StreamURL       string          `json:"streamUrl"`
+	VersionLabel    string          `json:"versionLabel"`
+	VideoResolution string          `json:"videoResolution,omitempty"` // 8K / 4K / 2K / 1080P / 720P / SD
+	VideoWidth      int             `json:"videoWidth,omitempty"`      // 视频宽度（像素）
+	VideoHeight     int             `json:"videoHeight,omitempty"`     // 视频高度（像素）
+	VideoCodec      string          `json:"videoCodec,omitempty"`      // HEVC / H.264 / AV1 / VP9 等
+	VideoRange      string          `json:"videoRange,omitempty"`      // DV / HDR10+ / HDR Vivid / HDR10 / HLG / HDR / SDR
+	Bitrate         int64           `json:"bitrate,omitempty"`         // 码率（bps，优先容器总码率）
+	DanmakuPath     string          `json:"danmakuPath"`
 	Subtitles    []SubtitleTrack `json:"subtitles"`
 	Markers      []EpisodeMarker `json:"markers,omitempty"`
 	Played       bool            `json:"played"`

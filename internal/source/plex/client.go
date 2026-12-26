@@ -978,11 +978,13 @@ type plexRole struct {
 
 type plexMedia struct {
 	ID              int64      `json:"id"`
+	Width           int        `json:"width"`
+	Height          int        `json:"height"`
 	VideoResolution string     `json:"videoResolution"`
 	VideoCodec      string     `json:"videoCodec"`
 	AudioCodec      string     `json:"audioCodec"`
 	Container       string     `json:"container"`
-	Bitrate         int        `json:"bitrate"`
+	Bitrate         int64      `json:"bitrate"` // Plex 单位为 kbps
 	Part            []plexPart `json:"Part"`
 }
 
@@ -996,14 +998,22 @@ type plexPart struct {
 }
 
 type plexStream struct {
-	ID           int64  `json:"id"`
-	StreamType   int    `json:"streamType"` // 1=video, 2=audio, 3=subtitle
-	Language     string `json:"language"`
-	LanguageCode string `json:"languageCode"`
-	DisplayTitle string `json:"displayTitle"`
-	Codec        string `json:"codec"`
-	Key          string `json:"key"`
-	Selected     bool   `json:"selected"`
+	ID                   int64  `json:"id"`
+	StreamType           int    `json:"streamType"` // 1=video, 2=audio, 3=subtitle
+	Language             string `json:"language"`
+	LanguageCode         string `json:"languageCode"`
+	Title                string `json:"title"`
+	DisplayTitle         string `json:"displayTitle"`
+	ExtendedDisplayTitle string `json:"extendedDisplayTitle"`
+	Codec                string `json:"codec"`
+	Width                int    `json:"width"`
+	Height               int    `json:"height"`
+	Bitrate              int64  `json:"bitrate"` // Plex 单位为 kbps
+	ColorTrc             string `json:"colorTrc"`
+	DOVIPresent          bool   `json:"DOVIPresent"`
+	DOVIProfile          int    `json:"DOVIProfile"`
+	Key                  string `json:"key"`
+	Selected             bool   `json:"selected"`
 }
 
 func (c *Client) convertMediaItem(src model.MediaSource, m plexMetadata) model.MediaItem {
@@ -1159,28 +1169,143 @@ func (c *Client) expandMediaVersions(src model.MediaSource, itemID string, m ple
 			}
 		}
 
+		videoRes, videoW, videoH, videoCodec, videoRange, bitrate := detectPlexVideoSpecs(media, part)
+
 		out = append(out, model.EpisodeItem{
-			ID:           epID,
-			ItemID:       itemID,
-			Season:       season,
-			SeasonTitle:  seasonTitle,
-			Episode:      epNum,
-			EpisodeTitle: m.Title,
-			Overview:     m.Summary,
-			FileName:     filepath.Base(part.File),
-			ExtName:      strings.TrimPrefix(strings.ToUpper(part.Container), "."),
-			FileSize:     part.Size,
-			ThumbURL:     thumbURL,
-			StreamURL:    streamURL,
-			VersionLabel: verLabel,
-			Subtitles:    subs,
-			Markers:      markers,
-			Played:       played,
-			PositionSec:  posSec,
-			DurationSec:  durSec,
+			ID:              epID,
+			ItemID:          itemID,
+			Season:          season,
+			SeasonTitle:     seasonTitle,
+			Episode:         epNum,
+			EpisodeTitle:    m.Title,
+			Overview:        m.Summary,
+			FileName:        filepath.Base(part.File),
+			ExtName:         strings.TrimPrefix(strings.ToUpper(part.Container), "."),
+			FileSize:        part.Size,
+			ThumbURL:        thumbURL,
+			StreamURL:       streamURL,
+			VersionLabel:    verLabel,
+			VideoResolution: videoRes,
+			VideoWidth:      videoW,
+			VideoHeight:     videoH,
+			VideoCodec:      videoCodec,
+			VideoRange:      videoRange,
+			Bitrate:         bitrate,
+			Subtitles:       subs,
+			Markers:         markers,
+			Played:          played,
+			PositionSec:     posSec,
+			DurationSec:     durSec,
 		})
 	}
 	return out
+}
+
+// detectPlexVideoSpecs 从 Plex Media 与主视频流中解析分辨率、动态范围（DV/HDR10+/HDR Vivid/HDR10/HLG/HDR/SDR）、编码与码率（转为 bps）。
+func detectPlexVideoSpecs(media plexMedia, part plexPart) (resolution string, width, height int, codec, videoRange string, bitrate int64) {
+	var videoStream *plexStream
+	for i := range part.Stream {
+		if part.Stream[i].StreamType == 1 {
+			videoStream = &part.Stream[i]
+			break
+		}
+	}
+
+	width = media.Width
+	height = media.Height
+	if videoStream != nil {
+		if width <= 0 {
+			width = videoStream.Width
+		}
+		if height <= 0 {
+			height = videoStream.Height
+		}
+	}
+
+	switch {
+	case width >= 7000 || height >= 4000:
+		resolution = "8K"
+	case width >= 3600 || height >= 2000:
+		resolution = "4K"
+	case width >= 2400 || height >= 1350:
+		resolution = "2K"
+	case width >= 1800 || height >= 1000:
+		resolution = "1080P"
+	case width >= 1200 || height >= 680:
+		resolution = "720P"
+	case width > 0 || height > 0:
+		resolution = "SD"
+	default:
+		rawRes := strings.ToUpper(strings.TrimSpace(media.VideoResolution))
+		switch rawRes {
+		case "8K":
+			resolution = "8K"
+		case "4K":
+			resolution = "4K"
+		case "1080", "1080P":
+			resolution = "1080P"
+		case "720", "720P":
+			resolution = "720P"
+		case "SD", "480", "576":
+			resolution = "SD"
+		}
+	}
+
+	rawCodec := strings.ToUpper(strings.TrimSpace(media.VideoCodec))
+	if rawCodec == "" && videoStream != nil {
+		rawCodec = strings.ToUpper(strings.TrimSpace(videoStream.Codec))
+	}
+	switch rawCodec {
+	case "HEVC", "H265", "H.265":
+		codec = "HEVC"
+	case "H264", "AVC", "H.264":
+		codec = "H.264"
+	default:
+		codec = rawCodec
+	}
+
+	// Plex Media.bitrate / Stream.bitrate 单位为 kbps，转换为 bps 与 Emby 保持统一
+	if media.Bitrate > 0 {
+		bitrate = media.Bitrate * 1000
+	} else if videoStream != nil && videoStream.Bitrate > 0 {
+		bitrate = videoStream.Bitrate * 1000
+	}
+
+	if videoStream == nil {
+		return resolution, width, height, codec, "", bitrate
+	}
+
+	display := strings.ToUpper(videoStream.DisplayTitle + " " + videoStream.ExtendedDisplayTitle + " " + videoStream.Title)
+	combinedHints := strings.ToUpper(part.File + " " + display)
+	trc := strings.ToLower(strings.TrimSpace(videoStream.ColorTrc))
+
+	switch {
+	case strings.Contains(combinedHints, "HDR VIVID") ||
+		strings.Contains(combinedHints, "HDR.VIVID") ||
+		strings.Contains(combinedHints, "HDRVIVID") ||
+		strings.Contains(combinedHints, "HDR_VIVID") ||
+		strings.Contains(combinedHints, "CUVA") ||
+		strings.Contains(part.File, "菁彩") ||
+		strings.Contains(videoStream.Title, "菁彩"):
+		videoRange = "HDR Vivid"
+	case videoStream.DOVIPresent ||
+		videoStream.DOVIProfile > 0 ||
+		strings.Contains(display, "DOVI") ||
+		strings.Contains(display, "DOLBY VISION"):
+		videoRange = "DV"
+	case strings.Contains(display, "HDR10+"):
+		videoRange = "HDR10+"
+	case trc == "arib-std-b67" || strings.Contains(display, "HLG"):
+		videoRange = "HLG"
+	case trc == "smpte2084" || strings.Contains(display, "HDR10"):
+		videoRange = "HDR10"
+	case strings.Contains(display, "HDR"):
+		videoRange = "HDR"
+	default:
+		videoRange = "SDR"
+	}
+
+	return resolution, width, height, codec, videoRange, bitrate
 }
 
 func (c *Client) buildImageURL(src model.MediaSource, relPath string, width int) string {

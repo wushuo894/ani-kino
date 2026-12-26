@@ -712,6 +712,51 @@ const metaSummary = computed(() => {
   return parts.join(' · ')
 })
 
+function formatBitrate(bps?: number): string {
+  if (!bps || bps <= 0) return ''
+  if (bps >= 1_000_000) {
+    const mbps = bps / 1_000_000
+    return mbps >= 100 ? `${Math.round(mbps)} Mbps` : `${mbps.toFixed(1)} Mbps`
+  }
+  if (bps >= 1_000) {
+    return `${Math.round(bps / 1_000)} kbps`
+  }
+  return `${bps} bps`
+}
+
+function formatVideoRangeLabel(vr?: string): string {
+  if (!vr) return ''
+  if (vr === 'DV') return '杜比视界'
+  return vr
+}
+
+function videoRangeBadgeClass(vr?: string): string {
+  if (!vr) return ''
+  if (vr === 'DV') return 'is-dolby'
+  if (vr === 'HDR10+' || vr === 'HDR Vivid') return 'is-hdr-plus'
+  if (vr === 'HDR10' || vr === 'HLG' || vr === 'HDR') return 'is-hdr'
+  return 'is-sdr'
+}
+
+const movieHeroSpecs = computed(() => {
+  if (item.value?.mediaType !== 'movie' || !selectedEpisode.value) return null
+  const ep = selectedEpisode.value
+  const res = ep.videoResolution || ''
+  const range = ep.videoRange || ''
+  const bitrateText = formatBitrate(ep.bitrate)
+  const codec = ep.videoCodec || ''
+  if (!res && !range && !bitrateText) return null
+  return {
+    res,
+    dims: ep.videoWidth && ep.videoHeight ? `${ep.videoWidth} × ${ep.videoHeight}` : '',
+    range,
+    rangeLabel: formatVideoRangeLabel(range),
+    rangeClass: videoRangeBadgeClass(range),
+    bitrateText,
+    codec,
+  }
+})
+
 const presetOptions = computed(() =>
   props.presets.map((p) => ({
     label: `${p.name}${p.id === currentPresetId.value ? ' ✓' : ''}`,
@@ -1302,6 +1347,41 @@ async function openExternal(playerUrl: string) {
                 {{ item.rating.toFixed(1) }}
               </span>
               <span v-if="metaSummary" class="meta-text">{{ metaSummary }}</span>
+              <div v-if="movieHeroSpecs" class="hero-tech-badges">
+                <span
+                  v-if="movieHeroSpecs.res"
+                  class="spec-badge"
+                  :class="{ 'is-uhd': movieHeroSpecs.res === '4K' || movieHeroSpecs.res === '8K' }"
+                  :title="movieHeroSpecs.dims ? `分辨率 ${movieHeroSpecs.dims}` : movieHeroSpecs.res"
+                >
+                  {{ movieHeroSpecs.res }}
+                </span>
+                <span
+                  v-if="movieHeroSpecs.range"
+                  class="spec-badge"
+                  :class="movieHeroSpecs.rangeClass"
+                  :title="`动态范围：${movieHeroSpecs.rangeLabel}`"
+                >
+                  <svg
+                    v-if="movieHeroSpecs.range === 'DV'"
+                    class="dolby-dd-icon"
+                    viewBox="0 0 24 14"
+                    fill="currentColor"
+                    aria-hidden="true"
+                  >
+                    <path d="M1 1.5h4.2C8.7 1.5 11 3.9 11 7s-2.3 5.5-5.8 5.5H1V1.5zm3 2.4v6.2h1.2c1.8 0 2.9-1.2 2.9-3.1s-1.1-3.1-2.9-3.1H4z" />
+                    <path d="M23 1.5h-4.2C15.3 1.5 13 3.9 13 7s2.3 5.5 5.8 5.5H23V1.5zm-3 2.4v6.2h-1.2c-1.8 0-2.9-1.2-2.9-3.1s1.1-3.1 2.9-3.1H20z" />
+                  </svg>
+                  <span>{{ movieHeroSpecs.rangeLabel }}</span>
+                </span>
+                <span
+                  v-if="movieHeroSpecs.bitrateText"
+                  class="spec-badge is-bitrate"
+                  :title="movieHeroSpecs.codec ? `码率 · ${movieHeroSpecs.codec}` : '媒体码率'"
+                >
+                  {{ movieHeroSpecs.bitrateText }}
+                </span>
+              </div>
             </div>
           </div>
         </div>
@@ -1637,6 +1717,38 @@ async function openExternal(playerUrl: string) {
             <div class="media-info-tags">
               <span v-if="selectedEpisode.versionLabel" class="mi-chip accent">
                 {{ selectedEpisode.versionLabel }}
+              </span>
+              <span
+                v-if="selectedEpisode.videoResolution"
+                class="spec-badge"
+                :class="{ 'is-uhd': selectedEpisode.videoResolution === '4K' || selectedEpisode.videoResolution === '8K' }"
+              >
+                {{ selectedEpisode.videoResolution }}
+              </span>
+              <span
+                v-if="selectedEpisode.videoRange"
+                class="spec-badge"
+                :class="videoRangeBadgeClass(selectedEpisode.videoRange)"
+              >
+                <svg
+                  v-if="selectedEpisode.videoRange === 'DV'"
+                  class="dolby-dd-icon"
+                  viewBox="0 0 24 14"
+                  fill="currentColor"
+                  aria-hidden="true"
+                >
+                  <path d="M1 1.5h4.2C8.7 1.5 11 3.9 11 7s-2.3 5.5-5.8 5.5H1V1.5zm3 2.4v6.2h1.2c1.8 0 2.9-1.2 2.9-3.1s-1.1-3.1-2.9-3.1H4z" />
+                  <path d="M23 1.5h-4.2C15.3 1.5 13 3.9 13 7s2.3 5.5 5.8 5.5H23V1.5zm-3 2.4v6.2h-1.2c-1.8 0-2.9-1.2-2.9-3.1s1.1-3.1 2.9-3.1H20z" />
+                </svg>
+                <span>{{ formatVideoRangeLabel(selectedEpisode.videoRange) }}</span>
+              </span>
+              <span v-if="selectedEpisode.videoCodec" class="mi-chip">
+                <span class="mi-k">编码</span>
+                <span class="mi-v">{{ selectedEpisode.videoCodec }}</span>
+              </span>
+              <span v-if="selectedEpisode.bitrate" class="mi-chip">
+                <span class="mi-k">码率</span>
+                <span class="mi-v">{{ formatBitrate(selectedEpisode.bitrate) }}</span>
               </span>
               <span v-if="selectedEpisode.extName" class="mi-chip">
                 <span class="mi-k">容器</span>
@@ -2236,6 +2348,86 @@ async function openExternal(playerUrl: string) {
   gap: 4px;
   font-weight: 700;
   color: #fbbf24;
+}
+
+.hero-tech-badges {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.spec-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  line-height: 1;
+  color: rgba(241, 245, 249, 0.92);
+  background: rgba(15, 23, 42, 0.52);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  white-space: nowrap;
+}
+
+.spec-badge.is-uhd {
+  color: #ffffff;
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.18), rgba(148, 163, 184, 0.14));
+  border-color: rgba(255, 255, 255, 0.34);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.22);
+}
+
+/* 杜比视界专属黑金流光金标 */
+.spec-badge.is-dolby {
+  color: #fde68a;
+  background: linear-gradient(135deg, rgba(28, 22, 10, 0.92), rgba(56, 41, 12, 0.88));
+  border: 1px solid rgba(245, 197, 66, 0.72);
+  box-shadow:
+    0 0 12px rgba(245, 189, 54, 0.28),
+    inset 0 1px 0 rgba(255, 243, 196, 0.35);
+  text-shadow: 0 0 8px rgba(251, 191, 36, 0.45);
+}
+
+.spec-badge.is-dolby .dolby-dd-icon {
+  width: 14px;
+  height: 9px;
+  color: #facc15;
+  flex-shrink: 0;
+  filter: drop-shadow(0 0 4px rgba(250, 204, 21, 0.55));
+}
+
+.spec-badge.is-hdr-plus {
+  color: #fed7aa;
+  background: linear-gradient(135deg, rgba(124, 45, 18, 0.72), rgba(154, 52, 18, 0.62));
+  border-color: rgba(251, 146, 60, 0.56);
+  box-shadow: 0 0 10px rgba(249, 115, 22, 0.2);
+}
+
+.spec-badge.is-hdr {
+  color: #fde68a;
+  background: rgba(120, 53, 15, 0.56);
+  border-color: rgba(245, 158, 11, 0.44);
+}
+
+.spec-badge.is-sdr {
+  color: rgba(203, 213, 225, 0.85);
+  background: rgba(15, 23, 42, 0.42);
+  border-color: rgba(148, 163, 184, 0.22);
+  font-weight: 600;
+}
+
+.spec-badge.is-bitrate {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  color: rgba(226, 232, 240, 0.9);
+  background: rgba(15, 23, 42, 0.46);
+  border-color: rgba(148, 163, 184, 0.24);
 }
 
 .episodes-section {

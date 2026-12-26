@@ -390,3 +390,75 @@ func TestRefreshItemForceAndEpisodeGroup(t *testing.T) {
 		t.Fatal("expected error for non-admin SetEpisodeGroup")
 	}
 }
+
+func TestDetectEmbyVideoSpecs(t *testing.T) {
+	cases := []struct {
+		name        string
+		msName      string
+		msPath      string
+		msBitrate   int64
+		streams     []embyMediaStream
+		wantRes     string
+		wantCodec   string
+		wantRange   string
+		wantBitrate int64
+	}{
+		{
+			name:      "4K 杜比视界 + 容器总码率",
+			msName:    "Dune.2160p.DV.mkv",
+			msBitrate: 32500000,
+			streams: []embyMediaStream{
+				{Type: "Video", Width: 3840, Height: 1600, Codec: "hevc", ExtendedVideoType: "DolbyVision", VideoRange: "HDR"},
+			},
+			wantRes:     "4K",
+			wantCodec:   "HEVC",
+			wantRange:   "DV",
+			wantBitrate: 32500000,
+		},
+		{
+			name:      "4K HDR10+ + 视频流码率回退",
+			msName:    "Movie.2160p.HDR10Plus.mkv",
+			msBitrate: 0,
+			streams: []embyMediaStream{
+				{Type: "Video", Width: 3840, Height: 2160, Codec: "hevc", VideoRangeType: "HDR10Plus", BitRate: 24800000},
+			},
+			wantRes:     "4K",
+			wantCodec:   "HEVC",
+			wantRange:   "HDR10+",
+			wantBitrate: 24800000,
+		},
+		{
+			name:      "4K HDR Vivid 文件名兜底识别",
+			msName:    "流浪地球2.2160p.HDR.Vivid.mkv",
+			msBitrate: 18600000,
+			streams: []embyMediaStream{
+				{Type: "Video", Width: 3840, Height: 2160, Codec: "hevc", VideoRange: "HDR", ColorTransfer: "smpte2084"},
+			},
+			wantRes:     "4K",
+			wantCodec:   "HEVC",
+			wantRange:   "HDR Vivid",
+			wantBitrate: 18600000,
+		},
+		{
+			name:      "1080P SDR",
+			msName:    "Anime.1080p.mkv",
+			msBitrate: 8400000,
+			streams: []embyMediaStream{
+				{Type: "Video", Width: 1920, Height: 1080, Codec: "h264", VideoRange: "SDR"},
+			},
+			wantRes:     "1080P",
+			wantCodec:   "H.264",
+			wantRange:   "SDR",
+			wantBitrate: 8400000,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			res, _, _, codec, vr, br := detectEmbyVideoSpecs(tc.msName, tc.msPath, tc.msBitrate, tc.streams)
+			if res != tc.wantRes || codec != tc.wantCodec || vr != tc.wantRange || br != tc.wantBitrate {
+				t.Fatalf("got (%q,%q,%q,%d), want (%q,%q,%q,%d)", res, codec, vr, br, tc.wantRes, tc.wantCodec, tc.wantRange, tc.wantBitrate)
+			}
+		})
+	}
+}

@@ -1879,30 +1879,156 @@ func (c *Client) expandEpisodeVersions(src model.MediaSource, itemID string, ep 
 			})
 		}
 
+		videoRes, videoW, videoH, videoCodec, videoRange, bitrate := detectEmbyVideoSpecs(ms.Name, ms.Path, ms.Bitrate, ms.MediaStreams)
+
 		out = append(out, model.EpisodeItem{
-			ID:           epID,
-			ItemID:       itemID,
-			Season:       season,
-			SeasonTitle:  seasonTitle,
-			Episode:      epNum,
-			EpisodeTitle: ep.Name,
-			Overview:     ep.Overview,
-			Aired:        aired,
-			Runtime:      runtimeStr,
-			FilePath:     ms.Path,
-			FileName:     ms.Name,
-			ExtName:      strings.ToUpper(ms.Container),
-			FileSize:     ms.Size,
-			ThumbURL:     thumbURL,
-			StreamURL:    streamURL,
-			VersionLabel: ms.Name,
-			Subtitles:    subs,
-			Played:       ep.UserData.Played,
-			PositionSec:  posSec,
-			DurationSec:  durSec,
+			ID:              epID,
+			ItemID:          itemID,
+			Season:          season,
+			SeasonTitle:     seasonTitle,
+			Episode:         epNum,
+			EpisodeTitle:    ep.Name,
+			Overview:        ep.Overview,
+			Aired:           aired,
+			Runtime:         runtimeStr,
+			FilePath:        ms.Path,
+			FileName:        ms.Name,
+			ExtName:         strings.ToUpper(ms.Container),
+			FileSize:        ms.Size,
+			ThumbURL:        thumbURL,
+			StreamURL:       streamURL,
+			VersionLabel:    ms.Name,
+			VideoResolution: videoRes,
+			VideoWidth:      videoW,
+			VideoHeight:     videoH,
+			VideoCodec:      videoCodec,
+			VideoRange:      videoRange,
+			Bitrate:         bitrate,
+			Subtitles:       subs,
+			Played:          ep.UserData.Played,
+			PositionSec:     posSec,
+			DurationSec:     durSec,
 		})
 	}
 	return out
+}
+
+// embyMediaStream 描述 Emby / Jellyfin 单个音视频或字幕流字段。
+type embyMediaStream struct {
+	Index                int    `json:"Index"`
+	Type                 string `json:"Type"`
+	Codec                string `json:"Codec"`
+	Title                string `json:"Title"`
+	Language             string `json:"Language"`
+	DisplayTitle         string `json:"DisplayTitle"`
+	IsExternal           bool   `json:"IsExternal"`
+	Width                int    `json:"Width"`
+	Height               int    `json:"Height"`
+	BitRate              int64  `json:"BitRate"`
+	VideoRange           string `json:"VideoRange"`
+	VideoRangeType       string `json:"VideoRangeType"`
+	ExtendedVideoType    string `json:"ExtendedVideoType"`
+	ExtendedVideoSubType string `json:"ExtendedVideoSubType"`
+	ColorTransfer        string `json:"ColorTransfer"`
+	ColorPrimaries       string `json:"ColorPrimaries"`
+}
+
+// detectEmbyVideoSpecs 从 Emby/Jellyfin MediaSource 与主视频流中精准解析分辨率、动态范围（含 DV/HDR10+/HDR Vivid/HDR10/HLG/HDR/SDR）、编码与码率。
+func detectEmbyVideoSpecs(msName, msPath string, msBitrate int64, streams []embyMediaStream) (resolution string, width, height int, codec, videoRange string, bitrate int64) {
+	bitrate = msBitrate
+	var videoStream *embyMediaStream
+	for i := range streams {
+		if strings.EqualFold(streams[i].Type, "Video") {
+			videoStream = &streams[i]
+			break
+		}
+	}
+	if videoStream == nil {
+		return "", 0, 0, "", "", bitrate
+	}
+
+	width = videoStream.Width
+	height = videoStream.Height
+	switch {
+	case width >= 7000 || height >= 4000:
+		resolution = "8K"
+	case width >= 3600 || height >= 2000:
+		resolution = "4K"
+	case width >= 2400 || height >= 1350:
+		resolution = "2K"
+	case width >= 1800 || height >= 1000:
+		resolution = "1080P"
+	case width >= 1200 || height >= 680:
+		resolution = "720P"
+	case width > 0 || height > 0:
+		resolution = "SD"
+	}
+
+	rawCodec := strings.ToUpper(strings.TrimSpace(videoStream.Codec))
+	switch rawCodec {
+	case "HEVC", "H265", "H.265":
+		codec = "HEVC"
+	case "H264", "AVC", "H.264":
+		codec = "H.264"
+	default:
+		codec = rawCodec
+	}
+
+	if bitrate <= 0 && videoStream.BitRate > 0 {
+		bitrate = videoStream.BitRate
+	}
+
+	extType := strings.ToUpper(strings.TrimSpace(videoStream.ExtendedVideoType))
+	vrType := strings.ToUpper(strings.TrimSpace(videoStream.VideoRangeType))
+	vr := strings.ToUpper(strings.TrimSpace(videoStream.VideoRange))
+	display := strings.ToUpper(videoStream.DisplayTitle)
+	title := strings.ToUpper(videoStream.Title)
+	ct := strings.ToLower(strings.TrimSpace(videoStream.ColorTransfer))
+	combinedHints := strings.ToUpper(msName + " " + msPath + " " + videoStream.Title + " " + videoStream.DisplayTitle)
+
+	switch {
+	case strings.Contains(combinedHints, "HDR VIVID") ||
+		strings.Contains(combinedHints, "HDR.VIVID") ||
+		strings.Contains(combinedHints, "HDRVIVID") ||
+		strings.Contains(combinedHints, "HDR_VIVID") ||
+		strings.Contains(combinedHints, "CUVA") ||
+		strings.Contains(msName, "菁彩") ||
+		strings.Contains(msPath, "菁彩") ||
+		strings.Contains(videoStream.Title, "菁彩"):
+		videoRange = "HDR Vivid"
+	case strings.Contains(extType, "DOLBYVISION") ||
+		strings.Contains(vrType, "DOVI") ||
+		strings.Contains(vr, "DOVI") ||
+		strings.Contains(vr, "DOLBY") ||
+		strings.Contains(display, "DOLBY VISION") ||
+		strings.Contains(display, "DOVI") ||
+		strings.Contains(title, "DOLBY VISION"):
+		videoRange = "DV"
+	case strings.Contains(extType, "HDR10PLUS") ||
+		strings.Contains(vrType, "HDR10PLUS") ||
+		strings.Contains(vr, "HDR10+") ||
+		strings.Contains(display, "HDR10+") ||
+		strings.Contains(title, "HDR10+"):
+		videoRange = "HDR10+"
+	case strings.Contains(extType, "HYPERLOGGAMMA") ||
+		extType == "HLG" ||
+		strings.Contains(vrType, "HLG") ||
+		strings.Contains(vr, "HLG") ||
+		ct == "arib-std-b67":
+		videoRange = "HLG"
+	case extType == "HDR10" ||
+		vrType == "HDR10" ||
+		vr == "HDR10" ||
+		ct == "smpte2084" ||
+		strings.Contains(display, "HDR10"):
+		videoRange = "HDR10"
+	case strings.Contains(vr, "HDR") || strings.Contains(vrType, "HDR") || strings.Contains(display, "HDR"):
+		videoRange = "HDR"
+	default:
+		videoRange = "SDR"
+	}
+
+	return resolution, width, height, codec, videoRange, bitrate
 }
 
 func (c *Client) wrapImage(src model.MediaSource, rawURL string) string {
@@ -2003,18 +2129,12 @@ type embyItem struct {
 		PrimaryImageTag string `json:"PrimaryImageTag"`
 	} `json:"People"`
 	MediaSources []struct {
-		ID           string `json:"Id"`
-		Name         string `json:"Name"`
-		Path         string `json:"Path"`
-		Container    string `json:"Container"`
-		Size         int64  `json:"Size"`
-		MediaStreams []struct {
-			Index        int    `json:"Index"`
-			Type         string `json:"Type"`
-			Codec        string `json:"Codec"`
-			Language     string `json:"Language"`
-			DisplayTitle string `json:"DisplayTitle"`
-			IsExternal   bool   `json:"IsExternal"`
-		} `json:"MediaStreams"`
+		ID           string            `json:"Id"`
+		Name         string            `json:"Name"`
+		Path         string            `json:"Path"`
+		Container    string            `json:"Container"`
+		Size         int64             `json:"Size"`
+		Bitrate      int64             `json:"Bitrate"`
+		MediaStreams []embyMediaStream `json:"MediaStreams"`
 	} `json:"MediaSources"`
 }

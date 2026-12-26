@@ -361,6 +361,18 @@ export interface EpisodeItem {
   thumbUrl: string;
   streamUrl: string;
   versionLabel: string;
+  /** 8K / 4K / 2K / 1080P / 720P / SD */
+  videoResolution?: string;
+  /** 视频宽度（像素） */
+  videoWidth?: number;
+  /** 视频高度（像素） */
+  videoHeight?: number;
+  /** HEVC / H.264 / AV1 / VP9 等 */
+  videoCodec?: string;
+  /** DV / HDR10+ / HDR Vivid / HDR10 / HLG / HDR / SDR */
+  videoRange?: string;
+  /** 码率（bps，优先容器总码率） */
+  bitrate?: number;
   danmakuPath: string;
   subtitles: SubtitleTrack[];
   markers?: EpisodeMarker[];
