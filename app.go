@@ -3178,6 +3178,9 @@ func (a *App) playEpisode(seq uint64, sourceID, itemID, episodeID, presetID stri
 				} else {
 					_ = a.store.UpsertWatchHistory(makeHistorySnapshot(posSec, durSec, completed))
 				}
+				if completed {
+					_, _ = a.store.IncrementCompletedEpisodes()
+				}
 			}
 			// 播完（自然结束或进度 >= 85%）且开启 Bangumi 自动点格子时，异步同步进度
 			if completed && cfg.BangumiAutoSync && strings.TrimSpace(cfg.BangumiToken) != "" {
@@ -5067,6 +5070,62 @@ func (a *App) GetURLSchemeStatus() model.URLSchemeStatus {
 // RegisterURLScheme 手动重新将当前应用注册为 anikino:// 协议默认处理程序。
 func (a *App) RegisterURLScheme() error {
 	return mygo.App.RegisterURLScheme("anikino")
+}
+
+// shouldShowDonatePrompt 根据累计完整看完集数、终身最多 3 次上限与动态冷却期判断是否弹出感谢提示。
+func shouldShowDonatePrompt(st model.DonatePromptState, now time.Time) bool {
+	// 终身最多提醒 3 次，分别对应累计看完 10 / 30 / 60 集里程碑
+	milestones := []int{10, 30, 60}
+	if st.PromptCount < 0 || st.PromptCount >= len(milestones) {
+		return false
+	}
+	if st.CompletedEpisodes < milestones[st.PromptCount] {
+		return false
+	}
+	if st.NextAllowedAt > 0 && now.UnixMilli() < st.NextAllowedAt {
+		return false
+	}
+	return true
+}
+
+// CheckDonatePrompt 在用户退出播放器回到主界面时调用，满足观影里程碑与防打扰频控时返回展示状态。
+func (a *App) CheckDonatePrompt() model.DonatePromptStatus {
+	st, err := a.store.GetDonatePromptState()
+	if err != nil {
+		return model.DonatePromptStatus{}
+	}
+	now := time.Now()
+	if !shouldShowDonatePrompt(st, now) {
+		return model.DonatePromptStatus{
+			ShouldShow:      false,
+			WatchedEpisodes: st.CompletedEpisodes,
+		}
+	}
+	st.PromptCount++
+	st.LastPromptAt = now.UnixMilli()
+	// 弹出即默认写入 7 天冷却，防止异常关闭未回调导致短时间重复弹出
+	st.NextAllowedAt = now.Add(7 * 24 * time.Hour).UnixMilli()
+	_ = a.store.SaveDonatePromptState(st)
+	return model.DonatePromptStatus{
+		ShouldShow:      true,
+		WatchedEpisodes: st.CompletedEpisodes,
+	}
+}
+
+// RecordDonatePromptAction 记录用户在感谢/捐赠弹窗中的选择（support 冷却 14 天，later 冷却 7 天）。
+func (a *App) RecordDonatePromptAction(action string) error {
+	st, err := a.store.GetDonatePromptState()
+	if err != nil {
+		return err
+	}
+	now := time.Now()
+	switch strings.ToLower(strings.TrimSpace(action)) {
+	case "support":
+		st.NextAllowedAt = now.Add(14 * 24 * time.Hour).UnixMilli()
+	default:
+		st.NextAllowedAt = now.Add(7 * 24 * time.Hour).UnixMilli()
+	}
+	return a.store.SaveDonatePromptState(st)
 }
 
 // prefetchNextEpisodeAsync 在当前集稳定播放后后台静默预热下一集（解析 .strm、预热多线程首分片与弹幕）。

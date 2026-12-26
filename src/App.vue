@@ -5,6 +5,7 @@ import { dateZhCN, NConfigProvider, NDialogProvider, NMessageProvider, zhCN, typ
 import { isMyGo, runtime } from 'mygo-runtime'
 import TopNavBar, { type NavTab, type ShelfSubTab } from './components/TopNavBar.vue'
 import UpdateModal from './components/UpdateModal.vue'
+import DonateModal from './components/DonateModal.vue'
 import DetailView from './views/DetailView.vue'
 import HistoryView from './views/HistoryView.vue'
 import HomeView from './views/HomeView.vue'
@@ -329,6 +330,8 @@ function applyHomeCache(sourceId: string): boolean {
 const playerStatus = ref<PlayerRuntimeStatus | null>(null)
 const defaultPresetId = ref('anime4k')
 const showUpdateModal = ref(false)
+const showDonateModal = ref(false)
+const donateWatchedEpisodes = ref(0)
 const updateStatus = ref<AppUpdateStatus>({
   state: 'idle',
   builtinEnabled: false,
@@ -773,6 +776,19 @@ function handlePlayerClosed() {
   } else {
     refreshItems()
   }
+  // 退出播放回到界面后延迟检查观影里程碑，绝不打断看番或与其他弹窗冲突
+  window.setTimeout(async () => {
+    if (activePlayer.value || settingsOpen.value || showUpdateModal.value || showDonateModal.value) return
+    try {
+      const st = await Backend.checkDonatePrompt()
+      if (st?.shouldShow) {
+        donateWatchedEpisodes.value = st.watchedEpisodes || 0
+        showDonateModal.value = true
+      }
+    } catch {
+      // 忽略异常
+    }
+  }, 420)
 }
 
 function handleFilterActor(name: string) {
@@ -1266,6 +1282,10 @@ onBeforeUnmount(() => {
           v-model:show="showUpdateModal"
           :status="updateStatus"
           @status-change="(st) => (updateStatus = st)"
+        />
+        <DonateModal
+          v-model:show="showDonateModal"
+          :watched-episodes="donateWatchedEpisodes"
         />
 
         <!-- 离开设置页未保存确认弹窗（无动画居中毛玻璃风格） -->

@@ -303,6 +303,14 @@ export interface DeepLinkAction {
   autoplay: boolean;
 }
 
+/** DonatePromptStatus 返回当前是否应弹出居中感谢/捐赠提示及观影陪伴统计。 */
+export interface DonatePromptStatus {
+  /** 当前是否达到弹出条件 */
+  shouldShow: boolean;
+  /** 累计完整看完的集数 */
+  watchedEpisodes: number;
+}
+
 /** EpisodeItem 单集（或电影正片）详情。 */
 export interface EpisodeItem {
   id: string;
@@ -809,6 +817,8 @@ export const App = {
   cancelLocalScan: bind<[string], void>("App.CancelLocalScan", (sourceID: string) => [sourceID]),
   /** CancelPlayerDownload 取消下载任务。 */
   cancelPlayerDownload: bind<[], void>("App.CancelPlayerDownload", () => []),
+  /** CheckDonatePrompt 在用户退出播放器回到主界面时调用，满足观影里程碑与防打扰频控时返回展示状态。 */
+  checkDonatePrompt: bind<[], DonatePromptStatus>("App.CheckDonatePrompt", () => []),
   /** CheckForUpdates 使用 mygo.Updater 检查新版本；若当前为未签名开发构建，自动回退查询 GitHub Releases。 */
   checkForUpdates: bind<[], AppUpdateStatus>("App.CheckForUpdates", () => []),
   /** ClearImageCache 清空本地图片缓存。 */
@@ -988,6 +998,8 @@ export const App = {
   plexPollPIN: bind<[number, string], string>("App.PlexPollPIN", (pinID: number, code: string) => [pinID, code]),
   /** PlexRequestPIN 申请 Plex 官方网页 PIN 授权码并自动打开浏览器登录页。 */
   plexRequestPIN: bind<[], PlexPINInfo>("App.PlexRequestPIN", () => []),
+  /** RecordDonatePromptAction 记录用户在感谢/捐赠弹窗中的选择（support 冷却 14 天，later 冷却 7 天）。 */
+  recordDonatePromptAction: bind<[string], void>("App.RecordDonatePromptAction", (action: string) => [action]),
   /** RefreshAniRSSItem 在详情页一键触发 ANI-RSS 刷新指定订阅。 */
   refreshAniRSSItem: bind<[string, string], void>("App.RefreshAniRSSItem", (sourceID: string, itemID: string) => [sourceID, itemID]),
   /** RegisterURLScheme 手动重新将当前应用注册为 anikino:// 协议默认处理程序。 */

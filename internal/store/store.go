@@ -1087,3 +1087,45 @@ func (s *Store) SaveSettings(cfg model.AppSettings) error {
 		UpdatedAt: time.Now().UnixMilli(),
 	})
 }
+
+const donatePromptKVKey = "donate_prompt_state"
+
+// GetDonatePromptState 读取捐赠提示频控与累计观影里程碑状态。
+func (s *Store) GetDonatePromptState() (model.DonatePromptState, error) {
+	var st model.DonatePromptState
+	raw, err := s.q.GetAppKV(context.Background(), donatePromptKVKey)
+	if errors.Is(err, sql.ErrNoRows) {
+		return st, nil
+	}
+	if err != nil {
+		return st, err
+	}
+	_ = json.Unmarshal([]byte(raw), &st)
+	return st, nil
+}
+
+// SaveDonatePromptState 持久化捐赠提示频控状态。
+func (s *Store) SaveDonatePromptState(st model.DonatePromptState) error {
+	raw, err := json.Marshal(st)
+	if err != nil {
+		return err
+	}
+	return s.q.UpsertAppKV(context.Background(), dbgen.UpsertAppKVParams{
+		Key:       donatePromptKVKey,
+		Value:     string(raw),
+		UpdatedAt: time.Now().UnixMilli(),
+	})
+}
+
+// IncrementCompletedEpisodes 累计记录完整看完一集（供克制型观影里程碑捐赠提示使用）。
+func (s *Store) IncrementCompletedEpisodes() (model.DonatePromptState, error) {
+	st, err := s.GetDonatePromptState()
+	if err != nil {
+		return st, err
+	}
+	st.CompletedEpisodes++
+	if err := s.SaveDonatePromptState(st); err != nil {
+		return st, err
+	}
+	return st, nil
+}

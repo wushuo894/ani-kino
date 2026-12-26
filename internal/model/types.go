@@ -784,3 +784,17 @@ func DefaultKeybindings() map[string]string {
 		"audioDelayPlus":  "Equal",
 	}
 }
+
+// DonatePromptStatus 返回当前是否应弹出居中感谢/捐赠提示及观影陪伴统计。
+type DonatePromptStatus struct {
+	ShouldShow      bool `json:"shouldShow"`      // 当前是否达到弹出条件
+	WatchedEpisodes int  `json:"watchedEpisodes"` // 累计完整看完的集数
+}
+
+// DonatePromptState 持久化在 app_kv 中的捐赠提示频控状态。
+type DonatePromptState struct {
+	CompletedEpisodes int   `json:"completedEpisodes"` // 累计播完集数（自然结束或进度 >= 85%）
+	PromptCount       int   `json:"promptCount"`       // 已提示次数（终身最多 3 次）
+	LastPromptAt      int64 `json:"lastPromptAt"`      // 上次提示时间戳（毫秒）
+	NextAllowedAt     int64 `json:"nextAllowedAt"`     // 下次允许提示的时间戳（毫秒，支持 7 天 / 14 天动态冷却）
+}
