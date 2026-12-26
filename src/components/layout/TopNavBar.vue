@@ -65,7 +65,8 @@ const searchInputRef = ref<HTMLInputElement | null>(null)
 
 const downloadSpeedText = computed(() => {
   const bps = props.downloadTotalSpeed || 0
-  if (bps <= 0) return ''
+  if (bps <= 0) return '0 KB/s'
+  if (bps >= 100 * 1024 * 1024) return `${Math.round(bps / (1024 * 1024))} MB/s`
   if (bps >= 1024 * 1024) return `${(bps / (1024 * 1024)).toFixed(1)} MB/s`
   return `${Math.max(1, Math.round(bps / 1024))} KB/s`
 })
@@ -257,8 +258,8 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
             @click="emit('open-downloads')"
           >
             <NIcon :size="14" class="dl-pulse-icon"><CloudDownloadOutline /></NIcon>
-            <span>{{ downloadActiveCount }}</span>
-            <span v-if="downloadSpeedText" class="dl-pill-speed">{{ downloadSpeedText }}</span>
+            <span class="dl-pill-count">{{ downloadActiveCount }}</span>
+            <span class="dl-pill-speed">{{ downloadSpeedText }}</span>
           </button>
           <button
             v-else
@@ -593,7 +594,17 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
   filter: brightness(1.08);
 }
 
+.dl-pill-count {
+  min-width: 14px;
+  text-align: center;
+  flex-shrink: 0;
+}
+
 .dl-pill-speed {
+  width: 60px;
+  text-align: right;
+  white-space: nowrap;
+  flex-shrink: 0;
   opacity: 0.9;
   font-size: 11.5px;
 }
