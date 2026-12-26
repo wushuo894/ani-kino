@@ -464,14 +464,28 @@ async function handleTestConnection() {
 }
 
 async function handleSave() {
+  const isCreate = !form.value.id
   saving.value = true
   try {
     const saved = await App.saveSource(form.value)
     showModal.value = false
     message.success(`已保存播放源「${saved.name}」`)
     emit('updated')
-    if (saved.type === 'local' && saved.itemCount === 0) {
-      await triggerScan(saved.id)
+    if (
+      isCreate &&
+      isIndexedSourceType(saved.type) &&
+      saved.scrapeEnabled !== false &&
+      (saved.localPaths?.length ?? 0) > 0
+    ) {
+      dialog.info({
+        title: '立即开始扫描与刮削？',
+        content: `播放源「${saved.name}」已添加并开启自动刮削，是否立即扫描目录并拉取 TMDB 元数据？`,
+        positiveText: '立即开始',
+        negativeText: '稍后再说',
+        onPositiveClick: () => {
+          void triggerScan(saved.id)
+        },
+      })
     }
   } catch (err: any) {
     message.error(err?.message || '保存播放源失败')
