@@ -38,6 +38,7 @@ type Config struct {
 	CacheDir       string
 	WriteNFO       bool
 	DownloadImages bool // 仅在 WriteNFO 为 true 时生效：刮削时预先下载海报/剧照/分集封面到作品目录
+	MaxBackdrops   int  // 每部作品最多刮削的背景图数量（1..10，默认 3）
 	Threads        int
 	APIBase   string // 留空使用官方地址（供单元测试注入 mock server）
 	ImageBase string
@@ -50,6 +51,7 @@ type Client struct {
 	cacheDir       string
 	writeNFO       bool
 	downloadImages bool
+	maxBackdrops   int
 	apiBase        string
 	imageBase string
 	http      *http.Client
@@ -79,13 +81,14 @@ func NewClient(cfg Config) *Client {
 		IdleConnTimeout:     60 * time.Second,
 	}
 	return &Client{
-		apiKey:    strings.TrimSpace(cfg.APIKey),
-		language:  lang,
+		apiKey:         strings.TrimSpace(cfg.APIKey),
+		language:       lang,
 		cacheDir:       cfg.CacheDir,
 		writeNFO:       cfg.WriteNFO,
 		downloadImages: cfg.WriteNFO && cfg.DownloadImages,
+		maxBackdrops:   ClampMaxBackdrops(cfg.MaxBackdrops),
 		apiBase:        apiBase,
-		imageBase: imgBase,
+		imageBase:      imgBase,
 		http: &http.Client{
 			Transport: tr,
 			Timeout:   20 * time.Second,
@@ -96,6 +99,17 @@ func NewClient(cfg Config) *Client {
 // Name 返回刮削源标识，实现 MetadataProvider 接口。
 func (c *Client) Name() string {
 	return "tmdb"
+}
+
+// ClampMaxBackdrops 将每部作品最多刮削背景图数量限制在 1..10（默认 3）。
+func ClampMaxBackdrops(n int) int {
+	if n <= 0 {
+		return 3
+	}
+	if n > 10 {
+		return 10
+	}
+	return n
 }
 
 // ClampThreads 将用户配置的并发线程数安全限制在 1..16（默认 4）。
@@ -313,9 +327,12 @@ type ScrapeTask struct {
 	HintIMDbID     string
 	EpisodeGroupID string // 可选：TMDB 剧集组 ID（用于按 DVD/篇章/绝对顺序匹配分季分集）
 	ForceType      string // 可选：movie | series（手动识别时强制指定）
-	SkipNFO        bool   // 多作品共享目录或已有 NFO 时跳过写入 .nfo，避免覆盖
-	SkipArtwork    bool   // 多作品共享目录时跳过向目录写入 poster / fanart
-	LockResult     bool   // 手动识别时置为 true，避免后续自动扫描覆盖
+	SkipNFO              bool   // 多作品共享目录或已有 NFO 时跳过写入 .nfo，避免覆盖
+	SkipArtwork          bool   // 多作品共享目录时跳过向目录写入 poster / fanart
+	ForceOverwriteNFO    bool   // 强制写入/覆盖作品目录 .nfo（即使全局未开启写入 NFO）
+	ForceOverwriteImages bool   // 强制重新下载并覆盖本地图片或清空旧缓存
+	ImagesOnly           bool   // 仅更新图片，保留原有文字元数据（标题、简介、评分、集标题等）
+	LockResult           bool   // 手动识别时置为 true，避免后续自动扫描覆盖
 }
 
 // ScrapeOutcome 保存单个条目的刮削结果。
@@ -423,36 +440,74 @@ func (c *Client) ScrapeOne(ctx context.Context, task ScrapeTask) ScrapeOutcome {
 	}
 
 	var err error
-	saveLocalArtwork := c.writeNFO && c.downloadImages && !task.SkipArtwork && item.DirPath != ""
+	origItem := item
+	origEps := make([]model.EpisodeItem, len(eps))
+	copy(origEps, eps)
+
+	saveLocalArtwork := !task.SkipArtwork && item.DirPath != "" && ((c.writeNFO && c.downloadImages) || task.ForceOverwriteImages)
 	if targetType == "series" {
-		item, eps, err = c.applyTVDetail(ctx, item, eps, tmdbID, strings.TrimSpace(task.EpisodeGroupID), saveLocalArtwork)
+		item, eps, err = c.applyTVDetail(ctx, item, eps, tmdbID, strings.TrimSpace(task.EpisodeGroupID), saveLocalArtwork, task.ForceOverwriteImages)
 	} else {
-		item, err = c.applyMovieDetail(ctx, item, tmdbID, saveLocalArtwork)
+		item, err = c.applyMovieDetail(ctx, item, tmdbID, saveLocalArtwork, task.ForceOverwriteImages)
 	}
 	if err != nil {
 		return ScrapeOutcome{Item: item, Episodes: eps, Err: err}
 	}
 
-	item.MediaType = targetType
-	item.TMDBID = tmdbID
-	item.LastScrapedAt = now
-	item.UpdatedAt = now
-	if task.LockResult {
-		item.ScrapeStatus = "manual"
-		item.MetadataLocked = true
+	if task.ImagesOnly {
+		// 仅刷新图片时，还原原有文字元数据，仅保留新图片路径与 TMDBID
+		newPoster := item.PosterPath
+		newBackdrop := item.BackdropPath
+		newBackdrops := item.BackdropPaths
+		newLogo := item.LogoPath
+		item = origItem
+		if item.TMDBID <= 0 {
+			item.TMDBID = tmdbID
+		}
+		if newPoster != "" {
+			item.PosterPath = newPoster
+		}
+		if newBackdrop != "" {
+			item.BackdropPath = newBackdrop
+		}
+		if len(newBackdrops) > 0 {
+			item.BackdropPaths = newBackdrops
+		}
+		if newLogo != "" {
+			item.LogoPath = newLogo
+		}
+		for i := range eps {
+			if i < len(origEps) {
+				newThumb := eps[i].ThumbPath
+				eps[i] = origEps[i]
+				if newThumb != "" {
+					eps[i].ThumbPath = newThumb
+				}
+			}
+		}
 	} else {
-		item.ScrapeStatus = "scraped"
+		item.MediaType = targetType
+		item.TMDBID = tmdbID
+		item.LastScrapedAt = now
+		item.UpdatedAt = time.Now().UnixMilli()
+		if task.LockResult {
+			item.ScrapeStatus = "manual"
+			item.MetadataLocked = true
+		} else {
+			item.ScrapeStatus = "scraped"
+		}
 	}
 
-	if c.writeNFO && !task.SkipNFO && item.DirPath != "" {
-		if err := writeLocalNFO(item); err != nil {
+	shouldWriteNFO := (c.writeNFO || task.ForceOverwriteNFO) && !task.SkipNFO && item.DirPath != ""
+	if shouldWriteNFO {
+		if err := WriteLocalNFO(item); err != nil {
 			return ScrapeOutcome{Item: item, Episodes: eps, Err: fmt.Errorf("写入 NFO 失败：%w", err)}
 		}
 	}
 	return ScrapeOutcome{Item: item, Episodes: eps, Matched: true}
 }
 
-func (c *Client) applyMovieDetail(ctx context.Context, item model.MediaItem, tmdbID int, saveLocalArtwork bool) (model.MediaItem, error) {
+func (c *Client) applyMovieDetail(ctx context.Context, item model.MediaItem, tmdbID int, saveLocalArtwork, forceOverwriteImages bool) (model.MediaItem, error) {
 	var detail struct {
 		ID            int     `json:"id"`
 		Title         string  `json:"title"`
@@ -480,8 +535,15 @@ func (c *Client) applyMovieDetail(ctx context.Context, item model.MediaItem, tmd
 				Job  string `json:"job"`
 			} `json:"crew"`
 		} `json:"credits"`
+		Images struct {
+			Logos     []tmdbLogoImage `json:"logos"`
+			Backdrops []tmdbLogoImage `json:"backdrops"`
+		} `json:"images"`
 	}
-	params := url.Values{"append_to_response": {"credits"}}
+	params := url.Values{
+		"append_to_response":     {"credits,images"},
+		"include_image_language": {c.logoImageLanguages()},
+	}
 	if err := c.getJSON(ctx, fmt.Sprintf("/movie/%d", tmdbID), params, &detail); err != nil {
 		return item, err
 	}
@@ -516,13 +578,17 @@ func (c *Client) applyMovieDetail(ctx context.Context, item model.MediaItem, tmd
 	}
 	item.Actors = buildActors(detail.Credits.Cast, c.imageBase)
 	if detail.PosterPath != "" {
-		if localPath := c.resolveArtwork(ctx, "w500", detail.PosterPath, saveLocalArtwork, item.DirPath, "poster"); localPath != "" {
+		if localPath := c.resolveArtwork(ctx, "w500", detail.PosterPath, saveLocalArtwork, forceOverwriteImages, item.DirPath, "poster"); localPath != "" {
 			item.PosterPath = localPath
 		}
 	}
-	if detail.BackdropPath != "" {
-		if localPath := c.resolveArtwork(ctx, "w1280", detail.BackdropPath, saveLocalArtwork, item.DirPath, "fanart"); localPath != "" {
-			item.BackdropPath = localPath
+	if backdrops := c.resolveBackdrops(ctx, detail.BackdropPath, detail.Images.Backdrops, saveLocalArtwork, forceOverwriteImages, item.DirPath); len(backdrops) > 0 {
+		item.BackdropPath = backdrops[0]
+		item.BackdropPaths = backdrops
+	}
+	if logoRemote := pickBestTMDBLogo(detail.Images.Logos, c.language); logoRemote != "" {
+		if localPath := c.resolveArtwork(ctx, "w500", logoRemote, saveLocalArtwork, forceOverwriteImages, item.DirPath, "clearlogo"); localPath != "" {
+			item.LogoPath = localPath
 		}
 	}
 	return item, nil
@@ -582,7 +648,7 @@ func tmdbEpisodeGroupTypeLabel(t int) string {
 	}
 }
 
-func (c *Client) applyTVDetail(ctx context.Context, item model.MediaItem, eps []model.EpisodeItem, tmdbID int, episodeGroupID string, saveLocalArtwork bool) (model.MediaItem, []model.EpisodeItem, error) {
+func (c *Client) applyTVDetail(ctx context.Context, item model.MediaItem, eps []model.EpisodeItem, tmdbID int, episodeGroupID string, saveLocalArtwork, forceOverwriteImages bool) (model.MediaItem, []model.EpisodeItem, error) {
 	var detail struct {
 		ID               int     `json:"id"`
 		Name             string  `json:"name"`
@@ -608,8 +674,15 @@ func (c *Client) applyTVDetail(ctx context.Context, item model.MediaItem, eps []
 				ProfilePath string `json:"profile_path"`
 			} `json:"cast"`
 		} `json:"credits"`
+		Images struct {
+			Logos     []tmdbLogoImage `json:"logos"`
+			Backdrops []tmdbLogoImage `json:"backdrops"`
+		} `json:"images"`
 	}
-	params := url.Values{"append_to_response": {"credits"}}
+	params := url.Values{
+		"append_to_response":     {"credits,images"},
+		"include_image_language": {c.logoImageLanguages()},
+	}
 	if err := c.getJSON(ctx, fmt.Sprintf("/tv/%d", tmdbID), params, &detail); err != nil {
 		return item, eps, err
 	}
@@ -638,13 +711,17 @@ func (c *Client) applyTVDetail(ctx context.Context, item model.MediaItem, eps []
 	}
 	item.Actors = buildActors(detail.Credits.Cast, c.imageBase)
 	if detail.PosterPath != "" {
-		if localPath := c.resolveArtwork(ctx, "w500", detail.PosterPath, saveLocalArtwork, item.DirPath, "poster"); localPath != "" {
+		if localPath := c.resolveArtwork(ctx, "w500", detail.PosterPath, saveLocalArtwork, forceOverwriteImages, item.DirPath, "poster"); localPath != "" {
 			item.PosterPath = localPath
 		}
 	}
-	if detail.BackdropPath != "" {
-		if localPath := c.resolveArtwork(ctx, "w1280", detail.BackdropPath, saveLocalArtwork, item.DirPath, "fanart"); localPath != "" {
-			item.BackdropPath = localPath
+	if backdrops := c.resolveBackdrops(ctx, detail.BackdropPath, detail.Images.Backdrops, saveLocalArtwork, forceOverwriteImages, item.DirPath); len(backdrops) > 0 {
+		item.BackdropPath = backdrops[0]
+		item.BackdropPaths = backdrops
+	}
+	if logoRemote := pickBestTMDBLogo(detail.Images.Logos, c.language); logoRemote != "" {
+		if localPath := c.resolveArtwork(ctx, "w500", logoRemote, saveLocalArtwork, forceOverwriteImages, item.DirPath, "clearlogo"); localPath != "" {
+			item.LogoPath = localPath
 		}
 	}
 
@@ -772,14 +849,14 @@ func (c *Client) applyTVDetail(ctx context.Context, item model.MediaItem, eps []
 			if meta.Runtime > 0 {
 				eps[i].Runtime = fmt.Sprintf("%d 分钟", meta.Runtime)
 			}
-			if meta.StillPath != "" && eps[i].ThumbPath == "" {
+			if meta.StillPath != "" && (eps[i].ThumbPath == "" || forceOverwriteImages) {
 				epDir := ""
 				epStem := ""
 				if saveLocalArtwork && eps[i].FilePath != "" {
 					epDir = filepath.Dir(eps[i].FilePath)
 					epStem = strings.TrimSuffix(filepath.Base(eps[i].FilePath), filepath.Ext(eps[i].FilePath)) + "-thumb"
 				}
-				if localPath := c.resolveArtwork(ctx, "w500", meta.StillPath, saveLocalArtwork && epDir != "" && epStem != "", epDir, epStem); localPath != "" {
+				if localPath := c.resolveArtwork(ctx, "w500", meta.StillPath, saveLocalArtwork && epDir != "" && epStem != "", forceOverwriteImages, epDir, epStem); localPath != "" {
 					eps[i].ThumbPath = localPath
 				}
 			}
@@ -824,9 +901,9 @@ func tmdbCacheFileName(size, remotePath string) (string, bool) {
 }
 
 // resolveArtwork 决定刮削图像的存储方式：
-// 开启本地元数据且启用「预先下载图像」时，直接下载保存到作品目录（poster / fanart / <ep>-thumb）；
-// 否则返回可逆的缓存路径，由本地流服务在首次浏览时按需懒加载。
-func (c *Client) resolveArtwork(ctx context.Context, size, remotePath string, saveToMediaDir bool, mediaDir, stem string) string {
+// 开启本地元数据且启用「预先下载图像」（或强制覆盖图像）时，直接下载保存到作品目录（poster / fanart / <ep>-thumb）；
+// 否则返回可逆的缓存路径（若强制覆盖则先清旧缓存），由本地流服务在首次浏览时按需懒加载。
+func (c *Client) resolveArtwork(ctx context.Context, size, remotePath string, saveToMediaDir, forceOverwrite bool, mediaDir, stem string) string {
 	if remotePath == "" {
 		return ""
 	}
@@ -838,16 +915,22 @@ func (c *Client) resolveArtwork(ctx context.Context, size, remotePath string, sa
 			ext = ".jpg"
 		}
 		dst := filepath.Join(mediaDir, stem+ext)
-		if c.downloadImageToFile(ctx, size, remotePath, dst) {
+		if c.downloadImageToFile(ctx, size, remotePath, dst, forceOverwrite) {
 			return dst
 		}
 	}
-	return c.downloadImage(ctx, size, remotePath)
+	dst := c.downloadImage(ctx, size, remotePath)
+	if forceOverwrite && dst != "" {
+		_ = os.Remove(dst)
+	}
+	return dst
 }
 
-func (c *Client) downloadImageToFile(ctx context.Context, size, remotePath, dst string) bool {
-	if info, err := os.Stat(dst); err == nil && info.Size() > 0 {
-		return true
+func (c *Client) downloadImageToFile(ctx context.Context, size, remotePath, dst string, forceOverwrite bool) bool {
+	if !forceOverwrite {
+		if info, err := os.Stat(dst); err == nil && info.Size() > 0 {
+			return true
+		}
 	}
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return false
@@ -933,6 +1016,179 @@ func (c *Client) downloadImage(ctx context.Context, size, remotePath string) str
 	return dst
 }
 
+type tmdbLogoImage struct {
+	FilePath    string  `json:"file_path"`
+	ISO6391     string  `json:"iso_639_1"`
+	VoteAverage float64 `json:"vote_average"`
+	Width       int     `json:"width"`
+}
+
+func (c *Client) logoImageLanguages() string {
+	base := strings.ToLower(strings.SplitN(strings.TrimSpace(c.language), "-", 2)[0])
+	if base == "" || base == "zh" {
+		return "zh,ja,en,null"
+	}
+	return base + ",zh,ja,en,null"
+}
+
+// resolveBackdrops 按最多背景图数量（默认 3）择优解析主背景图与额外背景图：
+// 开启本地落盘时以 fanart.<ext>、fanart1.<ext>、fanart2.<ext> 统一写入作品目录；
+// 懒加载模式下全部返回可逆的 tmdb 缓存路径供详情页 15 秒轮播。
+func (c *Client) resolveBackdrops(
+	ctx context.Context,
+	primaryRemote string,
+	candidates []tmdbLogoImage,
+	saveToMediaDir, forceOverwrite bool,
+	mediaDir string,
+) []string {
+	remotes := pickBestTMDBBackdrops(primaryRemote, candidates, c.language, c.maxBackdrops)
+	if len(remotes) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(remotes))
+	for idx, remote := range remotes {
+		stem := "fanart"
+		if idx > 0 {
+			stem = fmt.Sprintf("fanart%d", idx)
+		}
+		if p := c.resolveArtwork(ctx, "w1280", remote, saveToMediaDir, forceOverwrite, mediaDir, stem); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// pickBestTMDBBackdrops 优先保留主背景图，其余按「无文字纯净剧照 > 首选语言 > 中文 > 日文 > 英文」与评分/分辨率择优并去重截断。
+func pickBestTMDBBackdrops(primaryRemote string, backdrops []tmdbLogoImage, preferredLang string, limit int) []string {
+	maxN := ClampMaxBackdrops(limit)
+	seen := make(map[string]struct{}, maxN+1)
+	out := make([]string, 0, maxN)
+	push := func(fp string) {
+		fp = strings.TrimSpace(fp)
+		if fp == "" || len(out) >= maxN {
+			return
+		}
+		if strings.EqualFold(filepath.Ext(fp), ".svg") {
+			return
+		}
+		if _, ok := seen[fp]; ok {
+			return
+		}
+		seen[fp] = struct{}{}
+		out = append(out, fp)
+	}
+
+	if primaryRemote != "" {
+		push(primaryRemote)
+	}
+	if len(out) >= maxN || len(backdrops) == 0 {
+		return out
+	}
+
+	prefBase := strings.ToLower(strings.SplitN(strings.TrimSpace(preferredLang), "-", 2)[0])
+	langRank := func(iso string) int {
+		l := strings.ToLower(strings.TrimSpace(iso))
+		if l == "" {
+			return 0
+		}
+		if prefBase != "" && l == prefBase {
+			return 1
+		}
+		switch l {
+		case "zh":
+			return 2
+		case "ja":
+			return 3
+		case "en":
+			return 4
+		default:
+			return 5
+		}
+	}
+
+	sorted := make([]tmdbLogoImage, len(backdrops))
+	copy(sorted, backdrops)
+	sort.SliceStable(sorted, func(i, j int) bool {
+		ri, rj := langRank(sorted[i].ISO6391), langRank(sorted[j].ISO6391)
+		if ri != rj {
+			return ri < rj
+		}
+		si := sorted[i].VoteAverage*100 + float64(sorted[i].Width)/1000.0
+		sj := sorted[j].VoteAverage*100 + float64(sorted[j].Width)/1000.0
+		return si > sj
+	})
+
+	for _, bd := range sorted {
+		push(bd.FilePath)
+		if len(out) >= maxN {
+			break
+		}
+	}
+	return out
+}
+
+// pickBestTMDBLogo 按「首选语言 > 中文 > 日文 > 英文 > 无语言」、PNG 透明图优先、评分与分辨率择优选取 ClearLogo。
+func pickBestTMDBLogo(logos []tmdbLogoImage, preferredLang string) string {
+	if len(logos) == 0 {
+		return ""
+	}
+	prefBase := strings.ToLower(strings.SplitN(strings.TrimSpace(preferredLang), "-", 2)[0])
+	langRank := func(iso string) int {
+		l := strings.ToLower(strings.TrimSpace(iso))
+		if prefBase != "" && l == prefBase {
+			return 0
+		}
+		switch l {
+		case "zh":
+			return 1
+		case "ja":
+			return 2
+		case "en":
+			return 3
+		case "":
+			return 4
+		default:
+			return 5
+		}
+	}
+
+	bestPath := ""
+	bestRank := 99
+	bestPNG := false
+	bestScore := -1.0
+	for _, lg := range logos {
+		fp := strings.TrimSpace(lg.FilePath)
+		if fp == "" {
+			continue
+		}
+		ext := strings.ToLower(filepath.Ext(fp))
+		if ext == ".svg" {
+			// TMDB 部分矢量 logo 扩展名为 .svg，stream 仅缓存位图扩展名，跳过以免无法展示
+			continue
+		}
+		rank := langRank(lg.ISO6391)
+		isPNG := ext == ".png"
+		score := lg.VoteAverage*100 + float64(lg.Width)/1000.0
+		better := false
+		if bestPath == "" || rank < bestRank {
+			better = true
+		} else if rank == bestRank {
+			if isPNG && !bestPNG {
+				better = true
+			} else if isPNG == bestPNG && score > bestScore {
+				better = true
+			}
+		}
+		if better {
+			bestPath = fp
+			bestRank = rank
+			bestPNG = isPNG
+			bestScore = score
+		}
+	}
+	return bestPath
+}
+
 func buildActors(cast []struct {
 	Name        string `json:"name"`
 	Character   string `json:"character"`
@@ -974,7 +1230,8 @@ type nfoExport struct {
 }
 
 // writeLocalNFO 临时文件落盘成功后再替换旧元数据。
-func writeLocalNFO(item model.MediaItem) error {
+// WriteLocalNFO 将作品元数据以标准 Kodi / Emby / Jellyfin XML 格式写入作品目录的 movie.nfo 或 tvshow.nfo。
+func WriteLocalNFO(item model.MediaItem) error {
 	info, err := os.Stat(item.DirPath)
 	if err != nil {
 		return err

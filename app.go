@@ -520,8 +520,107 @@ func (a *App) GetLibraryScanProgress(sourceID, libraryID string) model.LibrarySc
 	return out
 }
 
+// SetLocalMetadataLocked 切换单个本地作品的元数据锁定状态（锁定后自动扫描与默认批量强制刮削均跳过该条目）。
+func (a *App) SetLocalMetadataLocked(sourceID, itemID string, locked bool) error {
+	src, err := a.store.GetSource(sourceID)
+	if err != nil || src == nil || src.Type != model.SourceLocal {
+		return errors.New("仅本地播放源支持锁定元数据")
+	}
+	return a.store.SetLocalItemMetadataLocked(itemID, locked)
+}
+
+// ForceRescrapeLocalSource 按细粒度选项强制重新刮削指定本地媒体库（支持单独勾选元数据、本地 NFO、本地图片）。
+func (a *App) ForceRescrapeLocalSource(sourceID string, opts model.ForceScrapeOptions) error {
+	if !opts.OverwriteMetadata && !opts.OverwriteNFO && !opts.OverwriteImages {
+		return errors.New("请至少勾选一项要强制刮削的内容")
+	}
+	if opts.OverwriteMetadata || opts.OverwriteImages {
+		cfg, _ := a.store.GetSettings()
+		if strings.TrimSpace(cfg.TMDBAPIKey) == "" {
+			return errors.New("请先在「设置 → 刮削与媒体」中配置 TMDB API Key")
+		}
+	}
+	return a.scanLocalSource(sourceID, &opts)
+}
+
+// ForceRescrapeLocalItem 按细粒度选项强制重新刮削单个本地作品（支持单独勾选元数据、本地 NFO、本地图片）。
+func (a *App) ForceRescrapeLocalItem(sourceID, itemID string, opts model.ForceScrapeOptions) (string, error) {
+	if !opts.OverwriteMetadata && !opts.OverwriteNFO && !opts.OverwriteImages {
+		return "", errors.New("请至少勾选一项要强制刮削的内容")
+	}
+	src, err := a.store.GetSource(sourceID)
+	if err != nil || src == nil || src.Type != model.SourceLocal {
+		return "", errors.New("仅本地播放源支持强制重新刮削")
+	}
+	item, err := a.store.GetLocalItem(itemID)
+	if err != nil || item == nil {
+		return "", fmt.Errorf("未找到本地作品：%w", err)
+	}
+	eps, err := a.store.ListLocalEpisodes(itemID)
+	if err != nil {
+		return "", err
+	}
+	sharedDir := false
+	if all, listErr := a.store.ListLocalItems(item.SourceID); listErr == nil {
+		for _, other := range all {
+			if other.ID != item.ID && other.DirPath == item.DirPath {
+				sharedDir = true
+				break
+			}
+		}
+	}
+
+	// 仅勾选「覆盖本地 .nfo」：直接使用库内已有元数据重写 NFO，无需请求 TMDB
+	if opts.OverwriteNFO && !opts.OverwriteMetadata && !opts.OverwriteImages {
+		if sharedDir || item.DirPath == "" {
+			return "", errors.New("多部作品共用同一目录，已跳过写入 NFO 以防互相覆盖")
+		}
+		if err := scraper.WriteLocalNFO(*item); err != nil {
+			return "", fmt.Errorf("写入本地 NFO 失败：%w", err)
+		}
+		return fmt.Sprintf("已覆盖写入「%s」的本地 NFO 文件", item.Title), nil
+	}
+
+	cfg, err := a.store.GetSettings()
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(cfg.TMDBAPIKey) == "" {
+		return "", errors.New("请先在「设置 → 刮削与媒体」中配置 TMDB API Key")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	defer cancel()
+	out := a.newScraperEngine(cfg).ScrapeOne(ctx, scraper.ScrapeTask{
+		Item:                 *item,
+		Episodes:             eps,
+		CleanTitle:           item.Title,
+		HintYear:             item.Year,
+		HintTMDBID:           item.TMDBID,
+		SkipNFO:              sharedDir || (!opts.OverwriteNFO && !cfg.ScrapeWriteNFO),
+		SkipArtwork:          sharedDir,
+		ForceOverwriteNFO:    opts.OverwriteNFO,
+		ForceOverwriteImages: opts.OverwriteImages,
+		ImagesOnly:           !opts.OverwriteMetadata && opts.OverwriteImages,
+		LockResult:           item.MetadataLocked,
+	})
+	if out.Err != nil {
+		return "", fmt.Errorf("强制刮削失败：%w", out.Err)
+	}
+	if !out.Matched {
+		return "", errors.New("未在 TMDB 匹配到该作品，请在详情页手动识别")
+	}
+	if err := a.store.UpsertLocalItemWithEpisodes(item.SourceID, out.Item, out.Episodes); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("已完成「%s」的强制刮削", out.Item.Title), nil
+}
+
 // ScanLocalSource 异步扫描指定本地播放源目录并写入 SQLite。
 func (a *App) ScanLocalSource(sourceID string) error {
+	return a.scanLocalSource(sourceID, nil)
+}
+
+func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptions) error {
 	src, err := a.store.GetSource(sourceID)
 	if err != nil {
 		return fmt.Errorf("未找到播放源：%w", err)
@@ -535,17 +634,22 @@ func (a *App) ScanLocalSource(sourceID string) error {
 		a.scanMu.Unlock()
 		return errors.New("该播放源正在扫描中")
 	}
+	initMsg := "正在准备扫描本地目录..."
+	if forceOpts != nil {
+		initMsg = "正在准备强制重新刮削..."
+	}
 	a.scanProgress[sourceID] = model.ScanProgress{
 		SourceID: sourceID,
 		Running:  true,
-		Message:  "正在准备扫描本地目录...",
+		Message:  initMsg,
 	}
 	a.scanMu.Unlock()
 
 	go func() {
 		cfg, _ := a.store.GetSettings()
 		tmdbKey := strings.TrimSpace(cfg.TMDBAPIKey)
-		enableScrape := cfg.EnableLocalScrape && tmdbKey != ""
+		enableScrape := (cfg.EnableLocalScrape || forceOpts != nil) && tmdbKey != ""
+		onlyRewriteNFO := forceOpts != nil && forceOpts.OverwriteNFO && !forceOpts.OverwriteMetadata && !forceOpts.OverwriteImages
 
 		// 先读取已有索引，用于增量跳过、保留手动锁定元数据与冷却期过滤
 		existingByID := map[string]model.MediaItem{}
@@ -622,7 +726,27 @@ func (a *App) ScanLocalSource(sourceID string) error {
 		scrapeFailures := 0
 		// 若开启在线刮削，对无 NFO 且未命中增量跳过的条目启动多线程 TMDB 刮削
 		scrapedMatched := 0
-		if enableScrape && len(res.Items) > 0 {
+		if onlyRewriteNFO && len(res.Items) > 0 {
+			for i := range res.Items {
+				it := res.Items[i]
+				if prev, ok := existingByID[it.ID]; ok {
+					res.Items[i] = mergePreservedMetadata(prev, it)
+					res.Episodes[it.ID] = mergePreservedEpisodes(existingEpsByID[it.ID], res.Episodes[it.ID])
+					it = res.Items[i]
+				}
+				if it.MetadataLocked && !forceOpts.IncludeLocked {
+					continue
+				}
+				if dirCounts[it.DirPath] > 1 || it.DirPath == "" {
+					continue
+				}
+				if err := scraper.WriteLocalNFO(it); err != nil {
+					scrapeFailures++
+				} else {
+					scrapedMatched++
+				}
+			}
+		} else if enableScrape && len(res.Items) > 0 {
 			const notFoundCooldownSec = 7 * 24 * 3600
 			nowSec := time.Now().Unix()
 
@@ -630,11 +754,47 @@ func (a *App) ScanLocalSource(sourceID string) error {
 			var taskItemIdx []int
 			for i := range res.Items {
 				it := res.Items[i]
+				skipNFO := dirCounts[it.DirPath] > 1
+
+				if forceOpts != nil {
+					// 强制刮削模式：仅受 IncludeLocked 保护，忽略增量跳过与冷却期
+					if it.MetadataLocked && !forceOpts.IncludeLocked {
+						continue
+					}
+					if prev, ok := existingByID[it.ID]; ok {
+						// 仅刷新图片时保留已有文字元数据与 TMDBID，便于直接按 TMDBID 重下图片
+						if !forceOpts.OverwriteMetadata && forceOpts.OverwriteImages {
+							it = mergePreservedMetadata(prev, it)
+							res.Items[i] = it
+							res.Episodes[it.ID] = mergePreservedEpisodes(existingEpsByID[it.ID], res.Episodes[it.ID])
+						} else if it.TMDBID <= 0 && prev.TMDBID > 0 {
+							it.TMDBID = prev.TMDBID
+						}
+					}
+					hint := res.ScrapeHints[it.ID]
+					tasks = append(tasks, scraper.ScrapeTask{
+						Item:                 it,
+						SkipNFO:              skipNFO || (!forceOpts.OverwriteNFO && !cfg.ScrapeWriteNFO),
+						SkipArtwork:          skipNFO,
+						ForceOverwriteNFO:    forceOpts.OverwriteNFO,
+						ForceOverwriteImages: forceOpts.OverwriteImages,
+						ImagesOnly:           !forceOpts.OverwriteMetadata && forceOpts.OverwriteImages,
+						LockResult:           it.MetadataLocked,
+						Episodes:             res.Episodes[it.ID],
+						CleanTitle:           hint.CleanTitle,
+						HintYear:             hint.HintYear,
+						HintTMDBID:           hint.HintTMDBID,
+						HintIMDbID:           hint.HintIMDbID,
+					})
+					taskItemIdx = append(taskItemIdx, i)
+					continue
+				}
+
+				// 常规扫描模式：
 				// 1. 手动锁定条目无条件跳过
 				if it.MetadataLocked {
 					continue
 				}
-				skipNFO := dirCounts[it.DirPath] > 1
 				// 若用户开启了写入本地 NFO 或预先下载图像，但作品目录内尚缺对应本地文件，则不可被增量跳过
 				needLocalNFO := cfg.ScrapeWriteNFO && !skipNFO && it.DirPath != "" && it.ScrapeStatus != "nfo"
 				posterInMediaDir := it.PosterPath != "" && it.DirPath != "" && filepath.Dir(filepath.Clean(it.PosterPath)) == filepath.Clean(it.DirPath)
@@ -664,10 +824,10 @@ func (a *App) ScanLocalSource(sourceID string) error {
 					SkipNFO:     skipNFO || (it.ScrapeStatus == "nfo" && !needLocalNFO),
 					SkipArtwork: skipNFO,
 					Episodes:    res.Episodes[it.ID],
-					CleanTitle: hint.CleanTitle,
-					HintYear:   hint.HintYear,
-					HintTMDBID: hint.HintTMDBID,
-					HintIMDbID: hint.HintIMDbID,
+					CleanTitle:  hint.CleanTitle,
+					HintYear:    hint.HintYear,
+					HintTMDBID:  hint.HintTMDBID,
+					HintIMDbID:  hint.HintIMDbID,
 				})
 				taskItemIdx = append(taskItemIdx, i)
 			}
@@ -771,6 +931,7 @@ func (a *App) newScraperEngine(cfg model.AppSettings) *scraper.Engine {
 		CacheDir:       a.paths.CacheDir,
 		WriteNFO:       cfg.ScrapeWriteNFO,
 		DownloadImages: cfg.ScrapeWriteNFO && cfg.ScrapeDownloadImages,
+		MaxBackdrops:   cfg.ScrapeMaxBackdrops,
 		Threads:        cfg.ScrapeThreads,
 	})
 	return scraper.NewEngine(tmdbCli)
@@ -1965,6 +2126,9 @@ func (a *App) collectLocalBackdropURLs(item *model.MediaItem) []string {
 
 	if item.BackdropPath != "" {
 		addPath(item.BackdropPath)
+	}
+	for _, bp := range item.BackdropPaths {
+		addPath(bp)
 	}
 	dir := strings.TrimSpace(item.DirPath)
 	if dir == "" {

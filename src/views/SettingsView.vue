@@ -187,6 +187,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   scrapeSkipExisting: true,
   scrapeWriteNfo: false,
   scrapeDownloadImages: false,
+  scrapeMaxBackdrops: 3,
   imageCacheMaxMb: 2048,
 }
 
@@ -2089,6 +2090,30 @@ onBeforeUnmount(() => {
                 <div class="row-sub">刮削时预先将海报（poster）、剧照（fanart）与分集封面下载到作品目录</div>
               </div>
               <NSwitch v-model:value="settings.scrapeDownloadImages" />
+            </div>
+
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">最多刮削背景图数量（{{ settings.scrapeMaxBackdrops || 3 }} 张）</div>
+                <div class="row-sub">详情页支持多张剧照定时淡入淡出轮播；开启预先下载图像时将以 fanart、fanart1、fanart2 保存到作品目录</div>
+              </div>
+              <div class="row-control slider">
+                <NSlider
+                  v-model:value="settings.scrapeMaxBackdrops"
+                  :min="1"
+                  :max="10"
+                  :step="1"
+                  style="width: 140px"
+                />
+                <NInputNumber
+                  v-model:value="settings.scrapeMaxBackdrops"
+                  :min="1"
+                  :max="10"
+                  size="small"
+                  :show-button="false"
+                  style="width: 54px"
+                />
+              </div>
             </div>
           </div>
 

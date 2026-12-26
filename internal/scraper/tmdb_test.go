@@ -113,6 +113,18 @@ func TestTMDBClient_PreDownloadImagesOnlyWhenWriteNFOEnabled(t *testing.T) {
 				"name": "葬送的芙莉莲",
 				"poster_path": "/frierenPoster.jpg",
 				"backdrop_path": "/frierenBg.jpg",
+				"images": {
+					"logos": [
+						{"file_path": "/frierenEn.png", "iso_639_1": "en", "vote_average": 8.0, "width": 800},
+						{"file_path": "/frierenZh.png", "iso_639_1": "zh", "vote_average": 6.0, "width": 600}
+					],
+					"backdrops": [
+						{"file_path": "/frierenBg.jpg", "iso_639_1": "", "vote_average": 8.0, "width": 1920},
+						{"file_path": "/frierenBg2.jpg", "iso_639_1": "", "vote_average": 7.5, "width": 1920},
+						{"file_path": "/frierenBg3.jpg", "iso_639_1": "", "vote_average": 7.0, "width": 1920},
+						{"file_path": "/frierenBg4.jpg", "iso_639_1": "", "vote_average": 6.0, "width": 1920}
+					]
+				},
 				"seasons": [{"season_number": 1, "name": "第 1 季"}]
 			}`))
 		case r.URL.Path == "/tv/209867/season/1":
@@ -176,16 +188,87 @@ func TestTMDBClient_PreDownloadImagesOnlyWhenWriteNFOEnabled(t *testing.T) {
 		filepath.Join(mediaDir2, "tvshow.nfo"),
 		filepath.Join(mediaDir2, "poster.jpg"),
 		filepath.Join(mediaDir2, "fanart.jpg"),
+		filepath.Join(mediaDir2, "fanart1.jpg"),
+		filepath.Join(mediaDir2, "fanart2.jpg"),
+		filepath.Join(mediaDir2, "clearlogo.png"),
 		filepath.Join(mediaDir2, "S01E01-thumb.jpg"),
 	} {
 		if _, err := os.Stat(want); err != nil {
 			t.Fatalf("expected file %s to exist: %v", want, err)
 		}
 	}
+	if _, err := os.Stat(filepath.Join(mediaDir2, "fanart3.jpg")); !os.IsNotExist(err) {
+		t.Fatalf("expected default maxBackdrops=3 to cap backdrops at fanart2.jpg")
+	}
+	if len(out2.Item.BackdropPaths) != 3 {
+		t.Fatalf("expected 3 backdropPaths, got %d: %v", len(out2.Item.BackdropPaths), out2.Item.BackdropPaths)
+	}
 	if out2.Item.PosterPath != filepath.Join(mediaDir2, "poster.jpg") ||
 		out2.Item.BackdropPath != filepath.Join(mediaDir2, "fanart.jpg") ||
+		out2.Item.LogoPath != filepath.Join(mediaDir2, "clearlogo.png") ||
 		out2.Episodes[0].ThumbPath != filepath.Join(mediaDir2, "S01E01-thumb.jpg") {
-		t.Fatalf("unexpected local artwork paths: poster=%s backdrop=%s thumb=%s",
-			out2.Item.PosterPath, out2.Item.BackdropPath, out2.Episodes[0].ThumbPath)
+		t.Fatalf("unexpected local artwork paths: poster=%s backdrop=%s logo=%s thumb=%s",
+			out2.Item.PosterPath, out2.Item.BackdropPath, out2.Item.LogoPath, out2.Episodes[0].ThumbPath)
+	}
+}
+
+func TestTMDBClient_ForceOverwriteImagesAndImagesOnly(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/movie/19995":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{
+				"id": 19995,
+				"title": "TMDB 新标题",
+				"overview": "TMDB 新简介",
+				"poster_path": "/avatarNew.jpg",
+				"backdrop_path": "/avatarBgNew.jpg"
+			}`))
+		case strings.HasPrefix(r.URL.Path, "/img/"):
+			w.Header().Set("Content-Type", "image/jpeg")
+			_, _ = w.Write([]byte("new-image-bytes"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	mediaDir := t.TempDir()
+	posterFile := filepath.Join(mediaDir, "poster.jpg")
+	if err := os.WriteFile(posterFile, []byte("old-image-bytes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cli := NewClient(Config{
+		APIKey:    "test-key",
+		CacheDir:  t.TempDir(),
+		WriteNFO:  false,
+		APIBase:   srv.URL,
+		ImageBase: srv.URL + "/img",
+	})
+
+	// 仅强制覆盖图片（ImagesOnly=true, ForceOverwriteImages=true）：应覆盖旧 poster.jpg 且保留原有自定义标题与简介
+	out := cli.ScrapeOne(context.Background(), ScrapeTask{
+		Item: model.MediaItem{
+			ID:        "m1",
+			MediaType: "movie",
+			Title:     "我的自定义标题",
+			Plot:      "我的自定义简介",
+			TMDBID:    19995,
+			DirPath:   mediaDir,
+		},
+		HintTMDBID:           19995,
+		ForceOverwriteImages: true,
+		ImagesOnly:           true,
+	})
+	if !out.Matched || out.Err != nil {
+		t.Fatalf("force images-only scrape failed: %+v", out)
+	}
+	if out.Item.Title != "我的自定义标题" || out.Item.Plot != "我的自定义简介" {
+		t.Fatalf("expected original text metadata preserved, got title=%q plot=%q", out.Item.Title, out.Item.Plot)
+	}
+	raw, err := os.ReadFile(posterFile)
+	if err != nil || string(raw) != "new-image-bytes" {
+		t.Fatalf("expected poster.jpg overwritten with new bytes, got %q err=%v", string(raw), err)
 	}
 }

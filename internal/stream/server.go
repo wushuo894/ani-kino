@@ -98,12 +98,15 @@ func (s *Server) Close() error {
 	return nil
 }
 
-// FileURL 将本地文件路径编码为可访问的本地 HTTP URL。
+// FileURL 将本地文件路径编码为可访问的本地 HTTP URL（附带文件修改时间避免强制覆盖图片后 WebView 缓存旧图）。
 func (s *Server) FileURL(localPath string) string {
 	if localPath == "" {
 		return ""
 	}
 	encoded := base64.RawURLEncoding.EncodeToString([]byte(localPath))
+	if info, err := os.Stat(localPath); err == nil && !info.IsDir() {
+		return fmt.Sprintf("%s/stream/file?p=%s&v=%d", s.baseURL, url.QueryEscape(encoded), info.ModTime().Unix())
+	}
 	return fmt.Sprintf("%s/stream/file?p=%s", s.baseURL, url.QueryEscape(encoded))
 }
 

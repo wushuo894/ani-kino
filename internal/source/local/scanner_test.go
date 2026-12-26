@@ -132,3 +132,36 @@ func TestScanDirsRejectsPartialMetadata(t *testing.T) {
 		t.Fatal("损坏的 NFO 未阻止扫描")
 	}
 }
+
+// 验证存在 tvshow.nfo 时，字幕组风格命名（- 01 / - 02 / - 03）也能正确提取各自集数，不会全被归为第 1 集多版本。
+func TestScanDirs_FansubEpisodesWithTVShowNFO(t *testing.T) {
+	root := t.TempDir()
+	showDir := filepath.Join(root, "药屋少女的呢喃")
+	_ = os.MkdirAll(filepath.Join(showDir, "Season 1"), 0o755)
+	_ = os.MkdirAll(filepath.Join(showDir, "Season 2"), 0o755)
+	mustWrite(t, filepath.Join(showDir, "tvshow.nfo"), "<tvshow><title>药屋少女的呢喃</title></tvshow>")
+	mustWrite(t, filepath.Join(showDir, "Season 1", "[Lilith-Raws] 药屋少女的呢喃 - 01 [Baha][WEB-DL][1080p].mp4"), "v1")
+	mustWrite(t, filepath.Join(showDir, "Season 1", "[Lilith-Raws] 药屋少女的呢喃 - 02 [Baha][WEB-DL][1080p].mp4"), "v2")
+	mustWrite(t, filepath.Join(showDir, "Season 1", "[Lilith-Raws] 药屋少女的呢喃 - 03 [Baha][WEB-DL][1080p].mp4"), "v3")
+	mustWrite(t, filepath.Join(showDir, "Season 2", "[ANi] 药屋少女的呢喃 第二季 - 01 [1080P].mp4"), "v4")
+	mustWrite(t, filepath.Join(showDir, "Season 2", "[ANi] 药屋少女的呢喃 第二季 - 02 [1080P].mp4"), "v5")
+
+	res, err := ScanDirs("src-fansub", []string{root}, nil)
+	if err != nil {
+		t.Fatalf("ScanDirs failed: %v", err)
+	}
+	if len(res.Items) != 1 {
+		t.Fatalf("expected 1 show, got %d", len(res.Items))
+	}
+	eps := res.Episodes[res.Items[0].ID]
+	if len(eps) != 5 {
+		t.Fatalf("expected 5 episodes, got %d", len(eps))
+	}
+	want := [][2]int{{1, 1}, {1, 2}, {1, 3}, {2, 1}, {2, 2}}
+	for i, w := range want {
+		if eps[i].Season != w[0] || int(eps[i].Episode) != w[1] {
+			t.Fatalf("ep[%d] = S%02dE%02.0f (%s), want S%02dE%02d",
+				i, eps[i].Season, eps[i].Episode, eps[i].FileName, w[0], w[1])
+		}
+	}
+}

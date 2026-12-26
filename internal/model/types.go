@@ -66,6 +66,7 @@ type MediaItem struct {
 	DirPath       string   `json:"dirPath"`
 	PosterPath    string   `json:"posterPath"`
 	BackdropPath  string   `json:"backdropPath"`
+	BackdropPaths []string `json:"backdropPaths,omitempty"` // 本地刮削得到的多张背景图路径（供详情页轮播）
 	LogoPath      string   `json:"logoPath"`
 	PosterURL     string   `json:"posterUrl"`
 	BackdropURL   string   `json:"backdropUrl"`
@@ -330,6 +331,7 @@ type AppSettings struct {
 	ScrapeSkipExisting   bool    `json:"scrapeSkipExisting"`   // 跳过已有 NFO 或已刮削的条目（增量扫描）
 	ScrapeWriteNFO       bool    `json:"scrapeWriteNfo"`       // 刮削成功后同时写入本地 .nfo 元数据
 	ScrapeDownloadImages bool    `json:"scrapeDownloadImages"` // 写入本地元数据时预先下载海报、剧照与分集封面到作品目录
+	ScrapeMaxBackdrops   int     `json:"scrapeMaxBackdrops"`   // 每部作品最多刮削的背景图数量（1..10，默认 3）
 	ImageCacheMaxMB      int     `json:"imageCacheMaxMb"`      // 图片与缩略图缓存上限（MB，0 表示不限制，默认 2048）
 }
 
@@ -424,6 +426,7 @@ func DefaultSettings() AppSettings {
 		ScrapeSkipExisting:   true,
 		ScrapeWriteNFO:       false,
 		ScrapeDownloadImages: false,
+		ScrapeMaxBackdrops:   3,
 		ImageCacheMaxMB:      2048,
 	}
 }
@@ -508,6 +511,14 @@ type ScanProgress struct {
 	Episodes  int    `json:"episodes"`
 	Message   string `json:"message"`
 	LastError string `json:"lastError"`
+}
+
+// ForceScrapeOptions 控制本地媒体库/单部作品强制重新刮削的细粒度覆盖行为。
+type ForceScrapeOptions struct {
+	OverwriteMetadata bool `json:"overwriteMetadata"` // 忽略增量跳过，强制向 TMDB 重拉元数据
+	OverwriteNFO      bool `json:"overwriteNfo"`      // 强制生成并覆盖作品目录内 .nfo 文件
+	OverwriteImages   bool `json:"overwriteImages"`   // 强制重新下载并覆盖海报、剧照与分集封面
+	IncludeLocked     bool `json:"includeLocked"`     // 批量刮削时是否包含已手动锁定的条目
 }
 
 // LibraryScanProgress 统一媒体库扫描进度快照（兼容本地源、Emby、Jellyfin 与 Plex）。

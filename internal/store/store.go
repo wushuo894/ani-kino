@@ -175,6 +175,7 @@ func (s *Store) migrate() error {
 		`ALTER TABLE local_items ADD COLUMN metadata_locked INTEGER DEFAULT 0`,
 		`ALTER TABLE local_items ADD COLUMN fingerprint TEXT DEFAULT ''`,
 		`ALTER TABLE local_items ADD COLUMN last_scraped_at INTEGER DEFAULT 0`,
+		`ALTER TABLE local_items ADD COLUMN backdrop_paths_json TEXT DEFAULT '[]'`,
 		`ALTER TABLE local_episodes ADD COLUMN version_label TEXT DEFAULT ''`,
 		`ALTER TABLE local_episodes ADD COLUMN danmaku_path TEXT DEFAULT ''`,
 		`ALTER TABLE watch_history ADD COLUMN source_type TEXT DEFAULT ''`,
@@ -189,6 +190,8 @@ func (s *Store) migrate() error {
 	for _, alt := range alters {
 		_, _ = s.db.Exec(alt)
 	}
+	// 将历史误写为 10 位秒级的 updated_at 统一升级为 13 位毫秒级，避免刮削后排序掉队
+	_, _ = s.db.Exec(`UPDATE local_items SET updated_at = updated_at * 1000 WHERE updated_at > 0 AND updated_at < 100000000000`)
 	return nil
 }
 
@@ -390,6 +393,11 @@ func (s *Store) ReplaceLocalLibrary(sourceID string, items []model.MediaItem, ep
 		}); err != nil {
 			return err
 		}
+		if len(item.BackdropPaths) > 0 {
+			if bpBytes, mErr := json.Marshal(item.BackdropPaths); mErr == nil {
+				_, _ = tx.ExecContext(ctx, `UPDATE local_items SET backdrop_paths_json = ? WHERE id = ?`, string(bpBytes), item.ID)
+			}
+		}
 		for _, ep := range episodes[item.ID] {
 			subBytes, _ := json.Marshal(ep.Subtitles)
 			if err := qtx.UpsertLocalEpisode(ctx, dbgen.UpsertLocalEpisodeParams{
@@ -466,7 +474,12 @@ func (s *Store) UpsertLocalItemWithEpisodes(sourceID string, item model.MediaIte
 	}
 
 	if len(eps) > 0 {
-		if err := qtx.DeleteLocalEpisodesByItem(ctx, item.ID); err != nil {
+		if len(item.BackdropPaths) > 0 {
+		if bpBytes, mErr := json.Marshal(item.BackdropPaths); mErr == nil {
+			_, _ = tx.ExecContext(ctx, `UPDATE local_items SET backdrop_paths_json = ? WHERE id = ?`, string(bpBytes), item.ID)
+		}
+	}
+	if err := qtx.DeleteLocalEpisodesByItem(ctx, item.ID); err != nil {
 			return err
 		}
 		for _, ep := range eps {
@@ -497,6 +510,20 @@ func (s *Store) UpsertLocalItemWithEpisodes(sourceID string, item model.MediaIte
 	}
 
 	return tx.Commit()
+}
+
+// SetLocalItemMetadataLocked 单独切换本地作品的元数据锁定状态（锁定后自动扫描与默认批量强制刮削不会覆盖其元数据）。
+func (s *Store) SetLocalItemMetadataLocked(itemID string, locked bool) error {
+	val := int64(0)
+	if locked {
+		val = 1
+	}
+	_, err := s.db.ExecContext(
+		context.Background(),
+		`UPDATE local_items SET metadata_locked = ? WHERE id = ?`,
+		val, itemID,
+	)
+	return err
 }
 
 func mapLocalItemFields(
@@ -592,6 +619,10 @@ func (s *Store) GetLocalItem(itemID string) (*model.MediaItem, error) {
 		r.TotalEpisodes, r.UpdatedAt, r.TmdbID, r.ScrapeStatus, r.MetadataLocked,
 		r.Fingerprint, r.LastScrapedAt, r.EpCount, r.Fav, r.Played,
 	)
+	var bpRaw string
+	if scanErr := s.db.QueryRowContext(context.Background(), `SELECT COALESCE(backdrop_paths_json, '[]') FROM local_items WHERE id = ?`, itemID).Scan(&bpRaw); scanErr == nil && bpRaw != "" {
+		_ = json.Unmarshal([]byte(bpRaw), &item.BackdropPaths)
+	}
 	return &item, nil
 }
 

@@ -471,8 +471,8 @@ func parseUnscrapedDir(sourceID, dirPath string) (
 			}
 			ep := buildUnscrapedEpisode(itemID, dirPath, p, info)
 			eps = append(eps, ep)
-			if info.ModTime().Unix() > latestMod {
-				latestMod = info.ModTime().Unix()
+			if info.ModTime().UnixMilli() > latestMod {
+				latestMod = info.ModTime().UnixMilli()
 			}
 			return nil
 		})
@@ -484,7 +484,7 @@ func parseUnscrapedDir(sourceID, dirPath string) (
 		}
 		sortEpisodes(eps)
 		if latestMod == 0 {
-			latestMod = time.Now().Unix()
+			latestMod = time.Now().UnixMilli()
 		}
 		item := model.MediaItem{
 			ID:            itemID,
@@ -539,8 +539,8 @@ func parseUnscrapedDir(sourceID, dirPath string) (
 			}
 			ep := buildUnscrapedEpisode(itemID, dirPath, filepath.Join(dirPath, v.Name()), info)
 			eps = append(eps, ep)
-			if info.ModTime().Unix() > latestMod {
-				latestMod = info.ModTime().Unix()
+			if info.ModTime().UnixMilli() > latestMod {
+				latestMod = info.ModTime().UnixMilli()
 			}
 		}
 		sortEpisodes(eps)
@@ -551,7 +551,7 @@ func parseUnscrapedDir(sourceID, dirPath string) (
 			titleHint = ParseMediaName(firstStem)
 		}
 		if latestMod == 0 {
-			latestMod = time.Now().Unix()
+			latestMod = time.Now().UnixMilli()
 		}
 		item := model.MediaItem{
 			ID:            itemID,
@@ -637,12 +637,12 @@ func parseUnscrapedDir(sourceID, dirPath string) (
 				Subtitles:    FindSidecarSubtitlesEnhanced(dirPath, base, 1, 1, false),
 				LastModify:   info.ModTime().UnixMilli(),
 			})
-			if info.ModTime().Unix() > latestMod {
-				latestMod = info.ModTime().Unix()
+			if info.ModTime().UnixMilli() > latestMod {
+				latestMod = info.ModTime().UnixMilli()
 			}
 		}
 		if latestMod == 0 {
-			latestMod = time.Now().Unix()
+			latestMod = time.Now().UnixMilli()
 		}
 		item := model.MediaItem{
 			ID:            itemID,
@@ -712,7 +712,7 @@ func parseUnscrapedDir(sourceID, dirPath string) (
 			DirPath:       dirPath,
 			TotalEpisodes: 1,
 			EpisodeCount:  1,
-			UpdatedAt:     info.ModTime().Unix(),
+			UpdatedAt:     info.ModTime().UnixMilli(),
 			Fingerprint:   computeItemFingerprint(eps),
 		}
 		items = append(items, item)

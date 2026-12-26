@@ -471,17 +471,35 @@ func buildEpisode(itemID, seriesDir, videoPath string, info fs.FileInfo, seasonT
 	ext := strings.ToLower(filepath.Ext(fileName))
 	base := strings.TrimSuffix(fileName, filepath.Ext(fileName))
 
-	season := 1
-	episode := 1.0
+	season := -1
+	episode := -1.0
 	if m := reSxxExx.FindStringSubmatch(base); len(m) == 3 {
 		season = parseInt(m[1])
 		if v, err := strconv.ParseFloat(m[2], 64); err == nil {
 			episode = v
 		}
-	} else if dir != seriesDir {
-		if m := reSeason.FindStringSubmatch(filepath.Base(dir)); len(m) == 2 {
+	} else {
+		// 兼容字幕组常见命名（如 [Lilith-Raws] 番名 - 02 [1080p]、[02]、第02话 等）
+		parsed := ParseMediaName(base)
+		if parsed.Season >= 0 {
+			season = parsed.Season
+		}
+		if parsed.Episode >= 0 {
+			episode = parsed.Episode
+		}
+	}
+	if season < 0 && dir != seriesDir {
+		if s, ok := ParseSeasonDirName(filepath.Base(dir)); ok {
+			season = s
+		} else if m := reSeason.FindStringSubmatch(filepath.Base(dir)); len(m) == 2 {
 			season = parseInt(m[1])
 		}
+	}
+	if season < 0 {
+		season = 1
+	}
+	if episode < 0 {
+		episode = 1.0
 	}
 
 	epTitle := base

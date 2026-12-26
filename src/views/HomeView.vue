@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useStorage } from '@vueuse/core'
-import { NButton, NDropdown, NIcon, NPopover, NProgress, NSelect, NTag, useMessage } from 'naive-ui'
+import { NButton, NCheckbox, NDropdown, NIcon, NModal, NPopover, NProgress, NSelect, NTag, useMessage } from 'naive-ui'
 import {
   AddOutline,
   ArrowDownOutline,
@@ -18,6 +18,8 @@ import {
   Heart,
   HeartOutline,
   InformationCircleOutline,
+  LockClosedOutline,
+  LockOpenOutline,
   PlayOutline,
   RefreshOutline,
   ReorderThreeOutline,
@@ -30,6 +32,7 @@ import type { ShelfSubTab } from '../components/TopNavBar.vue'
 import {
   App,
   type ContinueWatchingItem,
+  type ForceScrapeOptions,
   type LibraryScanProgress,
   type MediaItem,
   type MediaShelf,
@@ -122,10 +125,28 @@ const ctxMenuItems = computed<ContextMenuItem[]>(() => {
   } else if (isScanning) {
     scanLabel = '正在扫描...'
   }
-  return [
+  const items: ContextMenuItem[] = [
     { key: 'play', label: target.episodeId ? '继续播放' : '立即播放', icon: PlayOutline },
     { key: 'detail', label: '查看详情', icon: InformationCircleOutline },
     { key: 'scan-item', label: scanLabel, icon: RefreshOutline, disabled: !canScan || isScanning },
+  ]
+  if (it.sourceType === 'local') {
+    items.push(
+      {
+        key: 'force-scrape-item',
+        label: '强制重新刮削...',
+        icon: RefreshOutline,
+        disabled: isScanning,
+      },
+      {
+        key: 'toggle-lock',
+        label: it.metadataLocked ? '解除元数据锁定' : '锁定元数据',
+        icon: it.metadataLocked ? LockOpenOutline : LockClosedOutline,
+        iconColor: it.metadataLocked ? '#fbbf24' : undefined,
+      },
+    )
+  }
+  items.push(
     { key: 'd1', type: 'divider' },
     {
       key: 'toggle-played',
@@ -141,7 +162,8 @@ const ctxMenuItems = computed<ContextMenuItem[]>(() => {
     },
     { key: 'd2', type: 'divider' },
     { key: 'copy-title', label: '复制标题', icon: CopyOutline },
-  ]
+  )
+  return items
 })
 
 const ctxMenuSubtitle = computed(() => {
@@ -151,6 +173,7 @@ const ctxMenuSubtitle = computed(() => {
   if (it.year) parts.push(`${it.year}`)
   if (it.mediaType === 'series' && it.episodeCount > 0) parts.push(`${it.episodeCount} 集`)
   if (it.played) parts.push('已看')
+  if (it.metadataLocked) parts.push('已锁定')
   return parts.join(' · ')
 })
 
@@ -272,13 +295,91 @@ const shelfMenuItems = computed<ContextMenuItem[]>(() => {
     const pct = activeScans.value[k]?.progress ?? -1
     scanLabel = pct >= 0 ? `正在扫描 (${Math.round(pct)}%)` : '正在扫描中...'
   }
-  return [
+  const items: ContextMenuItem[] = [
     { key: 'open', label: '打开媒体库', icon: FolderOpenOutline },
     { key: 'scan', label: scanLabel, icon: RefreshOutline, disabled: !canScan || isTriggering || isRunning },
+  ]
+  if (sh && sh.id.startsWith('local-dir:')) {
+    items.push({
+      key: 'force-scrape',
+      label: '强制重新刮削...',
+      icon: RefreshOutline,
+      disabled: isTriggering || isRunning,
+    })
+  }
+  items.push(
     { key: 'd1', type: 'divider' },
     { key: 'copy-title', label: '复制媒体库名称', icon: CopyOutline },
-  ]
+  )
+  return items
 })
+
+// 强制重新刮削弹窗状态（支持批量本地媒体库与单个本地作品）
+const forceModalShow = ref(false)
+const forceModalSubmitting = ref(false)
+const forceModalTarget = ref<
+  | { kind: 'shelf'; shelf: MediaShelf }
+  | { kind: 'item'; item: MediaItem }
+  | null
+>(null)
+const forceOpts = ref<ForceScrapeOptions>({
+  overwriteMetadata: true,
+  overwriteNfo: false,
+  overwriteImages: false,
+  includeLocked: false,
+})
+
+function openForceScrapeModal(target: { kind: 'shelf'; shelf: MediaShelf } | { kind: 'item'; item: MediaItem }) {
+  forceModalTarget.value = target
+  forceOpts.value = {
+    overwriteMetadata: true,
+    overwriteNfo: false,
+    overwriteImages: false,
+    includeLocked: false,
+  }
+  forceModalShow.value = true
+}
+
+const forceHasSelection = computed(
+  () => forceOpts.value.overwriteMetadata || forceOpts.value.overwriteNfo || forceOpts.value.overwriteImages,
+)
+
+async function handleConfirmForceScrape() {
+  const target = forceModalTarget.value
+  if (!target || !forceHasSelection.value || forceModalSubmitting.value) return
+  forceModalSubmitting.value = true
+  try {
+    if (target.kind === 'shelf') {
+      const sh = target.shelf
+      await App.forceRescrapeLocalSource(sh.sourceId, { ...forceOpts.value })
+      const k = shelfKey(sh)
+      activeScans.value[k] = {
+        sourceId: sh.sourceId,
+        libraryId: sh.id,
+        running: true,
+        seenRunning: false,
+        progress: -1,
+        message: '正在强制重新刮削...',
+        lastError: '',
+        title: sh.title,
+        startedAt: Date.now(),
+      }
+      ensureScanPolling()
+      forceModalShow.value = false
+      message.success(`已开始强制重新刮削「${sh.title}」`)
+    } else {
+      const it = target.item
+      const msg = await App.forceRescrapeLocalItem(it.sourceId, it.id, { ...forceOpts.value })
+      forceModalShow.value = false
+      message.success(msg || `已完成「${it.title}」的强制刮削`)
+      emit('refresh')
+    }
+  } catch (err: any) {
+    message.error(err?.message || '强制重新刮削失败')
+  } finally {
+    forceModalSubmitting.value = false
+  }
+}
 
 function openShelfMenu(e: MouseEvent, shelf: MediaShelf) {
   ctxMenuShow.value = false
@@ -327,6 +428,8 @@ async function handleShelfMenuSelect(key: string) {
         scanningShelfKey.value = ''
       }
     }
+  } else if (key === 'force-scrape') {
+    openForceScrapeModal({ kind: 'shelf', shelf: sh })
   } else if (key === 'copy-title') {
     copyText(sh.title)
   }
@@ -359,6 +462,18 @@ async function handleCoverMenuSelect(key: string) {
       if (scanningItemKey.value === k) {
         scanningItemKey.value = ''
       }
+    }
+  } else if (key === 'force-scrape-item') {
+    openForceScrapeModal({ kind: 'item', item: it })
+  } else if (key === 'toggle-lock') {
+    const next = !it.metadataLocked
+    try {
+      await App.setLocalMetadataLocked(it.sourceId, it.id, next)
+      it.metadataLocked = next
+      message.success(next ? `已锁定「${it.title}」元数据` : `已解除「${it.title}」元数据锁定`)
+      emit('refresh')
+    } catch (err: any) {
+      message.error(err?.message || '切换锁定状态失败')
     }
   } else if (key === 'toggle-played') {
     const next = !it.played
@@ -1684,6 +1799,89 @@ function formatRelativeUpdate(ts: number): string {
       :items="shelfMenuItems"
       @select="handleShelfMenuSelect"
     />
+
+    <!-- 强制重新刮削勾选弹窗 -->
+    <NModal
+      v-model:show="forceModalShow"
+      preset="card"
+      :title="
+        forceModalTarget?.kind === 'shelf'
+          ? `强制重新刮削 · ${forceModalTarget.shelf.title}`
+          : `强制重新刮削 · ${forceModalTarget?.item.title || ''}`
+      "
+      style="width: 440px; max-width: 92vw; border-radius: 16px"
+      :mask-closable="!forceModalSubmitting"
+    >
+      <div class="force-scrape-body">
+        <div
+          class="force-opt-row"
+          role="checkbox"
+          :aria-checked="forceOpts.overwriteMetadata"
+          @click="forceOpts.overwriteMetadata = !forceOpts.overwriteMetadata"
+        >
+          <NCheckbox v-model:checked="forceOpts.overwriteMetadata" @click.stop />
+          <div class="force-opt-text">
+            <div class="force-opt-title">强制重新拉取元数据</div>
+            <div class="force-opt-sub">忽略增量跳过与冷却期，从 TMDB 重新更新简介、评分与分集标题</div>
+          </div>
+        </div>
+
+        <div
+          class="force-opt-row"
+          role="checkbox"
+          :aria-checked="forceOpts.overwriteNfo"
+          @click="forceOpts.overwriteNfo = !forceOpts.overwriteNfo"
+        >
+          <NCheckbox v-model:checked="forceOpts.overwriteNfo" @click.stop />
+          <div class="force-opt-text">
+            <div class="force-opt-title">强制覆盖本地 .nfo</div>
+            <div class="force-opt-sub">重新生成并覆盖作品目录中的 movie.nfo / tvshow.nfo</div>
+          </div>
+        </div>
+
+        <div
+          class="force-opt-row"
+          role="checkbox"
+          :aria-checked="forceOpts.overwriteImages"
+          @click="forceOpts.overwriteImages = !forceOpts.overwriteImages"
+        >
+          <NCheckbox v-model:checked="forceOpts.overwriteImages" @click.stop />
+          <div class="force-opt-text">
+            <div class="force-opt-title">强制覆盖图片</div>
+            <div class="force-opt-sub">重新下载并覆盖海报（poster）、剧照（fanart）与分集封面</div>
+          </div>
+        </div>
+
+        <div
+          v-if="forceModalTarget?.kind === 'shelf'"
+          class="force-opt-row force-opt-divider"
+          role="checkbox"
+          :aria-checked="forceOpts.includeLocked"
+          @click="forceOpts.includeLocked = !forceOpts.includeLocked"
+        >
+          <NCheckbox v-model:checked="forceOpts.includeLocked" @click.stop />
+          <div class="force-opt-text">
+            <div class="force-opt-title">包含已手动锁定的作品</div>
+            <div class="force-opt-sub">默认跳过此前手动指定 TMDB ID 的条目，防止误覆盖</div>
+          </div>
+        </div>
+      </div>
+
+      <template #footer>
+        <div class="force-scrape-footer">
+          <NButton size="small" :disabled="forceModalSubmitting" @click="forceModalShow = false">取消</NButton>
+          <NButton
+            size="small"
+            type="primary"
+            :loading="forceModalSubmitting"
+            :disabled="!forceHasSelection"
+            @click="handleConfirmForceScrape"
+          >
+            开始刮削
+          </NButton>
+        </div>
+      </template>
+    </NModal>
   </div>
 </template>
 
@@ -2481,6 +2679,50 @@ function formatRelativeUpdate(ts: number): string {
   100% {
     transform: translateX(280%);
   }
+}
+
+.force-scrape-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.force-opt-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  cursor: pointer;
+}
+
+.force-opt-divider {
+  padding-top: 12px;
+  border-top: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
+}
+
+.force-opt-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.force-opt-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink-primary);
+  line-height: 1.3;
+}
+
+.force-opt-sub {
+  font-size: 12px;
+  color: var(--ink-muted);
+  line-height: 1.4;
+}
+
+.force-scrape-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
 }
 
 .view-cover-thumb img {

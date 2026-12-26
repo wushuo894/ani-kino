@@ -202,6 +202,8 @@ export interface AppSettings {
   scrapeWriteNfo: boolean;
   /** 写入本地元数据时预先下载海报、剧照与分集封面到作品目录 */
   scrapeDownloadImages: boolean;
+  /** 每部作品最多刮削的背景图数量（1..10，默认 3） */
+  scrapeMaxBackdrops: number;
   /** 图片与缩略图缓存上限（MB，0 表示不限制，默认 2048） */
   imageCacheMaxMb: number;
 }
@@ -335,6 +337,18 @@ export interface EpisodeMarker {
   endSec: number;
 }
 
+/** ForceScrapeOptions 控制本地媒体库/单部作品强制重新刮削的细粒度覆盖行为。 */
+export interface ForceScrapeOptions {
+  /** 忽略增量跳过，强制向 TMDB 重拉元数据 */
+  overwriteMetadata: boolean;
+  /** 强制生成并覆盖作品目录内 .nfo 文件 */
+  overwriteNfo: boolean;
+  /** 强制重新下载并覆盖海报、剧照与分集封面 */
+  overwriteImages: boolean;
+  /** 批量刮削时是否包含已手动锁定的条目 */
+  includeLocked: boolean;
+}
+
 /** ImageCacheStats 远端图片本地磁盘缓存统计。 */
 export interface ImageCacheStats {
   fileCount: number;
@@ -377,6 +391,8 @@ export interface MediaItem {
   dirPath: string;
   posterPath: string;
   backdropPath: string;
+  /** 本地刮削得到的多张背景图路径（供详情页轮播） */
+  backdropPaths?: string[];
   logoPath: string;
   posterUrl: string;
   backdropUrl: string;
@@ -771,6 +787,10 @@ export const App = {
   exportConfigBackup: bind<[], string>("App.ExportConfigBackup", () => []),
   /** ExportDiagnosticsZip 打包运行环境信息、脱敏设置摘要与应用日志为诊断 zip 包。 */
   exportDiagnosticsZip: bind<[], string>("App.ExportDiagnosticsZip", () => []),
+  /** ForceRescrapeLocalItem 按细粒度选项强制重新刮削单个本地作品（支持单独勾选元数据、本地 NFO、本地图片）。 */
+  forceRescrapeLocalItem: bind<[string, string, ForceScrapeOptions], string>("App.ForceRescrapeLocalItem", (sourceID: string, itemID: string, opts: ForceScrapeOptions) => [sourceID, itemID, opts]),
+  /** ForceRescrapeLocalSource 按细粒度选项强制重新刮削指定本地媒体库（支持单独勾选元数据、本地 NFO、本地图片）。 */
+  forceRescrapeLocalSource: bind<[string, ForceScrapeOptions], void>("App.ForceRescrapeLocalSource", (sourceID: string, opts: ForceScrapeOptions) => [sourceID, opts]),
   /** GetAppVersion 返回当前应用版本号。 */
   getAppVersion: bind<[], string>("App.GetAppVersion", () => []),
   /** GetImageCacheStats 返回远端图片本地磁盘缓存占用统计。 */
@@ -939,6 +959,8 @@ export const App = {
   searchRemoteItems: bind<[string, string], MediaItem[]>("App.SearchRemoteItems", (sourceID: string, keyword: string) => [sourceID, keyword]),
   /** SearchTMDB 在 TMDB 中搜索电影或剧集候选，供详情页手动重新识别使用。 */
   searchTMDB: bind<[string, string, number], TMDBSearchResult[]>("App.SearchTMDB", (query: string, mediaType: string, year: number) => [query, mediaType, year]),
+  /** SetLocalMetadataLocked 切换单个本地作品的元数据锁定状态（锁定后自动扫描与默认批量强制刮削均跳过该条目）。 */
+  setLocalMetadataLocked: bind<[string, string, boolean], void>("App.SetLocalMetadataLocked", (sourceID: string, itemID: string, locked: boolean) => [sourceID, itemID, locked]),
   /** SetMainWindow 注入主窗口实例，供单窗口同进程 libmpv 视频层嵌入，并监听全屏状态避免轮询抢占主线程。 */
   setMainWindow: bind<[Window | null], void>("App.SetMainWindow", (w: Window | null) => [w]),
   /** SetPlayed 设置剧集/电影或单集为已看 / 未看（episodeID 为空表示操作整部作品，非空表示操作单集）。 */

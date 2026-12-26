@@ -13,11 +13,15 @@ import {
   CloudDownloadOutline,
   CopyOutline,
   DocumentTextOutline,
+  EllipsisHorizontal,
   GlobeOutline,
   GridOutline,
   Heart,
   HeartOutline,
   ListOutline,
+  LockClosed,
+  LockOpenOutline,
+  OpenOutline,
   OptionsOutline,
   Play,
   PlayOutline,
@@ -398,16 +402,8 @@ async function handleManualSyncBangumi() {
   }
 }
 
-const externalLinkOptions = computed(() => [
-  {
-    label: item.value?.tmdbId ? `前往 TMDB 查看 (#${item.value.tmdbId})` : '前往 TMDB 搜索',
-    key: 'tmdb',
-  },
-  {
-    label: '前往 Bangumi 查看',
-    key: 'bangumi',
-  },
-])
+const showMoreMenu = ref(false)
+const showVersionMenu = ref(false)
 
 function openTMDBPage() {
   if (!item.value) return
@@ -424,8 +420,31 @@ function openBangumiSearch() {
   App.openExternalURL(`https://bgm.tv/subject_search/${encodeURIComponent(item.value.title)}?cat=2`)
 }
 
-function handleExternalLinkSelect(key: string) {
-  if (key === 'tmdb') {
+async function handleToggleMetadataLock() {
+  if (!item.value || item.value.sourceType !== 'local') return
+  const next = !item.value.metadataLocked
+  try {
+    await App.setLocalMetadataLocked(item.value.sourceId, item.value.id, next)
+    if (detail.value?.item) {
+      detail.value.item.metadataLocked = next
+    }
+    message.success(next ? '已锁定元数据，自动扫描不会覆盖此作品' : '已解除元数据锁定')
+  } catch (err: any) {
+    message.error(err?.message || '切换元数据锁定状态失败')
+  }
+}
+
+function handleMoreActionSelect(key: string) {
+  showMoreMenu.value = false
+  if (key === 'sync-bangumi') {
+    void handleManualSyncBangumi()
+  } else if (key === 'refresh-anirss') {
+    void handleRefreshAniRSS()
+  } else if (key === 'identify-tmdb') {
+    openIdentifyModal()
+  } else if (key === 'toggle-lock') {
+    void handleToggleMetadataLock()
+  } else if (key === 'tmdb') {
     openTMDBPage()
   } else if (key === 'bangumi') {
     openBangumiSearch()
@@ -989,53 +1008,105 @@ async function openExternal(playerUrl: string) {
                 <NIcon :size="18" :class="{ 'spin-icon': loading }"><RefreshOutline /></NIcon>
               </button>
 
-              <button
-                v-if="item.sourceType === 'anirss'"
-                type="button"
-                class="tool-circle"
-                :class="{ loading: refreshingAniRSS }"
-                :disabled="refreshingAniRSS"
-                title="通知 ANI-RSS 立即刷新此订阅 RSS"
-                @click="handleRefreshAniRSS"
-              >
-                <NIcon :size="18" :class="{ 'spin-icon': refreshingAniRSS }"><CloudDownloadOutline /></NIcon>
-              </button>
-
-              <button
-                type="button"
-                class="tool-circle"
-                :class="{ loading: syncingBangumi }"
-                :disabled="syncingBangumi"
-                title="手动同步当前进度到 Bangumi 点格子"
-                @click="handleManualSyncBangumi"
-              >
-                <NIcon :size="18" :class="{ 'spin-icon': syncingBangumi }"><SyncOutline /></NIcon>
-              </button>
-
-              <button
-                v-if="item.sourceType === 'local'"
-                type="button"
-                class="tool-circle"
-                title="手动重新识别（TMDB）"
-                @click="openIdentifyModal"
-              >
-                <NIcon :size="18"><SearchOutline /></NIcon>
-              </button>
-
-              <NDropdown
+              <NPopover
+                v-model:show="showMoreMenu"
                 trigger="click"
-                placement="bottom"
-                :options="externalLinkOptions"
-                @select="handleExternalLinkSelect"
+                placement="bottom-end"
+                raw
+                :show-arrow="false"
               >
-                <button
-                  type="button"
-                  class="tool-circle"
-                  title="前往外部站点（TMDB / Bangumi）"
-                >
-                  <NIcon :size="18"><GlobeOutline /></NIcon>
-                </button>
-              </NDropdown>
+                <template #trigger>
+                  <button
+                    type="button"
+                    class="tool-circle"
+                    :class="{ active: showMoreMenu }"
+                    title="更多操作"
+                  >
+                    <NIcon :size="18"><EllipsisHorizontal /></NIcon>
+                  </button>
+                </template>
+                <div class="detail-more-menu" role="menu">
+                  <button
+                    type="button"
+                    class="more-menu-item"
+                    :disabled="syncingBangumi"
+                    @click="handleMoreActionSelect('sync-bangumi')"
+                  >
+                    <NIcon :size="15" class="more-menu-icon" :class="{ 'spin-icon': syncingBangumi }">
+                      <SyncOutline />
+                    </NIcon>
+                    <span class="more-menu-label">
+                      {{ syncingBangumi ? '正在同步 Bangumi...' : '同步进度到 Bangumi' }}
+                    </span>
+                  </button>
+
+                  <button
+                    v-if="item.sourceType === 'anirss'"
+                    type="button"
+                    class="more-menu-item"
+                    :disabled="refreshingAniRSS"
+                    @click="handleMoreActionSelect('refresh-anirss')"
+                  >
+                    <NIcon :size="15" class="more-menu-icon" :class="{ 'spin-icon': refreshingAniRSS }">
+                      <CloudDownloadOutline />
+                    </NIcon>
+                    <span class="more-menu-label">
+                      {{ refreshingAniRSS ? '正在刷新 ANI-RSS...' : '刷新 ANI-RSS 订阅' }}
+                    </span>
+                  </button>
+
+                  <template v-if="item.sourceType === 'local'">
+                    <button
+                      type="button"
+                      class="more-menu-item"
+                      @click="handleMoreActionSelect('identify-tmdb')"
+                    >
+                      <NIcon :size="15" class="more-menu-icon"><SearchOutline /></NIcon>
+                      <span class="more-menu-label">手动重新识别</span>
+                      <span class="more-menu-meta">TMDB</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      class="more-menu-item"
+                      @click="handleMoreActionSelect('toggle-lock')"
+                    >
+                      <NIcon
+                        :size="15"
+                        class="more-menu-icon"
+                        :color="item.metadataLocked ? '#fbbf24' : undefined"
+                      >
+                        <LockClosed v-if="item.metadataLocked" />
+                        <LockOpenOutline v-else />
+                      </NIcon>
+                      <span class="more-menu-label">
+                        {{ item.metadataLocked ? '解除元数据锁定' : '锁定元数据' }}
+                      </span>
+                    </button>
+                  </template>
+
+                  <div class="more-menu-divider" />
+
+                  <button
+                    type="button"
+                    class="more-menu-item"
+                    @click="handleMoreActionSelect('tmdb')"
+                  >
+                    <NIcon :size="15" class="more-menu-icon"><OpenOutline /></NIcon>
+                    <span class="more-menu-label">前往 TMDB</span>
+                    <span v-if="item.tmdbId" class="more-menu-meta">#{{ item.tmdbId }}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    class="more-menu-item"
+                    @click="handleMoreActionSelect('bangumi')"
+                  >
+                    <NIcon :size="15" class="more-menu-icon"><GlobeOutline /></NIcon>
+                    <span class="more-menu-label">前往 Bangumi</span>
+                  </button>
+                </div>
+              </NPopover>
             </div>
 
             <button
@@ -1048,20 +1119,51 @@ async function openExternal(playerUrl: string) {
               <span>{{ playButtonLabel }}</span>
             </button>
 
-            <!-- 多版本快捷切换胶囊（无需展开底部媒体信息即可直接选择版本） -->
-            <NDropdown
+            <!-- 多版本快捷切换胶囊（定制毛玻璃浮层） -->
+            <NPopover
               v-if="selectedGroupVersions.length > 1 && selectedEpisode"
+              v-model:show="showVersionMenu"
               trigger="click"
-              :options="versionDropdownOptions"
-              @select="(key: string) => (selectedEpisodeId = key)"
+              placement="bottom"
+              raw
+              :show-arrow="false"
             >
-              <button type="button" class="hero-version-pill">
-                <span class="hero-version-text">
-                  版本：{{ selectedEpisode.versionLabel || selectedEpisode.extName || '默认版本' }}
-                </span>
-                <NIcon :size="13"><ChevronDownOutline /></NIcon>
-              </button>
-            </NDropdown>
+              <template #trigger>
+                <button
+                  type="button"
+                  class="hero-version-pill"
+                  :class="{ open: showVersionMenu }"
+                >
+                  <span class="hero-version-text">
+                    版本：{{ selectedEpisode.versionLabel || selectedEpisode.extName || '默认版本' }}
+                  </span>
+                  <NIcon :size="13" class="hero-version-chevron"><ChevronDownOutline /></NIcon>
+                </button>
+              </template>
+              <div class="detail-more-menu version-glass-menu" role="menu">
+                <div class="version-menu-head">切换视频版本（{{ selectedGroupVersions.length }}）</div>
+                <button
+                  v-for="ver in selectedGroupVersions"
+                  :key="ver.id"
+                  type="button"
+                  class="more-menu-item"
+                  :class="{ 'is-selected': ver.id === selectedEpisode.id }"
+                  @click="selectedEpisodeId = ver.id; showVersionMenu = false"
+                >
+                  <NIcon
+                    :size="14"
+                    class="more-menu-icon"
+                    :color="ver.id === selectedEpisode.id ? '#818cf8' : 'transparent'"
+                  >
+                    <CheckmarkOutline />
+                  </NIcon>
+                  <span class="more-menu-label" :title="ver.fileName || ver.versionLabel">
+                    {{ ver.versionLabel || ver.extName || '默认版本' }}
+                  </span>
+                  <span v-if="ver.fileSize" class="more-menu-meta">{{ formatFileSize(ver.fileSize) }}</span>
+                </button>
+              </div>
+            </NPopover>
           </div>
 
           <!-- 右下栏：季标/类型 + 「标题」简介（点击弹窗）+ 评分与元信息 -->
@@ -1069,6 +1171,14 @@ async function openExternal(playerUrl: string) {
             <div class="genre-line">
               <span v-if="selectedEpisode?.seasonTitle" class="season-pill">
                 {{ selectedEpisode.seasonTitle }}
+              </span>
+              <span
+                v-if="item.sourceType === 'local' && item.metadataLocked"
+                class="locked-meta-pill"
+                title="已锁定元数据，自动扫描不会覆盖此作品"
+              >
+                <NIcon :size="11"><LockClosed /></NIcon>
+                已锁定
               </span>
               <span v-if="item.collection" class="collection-pill" :title="`所属系列：${item.collection}`">
                 系列 · {{ item.collection }}
@@ -1884,10 +1994,11 @@ async function openExternal(playerUrl: string) {
 }
 
 .tool-row {
+  width: 100%;
   display: flex;
   align-items: center;
-  justify-content: center;
-  gap: 12px;
+  justify-content: space-between;
+  padding: 0 2px;
 }
 
 .tool-circle {
@@ -2015,6 +2126,121 @@ async function openExternal(playerUrl: string) {
   background: rgba(15, 23, 42, 0.45);
   font-size: 12px;
   font-weight: 600;
+}
+
+.locked-meta-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(251, 191, 36, 0.36);
+  background: rgba(251, 191, 36, 0.14);
+  color: #fde68a;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.detail-more-menu {
+  min-width: 212px;
+  padding: 6px;
+  border-radius: 14px;
+  background: rgba(15, 20, 32, 0.78);
+  backdrop-filter: blur(26px) saturate(150%);
+  -webkit-backdrop-filter: blur(26px) saturate(150%);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.52), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.more-menu-item {
+  width: 100%;
+  height: 34px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 9px;
+  background: transparent;
+  color: rgba(241, 245, 249, 0.92);
+  font-size: 13px;
+  font-weight: 500;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  cursor: pointer;
+  text-align: left;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.more-menu-item:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.11);
+  color: #ffffff;
+}
+
+.more-menu-item:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.more-menu-icon {
+  color: rgba(203, 213, 225, 0.84);
+  flex-shrink: 0;
+}
+
+.more-menu-item:hover:not(:disabled) .more-menu-icon {
+  color: #ffffff;
+}
+
+.more-menu-label {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.more-menu-meta {
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: rgba(148, 163, 184, 0.85);
+  background: rgba(255, 255, 255, 0.07);
+  padding: 1px 6px;
+  border-radius: 5px;
+  flex-shrink: 0;
+}
+
+.more-menu-divider {
+  height: 1px;
+  margin: 4px 6px;
+  background: rgba(255, 255, 255, 0.09);
+}
+
+.version-glass-menu {
+  min-width: 240px;
+  max-width: 320px;
+}
+
+.version-menu-head {
+  padding: 5px 10px 6px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: rgba(148, 163, 184, 0.85);
+}
+
+.more-menu-item.is-selected {
+  background: rgba(129, 140, 248, 0.16);
+  color: #ffffff;
+}
+
+.hero-version-chevron {
+  transition: transform 0.18s ease;
+}
+
+.hero-version-pill.open .hero-version-chevron {
+  transform: rotate(180deg);
 }
 
 .genre-text {

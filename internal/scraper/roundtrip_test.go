@@ -27,7 +27,7 @@ func TestScanAfterNFOExport(t *testing.T) {
 		before := scan()
 		item := before.Items[0]
 		item.TMDBID = 123
-		if err := writeLocalNFO(item); err != nil {
+		if err := WriteLocalNFO(item); err != nil {
 			t.Fatal(err)
 		}
 		after := scan()
