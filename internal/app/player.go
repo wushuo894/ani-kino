@@ -163,6 +163,7 @@ func (a *App) PickLibmpvFile() (string, error) {
 
 // PlayEpisode 调起独立原生 libmpv 窗口播放指定剧集（兼容本地与 Emby/Jellyfin）。
 func (a *App) PlayEpisode(sourceID, itemID, episodeID, presetID string) error {
+	a.pauseDownloadsForPlayback()
 	return a.playEpisode(a.player.BeginPlayback(), sourceID, itemID, episodeID, presetID)
 }
 
@@ -865,6 +866,7 @@ func (a *App) StopPlayback() {
 	if a.stream != nil {
 		a.stream.ClearProxySessions()
 	}
+	a.resumeDownloadsAfterPlayback()
 }
 
 // GetPlaybackState 返回当前实时播放状态（进度、缓冲、音轨、字幕、章节、跳过片头/片尾信息）。

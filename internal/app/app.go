@@ -150,10 +150,13 @@ type App struct {
 	webdavAutoMu      sync.Mutex
 	webdavAutoTimer   *time.Timer
 	webdavAutoClosing bool
-	powerMu           sync.Mutex
-	releasePlayAwake  func()
-	releaseScanAwake  func()
-	powerOffs         []func()
+	powerMu              sync.Mutex
+	releasePlayAwake     func()
+	releaseScanAwake     func()
+	releaseDownloadAwake func()
+	powerOffs            []func()
+	dlPauseMu            sync.Mutex
+	dlPausedByPlay       []string
 
 	settingsPatchMu    sync.Mutex
 	settingsPatchTimer *time.Timer

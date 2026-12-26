@@ -60,10 +60,23 @@ type Manager struct {
 	tasks         map[string]*model.DownloadTask
 	order         []string // 按入队顺序记录排队任务 ID
 	running       map[string]*runningEntry
-	maxConcurrent int
-	speedLimitBps int64 // 0 表示不限速
-	rootDir       string
-	closed        bool
+	maxConcurrent  int
+	speedLimitBps  int64 // 0 表示不限速
+	rootDir        string
+	maxRetries     int
+	cleanEmptyDirs bool
+	conflictPolicy string // overwrite | skip | rename
+	closed         bool
+}
+
+// ManagerOptions 汇总下载器的运行期可调参数。
+type ManagerOptions struct {
+	MaxConcurrent  int
+	SpeedLimitMB   int
+	RootDir        string
+	MaxRetries     int
+	CleanEmptyDirs bool
+	ConflictPolicy string
 }
 
 const (
@@ -88,9 +101,12 @@ func NewManager(st TaskStore, resolver ResolverFunc, onProgress ProgressCallback
 		resolver:      resolver,
 		onProgress:    onProgress,
 		onComplete:    onComplete,
-		tasks:         make(map[string]*model.DownloadTask),
-		running:       make(map[string]*runningEntry),
-		maxConcurrent: 2,
+		tasks:          make(map[string]*model.DownloadTask),
+		running:        make(map[string]*runningEntry),
+		maxConcurrent:  2,
+		maxRetries:     3,
+		cleanEmptyDirs: true,
+		conflictPolicy: "overwrite",
 	}
 	if st != nil {
 		_ = st.PauseActiveDownloadTasksOnStartup()
@@ -135,6 +151,69 @@ func (m *Manager) Configure(maxConcurrent int, speedLimitMB int) {
 	m.speedLimitBps = int64(speedLimitMB) * 1024 * 1024
 	m.mu.Unlock()
 	m.schedule()
+}
+
+// ConfigureOptions 一次性同步下载器并发数、限速、根目录、自动重试次数、空目录清理与同名冲突策略。
+func (m *Manager) ConfigureOptions(opts ManagerOptions) {
+	maxC := opts.MaxConcurrent
+	if maxC < 1 {
+		maxC = 1
+	} else if maxC > 5 {
+		maxC = 5
+	}
+	speedMB := opts.SpeedLimitMB
+	if speedMB < 0 {
+		speedMB = 0
+	}
+	retries := opts.MaxRetries
+	if retries < 0 {
+		retries = 0
+	} else if retries > 5 {
+		retries = 5
+	}
+	policy := strings.TrimSpace(strings.ToLower(opts.ConflictPolicy))
+	if policy != "skip" && policy != "rename" {
+		policy = "overwrite"
+	}
+
+	m.mu.Lock()
+	m.maxConcurrent = maxC
+	m.speedLimitBps = int64(speedMB) * 1024 * 1024
+	m.rootDir = strings.TrimSpace(opts.RootDir)
+	m.maxRetries = retries
+	m.cleanEmptyDirs = opts.CleanEmptyDirs
+	m.conflictPolicy = policy
+	m.mu.Unlock()
+	m.schedule()
+}
+
+// PauseActiveForPlayback 暂停当前进行中或排队中的任务并返回其 ID，供播放结束时精准恢复。
+func (m *Manager) PauseActiveForPlayback() []string {
+	m.mu.Lock()
+	ids := make([]string, 0)
+	for id, t := range m.tasks {
+		if t.Status == model.DownloadStatusDownloading || t.Status == model.DownloadStatusQueued {
+			ids = append(ids, id)
+		}
+	}
+	m.mu.Unlock()
+	for _, id := range ids {
+		_ = m.Pause(id)
+	}
+	return ids
+}
+
+// ResumeIDs 恢复指定任务 ID 列表中当前处于已暂停状态的任务。
+func (m *Manager) ResumeIDs(ids []string) {
+	for _, id := range ids {
+		m.mu.Lock()
+		t, ok := m.tasks[id]
+		isPaused := ok && t.Status == model.DownloadStatusPaused
+		m.mu.Unlock()
+		if isPaused {
+			_ = m.Resume(id)
+		}
+	}
 }
 
 // SetRootDir 更新程序设置的下载根目录，用于删除本地文件时限制向上清理空文件夹的边界。
@@ -360,16 +439,22 @@ func (m *Manager) Delete(taskID string, deleteFile bool) error {
 	ev := m.buildSummaryLocked(nil)
 	m.mu.Unlock()
 
+	m.mu.Lock()
+	cleanDirs := m.cleanEmptyDirs
+	m.mu.Unlock()
+
 	rootDir := m.effectiveRootDir()
 	if tempPath != "" {
-		if err := os.Remove(tempPath); err == nil {
+		if err := os.Remove(tempPath); err == nil && cleanDirs {
 			cleanupEmptyParentDirs(filepath.Dir(tempPath), rootDir)
 		}
 	}
 	if deleteFile && savePath != "" {
 		if err := os.Remove(savePath); err == nil || os.IsNotExist(err) {
 			removeCompanionSubtitles(savePath)
-			cleanupEmptyParentDirs(filepath.Dir(savePath), rootDir)
+			if cleanDirs {
+				cleanupEmptyParentDirs(filepath.Dir(savePath), rootDir)
+			}
 		}
 	}
 	m.emit(ev)
@@ -605,13 +690,19 @@ func (m *Manager) runTask(ctx context.Context, entry *runningEntry, snap model.D
 	}()
 
 	var err error
-	maxRetries := len(retryBackoffDelays)
 	for attempt := 0; ; attempt++ {
 		err = m.downloadOne(ctx, snap)
+		m.mu.Lock()
+		maxRetries := m.maxRetries
+		m.mu.Unlock()
 		if err == nil || ctx.Err() != nil || !isRetryableDownloadError(err) || attempt >= maxRetries {
 			break
 		}
-		wait := retryBackoffDelays[attempt]
+		delayIdx := attempt
+		if delayIdx >= len(retryBackoffDelays) {
+			delayIdx = len(retryBackoffDelays) - 1
+		}
+		wait := retryBackoffDelays[delayIdx]
 		m.mu.Lock()
 		if t, ok := m.tasks[snap.ID]; ok {
 			t.SpeedBps = 0
@@ -705,6 +796,34 @@ func (m *Manager) downloadOne(ctx context.Context, snap model.DownloadTask) erro
 
 	if err := os.MkdirAll(filepath.Dir(snap.SavePath), 0o755); err != nil {
 		return fmt.Errorf("创建下载目录失败：%w", err)
+	}
+
+	// 同名成品文件冲突策略处理（skip / rename / overwrite）
+	m.mu.Lock()
+	policy := m.conflictPolicy
+	m.mu.Unlock()
+	if info, statErr := os.Stat(snap.SavePath); statErr == nil && !info.IsDir() {
+		switch policy {
+		case "skip":
+			if info.Size() > 0 {
+				if snap.TempPath != "" {
+					_ = os.Remove(snap.TempPath)
+				}
+				m.updateProgress(snap.ID, info.Size(), info.Size(), 0, true)
+				return nil
+			}
+		case "rename":
+			newPath := nextAvailablePath(snap.SavePath)
+			snap.SavePath = newPath
+			snap.TempPath = newPath + ".anikino.part"
+			m.mu.Lock()
+			if t, ok := m.tasks[snap.ID]; ok {
+				t.SavePath = snap.SavePath
+				t.TempPath = snap.TempPath
+				m.persistLocked(t)
+			}
+			m.mu.Unlock()
+		}
 	}
 
 	tempPath := snap.TempPath
@@ -891,6 +1010,19 @@ func (m *Manager) downloadOne(ctx context.Context, snap model.DownloadTask) erro
 		m.downloadSubtitles(ctx, httpClient, target.Source, snap.SavePath, target.Subtitles)
 	}
 	return nil
+}
+
+// nextAvailablePath 在目标文件已存在时于扩展名前依次追加 (1)、(2)... 返回不重名的路径。
+func nextAvailablePath(path string) string {
+	ext := filepath.Ext(path)
+	base := strings.TrimSuffix(path, ext)
+	for i := 1; i < 1000; i++ {
+		cand := fmt.Sprintf("%s (%d)%s", base, i, ext)
+		if _, err := os.Stat(cand); os.IsNotExist(err) {
+			return cand
+		}
+	}
+	return fmt.Sprintf("%s (%d)%s", base, time.Now().Unix(), ext)
 }
 
 // isRetryableDownloadError 判断下载错误是否属于可自动重试的网络/瞬时服务端波动。

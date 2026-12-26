@@ -19,6 +19,7 @@ func (a *App) initDownloader() {
 		a.store,
 		a.resolveDownloadTarget,
 		func(ev model.DownloadSummaryEvent) {
+			a.syncDownloadKeepRunning(ev.ActiveCount > 0)
 			a.winMu.RLock()
 			w := a.mainWin
 			a.winMu.RUnlock()
@@ -27,6 +28,31 @@ func (a *App) initDownloader() {
 			}
 		},
 		func(task model.DownloadTask) {
+			notifyMode := "each"
+			if a.store != nil {
+				if cfg, err := a.store.GetSettings(); err == nil && cfg.DownloadNotifyMode != "" {
+					notifyMode = cfg.DownloadNotifyMode
+				}
+			}
+			if notifyMode == "off" {
+				return
+			}
+			if notifyMode == "batch" {
+				// 仅在队列全部完成时发送一条汇总通知（失败仍单独提醒）
+				if task.Status == model.DownloadStatusCompleted {
+					if a.downloader != nil && a.downloader.ActiveCount() > 0 {
+						return
+					}
+					a.sendSystemNotification(
+						"dl-batch-done",
+						"downloads",
+						"下载队列已全部完成",
+						task.Title,
+						"全部媒体文件已保存至下载目录",
+					)
+					return
+				}
+			}
 			label := task.Title
 			if task.MediaType != model.MediaMovie && task.EpisodeTitle != "" {
 				label = fmt.Sprintf("%s · %s", task.Title, task.EpisodeTitle)
@@ -53,6 +79,14 @@ func (a *App) initDownloader() {
 	if a.store != nil {
 		if cfg, err := a.store.GetSettings(); err == nil {
 			a.syncDownloaderConfig(cfg)
+			if cfg.DownloadAutoResume {
+				go func() {
+					time.Sleep(2 * time.Second)
+					if a.downloader != nil {
+						a.downloader.ResumeAll()
+					}
+				}()
+			}
 		}
 	}
 }
@@ -61,8 +95,47 @@ func (a *App) syncDownloaderConfig(cfg model.AppSettings) {
 	if a.downloader == nil {
 		return
 	}
-	a.downloader.SetRootDir(cfg.DownloadDir)
-	a.downloader.Configure(cfg.DownloadMaxConcurrent, cfg.DownloadSpeedLimitMB)
+	a.downloader.ConfigureOptions(downloader.ManagerOptions{
+		MaxConcurrent:  cfg.DownloadMaxConcurrent,
+		SpeedLimitMB:   cfg.DownloadSpeedLimitMB,
+		RootDir:        cfg.DownloadDir,
+		MaxRetries:     cfg.DownloadMaxRetries,
+		CleanEmptyDirs: cfg.DownloadCleanEmptyDirs,
+		ConflictPolicy: cfg.DownloadConflictPolicy,
+	})
+	a.syncDownloadKeepRunning(a.downloader.ActiveCount() > 0)
+}
+
+// pauseDownloadsForPlayback 在开始播放视频时，若开启了「播放时自动暂停下载」，则临时暂停活跃任务并记住其 ID。
+func (a *App) pauseDownloadsForPlayback() {
+	if a.downloader == nil || a.store == nil {
+		return
+	}
+	cfg, err := a.store.GetSettings()
+	if err != nil || !cfg.DownloadPauseOnPlay {
+		return
+	}
+	paused := a.downloader.PauseActiveForPlayback()
+	if len(paused) == 0 {
+		return
+	}
+	a.dlPauseMu.Lock()
+	a.dlPausedByPlay = append(a.dlPausedByPlay, paused...)
+	a.dlPauseMu.Unlock()
+}
+
+// resumeDownloadsAfterPlayback 在停止播放并退出播放器后，自动恢复此前因播放而暂停的下载任务。
+func (a *App) resumeDownloadsAfterPlayback() {
+	if a.downloader == nil {
+		return
+	}
+	a.dlPauseMu.Lock()
+	ids := a.dlPausedByPlay
+	a.dlPausedByPlay = nil
+	a.dlPauseMu.Unlock()
+	if len(ids) > 0 {
+		a.downloader.ResumeIDs(ids)
+	}
 }
 
 // resolveDownloadTarget 在下载启动或断点续传时实时解析最新流地址、外挂字幕与服务端下载权限。

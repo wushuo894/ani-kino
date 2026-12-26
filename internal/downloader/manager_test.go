@@ -286,3 +286,97 @@ func TestAutoRetryOnTransientErrorAndFileMissingCheck(t *testing.T) {
 		t.Fatalf("外部移除文件后 FileMissing 应为 true: %+v", list2)
 	}
 }
+
+// TestConflictPoliciesSkipAndRename 验证同名文件冲突策略（skip 跳过与 rename 自动重命名）。
+func TestConflictPoliciesSkipAndRename(t *testing.T) {
+	payload := []byte("NEW-DOWNLOAD-BODY")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", fmt.Sprintf("%d", len(payload)))
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(payload)
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	existingPath := filepath.Join(dir, "ep01.mkv")
+	existingBody := []byte("EXISTING-OLD-VIDEO")
+	if err := os.WriteFile(existingPath, existingBody, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. skip 策略：保留原文件不覆盖且标为已完成
+	doneCh := make(chan model.DownloadTask, 2)
+	mgr := NewManager(nil, func(ctx context.Context, task model.DownloadTask) (ResolvedTarget, error) {
+		return ResolvedTarget{
+			Source:      model.MediaSource{ID: "src-1", Type: model.SourceEmby},
+			StreamURL:   srv.URL + "/ep01.mkv",
+			CanDownload: true,
+		}, nil
+	}, nil, func(task model.DownloadTask) {
+		doneCh <- task
+	})
+	defer mgr.Shutdown()
+
+	mgr.ConfigureOptions(ManagerOptions{
+		MaxConcurrent:  2,
+		RootDir:        dir,
+		MaxRetries:     1,
+		CleanEmptyDirs: true,
+		ConflictPolicy: "skip",
+	})
+	if _, err := mgr.Enqueue(model.DownloadTask{
+		ID:        "dl-skip",
+		SourceID:  "src-1",
+		ItemID:    "item-1",
+		EpisodeID: "ep-skip",
+		SavePath:  existingPath,
+		TempPath:  existingPath + ".anikino.part",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case fin := <-doneCh:
+		if fin.Status != model.DownloadStatusCompleted {
+			t.Fatalf("skip 策略期望完成，实际: %s", fin.Status)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("skip 策略超时")
+	}
+	if got, _ := os.ReadFile(existingPath); !bytes.Equal(got, existingBody) {
+		t.Fatalf("skip 策略不应覆盖原文件")
+	}
+
+	// 2. rename 策略：自动另存为 ep01 (1).mkv
+	mgr.ConfigureOptions(ManagerOptions{
+		MaxConcurrent:  2,
+		RootDir:        dir,
+		MaxRetries:     1,
+		CleanEmptyDirs: true,
+		ConflictPolicy: "rename",
+	})
+	if _, err := mgr.Enqueue(model.DownloadTask{
+		ID:        "dl-rename",
+		SourceID:  "src-1",
+		ItemID:    "item-1",
+		EpisodeID: "ep-rename",
+		SavePath:  existingPath,
+		TempPath:  existingPath + ".anikino.part",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case fin := <-doneCh:
+		if fin.Status != model.DownloadStatusCompleted {
+			t.Fatalf("rename 策略期望完成，实际: %s", fin.Status)
+		}
+		wantRenamed := filepath.Join(dir, "ep01 (1).mkv")
+		if fin.SavePath != wantRenamed {
+			t.Fatalf("rename 策略路径不符合预期: got %s, want %s", fin.SavePath, wantRenamed)
+		}
+		if got, err := os.ReadFile(wantRenamed); err != nil || !bytes.Equal(got, payload) {
+			t.Fatalf("rename 策略文件写入异常: err=%v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("rename 策略超时")
+	}
+}

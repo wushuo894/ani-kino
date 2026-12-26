@@ -73,6 +73,30 @@ func (a *App) syncScanKeepRunning() {
 	}
 }
 
+// syncDownloadKeepRunning 根据当前是否有进行中的下载任务及用户开关，动态持有/释放防系统休眠锁。
+func (a *App) syncDownloadKeepRunning(active bool) {
+	shouldKeep := false
+	if active && a.store != nil {
+		if cfg, err := a.store.GetSettings(); err == nil && cfg.DownloadPreventSleep {
+			shouldKeep = true
+		}
+	}
+
+	a.powerMu.Lock()
+	defer a.powerMu.Unlock()
+
+	if shouldKeep {
+		if a.releaseDownloadAwake == nil {
+			a.releaseDownloadAwake = mygo.Power.KeepRunning("AniKino media download")
+		}
+		return
+	}
+	if a.releaseDownloadAwake != nil {
+		a.releaseDownloadAwake()
+		a.releaseDownloadAwake = nil
+	}
+}
+
 // shutdownPowerManagement 退出应用时释放所有防息屏/防休眠断言与电源事件监听。
 func (a *App) shutdownPowerManagement() {
 	a.powerMu.Lock()
@@ -80,6 +104,8 @@ func (a *App) shutdownPowerManagement() {
 	a.releasePlayAwake = nil
 	scanRel := a.releaseScanAwake
 	a.releaseScanAwake = nil
+	dlRel := a.releaseDownloadAwake
+	a.releaseDownloadAwake = nil
 	offs := a.powerOffs
 	a.powerOffs = nil
 	a.powerMu.Unlock()
@@ -89,6 +115,9 @@ func (a *App) shutdownPowerManagement() {
 	}
 	if scanRel != nil {
 		scanRel()
+	}
+	if dlRel != nil {
+		dlRel()
 	}
 	for _, off := range offs {
 		if off != nil {

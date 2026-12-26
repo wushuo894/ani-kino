@@ -217,6 +217,13 @@ const DEFAULT_SETTINGS: AppSettings = {
   downloadMaxConcurrent: 2,
   downloadSpeedLimitMb: 0,
   downloadWithSubtitles: true,
+  downloadPauseOnPlay: false,
+  downloadNotifyMode: 'each',
+  downloadAutoResume: false,
+  downloadPreventSleep: false,
+  downloadConflictPolicy: 'overwrite',
+  downloadMaxRetries: 3,
+  downloadCleanEmptyDirs: true,
 }
 
 const tmdbLangOptions = [
@@ -2382,7 +2389,7 @@ onBeforeUnmount(() => {
             </div>
           </div>
 
-          <div class="sub-heading">队列与限速</div>
+          <div class="sub-heading">队列与文件</div>
           <div class="group-box">
             <div class="setting-row">
               <div class="row-text">
@@ -2414,10 +2421,93 @@ onBeforeUnmount(() => {
 
             <div class="setting-row">
               <div class="row-text">
+                <div class="row-title">网络波动自动重试次数</div>
+                <div class="row-sub">遇断流或服务端瞬时错误时自动指数退避续传（0 表示关闭，默认 3 次）</div>
+              </div>
+              <NInputNumber
+                v-model:value="settings.downloadMaxRetries"
+                size="small"
+                :min="0"
+                :max="5"
+                style="width: 110px"
+              />
+            </div>
+
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">同名文件冲突策略</div>
+                <div class="row-sub">目标保存路径已存在同名视频文件时的处理方式</div>
+              </div>
+              <NSelect
+                v-model:value="settings.downloadConflictPolicy"
+                size="small"
+                style="width: 168px"
+                :options="[
+                  { label: '覆盖原文件', value: 'overwrite' },
+                  { label: '跳过并标为已完成', value: 'skip' },
+                  { label: '自动重命名 (1)', value: 'rename' },
+                ]"
+              />
+            </div>
+
+            <div class="setting-row">
+              <div class="row-text">
                 <div class="row-title">同步下载外挂字幕</div>
                 <div class="row-sub">下载完成时自动保存匹配的外挂字幕至同目录</div>
               </div>
               <NSwitch v-model:value="settings.downloadWithSubtitles" />
+            </div>
+
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">删除本地文件时清理空文件夹</div>
+                <div class="row-sub">删除视频与配套字幕后自动向上清理空目录，最多清理到下载根目录为止</div>
+              </div>
+              <NSwitch v-model:value="settings.downloadCleanEmptyDirs" />
+            </div>
+          </div>
+
+          <div class="sub-heading">行为与通知</div>
+          <div class="group-box">
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">播放视频时自动暂停下载</div>
+                <div class="row-sub">进入播放器时临时暂停后台下载，退出播放后自动恢复</div>
+              </div>
+              <NSwitch v-model:value="settings.downloadPauseOnPlay" />
+            </div>
+
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">启动应用自动继续未完成任务</div>
+                <div class="row-sub">重新打开 AniKino 后自动恢复上次未下完的队列</div>
+              </div>
+              <NSwitch v-model:value="settings.downloadAutoResume" />
+            </div>
+
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">下载进行中阻止系统休眠</div>
+                <div class="row-sub">后台有活跃下载任务时保持系统运行，防止挂机下载中途休眠断流</div>
+              </div>
+              <NSwitch v-model:value="settings.downloadPreventSleep" />
+            </div>
+
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">下载完成系统通知</div>
+                <div class="row-sub">批量下载多集时可选「仅全部完成通知」减少打扰</div>
+              </div>
+              <NSelect
+                v-model:value="settings.downloadNotifyMode"
+                size="small"
+                style="width: 168px"
+                :options="[
+                  { label: '每项完成通知', value: 'each' },
+                  { label: '仅全部完成通知', value: 'batch' },
+                  { label: '关闭通知', value: 'off' },
+                ]"
+              />
             </div>
           </div>
         </section>
