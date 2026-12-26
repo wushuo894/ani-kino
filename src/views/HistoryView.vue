@@ -199,6 +199,8 @@ async function handleClearAll(sourceId: string, remoteIds: string[]) {
             v-if="rec.item.backdropUrl || rec.item.posterUrl"
             :src="rec.item.backdropUrl || rec.item.posterUrl"
             :alt="rec.item.title"
+            loading="lazy"
+            decoding="async"
           />
           <div v-else class="thumb-fallback">{{ rec.item.title.slice(0, 2) }}</div>
           <div class="thumb-overlay">
@@ -300,9 +302,8 @@ async function handleClearAll(sourceId: string, remoteIds: string[]) {
 .history-card {
   border-radius: 15px;
   overflow: hidden;
-  background: var(--bg-surface);
+  background: rgba(18, 22, 34, 0.86);
   border: 1px solid var(--border-subtle);
-  backdrop-filter: blur(18px);
   transition: transform 0.18s ease, border-color 0.18s ease;
 }
 

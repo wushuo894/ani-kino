@@ -1739,31 +1739,13 @@ async function openExternal(playerUrl: string) {
   bottom: 0;
   z-index: 0;
   pointer-events: none;
-  backdrop-filter: blur(18px) saturate(145%);
-  -webkit-backdrop-filter: blur(18px) saturate(145%);
   background: linear-gradient(
     180deg,
     rgba(11, 14, 20, 0) 0px,
-    rgba(11, 14, 20, 0.18) 120px,
-    rgba(11, 14, 20, 0.44) 260px,
-    rgba(11, 14, 20, 0.58) 380px,
-    rgba(11, 14, 20, 0.64) 100%
-  );
-  mask-image: linear-gradient(
-    180deg,
-    transparent 0px,
-    rgba(0, 0, 0, 0.35) 100px,
-    rgba(0, 0, 0, 0.82) 220px,
-    #000 320px,
-    #000 100%
-  );
-  -webkit-mask-image: linear-gradient(
-    180deg,
-    transparent 0px,
-    rgba(0, 0, 0, 0.35) 100px,
-    rgba(0, 0, 0, 0.82) 220px,
-    #000 320px,
-    #000 100%
+    rgba(11, 14, 20, 0.34) 110px,
+    rgba(11, 14, 20, 0.72) 250px,
+    rgba(11, 14, 20, 0.86) 380px,
+    rgba(11, 14, 20, 0.9) 100%
   );
 }
 
@@ -2348,8 +2330,7 @@ async function openExternal(playerUrl: string) {
   font-size: 11px;
   font-weight: 600;
   color: #fff;
-  background: rgba(15, 23, 42, 0.72);
-  backdrop-filter: blur(8px);
+  background: rgba(15, 23, 42, 0.84);
 }
 
 .ep-num-tag {
@@ -2400,10 +2381,9 @@ async function openExternal(playerUrl: string) {
 .ep-played-toggle.unwatched {
   width: 22px;
   padding: 0;
-  background: rgba(15, 23, 42, 0.56);
-  backdrop-filter: blur(8px);
+  background: rgba(15, 23, 42, 0.72);
   border: 1px solid rgba(255, 255, 255, 0.28);
-  opacity: 0.72;
+  opacity: 0.78;
 }
 
 .ep-card:hover .ep-played-toggle.unwatched {

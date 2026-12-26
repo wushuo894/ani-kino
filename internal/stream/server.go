@@ -52,6 +52,11 @@ type Server struct {
 	proxyMu       sync.RWMutex
 	proxySessions map[string]*rangeProxySession
 
+	allowedMu     sync.RWMutex
+	allowedRoots  []string
+	allowedVer    uint64
+	allowedLoaded bool
+
 	maxCacheBytes  atomic.Int64 // 0 表示不限制
 	writtenSince   atomic.Int64
 	lastPruneUnix  atomic.Int64
@@ -276,15 +281,7 @@ func (s *Server) restoreTMDBImage(ctx context.Context, dstPath, rawURL string) (
 	if err := os.MkdirAll(filepath.Dir(dstPath), 0o700); err != nil {
 		return nil, "", err
 	}
-	client := &http.Client{
-		Transport: &http.Transport{
-			Proxy:               netproxy.ProxyFunc(""),
-			MaxIdleConns:        16,
-			IdleConnTimeout:     60 * time.Second,
-			TLSHandshakeTimeout: 10 * time.Second,
-		},
-		Timeout: 20 * time.Second,
-	}
+	client := netproxy.SharedHTTPClient("", false, 20*time.Second)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return nil, "", err
@@ -779,6 +776,7 @@ func (s *Server) serveRemoteFile(w http.ResponseWriter, r *http.Request, remoteP
 }
 
 // isAllowedPath 校验请求路径是否位于已配置的本地播放源目录内，防止任意文件读取。
+// 基于 Store.SourceVersion() 在内存中缓存白名单根目录，避免每张海报/字幕请求都查 SQLite 并做 AES 解密。
 func (s *Server) isAllowedPath(target string) bool {
 	if s.isTMDBImagePath(target) {
 		return true
@@ -786,23 +784,51 @@ func (s *Server) isAllowedPath(target string) bool {
 	if s.store == nil {
 		return false
 	}
+	roots := s.getAllowedRoots()
+	cleanTarget := filepath.Clean(target)
+	for _, cleanRoot := range roots {
+		if cleanTarget == cleanRoot || strings.HasPrefix(cleanTarget, cleanRoot+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) getAllowedRoots() []string {
+	ver := s.store.SourceVersion()
+	s.allowedMu.RLock()
+	if s.allowedLoaded && s.allowedVer == ver {
+		roots := s.allowedRoots
+		s.allowedMu.RUnlock()
+		return roots
+	}
+	s.allowedMu.RUnlock()
+
+	s.allowedMu.Lock()
+	defer s.allowedMu.Unlock()
+	ver = s.store.SourceVersion()
+	if s.allowedLoaded && s.allowedVer == ver {
+		return s.allowedRoots
+	}
 	sources, err := s.store.ListSources()
 	if err != nil {
-		return false
+		return s.allowedRoots
 	}
-	cleanTarget := filepath.Clean(target)
+	roots := make([]string, 0, len(sources))
 	for _, src := range sources {
 		if src.Type != model.SourceLocal {
 			continue
 		}
 		for _, root := range src.LocalPaths {
-			cleanRoot := filepath.Clean(root)
-			if cleanTarget == cleanRoot || strings.HasPrefix(cleanTarget, cleanRoot+string(filepath.Separator)) {
-				return true
+			if cleanRoot := filepath.Clean(root); cleanRoot != "" {
+				roots = append(roots, cleanRoot)
 			}
 		}
 	}
-	return false
+	s.allowedRoots = roots
+	s.allowedVer = ver
+	s.allowedLoaded = true
+	return roots
 }
 
 func serveLocalFile(w http.ResponseWriter, r *http.Request, filePath string) {

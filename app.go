@@ -29,6 +29,12 @@ import (
 	"time"
 )
 
+type remoteCountEntry struct {
+	count     int
+	expiresAt time.Time
+	fetching  bool
+}
+
 // App 是通过 MyGo 绑定暴露给 Vue 前端的本机服务。
 type App struct {
 	paths    *paths.AppPaths
@@ -88,7 +94,7 @@ type App struct {
 	scanCancels  map[string]context.CancelFunc
 	scanEmitAt   map[string]time.Time
 	countMu      sync.RWMutex
-	remoteCounts map[string]int
+	remoteCounts map[string]remoteCountEntry
 
 	npMu              sync.Mutex
 	npMeta            nowPlayingMeta
@@ -201,7 +207,7 @@ func newApp() (*App, error) {
 		scanProgress: make(map[string]model.ScanProgress),
 		scanCancels:  make(map[string]context.CancelFunc),
 		scanEmitAt:   make(map[string]time.Time),
-		remoteCounts: make(map[string]int),
+		remoteCounts: make(map[string]remoteCountEntry),
 	}, nil
 }
 

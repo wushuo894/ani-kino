@@ -10,18 +10,30 @@ import (
 	"time"
 )
 
-// ListSources 返回全部播放源并附加当前扫描状态。
+const (
+	remoteCountSuccessTTL = 5 * time.Minute
+	remoteCountFailureTTL = 60 * time.Second
+)
+
+// ListSources 返回全部播放源并附加当前扫描状态；远端作品计数采用锁外异步刷新与失败负缓存，避免阻塞启动与扫描进度锁。
 func (a *App) ListSources() ([]model.MediaSource, error) {
 	list, err := a.store.ListSources()
 	if err != nil {
 		return nil, err
 	}
+
+	// 仅在极短临界区内读取扫描状态，绝不在 scanMu 锁内执行网络 IO
 	a.scanMu.Lock()
-	defer a.scanMu.Unlock()
 	for i := range list {
 		if prog, ok := a.scanProgress[list[i].ID]; ok && prog.Running {
 			list[i].Scanning = true
 		}
+	}
+	a.scanMu.Unlock()
+
+	now := time.Now()
+	var toRefresh []model.MediaSource
+	for i := range list {
 		if list[i].Type == model.SourceEmby || list[i].Type == model.SourceJellyfin || list[i].Type == model.SourcePlex || list[i].Type == model.SourceAniRSS {
 			if list[i].Type == model.SourceAniRSS {
 				list[i].Online = strings.TrimSpace(list[i].APIKey) != ""
@@ -31,33 +43,59 @@ func (a *App) ListSources() ([]model.MediaSource, error) {
 			if list[i].Type == model.SourceEmby || list[i].Type == model.SourceJellyfin {
 				list[i].AvatarURL = a.emby.BuildAvatarURL(list[i])
 			}
-			a.countMu.RLock()
-			cnt, ok := a.remoteCounts[list[i].ID]
-			a.countMu.RUnlock()
-			if !ok && list[i].Online {
-				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-				var fetched int
-				var fetchErr error
-				switch list[i].Type {
-				case model.SourcePlex:
-					fetched, fetchErr = a.plex.CountItems(ctx, list[i])
-				case model.SourceAniRSS:
-					fetched, fetchErr = a.anirss.CountItems(ctx, list[i])
-				default:
-					fetched, fetchErr = a.emby.CountItems(ctx, list[i])
-				}
-				if fetchErr == nil {
-					cnt = fetched
-					a.countMu.Lock()
-					a.remoteCounts[list[i].ID] = fetched
-					a.countMu.Unlock()
-				}
-				cancel()
+
+			a.countMu.Lock()
+			entry, ok := a.remoteCounts[list[i].ID]
+			cnt := entry.count
+			if list[i].Online && (!ok || now.After(entry.expiresAt)) && !entry.fetching {
+				entry.fetching = true
+				a.remoteCounts[list[i].ID] = entry
+				toRefresh = append(toRefresh, list[i])
 			}
+			a.countMu.Unlock()
+
 			list[i].ItemCount = cnt
 		}
 	}
+
+	if len(toRefresh) > 0 {
+		for _, src := range toRefresh {
+			go a.refreshRemoteSourceCount(src)
+		}
+	}
 	return list, nil
+}
+
+// refreshRemoteSourceCount 在后台异步拉取单个远端播放源的作品总数并更新 TTL 缓存（含失败负缓存）。
+func (a *App) refreshRemoteSourceCount(src model.MediaSource) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	var (
+		fetched  int
+		fetchErr error
+	)
+	switch src.Type {
+	case model.SourcePlex:
+		fetched, fetchErr = a.plex.CountItems(ctx, src)
+	case model.SourceAniRSS:
+		fetched, fetchErr = a.anirss.CountItems(ctx, src)
+	default:
+		fetched, fetchErr = a.emby.CountItems(ctx, src)
+	}
+
+	now := time.Now()
+	a.countMu.Lock()
+	entry := a.remoteCounts[src.ID]
+	entry.fetching = false
+	if fetchErr == nil {
+		entry.count = fetched
+		entry.expiresAt = now.Add(remoteCountSuccessTTL)
+	} else {
+		entry.expiresAt = now.Add(remoteCountFailureTTL)
+	}
+	a.remoteCounts[src.ID] = entry
+	a.countMu.Unlock()
 }
 
 // SaveSource 新增或更新播放源，返回保存后的实体；未填写名称时自动按地址或目录推导默认名称。
@@ -131,6 +169,9 @@ func (a *App) SaveSource(src model.MediaSource) (model.MediaSource, error) {
 	if err := a.store.SaveSource(src); err != nil {
 		return src, err
 	}
+	a.countMu.Lock()
+	delete(a.remoteCounts, src.ID)
+	a.countMu.Unlock()
 	saved, err := a.store.GetSource(src.ID)
 	if err != nil {
 		return src, err
@@ -250,6 +291,9 @@ func (a *App) DeleteSource(sourceID string) error {
 	if err := a.store.DeleteSource(sourceID); err != nil {
 		return err
 	}
+	a.countMu.Lock()
+	delete(a.remoteCounts, sourceID)
+	a.countMu.Unlock()
 	if cfg, err := a.store.GetSettings(); err == nil && cfg.DefaultHomeSourceID == sourceID {
 		cfg.DefaultHomeSourceID = ""
 		_ = a.store.SaveSettings(cfg)

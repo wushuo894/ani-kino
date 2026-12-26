@@ -2,6 +2,7 @@ package netproxy
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"net"
 	"net/http"
@@ -20,9 +21,16 @@ type runtimeConfig struct {
 	forMPV   bool
 }
 
+type transportKey struct {
+	proxyOverride string
+	skipTLSVerify bool
+}
+
 var (
-	mu  sync.RWMutex
-	cfg runtimeConfig
+	mu            sync.RWMutex
+	cfg           runtimeConfig
+	transportMu   sync.RWMutex
+	transportPool = make(map[transportKey]*http.Transport)
 )
 
 // Configure 根据应用设置更新全局运行时代理状态。
@@ -44,6 +52,68 @@ func Configure(s model.AppSettings) {
 	// 同步刷新 Go 默认 HTTP Transport，覆盖未自定义 Transport 的网络请求
 	if dt, ok := http.DefaultTransport.(*http.Transport); ok {
 		dt.Proxy = ProxyFunc("")
+		dt.CloseIdleConnections()
+	}
+
+	// 全局代理变更后关闭共享池中的旧空闲连接，确保后续请求立即按新代理策略建连
+	transportMu.RLock()
+	for _, tr := range transportPool {
+		tr.CloseIdleConnections()
+	}
+	transportMu.RUnlock()
+}
+
+// SharedTransport 按 (代理覆盖地址, 是否跳过 TLS 校验) 复用全局 *http.Transport 连接池，
+// 避免每次 API 或图片请求都新建连接池导致 TCP/TLS 反复握手与 goroutine/FD 暴涨。
+func SharedTransport(proxyOverride string, skipTLSVerify bool) *http.Transport {
+	key := transportKey{
+		proxyOverride: strings.TrimSpace(proxyOverride),
+		skipTLSVerify: skipTLSVerify,
+	}
+	transportMu.RLock()
+	if tr, ok := transportPool[key]; ok {
+		transportMu.RUnlock()
+		return tr
+	}
+	transportMu.RUnlock()
+
+	transportMu.Lock()
+	defer transportMu.Unlock()
+	if tr, ok := transportPool[key]; ok {
+		return tr
+	}
+	// 防止极端情况下不同代理字符串堆积导致池无限增长
+	if len(transportPool) >= 32 {
+		for k, old := range transportPool {
+			old.CloseIdleConnections()
+			delete(transportPool, k)
+		}
+	}
+	tr := &http.Transport{
+		Proxy: ProxyFunc(key.proxyOverride),
+		DialContext: (&net.Dialer{
+			Timeout:   15 * time.Second,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          128,
+		MaxIdleConnsPerHost:   16,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+		TLSClientConfig: &tls.Config{
+			InsecureSkipVerify: key.skipTLSVerify, //nolint:gosec // 仅在用户显式勾选允许内网自签名证书时生效
+		},
+	}
+	transportPool[key] = tr
+	return tr
+}
+
+// SharedHTTPClient 构造复用全局共享 Transport 的轻量 *http.Client。
+func SharedHTTPClient(proxyOverride string, skipTLSVerify bool, timeout time.Duration) *http.Client {
+	return &http.Client{
+		Transport: SharedTransport(proxyOverride, skipTLSVerify),
+		Timeout:   timeout,
 	}
 }
 

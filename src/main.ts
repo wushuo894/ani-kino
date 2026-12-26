@@ -51,15 +51,43 @@ window.addEventListener(
   { capture: true },
 )
 
+// 按需拦截 Ctrl/Cmd + 滚轮缩放：平时不注册非 passive wheel 监听，避免阻塞合成线程滚动
+let zoomWheelBound = false
+const preventZoomWheel = (e: WheelEvent) => {
+  if (e.ctrlKey || e.metaKey) {
+    e.preventDefault()
+  }
+}
+const bindZoomWheel = () => {
+  if (zoomWheelBound) return
+  zoomWheelBound = true
+  window.addEventListener('wheel', preventZoomWheel, { passive: false, capture: true })
+}
+const unbindZoomWheel = () => {
+  if (!zoomWheelBound) return
+  zoomWheelBound = false
+  window.removeEventListener('wheel', preventZoomWheel, true)
+}
+
 window.addEventListener(
-  'wheel',
+  'keydown',
   (e) => {
     if (e.ctrlKey || e.metaKey) {
-      e.preventDefault()
+      bindZoomWheel()
     }
   },
-  { passive: false, capture: true },
+  { capture: true, passive: true },
 )
+window.addEventListener(
+  'keyup',
+  (e) => {
+    if (!e.ctrlKey && !e.metaKey) {
+      unbindZoomWheel()
+    }
+  },
+  { capture: true, passive: true },
+)
+window.addEventListener('blur', unbindZoomWheel)
 
 for (const evt of ['gesturestart', 'gesturechange', 'gestureend'] as const) {
   window.addEventListener(

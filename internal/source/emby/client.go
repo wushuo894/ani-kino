@@ -3,7 +3,6 @@ package emby
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -32,18 +31,9 @@ func NewClient(rewriteImg ImageURLRewriter) *Client {
 	return &Client{rewriteImg: rewriteImg}
 }
 
-// BuildHTTPClient 构造支持自签名 HTTPS 放行与全局/单源 HTTP/SOCKS5 代理的客户端。
+// BuildHTTPClient 构造复用共享连接池、支持自签名 HTTPS 放行与全局/单源代理的客户端。
 func BuildHTTPClient(src model.MediaSource) *http.Client {
-	tr := &http.Transport{
-		Proxy: netproxy.ProxyFunc(src.ProxyURL),
-		TLSClientConfig: &tls.Config{
-			InsecureSkipVerify: src.SkipTLSVerify, //nolint:gosec // 用户显式勾选允许内网自签名证书
-		},
-	}
-	return &http.Client{
-		Transport: tr,
-		Timeout:   20 * time.Second,
-	}
+	return netproxy.SharedHTTPClient(src.ProxyURL, src.SkipTLSVerify, 20*time.Second)
 }
 
 // Authenticate 执行登录或校验 API Key，补齐 Token 与 UserID。

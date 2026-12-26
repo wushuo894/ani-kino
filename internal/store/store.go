@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -17,15 +18,19 @@ import (
 )
 
 // Store 封装 SQLite 数据持久化与凭据加密存储（由 sqlc 生成强类型查询层驱动，零反射零 cgo）。
+// 采用 WAL 读写分离：写连接保持单连接串行避免 SQLITE_BUSY，只读连接池并发服务查询。
 type Store struct {
-	db  *sql.DB
-	q   *dbgen.Queries
-	box *secret.Box
+	db            *sql.DB
+	readDB        *sql.DB
+	q             *dbgen.Queries
+	rq            *dbgen.Queries
+	box           *secret.Box
+	sourceVersion atomic.Uint64
 }
 
 // Open 打开或初始化 SQLite 数据库并执行表结构迁移。
 func Open(dbFile string, box *secret.Box) (*Store, error) {
-	dsn := fmt.Sprintf("file:%s?_pragma=journal_mode(WAL)&_pragma=foreign_keys(ON)&_pragma=busy_timeout(5000)", dbFile)
+	dsn := fmt.Sprintf("file:%s?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)&_pragma=busy_timeout(5000)", dbFile)
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("打开 SQLite 失败：%w", err)
@@ -37,23 +42,55 @@ func Open(dbFile string, box *secret.Box) (*Store, error) {
 	}
 
 	s := &Store{
-		db:  db,
-		q:   dbgen.New(db),
-		box: box,
+		db:     db,
+		readDB: db,
+		q:      dbgen.New(db),
+		rq:     dbgen.New(db),
+		box:    box,
 	}
 	if err := s.migrate(); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
+
+	// 文件库启用独立只读连接池，充分发挥 SQLite WAL 多读与单写并发能力
+	if dbFile != ":memory:" && !strings.HasPrefix(dbFile, "file::memory:") {
+		readDSN := fmt.Sprintf("file:%s?mode=ro&_pragma=busy_timeout(5000)&_pragma=query_only(ON)", dbFile)
+		if rdb, rErr := sql.Open("sqlite", readDSN); rErr == nil {
+			rdb.SetMaxOpenConns(4)
+			rdb.SetMaxIdleConns(4)
+			if pErr := rdb.Ping(); pErr == nil {
+				s.readDB = rdb
+				s.rq = dbgen.New(rdb)
+			} else {
+				_ = rdb.Close()
+			}
+		}
+	}
 	return s, nil
+}
+
+// SourceVersion 返回播放源配置版本号（每次 SaveSource/DeleteSource 成功递增），供流服务安全缓存本地目录白名单。
+func (s *Store) SourceVersion() uint64 {
+	if s == nil {
+		return 0
+	}
+	return s.sourceVersion.Load()
 }
 
 // Close 关闭数据库连接。
 func (s *Store) Close() error {
-	if s == nil || s.db == nil {
+	if s == nil {
 		return nil
 	}
-	return s.db.Close()
+	var err1, err2 error
+	if s.readDB != nil && s.readDB != s.db {
+		err1 = s.readDB.Close()
+	}
+	if s.db != nil {
+		err2 = s.db.Close()
+	}
+	return errors.Join(err1, err2)
 }
 
 // 新库与旧库重建共用表定义，视频路径仅在同一作品内唯一。
@@ -307,7 +344,7 @@ func (s *Store) decodeSourceExtras(src *model.MediaSource, authCipher, pathsJSON
 
 // ListSources 返回全部播放源列表（按排序权重与创建时间排列）。
 func (s *Store) ListSources() ([]model.MediaSource, error) {
-	rows, err := s.q.ListSources(context.Background())
+	rows, err := s.rq.ListSources(context.Background())
 	if err != nil {
 		return nil, err
 	}
@@ -334,7 +371,7 @@ func (s *Store) ListSources() ([]model.MediaSource, error) {
 
 // GetSource 按 ID 读取单个播放源。
 func (s *Store) GetSource(id string) (*model.MediaSource, error) {
-	r, err := s.q.GetSource(context.Background(), id)
+	r, err := s.rq.GetSource(context.Background(), id)
 	if err != nil {
 		return nil, err
 	}
@@ -401,7 +438,7 @@ func (s *Store) SaveSource(src model.MediaSource) error {
 		}
 	}
 
-	return s.q.UpsertSource(context.Background(), dbgen.UpsertSourceParams{
+	err = s.q.UpsertSource(context.Background(), dbgen.UpsertSourceParams{
 		ID:             src.ID,
 		Name:           src.Name,
 		Type:           src.Type,
@@ -412,6 +449,10 @@ func (s *Store) SaveSource(src model.MediaSource) error {
 		CreatedAt:      src.CreatedAt,
 		UpdatedAt:      src.UpdatedAt,
 	})
+	if err == nil {
+		s.sourceVersion.Add(1)
+	}
+	return err
 }
 
 // DeleteSource 在事务内删除播放源及其关联的观看历史、收藏、已看标记与本地媒体索引，避免残留失效记录。
@@ -436,7 +477,11 @@ func (s *Store) DeleteSource(id string) error {
 	if err := qtx.DeleteSource(ctx, id); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.sourceVersion.Add(1)
+	return nil
 }
 
 // ReplaceLocalLibrary 事务替换某个本地播放源的全部扫描结果。
@@ -712,7 +757,7 @@ func (s *Store) ListLocalItems(sourceID string) ([]model.MediaItem, error) {
 	ctx := context.Background()
 	items := make([]model.MediaItem, 0)
 	if sourceID != "" {
-		rows, err := s.q.ListLocalItemsBySource(ctx, sourceID)
+		rows, err := s.rq.ListLocalItemsBySource(ctx, sourceID)
 		if err != nil {
 			return nil, err
 		}
@@ -727,7 +772,7 @@ func (s *Store) ListLocalItems(sourceID string) ([]model.MediaItem, error) {
 			))
 		}
 	} else {
-		rows, err := s.q.ListLocalItemsAll(ctx)
+		rows, err := s.rq.ListLocalItemsAll(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -756,9 +801,9 @@ func (s *Store) hydrateLocalExtraFields(ctx context.Context, sourceID string, it
 		err  error
 	)
 	if sourceID != "" {
-		rows, err = s.db.QueryContext(ctx, `SELECT id, COALESCE(episode_group_id, '') FROM local_items WHERE source_id = ? AND episode_group_id != ''`, sourceID)
+		rows, err = s.readDB.QueryContext(ctx, `SELECT id, COALESCE(episode_group_id, '') FROM local_items WHERE source_id = ? AND episode_group_id != ''`, sourceID)
 	} else {
-		rows, err = s.db.QueryContext(ctx, `SELECT id, COALESCE(episode_group_id, '') FROM local_items WHERE episode_group_id != ''`)
+		rows, err = s.readDB.QueryContext(ctx, `SELECT id, COALESCE(episode_group_id, '') FROM local_items WHERE episode_group_id != ''`)
 	}
 	if err != nil {
 		return
@@ -783,7 +828,7 @@ func (s *Store) hydrateLocalExtraFields(ctx context.Context, sourceID string, it
 
 // GetLocalItem 获取单个本地媒体主记录。
 func (s *Store) GetLocalItem(itemID string) (*model.MediaItem, error) {
-	r, err := s.q.GetLocalItem(context.Background(), itemID)
+	r, err := s.rq.GetLocalItem(context.Background(), itemID)
 	if err != nil {
 		return nil, err
 	}
@@ -795,7 +840,7 @@ func (s *Store) GetLocalItem(itemID string) (*model.MediaItem, error) {
 		r.Fingerprint, r.LastScrapedAt, r.EpCount, r.Fav, r.Played,
 	)
 	var bpRaw, egID string
-	if scanErr := s.db.QueryRowContext(context.Background(), `SELECT COALESCE(backdrop_paths_json, '[]'), COALESCE(episode_group_id, '') FROM local_items WHERE id = ?`, itemID).Scan(&bpRaw, &egID); scanErr == nil {
+	if scanErr := s.readDB.QueryRowContext(context.Background(), `SELECT COALESCE(backdrop_paths_json, '[]'), COALESCE(episode_group_id, '') FROM local_items WHERE id = ?`, itemID).Scan(&bpRaw, &egID); scanErr == nil {
 		if bpRaw != "" {
 			_ = json.Unmarshal([]byte(bpRaw), &item.BackdropPaths)
 		}
@@ -806,7 +851,7 @@ func (s *Store) GetLocalItem(itemID string) (*model.MediaItem, error) {
 
 // ListLocalEpisodes 查询指定媒体的全部单集列表（附带已看状态与播放进度）。
 func (s *Store) ListLocalEpisodes(itemID string) ([]model.EpisodeItem, error) {
-	rows, err := s.q.ListLocalEpisodes(context.Background(), itemID)
+	rows, err := s.rq.ListLocalEpisodes(context.Background(), itemID)
 	if err != nil {
 		return nil, err
 	}
@@ -843,7 +888,7 @@ func (s *Store) ListLocalEpisodes(itemID string) ([]model.EpisodeItem, error) {
 
 // GetLocalEpisode 按单集 ID 获取单集信息。
 func (s *Store) GetLocalEpisode(episodeID string) (*model.EpisodeItem, error) {
-	r, err := s.q.GetLocalEpisode(context.Background(), episodeID)
+	r, err := s.rq.GetLocalEpisode(context.Background(), episodeID)
 	if err != nil {
 		return nil, err
 	}
@@ -972,7 +1017,7 @@ func (s *Store) SetPlayed(sourceID, itemID, episodeID string, played bool) error
 
 // GetWatchHistory 获取某部媒体的最新观看记录。
 func (s *Store) GetWatchHistory(sourceID, itemID string) (*model.WatchHistoryItem, error) {
-	r, err := s.q.GetWatchHistory(context.Background(), dbgen.GetWatchHistoryParams{
+	r, err := s.rq.GetWatchHistory(context.Background(), dbgen.GetWatchHistoryParams{
 		SourceID: sourceID,
 		ItemID:   itemID,
 	})
@@ -1010,14 +1055,14 @@ func (s *Store) listWatchHistory(sourceID string, limit int, aggregate bool) ([]
 		err     error
 	)
 	if sourceID != "" {
-		rawList, err = s.q.ListWatchHistoryBySource(ctx, dbgen.ListWatchHistoryBySourceParams{
+		rawList, err = s.rq.ListWatchHistoryBySource(ctx, dbgen.ListWatchHistoryBySourceParams{
 			SourceID: sourceID,
 			Limit:    int64(limit),
 		})
 	} else if aggregate {
-		rawList, err = s.q.ListResumeHistory(ctx, int64(limit))
+		rawList, err = s.rq.ListResumeHistory(ctx, int64(limit))
 	} else {
-		rawList, err = s.q.ListWatchHistoryAll(ctx, int64(limit))
+		rawList, err = s.rq.ListWatchHistoryAll(ctx, int64(limit))
 	}
 	if err != nil {
 		return nil, err
@@ -1143,7 +1188,7 @@ func (s *Store) ToggleFavorite(sourceID, itemID string) (bool, error) {
 
 // ListFavorites 返回全部本地收藏记录（用于配置备份导出）。
 func (s *Store) ListFavorites() ([]model.FavoriteRecord, error) {
-	rows, err := s.q.ListFavorites(context.Background())
+	rows, err := s.rq.ListFavorites(context.Background())
 	if err != nil {
 		return nil, err
 	}
@@ -1174,7 +1219,7 @@ func (s *Store) UpsertFavorite(sourceID, itemID string, createdAt int64) error {
 // GetSettings 读取全局应用设置。
 func (s *Store) GetSettings() (model.AppSettings, error) {
 	cfg := model.DefaultSettings()
-	raw, err := s.q.GetAppKV(context.Background(), "settings")
+	raw, err := s.rq.GetAppKV(context.Background(), "settings")
 	if errors.Is(err, sql.ErrNoRows) {
 		return cfg, nil
 	}
@@ -1203,7 +1248,7 @@ const donatePromptKVKey = "donate_prompt_state"
 // GetDonatePromptState 读取捐赠提示频控与累计观影里程碑状态。
 func (s *Store) GetDonatePromptState() (model.DonatePromptState, error) {
 	var st model.DonatePromptState
-	raw, err := s.q.GetAppKV(context.Background(), donatePromptKVKey)
+	raw, err := s.rq.GetAppKV(context.Background(), donatePromptKVKey)
 	if errors.Is(err, sql.ErrNoRows) {
 		return st, nil
 	}

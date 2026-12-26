@@ -223,8 +223,7 @@ const emit = defineEmits<{
   font-size: 11px;
   font-weight: 600;
   color: #fbbf24;
-  background: rgba(15, 23, 42, 0.72);
-  backdrop-filter: blur(8px);
+  background: rgba(15, 23, 42, 0.84);
 }
 
 .poster-info {

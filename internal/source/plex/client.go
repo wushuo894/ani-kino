@@ -2,7 +2,6 @@ package plex
 
 import (
 	"context"
-	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -32,16 +31,9 @@ func NewClient(rewriter ImageURLRewriter) *Client {
 	return &Client{rewriteImage: rewriter}
 }
 
-// BuildHTTPClient 构造支持自签名证书放行与全局/单源代理的 HTTP 客户端。
+// BuildHTTPClient 构造复用共享连接池、支持自签名证书放行与全局/单源代理的 HTTP 客户端。
 func BuildHTTPClient(src model.MediaSource) *http.Client {
-	tr := &http.Transport{
-		Proxy:           netproxy.ProxyFunc(src.ProxyURL),
-		TLSClientConfig: &tls.Config{InsecureSkipVerify: src.SkipTLSVerify}, //nolint:gosec
-	}
-	return &http.Client{
-		Transport: tr,
-		Timeout:   20 * time.Second,
-	}
+	return netproxy.SharedHTTPClient(src.ProxyURL, src.SkipTLSVerify, 20*time.Second)
 }
 
 func effectiveToken(src model.MediaSource) string {
