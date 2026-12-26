@@ -209,6 +209,119 @@ func (c *Client) ListShelfItems(ctx context.Context, src model.MediaSource, sect
 	return out, nil
 }
 
+// ListFolderEntries 按 Plex 原生 /library/sections/{sectionKey}/folder 接口逐层返回子目录与影片。
+func (c *Client) ListFolderEntries(ctx context.Context, src model.MediaSource, sectionKey, folderKey string) (model.FolderBrowseResult, error) {
+	out := model.FolderBrowseResult{
+		FolderID: folderKey,
+		Entries:  []model.FolderEntry{},
+	}
+	httpClient := BuildHTTPClient(src)
+	reqPath := strings.TrimSpace(folderKey)
+	if reqPath == "" {
+		reqPath = fmt.Sprintf("/library/sections/%s/folder", url.PathEscape(sectionKey))
+	} else if !strings.HasPrefix(reqPath, "/") {
+		reqPath = fmt.Sprintf("/library/sections/%s/folder?parent=%s", url.PathEscape(sectionKey), url.QueryEscape(reqPath))
+	}
+
+	var resp struct {
+		MediaContainer struct {
+			Title1   string         `json:"title1"`
+			Title2   string         `json:"title2"`
+			Metadata []plexMetadata `json:"Metadata"`
+		} `json:"MediaContainer"`
+	}
+	if err := c.getJSON(ctx, httpClient, src, reqPath, &resp); err != nil {
+		return out, err
+	}
+	if resp.MediaContainer.Title2 != "" {
+		out.Title = resp.MediaContainer.Title2
+	} else {
+		out.Title = resp.MediaContainer.Title1
+	}
+
+	folders := make([]model.FolderEntry, 0)
+	items := make([]model.FolderEntry, 0)
+	for _, m := range resp.MediaContainer.Metadata {
+		tLow := strings.ToLower(strings.TrimSpace(m.Type))
+		if m.RatingKey == "" || (tLow != "movie" && tLow != "show") {
+			if strings.TrimSpace(m.Key) == "" {
+				continue
+			}
+			folders = append(folders, model.FolderEntry{
+				ID:        m.Key,
+				Name:      strings.TrimSpace(m.Title),
+				Kind:      "folder",
+				PosterURL: c.buildImageURL(src, m.Thumb, 420),
+			})
+			continue
+		}
+		mi := c.convertMediaItem(src, m)
+		miCopy := mi
+		items = append(items, model.FolderEntry{
+			ID:        mi.ID,
+			Name:      mi.Title,
+			Kind:      "item",
+			PosterURL: mi.PosterURL,
+			Item:      &miCopy,
+		})
+	}
+	out.Entries = append(out.Entries, folders...)
+	out.Entries = append(out.Entries, items...)
+	return out, nil
+}
+
+// ListCollections 返回 Plex 指定媒体库（sectionKey）下的真实合集列表。
+func (c *Client) ListCollections(ctx context.Context, src model.MediaSource, sectionKey string) ([]model.FolderEntry, error) {
+	httpClient := BuildHTTPClient(src)
+	var resp struct {
+		MediaContainer struct {
+			Metadata []struct {
+				RatingKey  string `json:"ratingKey"`
+				Title      string `json:"title"`
+				Thumb      string `json:"thumb"`
+				ChildCount int    `json:"childCount"`
+			} `json:"Metadata"`
+		} `json:"MediaContainer"`
+	}
+	path := fmt.Sprintf("/library/sections/%s/collections", url.PathEscape(sectionKey))
+	if err := c.getJSON(ctx, httpClient, src, path, &resp); err != nil {
+		return nil, err
+	}
+	out := make([]model.FolderEntry, 0, len(resp.MediaContainer.Metadata))
+	for _, m := range resp.MediaContainer.Metadata {
+		if strings.TrimSpace(m.RatingKey) == "" {
+			continue
+		}
+		out = append(out, model.FolderEntry{
+			ID:        m.RatingKey,
+			Name:      strings.TrimSpace(m.Title),
+			Kind:      "collection",
+			ItemCount: m.ChildCount,
+			PosterURL: c.buildImageURL(src, m.Thumb, 420),
+		})
+	}
+	return out, nil
+}
+
+// ListCollectionItems 返回 Plex 指定合集（collectionKey）内的全部作品。
+func (c *Client) ListCollectionItems(ctx context.Context, src model.MediaSource, collectionKey string) ([]model.MediaItem, error) {
+	httpClient := BuildHTTPClient(src)
+	var resp struct {
+		MediaContainer struct {
+			Metadata []plexMetadata `json:"Metadata"`
+		} `json:"MediaContainer"`
+	}
+	path := fmt.Sprintf("/library/collections/%s/children", url.PathEscape(collectionKey))
+	if err := c.getJSON(ctx, httpClient, src, path, &resp); err != nil {
+		return nil, err
+	}
+	out := make([]model.MediaItem, 0, len(resp.MediaContainer.Metadata))
+	for _, m := range resp.MediaContainer.Metadata {
+		out = append(out, c.convertMediaItem(src, m))
+	}
+	return out, nil
+}
+
 // ListItems 返回该 Plex 服务器所有电影与剧集库的作品聚合列表。
 func (c *Client) ListItems(ctx context.Context, src model.MediaSource) ([]model.MediaItem, error) {
 	sections, err := c.listSections(ctx, src)
@@ -812,6 +925,7 @@ func (c *Client) listSections(ctx context.Context, src model.MediaSource) ([]ple
 
 type plexMetadata struct {
 	RatingKey            string       `json:"ratingKey"`
+	Key                  string       `json:"key"`
 	LibrarySectionID     json.Number  `json:"librarySectionID"`
 	Type                 string       `json:"type"`
 	Title                string       `json:"title"`

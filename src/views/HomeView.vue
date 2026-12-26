@@ -42,6 +42,8 @@ import HorizontalShelf from '../components/common/HorizontalShelf.vue'
 import LibraryCoverModal from '../components/home/LibraryCoverModal.vue'
 import MyMediaCoverCard from '../components/home/MyMediaCoverCard.vue'
 import PosterCard from '../components/common/PosterCard.vue'
+import ShelfCollectionsBrowser from '../components/home/ShelfCollectionsBrowser.vue'
+import ShelfFolderBrowser from '../components/home/ShelfFolderBrowser.vue'
 import TmdbRematchModal from '../components/detail/TmdbRematchModal.vue'
 import type { ShelfSubTab } from '../components/layout/TopNavBar.vue'
 import {
@@ -71,6 +73,8 @@ const props = defineProps<{
   keyword: string
   mode: 'home' | 'library' | 'favorites'
   shelfSubTab?: ShelfSubTab
+  shelfSourceId?: string
+  shelfId?: string
   actorFilter?: string
   visible?: boolean
 }>()
@@ -1078,9 +1082,7 @@ const baseFilteredItems = computed(() => {
   return list
 })
 
-const effectiveGroupByCollection = computed(
-  () => groupByCollection.value || (props.mode === 'library' && props.shelfSubTab === 'collections'),
-)
+const effectiveGroupByCollection = computed(() => groupByCollection.value)
 
 // 二级媒体库标题排序时的首字母拼音自动滚动定位（# + A-Z）
 const ALPHA_KEYS = ['#', ...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('')]
@@ -1761,8 +1763,8 @@ function homeSectionTopClass(key: HomeSectionKey) {
       </div>
       </div>
 
-      <!-- 二级媒体库次级工具栏（左排序胶囊 + 右密度/筛选/随机/总数，完全对齐参考图） -->
-      <section v-if="mode === 'library'" class="lib-toolbar">
+      <!-- 二级媒体库次级工具栏（文件夹与合集子视角下改由专属浏览组件自带导航栏接管） -->
+      <section v-if="mode === 'library' && shelfSubTab !== 'folders' && shelfSubTab !== 'collections'" class="lib-toolbar">
         <div class="lib-toolbar-left">
           <div class="sort-capsule">
             <NPopover
@@ -1946,8 +1948,37 @@ function homeSectionTopClass(key: HomeSectionKey) {
         </button>
       </section>
 
+      <!-- 文件夹层级浏览视图（Emby / Jellyfin / Plex / 本地 / 网盘全支持） -->
+      <ShelfFolderBrowser
+        v-if="mode === 'library' && shelfSubTab === 'folders' && shelfId"
+        :source-id="shelfSourceId || ''"
+        :shelf-id="shelfId"
+        :shelf-title="title"
+        :keyword="keyword"
+        :grid-density-class="posterGridDensityClass"
+        :show-poster-badges="prefs.showPosterBadges"
+        :show-rating-badge="prefs.showRatingBadge"
+        :show-original-title="prefs.showOriginalTitle"
+        @open-detail="(sid, iid) => emit('open-detail', sid, iid)"
+        @item-contextmenu="(e, it) => openCoverMenu(e, it)"
+      />
+
+      <!-- 真实合集视图（Emby/Jellyfin BoxSet、Plex Collections、本地按 TMDB 合集聚合） -->
+      <ShelfCollectionsBrowser
+        v-else-if="mode === 'library' && shelfSubTab === 'collections' && shelfId"
+        :source-id="shelfSourceId || ''"
+        :shelf-id="shelfId"
+        :keyword="keyword"
+        :grid-density-class="posterGridDensityClass"
+        :show-poster-badges="prefs.showPosterBadges"
+        :show-rating-badge="prefs.showRatingBadge"
+        :show-original-title="prefs.showOriginalTitle"
+        @open-detail="(sid, iid) => emit('open-detail', sid, iid)"
+        @item-contextmenu="(e, it) => openCoverMenu(e, it)"
+      />
+
       <!-- 合集分组视图 -->
-      <template v-if="mode === 'library' && effectiveGroupByCollection">
+      <template v-else-if="mode === 'library' && effectiveGroupByCollection">
         <section v-for="[groupName, groupItems] in collectionGroups" :key="groupName" class="library-section">
           <div class="section-head">
             <h3>{{ groupName }}</h3>

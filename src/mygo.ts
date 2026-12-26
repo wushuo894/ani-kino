@@ -380,6 +380,26 @@ export interface EpisodeMarker {
   endSec: number;
 }
 
+/** FolderBrowseResult 表示二级媒体库「文件夹」视图单层目录的浏览结果。 */
+export interface FolderBrowseResult {
+  folderId: string;
+  title: string;
+  entries: FolderEntry[];
+}
+
+/** FolderEntry 表示二级媒体库「文件夹」视图中的单个目录或媒体作品条目。 */
+export interface FolderEntry {
+  id: string;
+  name: string;
+  /** folder | item */
+  kind: string;
+  /** 子文件夹内包含的子项数（若已知） */
+  itemCount: number;
+  /** 文件夹封面或作品海报 */
+  posterUrl: string;
+  item?: MediaItem;
+}
+
 /** ForceScrapeOptions 控制本地媒体库/单部作品强制重新刮削的细粒度覆盖行为。 */
 export interface ForceScrapeOptions {
   /** 忽略增量跳过，强制向 TMDB 重拉元数据 */
@@ -948,6 +968,11 @@ export interface Window {}
 export const App = {
   /** BrowseRemoteDirs 统一浏览 WebDAV / OpenList / SMB / NFS 在指定远程路径下的子目录列表（供前端远程目录浏览器使用）。 */
   browseRemoteDirs: bind<[MediaSource, string], RemoteDirEntry[]>("App.BrowseRemoteDirs", (src: MediaSource, dirPath: string) => [src, dirPath]),
+  /**
+   * BrowseShelfFolder 按文件夹层级浏览指定二级媒体库（支持 Emby / Jellyfin / Plex / 本地 / 网盘全播放源）。
+   * folderID 为空时返回该媒体库根目录内容；非空时进入对应子目录。
+   */
+  browseShelfFolder: bind<[string, string, string], FolderBrowseResult>("App.BrowseShelfFolder", (sourceID: string, shelfID: string, folderID: string) => [sourceID, shelfID, folderID]),
   /** CancelAppUpdate 取消正在进行的应用更新下载。 */
   cancelAppUpdate: bind<[], void>("App.CancelAppUpdate", () => []),
   /** CancelLocalScan 手动中止指定播放源正在执行的扫描或刮削任务（已刮削结果仍会安全保存）。 */
@@ -1050,6 +1075,8 @@ export const App = {
   installAppUpdate: bind<[], void>("App.InstallAppUpdate", () => []),
   /** ListAnimeSchedule 返回首页「今日更新 / 追番时间表」（聚合 ANI-RSS 在追番剧按周一至周日分组）。 */
   listAnimeSchedule: bind<[string], ScheduleDay[]>("App.ListAnimeSchedule", (sourceID: string) => [sourceID]),
+  /** ListCollectionItems 返回指定合集内的全部作品列表。 */
+  listCollectionItems: bind<[string, string, string], MediaItem[]>("App.ListCollectionItems", (sourceID: string, shelfID: string, collectionID: string) => [sourceID, shelfID, collectionID]),
   /** ListContinueWatching 返回首页继续观看列表（Emby/Jellyfin/Plex 纯走服务端，本地/ANI-RSS 走本地存储）。 */
   listContinueWatching: bind<[string, number], ContinueWatchingItem[]>("App.ListContinueWatching", (sourceID: string, limit: number) => [sourceID, limit]),
   /** ListHomeShelves 返回首页按媒体库分排展示的横向海报货架（Emby/Jellyfin/Plex 真实媒体库 + 本地源按添加的目录拆分媒体库）。 */
@@ -1058,6 +1085,8 @@ export const App = {
   listItems: bind<[string], MediaItem[]>("App.ListItems", (sourceID: string) => [sourceID]),
   /** ListScanProgresses 返回所有正在进行或最近结束的扫描/刮削进度快照（按更新时间倒序）。 */
   listScanProgresses: bind<[], ScanProgress[]>("App.ListScanProgresses", () => []),
+  /** ListShelfCollections 返回指定二级媒体库下的真实合集列表（Emby/Jellyfin BoxSet、Plex Collections、本地按 TMDB 合集聚合）。 */
+  listShelfCollections: bind<[string, string], FolderEntry[]>("App.ListShelfCollections", (sourceID: string, shelfID: string) => [sourceID, shelfID]),
   /** ListShelfItems 按具体媒体库（shelfID）拉取该库全部作品。 */
   listShelfItems: bind<[string, string], MediaItem[]>("App.ListShelfItems", (sourceID: string, shelfID: string) => [sourceID, shelfID]),
   /** ListSources 返回全部播放源并附加当前扫描状态；远端作品计数采用锁外异步刷新与失败负缓存，避免阻塞启动与扫描进度锁。 */

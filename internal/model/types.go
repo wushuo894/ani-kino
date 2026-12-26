@@ -237,6 +237,23 @@ type EmbyEpisodeGroupInfo struct {
 	Groups         []TMDBEpisodeGroup `json:"groups"`         // 可选 TMDB 剧集组列表（配置了本地 TMDB Key 时自动拉取）
 }
 
+// FolderEntry 表示二级媒体库「文件夹」视图中的单个目录或媒体作品条目。
+type FolderEntry struct {
+	ID        string     `json:"id"`
+	Name      string     `json:"name"`
+	Kind      string     `json:"kind"`      // folder | item
+	ItemCount int        `json:"itemCount"` // 子文件夹内包含的子项数（若已知）
+	PosterURL string     `json:"posterUrl"` // 文件夹封面或作品海报
+	Item      *MediaItem `json:"item,omitempty"`
+}
+
+// FolderBrowseResult 表示二级媒体库「文件夹」视图单层目录的浏览结果。
+type FolderBrowseResult struct {
+	FolderID string        `json:"folderId"`
+	Title    string        `json:"title"`
+	Entries  []FolderEntry `json:"entries"`
+}
+
 // WatchHistoryItem 观看历史记录（含轻量化作品与单集快照，支持跨本地与远端源的独立本机历史展示）。
 type WatchHistoryItem struct {
 	ID           string  `json:"id"`

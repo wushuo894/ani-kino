@@ -651,6 +651,136 @@ func (c *Client) ListShelfItems(ctx context.Context, src model.MediaSource, pare
 	return out, nil
 }
 
+// ListFolderEntries 按 Emby / Jellyfin 真实文件夹层级（Recursive=false）返回指定 ParentId 下的直接子文件夹与作品。
+func (c *Client) ListFolderEntries(ctx context.Context, src model.MediaSource, parentID string) (model.FolderBrowseResult, error) {
+	out := model.FolderBrowseResult{
+		FolderID: parentID,
+		Entries:  []model.FolderEntry{},
+	}
+	if err := c.ensureReady(ctx, &src); err != nil {
+		return out, err
+	}
+	httpClient := BuildHTTPClient(src)
+	reqPath := fmt.Sprintf(
+		"/Users/%s/Items?ParentId=%s&Recursive=false&Fields=Overview,Genres,ProductionYear,PremiereDate,RunTimeTicks,CommunityRating,CriticRating,OfficialRating,DateCreated,DateLastMediaAdded,OriginalTitle,RecursiveItemCount,ChildCount,UserData&SortBy=IsFolder,SortName&SortOrder=Ascending&Limit=500",
+		url.PathEscape(src.UserID), url.QueryEscape(parentID),
+	)
+	var resp struct {
+		Items []struct {
+			embyItem
+			IsFolder   bool `json:"IsFolder"`
+			ChildCount int  `json:"ChildCount"`
+		} `json:"Items"`
+	}
+	if err := c.getJSON(ctx, httpClient, src, reqPath, &resp); err != nil {
+		return out, err
+	}
+
+	token := url.QueryEscape(effectiveToken(src))
+	folders := make([]model.FolderEntry, 0)
+	items := make([]model.FolderEntry, 0)
+
+	for _, raw := range resp.Items {
+		t := strings.TrimSpace(raw.Type)
+		// 电影与剧集直接展示为可点击进详情页的海报卡片，普通目录/合集/媒体库节点则作为子文件夹可继续下钻
+		isPlayableItem := strings.EqualFold(t, "Movie") || strings.EqualFold(t, "Series") || strings.EqualFold(t, "Video") || strings.EqualFold(t, "Episode")
+		if raw.IsFolder && !isPlayableItem {
+			posterURL := ""
+			if tag := raw.ImageTags["Primary"]; tag != "" {
+				posterURL = c.wrapImage(src, fmt.Sprintf("%s/Items/%s/Images/Primary?maxWidth=420&quality=90&tag=%s&api_key=%s",
+					src.URL, url.PathEscape(raw.ID), url.QueryEscape(tag), token))
+			}
+			cnt := raw.ChildCount
+			if cnt <= 0 {
+				cnt = raw.RecursiveItemCount
+			}
+			folders = append(folders, model.FolderEntry{
+				ID:        raw.ID,
+				Name:      strings.TrimSpace(raw.Name),
+				Kind:      "folder",
+				ItemCount: cnt,
+				PosterURL: posterURL,
+			})
+			continue
+		}
+		if !isPlayableItem {
+			continue
+		}
+		mi := c.convertMediaItem(src, raw.embyItem)
+		miCopy := mi
+		items = append(items, model.FolderEntry{
+			ID:        mi.ID,
+			Name:      mi.Title,
+			Kind:      "item",
+			PosterURL: mi.PosterURL,
+			Item:      &miCopy,
+		})
+	}
+
+	out.Entries = append(out.Entries, folders...)
+	out.Entries = append(out.Entries, items...)
+	return out, nil
+}
+
+// ListCollections 查询 Emby / Jellyfin 服务端真实的合集（BoxSet）列表；
+// 优先按当前媒体库 ParentId 查询，若服务端将合集统一挂载在虚拟 Collections 库导致当前库返回为空，则自动回落查询全服合集。
+func (c *Client) ListCollections(ctx context.Context, src model.MediaSource, parentID string) ([]model.FolderEntry, error) {
+	if err := c.ensureReady(ctx, &src); err != nil {
+		return nil, err
+	}
+	httpClient := BuildHTTPClient(src)
+	queryBoxSets := func(pid string) ([]model.FolderEntry, error) {
+		pPart := ""
+		if strings.TrimSpace(pid) != "" {
+			pPart = "ParentId=" + url.QueryEscape(pid) + "&"
+		}
+		reqPath := fmt.Sprintf(
+			"/Users/%s/Items?%sIncludeItemTypes=BoxSet&Recursive=true&Fields=ChildCount,RecursiveItemCount&SortBy=SortName&SortOrder=Ascending&Limit=500",
+			url.PathEscape(src.UserID), pPart,
+		)
+		var resp struct {
+			Items []struct {
+				ID                 string            `json:"Id"`
+				Name               string            `json:"Name"`
+				ChildCount         int               `json:"ChildCount"`
+				RecursiveItemCount int               `json:"RecursiveItemCount"`
+				ImageTags          map[string]string `json:"ImageTags"`
+			} `json:"Items"`
+		}
+		if err := c.getJSON(ctx, httpClient, src, reqPath, &resp); err != nil {
+			return nil, err
+		}
+		token := url.QueryEscape(effectiveToken(src))
+		out := make([]model.FolderEntry, 0, len(resp.Items))
+		for _, it := range resp.Items {
+			poster := ""
+			if tag := it.ImageTags["Primary"]; tag != "" {
+				poster = c.wrapImage(src, fmt.Sprintf("%s/Items/%s/Images/Primary?maxWidth=420&quality=90&tag=%s&api_key=%s",
+					src.URL, url.PathEscape(it.ID), url.QueryEscape(tag), token))
+			}
+			cnt := it.ChildCount
+			if cnt <= 0 {
+				cnt = it.RecursiveItemCount
+			}
+			out = append(out, model.FolderEntry{
+				ID:        it.ID,
+				Name:      strings.TrimSpace(it.Name),
+				Kind:      "collection",
+				ItemCount: cnt,
+				PosterURL: poster,
+			})
+		}
+		return out, nil
+	}
+
+	if strings.TrimSpace(parentID) != "" {
+		if scoped, err := queryBoxSets(parentID); err == nil && len(scoped) > 0 {
+			return scoped, nil
+		}
+	}
+	return queryBoxSets("")
+}
+
 // GetItemLibraryID 查询指定作品所属的顶层媒体库（CollectionFolder）ID，用于按媒体库控制弹幕等策略。
 func (c *Client) GetItemLibraryID(ctx context.Context, src model.MediaSource, itemID string) (string, error) {
 	if itemID == "" {

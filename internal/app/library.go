@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -469,6 +470,304 @@ func (a *App) ListShelfItems(sourceID, shelfID string) ([]model.MediaItem, error
 		}
 	}
 	return a.ListItems(sourceID)
+}
+
+// BrowseShelfFolder 按文件夹层级浏览指定二级媒体库（支持 Emby / Jellyfin / Plex / 本地 / 网盘全播放源）。
+// folderID 为空时返回该媒体库根目录内容；非空时进入对应子目录。
+func (a *App) BrowseShelfFolder(sourceID, shelfID, folderID string) (model.FolderBrowseResult, error) {
+	sid := strings.TrimSpace(sourceID)
+	shID := strings.TrimSpace(shelfID)
+	fID := strings.TrimSpace(folderID)
+
+	// 1. 本地 / 远程盘（WebDAV / OpenList / SMB / NFS）按已索引作品的 DirPath 构造目录树
+	if strings.HasPrefix(shID, "local-dir:") || strings.HasPrefix(shID, "local-movies-") || strings.HasPrefix(shID, "local-series-") {
+		return a.browseLocalShelfFolder(sid, shID, fID)
+	}
+
+	if sid == "" {
+		return model.FolderBrowseResult{FolderID: fID, Entries: []model.FolderEntry{}}, nil
+	}
+	src, err := a.store.GetSource(sid)
+	if err != nil || src == nil {
+		return model.FolderBrowseResult{FolderID: fID, Entries: []model.FolderEntry{}}, err
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	switch src.Type {
+	case model.SourceEmby, model.SourceJellyfin:
+		targetID := fID
+		if targetID == "" {
+			targetID = shID
+		}
+		return a.emby.ListFolderEntries(ctx, *src, targetID)
+	case model.SourcePlex:
+		return a.plex.ListFolderEntries(ctx, *src, shID, fID)
+	default:
+		// 其余不支持多级文件夹的源（如 ANI-RSS），退化为根目录平铺作品
+		list, err := a.ListShelfItems(sid, shID)
+		if err != nil {
+			return model.FolderBrowseResult{FolderID: fID, Entries: []model.FolderEntry{}}, err
+		}
+		entries := make([]model.FolderEntry, 0, len(list))
+		for i := range list {
+			mi := list[i]
+			entries = append(entries, model.FolderEntry{
+				ID:        mi.ID,
+				Name:      mi.Title,
+				Kind:      "item",
+				PosterURL: mi.PosterURL,
+				Item:      &mi,
+			})
+		}
+		return model.FolderBrowseResult{FolderID: fID, Entries: entries}, nil
+	}
+}
+
+func (a *App) browseLocalShelfFolder(sourceID, shelfID, relFolder string) (model.FolderBrowseResult, error) {
+	out := model.FolderBrowseResult{
+		FolderID: relFolder,
+		Entries:  []model.FolderEntry{},
+	}
+
+	resolvedSID := sourceID
+	rootPrefix := ""
+	if strings.HasPrefix(shelfID, "local-dir:") {
+		parts := strings.SplitN(shelfID, ":", 3)
+		if len(parts) == 3 {
+			resolvedSID = parts[1]
+			if src, err := a.store.GetSource(resolvedSID); err == nil && src != nil {
+				if idx, convErr := strconv.Atoi(parts[2]); convErr == nil && idx >= 0 && idx < len(src.LocalPaths) {
+					rootPrefix = strings.TrimRight(filepath.ToSlash(filepath.Clean(src.LocalPaths[idx])), "/")
+				}
+			}
+		}
+	}
+
+	items, err := a.ListShelfItems(resolvedSID, shelfID)
+	if err != nil {
+		return out, err
+	}
+
+	curRel := strings.Trim(filepath.ToSlash(strings.TrimSpace(relFolder)), "/")
+	if curRel != "" {
+		segs := strings.Split(curRel, "/")
+		out.Title = segs[len(segs)-1]
+	}
+
+	type folderAgg struct {
+		id     string
+		name   string
+		count  int
+		poster string
+	}
+	folderMap := make(map[string]*folderAgg)
+	directItems := make([]model.FolderEntry, 0)
+
+	for i := range items {
+		mi := items[i]
+		dirNorm := strings.TrimRight(filepath.ToSlash(filepath.Clean(mi.DirPath)), "/")
+		rel := dirNorm
+		if rootPrefix != "" {
+			if dirNorm == rootPrefix {
+				rel = ""
+			} else if strings.HasPrefix(dirNorm, rootPrefix+"/") {
+				rel = strings.TrimPrefix(dirNorm, rootPrefix+"/")
+			}
+		}
+		rel = strings.Trim(rel, "/")
+
+		// 过滤掉不在当前浏览路径下的作品
+		var sub string
+		if curRel == "" {
+			sub = rel
+		} else if rel == curRel {
+			sub = ""
+		} else if strings.HasPrefix(rel, curRel+"/") {
+			sub = strings.TrimPrefix(rel, curRel+"/")
+		} else {
+			continue
+		}
+
+		if sub == "" || !strings.Contains(sub, "/") {
+			// 位于当前目录或其直接作品目录的作品，直接以海报卡片呈现（无需再为单部作品多点一层目录）
+			miCopy := mi
+			directItems = append(directItems, model.FolderEntry{
+				ID:        mi.ID,
+				Name:      mi.Title,
+				Kind:      "item",
+				PosterURL: mi.PosterURL,
+				Item:      &miCopy,
+			})
+			continue
+		}
+
+		// 存在更深一层目录结构，提取首段作为当前层的子文件夹
+		seg := strings.SplitN(sub, "/", 2)[0]
+		nextID := seg
+		if curRel != "" {
+			nextID = curRel + "/" + seg
+		}
+		agg := folderMap[nextID]
+		if agg == nil {
+			agg = &folderAgg{id: nextID, name: seg}
+			folderMap[nextID] = agg
+		}
+		agg.count++
+		if agg.poster == "" && mi.PosterURL != "" {
+			agg.poster = mi.PosterURL
+		}
+	}
+
+	folders := make([]model.FolderEntry, 0, len(folderMap))
+	for _, f := range folderMap {
+		folders = append(folders, model.FolderEntry{
+			ID:        f.id,
+			Name:      f.name,
+			Kind:      "folder",
+			ItemCount: f.count,
+			PosterURL: f.poster,
+		})
+	}
+	sort.Slice(folders, func(i, j int) bool {
+		return strings.ToLower(folders[i].Name) < strings.ToLower(folders[j].Name)
+	})
+	sort.Slice(directItems, func(i, j int) bool {
+		return strings.ToLower(directItems[i].Name) < strings.ToLower(directItems[j].Name)
+	})
+
+	out.Entries = append(out.Entries, folders...)
+	out.Entries = append(out.Entries, directItems...)
+	return out, nil
+}
+
+// ListShelfCollections 返回指定二级媒体库下的真实合集列表（Emby/Jellyfin BoxSet、Plex Collections、本地按 TMDB 合集聚合）。
+func (a *App) ListShelfCollections(sourceID, shelfID string) ([]model.FolderEntry, error) {
+	sid := strings.TrimSpace(sourceID)
+	shID := strings.TrimSpace(shelfID)
+
+	if strings.HasPrefix(shID, "local-dir:") || strings.HasPrefix(shID, "local-movies-") || strings.HasPrefix(shID, "local-series-") {
+		resolvedSID := sid
+		if strings.HasPrefix(shID, "local-dir:") {
+			parts := strings.SplitN(shID, ":", 3)
+			if len(parts) == 3 {
+				resolvedSID = parts[1]
+			}
+		}
+		items, err := a.ListShelfItems(resolvedSID, shID)
+		if err != nil {
+			return nil, err
+		}
+		type colAgg struct {
+			name   string
+			count  int
+			poster string
+		}
+		aggMap := make(map[string]*colAgg)
+		for i := range items {
+			name := strings.TrimSpace(items[i].Collection)
+			if name == "" {
+				continue
+			}
+			cur := aggMap[name]
+			if cur == nil {
+				cur = &colAgg{name: name}
+				aggMap[name] = cur
+			}
+			cur.count++
+			if cur.poster == "" && items[i].PosterURL != "" {
+				cur.poster = items[i].PosterURL
+			}
+		}
+		out := make([]model.FolderEntry, 0, len(aggMap))
+		for _, c := range aggMap {
+			out = append(out, model.FolderEntry{
+				ID:        "local-col:" + c.name,
+				Name:      c.name,
+				Kind:      "collection",
+				ItemCount: c.count,
+				PosterURL: c.poster,
+			})
+		}
+		sort.Slice(out, func(i, j int) bool {
+			if out[i].ItemCount != out[j].ItemCount {
+				return out[i].ItemCount > out[j].ItemCount
+			}
+			return strings.ToLower(out[i].Name) < strings.ToLower(out[j].Name)
+		})
+		return out, nil
+	}
+
+	if sid == "" {
+		return []model.FolderEntry{}, nil
+	}
+	src, err := a.store.GetSource(sid)
+	if err != nil || src == nil {
+		return []model.FolderEntry{}, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	switch src.Type {
+	case model.SourceEmby, model.SourceJellyfin:
+		return a.emby.ListCollections(ctx, *src, shID)
+	case model.SourcePlex:
+		return a.plex.ListCollections(ctx, *src, shID)
+	default:
+		return []model.FolderEntry{}, nil
+	}
+}
+
+// ListCollectionItems 返回指定合集内的全部作品列表。
+func (a *App) ListCollectionItems(sourceID, shelfID, collectionID string) ([]model.MediaItem, error) {
+	sid := strings.TrimSpace(sourceID)
+	shID := strings.TrimSpace(shelfID)
+	cid := strings.TrimSpace(collectionID)
+	if cid == "" {
+		return []model.MediaItem{}, nil
+	}
+
+	if strings.HasPrefix(cid, "local-col:") {
+		wantName := strings.TrimPrefix(cid, "local-col:")
+		resolvedSID := sid
+		if strings.HasPrefix(shID, "local-dir:") {
+			parts := strings.SplitN(shID, ":", 3)
+			if len(parts) == 3 {
+				resolvedSID = parts[1]
+			}
+		}
+		items, err := a.ListShelfItems(resolvedSID, shID)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]model.MediaItem, 0)
+		for i := range items {
+			if strings.TrimSpace(items[i].Collection) == wantName {
+				out = append(out, items[i])
+			}
+		}
+		return out, nil
+	}
+
+	if sid == "" {
+		return []model.MediaItem{}, nil
+	}
+	src, err := a.store.GetSource(sid)
+	if err != nil || src == nil {
+		return []model.MediaItem{}, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	switch src.Type {
+	case model.SourceEmby, model.SourceJellyfin:
+		return a.emby.ListShelfItems(ctx, *src, cid)
+	case model.SourcePlex:
+		return a.plex.ListCollectionItems(ctx, *src, cid)
+	default:
+		return []model.MediaItem{}, nil
+	}
 }
 
 const (

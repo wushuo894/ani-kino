@@ -1,0 +1,518 @@
+<script setup lang="ts">
+import { computed, ref, watch } from 'vue'
+import { NIcon } from 'naive-ui'
+import {
+  ArrowBackOutline,
+  ChevronForwardOutline,
+  FolderOpenOutline,
+  FolderOutline,
+  RefreshOutline,
+} from '@vicons/ionicons5'
+import { App, type FolderEntry, type MediaItem } from '../../mygo'
+import PosterCard from '../common/PosterCard.vue'
+
+interface CrumbNode {
+  id: string
+  name: string
+}
+
+const props = defineProps<{
+  sourceId: string
+  shelfId: string
+  shelfTitle: string
+  keyword?: string
+  gridDensityClass?: Record<string, boolean> | string
+  showPosterBadges?: boolean
+  showRatingBadge?: boolean
+  showOriginalTitle?: boolean
+}>()
+
+const emit = defineEmits<{
+  'open-detail': [sourceId: string, itemId: string]
+  'item-contextmenu': [ev: MouseEvent, item: MediaItem]
+}>()
+
+const stack = ref<CrumbNode[]>([{ id: '', name: props.shelfTitle || '根目录' }])
+const entries = ref<FolderEntry[]>([])
+const loading = ref(false)
+const loadErr = ref('')
+const folderCache = new Map<string, FolderEntry[]>()
+let fetchSeq = 0
+
+const currentCrumb = computed(() => stack.value[stack.value.length - 1] || { id: '', name: '根目录' })
+const canGoUp = computed(() => stack.value.length > 1)
+
+function cacheKey(folderId: string): string {
+  return `${props.sourceId}::${props.shelfId}::${folderId}`
+}
+
+async function loadFolder(folderId: string, forceRefresh = false) {
+  const key = cacheKey(folderId)
+  if (!forceRefresh && folderCache.has(key)) {
+    entries.value = folderCache.get(key) || []
+    loadErr.value = ''
+    return
+  }
+  const seq = ++fetchSeq
+  loading.value = true
+  loadErr.value = ''
+  try {
+    const res = await App.browseShelfFolder(props.sourceId, props.shelfId, folderId)
+    if (seq !== fetchSeq) return
+    const list = res?.entries || []
+    folderCache.set(key, list)
+    entries.value = list
+  } catch (err: any) {
+    if (seq !== fetchSeq) return
+    loadErr.value = err?.message || '读取文件夹内容失败'
+    entries.value = []
+  } finally {
+    if (seq === fetchSeq) {
+      loading.value = false
+    }
+  }
+}
+
+watch(
+  () => [props.sourceId, props.shelfId, props.shelfTitle] as const,
+  ([, , title]) => {
+    folderCache.clear()
+    stack.value = [{ id: '', name: title || '根目录' }]
+    void loadFolder('', false)
+  },
+  { immediate: true },
+)
+
+function enterFolder(entry: FolderEntry) {
+  if (entry.kind !== 'folder') return
+  stack.value = [...stack.value, { id: entry.id, name: entry.name }]
+  void loadFolder(entry.id, false)
+}
+
+function jumpToCrumb(idx: number) {
+  if (idx < 0 || idx >= stack.value.length) return
+  if (idx === stack.value.length - 1) return
+  stack.value = stack.value.slice(0, idx + 1)
+  void loadFolder(stack.value[idx].id, false)
+}
+
+function goUp() {
+  if (!canGoUp.value) return
+  jumpToCrumb(stack.value.length - 2)
+}
+
+function refreshCurrent() {
+  void loadFolder(currentCrumb.value.id, true)
+}
+
+const filteredEntries = computed(() => {
+  const kw = (props.keyword || '').trim().toLowerCase()
+  if (!kw) return entries.value
+  return entries.value.filter((e) => {
+    if (e.name.toLowerCase().includes(kw)) return true
+    if (e.item?.originalTitle?.toLowerCase().includes(kw)) return true
+    return false
+  })
+})
+
+const folderList = computed(() => filteredEntries.value.filter((e) => e.kind === 'folder'))
+const itemList = computed(() =>
+  filteredEntries.value
+    .filter((e): e is FolderEntry & { item: MediaItem } => e.kind === 'item' && Boolean(e.item))
+    .map((e) => e.item),
+)
+</script>
+
+<template>
+  <section class="folder-browser">
+    <!-- 顶部面包屑导航栏 -->
+    <div class="fb-bar">
+      <div class="fb-nav">
+        <button
+          type="button"
+          class="fb-up-btn"
+          :disabled="!canGoUp"
+          title="返回上一级文件夹"
+          @click="goUp"
+        >
+          <NIcon :size="15"><ArrowBackOutline /></NIcon>
+          <span>上一级</span>
+        </button>
+
+        <nav class="fb-crumbs" aria-label="当前文件夹路径">
+          <template v-for="(c, idx) in stack" :key="`${idx}-${c.id}`">
+            <NIcon v-if="idx > 0" :size="12" class="fb-sep"><ChevronForwardOutline /></NIcon>
+            <button
+              type="button"
+              class="fb-crumb"
+              :class="{ current: idx === stack.length - 1 }"
+              @click="jumpToCrumb(idx)"
+            >
+              <NIcon v-if="idx === 0" :size="13"><FolderOpenOutline /></NIcon>
+              <span>{{ c.name }}</span>
+            </button>
+          </template>
+        </nav>
+      </div>
+
+      <div class="fb-right">
+        <span class="fb-count">
+          <template v-if="folderList.length > 0">{{ folderList.length }} 个文件夹</template>
+          <template v-if="folderList.length > 0 && itemList.length > 0"> · </template>
+          <template v-if="itemList.length > 0">{{ itemList.length }} 部作品</template>
+          <template v-if="!loading && folderList.length === 0 && itemList.length === 0">空文件夹</template>
+        </span>
+        <button
+          type="button"
+          class="fb-refresh-btn"
+          :disabled="loading"
+          title="刷新当前文件夹"
+          @click="refreshCurrent"
+        >
+          <NIcon :size="14" :class="{ 'spin-icon': loading }"><RefreshOutline /></NIcon>
+        </button>
+      </div>
+    </div>
+
+    <div v-if="loading && entries.length === 0" class="fb-state">正在读取文件夹内容...</div>
+    <div v-else-if="loadErr" class="fb-state err">{{ loadErr }}</div>
+    <div v-else-if="folderList.length === 0 && itemList.length === 0" class="fb-state">
+      当前目录下暂无子文件夹或可播放作品
+    </div>
+
+    <template v-else>
+      <!-- 子文件夹网格 -->
+      <div v-if="folderList.length > 0" class="fb-block">
+        <div v-if="itemList.length > 0" class="fb-block-head">
+          <span>子文件夹</span>
+          <em>{{ folderList.length }}</em>
+        </div>
+        <div class="folder-grid">
+          <button
+            v-for="f in folderList"
+            :key="f.id"
+            type="button"
+            class="folder-card"
+            @click="enterFolder(f)"
+          >
+            <div class="folder-thumb">
+              <img v-if="f.posterUrl" :src="f.posterUrl" :alt="f.name" loading="lazy" />
+              <div v-else class="folder-icon-wrap">
+                <NIcon :size="26"><FolderOutline /></NIcon>
+              </div>
+              <span v-if="f.itemCount > 0" class="folder-cnt-pill">{{ f.itemCount }}</span>
+            </div>
+            <div class="folder-info">
+              <span class="folder-name" :title="f.name">{{ f.name }}</span>
+              <span class="folder-sub">
+                {{ f.itemCount > 0 ? `${f.itemCount} 个项目` : '文件夹' }}
+              </span>
+            </div>
+          </button>
+        </div>
+      </div>
+
+      <!-- 当前目录下的作品海报墙 -->
+      <div v-if="itemList.length > 0" class="fb-block">
+        <div v-if="folderList.length > 0" class="fb-block-head">
+          <span>作品</span>
+          <em>{{ itemList.length }}</em>
+        </div>
+        <div class="poster-grid" :class="gridDensityClass">
+          <PosterCard
+            v-for="item in itemList"
+            :key="item.id"
+            :item="item"
+            variant="grid"
+            :show-poster-badges="showPosterBadges"
+            :show-rating-badge="showRatingBadge"
+            :show-original-title="showOriginalTitle"
+            @select="(it) => emit('open-detail', it.sourceId, it.id)"
+            @contextmenu="(e, it) => emit('item-contextmenu', e, it)"
+          />
+        </div>
+      </div>
+    </template>
+  </section>
+</template>
+
+<style scoped>
+.folder-browser {
+  padding: 80px 36px 56px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.fb-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  border-radius: 13px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+}
+
+.fb-nav {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+
+.fb-up-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-nav-hover);
+  color: var(--ink-primary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: border-color 0.14s ease, color 0.14s ease;
+}
+
+.fb-up-btn:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.fb-up-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.fb-crumbs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.fb-sep {
+  color: var(--ink-muted);
+  opacity: 0.6;
+  flex-shrink: 0;
+}
+
+.fb-crumb {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: none;
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: 12.5px;
+  padding: 4px 7px;
+  border-radius: 7px;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.fb-crumb:hover:not(.current) {
+  background: var(--bg-nav-hover);
+  color: var(--ink-primary);
+}
+
+.fb-crumb.current {
+  color: var(--ink-primary);
+  font-weight: 600;
+  cursor: default;
+}
+
+.fb-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.fb-count {
+  font-size: 12px;
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.fb-refresh-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-nav-hover);
+  color: var(--ink-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.fb-refresh-btn:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.spin-icon {
+  animation: fb-spin 0.9s linear infinite;
+}
+
+@keyframes fb-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.fb-state {
+  padding: 52px 20px;
+  text-align: center;
+  border-radius: 14px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  font-size: 13px;
+  color: var(--ink-muted);
+}
+
+.fb-state.err {
+  color: #f87171;
+}
+
+.fb-block {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.fb-block-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.fb-block-head em {
+  font-style: normal;
+  font-size: 11px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+
+.folder-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 12px;
+}
+
+.folder-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 13px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  text-align: left;
+  cursor: pointer;
+  transition: transform 0.16s ease, border-color 0.16s ease, background 0.16s ease;
+}
+
+.folder-card:hover {
+  transform: translateY(-2px);
+  border-color: var(--accent);
+  background: var(--bg-nav-hover);
+}
+
+.folder-thumb {
+  position: relative;
+  width: 54px;
+  height: 54px;
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--accent-soft);
+  color: var(--accent);
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.folder-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.folder-icon-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+}
+
+.folder-cnt-pill {
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  padding: 0 5px;
+  height: 16px;
+  line-height: 16px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.78);
+  color: #f8fafc;
+  font-size: 10px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.folder-info {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.folder-name {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.folder-sub {
+  font-size: 11.5px;
+  color: var(--ink-muted);
+}
+
+.poster-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(156px, 1fr));
+  gap: 18px 16px;
+}
+
+.poster-grid.density-compact {
+  grid-template-columns: repeat(auto-fill, minmax(134px, 1fr));
+  gap: 14px 12px;
+}
+
+.poster-grid.density-large {
+  grid-template-columns: repeat(auto-fill, minmax(186px, 1fr));
+  gap: 22px 18px;
+}
+</style>

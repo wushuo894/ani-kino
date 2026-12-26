@@ -18,7 +18,7 @@ import SourceSwitcherCapsule from './SourceSwitcherCapsule.vue'
 import WinControlsCapsule from './WinControlsCapsule.vue'
 
 export type NavTab = 'home' | 'library' | 'favorites' | 'history' | 'sources' | 'settings'
-export type ShelfSubTab = 'all' | 'continue' | 'favorites' | 'genres' | 'collections'
+export type ShelfSubTab = 'all' | 'continue' | 'favorites' | 'genres' | 'collections' | 'folders'
 
 const props = defineProps<{
   immersiveWindow: boolean
@@ -67,6 +67,7 @@ const shelfSubTabs: { id: ShelfSubTab; label: string }[] = [
   { id: 'favorites', label: '收藏' },
   { id: 'genres', label: '类型' },
   { id: 'collections', label: '合集' },
+  { id: 'folders', label: '文件夹' },
 ]
 
 const inShelfView = computed(() => !props.inSettings && !props.inDetail && !!props.shelfTitle)
