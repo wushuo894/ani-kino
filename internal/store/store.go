@@ -155,6 +155,8 @@ func (s *Store) migrate() error {
 			metadata_locked INTEGER DEFAULT 0,
 			fingerprint TEXT DEFAULT '',
 			last_scraped_at INTEGER DEFAULT 0,
+			backdrop_paths_json TEXT DEFAULT '[]',
+			episode_group_id TEXT DEFAULT '',
 			FOREIGN KEY (source_id) REFERENCES media_sources(id) ON DELETE CASCADE
 		);`,
 		`CREATE INDEX IF NOT EXISTS idx_local_items_source ON local_items(source_id);`,
@@ -207,85 +209,10 @@ func (s *Store) migrate() error {
 
 	for _, stmt := range stmts {
 		if _, err := s.db.Exec(stmt); err != nil {
-			return fmt.Errorf("数据库迁移失败：%w", err)
+			return fmt.Errorf("数据库初始化失败：%w", err)
 		}
 	}
-	// 增量补齐老数据库可能缺失的新字段（列已存在时忽略错误）
-	alters := []string{
-		`ALTER TABLE local_items ADD COLUMN collection_name TEXT DEFAULT ''`,
-		`ALTER TABLE local_items ADD COLUMN actors_json TEXT DEFAULT '[]'`,
-		`ALTER TABLE local_items ADD COLUMN tmdb_id INTEGER DEFAULT 0`,
-		`ALTER TABLE local_items ADD COLUMN scrape_status TEXT DEFAULT ''`,
-		`ALTER TABLE local_items ADD COLUMN metadata_locked INTEGER DEFAULT 0`,
-		`ALTER TABLE local_items ADD COLUMN fingerprint TEXT DEFAULT ''`,
-		`ALTER TABLE local_items ADD COLUMN last_scraped_at INTEGER DEFAULT 0`,
-		`ALTER TABLE local_items ADD COLUMN backdrop_paths_json TEXT DEFAULT '[]'`,
-		`ALTER TABLE local_items ADD COLUMN episode_group_id TEXT DEFAULT ''`,
-		`ALTER TABLE local_episodes ADD COLUMN version_label TEXT DEFAULT ''`,
-		`ALTER TABLE local_episodes ADD COLUMN danmaku_path TEXT DEFAULT ''`,
-		`ALTER TABLE watch_history ADD COLUMN source_type TEXT DEFAULT ''`,
-		`ALTER TABLE watch_history ADD COLUMN media_type TEXT DEFAULT ''`,
-		`ALTER TABLE watch_history ADD COLUMN title TEXT DEFAULT ''`,
-		`ALTER TABLE watch_history ADD COLUMN poster_url TEXT DEFAULT ''`,
-		`ALTER TABLE watch_history ADD COLUMN backdrop_url TEXT DEFAULT ''`,
-		`ALTER TABLE watch_history ADD COLUMN season INTEGER DEFAULT 0`,
-		`ALTER TABLE watch_history ADD COLUMN episode REAL DEFAULT 0`,
-		`ALTER TABLE watch_history ADD COLUMN episode_title TEXT DEFAULT ''`,
-	}
-	for _, alt := range alters {
-		_, _ = s.db.Exec(alt)
-	}
-	// 先补齐历史版本缺失的列，再按列名迁移，避免旧库列顺序不同导致数据错位。
-	if err := s.migrateEpisodePaths(); err != nil {
-		return fmt.Errorf("迁移分集路径约束失败：%w", err)
-	}
-	// 清理旧版本删除播放源后遗留的无效历史，保留仍在使用的源及其快照。
-	if _, err := s.db.Exec(`DELETE FROM watch_history WHERE NOT EXISTS (
-		SELECT 1 FROM media_sources WHERE media_sources.id = watch_history.source_id
-	)`); err != nil {
-		return fmt.Errorf("清理已删除播放源的历史失败：%w", err)
-	}
-	// 将历史误写为 10 位秒级的 updated_at 统一升级为 13 位毫秒级，避免刮削后排序掉队
-	_, _ = s.db.Exec(`UPDATE local_items SET updated_at = updated_at * 1000 WHERE updated_at > 0 AND updated_at < 100000000000`)
 	return nil
-}
-
-// migrateEpisodePaths 仅重建带有全局 file_path 唯一索引的旧表，失败时回滚全部变更。
-func (s *Store) migrateEpisodePaths() error {
-	tx, err := s.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	var legacy bool
-	if err := tx.QueryRow(`SELECT EXISTS (
-		SELECT 1 FROM pragma_index_list('local_episodes') AS idx
-		JOIN pragma_index_info(idx.name) AS col
-		WHERE idx."unique" = 1 GROUP BY idx.name
-		HAVING COUNT(*) = 1 AND MAX(col.name) = 'file_path'
-	)`).Scan(&legacy); err != nil {
-		return err
-	}
-	if !legacy {
-		return nil
-	}
-
-	// SQLite 无法直接删除表内 UNIQUE 约束，保留原始分集 ID、字幕、弹幕和版本信息。
-	const columns = `id, item_id, season, season_title, episode, episode_title, overview,
-		aired, runtime, file_path, file_name, ext_name, file_size, thumb_path,
-		version_label, danmaku_path, subtitles_json, last_modify`
-	for _, stmt := range []string{
-		`ALTER TABLE local_episodes RENAME TO local_episodes_legacy`,
-		createEpisodesSQL,
-		`INSERT INTO local_episodes (` + columns + `) SELECT ` + columns + ` FROM local_episodes_legacy`,
-		`DROP TABLE local_episodes_legacy`,
-		`CREATE INDEX idx_local_episodes_item ON local_episodes(item_id)`,
-	} {
-		if _, err := tx.Exec(stmt); err != nil {
-			return err
-		}
-	}
-	return tx.Commit()
 }
 
 type sourceAuthPayload struct {

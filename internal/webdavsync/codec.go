@@ -351,7 +351,6 @@ func MergeDeviceLocalSettings(local, remote model.AppSettings) model.AppSettings
 	merged.RememberWindowBounds = local.RememberWindowBounds
 	// 保留本机硬件解码与本地路径/缓存专属配置
 	merged.HwdecMode = local.HwdecMode
-	merged.HardwareDecode = local.HardwareDecode
 	merged.CacheMode = local.CacheMode
 	merged.DemuxerCacheMB = local.DemuxerCacheMB
 	merged.ScreenshotDir = local.ScreenshotDir

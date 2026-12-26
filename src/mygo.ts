@@ -70,8 +70,6 @@ export interface AppSettings {
   windowX: number;
   /** 上次窗口 Y 坐标（-1 表示默认居中） */
   windowY: number;
-  /** 兼容旧版字段（已拆分为独立画质开关） */
-  qualityPreset: string;
   /** off | fast | hq */
   anime4kMode: string;
   /** 去色带（修复暗部断层） */
@@ -80,8 +78,6 @@ export interface AppSettings {
   hdrToneMapping: boolean;
   /** 高质量缩放（ewa_lanczossharp） */
   highQualityScale: boolean;
-  /** 兼容旧版布尔字段 */
-  hardwareDecode: boolean;
   /** auto-safe | auto-copy | no */
   hwdecMode: string;
   /** 补帧平滑 / 防抖动（display-resample + oversample） */
@@ -164,10 +160,6 @@ export interface AppSettings {
   danmakuApiTimeoutSec: number;
   /** 多个在线弹幕 API 源（按顺序优先匹配） */
   danmakuApiSources: DanmakuAPISource[];
-  /** 兼容旧版单源地址 */
-  danmakuApiUrl: string;
-  /** 兼容旧版单源密钥 */
-  danmakuApiKey: string;
   /** 弹幕不透明度（20-100） */
   danmakuOpacity: number;
   /** 弹幕字号（24-60） */
@@ -196,8 +188,6 @@ export interface AppSettings {
   screenshotFormat: string;
   /** 截图是否包含字幕与弹幕 */
   screenshotIncludeSub: boolean;
-  /** 内核与着色器下载代理（兼容旧版，全局代理开启时优先走全局代理） */
-  downloadProxy: string;
   /** 启用程序全局代理 */
   proxyEnabled: boolean;
   /** 全局代理地址（支持 http:// / https:// / socks5://） */
@@ -590,7 +580,6 @@ export interface PlayerPlaybackState {
   deband: boolean;
   hdrToneMapping: boolean;
   highQualityScale: boolean;
-  hardwareDecode: boolean;
   hwdecMode: string;
   interpolation: boolean;
   iccProfileAuto: boolean;
@@ -805,8 +794,6 @@ export interface VideoQualityOptions {
   hdrToneMapping: boolean;
   /** 高质量缩放 */
   highQualityScale: boolean;
-  /** 兼容旧字段 */
-  hardwareDecode: boolean;
   /** auto-safe | auto-copy | no */
   hwdecMode: string;
   /** 补帧平滑 */
@@ -928,8 +915,6 @@ export interface Window {}
 export const App = {
   /** BrowseRemoteDirs 统一浏览 WebDAV / OpenList / SMB / NFS 在指定远程路径下的子目录列表（供前端远程目录浏览器使用）。 */
   browseRemoteDirs: bind<[MediaSource, string], RemoteDirEntry[]>("App.BrowseRemoteDirs", (src: MediaSource, dirPath: string) => [src, dirPath]),
-  /** BrowseWebDAVDirs 兼容旧调用，委托给 BrowseRemoteDirs。 */
-  browseWebDAVDirs: bind<[MediaSource, string], RemoteDirEntry[]>("App.BrowseWebDAVDirs", (src: MediaSource, dirPath: string) => [src, dirPath]),
   /** CancelAppUpdate 取消正在进行的应用更新下载。 */
   cancelAppUpdate: bind<[], void>("App.CancelAppUpdate", () => []),
   /** CancelLocalScan 手动中止指定播放源正在执行的扫描或刮削任务（已刮削结果仍会安全保存）。 */
@@ -997,7 +982,7 @@ export const App = {
   getRelatedItems: bind<[string, string], RelatedMedia>("App.GetRelatedItems", (sourceID: string, itemID: string) => [sourceID, itemID]),
   /** GetScanProgress 获取指定播放源的扫描进度。 */
   getScanProgress: bind<[string], ScanProgress>("App.GetScanProgress", (sourceID: string) => [sourceID]),
-  /** GetSettings 获取全局应用与播放器设置（自动将旧版单条弹幕 API 迁移至多源列表）。 */
+  /** GetSettings 获取全局应用与播放器设置。 */
   getSettings: bind<[], AppSettings>("App.GetSettings", () => []),
   /** GetStreamBaseURL 返回当前本地回环流媒体与图片缓存服务根地址，供前端持久化缓存重映射图片端口。 */
   getStreamBaseURL: bind<[], string>("App.GetStreamBaseURL", () => []),
@@ -1098,8 +1083,6 @@ export const App = {
   playerSetAudioTrack: bind<[number], void>("App.PlayerSetAudioTrack", (trackID: number) => [trackID]),
   /** PlayerSetDanmakuOffset 实时调整当前弹幕的时间轴偏移（秒），前端 Canvas 层即时生效。 */
   playerSetDanmakuOffset: bind<[number], void>("App.PlayerSetDanmakuOffset", (offsetSec: number) => [offsetSec]),
-  /** PlayerSetPreset 播放中实时热切换 4 档画质/超分预设（保留兼容）。 */
-  playerSetPreset: bind<[string], void>("App.PlayerSetPreset", (presetID: string) => [presetID]),
   /** PlayerSetSecondarySubtitleTrack 切换双语副字幕轨 ID（<= 0 时关闭副字幕）。 */
   playerSetSecondarySubtitleTrack: bind<[number], void>("App.PlayerSetSecondarySubtitleTrack", (trackID: number) => [trackID]),
   /** PlayerSetSpeed 设置播放倍速。 */

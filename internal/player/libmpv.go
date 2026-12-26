@@ -390,13 +390,12 @@ func (m *Manager) Play(req PlayRequest) error {
 	}
 
 	preset := ResolvePreset(req.PresetID)
-	hwMode := normalizeHwdecMode(req.Settings.HwdecMode, req.Settings.HardwareDecode)
+	hwMode := normalizeHwdecMode(req.Settings.HwdecMode)
 	videoOpts := model.VideoQualityOptions{
 		Anime4KMode:      req.Settings.Anime4KMode,
 		Deband:           req.Settings.Deband,
 		HDRToneMapping:   req.Settings.HDRToneMapping,
 		HighQualityScale: req.Settings.HighQualityScale,
-		HardwareDecode:   hwMode != "no",
 		HwdecMode:        hwMode,
 		Interpolation:    req.Settings.Interpolation,
 		ICCProfileAuto:   req.Settings.ICCProfileAuto,
@@ -637,7 +636,7 @@ func (m *Manager) applyOptions(api *libmpvAPI, ctx uintptr, req PlayRequest, opt
 		// macOS / Linux 同进程单窗口内嵌模式：由 libmpv Render API 直接渲染至主窗口底层 OpenGL 视图
 		setOpt("vo", "libmpv")
 	}
-	setOpt("hwdec", resolveEffectiveHwdec(opts.HwdecMode, opts.HardwareDecode))
+	setOpt("hwdec", resolveEffectiveHwdec(opts.HwdecMode))
 	setOpt("keep-open", "no")
 	setOpt("osc", "no")
 	setOpt("osd-bar", "no")
@@ -1000,7 +999,6 @@ func (m *Manager) GetPlaybackState() model.PlayerPlaybackState {
 		Deband:           m.currentVideoOpts.Deband,
 		HDRToneMapping:   m.currentVideoOpts.HDRToneMapping,
 		HighQualityScale: m.currentVideoOpts.HighQualityScale,
-		HardwareDecode:   m.currentVideoOpts.HardwareDecode,
 		HwdecMode:        m.currentVideoOpts.HwdecMode,
 		Interpolation:    m.currentVideoOpts.Interpolation,
 		ICCProfileAuto:   m.currentVideoOpts.ICCProfileAuto,
@@ -1672,8 +1670,7 @@ func (m *Manager) TakeScreenshot(dirOverride, formatOverride string, includeSub 
 
 // ApplyVideoOptionsLive 播放中实时热切换独立画质、色彩、比例与解码开关。
 func (m *Manager) ApplyVideoOptionsLive(opts model.VideoQualityOptions) error {
-	opts.HwdecMode = normalizeHwdecMode(opts.HwdecMode, opts.HardwareDecode)
-	opts.HardwareDecode = opts.HwdecMode != "no"
+	opts.HwdecMode = normalizeHwdecMode(opts.HwdecMode)
 	opts.AspectMode = normalizeAspectMode(opts.AspectMode)
 	opts.VideoBrightness = clampInt(opts.VideoBrightness, -50, 50)
 	opts.VideoContrast = clampInt(opts.VideoContrast, -50, 50)
@@ -1740,7 +1737,7 @@ func (m *Manager) ApplyVideoOptionsLive(opts model.VideoQualityOptions) error {
 	_ = m.SetProperty("contrast", strconv.Itoa(opts.VideoContrast))
 	_ = m.SetProperty("saturation", strconv.Itoa(opts.VideoSaturation))
 	_ = m.SetProperty("gamma", strconv.Itoa(opts.VideoGamma))
-	_ = m.SetProperty("hwdec", resolveEffectiveHwdec(opts.HwdecMode, opts.HardwareDecode))
+	_ = m.SetProperty("hwdec", resolveEffectiveHwdec(opts.HwdecMode))
 
 	m.mu.Lock()
 	m.currentVideoOpts = opts
@@ -1748,23 +1745,20 @@ func (m *Manager) ApplyVideoOptionsLive(opts model.VideoQualityOptions) error {
 	return nil
 }
 
-func normalizeHwdecMode(mode string, fallbackBool bool) string {
+func normalizeHwdecMode(mode string) string {
 	switch strings.ToLower(strings.TrimSpace(mode)) {
 	case "auto-safe", "auto-copy", "no":
 		return strings.ToLower(strings.TrimSpace(mode))
 	default:
-		if fallbackBool {
-			return "auto-safe"
-		}
-		return "no"
+		return "auto-safe"
 	}
 }
 
 // resolveEffectiveHwdec 返回传递给 libmpv 的实际 hwdec 参数：
 // Linux vo=libmpv（GtkGLArea OpenGL）模式下，NVIDIA 驱动使用 cuda 零拷贝互操作容易出现前后帧乱序跳动，
 // 因此将默认的 auto-safe 自动映射为 auto-copy（依然走 GPU 硬解，规避 CUDA-GL 互操作抖动）。
-func resolveEffectiveHwdec(mode string, fallbackBool bool) string {
-	norm := normalizeHwdecMode(mode, fallbackBool)
+func resolveEffectiveHwdec(mode string) string {
+	norm := normalizeHwdecMode(mode)
 	if runtime.GOOS == "linux" && norm == "auto-safe" {
 		return "auto-copy"
 	}

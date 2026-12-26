@@ -37,7 +37,7 @@ var (
 func Configure(s model.AppSettings) {
 	proxyStr := strings.TrimSpace(s.ProxyURL)
 	enabled := s.ProxyEnabled && proxyStr != ""
-	// 兼容旧版仅填写 DownloadProxy 的用户：未显式启用全局代理时不强行接管全局流量
+	// 全局代理配置变更时刷新运行期代理状态
 	rules := parseNoProxyList(s.ProxyNoProxy)
 
 	mu.Lock()
@@ -117,13 +117,12 @@ func SharedHTTPClient(proxyOverride string, skipTLSVerify bool, timeout time.Dur
 	}
 }
 
-// EffectiveDownloadProxy 返回资源下载（libmpv/着色器/字体）应使用的代理地址：
-// 优先采用全局代理（启用时），其次回退到专用 DownloadProxy。
+// EffectiveDownloadProxy 返回资源下载（libmpv/着色器/字体）应使用的代理地址（仅在启用全局代理时生效）。
 func EffectiveDownloadProxy(s model.AppSettings) string {
 	if s.ProxyEnabled && strings.TrimSpace(s.ProxyURL) != "" {
 		return strings.TrimSpace(s.ProxyURL)
 	}
-	return strings.TrimSpace(s.DownloadProxy)
+	return ""
 }
 
 // DirectSentinel 表示单播放源显式配置的「强制直连」标记，用于绕过全局代理与系统环境变量代理。

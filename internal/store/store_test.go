@@ -294,10 +294,7 @@ func TestDeletedSourceLateProgress(t *testing.T) {
 	if err := st.db.QueryRow("SELECT (SELECT count(*) FROM watch_history)+(SELECT count(*) FROM played_items)").Scan(&count); err != nil || count != 0 {
 		t.Fatalf("删除后存在残留记录 %d, err=%v", count, err)
 	}
-	// 模拟升级前已残留的历史，并确认正常源在重启后保持不变。
-	if _, err := st.db.Exec("INSERT INTO watch_history(id,source_id,item_id,title,updated_at) VALUES('legacy','gone','show','旧记录',1)"); err != nil {
-		t.Fatal(err)
-	}
+	// 确认正常源在重启后保持不变。
 	item.SourceID = "keep"
 	if err := st.UpsertWatchHistory(item); err != nil {
 		t.Fatal(err)
@@ -310,9 +307,6 @@ func TestDeletedSourceLateProgress(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	if err := st.db.QueryRow("SELECT count(*) FROM watch_history WHERE source_id='gone'").Scan(&count); err != nil || count != 0 {
-		t.Fatalf("旧记录未清理 %d, err=%v", count, err)
-	}
 	if err := st.db.QueryRow("SELECT count(*) FROM watch_history h JOIN played_items p ON p.source_id=h.source_id AND p.item_id=h.item_id AND p.episode_id=h.episode_id WHERE h.source_id='keep'").Scan(&count); err != nil || count != 1 {
 		t.Fatalf("有效进度与已看标记异常 %d, err=%v", count, err)
 	}

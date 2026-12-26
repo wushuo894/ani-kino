@@ -265,12 +265,6 @@ func (a *App) BrowseRemoteDirs(src model.MediaSource, dirPath string) ([]model.R
 	return out, nil
 }
 
-// BrowseWebDAVDirs 兼容旧调用，委托给 BrowseRemoteDirs。
-func (a *App) BrowseWebDAVDirs(src model.MediaSource, dirPath string) ([]model.RemoteDirEntry, error) {
-	src.Type = model.SourceWebDAV
-	return a.BrowseRemoteDirs(src, dirPath)
-}
-
 // TestSourceConnection 通过统一媒体源注册表测试播放源连通性与认证凭据。
 func (a *App) TestSourceConnection(src model.MediaSource) (model.MediaSource, error) {
 	provider, err := a.registry.Get(src.Type)

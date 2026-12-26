@@ -24,41 +24,17 @@ import (
 	"time"
 )
 
-// GetSettings 获取全局应用与播放器设置（自动将旧版单条弹幕 API 迁移至多源列表）。
+// GetSettings 获取全局应用与播放器设置。
 func (a *App) GetSettings() (model.AppSettings, error) {
-	cfg, err := a.store.GetSettings()
-	if err != nil {
-		return cfg, err
-	}
-	if len(cfg.DanmakuAPISources) == 0 && strings.TrimSpace(cfg.DanmakuAPIURL) != "" {
-		cfg.DanmakuAPISources = []model.DanmakuAPISource{
-			{
-				ID:      "legacy-default",
-				Name:    "默认弹幕源",
-				URL:     strings.TrimSpace(cfg.DanmakuAPIURL),
-				APIKey:  cfg.DanmakuAPIKey,
-				Enabled: true,
-			},
-		}
-	}
-	return cfg, nil
+	return a.store.GetSettings()
 }
 
 func collectEnabledDanmakuSources(cfg model.AppSettings) []model.DanmakuAPISource {
-	out := make([]model.DanmakuAPISource, 0, len(cfg.DanmakuAPISources)+1)
+	out := make([]model.DanmakuAPISource, 0, len(cfg.DanmakuAPISources))
 	for _, s := range cfg.DanmakuAPISources {
 		if s.Enabled && strings.TrimSpace(s.URL) != "" {
 			out = append(out, s)
 		}
-	}
-	if len(out) == 0 && strings.TrimSpace(cfg.DanmakuAPIURL) != "" {
-		out = append(out, model.DanmakuAPISource{
-			ID:      "legacy-default",
-			Name:    "默认弹幕源",
-			URL:     strings.TrimSpace(cfg.DanmakuAPIURL),
-			APIKey:  cfg.DanmakuAPIKey,
-			Enabled: true,
-		})
 	}
 	return out
 }
@@ -551,7 +527,6 @@ func (a *App) ExportDiagnosticsZip() (string, error) {
 		})
 	}
 	redactedCfg := cfg
-	redactedCfg.DanmakuAPIKey = ""
 	for i := range redactedCfg.DanmakuAPISources {
 		redactedCfg.DanmakuAPISources[i].APIKey = ""
 	}
@@ -807,7 +782,7 @@ func (a *App) PlayDirectURL(rawURL, title, subURL string, startSec float64, pres
 		cfg = model.DefaultSettings()
 	}
 	if presetID == "" {
-		presetID = cfg.QualityPreset
+		presetID = "original"
 	}
 	if strings.TrimSpace(title) == "" {
 		if u, err := url.Parse(target); err == nil && u.Path != "" {

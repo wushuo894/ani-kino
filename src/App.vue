@@ -656,9 +656,6 @@ async function bootstrap() {
     const portChanged = Boolean(baseUrl && streamBaseURL.value && baseUrl !== streamBaseURL.value)
     streamBaseURL.value = baseUrl
     sources.value = srcList
-    if (cfg?.qualityPreset) {
-      defaultPresetId.value = cfg.qualityPreset
-    }
     if (cfg?.theme === 'system' || cfg?.theme === 'dark' || cfg?.theme === 'light') {
       setThemeMode(cfg.theme as ThemeMode)
     }
@@ -973,7 +970,6 @@ function handleFilterActor(name: string) {
 }
 
 function handleSettingsSaved(cfg: AppSettings) {
-  defaultPresetId.value = cfg.qualityPreset
   syncUIPrefsFromSettings(cfg)
 }
 

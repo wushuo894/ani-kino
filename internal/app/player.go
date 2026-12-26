@@ -199,7 +199,7 @@ func (a *App) playEpisode(seq uint64, sourceID, itemID, episodeID, presetID stri
 		cfg = model.DefaultSettings()
 	}
 	if presetID == "" {
-		presetID = cfg.QualityPreset
+		presetID = "original"
 	}
 
 	var startSec float64
@@ -962,7 +962,6 @@ func (a *App) flushPlayerSettingsPatch() {
 		cfg.HDRToneMapping = videoOpts.HDRToneMapping
 		cfg.HighQualityScale = videoOpts.HighQualityScale
 		cfg.HwdecMode = videoOpts.HwdecMode
-		cfg.HardwareDecode = videoOpts.HwdecMode != "no"
 		cfg.Interpolation = videoOpts.Interpolation
 		cfg.ICCProfileAuto = videoOpts.ICCProfileAuto
 		cfg.AspectMode = videoOpts.AspectMode
@@ -1551,11 +1550,6 @@ func (a *App) PlayerSetVideoOptions(opts model.VideoQualityOptions) error {
 		a.pendingVideoOpts = &o
 	})
 	return nil
-}
-
-// PlayerSetPreset 播放中实时热切换 4 档画质/超分预设（保留兼容）。
-func (a *App) PlayerSetPreset(presetID string) error {
-	return a.player.ApplyPresetLive(presetID)
 }
 
 // PlayerToggleFullscreen 切换主窗口全屏（先暂停 OpenGL 重绘避免争锁，再异步触发系统全屏动画）。

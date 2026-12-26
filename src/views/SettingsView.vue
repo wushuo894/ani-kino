@@ -109,12 +109,10 @@ const DEFAULT_SETTINGS: AppSettings = {
   windowHeight: 820,
   windowX: -1,
   windowY: -1,
-  qualityPreset: 'original',
   anime4kMode: 'off',
   deband: false,
   hdrToneMapping: false,
   highQualityScale: false,
-  hardwareDecode: true,
   hwdecMode: 'auto-safe',
   interpolation: false,
   iccProfileAuto: true,
@@ -156,8 +154,6 @@ const DEFAULT_SETTINGS: AppSettings = {
   danmakuApiEnabled: false,
   danmakuApiTimeoutSec: 15,
   danmakuApiSources: [],
-  danmakuApiUrl: '',
-  danmakuApiKey: '',
   danmakuOpacity: 80,
   danmakuFontSize: 38,
   danmakuAreaPct: 50,
@@ -192,7 +188,6 @@ const DEFAULT_SETTINGS: AppSettings = {
   screenshotDir: '',
   screenshotFormat: 'png',
   screenshotIncludeSub: true,
-  downloadProxy: '',
   proxyEnabled: false,
   proxyUrl: '',
   proxyNoProxy: '',
@@ -1637,8 +1632,8 @@ onBeforeUnmount(() => {
                   :key="opt.id"
                   type="button"
                   class="lang-seg-btn"
-                  :class="{ active: (settings.hwdecMode || (settings.hardwareDecode ? 'auto-safe' : 'no')) === opt.id }"
-                  @click="settings.hwdecMode = opt.id; settings.hardwareDecode = opt.id !== 'no'"
+                  :class="{ active: (settings.hwdecMode || 'auto-safe') === opt.id }"
+                  @click="settings.hwdecMode = opt.id"
                 >
                   {{ opt.label }}
                 </button>

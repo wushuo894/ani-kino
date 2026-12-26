@@ -285,12 +285,10 @@ type AppSettings struct {
 	WindowHeight         int     `json:"windowHeight"`         // 上次窗口高度
 	WindowX              int     `json:"windowX"`              // 上次窗口 X 坐标（-1 表示默认居中）
 	WindowY              int     `json:"windowY"`              // 上次窗口 Y 坐标（-1 表示默认居中）
-	QualityPreset        string  `json:"qualityPreset"`        // 兼容旧版字段（已拆分为独立画质开关）
 	Anime4KMode          string  `json:"anime4kMode"`          // off | fast | hq
 	Deband               bool    `json:"deband"`               // 去色带（修复暗部断层）
 	HDRToneMapping       bool    `json:"hdrToneMapping"`       // HDR 动态色调映射优化
 	HighQualityScale     bool    `json:"highQualityScale"`     // 高质量缩放（ewa_lanczossharp）
-	HardwareDecode       bool    `json:"hardwareDecode"`       // 兼容旧版布尔字段
 	HwdecMode            string  `json:"hwdecMode"`            // auto-safe | auto-copy | no
 	Interpolation        bool    `json:"interpolation"`        // 补帧平滑 / 防抖动（display-resample + oversample）
 	ICCProfileAuto       bool    `json:"iccProfileAuto"`       // ICC 广色域自动色彩管理
@@ -332,8 +330,6 @@ type AppSettings struct {
 	DanmakuAPIEnabled      bool               `json:"danmakuApiEnabled"`      // 是否启用在线弹幕 API
 	DanmakuAPITimeoutSec int                `json:"danmakuApiTimeoutSec"` // 在线弹幕 API 请求超时秒数（3..60，默认 15）
 	DanmakuAPISources    []DanmakuAPISource `json:"danmakuApiSources"`    // 多个在线弹幕 API 源（按顺序优先匹配）
-	DanmakuAPIURL        string             `json:"danmakuApiUrl"`        // 兼容旧版单源地址
-	DanmakuAPIKey        string             `json:"danmakuApiKey"`        // 兼容旧版单源密钥
 	DanmakuOpacity       int                `json:"danmakuOpacity"`       // 弹幕不透明度（20-100）
 	DanmakuFontSize      int                `json:"danmakuFontSize"`      // 弹幕字号（24-60）
 	DanmakuAreaPct       int                `json:"danmakuAreaPct"`       // 弹幕显示区域百分比（25/50/75/100）
@@ -348,7 +344,6 @@ type AppSettings struct {
 	ScreenshotDir        string             `json:"screenshotDir"`        // 截图保存目录（留空默认桌面）
 	ScreenshotFormat     string  `json:"screenshotFormat"`     // png | webp | jpg
 	ScreenshotIncludeSub bool    `json:"screenshotIncludeSub"` // 截图是否包含字幕与弹幕
-	DownloadProxy        string  `json:"downloadProxy"`        // 内核与着色器下载代理（兼容旧版，全局代理开启时优先走全局代理）
 	ProxyEnabled         bool    `json:"proxyEnabled"`         // 启用程序全局代理
 	ProxyURL             string  `json:"proxyUrl"`             // 全局代理地址（支持 http:// / https:// / socks5://）
 	ProxyNoProxy         string  `json:"proxyNoProxy"`         // 不走代理的域名或网段列表（逗号/换行分隔，内置局域网直连）
@@ -395,12 +390,10 @@ func DefaultSettings() AppSettings {
 		WindowHeight:         820,
 		WindowX:              -1,
 		WindowY:              -1,
-		QualityPreset:        "original",
 		Anime4KMode:          "off",
 		Deband:               false,
 		HDRToneMapping:       false,
 		HighQualityScale:     false,
-		HardwareDecode:       true,
 		HwdecMode:            "auto-safe",
 		Interpolation:        false,
 		ICCProfileAuto:       true,
@@ -441,8 +434,6 @@ func DefaultSettings() AppSettings {
 		DanmakuAPIEnabled:      false,
 		DanmakuAPITimeoutSec: 15,
 		DanmakuAPISources:    []DanmakuAPISource{},
-		DanmakuAPIURL:        "",
-		DanmakuAPIKey:        "",
 		DanmakuOpacity:       80,
 		DanmakuFontSize:      38,
 		DanmakuAreaPct:       50,
@@ -475,7 +466,6 @@ type VideoQualityOptions struct {
 	Deband           bool   `json:"deband"`           // 去色带
 	HDRToneMapping   bool   `json:"hdrToneMapping"`   // HDR 动态色调映射
 	HighQualityScale bool   `json:"highQualityScale"` // 高质量缩放
-	HardwareDecode   bool   `json:"hardwareDecode"`   // 兼容旧字段
 	HwdecMode        string `json:"hwdecMode"`        // auto-safe | auto-copy | no
 	Interpolation    bool   `json:"interpolation"`    // 补帧平滑
 	ICCProfileAuto   bool   `json:"iccProfileAuto"`   // ICC 自动校色
@@ -697,7 +687,6 @@ type PlayerPlaybackState struct {
 	Deband           bool            `json:"deband"`
 	HDRToneMapping   bool            `json:"hdrToneMapping"`
 	HighQualityScale bool            `json:"highQualityScale"`
-	HardwareDecode   bool            `json:"hardwareDecode"`
 	HwdecMode        string          `json:"hwdecMode"`
 	Interpolation    bool            `json:"interpolation"`
 	ICCProfileAuto   bool            `json:"iccProfileAuto"`

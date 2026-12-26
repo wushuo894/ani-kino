@@ -88,7 +88,6 @@ const state = ref<PlayerPlaybackState>({
   deband: false,
   hdrToneMapping: false,
   highQualityScale: false,
-  hardwareDecode: true,
   hwdecMode: 'auto-safe',
   interpolation: false,
   iccProfileAuto: true,
@@ -792,13 +791,12 @@ async function applyVideoOptionPatch(
   }>,
   toastMsg?: string,
 ) {
-  const hwMode = patch.hwdecMode ?? state.value.hwdecMode ?? (state.value.hardwareDecode ? 'auto-safe' : 'no')
+  const hwMode = patch.hwdecMode ?? state.value.hwdecMode ?? 'auto-safe'
   const next = {
     anime4kMode: patch.anime4kMode ?? state.value.anime4kMode ?? 'off',
     deband: patch.deband ?? state.value.deband,
     hdrToneMapping: patch.hdrToneMapping ?? state.value.hdrToneMapping,
     highQualityScale: patch.highQualityScale ?? state.value.highQualityScale,
-    hardwareDecode: hwMode !== 'no',
     hwdecMode: hwMode,
     interpolation: patch.interpolation ?? state.value.interpolation,
     iccProfileAuto: patch.iccProfileAuto ?? state.value.iccProfileAuto,

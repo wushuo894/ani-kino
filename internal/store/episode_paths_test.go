@@ -10,8 +10,8 @@ import (
 	"github.com/wushuo894/ani-kino/internal/model"
 )
 
-// TestEpisodePathMigration 用历史版本的列顺序验证升级及多个源交替扫描。
-func TestEpisodePathMigration(t *testing.T) {
+// TestEpisodePathScoping 验证多个源可交替扫描同一路径，且同一作品内重复路径仍被唯一约束拦截。
+func TestEpisodePathScoping(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "library.db")
 	must := func(err error) {
 		t.Helper()
@@ -20,16 +20,6 @@ func TestEpisodePathMigration(t *testing.T) {
 		}
 	}
 	db, err := Open(path, nil)
-	must(err)
-	// 模拟从旧版升级，version_label 和 danmaku_path 在旧表末尾补齐。
-	_, err = db.db.Exec(`DROP TABLE local_episodes;
- CREATE TABLE local_episodes (
- id TEXT PRIMARY KEY, item_id TEXT NOT NULL, season INTEGER, season_title TEXT, episode REAL,
- episode_title TEXT, overview TEXT, aired TEXT, runtime TEXT, file_path TEXT NOT NULL UNIQUE,
- file_name TEXT, ext_name TEXT, file_size INTEGER, thumb_path TEXT, subtitles_json TEXT, last_modify INTEGER,
- FOREIGN KEY(item_id) REFERENCES local_items(id) ON DELETE CASCADE);
- ALTER TABLE local_episodes ADD COLUMN version_label TEXT DEFAULT '';
- ALTER TABLE local_episodes ADD COLUMN danmaku_path TEXT DEFAULT '';`)
 	must(err)
 	// 不同源对同一路径生成独立的作品和分集 ID。
 	scan := func(id string) {
@@ -42,11 +32,8 @@ func TestEpisodePathMigration(t *testing.T) {
 		must(db.SaveSource(model.MediaSource{ID: id, Type: model.SourceLocal, Name: id}))
 	}
 	scan("a")
-	must(db.Close())
-	db, err = Open(path, nil)
-	must(err)
 	scan("b")
-	// 再次打开时不得重复迁移或丢失任一源的数据。
+	// 重新打开后不得丢失任一源的数据。
 	must(db.Close())
 	db, err = Open(path, nil)
 	must(err)
