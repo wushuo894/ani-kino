@@ -815,3 +815,77 @@ type DonatePromptState struct {
 	LastPromptAt      int64 `json:"lastPromptAt"`      // 上次提示时间戳（毫秒）
 	NextAllowedAt     int64 `json:"nextAllowedAt"`     // 下次允许提示的时间戳（毫秒，支持 7 天 / 14 天动态冷却）
 }
+
+// PlayedItemRecord 单条已观看标记记录（用于跨设备同步）。
+type PlayedItemRecord struct {
+	ID        string `json:"id"`
+	SourceID  string `json:"sourceId"`
+	ItemID    string `json:"itemId"`
+	EpisodeID string `json:"episodeId"`
+	Played    bool   `json:"played"`
+	UpdatedAt int64  `json:"updatedAt"`
+}
+
+// WebDAVSyncConfig 持久化在本地 app_kv 的 WebDAV 手动云同步配置（不随配置包同步到远端）。
+type WebDAVSyncConfig struct {
+	URL                 string `json:"url"`                           // WebDAV 服务根地址
+	Username            string `json:"username"`                      // WebDAV 用户名
+	Password            string `json:"password"`                      // WebDAV 密码（本地加密存储）
+	RemoteDir           string `json:"remoteDir"`                     // 远端同步目录（默认 /AniKino）
+	SkipTLSVerify       bool   `json:"skipTlsVerify"`                 // 跳过 TLS 证书校验（自建 NAS 自签证书）
+	EncryptionPassword  string `json:"encryptionPassword"`            // 可选同步加密口令（留空表示明文传输）
+	MaxSnapshots        int    `json:"maxSnapshots"`                  // 远端保留的历史快照数量（默认 5）
+	LastSyncAt          int64  `json:"lastSyncAt"`                    // 上次同步时间戳（毫秒）
+	LastSyncAction      string `json:"lastSyncAction"`                // push | pull | restore
+	LastSyncSummary     string `json:"lastSyncSummary"`               // 上次同步摘要
+	LastRemoteUpdatedAt int64  `json:"lastRemoteUpdatedAt"`           // 上次同步时远端文件的更新时间（毫秒）
+}
+
+// DefaultWebDAVSyncConfig 返回 WebDAV 同步默认配置。
+func DefaultWebDAVSyncConfig() WebDAVSyncConfig {
+	return WebDAVSyncConfig{
+		RemoteDir:    "/AniKino",
+		MaxSnapshots: 5,
+	}
+}
+
+// SyncPayloadStats 远端同步包中的明文统计摘要（无需解密即可展示）。
+type SyncPayloadStats struct {
+	Sources      int `json:"sources"`
+	Favorites    int `json:"favorites"`
+	WatchHistory int `json:"watchHistory"`
+	PlayedItems  int `json:"playedItems"`
+}
+
+// WebDAVRemoteInfo 测试连接或探测远端同步文件时返回的状态信息。
+type WebDAVRemoteInfo struct {
+	Connected      bool             `json:"connected"`
+	LatencyMs      int64            `json:"latencyMs"`
+	HasRemoteFile  bool             `json:"hasRemoteFile"`
+	RemoteSize     int64            `json:"remoteSize"`
+	UpdatedAt      int64            `json:"updatedAt"`
+	DeviceName     string           `json:"deviceName"`
+	AppVersion     string           `json:"appVersion"`
+	Encrypted      bool             `json:"encrypted"`
+	Stats          SyncPayloadStats `json:"stats"`
+	SnapshotCount  int              `json:"snapshotCount"`
+	WarningMessage string           `json:"warningMessage,omitempty"`
+}
+
+// WebDAVSnapshotItem 远端历史快照文件描述。
+type WebDAVSnapshotItem struct {
+	Name       string `json:"name"`
+	Size       int64  `json:"size"`
+	ModifiedAt int64  `json:"modifiedAt"`
+}
+
+// WebDAVSyncResult 一次手动上传、拉取或恢复快照的结果。
+type WebDAVSyncResult struct {
+	Action           string           `json:"action"` // push | pull | restore
+	Summary          string           `json:"summary"`
+	SyncedAt         int64            `json:"syncedAt"`
+	Encrypted        bool             `json:"encrypted"`
+	Stats            SyncPayloadStats `json:"stats"`
+	SkippedLocalSrc  int              `json:"skippedLocalSources"`
+	Warnings         []string         `json:"warnings,omitempty"`
+}

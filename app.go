@@ -109,7 +109,8 @@ type App struct {
 	npMu             sync.Mutex
 	npMeta           nowPlayingMeta
 	npLastSyncAt     time.Time
-	dbCleanupRunning atomic.Bool
+	dbCleanupRunning  atomic.Bool
+	webdavSyncRunning atomic.Bool
 }
 
 // SetMainWindow 注入主窗口实例，供单窗口同进程 libmpv 视频层嵌入，并监听全屏状态避免轮询抢占主线程。

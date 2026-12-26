@@ -1,0 +1,772 @@
+<script setup lang="ts">
+import { computed, ref, watch } from 'vue'
+import { NButton, NIcon, NInput, NSpace, NSwitch, useDialog, useMessage } from 'naive-ui'
+import {
+  CheckmarkCircleOutline,
+  CloseOutline,
+  CloudDownloadOutline,
+  CloudUploadOutline,
+  LockClosedOutline,
+  LockOpenOutline,
+  RefreshOutline,
+  TimeOutline,
+} from '@vicons/ionicons5'
+import {
+  App as Backend,
+  type WebDAVRemoteInfo,
+  type WebDAVSnapshotItem,
+  type WebDAVSyncConfig,
+} from '../mygo'
+
+const props = defineProps<{
+  show: boolean
+}>()
+
+const emit = defineEmits<{
+  'update:show': [val: boolean]
+  synced: []
+}>()
+
+const message = useMessage()
+const dialog = useDialog()
+
+const loading = ref(false)
+const testing = ref(false)
+const pushing = ref(false)
+const pulling = ref(false)
+const loadingSnapshots = ref(false)
+const restoringName = ref('')
+const showSnapshots = ref(false)
+const dirty = ref(false)
+
+const form = ref<WebDAVSyncConfig>({
+  url: '',
+  username: '',
+  password: '',
+  remoteDir: '/AniKino',
+  skipTlsVerify: false,
+  encryptionPassword: '',
+  maxSnapshots: 5,
+  lastSyncAt: 0,
+  lastSyncAction: '',
+  lastSyncSummary: '',
+  lastRemoteUpdatedAt: 0,
+})
+
+const remoteInfo = ref<WebDAVRemoteInfo | null>(null)
+const snapshots = ref<WebDAVSnapshotItem[]>([])
+
+const busy = computed(
+  () => testing.value || pushing.value || pulling.value || !!restoringName.value,
+)
+
+const isConfigured = computed(() => form.value.url.trim().length > 0)
+
+function formatTime(ms: number): string {
+  if (!ms || ms <= 0) return '从未'
+  const d = new Date(ms)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
+function formatBytes(bytes: number): string {
+  if (!bytes || bytes <= 0) return '0 B'
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
+}
+
+function actionLabel(act: string): string {
+  if (act === 'push') return '上传'
+  if (act === 'pull') return '拉取'
+  if (act === 'restore') return '快照恢复'
+  return '同步'
+}
+
+async function loadConfig() {
+  loading.value = true
+  try {
+    const cfg = await Backend.getWebDAVSyncConfig()
+    if (cfg) {
+      form.value = {
+        ...form.value,
+        ...cfg,
+        remoteDir: cfg.remoteDir || '/AniKino',
+        maxSnapshots: cfg.maxSnapshots > 0 ? cfg.maxSnapshots : 5,
+      }
+      dirty.value = false
+    }
+  } catch (err: any) {
+    message.error(err?.message || '读取 WebDAV 同步配置失败')
+  } finally {
+    loading.value = false
+  }
+}
+
+watch(
+  () => props.show,
+  (visible) => {
+    if (visible) {
+      remoteInfo.value = null
+      showSnapshots.value = false
+      snapshots.value = []
+      void loadConfig()
+    }
+  },
+)
+
+watch(
+  () => [
+    form.value.url,
+    form.value.username,
+    form.value.password,
+    form.value.remoteDir,
+    form.value.skipTlsVerify,
+    form.value.encryptionPassword,
+  ],
+  () => {
+    if (!loading.value) {
+      dirty.value = true
+    }
+  },
+)
+
+async function handleClose() {
+  if (busy.value) return
+  if (dirty.value) {
+    await persistConfigSilent()
+  }
+  emit('update:show', false)
+}
+
+async function persistConfigSilent(): Promise<boolean> {
+  try {
+    await Backend.saveWebDAVSyncConfig({ ...form.value })
+    dirty.value = false
+    return true
+  } catch (err: any) {
+    message.error(err?.message || '保存 WebDAV 配置失败')
+    return false
+  }
+}
+
+async function handleTest() {
+  if (busy.value) return
+  if (!isConfigured.value) {
+    message.warning('请先填写 WebDAV 服务地址')
+    return
+  }
+  testing.value = true
+  try {
+    await persistConfigSilent()
+    const info = await Backend.testWebDAVSync({ ...form.value })
+    remoteInfo.value = info
+    if (info.warningMessage) {
+      message.warning(`连接成功（${info.latencyMs}ms），但存在提示：${info.warningMessage}`)
+    } else if (info.hasRemoteFile) {
+      message.success(`连接与读写正常（${info.latencyMs}ms），已发现远端同步数据`)
+    } else {
+      message.success(`连接与读写权限正常（${info.latencyMs}ms），远端暂无同步文件`)
+    }
+  } catch (err: any) {
+    remoteInfo.value = null
+    message.error(err?.message || 'WebDAV 连接测试失败')
+  } finally {
+    testing.value = false
+  }
+}
+
+async function handlePush() {
+  if (busy.value) return
+  if (!isConfigured.value) {
+    message.warning('请先填写并保存 WebDAV 服务地址')
+    return
+  }
+  pushing.value = true
+  try {
+    const ok = await persistConfigSilent()
+    if (!ok) return
+    const res = await Backend.pushWebDAVSync()
+    if (res.warnings && res.warnings.length > 0) {
+      message.warning(`${res.summary}（${res.warnings.join('；')}）`, { duration: 7000 })
+    } else {
+      message.success(res.summary)
+    }
+    await loadConfig()
+    if (showSnapshots.value) {
+      void loadSnapshots()
+    }
+  } catch (err: any) {
+    message.error(err?.message || '上传同步失败')
+  } finally {
+    pushing.value = false
+  }
+}
+
+function handlePull() {
+  if (busy.value) return
+  if (!isConfigured.value) {
+    message.warning('请先填写并保存 WebDAV 服务地址')
+    return
+  }
+  dialog.warning({
+    title: '确认从云端拉取同步？',
+    content:
+      '拉取会将云端非本地播放源、全局偏好与收藏合并到本机，观看历史与已看标记按更新时间较新者保留；本机的本地目录源及硬件/窗口设置不会被覆盖。',
+    positiveText: '开始拉取',
+    negativeText: '取消',
+    onPositiveClick: async () => {
+      pulling.value = true
+      try {
+        const ok = await persistConfigSilent()
+        if (!ok) return
+        const res = await Backend.pullWebDAVSync()
+        if (res.warnings && res.warnings.length > 0) {
+          message.warning(`${res.summary}（${res.warnings.join('；')}）`, { duration: 7000 })
+        } else {
+          message.success(res.summary)
+        }
+        await loadConfig()
+        emit('synced')
+      } catch (err: any) {
+        message.error(err?.message || '拉取同步失败')
+      } finally {
+        pulling.value = false
+      }
+    },
+  })
+}
+
+async function toggleSnapshots() {
+  if (showSnapshots.value) {
+    showSnapshots.value = false
+    return
+  }
+  await loadSnapshots()
+}
+
+async function loadSnapshots() {
+  if (!isConfigured.value) {
+    message.warning('请先填写 WebDAV 服务地址')
+    return
+  }
+  loadingSnapshots.value = true
+  try {
+    const ok = await persistConfigSilent()
+    if (!ok) return
+    snapshots.value = (await Backend.listWebDAVSnapshots()) || []
+    showSnapshots.value = true
+  } catch (err: any) {
+    message.error(err?.message || '获取远端快照列表失败')
+  } finally {
+    loadingSnapshots.value = false
+  }
+}
+
+function handleRestoreSnapshot(item: WebDAVSnapshotItem) {
+  if (busy.value) return
+  dialog.warning({
+    title: '恢复历史快照',
+    content: `确定从快照「${item.name}」恢复数据到本机吗？本机本地目录源与硬件/窗口设置将保留。`,
+    positiveText: '确认恢复',
+    negativeText: '取消',
+    onPositiveClick: async () => {
+      restoringName.value = item.name
+      try {
+        const ok = await persistConfigSilent()
+        if (!ok) return
+        const res = await Backend.restoreWebDAVSnapshot(item.name)
+        message.success(res.summary)
+        await loadConfig()
+        emit('synced')
+      } catch (err: any) {
+        message.error(err?.message || '恢复快照失败')
+      } finally {
+        restoringName.value = ''
+      }
+    },
+  })
+}
+</script>
+
+<template>
+  <Teleport to="body">
+    <Transition name="wd-modal-fade">
+      <div v-if="show" class="wd-backdrop" @click.self="handleClose">
+        <div class="wd-modal" role="dialog" aria-modal="true" aria-labelledby="wd-sync-title">
+          <div class="wd-header">
+            <div>
+              <h3 id="wd-sync-title" class="wd-title">WebDAV 手动云同步</h3>
+              <p class="wd-sub">
+                同步非本地播放源、通用设置、收藏、观看历史与已看标记；本地目录源及本机硬件/窗口设置自动隔离
+              </p>
+            </div>
+            <button type="button" class="wd-close-btn" :disabled="busy" @click="handleClose">
+              <NIcon :size="16"><CloseOutline /></NIcon>
+            </button>
+          </div>
+
+          <div class="wd-body">
+            <div class="wd-grid">
+              <div class="wd-field wd-span-2">
+                <label class="wd-label">WebDAV 地址</label>
+                <NInput
+                  v-model:value="form.url"
+                  size="small"
+                  placeholder="例如 https://dav.jianguoyun.com/dav 或自建 NAS 地址"
+                  :disabled="loading"
+                />
+              </div>
+
+              <div class="wd-field">
+                <label class="wd-label">用户名</label>
+                <NInput
+                  v-model:value="form.username"
+                  size="small"
+                  placeholder="WebDAV 账号（可选）"
+                  :disabled="loading"
+                />
+              </div>
+
+              <div class="wd-field">
+                <label class="wd-label">密码 / 应用专用密码</label>
+                <NInput
+                  v-model:value="form.password"
+                  size="small"
+                  type="password"
+                  show-password-on="click"
+                  placeholder="WebDAV 密码（本地加密保存）"
+                  :disabled="loading"
+                />
+              </div>
+
+              <div class="wd-field">
+                <label class="wd-label">远端同步目录</label>
+                <NInput
+                  v-model:value="form.remoteDir"
+                  size="small"
+                  placeholder="/AniKino"
+                  :disabled="loading"
+                />
+              </div>
+
+              <div class="wd-field">
+                <label class="wd-label">
+                  同步加密密码（可选）
+                  <span class="wd-label-tip">
+                    <NIcon :size="12">
+                      <LockClosedOutline v-if="form.encryptionPassword" />
+                      <LockOpenOutline v-else />
+                    </NIcon>
+                    {{ form.encryptionPassword ? 'AES-256-GCM 加密' : '留空则明文' }}
+                  </span>
+                </label>
+                <NInput
+                  v-model:value="form.encryptionPassword"
+                  size="small"
+                  type="password"
+                  show-password-on="click"
+                  placeholder="留空不加密；多端同步需填写一致密码"
+                  :disabled="loading"
+                />
+              </div>
+            </div>
+
+            <div class="wd-switch-row">
+              <div>
+                <div class="wd-switch-title">跳过 TLS 证书校验</div>
+                <div class="wd-switch-sub">连接自建 NAS 自签 HTTPS 证书时开启，自动遵循程序全局代理</div>
+              </div>
+              <NSwitch v-model:value="form.skipTlsVerify" size="small" :disabled="loading" />
+            </div>
+
+            <div v-if="remoteInfo" class="wd-status-card ok">
+              <div class="wd-status-head">
+                <NIcon :size="15"><CheckmarkCircleOutline /></NIcon>
+                <span>连接正常（{{ remoteInfo.latencyMs }}ms）</span>
+                <span v-if="remoteInfo.hasRemoteFile" class="wd-pill">
+                  {{ remoteInfo.encrypted ? '已加密' : '明文' }} · {{ formatBytes(remoteInfo.remoteSize) }}
+                </span>
+                <span v-else class="wd-pill">远端尚无同步文件</span>
+              </div>
+              <div v-if="remoteInfo.hasRemoteFile" class="wd-status-meta">
+                <span>来源：{{ remoteInfo.deviceName || '未知设备' }}</span>
+                <span>更新：{{ formatTime(remoteInfo.updatedAt) }}</span>
+                <span>
+                  内容：{{ remoteInfo.stats.sources }} 源 / {{ remoteInfo.stats.watchHistory }} 历史 /
+                  {{ remoteInfo.stats.favorites }} 收藏 / {{ remoteInfo.stats.playedItems }} 已看
+                </span>
+              </div>
+            </div>
+
+            <div v-else-if="form.lastSyncAt > 0" class="wd-status-card">
+              <div class="wd-status-head">
+                <NIcon :size="14"><TimeOutline /></NIcon>
+                <span>上次{{ actionLabel(form.lastSyncAction) }}：{{ formatTime(form.lastSyncAt) }}</span>
+              </div>
+              <div v-if="form.lastSyncSummary" class="wd-status-meta">
+                <span>{{ form.lastSyncSummary }}</span>
+              </div>
+            </div>
+
+            <div class="wd-snapshots">
+              <div class="wd-snapshots-head">
+                <div class="wd-snapshots-title">
+                  <span>远端历史快照</span>
+                  <span class="wd-snapshots-hint">上传覆盖前自动归档，最多保留 {{ form.maxSnapshots }} 份</span>
+                </div>
+                <NSpace size="small" align="center">
+                  <NButton
+                    v-if="showSnapshots"
+                    text
+                    size="tiny"
+                    :loading="loadingSnapshots"
+                    @click="loadSnapshots"
+                  >
+                    <template #icon><NIcon><RefreshOutline /></NIcon></template>
+                    刷新
+                  </NButton>
+                  <NButton
+                    size="tiny"
+                    secondary
+                    :loading="loadingSnapshots && !showSnapshots"
+                    :disabled="!isConfigured || busy"
+                    @click="toggleSnapshots"
+                  >
+                    {{ showSnapshots ? '收起' : '查看快照' }}
+                  </NButton>
+                </NSpace>
+              </div>
+              <template v-if="showSnapshots">
+                <div v-if="snapshots.length === 0" class="wd-snapshots-empty">
+                  远端 snapshots 目录暂无历史快照
+                </div>
+                <div v-else class="wd-snapshots-list">
+                  <div v-for="snap in snapshots" :key="snap.name" class="wd-snap-item">
+                    <div class="wd-snap-info">
+                      <div class="wd-snap-name">{{ snap.name }}</div>
+                      <div class="wd-snap-meta">
+                        {{ formatBytes(snap.size) }}
+                        <template v-if="snap.modifiedAt > 0"> · {{ formatTime(snap.modifiedAt) }}</template>
+                      </div>
+                    </div>
+                    <NButton
+                      size="tiny"
+                      secondary
+                      :loading="restoringName === snap.name"
+                      :disabled="busy && restoringName !== snap.name"
+                      @click="handleRestoreSnapshot(snap)"
+                    >
+                      恢复
+                    </NButton>
+                  </div>
+                </div>
+              </template>
+            </div>
+          </div>
+
+          <div class="wd-footer">
+            <NButton size="small" secondary :loading="testing" :disabled="busy && !testing" @click="handleTest">
+              测试连接
+            </NButton>
+
+            <NSpace size="small">
+              <NButton
+                size="small"
+                secondary
+                :loading="pulling"
+                :disabled="busy && !pulling"
+                @click="handlePull"
+              >
+                <template #icon><NIcon><CloudDownloadOutline /></NIcon></template>
+                从云端拉取
+              </NButton>
+              <NButton
+                size="small"
+                type="primary"
+                :loading="pushing"
+                :disabled="busy && !pushing"
+                @click="handlePush"
+              >
+                <template #icon><NIcon><CloudUploadOutline /></NIcon></template>
+                上传到云端
+              </NButton>
+            </NSpace>
+          </div>
+        </div>
+      </div>
+    </Transition>
+  </Teleport>
+</template>
+
+<style scoped>
+.wd-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 2600;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(8, 10, 16, 0.54);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+}
+
+.wd-modal {
+  width: min(600px, 100%);
+  max-height: calc(100vh - 48px);
+  display: flex;
+  flex-direction: column;
+  border-radius: 18px;
+  background: var(--bg-surface-strong);
+  border: 1px solid var(--border-subtle);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.34);
+  overflow: hidden;
+}
+
+.wd-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 20px 22px 14px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.wd-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.wd-sub {
+  margin: 4px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+.wd-close-btn {
+  flex-shrink: 0;
+  width: 30px;
+  height: 30px;
+  border: none;
+  border-radius: 999px;
+  background: var(--bg-glass);
+  color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 0.18s ease, color 0.18s ease;
+}
+
+.wd-close-btn:hover:not(:disabled) {
+  background: var(--bg-glass-hover);
+  color: var(--text-primary);
+}
+
+.wd-body {
+  padding: 16px 22px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.wd-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.wd-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.wd-span-2 {
+  grid-column: span 2;
+}
+
+.wd-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.wd-label-tip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-muted);
+}
+
+.wd-switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--bg-glass);
+  border: 1px solid var(--border-subtle);
+}
+
+.wd-switch-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.wd-switch-sub {
+  margin-top: 2px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.wd-status-card {
+  padding: 11px 13px;
+  border-radius: 12px;
+  background: var(--bg-glass);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.wd-status-card.ok {
+  border-color: color-mix(in srgb, var(--accent) 36%, var(--border-subtle));
+}
+
+.wd-status-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.wd-pill {
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.wd-status-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.wd-snapshots {
+  border-radius: 12px;
+  background: var(--bg-glass);
+  border: 1px solid var(--border-subtle);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.wd-snapshots-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.wd-snapshots-title {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.wd-snapshots-hint {
+  font-size: 11.5px;
+  font-weight: 400;
+  color: var(--text-secondary);
+}
+
+.wd-snapshots-empty {
+  font-size: 12px;
+  color: var(--text-muted);
+  padding: 6px 0;
+}
+
+.wd-snapshots-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 160px;
+  overflow-y: auto;
+}
+
+.wd-snap-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: 9px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+}
+
+.wd-snap-info {
+  min-width: 0;
+}
+
+.wd-snap-name {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wd-snap-meta {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.wd-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 14px 22px 18px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.wd-modal-fade-enter-active,
+.wd-modal-fade-leave-active {
+  transition: opacity 0.18s ease;
+}
+
+.wd-modal-fade-enter-from,
+.wd-modal-fade-leave-to {
+  opacity: 0;
+}
+</style>

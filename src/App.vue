@@ -1293,6 +1293,7 @@ onBeforeUnmount(() => {
                   @status-updated="(st) => (playerStatus = st)"
                   @check-updates="handleCheckUpdates(false)"
                   @open-sources="handleSelectTab('sources')"
+                  @sources-changed="refreshSources"
                 />
               </div>
             </Transition>

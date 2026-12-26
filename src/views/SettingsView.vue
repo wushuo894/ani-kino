@@ -42,6 +42,7 @@ import {
 } from '@vicons/ionicons5'
 import { useTheme, type ThemeMode } from '../composables/useTheme'
 import { useAccent, ACCENT_PRESETS } from '../composables/useAccent'
+import WebDAVSyncModal from '../components/WebDAVSyncModal.vue'
 import {
   App,
   type AppSettings,
@@ -69,6 +70,7 @@ const emit = defineEmits<{
   'status-updated': [status: PlayerRuntimeStatus]
   'check-updates': []
   'open-sources': []
+  'sources-changed': []
 }>()
 
 const message = useMessage()
@@ -872,6 +874,7 @@ async function handleImportBackup() {
       else message.success(summary)
       await loadAll()
       emit('settings-saved', settings.value)
+      emit('sources-changed')
     }
   } catch (err: any) {
     message.error(err?.message || '导入配置失败')
@@ -879,6 +882,13 @@ async function handleImportBackup() {
 }
 
 const cleaningOrphanDB = ref(false)
+const showWebDAVSyncModal = ref(false)
+
+async function handleWebDAVSynced() {
+  await loadAll()
+  emit('settings-saved', settings.value)
+  emit('sources-changed')
+}
 
 async function handleCleanupOrphanDB() {
   if (cleaningOrphanDB.value) return
@@ -2593,6 +2603,19 @@ onBeforeUnmount(() => {
 
             <div class="setting-row">
               <div class="row-text">
+                <div class="row-title">WebDAV 手动云同步</div>
+                <div class="row-sub">通过自建 NAS 或网盘手动上传、拉取非本地播放源、设置、收藏与观看历史（支持可选加密与历史快照）</div>
+              </div>
+              <NButton size="small" secondary @click="showWebDAVSyncModal = true">
+                <template #icon>
+                  <NIcon><CloudUploadOutline /></NIcon>
+                </template>
+                配置与同步
+              </NButton>
+            </div>
+
+            <div class="setting-row">
+              <div class="row-text">
                 <div class="row-title">数据库无效记录清理</div>
                 <div class="row-sub">手动扫描并清理已删除播放源残留的孤儿观看历史、收藏与索引记录（扫描或播放中将自动阻止）</div>
               </div>
@@ -3069,6 +3092,11 @@ onBeforeUnmount(() => {
         </div>
       </div>
     </NModal>
+
+    <WebDAVSyncModal
+      v-model:show="showWebDAVSyncModal"
+      @synced="handleWebDAVSynced"
+    />
   </div>
 </template>
 

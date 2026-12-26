@@ -1,0 +1,345 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/wushuo894/ani-kino/internal/model"
+	"github.com/wushuo894/ani-kino/internal/store/dbgen"
+)
+
+const webdavSyncKVKey = "webdav_sync_config"
+
+// storedWebDAVSyncConfig 在 app_kv 中落盘的结构，敏感密码字段经 s.box 加密。
+type storedWebDAVSyncConfig struct {
+	URL                 string `json:"url"`
+	Username            string `json:"username"`
+	PasswordCipher      string `json:"passwordCipher,omitempty"`
+	RemoteDir           string `json:"remoteDir"`
+	SkipTLSVerify       bool   `json:"skipTlsVerify"`
+	EncPasswordCipher   string `json:"encPasswordCipher,omitempty"`
+	MaxSnapshots        int    `json:"maxSnapshots"`
+	LastSyncAt          int64  `json:"lastSyncAt"`
+	LastSyncAction      string `json:"lastSyncAction"`
+	LastSyncSummary     string `json:"lastSyncSummary"`
+	LastRemoteUpdatedAt int64  `json:"lastRemoteUpdatedAt"`
+}
+
+// GetWebDAVSyncConfig 读取本地 WebDAV 同步配置并解密密码字段。
+func (s *Store) GetWebDAVSyncConfig() (model.WebDAVSyncConfig, error) {
+	cfg := model.DefaultWebDAVSyncConfig()
+	raw, err := s.q.GetAppKV(context.Background(), webdavSyncKVKey)
+	if errors.Is(err, sql.ErrNoRows) {
+		return cfg, nil
+	}
+	if err != nil {
+		return cfg, err
+	}
+	var st storedWebDAVSyncConfig
+	if err := json.Unmarshal([]byte(raw), &st); err != nil {
+		return cfg, nil
+	}
+	cfg.URL = st.URL
+	cfg.Username = st.Username
+	cfg.RemoteDir = st.RemoteDir
+	if strings.TrimSpace(cfg.RemoteDir) == "" {
+		cfg.RemoteDir = "/AniKino"
+	}
+	cfg.SkipTLSVerify = st.SkipTLSVerify
+	cfg.MaxSnapshots = st.MaxSnapshots
+	if cfg.MaxSnapshots <= 0 {
+		cfg.MaxSnapshots = 5
+	}
+	cfg.LastSyncAt = st.LastSyncAt
+	cfg.LastSyncAction = st.LastSyncAction
+	cfg.LastSyncSummary = st.LastSyncSummary
+	cfg.LastRemoteUpdatedAt = st.LastRemoteUpdatedAt
+	if st.PasswordCipher != "" {
+		if s.box != nil {
+			if plain, err := s.box.Decrypt(st.PasswordCipher); err == nil {
+				cfg.Password = plain
+			}
+		} else {
+			cfg.Password = st.PasswordCipher
+		}
+	}
+	if st.EncPasswordCipher != "" {
+		if s.box != nil {
+			if plain, err := s.box.Decrypt(st.EncPasswordCipher); err == nil {
+				cfg.EncryptionPassword = plain
+			}
+		} else {
+			cfg.EncryptionPassword = st.EncPasswordCipher
+		}
+	}
+	return cfg, nil
+}
+
+// SaveWebDAVSyncConfig 加密敏感密码字段并持久化 WebDAV 同步配置。
+func (s *Store) SaveWebDAVSyncConfig(cfg model.WebDAVSyncConfig) error {
+	if strings.TrimSpace(cfg.RemoteDir) == "" {
+		cfg.RemoteDir = "/AniKino"
+	}
+	if cfg.MaxSnapshots <= 0 {
+		cfg.MaxSnapshots = 5
+	} else if cfg.MaxSnapshots > 20 {
+		cfg.MaxSnapshots = 20
+	}
+	st := storedWebDAVSyncConfig{
+		URL:                 strings.TrimSpace(cfg.URL),
+		Username:            strings.TrimSpace(cfg.Username),
+		RemoteDir:           strings.TrimSpace(cfg.RemoteDir),
+		SkipTLSVerify:       cfg.SkipTLSVerify,
+		MaxSnapshots:        cfg.MaxSnapshots,
+		LastSyncAt:          cfg.LastSyncAt,
+		LastSyncAction:      cfg.LastSyncAction,
+		LastSyncSummary:     cfg.LastSyncSummary,
+		LastRemoteUpdatedAt: cfg.LastRemoteUpdatedAt,
+	}
+	if cfg.Password != "" {
+		if s.box != nil {
+			cipherText, err := s.box.Encrypt(cfg.Password)
+			if err != nil {
+				return err
+			}
+			st.PasswordCipher = cipherText
+		} else {
+			st.PasswordCipher = cfg.Password
+		}
+	}
+	if cfg.EncryptionPassword != "" {
+		if s.box != nil {
+			cipherText, err := s.box.Encrypt(cfg.EncryptionPassword)
+			if err != nil {
+				return err
+			}
+			st.EncPasswordCipher = cipherText
+		} else {
+			st.EncPasswordCipher = cfg.EncryptionPassword
+		}
+	}
+	raw, err := json.Marshal(st)
+	if err != nil {
+		return err
+	}
+	return s.q.UpsertAppKV(context.Background(), dbgen.UpsertAppKVParams{
+		Key:       webdavSyncKVKey,
+		Value:     string(raw),
+		UpdatedAt: time.Now().UnixMilli(),
+	})
+}
+
+// ListAllWatchHistory 导出全部观看历史记录（供 WebDAV 同步按非本地源过滤）。
+func (s *Store) ListAllWatchHistory() ([]model.WatchHistoryItem, error) {
+	rows, err := s.db.QueryContext(context.Background(), `
+		SELECT id, source_id, source_type, item_id, episode_id, media_type,
+		       title, poster_url, backdrop_url, season, episode, episode_title,
+		       position_sec, duration_sec, completed, updated_at
+		FROM watch_history
+		ORDER BY updated_at DESC
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]model.WatchHistoryItem, 0)
+	for rows.Next() {
+		var it model.WatchHistoryItem
+		var completed int64
+		if err := rows.Scan(
+			&it.ID, &it.SourceID, &it.SourceType, &it.ItemID, &it.EpisodeID, &it.MediaType,
+			&it.Title, &it.PosterURL, &it.BackdropURL, &it.Season, &it.Episode, &it.EpisodeTitle,
+			&it.PositionSec, &it.DurationSec, &completed, &it.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		it.Completed = completed != 0
+		out = append(out, it)
+	}
+	return out, rows.Err()
+}
+
+// ListAllPlayedItems 导出全部已看标记记录（供 WebDAV 同步使用）。
+func (s *Store) ListAllPlayedItems() ([]model.PlayedItemRecord, error) {
+	rows, err := s.db.QueryContext(context.Background(), `
+		SELECT id, source_id, item_id, episode_id, played, updated_at
+		FROM played_items
+		ORDER BY updated_at DESC
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]model.PlayedItemRecord, 0)
+	for rows.Next() {
+		var it model.PlayedItemRecord
+		var played int64
+		if err := rows.Scan(&it.ID, &it.SourceID, &it.ItemID, &it.EpisodeID, &played, &it.UpdatedAt); err != nil {
+			return nil, err
+		}
+		it.Played = played != 0
+		out = append(out, it)
+	}
+	return out, rows.Err()
+}
+
+// MergeWatchHistoryBatch 将远端观看历史按 updated_at 较新者胜出的规则合并到本地。
+// 仅合并 media_sources 中存在的非本地源记录，防止产生孤儿历史。
+func (s *Store) MergeWatchHistoryBatch(items []model.WatchHistoryItem) (int, error) {
+	if len(items) == 0 {
+		return 0, nil
+	}
+	ctx := context.Background()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+
+	// 先查出当前有效的非本地播放源 ID 集合
+	validSources := make(map[string]struct{})
+	srcRows, err := tx.QueryContext(ctx, `SELECT id FROM media_sources WHERE type != ?`, string(model.SourceLocal))
+	if err != nil {
+		return 0, err
+	}
+	for srcRows.Next() {
+		var id string
+		if err := srcRows.Scan(&id); err != nil {
+			srcRows.Close()
+			return 0, err
+		}
+		validSources[id] = struct{}{}
+	}
+	srcRows.Close()
+
+	merged := 0
+	for _, it := range items {
+		if strings.TrimSpace(it.SourceID) == "" || strings.TrimSpace(it.ItemID) == "" {
+			continue
+		}
+		if _, ok := validSources[it.SourceID]; !ok {
+			continue
+		}
+		if it.ID == "" {
+			it.ID = it.SourceID + ":" + it.ItemID
+		}
+		var localUpdatedAt int64
+		err := tx.QueryRowContext(ctx, `SELECT updated_at FROM watch_history WHERE id = ?`, it.ID).Scan(&localUpdatedAt)
+		if err == nil && localUpdatedAt >= it.UpdatedAt {
+			// 本地记录更新或一致，保留本地进度
+			continue
+		}
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return merged, err
+		}
+		var completed int64
+		if it.Completed {
+			completed = 1
+		}
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO watch_history (
+				id, source_id, source_type, item_id, episode_id, media_type,
+				title, poster_url, backdrop_url, season, episode, episode_title,
+				position_sec, duration_sec, completed, updated_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(id) DO UPDATE SET
+				source_type = excluded.source_type,
+				episode_id = excluded.episode_id,
+				media_type = excluded.media_type,
+				title = excluded.title,
+				poster_url = excluded.poster_url,
+				backdrop_url = excluded.backdrop_url,
+				season = excluded.season,
+				episode = excluded.episode,
+				episode_title = excluded.episode_title,
+				position_sec = excluded.position_sec,
+				duration_sec = excluded.duration_sec,
+				completed = excluded.completed,
+				updated_at = excluded.updated_at
+		`,
+			it.ID, it.SourceID, it.SourceType, it.ItemID, it.EpisodeID, it.MediaType,
+			it.Title, it.PosterURL, it.BackdropURL, it.Season, it.Episode, it.EpisodeTitle,
+			it.PositionSec, it.DurationSec, completed, it.UpdatedAt,
+		); err != nil {
+			return merged, err
+		}
+		merged++
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return merged, nil
+}
+
+// MergePlayedItemsBatch 将远端已看标记按 updated_at 较新者胜出的规则合并到本地。
+func (s *Store) MergePlayedItemsBatch(items []model.PlayedItemRecord) (int, error) {
+	if len(items) == 0 {
+		return 0, nil
+	}
+	ctx := context.Background()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+
+	validSources := make(map[string]struct{})
+	srcRows, err := tx.QueryContext(ctx, `SELECT id FROM media_sources WHERE type != ?`, string(model.SourceLocal))
+	if err != nil {
+		return 0, err
+	}
+	for srcRows.Next() {
+		var id string
+		if err := srcRows.Scan(&id); err != nil {
+			srcRows.Close()
+			return 0, err
+		}
+		validSources[id] = struct{}{}
+	}
+	srcRows.Close()
+
+	merged := 0
+	for _, it := range items {
+		if strings.TrimSpace(it.SourceID) == "" || strings.TrimSpace(it.ItemID) == "" {
+			continue
+		}
+		if _, ok := validSources[it.SourceID]; !ok {
+			continue
+		}
+		if it.ID == "" {
+			it.ID = it.SourceID + ":" + it.ItemID + ":" + it.EpisodeID
+		}
+		var localUpdatedAt int64
+		err := tx.QueryRowContext(ctx, `SELECT updated_at FROM played_items WHERE id = ?`, it.ID).Scan(&localUpdatedAt)
+		if err == nil && localUpdatedAt >= it.UpdatedAt {
+			continue
+		}
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return merged, err
+		}
+		var played int64
+		if it.Played {
+			played = 1
+		}
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO played_items (id, source_id, item_id, episode_id, played, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?)
+			ON CONFLICT(id) DO UPDATE SET
+				played = excluded.played,
+				updated_at = excluded.updated_at
+		`, it.ID, it.SourceID, it.ItemID, it.EpisodeID, played, it.UpdatedAt); err != nil {
+			return merged, err
+		}
+		merged++
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return merged, nil
+}

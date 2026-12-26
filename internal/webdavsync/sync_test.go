@@ -1,0 +1,228 @@
+package webdavsync
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"path"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/wushuo894/ani-kino/internal/model"
+)
+
+func TestEncodeDecodeEnvelopePlainAndEncrypted(t *testing.T) {
+	payload := SyncPayload{
+		SchemaVersion: CurrentSchemaVersion,
+		AppVersion:    "1.0.0",
+		Sources: []model.MediaSource{
+			{ID: "src-emby", Name: "NAS Emby", Type: model.SourceEmby, URL: "https://emby.example.com"},
+		},
+		Settings: model.DefaultSettings(),
+		Favorites: []model.FavoriteRecord{
+			{SourceID: "src-emby", ItemID: "item-1", CreatedAt: 1700000000000},
+		},
+		WatchHistory: []model.WatchHistoryItem{
+			{ID: "src-emby:item-1", SourceID: "src-emby", ItemID: "item-1", Title: "葬送的芙莉莲", PositionSec: 420, DurationSec: 1440, UpdatedAt: 1700000005000},
+		},
+		PlayedItems: []model.PlayedItemRecord{
+			{ID: "src-emby:item-1:ep-1", SourceID: "src-emby", ItemID: "item-1", EpisodeID: "ep-1", Played: true, UpdatedAt: 1700000006000},
+		},
+	}
+
+	// 1. 明文模式（空密码）：验证标准 ZIP 内包含 manifest.json 与各模块 JSON 文件
+	rawPlain, envPlain, err := EncodeEnvelope(payload, "1.0.0", "")
+	if err != nil {
+		t.Fatalf("明文打包失败：%v", err)
+	}
+	if envPlain.Encrypted {
+		t.Fatalf("期望明文信封 Encrypted=false")
+	}
+	zrPlain, err := zip.NewReader(bytes.NewReader(rawPlain), int64(len(rawPlain)))
+	if err != nil {
+		t.Fatalf("明文同步包不是合法 ZIP：%v", err)
+	}
+	plainFiles := map[string]bool{}
+	for _, f := range zrPlain.File {
+		plainFiles[f.Name] = true
+	}
+	for _, must := range []string{zipManifestFile, zipSourcesFile, zipSettingsFile, zipFavoritesFile, zipHistoryFile, zipPlayedItemsFile} {
+		if !plainFiles[must] {
+			t.Fatalf("明文 ZIP 缺少条目 %s", must)
+		}
+	}
+	decodedPlain, _, err := DecodeEnvelope(rawPlain, "")
+	if err != nil {
+		t.Fatalf("明文解包失败：%v", err)
+	}
+	if len(decodedPlain.Sources) != 1 || decodedPlain.Sources[0].ID != "src-emby" {
+		t.Fatalf("明文解包播放源不匹配：%+v", decodedPlain.Sources)
+	}
+	if len(decodedPlain.WatchHistory) != 1 || decodedPlain.WatchHistory[0].PositionSec != 420 {
+		t.Fatalf("明文解包观看历史不匹配：%+v", decodedPlain.WatchHistory)
+	}
+
+	// 2. 加密模式（AES-256-GCM + PBKDF2-SHA256）：ZIP 仅包含 manifest.json 与 payload.enc
+	rawEnc, envEnc, err := EncodeEnvelope(payload, "1.0.0", "my-secret-pass")
+	if err != nil {
+		t.Fatalf("加密打包失败：%v", err)
+	}
+	if !envEnc.Encrypted || envEnc.Salt == "" || envEnc.Nonce == "" {
+		t.Fatalf("加密信封字段缺失：%+v", envEnc)
+	}
+	zrEnc, err := zip.NewReader(bytes.NewReader(rawEnc), int64(len(rawEnc)))
+	if err != nil {
+		t.Fatalf("加密同步包不是合法 ZIP：%v", err)
+	}
+	if len(zrEnc.File) != 2 {
+		t.Fatalf("加密 ZIP 期望仅含 manifest.json 和 payload.enc，实际 %d 个文件", len(zrEnc.File))
+	}
+	// 无密码应返回明确错误
+	if _, _, err := DecodeEnvelope(rawEnc, ""); !errors.Is(err, ErrEncryptionPasswordRequired) {
+		t.Fatalf("期望 ErrEncryptionPasswordRequired，实际：%v", err)
+	}
+	// 错误密码应返回明确错误
+	if _, _, err := DecodeEnvelope(rawEnc, "wrong-pass"); !errors.Is(err, ErrInvalidEncryptionPassword) {
+		t.Fatalf("期望 ErrInvalidEncryptionPassword，实际：%v", err)
+	}
+	// 正确密码应完整还原
+	decodedEnc, peekEnv, err := DecodeEnvelope(rawEnc, "my-secret-pass")
+	if err != nil {
+		t.Fatalf("加密解包失败：%v", err)
+	}
+	if peekEnv.Stats.Sources != 1 || peekEnv.Stats.WatchHistory != 1 || peekEnv.Stats.Favorites != 1 || peekEnv.Stats.PlayedItems != 1 {
+		t.Fatalf("明文摘要统计异常：%+v", peekEnv.Stats)
+	}
+	if len(decodedEnc.PlayedItems) != 1 || !decodedEnc.PlayedItems[0].Played {
+		t.Fatalf("加密解包已看标记不匹配：%+v", decodedEnc.PlayedItems)
+	}
+}
+
+func TestMergeDeviceLocalSettingsPreservesDeviceFields(t *testing.T) {
+	local := model.DefaultSettings()
+	local.WindowWidth = 1600
+	local.WindowHeight = 960
+	local.HwdecMode = "auto-copy"
+	local.ScreenshotDir = "/Users/me/Desktop"
+	local.ImageCacheMaxMB = 4096
+
+	remote := model.DefaultSettings()
+	remote.Theme = "dark"
+	remote.AccentColor = "sakura"
+	remote.TMDBAPIKey = "remote-tmdb-key"
+	remote.WindowWidth = 1280
+	remote.HwdecMode = "no"
+	remote.ScreenshotDir = `C:\Users\win\Pictures`
+	remote.ImageCacheMaxMB = 512
+
+	merged := MergeDeviceLocalSettings(local, remote)
+	if merged.Theme != "dark" || merged.AccentColor != "sakura" || merged.TMDBAPIKey != "remote-tmdb-key" {
+		t.Fatalf("远端通用设置未生效：%+v", merged)
+	}
+	if merged.WindowWidth != 1600 || merged.HwdecMode != "auto-copy" || merged.ScreenshotDir != "/Users/me/Desktop" || merged.ImageCacheMaxMB != 4096 {
+		t.Fatalf("本机设备专属设置被误覆盖：%+v", merged)
+	}
+}
+
+func TestWebDAVClientReadWriteAndList(t *testing.T) {
+	var mu sync.Mutex
+	dirs := map[string]bool{"/": true}
+	files := map[string][]byte{}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		user, pass, ok := r.BasicAuth()
+		if !ok || user != "alice" || pass != "secret" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		cleanPath := path.Clean(r.URL.Path)
+		mu.Lock()
+		defer mu.Unlock()
+
+		switch r.Method {
+		case "MKCOL":
+			if dirs[cleanPath] {
+				w.WriteHeader(http.StatusMethodNotAllowed)
+				return
+			}
+			dirs[cleanPath] = true
+			w.WriteHeader(http.StatusCreated)
+		case http.MethodPut:
+			body, _ := io.ReadAll(r.Body)
+			files[cleanPath] = body
+			w.WriteHeader(http.StatusCreated)
+		case http.MethodGet:
+			data, exists := files[cleanPath]
+			if !exists {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(data)
+		case http.MethodDelete:
+			if _, exists := files[cleanPath]; !exists {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			delete(files, cleanPath)
+			w.WriteHeader(http.StatusNoContent)
+		case "PROPFIND":
+			if !dirs[cleanPath] {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			var sb strings.Builder
+			sb.WriteString(`<?xml version="1.0" encoding="utf-8"?><d:multistatus xmlns:d="DAV:">`)
+			sb.WriteString(`<d:response><d:href>` + cleanPath + `/</d:href><d:propstat><d:status>HTTP/1.1 200 OK</d:status><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop></d:propstat></d:response>`)
+			prefix := strings.TrimRight(cleanPath, "/") + "/"
+			for fp, data := range files {
+				if strings.HasPrefix(fp, prefix) && !strings.Contains(strings.TrimPrefix(fp, prefix), "/") {
+					sb.WriteString(`<d:response><d:href>` + fp + `</d:href><d:propstat><d:status>HTTP/1.1 200 OK</d:status><d:prop><d:resourcetype/><d:getcontentlength>` +
+						string(rune('0'+len(data)%10)) + `</d:getcontentlength><d:getlastmodified>Sat, 26 Dec 2026 06:00:00 GMT</d:getlastmodified></d:prop></d:propstat></d:response>`)
+				}
+			}
+			sb.WriteString(`</d:multistatus>`)
+			w.WriteHeader(http.StatusMultiStatus)
+			_, _ = w.Write([]byte(sb.String()))
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	}))
+	defer srv.Close()
+
+	client, err := NewClient(model.WebDAVSyncConfig{
+		URL:       srv.URL + "/dav",
+		Username:  "alice",
+		Password:  "secret",
+		RemoteDir: "/AniKino",
+	})
+	if err != nil {
+		t.Fatalf("NewClient 失败：%v", err)
+	}
+	ctx := context.Background()
+	if err := client.TestReadWrite(ctx); err != nil {
+		t.Fatalf("TestReadWrite 失败：%v", err)
+	}
+	if err := client.EnsureDir(ctx, SnapshotsDirName); err != nil {
+		t.Fatalf("EnsureDir snapshots 失败：%v", err)
+	}
+	if err := client.Put(ctx, SnapshotsDirName+"/snap-1.json", []byte(`{"ok":true}`), "application/json"); err != nil {
+		t.Fatalf("Put snapshot 失败：%v", err)
+	}
+	entries, err := client.ListDir(ctx, SnapshotsDirName)
+	if err != nil {
+		t.Fatalf("ListDir 失败：%v", err)
+	}
+	if len(entries) != 1 || entries[0].Name != "snap-1.json" {
+		t.Fatalf("ListDir 结果异常：%+v", entries)
+	}
+	got, err := client.Get(ctx, SnapshotsDirName+"/snap-1.json")
+	if err != nil || string(got) != `{"ok":true}` {
+		t.Fatalf("Get snapshot 异常：err=%v body=%s", err, string(got))
+	}
+}

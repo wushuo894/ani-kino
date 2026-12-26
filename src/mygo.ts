@@ -733,6 +733,14 @@ export interface SubtitleTrack {
   url: string;
 }
 
+/** SyncPayloadStats 远端同步包中的明文统计摘要（无需解密即可展示）。 */
+export interface SyncPayloadStats {
+  sources: number;
+  favorites: number;
+  watchHistory: number;
+  playedItems: number;
+}
+
 /** TMDBEpisodeGroup 表示 TMDB 剧集的可用剧集组（如 DVD 顺序、绝对集数、篇章分季等）。 */
 export interface TMDBEpisodeGroup {
   id: string;
@@ -812,6 +820,66 @@ export interface WatchHistoryItem {
   durationSec: number;
   completed: boolean;
   updatedAt: number;
+}
+
+/** WebDAVRemoteInfo 测试连接或探测远端同步文件时返回的状态信息。 */
+export interface WebDAVRemoteInfo {
+  connected: boolean;
+  latencyMs: number;
+  hasRemoteFile: boolean;
+  remoteSize: number;
+  updatedAt: number;
+  deviceName: string;
+  appVersion: string;
+  encrypted: boolean;
+  stats: SyncPayloadStats;
+  snapshotCount: number;
+  warningMessage?: string;
+}
+
+/** WebDAVSnapshotItem 远端历史快照文件描述。 */
+export interface WebDAVSnapshotItem {
+  name: string;
+  size: number;
+  modifiedAt: number;
+}
+
+/** WebDAVSyncConfig 持久化在本地 app_kv 的 WebDAV 手动云同步配置（不随配置包同步到远端）。 */
+export interface WebDAVSyncConfig {
+  /** WebDAV 服务根地址 */
+  url: string;
+  /** WebDAV 用户名 */
+  username: string;
+  /** WebDAV 密码（本地加密存储） */
+  password: string;
+  /** 远端同步目录（默认 /AniKino） */
+  remoteDir: string;
+  /** 跳过 TLS 证书校验（自建 NAS 自签证书） */
+  skipTlsVerify: boolean;
+  /** 可选同步加密口令（留空表示明文传输） */
+  encryptionPassword: string;
+  /** 远端保留的历史快照数量（默认 5） */
+  maxSnapshots: number;
+  /** 上次同步时间戳（毫秒） */
+  lastSyncAt: number;
+  /** push | pull | restore */
+  lastSyncAction: string;
+  /** 上次同步摘要 */
+  lastSyncSummary: string;
+  /** 上次同步时远端文件的更新时间（毫秒） */
+  lastRemoteUpdatedAt: number;
+}
+
+/** WebDAVSyncResult 一次手动上传、拉取或恢复快照的结果。 */
+export interface WebDAVSyncResult {
+  /** push | pull | restore */
+  action: string;
+  summary: string;
+  syncedAt: number;
+  encrypted: boolean;
+  stats: SyncPayloadStats;
+  skippedLocalSources: number;
+  warnings?: string[];
 }
 
 /**
@@ -899,6 +967,8 @@ export const App = {
   getURLSchemeStatus: bind<[], URLSchemeStatus>("App.GetURLSchemeStatus", () => []),
   /** GetUpdateStatus 返回当前应用更新状态快照（供自定义 Vue 更新弹窗实时轮询）。 */
   getUpdateStatus: bind<[], AppUpdateStatus>("App.GetUpdateStatus", () => []),
+  /** GetWebDAVSyncConfig 读取本地 WebDAV 手动同步配置（不随同步包上传）。 */
+  getWebDAVSyncConfig: bind<[], WebDAVSyncConfig>("App.GetWebDAVSyncConfig", () => []),
   /** HandleDeepLink 处理来自系统的 anikino:// 唤起请求，将主窗口前置并通知前端执行。 */
   handleDeepLink: bind<[string], void>("App.HandleDeepLink", (rawURL: string) => [rawURL]),
   /** HandleOpenFiles 处理系统右键「打开方式」或直接拖入窗口的视频、.strm、外挂字幕或 XML 弹幕文件。 */
@@ -931,6 +1001,8 @@ export const App = {
   listTMDBEpisodeGroups: bind<[number], TMDBEpisodeGroup[]>("App.ListTMDBEpisodeGroups", (tmdbID: number) => [tmdbID]),
   /** ListWatchHistory 返回统一观看记录（Emby/Jellyfin/Plex 纯走服务端历史，本地/ANI-RSS 走本地存储，全部视角按时间聚合）。 */
   listWatchHistory: bind<[string, number], ContinueWatchingItem[]>("App.ListWatchHistory", (sourceID: string, limit: number) => [sourceID, limit]),
+  /** ListWebDAVSnapshots 列出远端 snapshots/ 目录下保留的历史快照（按时间倒序）。 */
+  listWebDAVSnapshots: bind<[], WebDAVSnapshotItem[]>("App.ListWebDAVSnapshots", () => []),
   /** ManualScrapeLocalItem 按用户指定的 TMDB ID（及可选剧集组 ID）重新刮削单个本地条目并自动锁定元数据。 */
   manualScrapeLocalItem: bind<[string, string, number, string, string, boolean], PlayDetail>("App.ManualScrapeLocalItem", (sourceID: string, itemID: string, tmdbID: number, mediaType: string, episodeGroupID: string, writeNFO: boolean) => [sourceID, itemID, tmdbID, mediaType, episodeGroupID, writeNFO]),
   /** OpenDataDirectory 打开配置与数据库所在目录。 */
@@ -1020,6 +1092,10 @@ export const App = {
   plexPollPIN: bind<[number, string], string>("App.PlexPollPIN", (pinID: number, code: string) => [pinID, code]),
   /** PlexRequestPIN 申请 Plex 官方网页 PIN 授权码并自动打开浏览器登录页。 */
   plexRequestPIN: bind<[], PlexPINInfo>("App.PlexRequestPIN", () => []),
+  /** PullWebDAVSync 手动从 WebDAV 拉取远端主同步文件并合并到本地（保留本机本地目录源与硬件/路径专属设置）。 */
+  pullWebDAVSync: bind<[], WebDAVSyncResult>("App.PullWebDAVSync", () => []),
+  /** PushWebDAVSync 手动将本机非本地播放源、跨设备设置、收藏、观看历史与已看标记打包上传到 WebDAV。 */
+  pushWebDAVSync: bind<[], WebDAVSyncResult>("App.PushWebDAVSync", () => []),
   /** RecordDonatePromptAction 记录用户在感谢/捐赠弹窗中的选择（support 冷却 14 天，later 冷却 7 天）。 */
   recordDonatePromptAction: bind<[string], void>("App.RecordDonatePromptAction", (action: string) => [action]),
   /** RefreshAniRSSItem 在详情页一键触发 ANI-RSS 刷新指定订阅。 */
@@ -1028,12 +1104,16 @@ export const App = {
   registerURLScheme: bind<[], void>("App.RegisterURLScheme", () => []),
   /** RelaunchApp 安装更新完成后立即重启应用。 */
   relaunchApp: bind<[], void>("App.RelaunchApp", () => []),
+  /** RestoreWebDAVSnapshot 从指定的远端历史快照恢复数据到本地。 */
+  restoreWebDAVSnapshot: bind<[string], WebDAVSyncResult>("App.RestoreWebDAVSnapshot", (snapshotName: string) => [snapshotName]),
   /** SaveSettings 保存全局应用与播放器设置。 */
   saveSettings: bind<[AppSettings], void>("App.SaveSettings", (cfg: AppSettings) => [cfg]),
   /** SaveSource 新增或更新播放源，返回保存后的实体；未填写名称时自动按地址或目录推导默认名称。 */
   saveSource: bind<[MediaSource], MediaSource>("App.SaveSource", (src: MediaSource) => [src]),
   /** SaveWatchProgress 保存观看进度。 */
   saveWatchProgress: bind<[WatchHistoryItem], void>("App.SaveWatchProgress", (item: WatchHistoryItem) => [item]),
+  /** SaveWebDAVSyncConfig 保存本地 WebDAV 手动同步配置，同时保留已有同步历史元信息。 */
+  saveWebDAVSyncConfig: bind<[WebDAVSyncConfig], void>("App.SaveWebDAVSyncConfig", (cfg: WebDAVSyncConfig) => [cfg]),
   /** SaveWindowBounds 在用户开启「记住窗口大小与位置」且非全屏时持久化主窗口几何信息。 */
   saveWindowBounds: bind<[number, number, number, number], void>("App.SaveWindowBounds", (w: number, h: number, x: number, y: number) => [w, h, x, y]),
   /** ScanLocalSource 异步扫描指定本地播放源目录并写入 SQLite。 */
@@ -1066,6 +1146,8 @@ export const App = {
   testProxy: bind<[string], number>("App.TestProxy", (proxyURL: string) => [proxyURL]),
   /** TestSourceConnection 通过统一媒体源注册表测试播放源连通性与认证凭据。 */
   testSourceConnection: bind<[MediaSource], MediaSource>("App.TestSourceConnection", (src: MediaSource) => [src]),
+  /** TestWebDAVSync 测试 WebDAV 连通性、目录读写权限，并探测远端是否已有同步包及其明文摘要。 */
+  testWebDAVSync: bind<[WebDAVSyncConfig], WebDAVRemoteInfo>("App.TestWebDAVSync", (cfg: WebDAVSyncConfig) => [cfg]),
   /** ToggleFavorite 切换作品收藏状态：Emby / Jellyfin 纯走服务端接口，其余源走本地存储。 */
   toggleFavorite: bind<[string, string], boolean>("App.ToggleFavorite", (sourceID: string, itemID: string) => [sourceID, itemID]),
   /** WindowClose 关闭主窗口。 */
