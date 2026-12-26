@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, ref } from 'vue'
 import { NButton, NIcon, NModal, NSpace, useMessage } from 'naive-ui'
 import {
   CopyOutline,
@@ -13,6 +13,8 @@ import {
   TvOutline,
 } from '@vicons/ionicons5'
 import { useCopy } from '../../composables/useCopy'
+import AboutEasterEgg from './AboutEasterEgg.vue'
+import AboutTicketModal from './AboutTicketModal.vue'
 import { App, type PlayerRuntimeStatus } from '../../mygo'
 
 interface OpenSourceNoticeGroup {
@@ -93,6 +95,64 @@ const fallbackPlatformLabel = (() => {
 
 const platformLabel = computed(() => props.status?.platform || fallbackPlatformLabel)
 
+const easterEggRef = ref<InstanceType<typeof AboutEasterEgg> | null>(null)
+const logoCombo = ref(0)
+const logoBouncing = ref(false)
+let logoResetTimer: number | null = null
+let logoBounceTimer: number | null = null
+
+// 版本号连点 3 次解锁「影院实体纪念票根」彩蛋
+const ticketShow = ref(false)
+const versionClicks = ref(0)
+let versionResetTimer: number | null = null
+
+const ticketEngineSummary = computed(() =>
+  props.status?.libmpvReady
+    ? props.status.libmpvVersion || 'libmpv · Anime4K'
+    : 'libmpv 待就绪',
+)
+
+function handleVersionEasterClick() {
+  versionClicks.value += 1
+  if (versionResetTimer) window.clearTimeout(versionResetTimer)
+  versionResetTimer = window.setTimeout(() => {
+    versionClicks.value = 0
+  }, 1600)
+  if (versionClicks.value >= 3) {
+    versionClicks.value = 0
+    ticketShow.value = true
+  }
+}
+
+function handleLogoEasterClick(e: MouseEvent) {
+  logoCombo.value += 1
+  if (logoResetTimer) window.clearTimeout(logoResetTimer)
+  logoResetTimer = window.setTimeout(() => {
+    logoCombo.value = 0
+  }, 2400)
+
+  logoBouncing.value = false
+  window.requestAnimationFrame(() => {
+    logoBouncing.value = true
+  })
+  if (logoBounceTimer) window.clearTimeout(logoBounceTimer)
+  logoBounceTimer = window.setTimeout(() => {
+    logoBouncing.value = false
+  }, 320)
+
+  const target = e.currentTarget as HTMLElement | null
+  const rect = target?.getBoundingClientRect()
+  const cx = rect ? rect.left + rect.width / 2 : e.clientX
+  const cy = rect ? rect.top + rect.height / 2 : e.clientY
+  easterEggRef.value?.triggerBurst(cx, cy, logoCombo.value)
+}
+
+onBeforeUnmount(() => {
+  if (logoResetTimer) window.clearTimeout(logoResetTimer)
+  if (logoBounceTimer) window.clearTimeout(logoBounceTimer)
+  if (versionResetTimer) window.clearTimeout(versionResetTimer)
+})
+
 async function handleCopyAppInfo() {
   const lines = [
     `AniKino v${props.appVersion} (${platformLabel.value})`,
@@ -112,12 +172,23 @@ async function handleCopyAppInfo() {
 <template>
   <section class="setting-pane">
     <div class="about-hero">
-      <div class="about-app-icon">
+      <div
+        class="about-app-icon"
+        :class="{ 'is-bouncing': logoBouncing, 'is-charged': logoCombo >= 3 }"
+        @click="handleLogoEasterClick"
+      >
         <img src="/favicon.svg" alt="AniKino" draggable="false" />
       </div>
+      <AboutEasterEgg ref="easterEggRef" />
+      <AboutTicketModal
+        v-model:show="ticketShow"
+        :app-version="appVersion"
+        :platform-label="platformLabel"
+        :engine-summary="ticketEngineSummary"
+      />
       <div class="about-title-row">
         <h2>AniKino</h2>
-        <span class="about-version-pill">v{{ appVersion }}</span>
+        <span class="about-version-pill" @click="handleVersionEasterClick">v{{ appVersion }}</span>
       </div>
       <p class="about-tagline">多源影院级桌面媒体库与播放器</p>
       <div class="about-hero-links">
@@ -401,6 +472,32 @@ async function handleCopyAppInfo() {
   justify-content: center;
   box-shadow: 0 10px 26px rgba(79, 70, 229, 0.32);
   margin-bottom: 14px;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.25s ease;
+}
+
+.about-app-icon:hover {
+  transform: translateY(-2px) scale(1.03);
+}
+
+.about-app-icon.is-charged {
+  box-shadow:
+    -6px 0 22px rgba(244, 63, 94, 0.45),
+    6px 0 22px rgba(6, 182, 212, 0.48),
+    0 12px 28px rgba(79, 70, 229, 0.42);
+}
+
+.about-app-icon.is-bouncing {
+  animation: about-logo-pop 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes about-logo-pop {
+  0% { transform: scale(1); }
+  35% { transform: scale(0.86) rotate(-5deg); }
+  70% { transform: scale(1.1) rotate(3deg); }
+  100% { transform: scale(1); }
 }
 
 .about-app-icon img {
