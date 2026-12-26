@@ -1385,8 +1385,9 @@ onBeforeUnmount(() => {
       class="player-top-bar"
       :class="{
         visible: uiVisible || state.paused || showEpisodeDrawer || showQualityPanel || showChapterPanel || showSubPanel || showDanmakuPanel,
-        'mac-safe': immersiveWindow,
-        'win-safe': windowsImmersive,
+        'mac-safe': immersiveWindow && !state.fullscreen,
+        'win-safe': windowsImmersive && !state.fullscreen,
+        'is-fullscreen': state.fullscreen,
       }"
       @mouseenter="hoveringControls = true"
       @mouseleave="hoveringControls = false"
@@ -2223,7 +2224,8 @@ onBeforeUnmount(() => {
   opacity: 0;
   pointer-events: none;
   transition: opacity 0.22s ease;
-  --app-region: drag;
+  --app-region: no-drag;
+  -webkit-app-region: no-drag;
 }
 
 .player-top-bar.mac-safe {
@@ -2233,6 +2235,17 @@ onBeforeUnmount(() => {
 .player-top-bar.visible {
   opacity: 1;
   pointer-events: auto;
+}
+
+/* 仅在非全屏且顶栏可见时允许拖动窗口，防止 Windows / Linux 全屏状态下误拖窗口 */
+.player-top-bar.visible:not(.is-fullscreen) {
+  --app-region: drag;
+  -webkit-app-region: drag;
+}
+
+.player-top-bar.is-fullscreen {
+  --app-region: no-drag;
+  -webkit-app-region: no-drag;
 }
 
 .top-left,
