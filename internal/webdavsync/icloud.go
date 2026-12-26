@@ -220,7 +220,11 @@ func (c *ICloudClient) Get(ctx context.Context, relPath string) ([]byte, error) 
 	// 检查是否存在 macOS iCloud 占位文件（.<name>.icloud）
 	placeholder := filepath.Join(filepath.Dir(target), "."+filepath.Base(target)+".icloud")
 	if _, err := os.Stat(placeholder); err != nil {
-		return nil, ErrNotFound
+		// 只有明确不存在时才允许创建新包，其他访问错误必须阻止覆盖。
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("检查 iCloud 占位文件失败：%w", err)
 	}
 	if runtime.GOOS == "darwin" {
 		_ = exec.CommandContext(ctx, "brctl", "download", target).Run()
@@ -236,7 +240,7 @@ func (c *ICloudClient) Get(ctx context.Context, relPath string) ([]byte, error) 
 		}
 		return nil, errors.New("iCloud 同步文件正在云端下载，请稍后重试")
 	}
-	return nil, ErrNotFound
+	return nil, errors.New("iCloud 同步文件尚未下载")
 }
 
 // Delete 删除 iCloud Drive 中的同步文件（不存在视为成功）。

@@ -242,6 +242,10 @@ func DecodeEnvelope(raw []byte, encryptionPassword string) (SyncPayload, Envelop
 		return SyncPayload{}, Envelope{}, errors.New("不是有效的 AniKino WebDAV 同步包")
 	}
 
+	// 不自动把未知版本或时间戳损坏的同步包当作旧数据覆盖。
+	if env.SchemaVersion > CurrentSchemaVersion || env.UpdatedAt <= 0 {
+		return SyncPayload{}, env, errors.New("同步包版本不受支持或更新时间无效")
+	}
 	if env.Encrypted {
 		pwd := strings.TrimSpace(encryptionPassword)
 		if pwd == "" {
@@ -293,7 +297,7 @@ func DecodeEnvelope(raw []byte, encryptionPassword string) (SyncPayload, Envelop
 		if err := json.Unmarshal(plain, &payload); err != nil {
 			return SyncPayload{}, env, fmt.Errorf("反序列化同步载荷失败：%w", err)
 		}
-		return payload, env, nil
+		return validateSyncPayload(payload, env)
 	}
 
 	// 明文 ZIP 模式：按模块读取 JSON 文件
@@ -303,20 +307,35 @@ func DecodeEnvelope(raw []byte, encryptionPassword string) (SyncPayload, Envelop
 		ExportedAt:    env.UpdatedAt,
 		Settings:      model.DefaultSettings(),
 	}
-	if b, err := readZipEntry(zr, zipSourcesFile); err == nil {
-		_ = json.Unmarshal(b, &payload.Sources)
+	// 当前格式始终写入五个模块；缺失或解析失败时禁止以空数据继续合并。
+	for _, part := range []struct {
+		name string
+		dest any
+	}{
+		{zipSourcesFile, &payload.Sources}, {zipSettingsFile, &payload.Settings},
+		{zipFavoritesFile, &payload.Favorites}, {zipHistoryFile, &payload.WatchHistory},
+		{zipPlayedItemsFile, &payload.PlayedItems},
+	} {
+		b, err := readZipEntry(zr, part.name)
+		if err != nil {
+			return SyncPayload{}, env, fmt.Errorf("同步包读取 %s 失败：%w", part.name, err)
+		}
+		if part.name == zipSettingsFile && string(bytes.TrimSpace(b)) == "null" {
+			return SyncPayload{}, env, errors.New("同步包设置为空")
+		}
+		if err := json.Unmarshal(b, part.dest); err != nil {
+			return SyncPayload{}, env, fmt.Errorf("同步包解析 %s 失败：%w", part.name, err)
+		}
 	}
-	if b, err := readZipEntry(zr, zipSettingsFile); err == nil {
-		_ = json.Unmarshal(b, &payload.Settings)
-	}
-	if b, err := readZipEntry(zr, zipFavoritesFile); err == nil {
-		_ = json.Unmarshal(b, &payload.Favorites)
-	}
-	if b, err := readZipEntry(zr, zipHistoryFile); err == nil {
-		_ = json.Unmarshal(b, &payload.WatchHistory)
-	}
-	if b, err := readZipEntry(zr, zipPlayedItemsFile); err == nil {
-		_ = json.Unmarshal(b, &payload.PlayedItems)
+	return validateSyncPayload(payload, env)
+}
+
+// validateSyncPayload 核对清单统计，防止缺失的模块被当成空列表写回远端。
+func validateSyncPayload(payload SyncPayload, env Envelope) (SyncPayload, Envelope, error) {
+	if payload.SchemaVersion <= 0 || payload.SchemaVersion > CurrentSchemaVersion ||
+		len(payload.Sources) != env.Stats.Sources || len(payload.Favorites) != env.Stats.Favorites ||
+		len(payload.WatchHistory) != env.Stats.WatchHistory || len(payload.PlayedItems) != env.Stats.PlayedItems {
+		return SyncPayload{}, env, errors.New("同步包内容与清单不一致")
 	}
 	return payload, env, nil
 }

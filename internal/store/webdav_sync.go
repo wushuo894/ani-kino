@@ -370,3 +370,25 @@ func (s *Store) MergePlayedItemsBatch(items []model.PlayedItemRecord) (int, erro
 	}
 	return merged, nil
 }
+
+// PendingSyncVersion 读取指定云端目标尚未上传的变更版本，空字符串表示已同步。
+func (s *Store) PendingSyncVersion(target string) (string, error) {
+	v, err := s.q.GetAppKV(context.Background(), "sync_pending:"+target)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return v, err
+}
+
+// MarkSyncPending 持久化最新版本，程序异常退出后仍能恢复待上传任务。
+func (s *Store) MarkSyncPending(target, version string) error {
+	return s.q.UpsertAppKV(context.Background(), dbgen.UpsertAppKVParams{
+		Key: "sync_pending:" + target, Value: version, UpdatedAt: time.Now().UnixMilli(),
+	})
+}
+
+// ConfirmSyncVersion 只确认打包前记录的版本，保留上传过程中产生的新版本。
+func (s *Store) ConfirmSyncVersion(target, version string) error {
+	_, err := s.db.Exec("DELETE FROM app_kv WHERE key=? AND value=?", "sync_pending:"+target, version)
+	return err
+}

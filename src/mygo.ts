@@ -1135,7 +1135,7 @@ export const App = {
   saveSource: bind<[MediaSource], MediaSource>("App.SaveSource", (src: MediaSource) => [src]),
   /** SaveWatchProgress 保存观看进度。 */
   saveWatchProgress: bind<[WatchHistoryItem], void>("App.SaveWatchProgress", (item: WatchHistoryItem) => [item]),
-  /** SaveWebDAVSyncConfig 保存本地 WebDAV 同步配置，同时保留已有同步历史元信息。 */
+  /** SaveWebDAVSyncConfig 同步期间禁止切换目标，防止旧任务回写配置或把待上传数据发往其他目录。 */
   saveWebDAVSyncConfig: bind<[WebDAVSyncConfig], void>("App.SaveWebDAVSyncConfig", (cfg: WebDAVSyncConfig) => [cfg]),
   /** SaveWindowBounds 在用户开启「记住窗口大小与位置」且非全屏时持久化主窗口几何信息。 */
   saveWindowBounds: bind<[number, number, number, number], void>("App.SaveWindowBounds", (w: number, h: number, x: number, y: number) => [w, h, x, y]),

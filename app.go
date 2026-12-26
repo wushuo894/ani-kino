@@ -114,7 +114,7 @@ type App struct {
 	webdavSyncRunning atomic.Bool
 	webdavAutoMu      sync.Mutex
 	webdavAutoTimer   *time.Timer
-	webdavAutoDirty   bool
+	webdavAutoClosing bool
 	powerMu           sync.Mutex
 	releasePlayAwake  func()
 	releaseScanAwake  func()
