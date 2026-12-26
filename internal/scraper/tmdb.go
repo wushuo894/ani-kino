@@ -40,21 +40,23 @@ type Config struct {
 	DownloadImages bool // 仅在 WriteNFO 为 true 时生效：刮削时预先下载海报/剧照/分集封面到作品目录
 	MaxBackdrops   int  // 每部作品最多刮削的背景图数量（1..10，默认 3）
 	Threads        int
-	APIBase   string // 留空使用官方地址（供单元测试注入 mock server）
-	ImageBase string
+	RequestDelayMs int    // 可选请求间隔流控（毫秒，0=使用默认轻量 80ms 节流）
+	APIBase        string // 留空使用官方地址（供单元测试注入 mock server）
+	ImageBase      string
 }
 
 // Client 封装 TMDB v3/v4 API 搜索、详情拉取、图片缓存与多线程批量刮削。
 type Client struct {
-	apiKey    string
-	language  string
+	apiKey         string
+	language       string
 	cacheDir       string
 	writeNFO       bool
 	downloadImages bool
 	maxBackdrops   int
+	reqInterval    time.Duration
 	apiBase        string
-	imageBase string
-	http      *http.Client
+	imageBase      string
+	http           *http.Client
 
 	rateMu      sync.Mutex
 	lastReqTime time.Time
@@ -80,6 +82,14 @@ func NewClient(cfg Config) *Client {
 		MaxIdleConnsPerHost: 16,
 		IdleConnTimeout:     60 * time.Second,
 	}
+	reqInterval := 80 * time.Millisecond
+	if cfg.RequestDelayMs > 0 {
+		delayMs := cfg.RequestDelayMs
+		if delayMs > 30000 {
+			delayMs = 30000
+		}
+		reqInterval = time.Duration(delayMs) * time.Millisecond
+	}
 	return &Client{
 		apiKey:         strings.TrimSpace(cfg.APIKey),
 		language:       lang,
@@ -87,6 +97,7 @@ func NewClient(cfg Config) *Client {
 		writeNFO:       cfg.WriteNFO,
 		downloadImages: cfg.WriteNFO && cfg.DownloadImages,
 		maxBackdrops:   ClampMaxBackdrops(cfg.MaxBackdrops),
+		reqInterval:    reqInterval,
 		apiBase:        apiBase,
 		imageBase:      imgBase,
 		http: &http.Client{
@@ -123,21 +134,47 @@ func ClampThreads(n int) int {
 	return n
 }
 
-func (c *Client) throttle() {
-	c.rateMu.Lock()
-	defer c.rateMu.Unlock()
-	// 轻量间隔 80ms（约 12 req/s，远低于 TMDB ~40 req/s 上限，同时允许并发下载图片与处理数据）
-	if wait := 80*time.Millisecond - time.Since(c.lastReqTime); wait > 0 {
-		time.Sleep(wait)
+func (c *Client) throttle(ctx context.Context) error {
+	interval := c.reqInterval
+	if interval <= 0 {
+		interval = 80 * time.Millisecond
 	}
-	c.lastReqTime = time.Now()
+	c.rateMu.Lock()
+	now := time.Now()
+	var wait time.Duration
+	if !c.lastReqTime.IsZero() {
+		next := c.lastReqTime.Add(interval)
+		if next.After(now) {
+			wait = next.Sub(now)
+			c.lastReqTime = next
+		} else {
+			c.lastReqTime = now
+		}
+	} else {
+		c.lastReqTime = now
+	}
+	c.rateMu.Unlock()
+
+	if wait <= 0 {
+		return ctx.Err()
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func (c *Client) getJSON(ctx context.Context, reqPath string, query url.Values, out any) error {
 	if c.apiKey == "" {
 		return errors.New("未配置 TMDB API Key")
 	}
-	c.throttle()
+	if err := c.throttle(ctx); err != nil {
+		return err
+	}
 
 	if query == nil {
 		query = url.Values{}
@@ -1044,6 +1081,9 @@ func (c *Client) downloadImageToFile(ctx context.Context, size, remotePath, dst 
 		}
 	}
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return false
+	}
+	if err := c.throttle(ctx); err != nil {
 		return false
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.imageBase+"/"+size+remotePath, nil)

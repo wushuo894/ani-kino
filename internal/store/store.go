@@ -205,6 +205,8 @@ type sourceAuthPayload struct {
 	AvatarTag     string `json:"avatarTag,omitempty"`
 	SkipTLSVerify bool   `json:"skipTlsVerify,omitempty"`
 	ProxyURL      string `json:"proxyUrl,omitempty"`
+	ScrapeThreads int    `json:"scrapeThreads,omitempty"`
+	ScrapeDelayMs int    `json:"scrapeDelayMs,omitempty"`
 }
 
 func (s *Store) decodeSourceExtras(src *model.MediaSource, authCipher, pathsJSON string) error {
@@ -225,6 +227,8 @@ func (s *Store) decodeSourceExtras(src *model.MediaSource, authCipher, pathsJSON
 				src.AvatarTag = auth.AvatarTag
 				src.SkipTLSVerify = auth.SkipTLSVerify
 				src.ProxyURL = auth.ProxyURL
+				src.ScrapeThreads = auth.ScrapeThreads
+				src.ScrapeDelayMs = auth.ScrapeDelayMs
 			}
 		}
 	}
@@ -305,6 +309,8 @@ func (s *Store) SaveSource(src model.MediaSource) error {
 		AvatarTag:     src.AvatarTag,
 		SkipTLSVerify: src.SkipTLSVerify,
 		ProxyURL:      src.ProxyURL,
+		ScrapeThreads: src.ScrapeThreads,
+		ScrapeDelayMs: src.ScrapeDelayMs,
 	})
 	if err != nil {
 		return err

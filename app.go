@@ -305,6 +305,18 @@ func (a *App) SaveSource(src model.MediaSource) (model.MediaSource, error) {
 			return src, err
 		}
 	}
+	if src.Type == model.SourceLocal {
+		if src.ScrapeThreads < 0 {
+			src.ScrapeThreads = 0
+		} else if src.ScrapeThreads > 16 {
+			src.ScrapeThreads = 16
+		}
+		if src.ScrapeDelayMs < 0 {
+			src.ScrapeDelayMs = 0
+		} else if src.ScrapeDelayMs > 30000 {
+			src.ScrapeDelayMs = 30000
+		}
+	}
 	if src.ID == "" {
 		src.ID = newID()
 	}
@@ -665,8 +677,59 @@ func (a *App) DeleteLocalItemMetadata(sourceID, itemID string, deleteNFO, delete
 		return "", fmt.Errorf("删除本地元数据失败：%w", err)
 	}
 
-	// 同步清理库内已不存在的本地图片路径与 NFO 状态，便于界面即时刷新
+	// 同步清理库内已失效的本地图片路径、NFO 状态与增量指纹，避免 404 死链及下次扫描被跳过
+	if reconcileDeletedItemMetadata(item, eps, deleteNFO, deleteImages) {
+		_ = a.store.UpsertLocalItemWithEpisodes(item.SourceID, *item, eps)
+	}
+	return formatDeleteMetadataSummary(res), nil
+}
+
+// DeleteLocalSourceMetadata 快速删除整个本地播放源所有根目录下的刮削元数据（.nfo 与/或本地刮削图片），绝不删除视频或字幕文件。
+func (a *App) DeleteLocalSourceMetadata(sourceID string, deleteNFO, deleteImages bool) (string, error) {
+	if !deleteNFO && !deleteImages {
+		return "", errors.New("请至少勾选一项要删除的元数据")
+	}
+	src, err := a.store.GetSource(sourceID)
+	if err != nil || src == nil || src.Type != model.SourceLocal {
+		return "", errors.New("仅本地播放源支持删除本地元数据")
+	}
+	if len(src.LocalPaths) == 0 {
+		return "", errors.New("该本地播放源未配置目录")
+	}
+	res, err := scraper.DeleteLocalDirMetadata(src.LocalPaths, deleteNFO, deleteImages)
+	if err != nil {
+		return "", fmt.Errorf("删除本地元数据失败：%w", err)
+	}
+
+	// 同步清理该本地源在 SQLite 中所有已失效的本地图片路径、NFO 状态与增量指纹
+	if items, listErr := a.store.ListLocalItems(sourceID); listErr == nil {
+		for i := range items {
+			it := items[i]
+			var eps []model.EpisodeItem
+			if deleteImages {
+				if full, getErr := a.store.GetLocalItem(it.ID); getErr == nil && full != nil {
+					it = *full
+				}
+				eps, _ = a.store.ListLocalEpisodes(it.ID)
+			}
+			if reconcileDeletedItemMetadata(&it, eps, deleteNFO, deleteImages) {
+				_ = a.store.UpsertLocalItemWithEpisodes(sourceID, it, eps)
+			}
+		}
+	}
+	return formatDeleteMetadataSummary(res), nil
+}
+
+// reconcileDeletedItemMetadata 清理单个条目在磁盘删除元数据后失效的图片路径、NFO 状态与增量指纹。
+func reconcileDeletedItemMetadata(item *model.MediaItem, eps []model.EpisodeItem, deleteNFO, deleteImages bool) bool {
+	if item == nil {
+		return false
+	}
 	changed := false
+	if (deleteNFO || deleteImages) && item.Fingerprint != "" {
+		item.Fingerprint = ""
+		changed = true
+	}
 	if deleteNFO && item.ScrapeStatus == "nfo" {
 		item.ScrapeStatus = ""
 		changed = true
@@ -703,29 +766,7 @@ func (a *App) DeleteLocalItemMetadata(sourceID, itemID string, deleteNFO, delete
 			}
 		}
 	}
-	if changed {
-		_ = a.store.UpsertLocalItemWithEpisodes(item.SourceID, *item, eps)
-	}
-	return formatDeleteMetadataSummary(res), nil
-}
-
-// DeleteLocalSourceMetadata 快速删除整个本地播放源所有根目录下的刮削元数据（.nfo 与/或本地刮削图片），绝不删除视频或字幕文件。
-func (a *App) DeleteLocalSourceMetadata(sourceID string, deleteNFO, deleteImages bool) (string, error) {
-	if !deleteNFO && !deleteImages {
-		return "", errors.New("请至少勾选一项要删除的元数据")
-	}
-	src, err := a.store.GetSource(sourceID)
-	if err != nil || src == nil || src.Type != model.SourceLocal {
-		return "", errors.New("仅本地播放源支持删除本地元数据")
-	}
-	if len(src.LocalPaths) == 0 {
-		return "", errors.New("该本地播放源未配置目录")
-	}
-	res, err := scraper.DeleteLocalDirMetadata(src.LocalPaths, deleteNFO, deleteImages)
-	if err != nil {
-		return "", fmt.Errorf("删除本地元数据失败：%w", err)
-	}
-	return formatDeleteMetadataSummary(res), nil
+	return changed
 }
 
 func formatDeleteMetadataSummary(res scraper.DeleteLocalMetadataResult) string {
@@ -1005,14 +1046,25 @@ func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptio
 
 			if len(tasks) > 0 {
 				threads := scraper.ClampThreads(cfg.ScrapeThreads)
-				eng := a.newScraperEngine(cfg)
+				if src.ScrapeThreads > 0 {
+					threads = scraper.ClampThreads(src.ScrapeThreads)
+				}
+				eng := a.newScraperEngineWithDelay(cfg, src.ScrapeDelayMs)
+				rateDesc := ""
+				if src.ScrapeDelayMs > 0 {
+					if src.ScrapeDelayMs >= 1000 && src.ScrapeDelayMs%1000 == 0 {
+						rateDesc = fmt.Sprintf(" · 流控 %ds", src.ScrapeDelayMs/1000)
+					} else {
+						rateDesc = fmt.Sprintf(" · 流控 %dms", src.ScrapeDelayMs)
+					}
+				}
 				a.scanMu.Lock()
 				a.scanProgress[sourceID] = model.ScanProgress{
 					SourceID: sourceID,
 					Running:  true,
 					Scanned:  res.Scanned,
 					Items:    len(res.Items),
-					Message:  fmt.Sprintf("正在并行刮削 %d 部作品（%d 线程）...", len(tasks), threads),
+					Message:  fmt.Sprintf("正在并行刮削 %d 部作品（%d 线程%s）...", len(tasks), threads, rateDesc),
 				}
 				a.scanMu.Unlock()
 
@@ -1091,6 +1143,10 @@ func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptio
 }
 
 func (a *App) newScraperEngine(cfg model.AppSettings) *scraper.Engine {
+	return a.newScraperEngineWithDelay(cfg, 0)
+}
+
+func (a *App) newScraperEngineWithDelay(cfg model.AppSettings, delayMs int) *scraper.Engine {
 	proxyURL := ""
 	if cfg.ProxyEnabled && strings.TrimSpace(cfg.ProxyURL) != "" {
 		proxyURL = strings.TrimSpace(cfg.ProxyURL)
@@ -1104,6 +1160,7 @@ func (a *App) newScraperEngine(cfg model.AppSettings) *scraper.Engine {
 		DownloadImages: cfg.ScrapeWriteNFO && cfg.ScrapeDownloadImages,
 		MaxBackdrops:   cfg.ScrapeMaxBackdrops,
 		Threads:        cfg.ScrapeThreads,
+		RequestDelayMs: delayMs,
 	})
 	return scraper.NewEngine(tmdbCli)
 }

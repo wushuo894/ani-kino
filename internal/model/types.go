@@ -31,6 +31,8 @@ type MediaSource struct {
 	SkipTLSVerify bool     `json:"skipTlsVerify"`
 	ProxyURL      string   `json:"proxyUrl"`
 	LocalPaths    []string `json:"localPaths"`
+	ScrapeThreads int      `json:"scrapeThreads,omitempty"` // 本地目录单独指定的刮削线程数（0=跟随全局，1~16）
+	ScrapeDelayMs int      `json:"scrapeDelayMs,omitempty"` // 本地目录刮削请求间隔流控（毫秒，0=不限速/默认）
 	SortOrder     int      `json:"sortOrder"`
 	Online        bool     `json:"online"`
 	Scanning      bool     `json:"scanning"`

@@ -449,6 +449,10 @@ export interface MediaSource {
   skipTlsVerify: boolean;
   proxyUrl: string;
   localPaths: string[];
+  /** 本地目录单独指定的刮削线程数（0=跟随全局，1~16） */
+  scrapeThreads?: number;
+  /** 本地目录刮削请求间隔流控（毫秒，0=不限速/默认） */
+  scrapeDelayMs?: number;
   sortOrder: number;
   online: boolean;
   scanning: boolean;

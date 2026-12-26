@@ -5,6 +5,7 @@ import {
   NButton,
   NIcon,
   NInput,
+  NSelect,
   NSwitch,
   useDialog,
   useMessage,
@@ -98,6 +99,34 @@ function getTypeMeta(type: string) {
   return sourceTypeCards.find((t) => t.value === type) ?? sourceTypeCards[sourceTypeCards.length - 1]
 }
 
+const localScrapeThreadOptions = [
+  { label: '跟随全局设置', value: 0 },
+  { label: '1 线程（低负载 / 网盘）', value: 1 },
+  { label: '2 线程', value: 2 },
+  { label: '4 线程', value: 4 },
+  { label: '6 线程', value: 6 },
+  { label: '8 线程', value: 8 },
+  { label: '12 线程', value: 12 },
+  { label: '16 线程', value: 16 },
+]
+
+const localScrapeDelayOptions = [
+  { label: '不限速（默认）', value: 0 },
+  { label: '200 ms（~5 次/秒）', value: 200 },
+  { label: '500 ms（~2 次/秒）', value: 500 },
+  { label: '1 秒', value: 1000 },
+  { label: '2 秒', value: 2000 },
+  { label: '3 秒', value: 3000 },
+  { label: '5 秒', value: 5000 },
+]
+
+function formatScrapeDelay(ms?: number): string {
+  const v = ms || 0
+  if (v <= 0) return ''
+  if (v >= 1000 && v % 1000 === 0) return `流控 ${v / 1000}s`
+  return `流控 ${v}ms`
+}
+
 function emptyForm(): MediaSource {
   return {
     id: '',
@@ -112,6 +141,8 @@ function emptyForm(): MediaSource {
     skipTlsVerify: false,
     proxyUrl: '',
     localPaths: [],
+    scrapeThreads: 0,
+    scrapeDelayMs: 0,
     sortOrder: props.sources.length,
     online: true,
     scanning: false,
@@ -131,7 +162,12 @@ function openCreate() {
 }
 
 function openEdit(src: MediaSource) {
-  form.value = { ...src, localPaths: [...(src.localPaths || [])] }
+  form.value = {
+    ...src,
+    localPaths: [...(src.localPaths || [])],
+    scrapeThreads: src.scrapeThreads ?? 0,
+    scrapeDelayMs: src.scrapeDelayMs ?? 0,
+  }
   authMode.value = src.apiKey && !src.username ? 'apikey' : 'password'
   showAdvanced.value = Boolean(src.proxyUrl || src.skipTlsVerify)
   showModal.value = true
@@ -362,6 +398,14 @@ defineExpose({ openCreate })
                   <span class="card-type-chip">{{ getTypeMeta(src.type).label }}</span>
                   <span class="card-sub-dot">·</span>
                   <span>{{ src.itemCount }} 部作品</span>
+                  <template v-if="src.type === 'local' && src.scrapeThreads">
+                    <span class="card-sub-dot">·</span>
+                    <span>{{ src.scrapeThreads }} 线程</span>
+                  </template>
+                  <template v-if="src.type === 'local' && src.scrapeDelayMs">
+                    <span class="card-sub-dot">·</span>
+                    <span>{{ formatScrapeDelay(src.scrapeDelayMs) }}</span>
+                  </template>
                   <template v-if="src.username">
                     <span class="card-sub-dot">·</span>
                     <span class="card-sub-user">{{ src.username }}</span>
@@ -515,22 +559,47 @@ defineExpose({ openCreate })
               </div>
             </div>
 
-            <!-- 3A. 本地目录选择 -->
-            <div v-if="form.type === 'local'" class="field-group">
-              <label class="field-label">刮削媒体目录</label>
-              <div class="dir-picker-box">
-                <div v-for="(dir, idx) in form.localPaths" :key="dir" class="picked-dir">
-                  <span class="picked-dir-path" :title="dir">{{ dir }}</span>
-                  <button type="button" class="picked-dir-del" @click="removeLocalDir(idx)">
-                    <NIcon :size="14"><CloseOutline /></NIcon>
+            <!-- 3A. 本地目录选择与独立刮削策略 -->
+            <template v-if="form.type === 'local'">
+              <div class="field-group">
+                <label class="field-label">刮削媒体目录</label>
+                <div class="dir-picker-box">
+                  <div v-for="(dir, idx) in form.localPaths" :key="dir" class="picked-dir">
+                    <span class="picked-dir-path" :title="dir">{{ dir }}</span>
+                    <button type="button" class="picked-dir-del" @click="removeLocalDir(idx)">
+                      <NIcon :size="14"><CloseOutline /></NIcon>
+                    </button>
+                  </div>
+                  <button type="button" class="dir-add-btn" @click="addLocalDir">
+                    <NIcon :size="16"><FolderOpenOutline /></NIcon>
+                    <span>选择本地刮削目录（含 tvshow.nfo / movie.nfo）</span>
                   </button>
                 </div>
-                <button type="button" class="dir-add-btn" @click="addLocalDir">
-                  <NIcon :size="16"><FolderOpenOutline /></NIcon>
-                  <span>选择本地刮削目录（含 tvshow.nfo / movie.nfo）</span>
-                </button>
               </div>
-            </div>
+
+              <div class="field-row two-col">
+                <div class="field-group">
+                  <label class="field-label">刮削并发线程数</label>
+                  <NSelect
+                    v-model:value="form.scrapeThreads"
+                    :options="localScrapeThreadOptions"
+                    placeholder="跟随全局设置"
+                  />
+                </div>
+
+                <div class="field-group">
+                  <label class="field-label">请求间隔（流控）</label>
+                  <NSelect
+                    v-model:value="form.scrapeDelayMs"
+                    :options="localScrapeDelayOptions"
+                    placeholder="不限速（默认）"
+                  />
+                </div>
+              </div>
+              <div class="local-policy-hint">
+                可针对网盘/NAS 挂载目录单独调低并发线程并拉大请求间隔，避免触发 TMDB 限流或网盘风控。
+              </div>
+            </template>
 
             <!-- 3B. Plex Token 认证（支持一键网页 PIN 授权） -->
             <div v-else-if="form.type === 'plex'" class="field-group">
@@ -1195,6 +1264,13 @@ defineExpose({ openCreate })
   border-color: var(--accent-border);
   color: var(--accent);
   background: var(--accent-soft);
+}
+
+.local-policy-hint {
+  margin-top: -6px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--ink-muted);
 }
 
 /* 自定义无动画毛玻璃弹窗 */
