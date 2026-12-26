@@ -157,6 +157,7 @@ type App struct {
 	powerOffs            []func()
 	dlPauseMu            sync.Mutex
 	dlPausedByPlay       []string
+	playingOffline       atomic.Bool
 
 	settingsPatchMu    sync.Mutex
 	settingsPatchTimer *time.Timer

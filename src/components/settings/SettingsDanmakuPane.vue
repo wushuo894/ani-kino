@@ -156,7 +156,7 @@ async function handleTestBangumi() {
       <div class="setting-row">
         <div class="row-text">
           <div class="row-title">启用弹幕叠加</div>
-          <div class="row-sub">以独立副字幕轨渲染弹幕，不干扰主字幕显示，播放中可随时开关</div>
+          <div class="row-sub">独立 60fps 弹幕层渲染，不干扰主副字幕，播放中可随时开关</div>
         </div>
         <NSwitch v-model:value="settings.danmakuEnabled" />
       </div>
@@ -165,15 +165,15 @@ async function handleTestBangumi() {
         <div class="setting-row">
           <div class="row-text">
             <div class="row-title">进度条弹幕热力图</div>
-            <div class="row-sub">在播放器进度条上方显示全片弹幕密度曲线，快速定位高能片段（默认关闭）</div>
+            <div class="row-sub">在进度条上方展示全片弹幕密度曲线，快速定位高能片段</div>
           </div>
           <NSwitch v-model:value="settings.danmakuHeatmap" />
         </div>
 
         <div class="setting-row">
           <div class="row-text">
-            <div class="row-title">启用在线弹幕 API</div>
-            <div class="row-sub">无本地 .xml 弹幕时自动通过弹弹Play 兼容接口按剧集匹配并加载在线弹幕</div>
+            <div class="row-title">在线弹幕源</div>
+            <div class="row-sub">无本地 .xml 弹幕时自动通过弹弹Play 兼容接口匹配在线弹幕</div>
           </div>
           <NSwitch v-model:value="settings.danmakuApiEnabled" />
         </div>
@@ -181,8 +181,8 @@ async function handleTestBangumi() {
         <template v-if="settings.danmakuApiEnabled">
           <div class="setting-row">
             <div class="row-text">
-              <div class="row-title">API 请求超时</div>
-              <div class="row-sub">在线弹幕匹配、搜索、拉取与连通性测试的单次请求超时时间（默认 15 秒）</div>
+              <div class="row-title">请求超时</div>
+              <div class="row-sub">在线弹幕匹配与拉取的单次超时时间</div>
             </div>
             <div class="slider-ctl">
               <NInputNumber

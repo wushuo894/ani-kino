@@ -805,6 +805,7 @@ type PlayerPlaybackState struct {
 	Buffering     bool            `json:"buffering"`
 	Muted         bool            `json:"muted"`
 	Fullscreen    bool            `json:"fullscreen"`
+	OfflineLocal  bool            `json:"offlineLocal,omitempty"` // 当前是否命中本地已下载文件进行离线优先播放
 	PositionSec      float64         `json:"positionSec"`
 	DurationSec      float64         `json:"durationSec"`
 	CacheEndSec      float64         `json:"cacheEndSec"`

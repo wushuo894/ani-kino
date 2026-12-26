@@ -1695,6 +1695,7 @@ onBeforeUnmount(() => {
       :av-sync-sec="state.avSyncSec"
       :quality-summary="qualitySummaryLabel"
       :sub-delay="state.subDelay"
+      :offline-local="Boolean(state.offlineLocal)"
     />
 
     <!-- 顶部居中 Toast 提示胶囊 -->

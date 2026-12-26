@@ -695,6 +695,8 @@ export interface PlayerPlaybackState {
   buffering: boolean;
   muted: boolean;
   fullscreen: boolean;
+  /** 当前是否命中本地已下载文件进行离线优先播放 */
+  offlineLocal?: boolean;
   positionSec: number;
   durationSec: number;
   cacheEndSec: number;

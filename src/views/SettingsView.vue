@@ -1335,17 +1335,17 @@ onBeforeUnmount(() => {
             </div>
           </div>
 
-          <div class="sub-heading">隐私锁与隐藏播放源</div>
+          <div class="sub-heading">隐私锁</div>
           <div class="group-box">
             <div class="setting-row">
               <div class="row-text">
-                <div class="row-title">隐私锁密码保护</div>
+                <div class="row-title">隐私锁密码</div>
                 <div class="row-sub">
                   <template v-if="privacyStatus?.lockEnabled">
-                    已开启密码保护（密码以加盐哈希本地存储，重启应用自动锁定）
+                    已开启 4 位数字密码保护，重启应用后自动重新锁定
                   </template>
                   <template v-else>
-                    设置 4 位数字密码后，解锁或取消隐藏播放源时均需验证密码
+                    设置 4 位数字密码后，解锁或取消隐藏播放源时均需验证
                   </template>
                 </div>
               </div>
@@ -1368,10 +1368,10 @@ onBeforeUnmount(() => {
 
             <div class="setting-row">
               <div class="row-text">
-                <div class="row-title">隐藏播放源访问状态</div>
+                <div class="row-title">隐藏播放源状态</div>
                 <div class="row-sub">
-                  当前已隐藏 {{ privacyStatus?.hiddenSourceCount || 0 }} 个播放源 ·
-                  {{ privacyStatus?.unlocked ? '本次会话已解锁显示' : '已锁定（全局彻底隐藏，不参与搜索与统计）' }}
+                  已隐藏 {{ privacyStatus?.hiddenSourceCount || 0 }} 个播放源 ·
+                  {{ privacyStatus?.unlocked ? '本次会话已解锁' : '已锁定隐藏' }}
                   · 快捷键 ⌘⇧P / Ctrl+Shift+P
                 </div>
               </div>
@@ -1409,7 +1409,7 @@ onBeforeUnmount(() => {
             <div class="setting-row">
               <div class="row-text">
                 <div class="row-title">默认首页播放源</div>
-                <div class="row-sub">启动应用时默认进入的播放源首页；若该播放源被删除，将自动回退到全部播放源</div>
+                <div class="row-sub">启动应用时默认打开的播放源，删除后自动回退到全部播放源</div>
               </div>
               <div class="row-control" style="min-width: 240px">
                 <NSelect
@@ -1423,7 +1423,7 @@ onBeforeUnmount(() => {
             <div class="setting-row">
               <div class="row-text">
                 <div class="row-title">默认启动页面</div>
-                <div class="row-sub">打开 AniKino 时默认显示的顶栏标签页</div>
+                <div class="row-sub">打开应用时默认进入的顶栏页面</div>
               </div>
               <div class="row-control" style="min-width: 180px">
                 <NSelect
@@ -1436,8 +1436,8 @@ onBeforeUnmount(() => {
 
             <div class="setting-row">
               <div class="row-text">
-                <div class="row-title">记住上次窗口大小与位置</div>
-                <div class="row-sub">关闭退出时保存当前窗口几何尺寸，下次启动自动还原</div>
+                <div class="row-title">记住窗口大小与位置</div>
+                <div class="row-sub">退出时保存窗口尺寸与位置，下次启动自动还原</div>
               </div>
               <NSwitch v-model:value="settings.rememberWindowBounds" />
             </div>
@@ -1445,7 +1445,7 @@ onBeforeUnmount(() => {
             <div class="setting-row">
               <div class="row-text">
                 <div class="row-title">启用系统托盘</div>
-                <div class="row-sub">在系统菜单栏/任务栏托盘显示 AniKino 图标，保存后立即生效</div>
+                <div class="row-sub">在系统菜单栏或任务栏显示托盘图标</div>
               </div>
               <NSwitch v-model:value="settings.enableTray" />
             </div>
@@ -1453,15 +1453,15 @@ onBeforeUnmount(() => {
             <div v-if="settings.enableTray" class="setting-row">
               <div class="row-text">
                 <div class="row-title">关闭窗口时最小化到托盘</div>
-                <div class="row-sub">点击关闭按钮时隐藏主窗口并在后台继续运行（刮削不中断），可从托盘菜单彻底退出</div>
+                <div class="row-sub">点击关闭按钮时隐藏至后台运行，可从托盘菜单彻底退出</div>
               </div>
               <NSwitch v-model:value="settings.closeToTray" />
             </div>
 
             <div class="setting-row">
               <div class="row-text">
-                <div class="row-title">启用桌面系统通知</div>
-                <div class="row-sub">仅在窗口退至后台或托盘时，推送扫描刮削完成、播放组件下载完成及自动云同步异常提醒</div>
+                <div class="row-title">桌面系统通知</div>
+                <div class="row-sub">窗口退至后台时推送下载、刮削与同步异常提醒</div>
               </div>
               <NSwitch v-model:value="settings.enableSystemNotify" />
             </div>
@@ -1844,7 +1844,7 @@ onBeforeUnmount(() => {
 
             <div class="setting-row">
               <div class="row-text">
-                <div class="row-title">去色带（Deband）</div>
+                <div class="row-title">去色带</div>
                 <div class="row-sub">消除动漫暗部渐变与低码率片源的色块断层</div>
               </div>
               <NSwitch v-model:value="settings.deband" />
@@ -1852,8 +1852,8 @@ onBeforeUnmount(() => {
 
             <div class="setting-row">
               <div class="row-text">
-                <div class="row-title">HDR 动态色调映射</div>
-                <div class="row-sub">启用峰值亮度计算与 Spline / Hybrid 色调映射，优化 HDR 与杜比视界观感</div>
+                <div class="row-title">HDR 色调映射</div>
+                <div class="row-sub">优化 HDR 与杜比视界在普通屏幕上的亮度与色彩观感</div>
               </div>
               <NSwitch v-model:value="settings.hdrToneMapping" />
             </div>
@@ -1861,15 +1861,15 @@ onBeforeUnmount(() => {
             <div class="setting-row">
               <div class="row-text">
                 <div class="row-title">高质量缩放</div>
-                <div class="row-sub">使用 ewa_lanczossharp / mitchell 缩放算法，提升非超分场景清晰度</div>
+                <div class="row-sub">使用高精度缩放算法，提升非超分场景下的画面清晰度</div>
               </div>
               <NSwitch v-model:value="settings.highQualityScale" />
             </div>
 
             <div class="setting-row">
               <div class="row-text">
-                <div class="row-title">补帧平滑 / 防抖动（Interpolation）</div>
-                <div class="row-sub">开启显示同步与时间插值，显著改善 24fps 横移镜头在 60/120Hz 屏上的抖动</div>
+                <div class="row-title">补帧防抖动</div>
+                <div class="row-sub">改善 24fps 横移镜头在 60/120Hz 屏幕上的画面抖动</div>
               </div>
               <NSwitch v-model:value="settings.interpolation" />
             </div>
@@ -1985,8 +1985,8 @@ onBeforeUnmount(() => {
 
             <div class="setting-row">
               <div class="row-text">
-                <div class="row-title">音频源码直通（Passthrough）</div>
-                <div class="row-sub">将 AC3 / EAC3 / TrueHD / DTS 原始音轨透传至功放</div>
+                <div class="row-title">音频源码直通</div>
+                <div class="row-sub">将 AC3 / EAC3 / TrueHD / DTS 原始音轨直接透传至功放</div>
               </div>
               <NSwitch v-model:value="settings.audioPassthrough" />
             </div>
@@ -2074,8 +2074,8 @@ onBeforeUnmount(() => {
 
             <div class="setting-row">
               <div class="row-text">
-                <div class="row-title">播放时显示实时加载速度</div>
-                <div class="row-sub">视频载入与缓冲阶段始终显示；开启后正常播放时也会在右上角常驻显示实时网速（默认关闭）</div>
+                <div class="row-title">常驻显示实时网速</div>
+                <div class="row-sub">缓冲阶段始终显示；开启后正常播放时也会在右上角显示网速</div>
               </div>
               <NSwitch v-model:value="settings.showPlaybackSpeed" />
             </div>

@@ -110,9 +110,9 @@ async function handleClearCache() {
     <div class="group-box">
       <div class="setting-row">
         <div class="row-text">
-          <div class="row-title">本地图片与缩略图缓存</div>
+          <div class="row-title">图片与缩略图缓存</div>
           <div class="row-sub">
-            当前已缓存 {{ cacheStats.fileCount }} 个文件，共占用 {{ formatFileSize(cacheStats.totalSize) || '0 B' }}（含远端海报/剧照、TMDB 图与进度条缩略图）
+            已缓存 {{ cacheStats.fileCount }} 个文件，共占用 {{ formatFileSize(cacheStats.totalSize) || '0 B' }}
           </div>
         </div>
         <NButton size="small" secondary :loading="clearingCache" @click="confirmClearCache">
@@ -125,7 +125,7 @@ async function handleClearCache() {
       <div class="setting-row">
         <div class="row-text">
           <div class="row-title">缓存容量上限</div>
-          <div class="row-sub">超出上限时后台自动按最久未访问顺序清理至 85% 水位，避免磁盘无限增长</div>
+          <div class="row-sub">超出上限时自动清理最久未访问的缓存图片</div>
         </div>
         <div class="lang-segment" role="radiogroup" aria-label="缓存容量上限">
           <button

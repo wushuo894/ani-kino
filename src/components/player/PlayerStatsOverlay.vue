@@ -17,6 +17,7 @@ const props = defineProps<{
   avSyncSec: number
   qualitySummary: string
   subDelay: number
+  offlineLocal?: boolean
 }>()
 
 const cpuPercent = ref<number>(-1)
@@ -119,6 +120,10 @@ const avSyncText = computed(() => {
   <aside class="stats-card">
     <div class="stats-title">AniKino 实时渲染统计</div>
 
+    <div v-if="offlineLocal" class="stats-row">
+      <span>播放来源</span>
+      <span class="decode-pill hw">本地离线</span>
+    </div>
     <div class="stats-row">
       <span>解码方式</span>
       <span class="decode-pill" :class="decodeModeInfo.isHW ? 'hw' : 'sw'">

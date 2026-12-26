@@ -234,12 +234,14 @@ func (a *App) playEpisode(seq uint64, sourceID, itemID, episodeID, presetID stri
 	}
 	if offlineFile != "" {
 		// 命中本地已下载文件时离线优先播放（零缓冲秒开，仍保留弹幕匹配与观看进度同步）
+		a.playingOffline.Store(true)
 		target = offlineFile
 		if localSubs := downloader.FindCompanionSubtitles(offlineFile); len(localSubs) > 0 {
 			subs = append(localSubs, subs...)
 		}
 		log.Printf("[AniKino] 命中本地已下载文件，离线优先播放：%s", offlineFile)
 	} else {
+		a.playingOffline.Store(false)
 		if item.SourceType != model.SourceLocal || target == "" {
 			target = ep.StreamURL
 		} else if strings.EqualFold(filepath.Ext(target), ".strm") {
@@ -874,6 +876,7 @@ func findNextEpisodeInSlice(eps []model.EpisodeItem, currentEpID string) *model.
 
 // StopPlayback 停止当前播放并卸载主窗口底层视频层，同时释放预读分片内存缓存。
 func (a *App) StopPlayback() {
+	a.playingOffline.Store(false)
 	a.clearNowPlaying()
 	if err := a.player.Stop(); err != nil {
 		log.Printf("[AniKino] 停止播放失败：%v", err)
@@ -889,6 +892,7 @@ func (a *App) GetPlaybackState() model.PlayerPlaybackState {
 	st := a.player.GetPlaybackState()
 	st.Fullscreen = a.isFullscreen.Load()
 	st.MiniMode = a.miniMode.Load()
+	st.OfflineLocal = a.playingOffline.Load()
 	return st
 }
 

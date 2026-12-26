@@ -10,6 +10,7 @@ import {
   PauseOutline,
   PlayOutline,
   RefreshOutline,
+  SearchOutline,
   TrashOutline,
 } from '@vicons/ionicons5'
 import { App, type DownloadTask } from '../../mygo'
@@ -69,6 +70,7 @@ const message = useMessage()
 const activeTab = ref<'active' | 'completed'>('active')
 const expandedGroups = ref<Record<string, boolean>>({})
 const selectedSeasonByGroup = ref<Record<string, number>>({})
+const completedKeyword = ref('')
 
 watch(
   () => props.show,
@@ -266,6 +268,24 @@ function buildGroupedEntries(list: DownloadTask[], tabKey: string): DownloadList
 
 const activeEntries = computed(() => buildGroupedEntries(activeTabTasks.value, 'active'))
 const completedEntries = computed(() => buildGroupedEntries(completedTasks.value, 'completed'))
+const filteredCompletedEntries = computed(() => {
+  const kw = completedKeyword.value.trim().toLowerCase()
+  if (!kw) return completedEntries.value
+  return completedEntries.value.filter((entry) => {
+    if (entry.kind === 'movie') {
+      const t = entry.task
+      return (
+        t.title.toLowerCase().includes(kw) ||
+        (t.originalTitle || '').toLowerCase().includes(kw) ||
+        (t.sourceName || '').toLowerCase().includes(kw)
+      )
+    }
+    return (
+      entry.title.toLowerCase().includes(kw) ||
+      (entry.sourceName || '').toLowerCase().includes(kw)
+    )
+  })
+})
 
 function isGroupExpanded(key: string): boolean {
   return Boolean(expandedGroups.value[key])
@@ -939,7 +959,30 @@ async function confirmClearCompleted() {
           </div>
 
           <div v-else class="dl-list">
-            <template v-for="entry in completedEntries" :key="entry.key">
+            <div v-if="completedEntries.length > 6 || completedKeyword" class="dl-search-bar">
+              <NIcon :size="14" class="dl-search-icon"><SearchOutline /></NIcon>
+              <input
+                v-model="completedKeyword"
+                type="text"
+                class="dl-search-input"
+                placeholder="搜索已下载作品或播放源..."
+              />
+              <button
+                v-if="completedKeyword"
+                type="button"
+                class="dl-search-clear"
+                aria-label="清空搜索"
+                @click="completedKeyword = ''"
+              >
+                <NIcon :size="13"><CloseOutline /></NIcon>
+              </button>
+            </div>
+
+            <div v-if="filteredCompletedEntries.length === 0" class="dl-empty is-compact">
+              <div class="dl-empty-desc">未找到匹配「{{ completedKeyword }}」的已下载作品</div>
+            </div>
+
+            <template v-for="entry in filteredCompletedEntries" :key="entry.key">
               <!-- 电影：独立单行 -->
               <article
                 v-if="entry.kind === 'movie'"
@@ -1982,5 +2025,64 @@ async function confirmClearCompleted() {
 .dl-ghost-btn.is-sm {
   width: 28px;
   height: 28px;
+}
+
+.dl-search-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 34px;
+  margin-bottom: 6px;
+  padding: 0 11px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.045);
+  border: 1px solid var(--border-subtle, rgba(15, 23, 42, 0.08));
+}
+
+:global(:root[data-appearance="dark"]) .dl-search-bar {
+  background: rgba(148, 163, 184, 0.09);
+  border-color: rgba(148, 163, 184, 0.12);
+}
+
+.dl-search-icon {
+  color: var(--ink-muted);
+  flex-shrink: 0;
+}
+
+.dl-search-input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--ink-primary);
+  font-size: 12.5px;
+  font-family: inherit;
+}
+
+.dl-search-input::placeholder {
+  color: var(--ink-muted);
+}
+
+.dl-search-clear {
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  border: none;
+  background: transparent;
+  color: var(--ink-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.dl-search-clear:hover {
+  color: var(--ink-primary);
+  background: rgba(148, 163, 184, 0.16);
+}
+
+.dl-empty.is-compact {
+  height: 140px;
 }
 </style>
