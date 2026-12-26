@@ -398,9 +398,38 @@ async function handleManualSyncBangumi() {
   }
 }
 
+const externalLinkOptions = computed(() => [
+  {
+    label: item.value?.tmdbId ? `前往 TMDB 查看 (#${item.value.tmdbId})` : '前往 TMDB 搜索',
+    key: 'tmdb',
+  },
+  {
+    label: '前往 Bangumi 查看',
+    key: 'bangumi',
+  },
+])
+
+function openTMDBPage() {
+  if (!item.value) return
+  if (item.value.tmdbId && item.value.tmdbId > 0) {
+    const kind = item.value.mediaType === 'movie' ? 'movie' : 'tv'
+    App.openExternalURL(`https://www.themoviedb.org/${kind}/${item.value.tmdbId}`)
+    return
+  }
+  App.openExternalURL(`https://www.themoviedb.org/search?query=${encodeURIComponent(item.value.title)}`)
+}
+
 function openBangumiSearch() {
   if (!item.value) return
   App.openExternalURL(`https://bgm.tv/subject_search/${encodeURIComponent(item.value.title)}?cat=2`)
+}
+
+function handleExternalLinkSelect(key: string) {
+  if (key === 'tmdb') {
+    openTMDBPage()
+  } else if (key === 'bangumi') {
+    openBangumiSearch()
+  }
 }
 
 const backdropList = computed<string[]>(() => {
@@ -993,14 +1022,20 @@ async function openExternal(playerUrl: string) {
                 <NIcon :size="18"><SearchOutline /></NIcon>
               </button>
 
-              <button
-                type="button"
-                class="tool-circle"
-                title="前往 Bangumi 查看条目"
-                @click="openBangumiSearch"
+              <NDropdown
+                trigger="click"
+                placement="bottom"
+                :options="externalLinkOptions"
+                @select="handleExternalLinkSelect"
               >
-                <NIcon :size="18"><GlobeOutline /></NIcon>
-              </button>
+                <button
+                  type="button"
+                  class="tool-circle"
+                  title="前往外部站点（TMDB / Bangumi）"
+                >
+                  <NIcon :size="18"><GlobeOutline /></NIcon>
+                </button>
+              </NDropdown>
             </div>
 
             <button
