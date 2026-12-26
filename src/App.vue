@@ -672,15 +672,27 @@ function handleGoBack() {
   }
 }
 
+const pendingOpenAddSource = ref(false)
+
+watch(sourcesViewRef, (inst) => {
+  if (inst && pendingOpenAddSource.value) {
+    pendingOpenAddSource.value = false
+    inst.openCreate()
+  }
+})
+
 function handleOpenAddSource() {
   guardSettingsLeave(() => {
     settingsOpen.value = false
     activeDetail.value = null
     activeShelf.value = null
     activeTab.value = 'sources'
-    setTimeout(() => {
-      sourcesViewRef.value?.openCreate()
-    }, 50)
+    if (sourcesViewRef.value) {
+      pendingOpenAddSource.value = false
+      sourcesViewRef.value.openCreate()
+    } else {
+      pendingOpenAddSource.value = true
+    }
   })
 }
 
