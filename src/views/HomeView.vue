@@ -12,12 +12,14 @@ import {
   ChevronForwardOutline,
   CloseCircleOutline,
   CopyOutline,
+  FolderOpenOutline,
   FunnelOutline,
   GridOutline,
   Heart,
   HeartOutline,
   InformationCircleOutline,
   PlayOutline,
+  RefreshOutline,
   ReorderThreeOutline,
   ShuffleOutline,
   Star,
@@ -25,7 +27,14 @@ import {
 import ContextMenu, { type ContextMenuItem } from '../components/ContextMenu.vue'
 import HorizontalShelf from '../components/HorizontalShelf.vue'
 import type { ShelfSubTab } from '../components/TopNavBar.vue'
-import { App, type ContinueWatchingItem, type MediaItem, type MediaShelf, type ScheduleDay } from '../mygo'
+import {
+  App,
+  type ContinueWatchingItem,
+  type LibraryScanProgress,
+  type MediaItem,
+  type MediaShelf,
+  type ScheduleDay,
+} from '../mygo'
 import type { UIPreferences } from '../App.vue'
 import { applyMonetFromUrl } from '../composables/useMonetColor'
 import { useCopy } from '../composables/useCopy'
@@ -92,14 +101,31 @@ const ctxMenuShow = ref(false)
 const ctxMenuX = ref(0)
 const ctxMenuY = ref(0)
 const ctxMenuTarget = ref<{ item: MediaItem; episodeId?: string } | null>(null)
+const scanningItemKey = ref('')
+
+function canScanItem(item: MediaItem): boolean {
+  if (item.sourceType === 'local' || item.sourceType === 'anirss') return true
+  const matchedShelf = props.shelves.find((s) => s.sourceId === item.sourceId)
+  if (matchedShelf) return Boolean(matchedShelf.canScan)
+  return true
+}
 
 const ctxMenuItems = computed<ContextMenuItem[]>(() => {
   const target = ctxMenuTarget.value
   if (!target) return []
   const it = target.item
+  const canScan = canScanItem(it)
+  const isScanning = scanningItemKey.value === `${it.sourceId}:${it.id}`
+  let scanLabel = it.sourceType === 'anirss' ? '刷新此订阅' : '扫描此作品'
+  if (!canScan) {
+    scanLabel = '扫描此作品（需管理权限）'
+  } else if (isScanning) {
+    scanLabel = '正在扫描...'
+  }
   return [
     { key: 'play', label: target.episodeId ? '继续播放' : '立即播放', icon: PlayOutline },
     { key: 'detail', label: '查看详情', icon: InformationCircleOutline },
+    { key: 'scan-item', label: scanLabel, icon: RefreshOutline, disabled: !canScan || isScanning },
     { key: 'd1', type: 'divider' },
     {
       key: 'toggle-played',
@@ -129,6 +155,7 @@ const ctxMenuSubtitle = computed(() => {
 })
 
 function openCoverMenu(e: MouseEvent, item: MediaItem, episodeId?: string) {
+  shelfMenuShow.value = false
   ctxMenuShow.value = false
   ctxMenuTarget.value = { item, episodeId }
   nextTick(() => {
@@ -136,6 +163,173 @@ function openCoverMenu(e: MouseEvent, item: MediaItem, episodeId?: string) {
     ctxMenuY.value = e.clientY
     ctxMenuShow.value = true
   })
+}
+
+// 媒体库卡片毛玻璃右键菜单与实时扫描进度
+const shelfMenuShow = ref(false)
+const shelfMenuX = ref(0)
+const shelfMenuY = ref(0)
+const shelfMenuTarget = ref<MediaShelf | null>(null)
+const scanningShelfKey = ref('')
+const activeScans = ref<
+  Record<string, LibraryScanProgress & { title: string; startedAt: number; seenRunning: boolean }>
+>({})
+let scanPollTimer: ReturnType<typeof setInterval> | null = null
+
+function shelfKey(sh: Pick<MediaShelf, 'sourceId' | 'id'>): string {
+  return `${sh.sourceId}:${sh.id}`
+}
+
+function getShelfScan(sh: MediaShelf) {
+  const entry = activeScans.value[shelfKey(sh)]
+  return entry?.running ? entry : null
+}
+
+function formatShelfScanShort(scan: (LibraryScanProgress & { title: string }) | null): string {
+  if (!scan) return ''
+  if (scan.progress >= 0) {
+    return `扫描 ${Math.round(scan.progress)}%`
+  }
+  return '扫描中'
+}
+
+function ensureScanPolling() {
+  if (scanPollTimer) return
+  setTimeout(() => {
+    void pollActiveScans()
+  }, 250)
+  scanPollTimer = setInterval(() => {
+    void pollActiveScans()
+  }, 800)
+}
+
+function stopScanPollingIfIdle() {
+  if (Object.keys(activeScans.value).length === 0 && scanPollTimer) {
+    clearInterval(scanPollTimer)
+    scanPollTimer = null
+  }
+}
+
+async function pollActiveScans() {
+  const keys = Object.keys(activeScans.value)
+  if (keys.length === 0) {
+    stopScanPollingIfIdle()
+    return
+  }
+  let anyFinished = false
+  await Promise.all(
+    keys.map(async (k) => {
+      const cur = activeScans.value[k]
+      if (!cur) return
+      try {
+        const latest = await App.getLibraryScanProgress(cur.sourceId, cur.libraryId)
+        if (latest.running) {
+          activeScans.value[k] = {
+            ...cur,
+            running: true,
+            seenRunning: true,
+            progress: latest.progress,
+            message: latest.message || '正在扫描媒体库...',
+            lastError: latest.lastError || '',
+          }
+          return
+        }
+        // 远端服务端触发后短时间内任务可能尚未进入队列；若已观察到运行过或已明确返回完成/失败文案，则立即结束
+        const explicitDone = Boolean(latest.lastError) || (latest.message && latest.message.includes('完成'))
+        if (!cur.seenRunning && !explicitDone && Date.now() - cur.startedAt < 2500) {
+          return
+        }
+        delete activeScans.value[k]
+        anyFinished = true
+        if (latest.lastError) {
+          message.error(`媒体库「${cur.title}」扫描出错：${latest.lastError}`)
+        } else {
+          message.success(`媒体库「${cur.title}」扫描完成`)
+        }
+      } catch {
+        // 网络抖动时保留当前状态，待下一轮重试
+      }
+    }),
+  )
+  if (anyFinished) {
+    emit('refresh')
+  }
+  stopScanPollingIfIdle()
+}
+
+const shelfMenuItems = computed<ContextMenuItem[]>(() => {
+  const sh = shelfMenuTarget.value
+  const k = sh ? shelfKey(sh) : ''
+  const isTriggering = !!k && scanningShelfKey.value === k
+  const isRunning = !!k && Boolean(activeScans.value[k]?.running)
+  const canScan = Boolean(sh?.canScan)
+  let scanLabel = '扫描媒体库'
+  if (!canScan) {
+    scanLabel = '扫描媒体库（需管理权限）'
+  } else if (isTriggering) {
+    scanLabel = '正在触发扫描...'
+  } else if (isRunning) {
+    const pct = activeScans.value[k]?.progress ?? -1
+    scanLabel = pct >= 0 ? `正在扫描 (${Math.round(pct)}%)` : '正在扫描中...'
+  }
+  return [
+    { key: 'open', label: '打开媒体库', icon: FolderOpenOutline },
+    { key: 'scan', label: scanLabel, icon: RefreshOutline, disabled: !canScan || isTriggering || isRunning },
+    { key: 'd1', type: 'divider' },
+    { key: 'copy-title', label: '复制媒体库名称', icon: CopyOutline },
+  ]
+})
+
+function openShelfMenu(e: MouseEvent, shelf: MediaShelf) {
+  ctxMenuShow.value = false
+  shelfMenuShow.value = false
+  shelfMenuTarget.value = shelf
+  nextTick(() => {
+    shelfMenuX.value = e.clientX
+    shelfMenuY.value = e.clientY
+    shelfMenuShow.value = true
+  })
+}
+
+async function handleShelfMenuSelect(key: string) {
+  shelfMenuShow.value = false
+  const sh = shelfMenuTarget.value
+  if (!sh) return
+  if (key === 'open') {
+    emit('open-shelf', sh)
+  } else if (key === 'scan') {
+    if (!sh.canScan) {
+      message.warning('当前账号没有管理员权限，无法扫描该媒体库')
+      return
+    }
+    const k = shelfKey(sh)
+    if (scanningShelfKey.value === k || activeScans.value[k]?.running) return
+    scanningShelfKey.value = k
+    try {
+      const msg = await App.scanMediaLibrary(sh.sourceId, sh.id)
+      activeScans.value[k] = {
+        sourceId: sh.sourceId,
+        libraryId: sh.id,
+        running: true,
+        seenRunning: false,
+        progress: -1,
+        message: '正在扫描媒体库...',
+        lastError: '',
+        title: sh.title,
+        startedAt: Date.now(),
+      }
+      ensureScanPolling()
+      message.success(msg || `已开始扫描媒体库「${sh.title}」`)
+    } catch (err: any) {
+      message.error(err?.message || '触发扫描媒体库失败')
+    } finally {
+      if (scanningShelfKey.value === k) {
+        scanningShelfKey.value = ''
+      }
+    }
+  } else if (key === 'copy-title') {
+    copyText(sh.title)
+  }
 }
 
 async function handleCoverMenuSelect(key: string) {
@@ -147,6 +341,25 @@ async function handleCoverMenuSelect(key: string) {
     emit('quick-play', it.sourceId, it.id, target.episodeId || '')
   } else if (key === 'detail') {
     emit('open-detail', it.sourceId, it.id)
+  } else if (key === 'scan-item') {
+    if (!canScanItem(it)) {
+      message.warning('当前账号没有管理员权限，无法扫描该作品')
+      return
+    }
+    const k = `${it.sourceId}:${it.id}`
+    if (scanningItemKey.value === k) return
+    scanningItemKey.value = k
+    try {
+      const msg = await App.scanMediaItem(it.sourceId, it.id)
+      message.success(msg || `已触发扫描「${it.title}」`)
+      emit('refresh')
+    } catch (err: any) {
+      message.error(err?.message || '扫描作品失败')
+    } finally {
+      if (scanningItemKey.value === k) {
+        scanningItemKey.value = ''
+      }
+    }
   } else if (key === 'toggle-played') {
     const next = !it.played
     try {
@@ -663,7 +876,13 @@ watch(
   { immediate: true },
 )
 
-onBeforeUnmount(clearHeroAutoTimer)
+onBeforeUnmount(() => {
+  clearHeroAutoTimer()
+  if (scanPollTimer) {
+    clearInterval(scanPollTimer)
+    scanPollTimer = null
+  }
+})
 
 const showHeroBlock = computed(
   () => props.mode === 'home' && prefs.value.homeShowHero && Boolean(currentHero.value) && !props.keyword && !props.actorFilter,
@@ -1043,10 +1262,28 @@ function formatRelativeUpdate(ts: number): string {
             :key="sh.id"
             class="view-cover-card"
             @click="emit('open-shelf', sh)"
+            @contextmenu.prevent="openShelfMenu($event, sh)"
           >
             <div class="view-cover-thumb">
               <img v-if="sh.coverUrl" :src="sh.coverUrl" :alt="sh.title" loading="lazy" />
               <div v-else class="view-cover-fallback">{{ sh.title }}</div>
+              <template v-if="getShelfScan(sh)">
+                <div class="view-scan-badge" :title="getShelfScan(sh)?.message || '正在扫描媒体库...'">
+                  <span class="scan-ring" aria-hidden="true" />
+                  <span>{{ formatShelfScanShort(getShelfScan(sh)) }}</span>
+                </div>
+                <div class="view-scan-bar">
+                  <div
+                    class="view-scan-fill"
+                    :class="{ indeterminate: (getShelfScan(sh)?.progress ?? -1) < 0 }"
+                    :style="
+                      (getShelfScan(sh)?.progress ?? -1) >= 0
+                        ? { width: `${Math.round(getShelfScan(sh)?.progress ?? 0)}%` }
+                        : undefined
+                    "
+                  />
+                </div>
+              </template>
             </div>
             <div class="view-cover-title">{{ sh.title }}</div>
           </article>
@@ -1064,10 +1301,22 @@ function formatRelativeUpdate(ts: number): string {
             'home-no-hero-top': shIdx === 0 && !showHeroBlock && !showContinueBlock && !showScheduleBlock && !showMyMediaBlock,
           }"
         >
-          <div class="section-head clickable" @click="emit('open-shelf', sh)">
+          <div
+            class="section-head clickable"
+            @click="emit('open-shelf', sh)"
+            @contextmenu.prevent="openShelfMenu($event, sh)"
+          >
             <h3>
               {{ sh.title }}
               <NIcon :size="14" class="head-chevron"><ChevronForwardOutline /></NIcon>
+              <span
+                v-if="getShelfScan(sh)"
+                class="shelf-scan-pill"
+                :title="getShelfScan(sh)?.message || '正在扫描媒体库...'"
+              >
+                <span class="scan-ring" aria-hidden="true" />
+                <span>{{ formatShelfScanShort(getShelfScan(sh)) }}</span>
+              </span>
             </h3>
           </div>
           <HorizontalShelf :item-count="sh.items.length">
@@ -1424,6 +1673,16 @@ function formatRelativeUpdate(ts: number): string {
       :subtitle="ctxMenuSubtitle"
       :items="ctxMenuItems"
       @select="handleCoverMenuSelect"
+    />
+
+    <!-- 媒体库毛玻璃右键菜单 -->
+    <ContextMenu
+      v-model:show="shelfMenuShow"
+      :x="shelfMenuX"
+      :y="shelfMenuY"
+      :title="shelfMenuTarget?.title"
+      :items="shelfMenuItems"
+      @select="handleShelfMenuSelect"
     />
   </div>
 </template>
@@ -2126,12 +2385,102 @@ function formatRelativeUpdate(ts: number): string {
 }
 
 .view-cover-thumb {
+  position: relative;
   width: 218px;
   height: 123px;
   border-radius: 10px;
   overflow: hidden;
   background: linear-gradient(135deg, rgba(99, 102, 241, 0.32), rgba(15, 23, 42, 0.72));
   box-shadow: 0 8px 22px rgba(0, 0, 0, 0.22);
+}
+
+.view-scan-badge {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 22px;
+  padding: 0 9px;
+  border-radius: 999px;
+  background: rgba(10, 14, 24, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  color: rgba(255, 255, 255, 0.94);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.01em;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.32);
+  pointer-events: none;
+}
+
+.view-scan-bar {
+  position: absolute;
+  inset: auto 0 0 0;
+  z-index: 2;
+  height: 3px;
+  background: rgba(255, 255, 255, 0.16);
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.view-scan-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--accent, #818cf8), #38bdf8);
+  box-shadow: 0 0 8px var(--accent, rgba(129, 140, 248, 0.65));
+  transition: width 0.3s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.view-scan-fill.indeterminate {
+  width: 38%;
+  animation: scan-bar-slide 1.3s ease-in-out infinite;
+}
+
+.shelf-scan-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: 10px;
+  height: 22px;
+  padding: 0 9px;
+  border-radius: 999px;
+  background: var(--bg-surface, rgba(255, 255, 255, 0.08));
+  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.12));
+  color: var(--ink-secondary, rgba(226, 232, 240, 0.85));
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  vertical-align: middle;
+}
+
+.scan-ring {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 1.6px solid rgba(255, 255, 255, 0.28);
+  border-top-color: var(--accent, #818cf8);
+  animation: scan-icon-spin 0.85s linear infinite;
+  flex-shrink: 0;
+}
+
+@keyframes scan-icon-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes scan-bar-slide {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(280%);
+  }
 }
 
 .view-cover-thumb img {

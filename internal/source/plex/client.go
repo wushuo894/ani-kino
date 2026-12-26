@@ -121,6 +121,7 @@ func (c *Client) ListShelves(ctx context.Context, src model.MediaSource, perShel
 	if err != nil {
 		return nil, err
 	}
+	canScan := c.IsAdministrator(ctx, src)
 	httpClient := BuildHTTPClient(src)
 	shelves := make([]model.MediaShelf, 0, len(sections))
 
@@ -158,6 +159,7 @@ func (c *Client) ListShelves(ctx context.Context, src model.MediaSource, perShel
 			Title:      sec.Title,
 			CoverURL:   cover,
 			Collection: collection,
+			CanScan:    canScan,
 			Items:      items,
 		})
 	}
@@ -404,6 +406,113 @@ func (c *Client) GetPlayDetail(ctx context.Context, src model.MediaSource, ratin
 		LastEpisodeID: lastEpID,
 		LastPosition:  lastPos,
 	}, nil
+}
+
+// IsAdministrator 判断当前 Plex Token 是否具有服务器管理员权限（仅服务器拥有者可访问 /activities）。
+func (c *Client) IsAdministrator(ctx context.Context, src model.MediaSource) bool {
+	httpClient := BuildHTTPClient(src)
+	return c.doRequest(ctx, httpClient, src, http.MethodGet, "/activities") == nil
+}
+
+// RefreshLibrary 触发 Plex 服务端扫描指定媒体库分区（需管理员权限；sectionKey 为空时扫描全部分区）。
+func (c *Client) RefreshLibrary(ctx context.Context, src model.MediaSource, sectionKey string) error {
+	if !c.IsAdministrator(ctx, src) {
+		return errors.New("当前账号没有 Plex 服务端管理员权限，无法扫描媒体库")
+	}
+	httpClient := BuildHTTPClient(src)
+	key := strings.TrimSpace(sectionKey)
+	reqPath := "/library/sections/all/refresh"
+	if key != "" {
+		reqPath = fmt.Sprintf("/library/sections/%s/refresh", url.PathEscape(key))
+	}
+	return c.doRequest(ctx, httpClient, src, http.MethodGet, reqPath)
+}
+
+// RefreshItem 触发 Plex 服务端刷新单个作品（电影或剧集）元数据与文件（需管理员权限）。
+func (c *Client) RefreshItem(ctx context.Context, src model.MediaSource, ratingKey string) error {
+	if !c.IsAdministrator(ctx, src) {
+		return errors.New("当前账号没有 Plex 服务端管理员权限，无法扫描该作品")
+	}
+	realKey := strings.TrimSpace(strings.SplitN(ratingKey, "::", 2)[0])
+	if realKey == "" {
+		return errors.New("无效的作品 ID")
+	}
+	httpClient := BuildHTTPClient(src)
+	reqPath := fmt.Sprintf("/library/metadata/%s/refresh", url.PathEscape(realKey))
+	return c.doRequest(ctx, httpClient, src, http.MethodPut, reqPath)
+}
+
+// GetLibraryScanProgress 查询 Plex 服务端媒体库扫描进度（优先读取 /activities 百分比，兜底读取分区 refreshing 状态）。
+func (c *Client) GetLibraryScanProgress(ctx context.Context, src model.MediaSource, sectionKey string) (model.LibraryScanProgress, error) {
+	out := model.LibraryScanProgress{
+		SourceID:  src.ID,
+		LibraryID: sectionKey,
+		Progress:  -1,
+	}
+	httpClient := BuildHTTPClient(src)
+	key := strings.TrimSpace(sectionKey)
+
+	var actResp struct {
+		MediaContainer struct {
+			Activity []struct {
+				Type     string  `json:"type"`
+				Title    string  `json:"title"`
+				Subtitle string  `json:"subtitle"`
+				Progress float64 `json:"progress"`
+				Context  struct {
+					LibrarySectionID string `json:"librarySectionID"`
+				} `json:"Context"`
+			} `json:"Activity"`
+		} `json:"MediaContainer"`
+	}
+	if err := c.getJSON(ctx, httpClient, src, "/activities", &actResp); err == nil {
+		for _, act := range actResp.MediaContainer.Activity {
+			if !strings.HasPrefix(act.Type, "library.refresh") {
+				continue
+			}
+			if key != "" && act.Context.LibrarySectionID != "" && act.Context.LibrarySectionID != key {
+				continue
+			}
+			out.Running = true
+			pct := act.Progress
+			if pct < 0 {
+				pct = 0
+			} else if pct > 100 {
+				pct = 100
+			}
+			out.Progress = pct
+			if act.Subtitle != "" {
+				out.Message = fmt.Sprintf("正在扫描 %.0f%% · %s", pct, act.Subtitle)
+			} else {
+				out.Message = fmt.Sprintf("正在扫描 %.0f%%", pct)
+			}
+			return out, nil
+		}
+	}
+
+	// 兜底：检查 /library/sections 中对应分区的 refreshing 标记
+	var secResp struct {
+		MediaContainer struct {
+			Directory []struct {
+				Key        string `json:"key"`
+				Refreshing bool   `json:"refreshing"`
+			} `json:"Directory"`
+		} `json:"MediaContainer"`
+	}
+	if err := c.getJSON(ctx, httpClient, src, "/library/sections", &secResp); err != nil {
+		return out, err
+	}
+	for _, d := range secResp.MediaContainer.Directory {
+		if key == "" || d.Key == key {
+			if d.Refreshing {
+				out.Running = true
+				out.Progress = -1
+				out.Message = "正在扫描媒体库..."
+				return out, nil
+			}
+		}
+	}
+	return out, nil
 }
 
 // SetPlayed 标记 Plex 作品或单集为已看 / 未看。

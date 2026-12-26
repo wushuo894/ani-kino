@@ -122,3 +122,56 @@ func TestReportTimeline(t *testing.T) {
 		t.Fatalf("unexpected timeline request: path=%q session=%q state=%q key=%q dur=%q", gotPath, gotSession, gotState, gotKey, gotDur)
 	}
 }
+
+func TestRefreshLibrary(t *testing.T) {
+	var gotMethod, gotPath, gotToken string
+	isAdmin := true
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/activities" {
+			if !isAdmin {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"MediaContainer":{"Activity":[{"type":"library.refresh.items","subtitle":"青之箱","progress":68.0,"Context":{"librarySectionID":"3"}}]}}`))
+			return
+		}
+		gotMethod = r.Method
+		gotPath = r.URL.Path
+		gotToken = r.Header.Get("X-Plex-Token")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	c := NewClient(nil)
+	src := model.MediaSource{Type: model.SourcePlex, URL: srv.URL, Token: "plex-tok"}
+	if err := c.RefreshLibrary(context.Background(), src, "3"); err != nil {
+		t.Fatalf("RefreshLibrary failed: %v", err)
+	}
+	if gotMethod != http.MethodGet || gotPath != "/library/sections/3/refresh" || gotToken != "plex-tok" {
+		t.Fatalf("unexpected plex refresh request: method=%q path=%q token=%q", gotMethod, gotPath, gotToken)
+	}
+
+	prog, err := c.GetLibraryScanProgress(context.Background(), src, "3")
+	if err != nil || !prog.Running || prog.Progress != 68 {
+		t.Fatalf("unexpected plex scan progress: %+v err=%v", prog, err)
+	}
+
+	// 普通共享账号无 /activities 权限时应拒绝扫描
+	isAdmin = false
+	if err := c.RefreshLibrary(context.Background(), src, "3"); err == nil {
+		t.Fatal("expected error for non-admin plex account")
+	}
+	if err := c.RefreshItem(context.Background(), src, "42"); err == nil {
+		t.Fatal("expected error for non-admin plex item refresh")
+	}
+
+	// 管理员单作品刷新应调用 PUT /library/metadata/42/refresh
+	isAdmin = true
+	if err := c.RefreshItem(context.Background(), src, "42"); err != nil {
+		t.Fatalf("RefreshItem failed: %v", err)
+	}
+	if gotMethod != http.MethodPut || gotPath != "/library/metadata/42/refresh" {
+		t.Fatalf("unexpected plex item refresh: method=%q path=%q", gotMethod, gotPath)
+	}
+}

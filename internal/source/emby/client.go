@@ -502,6 +502,7 @@ func (c *Client) ListShelves(ctx context.Context, src model.MediaSource, perShel
 	}
 	httpClient := BuildHTTPClient(src)
 	token := url.QueryEscape(effectiveToken(src))
+	canScan := c.IsAdministrator(ctx, src)
 
 	var viewsResp struct {
 		Items []struct {
@@ -561,6 +562,7 @@ func (c *Client) ListShelves(ctx context.Context, src model.MediaSource, perShel
 			Title:      v.Name,
 			CoverURL:   coverURL,
 			Collection: v.CollectionType,
+			CanScan:    canScan,
 			Items:      converted,
 		})
 	}
@@ -641,6 +643,136 @@ func (c *Client) GetPlayDetail(ctx context.Context, src model.MediaSource, itemI
 		LastEpisodeID: lastEpID,
 		LastPosition:  lastPos,
 	}, nil
+}
+
+// IsAdministrator 判断当前 Emby / Jellyfin 账号是否具备服务端管理员权限。
+func (c *Client) IsAdministrator(ctx context.Context, src model.MediaSource) bool {
+	if err := c.ensureReady(ctx, &src); err != nil {
+		return false
+	}
+	if src.UserID == "" {
+		// 仅配置全局 API Key 且未绑定具体用户时默认视为管理员令牌
+		return strings.TrimSpace(src.APIKey) != ""
+	}
+	httpClient := BuildHTTPClient(src)
+	var user struct {
+		Policy struct {
+			IsAdministrator bool `json:"IsAdministrator"`
+		} `json:"Policy"`
+	}
+	if err := c.getJSON(ctx, httpClient, src, "/Users/"+url.PathEscape(src.UserID), &user); err != nil {
+		return false
+	}
+	return user.Policy.IsAdministrator
+}
+
+// RefreshLibrary 触发 Emby / Jellyfin 服务端扫描指定媒体库（需管理员权限；libraryID 为空时扫描全部媒体库）。
+func (c *Client) RefreshLibrary(ctx context.Context, src model.MediaSource, libraryID string) error {
+	if err := c.ensureReady(ctx, &src); err != nil {
+		return err
+	}
+	if !c.IsAdministrator(ctx, src) {
+		return errors.New("当前账号没有服务端管理员权限，无法扫描媒体库")
+	}
+	httpClient := BuildHTTPClient(src)
+	libID := strings.TrimSpace(libraryID)
+	reqPath := "/Library/Refresh"
+	if libID != "" {
+		reqPath = fmt.Sprintf(
+			"/Items/%s/Refresh?Recursive=true&ImageRefreshMode=Default&MetadataRefreshMode=Default&ReplaceAllImages=false&ReplaceAllMetadata=false",
+			url.PathEscape(libID),
+		)
+	}
+	return c.doRequest(ctx, httpClient, src, http.MethodPost, reqPath)
+}
+
+// GetLibraryScanProgress 查询 Emby / Jellyfin 服务端媒体库扫描进度。
+// 优先读取 /Library/VirtualFolders 中对应库的 RefreshStatus 与 RefreshProgress，兜底查询 /ScheduledTasks。
+func (c *Client) GetLibraryScanProgress(ctx context.Context, src model.MediaSource, libraryID string) (model.LibraryScanProgress, error) {
+	out := model.LibraryScanProgress{
+		SourceID:  src.ID,
+		LibraryID: libraryID,
+		Progress:  -1,
+	}
+	if err := c.ensureReady(ctx, &src); err != nil {
+		return out, err
+	}
+	httpClient := BuildHTTPClient(src)
+	libID := strings.TrimSpace(libraryID)
+
+	// 1. 优先查 /Library/VirtualFolders 获取单个媒体库的精确扫描状态与进度（Emby/Jellyfin 均原生支持）
+	var folders []struct {
+		ItemID          string   `json:"ItemId"`
+		Name            string   `json:"Name"`
+		RefreshStatus   string   `json:"RefreshStatus"`
+		RefreshProgress *float64 `json:"RefreshProgress"`
+	}
+	if err := c.getJSON(ctx, httpClient, src, "/Library/VirtualFolders", &folders); err == nil {
+		for _, f := range folders {
+			if libID != "" && !strings.EqualFold(f.ItemID, libID) {
+				continue
+			}
+			statusLow := strings.ToLower(strings.TrimSpace(f.RefreshStatus))
+			active := statusLow == "active" || statusLow == "running" || statusLow == "queued"
+			if !active && f.RefreshProgress != nil && *f.RefreshProgress > 0 && *f.RefreshProgress < 100 {
+				active = true
+			}
+			if active {
+				out.Running = true
+				if f.RefreshProgress != nil {
+					pct := *f.RefreshProgress
+					if pct < 0 {
+						pct = 0
+					} else if pct > 100 {
+						pct = 100
+					}
+					out.Progress = pct
+					out.Message = fmt.Sprintf("正在扫描 %.0f%%", pct)
+				} else {
+					out.Progress = -1
+					out.Message = "正在扫描媒体库..."
+				}
+				return out, nil
+			}
+		}
+	}
+
+	// 2. 兜底查 /ScheduledTasks 的全局 RefreshLibrary 计划任务进度
+	var tasks []struct {
+		Key                       string   `json:"Key"`
+		Name                      string   `json:"Name"`
+		State                     string   `json:"State"`
+		CurrentProgressPercentage *float64 `json:"CurrentProgressPercentage"`
+	}
+	if err := c.getJSON(ctx, httpClient, src, "/ScheduledTasks", &tasks); err != nil {
+		return out, err
+	}
+	for _, tk := range tasks {
+		keyMatch := strings.EqualFold(tk.Key, "RefreshLibrary")
+		nameLow := strings.ToLower(tk.Name)
+		nameMatch := strings.Contains(nameLow, "scan media library") || strings.Contains(tk.Name, "扫描媒体库")
+		if !keyMatch && !nameMatch {
+			continue
+		}
+		if strings.EqualFold(tk.State, "Running") {
+			out.Running = true
+			if tk.CurrentProgressPercentage != nil {
+				pct := *tk.CurrentProgressPercentage
+				if pct < 0 {
+					pct = 0
+				} else if pct > 100 {
+					pct = 100
+				}
+				out.Progress = pct
+				out.Message = fmt.Sprintf("正在扫描 %.0f%%", pct)
+			} else {
+				out.Progress = -1
+				out.Message = "正在扫描媒体库..."
+			}
+			return out, nil
+		}
+	}
+	return out, nil
 }
 
 // SetPlayed 在 Emby / Jellyfin 服务端标记作品或单集为已看 / 未看。

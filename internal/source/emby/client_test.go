@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/wushuo894/ani-kino/internal/model"
@@ -176,5 +177,62 @@ func TestReportPlaybackLifecycle(t *testing.T) {
 		if calls[i].body["ItemId"] != "ep100" || calls[i].body["MediaSourceId"] != "ms200" || calls[i].body["PlaySessionId"] != sessionID {
 			t.Fatalf("call %d invalid body: %#v", i, calls[i].body)
 		}
+	}
+}
+
+func TestRefreshLibrary(t *testing.T) {
+	var gotMethod, gotPath, gotQuery, gotToken string
+	isAdmin := true
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/Users/u1":
+			w.Header().Set("Content-Type", "application/json")
+			if isAdmin {
+				_, _ = w.Write([]byte(`{"Policy":{"IsAdministrator":true}}`))
+			} else {
+				_, _ = w.Write([]byte(`{"Policy":{"IsAdministrator":false}}`))
+			}
+		case "/Library/VirtualFolders":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`[{"ItemId":"lib-anime-1","Name":"番剧","RefreshStatus":"Active","RefreshProgress":63.4}]`))
+		case "/ScheduledTasks":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`[{"Key":"RefreshLibrary","Name":"Scan Media Library","State":"Running","CurrentProgressPercentage":42.6}]`))
+		default:
+			gotMethod = r.Method
+			gotPath = r.URL.Path
+			gotQuery = r.URL.RawQuery
+			gotToken = r.Header.Get("X-Emby-Token")
+			w.WriteHeader(http.StatusNoContent)
+		}
+	}))
+	defer srv.Close()
+
+	c := NewClient(nil)
+	src := model.MediaSource{
+		Type:   model.SourceJellyfin,
+		URL:    srv.URL,
+		APIKey: "jf-key",
+		UserID: "u1",
+	}
+	if err := c.RefreshLibrary(context.Background(), src, "lib-anime-1"); err != nil {
+		t.Fatalf("RefreshLibrary failed: %v", err)
+	}
+	if gotMethod != http.MethodPost || gotPath != "/Items/lib-anime-1/Refresh" || gotToken != "jf-key" {
+		t.Fatalf("unexpected request: method=%q path=%q token=%q", gotMethod, gotPath, gotToken)
+	}
+	if !strings.Contains(gotQuery, "Recursive=true") {
+		t.Fatalf("expected Recursive=true in query, got %q", gotQuery)
+	}
+
+	prog, err := c.GetLibraryScanProgress(context.Background(), src, "lib-anime-1")
+	if err != nil || !prog.Running || prog.Progress < 63 || prog.Progress > 64 {
+		t.Fatalf("unexpected scan progress: %+v err=%v", prog, err)
+	}
+
+	// 普通非管理员账号应被拒绝扫描
+	isAdmin = false
+	if err := c.RefreshLibrary(context.Background(), src, "lib-anime-1"); err == nil {
+		t.Fatal("expected error for non-admin account")
 	}
 }

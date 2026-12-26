@@ -510,6 +510,16 @@ type ScanProgress struct {
 	LastError string `json:"lastError"`
 }
 
+// LibraryScanProgress 统一媒体库扫描进度快照（兼容本地源、Emby、Jellyfin 与 Plex）。
+type LibraryScanProgress struct {
+	SourceID  string  `json:"sourceId"`
+	LibraryID string  `json:"libraryId"`
+	Running   bool    `json:"running"`
+	Progress  float64 `json:"progress"` // 0..100，未知精确百分比时为 -1
+	Message   string  `json:"message"`
+	LastError string  `json:"lastError"`
+}
+
 // ImageCacheStats 远端图片本地磁盘缓存统计。
 type ImageCacheStats struct {
 	FileCount int   `json:"fileCount"`
@@ -561,6 +571,7 @@ type MediaShelf struct {
 	Title      string      `json:"title"`
 	CoverURL   string      `json:"coverUrl"`
 	Collection string      `json:"collection"`
+	CanScan    bool        `json:"canScan"`
 	Items      []MediaItem `json:"items"`
 }
 

@@ -359,6 +359,167 @@ func (a *App) PickLocalDirectory() (string, error) {
 	return entries[0], nil
 }
 
+// ScanMediaItem 触发单个作品（剧集/电影）的扫描与元数据刷新（兼容 Emby / Jellyfin / Plex / 本地源 / ANI-RSS）。
+func (a *App) ScanMediaItem(sourceID, itemID string) (string, error) {
+	src, err := a.store.GetSource(sourceID)
+	if err != nil || src == nil {
+		return "", fmt.Errorf("未找到播放源：%w", err)
+	}
+	switch src.Type {
+	case model.SourceEmby, model.SourceJellyfin:
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		if err := a.emby.RefreshLibrary(ctx, *src, itemID); err != nil {
+			return "", fmt.Errorf("触发服务端扫描失败：%w", err)
+		}
+		return "已通知服务端开始扫描该作品", nil
+	case model.SourcePlex:
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		if err := a.plex.RefreshItem(ctx, *src, itemID); err != nil {
+			return "", fmt.Errorf("触发 Plex 扫描失败：%w", err)
+		}
+		return "已通知 Plex 服务端开始扫描该作品", nil
+	case model.SourceAniRSS:
+		if err := a.RefreshAniRSSItem(sourceID, itemID); err != nil {
+			return "", err
+		}
+		return "已触发 ANI-RSS 刷新该订阅", nil
+	case model.SourceLocal:
+		cfg, err := a.store.GetSettings()
+		if err != nil {
+			return "", err
+		}
+		if !cfg.EnableLocalScrape || strings.TrimSpace(cfg.TMDBAPIKey) == "" {
+			if err := a.ScanLocalSource(sourceID); err != nil {
+				return "", err
+			}
+			return "已开始重新扫描本地媒体库", nil
+		}
+		item, err := a.store.GetLocalItem(itemID)
+		if err != nil || item == nil {
+			return "", fmt.Errorf("未找到本地作品：%w", err)
+		}
+		eps, err := a.store.ListLocalEpisodes(itemID)
+		if err != nil {
+			return "", err
+		}
+		sharedDir := false
+		if all, listErr := a.store.ListLocalItems(item.SourceID); listErr == nil {
+			for _, other := range all {
+				if other.ID != item.ID && other.DirPath == item.DirPath {
+					sharedDir = true
+					break
+				}
+			}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+		defer cancel()
+		out := a.newScraperEngine(cfg).ScrapeOne(ctx, scraper.ScrapeTask{
+			Item:        *item,
+			Episodes:    eps,
+			CleanTitle:  item.Title,
+			HintYear:    item.Year,
+			HintTMDBID:  item.TMDBID,
+			SkipNFO:     sharedDir,
+			SkipArtwork: sharedDir,
+			LockResult:  item.MetadataLocked,
+		})
+		if out.Err != nil {
+			return "", fmt.Errorf("扫描刮削失败：%w", out.Err)
+		}
+		if !out.Matched {
+			return "", errors.New("未在 TMDB 匹配到该作品，请在详情页手动识别")
+		}
+		if err := a.store.UpsertLocalItemWithEpisodes(item.SourceID, out.Item, out.Episodes); err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("已完成「%s」的扫描与刮削", out.Item.Title), nil
+	default:
+		return "", errors.New("当前播放源不支持作品扫描")
+	}
+}
+
+// ScanMediaLibrary 触发指定媒体库扫描：本地源执行本地目录扫描与刮削，Emby / Jellyfin / Plex 通知服务端刷新对应媒体库。
+func (a *App) ScanMediaLibrary(sourceID, libraryID string) (string, error) {
+	src, err := a.store.GetSource(sourceID)
+	if err != nil {
+		return "", fmt.Errorf("未找到播放源：%w", err)
+	}
+	switch src.Type {
+	case model.SourceLocal:
+		if err := a.ScanLocalSource(sourceID); err != nil {
+			return "", err
+		}
+		return "已开始扫描本地媒体库", nil
+	case model.SourceEmby, model.SourceJellyfin:
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		if err := a.emby.RefreshLibrary(ctx, *src, libraryID); err != nil {
+			return "", fmt.Errorf("触发服务端扫描失败：%w", err)
+		}
+		return "已通知服务端开始扫描该媒体库", nil
+	case model.SourcePlex:
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		if err := a.plex.RefreshLibrary(ctx, *src, libraryID); err != nil {
+			return "", fmt.Errorf("触发 Plex 扫描失败：%w", err)
+		}
+		return "已通知 Plex 服务端开始扫描该媒体库", nil
+	default:
+		return "", errors.New("当前播放源不支持媒体库扫描")
+	}
+}
+
+// GetLibraryScanProgress 查询指定媒体库的实时扫描进度（支持本地媒体库、Emby、Jellyfin 与 Plex）。
+func (a *App) GetLibraryScanProgress(sourceID, libraryID string) model.LibraryScanProgress {
+	out := model.LibraryScanProgress{
+		SourceID:  sourceID,
+		LibraryID: libraryID,
+		Progress:  -1,
+	}
+	src, err := a.store.GetSource(sourceID)
+	if err != nil || src == nil {
+		return out
+	}
+	switch src.Type {
+	case model.SourceLocal:
+		p := a.GetScanProgress(sourceID)
+		out.Running = p.Running
+		out.Message = p.Message
+		out.LastError = p.LastError
+		if p.Running {
+			// 解析「正在刮削 (3/10)：...」中的精确进度
+			if lIdx := strings.Index(p.Message, "("); lIdx >= 0 {
+				if rIdx := strings.Index(p.Message[lIdx+1:], ")"); rIdx > 0 {
+					parts := strings.SplitN(p.Message[lIdx+1:lIdx+1+rIdx], "/", 2)
+					if len(parts) == 2 {
+						if done, err1 := strconv.Atoi(strings.TrimSpace(parts[0])); err1 == nil {
+							if total, err2 := strconv.Atoi(strings.TrimSpace(parts[1])); err2 == nil && total > 0 {
+								out.Progress = math.Min(100, math.Max(0, float64(done)*100.0/float64(total)))
+							}
+						}
+					}
+				}
+			}
+		}
+		return out
+	case model.SourceEmby, model.SourceJellyfin:
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		if p, err := a.emby.GetLibraryScanProgress(ctx, *src, libraryID); err == nil {
+			return p
+		}
+	case model.SourcePlex:
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		if p, err := a.plex.GetLibraryScanProgress(ctx, *src, libraryID); err == nil {
+			return p
+		}
+	}
+	return out
+}
+
 // ScanLocalSource 异步扫描指定本地播放源目录并写入 SQLite。
 func (a *App) ScanLocalSource(sourceID string) error {
 	src, err := a.store.GetSource(sourceID)
@@ -1238,6 +1399,7 @@ func buildLocalDirShelf(id, sourceID, title string, items []model.MediaItem) mod
 		Title:      title,
 		CoverURL:   cover,
 		Collection: collection,
+		CanScan:    true,
 		Items:      preview,
 	}
 }

@@ -347,6 +347,17 @@ export interface ImportResult {
   partial: boolean;
 }
 
+/** LibraryScanProgress 统一媒体库扫描进度快照（兼容本地源、Emby、Jellyfin 与 Plex）。 */
+export interface LibraryScanProgress {
+  sourceId: string;
+  libraryId: string;
+  running: boolean;
+  /** 0..100，未知精确百分比时为 -1 */
+  progress: number;
+  message: string;
+  lastError: string;
+}
+
 /** MediaItem 媒体库主条目（番剧或电影）。 */
 export interface MediaItem {
   id: string;
@@ -400,6 +411,7 @@ export interface MediaShelf {
   title: string;
   coverUrl: string;
   collection: string;
+  canScan: boolean;
   items: MediaItem[];
 }
 
@@ -763,6 +775,8 @@ export const App = {
   getAppVersion: bind<[], string>("App.GetAppVersion", () => []),
   /** GetImageCacheStats 返回远端图片本地磁盘缓存占用统计。 */
   getImageCacheStats: bind<[], ImageCacheStats>("App.GetImageCacheStats", () => []),
+  /** GetLibraryScanProgress 查询指定媒体库的实时扫描进度（支持本地媒体库、Emby、Jellyfin 与 Plex）。 */
+  getLibraryScanProgress: bind<[string, string], LibraryScanProgress>("App.GetLibraryScanProgress", (sourceID: string, libraryID: string) => [sourceID, libraryID]),
   /** GetPlayDetail 聚合指定作品的剧场详情页数据与单集列表（兼容本地与 Emby/Jellyfin/Plex/ANI-RSS）。 */
   getPlayDetail: bind<[string, string], PlayDetail>("App.GetPlayDetail", (sourceID: string, itemID: string) => [sourceID, itemID]),
   /** GetPlaybackState 返回当前实时播放状态（进度、缓冲、音轨、字幕、章节、跳过片头/片尾信息）。 */
@@ -917,6 +931,10 @@ export const App = {
   saveWindowBounds: bind<[number, number, number, number], void>("App.SaveWindowBounds", (w: number, h: number, x: number, y: number) => [w, h, x, y]),
   /** ScanLocalSource 异步扫描指定本地播放源目录并写入 SQLite。 */
   scanLocalSource: bind<[string], void>("App.ScanLocalSource", (sourceID: string) => [sourceID]),
+  /** ScanMediaItem 触发单个作品（剧集/电影）的扫描与元数据刷新（兼容 Emby / Jellyfin / Plex / 本地源 / ANI-RSS）。 */
+  scanMediaItem: bind<[string, string], string>("App.ScanMediaItem", (sourceID: string, itemID: string) => [sourceID, itemID]),
+  /** ScanMediaLibrary 触发指定媒体库扫描：本地源执行本地目录扫描与刮削，Emby / Jellyfin / Plex 通知服务端刷新对应媒体库。 */
+  scanMediaLibrary: bind<[string, string], string>("App.ScanMediaLibrary", (sourceID: string, libraryID: string) => [sourceID, libraryID]),
   /** SearchRemoteItems 调用 Emby / Jellyfin / Plex 远端服务端全库搜索接口。 */
   searchRemoteItems: bind<[string, string], MediaItem[]>("App.SearchRemoteItems", (sourceID: string, keyword: string) => [sourceID, keyword]),
   /** SearchTMDB 在 TMDB 中搜索电影或剧集候选，供详情页手动重新识别使用。 */
