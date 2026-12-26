@@ -878,6 +878,32 @@ async function handleImportBackup() {
   }
 }
 
+const cleaningOrphanDB = ref(false)
+
+async function handleCleanupOrphanDB() {
+  if (cleaningOrphanDB.value) return
+  cleaningOrphanDB.value = true
+  try {
+    const rep = await App.cleanupOrphanDatabase()
+    if (!rep || rep.totalRemoved <= 0) {
+      message.success(`数据库状态良好，未发现无效记录（耗时 ${rep?.durationMs ?? 0}ms）`)
+    } else {
+      const parts: string[] = []
+      if (rep.watchHistoryRemoved > 0) parts.push(`观看历史 ${rep.watchHistoryRemoved}`)
+      if (rep.favoritesRemoved > 0) parts.push(`收藏 ${rep.favoritesRemoved}`)
+      if (rep.playedItemsRemoved > 0) parts.push(`已看标记 ${rep.playedItemsRemoved}`)
+      if (rep.localItemsRemoved > 0) parts.push(`本地作品 ${rep.localItemsRemoved}`)
+      if (rep.localEpisodesRemoved > 0) parts.push(`本地单集 ${rep.localEpisodesRemoved}`)
+      const detail = parts.length > 0 ? `（${parts.join('、')}）` : ''
+      message.success(`已清理 ${rep.totalRemoved} 条无效记录${detail}，耗时 ${rep.durationMs}ms`)
+    }
+  } catch (err: any) {
+    message.warning(err?.message || '清理无效数据库记录失败')
+  } finally {
+    cleaningOrphanDB.value = false
+  }
+}
+
 async function handleExportDiagnostics() {
   try {
     const saved = await App.exportDiagnosticsZip()
@@ -2563,6 +2589,21 @@ onBeforeUnmount(() => {
                 <NButton size="small" secondary @click="handleExportBackup">导出配置</NButton>
                 <NButton size="small" secondary @click="handleImportBackup">导入配置</NButton>
               </NSpace>
+            </div>
+
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">数据库无效记录清理</div>
+                <div class="row-sub">手动扫描并清理已删除播放源残留的孤儿观看历史、收藏与索引记录（扫描或播放中将自动阻止）</div>
+              </div>
+              <NButton
+                size="small"
+                secondary
+                :loading="cleaningOrphanDB"
+                @click="handleCleanupOrphanDB"
+              >
+                立即清理
+              </NButton>
             </div>
 
             <div class="setting-row">

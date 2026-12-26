@@ -383,6 +383,59 @@ func (q *Queries) InsertFavorite(ctx context.Context, arg InsertFavoriteParams) 
 	return err
 }
 
+const insertLocalEpisode = `-- name: InsertLocalEpisode :exec
+INSERT INTO local_episodes (
+	id, item_id, season, season_title, episode, episode_title, overview,
+	aired, runtime, file_path, file_name, ext_name, file_size, thumb_path,
+	version_label, danmaku_path, subtitles_json, last_modify
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+`
+
+type InsertLocalEpisodeParams struct {
+	ID            string
+	ItemID        string
+	Season        int64
+	SeasonTitle   string
+	Episode       float64
+	EpisodeTitle  string
+	Overview      string
+	Aired         string
+	Runtime       string
+	FilePath      string
+	FileName      string
+	ExtName       string
+	FileSize      int64
+	ThumbPath     string
+	VersionLabel  string
+	DanmakuPath   string
+	SubtitlesJson string
+	LastModify    int64
+}
+
+func (q *Queries) InsertLocalEpisode(ctx context.Context, arg InsertLocalEpisodeParams) error {
+	_, err := q.db.ExecContext(ctx, insertLocalEpisode,
+		arg.ID,
+		arg.ItemID,
+		arg.Season,
+		arg.SeasonTitle,
+		arg.Episode,
+		arg.EpisodeTitle,
+		arg.Overview,
+		arg.Aired,
+		arg.Runtime,
+		arg.FilePath,
+		arg.FileName,
+		arg.ExtName,
+		arg.FileSize,
+		arg.ThumbPath,
+		arg.VersionLabel,
+		arg.DanmakuPath,
+		arg.SubtitlesJson,
+		arg.LastModify,
+	)
+	return err
+}
+
 const insertLocalItem = `-- name: InsertLocalItem :exec
 INSERT INTO local_items (
 	id, source_id, media_type, title, original_title, plot, rating, year,
@@ -761,6 +814,62 @@ func (q *Queries) ListLocalItemsBySource(ctx context.Context, sourceID string) (
 	return items, nil
 }
 
+const listResumeHistory = `-- name: ListResumeHistory :many
+SELECT id, source_id, source_type, item_id, episode_id,
+       media_type, title, poster_url, backdrop_url,
+       season, episode, episode_title,
+       position_sec, duration_sec, completed, updated_at
+FROM watch_history
+WHERE source_id IN (SELECT id FROM media_sources WHERE type NOT IN ('emby', 'jellyfin', 'plex'))
+  AND COALESCE(source_type, '') NOT IN ('emby', 'jellyfin', 'plex')
+  AND (TRIM(title) != '' OR EXISTS (
+      SELECT 1 FROM local_items WHERE local_items.id = watch_history.item_id
+        AND local_items.source_id = watch_history.source_id
+  ))
+ORDER BY updated_at DESC
+LIMIT ?
+`
+
+func (q *Queries) ListResumeHistory(ctx context.Context, limit int64) ([]WatchHistory, error) {
+	rows, err := q.db.QueryContext(ctx, listResumeHistory, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []WatchHistory{}
+	for rows.Next() {
+		var i WatchHistory
+		if err := rows.Scan(
+			&i.ID,
+			&i.SourceID,
+			&i.SourceType,
+			&i.ItemID,
+			&i.EpisodeID,
+			&i.MediaType,
+			&i.Title,
+			&i.PosterUrl,
+			&i.BackdropUrl,
+			&i.Season,
+			&i.Episode,
+			&i.EpisodeTitle,
+			&i.PositionSec,
+			&i.DurationSec,
+			&i.Completed,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listSources = `-- name: ListSources :many
 SELECT ms.id, ms.name, ms.type, ms.url, ms.auth_json, ms.local_paths_json,
        ms.sort_order, ms.created_at, ms.updated_at,
@@ -957,59 +1066,6 @@ func (q *Queries) UpsertFavorite(ctx context.Context, arg UpsertFavoriteParams) 
 		arg.SourceID,
 		arg.ItemID,
 		arg.CreatedAt,
-	)
-	return err
-}
-
-const insertLocalEpisode = `-- name: InsertLocalEpisode :exec
-INSERT INTO local_episodes (
-	id, item_id, season, season_title, episode, episode_title, overview,
-	aired, runtime, file_path, file_name, ext_name, file_size, thumb_path,
-	version_label, danmaku_path, subtitles_json, last_modify
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-`
-
-type InsertLocalEpisodeParams struct {
-	ID            string
-	ItemID        string
-	Season        int64
-	SeasonTitle   string
-	Episode       float64
-	EpisodeTitle  string
-	Overview      string
-	Aired         string
-	Runtime       string
-	FilePath      string
-	FileName      string
-	ExtName       string
-	FileSize      int64
-	ThumbPath     string
-	VersionLabel  string
-	DanmakuPath   string
-	SubtitlesJson string
-	LastModify    int64
-}
-
-func (q *Queries) InsertLocalEpisode(ctx context.Context, arg InsertLocalEpisodeParams) error {
-	_, err := q.db.ExecContext(ctx, insertLocalEpisode,
-		arg.ID,
-		arg.ItemID,
-		arg.Season,
-		arg.SeasonTitle,
-		arg.Episode,
-		arg.EpisodeTitle,
-		arg.Overview,
-		arg.Aired,
-		arg.Runtime,
-		arg.FilePath,
-		arg.FileName,
-		arg.ExtName,
-		arg.FileSize,
-		arg.ThumbPath,
-		arg.VersionLabel,
-		arg.DanmakuPath,
-		arg.SubtitlesJson,
-		arg.LastModify,
 	)
 	return err
 }

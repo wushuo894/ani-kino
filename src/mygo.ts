@@ -257,6 +257,17 @@ export interface ContinueWatchingItem {
   updatedAt: number;
 }
 
+/** DBCleanupReport 描述一次手动数据库无效（孤儿）记录清理的统计结果。 */
+export interface DBCleanupReport {
+  localItemsRemoved: number;
+  localEpisodesRemoved: number;
+  watchHistoryRemoved: number;
+  favoritesRemoved: number;
+  playedItemsRemoved: number;
+  totalRemoved: number;
+  durationMs: number;
+}
+
 /** DanmakuAPISource 单个在线弹幕 API 源配置（兼容弹弹Play v2 / 自建 danmaku-api）。 */
 export interface DanmakuAPISource {
   id: string;
@@ -827,6 +838,11 @@ export const App = {
   checkDonatePrompt: bind<[], DonatePromptStatus>("App.CheckDonatePrompt", () => []),
   /** CheckForUpdates 使用 mygo.Updater 检查新版本；若当前为未签名开发构建，自动回退查询 GitHub Releases。 */
   checkForUpdates: bind<[], AppUpdateStatus>("App.CheckForUpdates", () => []),
+  /**
+   * CleanupOrphanDatabase 手动触发清理已删除播放源残留的无关联数据库记录；
+   * 若当前正在扫描/刮削或播放视频，则主动拒绝以防止中途清理干扰写入。
+   */
+  cleanupOrphanDatabase: bind<[], DBCleanupReport>("App.CleanupOrphanDatabase", () => []),
   /** ClearImageCache 清空本地图片缓存。 */
   clearImageCache: bind<[], void>("App.ClearImageCache", () => []),
   /** ClearPlayerAssets 删除已下载的内置播放内核、超分着色器与兜底字体。 */

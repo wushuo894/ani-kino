@@ -181,6 +181,21 @@ WHERE source_id = ? AND item_id = ?
 ORDER BY updated_at DESC
 LIMIT 1;
 
+-- name: ListResumeHistory :many
+SELECT id, source_id, source_type, item_id, episode_id,
+       media_type, title, poster_url, backdrop_url,
+       season, episode, episode_title,
+       position_sec, duration_sec, completed, updated_at
+FROM watch_history
+WHERE source_id IN (SELECT id FROM media_sources WHERE type NOT IN ('emby', 'jellyfin', 'plex'))
+  AND COALESCE(source_type, '') NOT IN ('emby', 'jellyfin', 'plex')
+  AND (TRIM(title) != '' OR EXISTS (
+      SELECT 1 FROM local_items WHERE local_items.id = watch_history.item_id
+        AND local_items.source_id = watch_history.source_id
+  ))
+ORDER BY updated_at DESC
+LIMIT ?;
+
 -- name: ListWatchHistoryAll :many
 SELECT id, source_id, source_type, item_id, episode_id,
        media_type, title, poster_url, backdrop_url,

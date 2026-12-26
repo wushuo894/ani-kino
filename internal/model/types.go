@@ -791,6 +791,17 @@ func DefaultKeybindings() map[string]string {
 	}
 }
 
+// DBCleanupReport 描述一次手动数据库无效（孤儿）记录清理的统计结果。
+type DBCleanupReport struct {
+	LocalItemsRemoved    int   `json:"localItemsRemoved"`
+	LocalEpisodesRemoved int   `json:"localEpisodesRemoved"`
+	WatchHistoryRemoved  int   `json:"watchHistoryRemoved"`
+	FavoritesRemoved     int   `json:"favoritesRemoved"`
+	PlayedItemsRemoved   int   `json:"playedItemsRemoved"`
+	TotalRemoved         int   `json:"totalRemoved"`
+	DurationMs           int64 `json:"durationMs"`
+}
+
 // DonatePromptStatus 返回当前是否应弹出居中感谢/捐赠提示及观影陪伴统计。
 type DonatePromptStatus struct {
 	ShouldShow      bool `json:"shouldShow"`      // 当前是否达到弹出条件

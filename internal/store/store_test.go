@@ -1,11 +1,20 @@
 package store
 
 import (
+	"fmt"
 	"path/filepath"
 	"testing"
 
 	"github.com/wushuo894/ani-kino/internal/model"
 )
+
+// saveHistorySource 为进度测试创建真实播放源，避免被延迟回调保护逻辑忽略。
+func saveHistorySource(t *testing.T, st *Store, id, typ string) {
+	t.Helper()
+	if err := st.SaveSource(model.MediaSource{ID: id, Name: id, Type: typ}); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestListContinueWatching_NoDeadlockWithSingleConn(t *testing.T) {
 	dbFile := filepath.Join(t.TempDir(), "test.db")
@@ -15,6 +24,7 @@ func TestListContinueWatching_NoDeadlockWithSingleConn(t *testing.T) {
 	}
 	defer st.Close()
 
+	saveHistorySource(t, st, "src-emby", model.SourceEmby)
 	// 写入一条远端观看历史（不在 local_items 中），模拟单连接池下查询 watch_history + GetLocalItem
 	if err := st.UpsertWatchHistory(model.WatchHistoryItem{
 		SourceID:    "src-emby",
@@ -49,6 +59,7 @@ func TestListWatchHistory_RemoteSnapshotAndClear(t *testing.T) {
 	}
 	defer st.Close()
 
+	saveHistorySource(t, st, "src-emby", model.SourceEmby)
 	// 写入两条带快照的远端源本机观看记录
 	if err := st.UpsertWatchHistory(model.WatchHistoryItem{
 		SourceID:     "src-emby",
@@ -120,6 +131,8 @@ func TestContinueWatching_FilterBeforeLimitAndAniRSS(t *testing.T) {
 	}
 	defer st.Close()
 
+	saveHistorySource(t, st, "src-anirss", model.SourceAniRSS)
+	saveHistorySource(t, st, "src-other", model.SourceEmby)
 	// 先写入一条 ANI-RSS 观看历史（不在 local_items 表中）
 	if err := st.UpsertWatchHistory(model.WatchHistoryItem{
 		SourceID:     "src-anirss",
@@ -218,5 +231,89 @@ func TestDeleteSource_ClearsWatchHistoryAndFavorites(t *testing.T) {
 	keepHist, err := st.ListWatchHistory("src-keep", 20)
 	if err != nil || len(keepHist) != 1 {
 		t.Fatalf("expected kept source history intact, got %d (err=%v)", len(keepHist), err)
+	}
+}
+
+// TestResumeFiltersRemoteBeforeLimit 即使新快照超过原预取窗口，也要返回全部有效的本机记录。
+func TestResumeFiltersRemoteBeforeLimit(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "resume.db"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	saveHistorySource(t, st, "rss", model.SourceAniRSS)
+	// 旧版 ANI-RSS 快照缺少类型，仍应使用当前源的类型。
+	if err := st.UpsertWatchHistory(model.WatchHistoryItem{SourceID: "rss", ItemID: "show", Title: "番剧"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, typ := range []string{model.SourceEmby, model.SourceJellyfin, model.SourcePlex} {
+		saveHistorySource(t, st, typ, typ)
+		for i := 0; i < 30; i++ {
+			if err := st.UpsertWatchHistory(model.WatchHistoryItem{SourceID: typ, SourceType: typ, ItemID: fmt.Sprint(i), Title: "远程"}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	// 固定先后顺序，避免依赖毫秒级时间戳。
+	if _, err := st.db.Exec("UPDATE watch_history SET updated_at=1 WHERE source_id='rss'"); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := st.ListWatchHistory("", 100)
+	if err != nil || len(raw) != 91 {
+		t.Fatalf("完整快照数=%d, err=%v", len(raw), err)
+	}
+	list, err := st.ListContinueWatchingForSource("", 24)
+	if err != nil || len(list) != 1 || list[0].Item.SourceType != model.SourceAniRSS {
+		t.Fatalf("聚合续播=%+v, err=%v", list, err)
+	}
+}
+
+// TestDeletedSourceLateProgress 删除播放源后，周期进度和播放结束回调均不能恢复历史或已看标记。
+func TestDeletedSourceLateProgress(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "history.db")
+	st, err := Open(path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saveHistorySource(t, st, "gone", model.SourceLocal)
+	saveHistorySource(t, st, "keep", model.SourceAniRSS)
+	item := model.WatchHistoryItem{SourceID: "gone", ItemID: "show", EpisodeID: "ep", Title: "作品", Completed: true}
+	if err := st.UpsertWatchHistory(item); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.DeleteSource("gone"); err != nil {
+		t.Fatal(err)
+	}
+	for _, done := range []bool{false, true} {
+		item.Completed = done
+		if err := st.UpsertWatchHistory(item); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var count int
+	if err := st.db.QueryRow("SELECT (SELECT count(*) FROM watch_history)+(SELECT count(*) FROM played_items)").Scan(&count); err != nil || count != 0 {
+		t.Fatalf("删除后存在残留记录 %d, err=%v", count, err)
+	}
+	// 模拟升级前已残留的历史，并确认正常源在重启后保持不变。
+	if _, err := st.db.Exec("INSERT INTO watch_history(id,source_id,item_id,title,updated_at) VALUES('legacy','gone','show','旧记录',1)"); err != nil {
+		t.Fatal(err)
+	}
+	item.SourceID = "keep"
+	if err := st.UpsertWatchHistory(item); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	st, err = Open(path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.db.QueryRow("SELECT count(*) FROM watch_history WHERE source_id='gone'").Scan(&count); err != nil || count != 0 {
+		t.Fatalf("旧记录未清理 %d, err=%v", count, err)
+	}
+	if err := st.db.QueryRow("SELECT count(*) FROM watch_history h JOIN played_items p ON p.source_id=h.source_id AND p.item_id=h.item_id AND p.episode_id=h.episode_id WHERE h.source_id='keep'").Scan(&count); err != nil || count != 1 {
+		t.Fatalf("有效进度与已看标记异常 %d, err=%v", count, err)
 	}
 }

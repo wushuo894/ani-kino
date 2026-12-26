@@ -106,9 +106,10 @@ type App struct {
 	countMu      sync.RWMutex
 	remoteCounts map[string]int
 
-	npMu         sync.Mutex
-	npMeta       nowPlayingMeta
-	npLastSyncAt time.Time
+	npMu             sync.Mutex
+	npMeta           nowPlayingMeta
+	npLastSyncAt     time.Time
+	dbCleanupRunning atomic.Bool
 }
 
 // SetMainWindow 注入主窗口实例，供单窗口同进程 libmpv 视频层嵌入，并监听全屏状态避免轮询抢占主线程。
@@ -2459,12 +2460,8 @@ func (a *App) ListContinueWatching(sourceID string, limit int) ([]model.Continue
 	seen := map[string]bool{}
 
 	if sourceID == "" {
-		// 全部视角下先多取余量，避免被需要跳过的 Emby/Jellyfin/Plex 本机快照挤占本地与 ANI-RSS 续播名额
-		fetchLimit := limit * 3
-		if fetchLimit < 60 {
-			fetchLimit = 60
-		}
-		if localList, err := a.store.ListContinueWatchingForSource("", fetchLimit); err == nil {
+		// 本机记录已在 SQL 限量前排除服务端快照，随后与各服务端的续播结果合并。
+		if localList, err := a.store.ListContinueWatchingForSource("", limit); err == nil {
 			for i := range localList {
 				if isRemoteHistorySource(localList[i].Item.SourceType) {
 					continue
@@ -2577,7 +2574,7 @@ func (a *App) ListWatchHistory(sourceID string, limit int) ([]model.ContinueWatc
 	// 全部播放源视角：聚合本地源 + 各 Emby / Jellyfin / Plex 服务端观看记录
 	out := make([]model.ContinueWatchingItem, 0)
 	seen := map[string]bool{}
-	if localList, err := a.store.ListWatchHistory("", limit); err == nil {
+	if localList, err := a.store.ListContinueWatchingForSource("", limit); err == nil {
 		for i := range localList {
 			if isRemoteHistorySource(localList[i].Item.SourceType) {
 				continue
@@ -5154,6 +5151,25 @@ func (a *App) RecordDonatePromptAction(action string) error {
 		st.NextAllowedAt = now.Add(7 * 24 * time.Hour).UnixMilli()
 	}
 	return a.store.SaveDonatePromptState(st)
+}
+
+// CleanupOrphanDatabase 手动触发清理已删除播放源残留的无关联数据库记录；
+// 若当前正在扫描/刮削或播放视频，则主动拒绝以防止中途清理干扰写入。
+func (a *App) CleanupOrphanDatabase() (model.DBCleanupReport, error) {
+	if active, _ := a.hasActiveScans(); active {
+		return model.DBCleanupReport{}, errors.New("当前有媒体库正在扫描或刮削，请等待完成后再清理数据库")
+	}
+	if a.player != nil && a.player.GetPlaybackState().Active {
+		return model.DBCleanupReport{}, errors.New("当前正在播放视频，请停止播放后再清理数据库")
+	}
+	if !a.dbCleanupRunning.CompareAndSwap(false, true) {
+		return model.DBCleanupReport{}, errors.New("数据库清理正在进行中，请稍候")
+	}
+	defer a.dbCleanupRunning.Store(false)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	return a.store.CleanupOrphanRecords(ctx)
 }
 
 // prefetchNextEpisodeAsync 在当前集稳定播放后后台静默预热下一集（解析 .strm、预热多线程首分片与弹幕）。

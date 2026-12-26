@@ -199,6 +199,12 @@ func (s *Store) migrate() error {
 	if err := s.migrateEpisodePaths(); err != nil {
 		return fmt.Errorf("迁移分集路径约束失败：%w", err)
 	}
+	// 清理旧版本删除播放源后遗留的无效历史，保留仍在使用的源及其快照。
+	if _, err := s.db.Exec(`DELETE FROM watch_history WHERE NOT EXISTS (
+		SELECT 1 FROM media_sources WHERE media_sources.id = watch_history.source_id
+	)`); err != nil {
+		return fmt.Errorf("清理已删除播放源的历史失败：%w", err)
+	}
 	// 将历史误写为 10 位秒级的 updated_at 统一升级为 13 位毫秒级，避免刮削后排序掉队
 	_, _ = s.db.Exec(`UPDATE local_items SET updated_at = updated_at * 1000 WHERE updated_at > 0 AND updated_at < 100000000000`)
 	return nil
@@ -875,7 +881,22 @@ func (s *Store) UpsertWatchHistory(item model.WatchHistoryItem) error {
 	if item.Completed {
 		completed = 1
 	}
-	err := s.q.UpsertWatchHistory(context.Background(), dbgen.UpsertWatchHistoryParams{
+	// 播放器可能在删除源后才回调。检查和两次写入共用事务，避免重新产生孤立记录。
+	ctx := context.Background()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var exists bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM media_sources WHERE id = ?)`, item.SourceID).Scan(&exists); err != nil {
+		return err
+	}
+	if !exists {
+		return nil
+	}
+	qtx := s.q.WithTx(tx)
+	err = qtx.UpsertWatchHistory(ctx, dbgen.UpsertWatchHistoryParams{
 		ID:           item.ID,
 		SourceID:     item.SourceID,
 		SourceType:   item.SourceType,
@@ -893,10 +914,18 @@ func (s *Store) UpsertWatchHistory(item model.WatchHistoryItem) error {
 		Completed:    completed,
 		UpdatedAt:    item.UpdatedAt,
 	})
-	if err == nil && item.Completed && item.EpisodeID != "" {
-		_ = s.SetPlayed(item.SourceID, item.ItemID, item.EpisodeID, true)
+	if err != nil {
+		return err
 	}
-	return err
+	if item.Completed && item.EpisodeID != "" {
+		if err := qtx.UpsertPlayedItem(ctx, dbgen.UpsertPlayedItemParams{
+			ID: item.SourceID + ":" + item.ItemID + ":" + item.EpisodeID,
+			SourceID: item.SourceID, ItemID: item.ItemID, EpisodeID: item.EpisodeID, UpdatedAt: item.UpdatedAt,
+		}); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // SetPlayed 设置本地作品或单集的已看 / 未看状态（episodeID 为空时同步作用到整部作品及全部单集）。
@@ -967,6 +996,11 @@ func (s *Store) GetWatchHistory(sourceID, itemID string) (*model.WatchHistoryIte
 
 // ListWatchHistory 返回本机记录的观看历史（支持按播放源筛选，兼容本地与远端源快照）。
 func (s *Store) ListWatchHistory(sourceID string, limit int) ([]model.ContinueWatchingItem, error) {
+	return s.listWatchHistory(sourceID, limit, false)
+}
+
+// listWatchHistory 聚合时在 SQL 限量前排除服务端快照，原始历史查询仍保留全部源。
+func (s *Store) listWatchHistory(sourceID string, limit int, aggregate bool) ([]model.ContinueWatchingItem, error) {
 	if limit <= 0 {
 		limit = 50
 	}
@@ -980,6 +1014,8 @@ func (s *Store) ListWatchHistory(sourceID string, limit int) ([]model.ContinueWa
 			SourceID: sourceID,
 			Limit:    int64(limit),
 		})
+	} else if aggregate {
+		rawList, err = s.q.ListResumeHistory(ctx, int64(limit))
 	} else {
 		rawList, err = s.q.ListWatchHistoryAll(ctx, int64(limit))
 	}
@@ -1002,7 +1038,12 @@ func (s *Store) ListWatchHistory(sourceID string, limit int) ([]model.ContinueWa
 			}
 			sType := r.SourceType
 			if sType == "" {
-				sType = model.SourceEmby
+				// 历史快照可能缺少类型，按当前播放源恢复，避免误过滤 ANI-RSS。
+				src, err := s.GetSource(r.SourceID)
+				if err != nil || src == nil {
+					continue
+				}
+				sType = src.Type
 			}
 			media = model.MediaItem{
 				ID:          r.ItemID,
@@ -1054,7 +1095,7 @@ func (s *Store) ListContinueWatchingForSource(sourceID string, limit int) ([]mod
 	if limit <= 0 {
 		limit = 30
 	}
-	return s.ListWatchHistory(strings.TrimSpace(sourceID), limit)
+	return s.listWatchHistory(strings.TrimSpace(sourceID), limit, true)
 }
 
 // ListContinueWatching 返回全源最近继续观看记录列表（兼容旧调用）。
