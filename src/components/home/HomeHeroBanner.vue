@@ -36,16 +36,58 @@ function stableHash(str: string, seed: number): number {
 // 首页 Hero 独立随机种子：每次启动随机抽选 8 部不同作品，不受下方媒体库排序规则影响
 const heroRandomSeed = ref(Math.floor(Math.random() * 0x7fffffff) + 1)
 const activeSlide = ref(0)
+// 锁定本轮已展示的 Hero 作品顺序，避免冷启动快照渲染后因后台远端全量数据返回而触发二次洗牌与首屏跳变
+const lockedHeroKeys = ref<string[]>([])
+
+function heroItemKey(it: MediaItem): string {
+  return `${it.sourceId}:${it.id}`
+}
+
+const heroPool = computed(() => {
+  // 优先从全部作品中挑选拥有横版高清剧照（backdropUrl）的作品，避免竖版封面强行横铺导致发糊
+  const withBackdrop = props.items.filter((it) => Boolean(it.backdropUrl))
+  return withBackdrop.length > 0 ? withBackdrop : props.items.filter((it) => Boolean(it.posterUrl))
+})
+
+watch(
+  heroPool,
+  (pool) => {
+    if (pool.length === 0) {
+      lockedHeroKeys.value = []
+      return
+    }
+    const poolKeys = new Set(pool.map(heroItemKey))
+    // 保留仍存在于新池中的已锁定作品，维持原顺序，仅原位刷新其最新元数据
+    const kept = lockedHeroKeys.value.filter((k) => poolKeys.has(k))
+    const targetCount = Math.min(8, pool.length)
+    if (kept.length >= targetCount) {
+      lockedHeroKeys.value = kept.slice(0, targetCount)
+      return
+    }
+    const keptSet = new Set(kept)
+    const seed = heroRandomSeed.value
+    const extras = pool
+      .filter((it) => !keptSet.has(heroItemKey(it)))
+      .sort((a, b) => stableHash(heroItemKey(a), seed) - stableHash(heroItemKey(b), seed))
+      .slice(0, targetCount - kept.length)
+      .map(heroItemKey)
+    lockedHeroKeys.value = [...kept, ...extras]
+  },
+  { immediate: true },
+)
 
 const heroCandidates = computed(() => {
-  // 优先从全部作品中挑选拥有横版高清剧照（backdropUrl）的作品，避免竖版封面强行横铺导致发糊
-  const sourcePool = props.items.filter((it) => Boolean(it.backdropUrl))
-  const pool = sourcePool.length > 0 ? sourcePool : props.items.filter((it) => Boolean(it.posterUrl))
-  if (pool.length <= 8) return pool
-  const seed = heroRandomSeed.value
-  return [...pool]
-    .sort((a, b) => stableHash(a.sourceId + ':' + a.id, seed) - stableHash(b.sourceId + ':' + b.id, seed))
-    .slice(0, 8)
+  if (lockedHeroKeys.value.length === 0) return []
+  const byKey = new Map<string, MediaItem>()
+  for (const it of heroPool.value) {
+    byKey.set(heroItemKey(it), it)
+  }
+  const out: MediaItem[] = []
+  for (const k of lockedHeroKeys.value) {
+    const it = byKey.get(k)
+    if (it) out.push(it)
+  }
+  return out
 })
 
 const currentHero = computed(() => heroCandidates.value[activeSlide.value] ?? null)
@@ -126,8 +168,82 @@ function handleHeroBackdropLoad(e: Event, slotIdx: 0 | 1) {
   heroBgLowRes.value = nextLow
   if (slotIdx === activeHeroBgSlot.value) {
     heroLowRes.value = low
+    schedulePrewarmHeroImages()
   }
 }
+
+// 后台串行预热本轮其余 7 张 Hero 剧照与 Logo（延迟触发，不与首屏抢带宽，失活或卸载时立即中止）
+const prewarmedUrls = new Set<string>()
+let prewarmToken = 0
+let prewarmTimer: ReturnType<typeof setTimeout> | null = null
+
+function cancelPrewarmHeroImages() {
+  prewarmToken++
+  if (prewarmTimer) {
+    clearTimeout(prewarmTimer)
+    prewarmTimer = null
+  }
+}
+
+function schedulePrewarmHeroImages() {
+  cancelPrewarmHeroImages()
+  if (!props.active || heroCandidates.value.length <= 1) return
+  const token = prewarmToken
+  prewarmTimer = setTimeout(() => {
+    prewarmTimer = null
+    if (token !== prewarmToken || !props.active) return
+
+    const list = heroCandidates.value
+    const len = list.length
+    if (len <= 1) return
+
+    // 从下一张开始环形排入预热队列，优先保证即将切换的剧照提前落盘缓存
+    const queue: string[] = []
+    for (let offset = 1; offset < len; offset++) {
+      const it = list[(activeSlide.value + offset) % len]
+      const bg = it?.backdropUrl || it?.posterUrl || ''
+      if (bg && !prewarmedUrls.has(bg)) {
+        queue.push(bg)
+      }
+      if (it?.logoUrl && !prewarmedUrls.has(it.logoUrl)) {
+        queue.push(it.logoUrl)
+      }
+    }
+    if (queue.length === 0) return
+
+    let idx = 0
+    const next = () => {
+      if (token !== prewarmToken || !props.active || idx >= queue.length) return
+      const url = queue[idx++]
+      if (prewarmedUrls.has(url)) {
+        next()
+        return
+      }
+      const img = new Image()
+      const done = () => {
+        prewarmedUrls.add(url)
+        if (token === prewarmToken && props.active) {
+          setTimeout(next, 120)
+        }
+      }
+      img.onload = done
+      img.onerror = done
+      img.src = url
+    }
+    next()
+  }, 1200)
+}
+
+watch(
+  () => [props.active, heroCandidates.value.length],
+  () => {
+    if (!props.active) {
+      cancelPrewarmHeroImages()
+    } else if (heroCandidates.value.length > 1) {
+      schedulePrewarmHeroImages()
+    }
+  },
+)
 
 watch(heroCandidates, (list) => {
   if (activeSlide.value >= list.length) activeSlide.value = 0
@@ -167,6 +283,7 @@ watch(
 
 onBeforeUnmount(() => {
   clearHeroAutoTimer()
+  cancelPrewarmHeroImages()
 })
 </script>
 

@@ -573,15 +573,26 @@ async function refreshItems(silent = false) {
 async function bootstrap() {
   loadingItems.value = true
   try {
-    const [baseUrl, presetList, st, cfg] = await Promise.all([
+    // 播放器状态探测（含系统硬件命令探测与动态库扫描）与预设列表放到后台异步拉取，不阻塞首屏缓存渲染
+    void Backend.getPlayerPresets()
+      .then((presetList) => {
+        presets.value = presetList
+      })
+      .catch(() => {})
+    void Backend.getPlayerStatus()
+      .then((st) => {
+        playerStatus.value = st
+      })
+      .catch(() => {})
+
+    // 首屏关键路径仅并行拉取纯本地极速接口（流端口、全局设置、本地播放源列表），毫秒级完成
+    const [baseUrl, cfg, srcList] = await Promise.all([
       Backend.getStreamBaseURL().catch(() => ''),
-      Backend.getPlayerPresets().catch(() => []),
-      Backend.getPlayerStatus().catch(() => null),
       Backend.getSettings().catch(() => null),
+      Backend.listSources().catch(() => [] as MediaSource[]),
     ])
     streamBaseURL.value = baseUrl
-    presets.value = presetList
-    playerStatus.value = st
+    sources.value = srcList
     if (cfg?.qualityPreset) {
       defaultPresetId.value = cfg.qualityPreset
     }
@@ -600,25 +611,27 @@ async function bootstrap() {
       activeTab.value = cfg.defaultStartTab
     }
 
-    // 先按已配置的默认首页源瞬间恢复持久化缓存，减少启动白屏等待
-    const preferredSourceId = cfg?.defaultHomeSourceId || ''
-    activeSourceId.value = preferredSourceId
-    applyHomeCache(preferredSourceId)
-
-    await refreshSources()
-
     // 校验默认首页源是否仍存在；若已删除则回退到全部播放源并清理失效配置
+    let preferredSourceId = cfg?.defaultHomeSourceId || ''
     if (preferredSourceId && !sources.value.some((s) => s.id === preferredSourceId)) {
-      activeSourceId.value = ''
-      applyHomeCache('')
+      preferredSourceId = ''
       if (cfg) {
         Backend.saveSettings({ ...cfg, defaultHomeSourceId: '' }).catch(() => {})
       }
     }
+    activeSourceId.value = preferredSourceId
 
-    await refreshItems()
+    // 命中持久化快照时立即展示首屏并解除骨架屏，改为后台静默拉取最新数据
+    const hasCache = applyHomeCache(preferredSourceId)
+    if (hasCache) {
+      loadingItems.value = false
+    }
+
+    const refreshPromise = refreshItems(hasCache)
     if (activeTab.value === 'history') {
-      await refreshWatchHistory()
+      await Promise.all([refreshPromise, refreshWatchHistory()])
+    } else if (!hasCache) {
+      await refreshPromise
     }
   } finally {
     loadingItems.value = false
