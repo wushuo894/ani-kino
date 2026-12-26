@@ -89,9 +89,13 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
   align-items: center;
   justify-content: center;
   padding: 20px;
-  background: rgba(6, 10, 18, 0.56);
+  background: rgba(15, 23, 42, 0.32);
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
+}
+
+:global(:root[data-appearance="dark"]) .ak-confirm-mask {
+  background: rgba(6, 10, 18, 0.56);
 }
 
 .ak-confirm-card {
@@ -99,10 +103,18 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
   max-width: 92vw;
   border-radius: 20px;
   padding: 22px 22px 18px;
-  color: var(--text-primary);
-  background: var(--bg-elevated, rgba(22, 27, 40, 0.94));
+  color: var(--ink-primary);
+  background: var(--bg-modal-surface, rgba(255, 255, 255, 0.92));
+  border: 1px solid var(--border-subtle, rgba(15, 23, 42, 0.08));
   backdrop-filter: blur(28px) saturate(170%);
   -webkit-backdrop-filter: blur(28px) saturate(170%);
+  box-shadow:
+    0 24px 60px rgba(15, 23, 42, 0.16),
+    inset 0 1px 0 rgba(255, 255, 255, 0.85);
+}
+
+:global(:root[data-appearance="dark"]) .ak-confirm-card {
+  border-color: rgba(255, 255, 255, 0.08);
   box-shadow:
     0 24px 64px rgba(0, 0, 0, 0.48),
     inset 0 1px 0 rgba(255, 255, 255, 0.09);
@@ -157,7 +169,7 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
   margin: 7px 0 0;
   font-size: 13px;
   line-height: 1.65;
-  color: var(--text-secondary, #94a3b8);
+  color: var(--ink-secondary);
   white-space: pre-line;
   word-break: break-word;
 }
@@ -187,30 +199,48 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
 }
 
 .ak-cbtn.ghost {
-  background: rgba(148, 163, 184, 0.12);
-  color: var(--text-secondary, #cbd5e1);
+  background: rgba(15, 23, 42, 0.06);
+  color: var(--ink-secondary);
 }
 
 .ak-cbtn.ghost:hover {
+  background: rgba(15, 23, 42, 0.11);
+  color: var(--ink-primary);
+}
+
+:global(:root[data-appearance="dark"]) .ak-cbtn.ghost {
+  background: rgba(148, 163, 184, 0.12);
+}
+
+:global(:root[data-appearance="dark"]) .ak-cbtn.ghost:hover {
   background: rgba(148, 163, 184, 0.2);
-  color: var(--text-primary);
 }
 
 .ak-cbtn.soft {
-  background: var(--accent-soft, rgba(99, 102, 241, 0.16));
-  color: var(--accent, #a5b4fc);
+  background: var(--accent-soft, rgba(79, 70, 229, 0.14));
+  color: var(--accent, #4f46e5);
 }
 
 .ak-cbtn.soft:hover {
-  background: var(--accent-soft, rgba(99, 102, 241, 0.24));
+  background: var(--accent-soft, rgba(79, 70, 229, 0.22));
 }
 
 .ak-cbtn.danger-soft {
+  background: rgba(239, 68, 68, 0.12);
+  color: #dc2626;
+}
+
+.ak-cbtn.danger-soft:hover {
+  background: rgba(239, 68, 68, 0.2);
+  color: #b91c1c;
+}
+
+:global(:root[data-appearance="dark"]) .ak-cbtn.danger-soft {
   background: rgba(248, 113, 113, 0.15);
   color: #fca5a5;
 }
 
-.ak-cbtn.danger-soft:hover {
+:global(:root[data-appearance="dark"]) .ak-cbtn.danger-soft:hover {
   background: rgba(248, 113, 113, 0.25);
   color: #fecaca;
 }

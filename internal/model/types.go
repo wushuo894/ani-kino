@@ -61,9 +61,10 @@ type MediaSource struct {
 
 // PrivacyStatus 描述当前隐藏播放源与隐私锁的运行时状态。
 type PrivacyStatus struct {
-	LockEnabled       bool `json:"lockEnabled"`       // 是否已设置隐私锁 PIN 码
-	Unlocked          bool `json:"unlocked"`          // 当前会话是否已解锁显示隐藏播放源
-	HiddenSourceCount int  `json:"hiddenSourceCount"` // 当前被设为隐藏的播放源数量
+	LockEnabled        bool `json:"lockEnabled"`        // 是否已设置隐私锁 PIN 码
+	Unlocked           bool `json:"unlocked"`           // 当前会话是否已解锁显示隐藏播放源
+	HiddenSourceCount  int  `json:"hiddenSourceCount"`  // 当前被设为隐藏的播放源数量
+	BiometricAvailable bool `json:"biometricAvailable"` // 当前设备是否支持系统生物识别解锁（macOS 触控 ID）
 }
 
 // Actor 演职员 / 声优信息。

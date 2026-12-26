@@ -61,12 +61,15 @@ func TestPrivacyLockAndHiddenSources(t *testing.T) {
 		t.Fatalf("未解锁时应仅返回公开源，实际: %+v", list)
 	}
 
-	// 设置过短 PIN 应报错
+	// 设置非 4 位 PIN 应报错
 	if _, err := a.SetPrivacyPin("", "123"); err == nil {
 		t.Fatalf("期望 3 位 PIN 报错")
 	}
+	if _, err := a.SetPrivacyPin("", "12ab"); err == nil {
+		t.Fatalf("期望含字母 PIN 报错")
+	}
 
-	// 设置 4 位 PIN，自动进入解锁态
+	// 设置 4 位数字 PIN，自动进入解锁态
 	st1, err := a.SetPrivacyPin("", "2468")
 	if err != nil {
 		t.Fatalf("设置 PIN 失败: %v", err)

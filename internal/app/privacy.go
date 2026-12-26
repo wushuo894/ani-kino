@@ -78,9 +78,10 @@ func (a *App) GetPrivacyStatus() (model.PrivacyStatus, error) {
 		}
 	}
 	return model.PrivacyStatus{
-		LockEnabled:       hash != "",
-		Unlocked:          a.privacyUnlocked.Load(),
-		HiddenSourceCount: hiddenCnt,
+		LockEnabled:        hash != "",
+		Unlocked:           a.privacyUnlocked.Load(),
+		HiddenSourceCount:  hiddenCnt,
+		BiometricAvailable: isBiometricAuthAvailable(),
 	}, nil
 }
 
@@ -110,8 +111,13 @@ func (a *App) SetPrivacyPin(oldPin, newPin string) (model.PrivacyStatus, error) 
 		return a.GetPrivacyStatus()
 	}
 
-	if len([]rune(newPin)) < 4 || len([]rune(newPin)) > 16 {
-		return model.PrivacyStatus{}, errors.New("隐私锁密码长度需为 4 至 16 位")
+	if len(newPin) != 4 {
+		return model.PrivacyStatus{}, errors.New("隐私锁密码需为 4 位数字")
+	}
+	for _, r := range newPin {
+		if r < '0' || r > '9' {
+			return model.PrivacyStatus{}, errors.New("隐私锁密码仅支持 4 位纯数字")
+		}
 	}
 
 	if err := a.store.SetPrivacyPinHash(hashPrivacyPin(newPin)); err != nil {
@@ -137,6 +143,15 @@ func (a *App) UnlockPrivacy(pin string) (model.PrivacyStatus, error) {
 		if subtle.ConstantTimeCompare([]byte(got), []byte(curHash)) != 1 {
 			return model.PrivacyStatus{}, errors.New("隐私锁密码错误")
 		}
+	}
+	a.privacyUnlocked.Store(true)
+	return a.GetPrivacyStatus()
+}
+
+// UnlockPrivacyWithBiometric 使用系统生物识别（macOS 触控 ID）解锁当前会话的隐私播放源。
+func (a *App) UnlockPrivacyWithBiometric() (model.PrivacyStatus, error) {
+	if err := authenticateBiometric("解锁已隐藏的隐私播放源"); err != nil {
+		return model.PrivacyStatus{}, err
 	}
 	a.privacyUnlocked.Store(true)
 	return a.GetPrivacyStatus()

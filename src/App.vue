@@ -550,6 +550,7 @@ const privacyStatus = ref<PrivacyStatus>({
   lockEnabled: false,
   unlocked: false,
   hiddenSourceCount: 0,
+  biometricAvailable: false,
 })
 const privacyUnlockShow = ref(false)
 const downloadModalShow = ref(false)
@@ -1820,6 +1821,7 @@ onBeforeUnmount(() => {
           v-model:show="privacyUnlockShow"
           :lock-enabled="privacyStatus.lockEnabled"
           :hidden-count="privacyStatus.hiddenSourceCount"
+          :biometric-available="privacyStatus.biometricAvailable"
           @unlocked="handlePrivacyUnlocked"
         />
         <DownloadManagerModal

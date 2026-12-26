@@ -802,6 +802,8 @@ export interface PrivacyStatus {
   unlocked: boolean;
   /** 当前被设为隐藏的播放源数量 */
   hiddenSourceCount: number;
+  /** 当前设备是否支持系统生物识别解锁（macOS 触控 ID） */
+  biometricAvailable: boolean;
 }
 
 /** RelatedMedia 描述详情页底部展示的「所属系列/合集」与「相关推荐」作品。 */
@@ -1375,6 +1377,8 @@ export const App = {
   toggleFavorite: bind<[string, string], boolean>("App.ToggleFavorite", (sourceID: string, itemID: string) => [sourceID, itemID]),
   /** UnlockPrivacy 校验隐私锁 PIN 码并解锁当前会话（未设置密码时直接解锁显示隐藏播放源）。 */
   unlockPrivacy: bind<[string], PrivacyStatus>("App.UnlockPrivacy", (pin: string) => [pin]),
+  /** UnlockPrivacyWithBiometric 使用系统生物识别（macOS 触控 ID）解锁当前会话的隐私播放源。 */
+  unlockPrivacyWithBiometric: bind<[], PrivacyStatus>("App.UnlockPrivacyWithBiometric", () => []),
   /**
    * UpdateLibraryCoverImage 更换 Emby / Jellyfin 指定媒体库的封面图片（需服务端管理员权限）。
    * dataURL 支持标准 data:image/(png|jpeg|webp);base64,... 字符串。

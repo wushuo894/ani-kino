@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useCopy } from '../composables/useCopy'
 import { confirmAction } from '../composables/useConfirmDialog'
 import {
@@ -46,6 +46,7 @@ import {
 import { useTheme, type ThemeMode } from '../composables/useTheme'
 import { useAccent, ACCENT_PRESETS } from '../composables/useAccent'
 import HomeShelfSortModal from '../components/settings/HomeShelfSortModal.vue'
+import PinCodeInput from '../components/common/PinCodeInput.vue'
 import MyMediaCoverCard from '../components/home/MyMediaCoverCard.vue'
 import PlayerAssetGuideModal from '../components/settings/PlayerAssetGuideModal.vue'
 import SettingsAboutPane from '../components/settings/SettingsAboutPane.vue'
@@ -742,6 +743,9 @@ const privacyNewPin = ref('')
 const privacyConfirmPin = ref('')
 const privacyPinSaving = ref(false)
 const privacyPinError = ref('')
+const privacyOldPinRef = ref<InstanceType<typeof PinCodeInput> | null>(null)
+const privacyNewPinRef = ref<InstanceType<typeof PinCodeInput> | null>(null)
+const privacyConfirmPinRef = ref<InstanceType<typeof PinCodeInput> | null>(null)
 
 function openPrivacyPinModal(mode: 'set' | 'change' | 'remove') {
   privacyPinMode.value = mode
@@ -750,6 +754,28 @@ function openPrivacyPinModal(mode: 'set' | 'change' | 'remove') {
   privacyConfirmPin.value = ''
   privacyPinError.value = ''
   showPrivacyPinModal.value = true
+  void nextTick(() => {
+    window.setTimeout(() => {
+      if (!showPrivacyPinModal.value) return
+      if (mode === 'set') {
+        privacyNewPinRef.value?.focus()
+      } else {
+        privacyOldPinRef.value?.focus()
+      }
+    }, 60)
+  })
+}
+
+function handleOldPinComplete() {
+  if (privacyPinMode.value === 'remove') {
+    void submitPrivacyPinModal()
+  } else {
+    privacyNewPinRef.value?.focus()
+  }
+}
+
+function handleNewPinComplete() {
+  privacyConfirmPinRef.value?.focus()
 }
 
 async function submitPrivacyPinModal() {
@@ -764,8 +790,8 @@ async function submitPrivacyPinModal() {
     return
   }
   if (privacyPinMode.value !== 'remove') {
-    if (newP.length < 4 || newP.length > 16) {
-      privacyPinError.value = '隐私锁密码长度需为 4 至 16 位'
+    if (!/^\d{4}$/.test(newP)) {
+      privacyPinError.value = '隐私锁密码需为 4 位纯数字'
       return
     }
     if (newP !== confirmP) {
@@ -1311,7 +1337,7 @@ onBeforeUnmount(() => {
                     已开启密码保护（密码以加盐哈希本地存储，重启应用自动锁定）
                   </template>
                   <template v-else>
-                    设置 4~16 位密码后，解锁或取消隐藏播放源时均需验证密码
+                    设置 4 位数字密码后，解锁或取消隐藏播放源时均需验证密码
                   </template>
                 </div>
               </div>
@@ -2689,7 +2715,7 @@ onBeforeUnmount(() => {
       @synced="handleWebDAVSynced"
     />
 
-    <!-- 隐私锁密码设置 / 修改 / 移除弹窗 -->
+    <!-- 隐私锁密码设置 / 修改 / 移除弹窗（固定 4 位数字密码格） -->
     <NModal
       v-model:show="showPrivacyPinModal"
       preset="card"
@@ -2697,44 +2723,36 @@ onBeforeUnmount(() => {
       style="width: 390px; max-width: 92vw"
       :title="
         privacyPinMode === 'set'
-          ? '设置隐私锁密码'
+          ? '设置 4 位数字隐私锁密码'
           : privacyPinMode === 'change'
             ? '修改隐私锁密码'
             : '移除隐私锁密码'
       "
     >
-      <div style="display: flex; flex-direction: column; gap: 12px">
-        <div v-if="privacyPinMode !== 'set'">
-          <div style="font-size: 12.5px; margin-bottom: 6px; opacity: 0.78">当前密码</div>
-          <NInput
-            v-model:value="privacyOldPin"
-            type="password"
-            show-password-on="click"
-            placeholder="输入当前隐私锁密码"
-            maxlength="16"
-            @keydown.enter="privacyPinMode === 'remove' && submitPrivacyPinModal()"
+      <div style="display: flex; flex-direction: column; gap: 16px; align-items: center; padding: 4px 0">
+        <div v-if="privacyPinMode !== 'set'" style="width: 100%; text-align: center">
+          <div style="font-size: 12.5px; margin-bottom: 10px; opacity: 0.78">当前 4 位数字密码</div>
+          <PinCodeInput
+            ref="privacyOldPinRef"
+            v-model="privacyOldPin"
+            @complete="handleOldPinComplete"
           />
         </div>
         <template v-if="privacyPinMode !== 'remove'">
-          <div>
-            <div style="font-size: 12.5px; margin-bottom: 6px; opacity: 0.78">新密码（4~16 位）</div>
-            <NInput
-              v-model:value="privacyNewPin"
-              type="password"
-              show-password-on="click"
-              placeholder="输入 4~16 位数字或字符"
-              maxlength="16"
+          <div style="width: 100%; text-align: center">
+            <div style="font-size: 12.5px; margin-bottom: 10px; opacity: 0.78">新密码（4 位数字）</div>
+            <PinCodeInput
+              ref="privacyNewPinRef"
+              v-model="privacyNewPin"
+              @complete="handleNewPinComplete"
             />
           </div>
-          <div>
-            <div style="font-size: 12.5px; margin-bottom: 6px; opacity: 0.78">确认新密码</div>
-            <NInput
-              v-model:value="privacyConfirmPin"
-              type="password"
-              show-password-on="click"
-              placeholder="再次输入新密码"
-              maxlength="16"
-              @keydown.enter="submitPrivacyPinModal"
+          <div style="width: 100%; text-align: center">
+            <div style="font-size: 12.5px; margin-bottom: 10px; opacity: 0.78">确认新密码</div>
+            <PinCodeInput
+              ref="privacyConfirmPinRef"
+              v-model="privacyConfirmPin"
+              @complete="submitPrivacyPinModal"
             />
           </div>
         </template>
