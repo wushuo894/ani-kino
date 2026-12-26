@@ -515,7 +515,12 @@ const { start: startHideUI, stop: stopHideUI } = useTimeoutFn(
   { immediate: false },
 )
 
+let lastWakeUIAt = 0
+
 function wakeUI() {
+  const now = performance.now()
+  if (uiVisible.value && now - lastWakeUIAt < 150) return
+  lastWakeUIAt = now
   uiVisible.value = true
   stopHideUI()
   startHideUI()
@@ -1120,6 +1125,9 @@ async function onSeekDragUp(e: MouseEvent) {
   }
 }
 
+let thumbDebounceTimer: ReturnType<typeof setTimeout> | null = null
+let thumbReqSeq = 0
+
 function onSeekHoverMove(e: MouseEvent) {
   hoverSeek.value = true
   hoverPct.value = calcSeekPct(e.clientX)
@@ -1129,14 +1137,22 @@ function onSeekHoverMove(e: MouseEvent) {
     const bucket = Math.floor(sec / 5) * 5
     if (bucket !== lastThumbBucket) {
       lastThumbBucket = bucket
-      Backend.playerGetSeekThumbURL(bucket)
-        .then((u) => {
-          if (u) {
-            hoverThumbFailed.value = false
-            hoverThumbUrl.value = u
-          }
-        })
-        .catch(() => {})
+      if (thumbDebounceTimer) {
+        clearTimeout(thumbDebounceTimer)
+      }
+      const seq = ++thumbReqSeq
+      thumbDebounceTimer = setTimeout(() => {
+        thumbDebounceTimer = null
+        Backend.playerGetSeekThumbURL(bucket)
+          .then((u) => {
+            if (seq !== thumbReqSeq) return
+            if (u) {
+              hoverThumbFailed.value = false
+              hoverThumbUrl.value = u
+            }
+          })
+          .catch(() => {})
+      }, 80)
     }
   }
 }
@@ -1327,6 +1343,10 @@ onBeforeUnmount(() => {
   if (screenshotCooldownTimer) {
     clearTimeout(screenshotCooldownTimer)
     screenshotCooldownTimer = null
+  }
+  if (thumbDebounceTimer) {
+    clearTimeout(thumbDebounceTimer)
+    thumbDebounceTimer = null
   }
   if (state.value.miniMode) {
     Backend.playerToggleMiniMode().catch(() => {})

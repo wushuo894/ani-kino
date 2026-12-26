@@ -832,11 +832,14 @@ func findNextEpisodeInSlice(eps []model.EpisodeItem, currentEpID string) *model.
 	return nil
 }
 
-// StopPlayback 停止当前播放并卸载主窗口底层视频层。
+// StopPlayback 停止当前播放并卸载主窗口底层视频层，同时释放预读分片内存缓存。
 func (a *App) StopPlayback() {
 	a.clearNowPlaying()
 	if err := a.player.Stop(); err != nil {
 		log.Printf("[AniKino] 停止播放失败：%v", err)
+	}
+	if a.stream != nil {
+		a.stream.ClearProxySessions()
 	}
 }
 
@@ -887,7 +890,82 @@ func (a *App) PlayerSeekRelative(delta float64) error {
 	return err
 }
 
-// PlayerSetVolume 设置音量（0 ~ 150），若开启记忆音量则自动保存。
+// queuePlayerSettingsPatch 将高频播放控制滑块（音量、静音、字幕样式、画质参数）合并防抖 400ms 后串行落库，
+// 避免拖动滑块时高频读写 SQLite 与并发 goroutine 读-改-写竞态。
+func (a *App) queuePlayerSettingsPatch(mutate func()) {
+	a.settingsPatchMu.Lock()
+	mutate()
+	if a.settingsPatchTimer != nil {
+		a.settingsPatchTimer.Stop()
+	}
+	a.settingsPatchTimer = time.AfterFunc(400*time.Millisecond, a.flushPlayerSettingsPatch)
+	a.settingsPatchMu.Unlock()
+}
+
+func (a *App) flushPlayerSettingsPatch() {
+	a.settingsPatchMu.Lock()
+	if a.settingsPatchTimer != nil {
+		a.settingsPatchTimer.Stop()
+		a.settingsPatchTimer = nil
+	}
+	vol := a.pendingVol
+	muted := a.pendingMuted
+	subStyle := a.pendingSubStyle
+	videoOpts := a.pendingVideoOpts
+	a.pendingVol = nil
+	a.pendingMuted = nil
+	a.pendingSubStyle = nil
+	a.pendingVideoOpts = nil
+	a.settingsPatchMu.Unlock()
+
+	if vol == nil && muted == nil && subStyle == nil && videoOpts == nil {
+		return
+	}
+	if a.store == nil {
+		return
+	}
+	cfg, err := a.store.GetSettings()
+	if err != nil {
+		return
+	}
+	changed := false
+	if vol != nil && cfg.RememberVolume {
+		cfg.LastVolume = *vol
+		changed = true
+	}
+	if muted != nil && cfg.RememberVolume {
+		cfg.LastMuted = *muted
+		changed = true
+	}
+	if subStyle != nil {
+		cfg.SubScale = subStyle.SubScale
+		cfg.SubPos = subStyle.SubPos
+		cfg.SubASSOverride = subStyle.SubASSOverride
+		cfg.SubUseMargins = subStyle.SubUseMargins
+		changed = true
+	}
+	if videoOpts != nil {
+		cfg.Anime4KMode = videoOpts.Anime4KMode
+		cfg.Deband = videoOpts.Deband
+		cfg.HDRToneMapping = videoOpts.HDRToneMapping
+		cfg.HighQualityScale = videoOpts.HighQualityScale
+		cfg.HwdecMode = videoOpts.HwdecMode
+		cfg.HardwareDecode = videoOpts.HwdecMode != "no"
+		cfg.Interpolation = videoOpts.Interpolation
+		cfg.ICCProfileAuto = videoOpts.ICCProfileAuto
+		cfg.AspectMode = videoOpts.AspectMode
+		cfg.VideoBrightness = videoOpts.VideoBrightness
+		cfg.VideoContrast = videoOpts.VideoContrast
+		cfg.VideoSaturation = videoOpts.VideoSaturation
+		cfg.VideoGamma = videoOpts.VideoGamma
+		changed = true
+	}
+	if changed {
+		_ = a.store.SaveSettings(cfg)
+	}
+}
+
+// PlayerSetVolume 设置音量（0 ~ 150），若开启记忆音量则自动防抖保存。
 func (a *App) PlayerSetVolume(vol int) error {
 	if vol < 0 {
 		vol = 0
@@ -895,26 +973,24 @@ func (a *App) PlayerSetVolume(vol int) error {
 	if err := a.player.SetProperty("volume", fmt.Sprintf("%d", vol)); err != nil {
 		return err
 	}
-	go func(v int) {
-		if cfg, err := a.store.GetSettings(); err == nil && cfg.RememberVolume {
-			cfg.LastVolume = v
-			_ = a.store.SaveSettings(cfg)
-		}
-	}(vol)
+	v := vol
+	a.queuePlayerSettingsPatch(func() {
+		a.pendingVol = &v
+	})
 	return nil
 }
 
-// PlayerToggleMute 切换静音，若开启记忆音量则同步记录静音状态。
+// PlayerToggleMute 切换静音，若开启记忆音量则同步防抖记录静音状态。
 func (a *App) PlayerToggleMute() error {
 	if err := a.player.Command("cycle mute"); err != nil {
 		return err
 	}
 	go func() {
 		st := a.player.GetPlaybackState()
-		if cfg, err := a.store.GetSettings(); err == nil && cfg.RememberVolume {
-			cfg.LastMuted = st.Muted
-			_ = a.store.SaveSettings(cfg)
-		}
+		m := st.Muted
+		a.queuePlayerSettingsPatch(func() {
+			a.pendingMuted = &m
+		})
 	}()
 	return nil
 }
@@ -952,18 +1028,15 @@ func (a *App) PlayerSetSecondarySubtitleTrack(trackID int) error {
 	return a.player.SetSecondarySubtitleTrack(trackID)
 }
 
-// PlayerSetSubtitleStyle 播放中实时热调整字幕缩放、垂直位置、ASS 覆盖与黑边显示，并同步持久化。
+// PlayerSetSubtitleStyle 播放中实时热调整字幕缩放、垂直位置、ASS 覆盖与黑边显示，并防抖持久化。
 func (a *App) PlayerSetSubtitleStyle(opts model.SubtitleStyleOptions) error {
 	if err := a.player.ApplySubtitleStyleLive(opts); err != nil {
 		return err
 	}
-	if cfg, err := a.store.GetSettings(); err == nil {
-		cfg.SubScale = opts.SubScale
-		cfg.SubPos = opts.SubPos
-		cfg.SubASSOverride = opts.SubASSOverride
-		cfg.SubUseMargins = opts.SubUseMargins
-		_ = a.store.SaveSettings(cfg)
-	}
+	o := opts
+	a.queuePlayerSettingsPatch(func() {
+		a.pendingSubStyle = &o
+	})
 	return nil
 }
 
@@ -1378,23 +1451,34 @@ func (a *App) SearchRemoteItems(sourceID, keyword string) ([]model.MediaItem, er
 		targets, _ = a.store.ListSources()
 	}
 
-	out := make([]model.MediaItem, 0)
-	seen := map[string]bool{}
-	for _, src := range targets {
+	results := make([][]model.MediaItem, len(targets))
+	var wg sync.WaitGroup
+	for idx, src := range targets {
 		sp, ok := a.registry.AsSearch(src.Type)
 		if !ok {
 			continue
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-		found, err := sp.SearchItems(ctx, src, keyword)
-		cancel()
-		if err == nil {
-			for _, it := range found {
-				k := it.SourceID + ":" + it.ID
-				if !seen[k] {
-					seen[k] = true
-					out = append(out, it)
-				}
+		i, s, provider := idx, src, sp
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+			defer cancel()
+			if found, err := provider.SearchItems(ctx, s, keyword); err == nil {
+				results[i] = found
+			}
+		}()
+	}
+	wg.Wait()
+
+	out := make([]model.MediaItem, 0)
+	seen := map[string]bool{}
+	for _, found := range results {
+		for _, it := range found {
+			k := it.SourceID + ":" + it.ID
+			if !seen[k] {
+				seen[k] = true
+				out = append(out, it)
 			}
 		}
 	}
@@ -1445,27 +1529,15 @@ func danmakuAPITimeout(cfg model.AppSettings) time.Duration {
 	return time.Duration(sec) * time.Second
 }
 
-// PlayerSetVideoOptions 播放中实时热切换独立画质、色彩、比例与解码开关，并同步保存为全局默认设置。
+// PlayerSetVideoOptions 播放中实时热切换独立画质、色彩、比例与解码开关，并防抖保存为全局默认设置。
 func (a *App) PlayerSetVideoOptions(opts model.VideoQualityOptions) error {
 	if err := a.player.ApplyVideoOptionsLive(opts); err != nil {
 		return err
 	}
-	if cfg, err := a.store.GetSettings(); err == nil {
-		cfg.Anime4KMode = opts.Anime4KMode
-		cfg.Deband = opts.Deband
-		cfg.HDRToneMapping = opts.HDRToneMapping
-		cfg.HighQualityScale = opts.HighQualityScale
-		cfg.HwdecMode = opts.HwdecMode
-		cfg.HardwareDecode = opts.HwdecMode != "no"
-		cfg.Interpolation = opts.Interpolation
-		cfg.ICCProfileAuto = opts.ICCProfileAuto
-		cfg.AspectMode = opts.AspectMode
-		cfg.VideoBrightness = opts.VideoBrightness
-		cfg.VideoContrast = opts.VideoContrast
-		cfg.VideoSaturation = opts.VideoSaturation
-		cfg.VideoGamma = opts.VideoGamma
-		_ = a.store.SaveSettings(cfg)
-	}
+	o := opts
+	a.queuePlayerSettingsPatch(func() {
+		a.pendingVideoOpts = &o
+	})
 	return nil
 }
 

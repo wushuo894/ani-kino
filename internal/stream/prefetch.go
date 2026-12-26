@@ -114,6 +114,20 @@ func (s *Server) RegisterRangeProxy(rawURL string, conns int, src model.MediaSou
 	return fmt.Sprintf("%s/stream/proxy-range?id=%s", s.baseURL, url.QueryEscape(id))
 }
 
+// ClearProxySessions 释放全部 Range 预读代理会话及其分片内存缓存（用于停止播放后主动归还内存）。
+func (s *Server) ClearProxySessions() {
+	s.proxyMu.Lock()
+	sessions := s.proxySessions
+	s.proxySessions = nil
+	s.proxyMu.Unlock()
+
+	for _, sess := range sessions {
+		sess.mu.Lock()
+		sess.chunks = nil
+		sess.mu.Unlock()
+	}
+}
+
 // WarmupRangeProxy 后台静默预热指定代理会话的首个分片（用于下一集预加载）。
 func (s *Server) WarmupRangeProxy(proxyURL string) {
 	u, err := url.Parse(proxyURL)

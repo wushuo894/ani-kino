@@ -108,6 +108,13 @@ type App struct {
 	releasePlayAwake  func()
 	releaseScanAwake  func()
 	powerOffs         []func()
+
+	settingsPatchMu    sync.Mutex
+	settingsPatchTimer *time.Timer
+	pendingVol         *int
+	pendingMuted       *bool
+	pendingSubStyle    *model.SubtitleStyleOptions
+	pendingVideoOpts   *model.VideoQualityOptions
 }
 
 // SetMainWindow 注入主窗口实例，供单窗口同进程 libmpv 视频层嵌入，并监听全屏状态避免轮询抢占主线程。
@@ -221,6 +228,7 @@ func (a *App) Shutdown() {
 			log.Printf("[AniKino] 停止播放失败：%v", err)
 		}
 	}
+	a.flushPlayerSettingsPatch()
 	a.flushAutoWebDAVSyncOnShutdown()
 	if a.stream != nil {
 		_ = a.stream.Close()

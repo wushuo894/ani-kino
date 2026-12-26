@@ -57,6 +57,10 @@ type Server struct {
 	allowedVer    uint64
 	allowedLoaded bool
 
+	ffmpegOnce sync.Once
+	ffmpegPath string
+	thumbSem   chan struct{}
+
 	maxCacheBytes  atomic.Int64 // 0 表示不限制
 	writtenSince   atomic.Int64
 	lastPruneUnix  atomic.Int64
@@ -76,6 +80,7 @@ func Start(st *store.Store, cacheDir string) (*Server, error) {
 		tmdbImageBase: defaultTMDBImageBase,
 		ln:            ln,
 		baseURL:       "http://" + ln.Addr().String(),
+		thumbSem:      make(chan struct{}, 2),
 	}
 	s.SetMaxCacheMB(defaultMaxCacheMB)
 
@@ -150,8 +155,12 @@ func (s *Server) handleSeekThumb(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	target := string(rawTarget)
-	ffmpegBin, err := exec.LookPath("ffmpeg")
-	if err != nil {
+	s.ffmpegOnce.Do(func() {
+		if bin, lErr := exec.LookPath("ffmpeg"); lErr == nil {
+			s.ffmpegPath = bin
+		}
+	})
+	if s.ffmpegPath == "" {
 		http.NotFound(w, r)
 		return
 	}
@@ -169,10 +178,27 @@ func (s *Server) handleSeekThumb(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 限制同时运行的 ffmpeg 抽帧进程数（最多 2 个），且客户端取消请求时立即放弃排队
+	select {
+	case s.thumbSem <- struct{}{}:
+		defer func() { <-s.thumbSem }()
+	case <-r.Context().Done():
+		return
+	}
+
+	// 二次检查缓存：等待并发槽位期间可能已有同时间戳缩略图生成完毕
+	if info, statErr := os.Stat(outPath); statErr == nil && info.Size() > 0 {
+		touchCacheFile(outPath, info.ModTime())
+		w.Header().Set("Content-Type", "image/jpeg")
+		w.Header().Set("Cache-Control", "public, max-age=86400")
+		serveLocalFile(w, r, outPath)
+		return
+	}
+
 	ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
 	defer cancel()
-	tmpPath := outPath + ".tmp.jpg"
-	cmd := exec.CommandContext(ctx, ffmpegBin,
+	tmpPath := fmt.Sprintf("%s.%d.tmp.jpg", outPath, time.Now().UnixNano())
+	cmd := exec.CommandContext(ctx, s.ffmpegPath,
 		"-hide_banner", "-loglevel", "error", "-y",
 		"-ss", strconv.Itoa(sec),
 		"-i", target,
