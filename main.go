@@ -9,25 +9,17 @@ import (
 	"github.com/egoist/mygo"
 	_ "github.com/egoist/mygo/locales/zh-Hans"
 
-	"github.com/wushuo894/ani-kino/internal/model"
+	"github.com/wushuo894/ani-kino/internal/app"
+	"github.com/wushuo894/ani-kino/internal/sysinfo"
 )
 
 //go:embed resources/icon.png
 var appIconPNG []byte
 
-// deepLinkEvent 向前端广播 anikino:// 自定义协议唤起事件。
-var deepLinkEvent = mygo.NewEvent[model.DeepLinkAction]("deeplink")
-
-// scanProgressEvent 向前端实时推送全页面可见的扫描与刮削进度。
-var scanProgressEvent = mygo.NewEvent[model.ScanProgress]("scanProgress")
-
-// webdavSyncEvent 在后台 WebDAV 自动拉取合并完成后通知前端静默刷新数据。
-var webdavSyncEvent = mygo.NewEvent[model.WebDAVSyncResult]("webdavSync")
-
 func main() {
 	// 支持 `go tool mygo generate` 自动生成前端 src/mygo.ts 强类型绑定。
 	if os.Getenv("MYGO_GENERATE") != "" {
-		mygo.Bind(&App{})
+		mygo.Bind(&app.App{})
 		if err := mygo.App.Run(); err != nil {
 			log.Fatal(err)
 		}
@@ -39,7 +31,7 @@ func main() {
 	}
 	mygo.App.SetLanguages("zh-Hans")
 
-	app, err := newApp()
+	svc, err := app.New(appIconPNG)
 	if err != nil {
 		mygo.App.WhenReady(func() {
 			_, _ = mygo.Dialog.Message(mygo.MessageOptions{
@@ -53,17 +45,17 @@ func main() {
 		}
 		return
 	}
-	mygo.Bind(app)
+	mygo.Bind(svc)
 
 	// 注册 anikino:// 自定义协议，支持从 ANI-RSS 或浏览器一键唤起播放
 	if err := mygo.App.RegisterURLScheme("anikino"); err != nil {
 		log.Printf("[AniKino] 注册 anikino:// 协议失败：%v", err)
 	}
 	mygo.App.OnOpenURL(func(rawURL string) {
-		app.HandleDeepLink(rawURL)
+		svc.HandleDeepLink(rawURL)
 	})
 	mygo.App.OnOpenFile(func(path string) {
-		app.HandleOpenFiles([]string{path})
+		svc.HandleOpenFiles([]string{path})
 	})
 
 	var window *mygo.Window
@@ -80,19 +72,13 @@ func main() {
 		}
 	})
 	mygo.App.OnBeforeQuit(func(e *mygo.QuitEvent) {
-		if e != nil && e.SessionEnding {
-			app.forceQuitting.Store(true)
-			return
-		}
-		if !app.confirmQuitIfScraping() && e != nil {
-			e.PreventDefault()
-		}
+		app.HandleBeforeQuit(svc, e)
 	})
 
 	mygo.App.WhenReady(func() {
 		winW, winH := 1280, 820
 		winX, winY := -1, -1
-		if cfg, err := app.GetSettings(); err == nil && cfg.RememberWindowBounds {
+		if cfg, err := svc.GetSettings(); err == nil && cfg.RememberWindowBounds {
 			if cfg.WindowWidth >= 920 && cfg.WindowWidth <= 4096 {
 				winW = cfg.WindowWidth
 			}
@@ -122,7 +108,7 @@ func main() {
 			opts.TitleBarStyle = mygo.TitleBarHidden
 			opts.TrafficLightPosition = &mygo.Point{X: 18, Y: 18}
 		} else if runtime.GOOS == "windows" {
-			if isWindows11OrLater() {
+			if sysinfo.IsWindows11OrLater() {
 				opts.TitleBarStyle = mygo.TitleBarHidden
 				opts.HideWindowButtons = true
 			} else {
@@ -139,43 +125,20 @@ func main() {
 		if runtime.GOOS != "darwin" && len(appIconPNG) > 0 {
 			_ = window.SetIcon(appIconPNG)
 		}
-		app.SetMainWindow(window)
-		app.initMacIsland()
-		app.initPowerManagement()
-		app.startAutoWebDAVSync()
-		if cfg, err := app.GetSettings(); err == nil && cfg.EnableTray {
-			app.syncTray(true)
-		}
+		app.InitWindowLifecycle(svc, window)
 		window.OnFileDrop(func(e *mygo.FileDropEvent) {
 			if e != nil && len(e.Paths) > 0 {
-				app.HandleOpenFiles(e.Paths)
+				svc.HandleOpenFiles(e.Paths)
 			}
 		})
 		window.OnClose(func(e *mygo.CloseEvent) {
-			w, h := window.Size()
-			x, y := window.Position()
-			app.SaveWindowBounds(w, h, x, y)
-			if app.forceQuitting.Load() {
-				return
-			}
-			if cfg, err := app.GetSettings(); err == nil && cfg.EnableTray && cfg.CloseToTray {
-				if e != nil {
-					e.PreventDefault()
-				}
-				window.Hide()
-				return
-			}
-			if !app.confirmQuitIfScraping() {
-				if e != nil {
-					e.PreventDefault()
-				}
-			}
+			app.HandleWindowClose(svc, window, e)
 		})
-		window.OnClosed(func() { go app.StopPlayback() })
+		window.OnClosed(func() { go svc.StopPlayback() })
 	})
 
 	err = mygo.App.Run()
-	app.Shutdown()
+	svc.Shutdown()
 	if err != nil {
 		log.Fatal(err)
 	}

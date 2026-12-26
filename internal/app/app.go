@@ -1,4 +1,4 @@
-package main
+package app
 
 import (
 	"context"
@@ -28,6 +28,18 @@ import (
 	"sync/atomic"
 	"time"
 )
+
+// appIconPNG 由 main 包通过 go:embed 注入，供系统托盘与窗口图标复用。
+var appIconPNG []byte
+
+// deepLinkEvent 向前端广播 anikino:// 自定义协议唤起事件。
+var deepLinkEvent = mygo.NewEvent[model.DeepLinkAction]("deeplink")
+
+// scanProgressEvent 向前端实时推送全页面可见的扫描与刮削进度。
+var scanProgressEvent = mygo.NewEvent[model.ScanProgress]("scanProgress")
+
+// webdavSyncEvent 在后台 WebDAV 自动拉取合并完成后通知前端静默刷新数据。
+var webdavSyncEvent = mygo.NewEvent[model.WebDAVSyncResult]("webdavSync")
 
 type remoteCountEntry struct {
 	count     int
@@ -167,7 +179,11 @@ func (a *App) mainWindowHandle() uintptr {
 	return w.NativeHandle()
 }
 
-func newApp() (*App, error) {
+// New 初始化应用核心服务实例并注入嵌入图标字节。
+func New(iconPNG []byte) (*App, error) {
+	if len(iconPNG) > 0 {
+		appIconPNG = iconPNG
+	}
 	p, err := paths.Resolve()
 	if err != nil {
 		return nil, fmt.Errorf("解析应用目录失败：%w", err)
@@ -216,6 +232,50 @@ func newApp() (*App, error) {
 		scanEmitAt:   make(map[string]time.Time),
 		remoteCounts: make(map[string]remoteCountEntry),
 	}, nil
+}
+
+// InitWindowLifecycle 在主窗口创建完成后初始化平台桌面集成（灵动岛、防休眠、托盘与 WebDAV 自动同步）。
+func InitWindowLifecycle(a *App, w *mygo.Window) {
+	a.SetMainWindow(w)
+	a.initMacIsland()
+	a.initPowerManagement()
+	a.startAutoWebDAVSync()
+	if cfg, err := a.GetSettings(); err == nil && cfg.EnableTray {
+		a.syncTray(true)
+	}
+}
+
+// HandleBeforeQuit 处理应用退出前确认逻辑（系统关机强制放行，后台刮削中弹出确认）。
+func HandleBeforeQuit(a *App, e *mygo.QuitEvent) {
+	if e != nil && e.SessionEnding {
+		a.forceQuitting.Store(true)
+		return
+	}
+	if !a.confirmQuitIfScraping() && e != nil {
+		e.PreventDefault()
+	}
+}
+
+// HandleWindowClose 处理主窗口关闭事件（保存窗口几何尺寸、最小化到托盘或刮削退出确认）。
+func HandleWindowClose(a *App, w *mygo.Window, e *mygo.CloseEvent) {
+	width, height := w.Size()
+	x, y := w.Position()
+	a.SaveWindowBounds(width, height, x, y)
+	if a.forceQuitting.Load() {
+		return
+	}
+	if cfg, err := a.GetSettings(); err == nil && cfg.EnableTray && cfg.CloseToTray {
+		if e != nil {
+			e.PreventDefault()
+		}
+		w.Hide()
+		return
+	}
+	if !a.confirmQuitIfScraping() {
+		if e != nil {
+			e.PreventDefault()
+		}
+	}
 }
 
 // Shutdown 释放流服务、播放器与数据库连接。

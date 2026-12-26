@@ -1,4 +1,4 @@
-package main
+package app
 
 import (
 	"context"
@@ -12,6 +12,7 @@ import (
 	"github.com/wushuo894/ani-kino/internal/source/local"
 	"github.com/wushuo894/ani-kino/internal/source/plex"
 	"github.com/wushuo894/ani-kino/internal/subtitle"
+	"github.com/wushuo894/ani-kino/internal/sysinfo"
 	"log"
 	"math"
 	"os"
@@ -31,7 +32,7 @@ func (a *App) GetPlayerPresets() []model.PlayerPreset {
 func (a *App) GetPlayerStatus() model.PlayerRuntimeStatus {
 	cfg, _ := a.store.GetSettings()
 	st := a.player.Status(cfg.LibmpvPath)
-	sys := detectSystemInfo()
+	sys := sysinfo.Detect()
 	st.Platform = sys.Platform
 	st.CPU = sys.CPU
 	st.GPU = sys.GPU

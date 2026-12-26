@@ -1,12 +1,20 @@
-package main
+package app
 
 import (
 	"bytes"
 	"image/png"
+	"os"
 	"testing"
 )
 
 func TestMacTemplateTrayIconPNG(t *testing.T) {
+	if len(appIconPNG) == 0 {
+		iconBytes, err := os.ReadFile("../../resources/icon.png")
+		if err != nil {
+			t.Fatalf("读取测试图标失败: %v", err)
+		}
+		appIconPNG = iconBytes
+	}
 	raw := getMacTemplateTrayIconPNG()
 	if len(raw) == 0 {
 		t.Fatalf("未生成 macOS 模板托盘图标")

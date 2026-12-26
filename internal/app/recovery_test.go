@@ -1,4 +1,4 @@
-package main
+package app
 
 import (
 	"github.com/wushuo894/ani-kino/internal/model"

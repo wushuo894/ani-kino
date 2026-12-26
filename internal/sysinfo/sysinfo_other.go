@@ -1,6 +1,6 @@
 //go:build !windows
 
-package main
+package sysinfo
 
 import (
 	"bufio"
@@ -22,11 +22,13 @@ func runCommandWithTimeout(name string, args ...string) ([]byte, error) {
 	return exec.CommandContext(ctx, name, args...).Output()
 }
 
-func isWindows11OrLater() bool {
+// IsWindows11OrLater 在非 Windows 平台始终返回 false。
+func IsWindows11OrLater() bool {
 	return false
 }
 
-type systemHardwareInfo struct {
+// HardwareInfo 封装当前主机的操作系统版本、CPU、显卡与物理内存信息。
+type HardwareInfo struct {
 	Platform string
 	CPU      string
 	GPU      string
@@ -35,7 +37,7 @@ type systemHardwareInfo struct {
 
 var (
 	sysInfoOnce sync.Once
-	sysInfoVal  systemHardwareInfo
+	sysInfoVal  HardwareInfo
 )
 
 func formatMemoryGB(bytes uint64) string {
@@ -66,10 +68,10 @@ func appendUniqueStr(dst []string, s string) []string {
 	return append(dst, s)
 }
 
-// detectSystemInfo 一次性探测并缓存当前主机的系统版本、CPU、显卡与内存信息（零 CGO）。
-func detectSystemInfo() systemHardwareInfo {
+// Detect 一次性探测并缓存当前主机的系统版本、CPU、显卡与内存信息（零 CGO）。
+func Detect() HardwareInfo {
 	sysInfoOnce.Do(func() {
-		info := systemHardwareInfo{}
+		info := HardwareInfo{}
 		switch runtime.GOOS {
 		case "darwin":
 			// 1. macOS 版本与架构

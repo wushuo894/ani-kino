@@ -4,6 +4,7 @@ dist/
 build/
 .mygo/
 /ani-kino
+/release.sh
 
 # 系统与编辑器
 .DS_Store
@@ -13,3 +14,5 @@ build/
 *.db
 *.db-shm
 *.db-wal
+
+./release.sh

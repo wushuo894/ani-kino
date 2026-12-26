@@ -1,6 +1,6 @@
 //go:build windows
 
-package main
+package sysinfo
 
 import (
 	"fmt"
@@ -44,7 +44,8 @@ type displayDeviceW struct {
 	DeviceKey    [128]uint16
 }
 
-type systemHardwareInfo struct {
+// HardwareInfo 封装当前主机的操作系统版本、CPU、显卡与物理内存信息。
+type HardwareInfo struct {
 	Platform string
 	CPU      string
 	GPU      string
@@ -63,8 +64,8 @@ func readWindowsVersion() (rtlOSVersionInfoW, bool) {
 	return info, r == 0
 }
 
-// isWindows11OrLater 通过 ntdll.RtlGetVersion 准确判断是否为 Windows 11 及以上（Build >= 22000），不受清单版本伪装影响。
-func isWindows11OrLater() bool {
+// IsWindows11OrLater 通过 ntdll.RtlGetVersion 准确判断是否为 Windows 11 及以上（Build >= 22000），不受清单版本伪装影响。
+func IsWindows11OrLater() bool {
 	info, ok := readWindowsVersion()
 	return ok && info.BuildNumber >= 22000
 }
@@ -142,13 +143,13 @@ func detectWindowsGPUs() string {
 
 var (
 	sysInfoOnce sync.Once
-	sysInfoVal  systemHardwareInfo
+	sysInfoVal  HardwareInfo
 )
 
-// detectSystemInfo 一次性通过 Win32 原生 API 与注册表探测系统版本、CPU、显卡与内存（零子进程、零 CGO）。
-func detectSystemInfo() systemHardwareInfo {
+// Detect 一次性通过 Win32 原生 API 与注册表探测系统版本、CPU、显卡与内存（零子进程、零 CGO）。
+func Detect() HardwareInfo {
 	sysInfoOnce.Do(func() {
-		info := systemHardwareInfo{
+		info := HardwareInfo{
 			CPU:    detectWindowsCPU(),
 			GPU:    detectWindowsGPUs(),
 			Memory: detectWindowsMemory(),
