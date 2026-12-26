@@ -144,15 +144,43 @@ function getTypeMeta(type: string) {
 }
 
 const localScrapeThreadOptions = [
-  { label: '跟随全局设置', value: 0 },
+  { label: '4 线程（默认）', value: 0 },
   { label: '1 线程（低负载 / 网盘）', value: 1 },
-  { label: '2 线程', value: 2 },
+  { label: '2 线程（推荐网盘）', value: 2 },
+  { label: '3 线程', value: 3 },
   { label: '4 线程', value: 4 },
   { label: '6 线程', value: 6 },
   { label: '8 线程', value: 8 },
   { label: '12 线程', value: 12 },
   { label: '16 线程', value: 16 },
 ]
+
+const localScrapeMaxBackdropOptions = [
+  { label: '3 张（默认）', value: 0 },
+  { label: '1 张', value: 1 },
+  { label: '2 张', value: 2 },
+  { label: '3 张', value: 3 },
+  { label: '5 张', value: 5 },
+  { label: '8 张', value: 8 },
+  { label: '10 张', value: 10 },
+]
+
+const globalTMDBLanguage = ref('zh-CN')
+
+const TMDB_LANG_LABELS: Record<string, string> = {
+  'zh-CN': '简体中文 (zh-CN)',
+  'zh-TW': '繁體中文 (zh-TW)',
+  'ja-JP': '日本語 (ja-JP)',
+  'en-US': 'English (en-US)',
+}
+
+const sourceScrapeLangOptions = computed(() => [
+  { label: `跟随全局（${TMDB_LANG_LABELS[globalTMDBLanguage.value] || globalTMDBLanguage.value}）`, value: '' },
+  { label: '简体中文 (zh-CN)', value: 'zh-CN' },
+  { label: '繁體中文 (zh-TW)', value: 'zh-TW' },
+  { label: '日本語 (ja-JP)', value: 'ja-JP' },
+  { label: 'English (en-US)', value: 'en-US' },
+])
 
 const localScrapeDelayOptions = [
   { label: '不限速（默认）', value: 0 },
@@ -185,8 +213,13 @@ function emptyForm(): MediaSource {
     skipTlsVerify: false,
     proxyUrl: '',
     localPaths: [],
+    scrapeLanguage: '',
     scrapeThreads: 0,
     scrapeDelayMs: 0,
+    scrapeSkipExisting: true,
+    scrapeWriteNfo: false,
+    scrapeDownloadImages: false,
+    scrapeMaxBackdrops: 0,
     sortOrder: props.sources.length,
     online: true,
     scanning: false,
@@ -216,6 +249,7 @@ async function refreshGlobalProxyInfo() {
       enabled: Boolean(cfg?.proxyEnabled && cfg?.proxyUrl?.trim()),
       url: (cfg?.proxyUrl || '').trim(),
     }
+    globalTMDBLanguage.value = (cfg?.tmdbLanguage || 'zh-CN').trim() || 'zh-CN'
   } catch {
     globalProxyInfo.value = { enabled: false, url: '' }
   }
@@ -266,8 +300,13 @@ function openEdit(src: MediaSource) {
   form.value = {
     ...src,
     localPaths: [...(src.localPaths || [])],
+    scrapeLanguage: src.scrapeLanguage ?? '',
     scrapeThreads: src.scrapeThreads ?? 0,
     scrapeDelayMs: src.scrapeDelayMs ?? 0,
+    scrapeSkipExisting: src.scrapeSkipExisting ?? true,
+    scrapeWriteNfo: Boolean(src.scrapeWriteNfo),
+    scrapeDownloadImages: Boolean(src.scrapeDownloadImages),
+    scrapeMaxBackdrops: src.scrapeMaxBackdrops ?? 0,
   }
   activeTypeGroup.value = getTypeMeta(src.type).group
   authMode.value = src.apiKey && !src.username ? 'apikey' : 'password'
@@ -820,7 +859,7 @@ defineExpose({ openCreate })
               </div>
             </div>
 
-            <!-- 3A. 本地目录选择与独立刮削策略 -->
+            <!-- 3A. 本地目录选择 -->
             <template v-if="form.type === 'local'">
               <div class="field-group">
                 <label class="field-label">刮削媒体目录</label>
@@ -836,29 +875,6 @@ defineExpose({ openCreate })
                     <span>选择本地刮削目录（含 tvshow.nfo / movie.nfo）</span>
                   </button>
                 </div>
-              </div>
-
-              <div class="field-row two-col">
-                <div class="field-group">
-                  <label class="field-label">刮削并发线程数</label>
-                  <NSelect
-                    v-model:value="form.scrapeThreads"
-                    :options="localScrapeThreadOptions"
-                    placeholder="跟随全局设置"
-                  />
-                </div>
-
-                <div class="field-group">
-                  <label class="field-label">请求间隔（流控）</label>
-                  <NSelect
-                    v-model:value="form.scrapeDelayMs"
-                    :options="localScrapeDelayOptions"
-                    placeholder="不限速（默认）"
-                  />
-                </div>
-              </div>
-              <div class="local-policy-hint">
-                可针对网盘/NAS 挂载目录单独调低并发线程并拉大请求间隔，避免触发 TMDB 限流或网盘风控。
               </div>
             </template>
 
@@ -964,39 +980,6 @@ defineExpose({ openCreate })
                   </div>
                 </div>
               </div>
-
-              <div class="field-row two-col">
-                <div class="field-group">
-                  <label class="field-label">刮削并发线程数</label>
-                  <NSelect
-                    v-model:value="form.scrapeThreads"
-                    :options="localScrapeThreadOptions"
-                    placeholder="跟随全局设置"
-                  />
-                </div>
-                <div class="field-group">
-                  <label class="field-label">请求间隔（流控）</label>
-                  <NSelect
-                    v-model:value="form.scrapeDelayMs"
-                    :options="localScrapeDelayOptions"
-                    placeholder="不限速（默认）"
-                  />
-                </div>
-              </div>
-              <div class="local-policy-hint">
-                <template v-if="form.type === 'nfs'">
-                  基于纯 Go NFSv3 挂载，请确保 NAS/服务端已开启 NFSv3 与非特权端口（insecure）；默认仅缓存元数据于本机。
-                </template>
-                <template v-else-if="form.type === 'smb'">
-                  支持 SMB2 / SMB3 与断线自动重连；默认仅缓存元数据与图片于本机，不修改远端共享目录。
-                </template>
-                <template v-else-if="form.type === 'openlist'">
-                  基于 OpenList / AList 原生 API，支持真实 302 网盘直链播放与自动分页；默认仅缓存元数据于本机，保护网盘免触发风控。
-                </template>
-                <template v-else>
-                  WebDAV 源默认将元数据与图片缓存于本机，不修改远端目录；115/网盘建议调低线程并设置 500ms~2s 流控。
-                </template>
-              </div>
             </template>
 
             <!-- 3C. Plex Token 认证（支持一键网页 PIN 授权） -->
@@ -1074,6 +1057,95 @@ defineExpose({ openCreate })
             </div>
 
             <!-- 4. 统一高级网络选项（Emby / Jellyfin / Plex / ANI-RSS / WebDAV 共享） -->
+            <!-- 3F. 播放源独立刮削与元数据策略（本地目录 / OpenList / WebDAV / SMB / NFS 共用） -->
+            <div v-if="isIndexedSourceType(form.type)" class="scrape-policy-box">
+              <div class="scrape-policy-title">刮削与元数据策略</div>
+
+              <div class="field-row two-col">
+                <div class="field-group">
+                  <label class="field-label">刮削语言</label>
+                  <NSelect
+                    v-model:value="form.scrapeLanguage"
+                    :options="sourceScrapeLangOptions"
+                    placeholder="跟随全局设置"
+                  />
+                </div>
+                <div class="field-group">
+                  <label class="field-label">最多刮削背景图数量</label>
+                  <NSelect
+                    v-model:value="form.scrapeMaxBackdrops"
+                    :options="localScrapeMaxBackdropOptions"
+                    placeholder="3 张（默认）"
+                  />
+                </div>
+              </div>
+
+              <div class="field-row two-col">
+                <div class="field-group">
+                  <label class="field-label">刮削并发线程数</label>
+                  <NSelect
+                    v-model:value="form.scrapeThreads"
+                    :options="localScrapeThreadOptions"
+                    placeholder="4 线程（默认）"
+                  />
+                </div>
+                <div class="field-group">
+                  <label class="field-label">请求间隔（流控）</label>
+                  <NSelect
+                    v-model:value="form.scrapeDelayMs"
+                    :options="localScrapeDelayOptions"
+                    placeholder="不限速（默认）"
+                  />
+                </div>
+              </div>
+
+              <div class="scrape-switch-list">
+                <div class="scrape-switch-row">
+                  <div class="scrape-switch-text">
+                    <div class="scrape-switch-title">跳过已有元数据（增量扫描）</div>
+                    <div class="scrape-switch-sub">已有 .nfo、文件指纹未变化或已手动锁定的条目不重复请求 TMDB</div>
+                  </div>
+                  <NSwitch v-model:value="form.scrapeSkipExisting" size="small" />
+                </div>
+
+                <template v-if="form.type === 'local'">
+                  <div class="scrape-switch-row">
+                    <div class="scrape-switch-text">
+                      <div class="scrape-switch-title">刮削后写入本地 .nfo</div>
+                      <div class="scrape-switch-sub">默认仅存应用本地索引不改动原目录；开启后会同时写入 movie.nfo / tvshow.nfo</div>
+                    </div>
+                    <NSwitch v-model:value="form.scrapeWriteNfo" size="small" />
+                  </div>
+
+                  <div v-if="form.scrapeWriteNfo" class="scrape-switch-row">
+                    <div class="scrape-switch-text">
+                      <div class="scrape-switch-title">预先下载图像</div>
+                      <div class="scrape-switch-sub">将海报（poster）、剧照（fanart*）与分集封面下载到作品目录</div>
+                    </div>
+                    <NSwitch v-model:value="form.scrapeDownloadImages" size="small" />
+                  </div>
+                </template>
+              </div>
+
+              <div class="local-policy-hint" style="margin-top: 0">
+                <template v-if="form.type === 'local'">
+                  可针对网盘/NAS 挂载目录单独调低并发线程并拉大请求间隔，避免触发 TMDB 限流或网盘风控。
+                </template>
+                <template v-else-if="form.type === 'nfs'">
+                  基于纯 Go NFSv3 挂载，请确保 NAS/服务端已开启 NFSv3 与非特权端口（insecure）；默认仅缓存元数据于本机。
+                </template>
+                <template v-else-if="form.type === 'smb'">
+                  支持 SMB2 / SMB3 与断线自动重连；默认仅缓存元数据与图片于本机，不修改远端共享目录。
+                </template>
+                <template v-else-if="form.type === 'openlist'">
+                  基于 OpenList / AList 原生 API，支持真实 302 网盘直链播放与自动分页；默认仅缓存元数据于本机，保护网盘免触发风控。
+                </template>
+                <template v-else>
+                  WebDAV 源默认将元数据与图片缓存于本机，不修改远端目录；115/网盘建议调低线程并设置 500ms~2s 流控。
+                </template>
+              </div>
+            </div>
+
             <div v-if="supportsHTTPAdvancedOptions(form.type)" class="advanced-box">
               <button
                 type="button"
@@ -1690,6 +1762,57 @@ defineExpose({ openCreate })
   margin-top: -6px;
   font-size: 11.5px;
   line-height: 1.5;
+  color: var(--ink-muted);
+}
+
+.scrape-policy-box {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+  border-radius: 14px;
+  background: var(--surface-subtle, rgba(255, 255, 255, 0.025));
+  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
+}
+
+.scrape-policy-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink-primary);
+  letter-spacing: 0.2px;
+}
+
+.scrape-switch-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.06));
+}
+
+.scrape-switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.scrape-switch-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.scrape-switch-title {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink-primary);
+}
+
+.scrape-switch-sub {
+  font-size: 11.5px;
+  line-height: 1.45;
   color: var(--ink-muted);
 }
 

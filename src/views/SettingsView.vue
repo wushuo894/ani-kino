@@ -2054,8 +2054,8 @@ onBeforeUnmount(() => {
 
             <div class="setting-row">
               <div class="row-text">
-                <div class="row-title">刮削语言</div>
-                <div class="row-sub">从 TMDB 拉取片名、简介与单集标题的首选语言</div>
+                <div class="row-title">默认刮削语言</div>
+                <div class="row-sub">作为各本地与远程播放源的默认 TMDB 刮削语言，可在单个播放源配置中单独覆盖</div>
               </div>
               <div class="row-control" style="width: 190px">
                 <NSelect v-model:value="settings.tmdbLanguage" size="small" :options="tmdbLangOptions" />
@@ -2064,73 +2064,8 @@ onBeforeUnmount(() => {
 
             <div class="setting-row">
               <div class="row-text">
-                <div class="row-title">刮削并发线程数（{{ settings.scrapeThreads || 4 }} 线程）</div>
-                <div class="row-sub">同时向 TMDB 拉取元数据与海报的并发数（1 ~ 16，建议 3 ~ 6，过高可能触发接口限流）</div>
-              </div>
-              <div class="row-control" style="display: flex; align-items: center; gap: 10px; width: 220px">
-                <NSlider
-                  v-model:value="settings.scrapeThreads"
-                  :min="1"
-                  :max="16"
-                  :step="1"
-                  style="flex: 1"
-                />
-                <NInputNumber
-                  v-model:value="settings.scrapeThreads"
-                  :min="1"
-                  :max="16"
-                  size="small"
-                  :show-button="false"
-                  style="width: 54px"
-                />
-              </div>
-            </div>
-
-            <div class="setting-row">
-              <div class="row-text">
-                <div class="row-title">跳过已有元数据（增量扫描）</div>
-                <div class="row-sub">已有本地 .nfo、文件指纹未变化或已手动锁定的条目不重复请求 TMDB</div>
-              </div>
-              <NSwitch v-model:value="settings.scrapeSkipExisting" />
-            </div>
-
-            <div class="setting-row">
-              <div class="row-text">
-                <div class="row-title">刮削后写入本地 .nfo</div>
-                <div class="row-sub">默认仅存应用本地索引不改动原目录；开启后会同时在作品目录写入 movie.nfo / tvshow.nfo</div>
-              </div>
-              <NSwitch v-model:value="settings.scrapeWriteNfo" />
-            </div>
-
-            <div v-if="settings.scrapeWriteNfo" class="setting-row">
-              <div class="row-text">
-                <div class="row-title">预先下载图像</div>
-                <div class="row-sub">刮削时预先将海报（poster）、剧照（fanart）与分集封面下载到作品目录</div>
-              </div>
-              <NSwitch v-model:value="settings.scrapeDownloadImages" />
-            </div>
-
-            <div class="setting-row">
-              <div class="row-text">
-                <div class="row-title">最多刮削背景图数量（{{ settings.scrapeMaxBackdrops || 3 }} 张）</div>
-                <div class="row-sub">详情页支持多张剧照定时淡入淡出轮播；开启预先下载图像时将以 fanart、fanart1、fanart2 保存到作品目录</div>
-              </div>
-              <div class="row-control slider">
-                <NSlider
-                  v-model:value="settings.scrapeMaxBackdrops"
-                  :min="1"
-                  :max="10"
-                  :step="1"
-                  style="width: 140px"
-                />
-                <NInputNumber
-                  v-model:value="settings.scrapeMaxBackdrops"
-                  :min="1"
-                  :max="10"
-                  size="small"
-                  :show-button="false"
-                  style="width: 54px"
-                />
+                <div class="row-title">播放源独立刮削策略</div>
+                <div class="row-sub">并发线程、请求间隔、增量扫描、NFO / 图像落盘与最多背景图数量已改为按播放源独立配置，请前往「播放源管理」编辑各目录或网盘源</div>
               </div>
             </div>
           </div>

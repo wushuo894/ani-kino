@@ -40,9 +40,14 @@ type MediaSource struct {
 	AvatarURL     string   `json:"avatarUrl,omitempty"`
 	SkipTLSVerify bool     `json:"skipTlsVerify"`
 	ProxyURL      string   `json:"proxyUrl"`
-	LocalPaths    []string `json:"localPaths"`
-	ScrapeThreads int      `json:"scrapeThreads,omitempty"` // 本地目录单独指定的刮削线程数（0=跟随全局，1~16）
-	ScrapeDelayMs int      `json:"scrapeDelayMs,omitempty"` // 本地目录刮削请求间隔流控（毫秒，0=不限速/默认）
+	LocalPaths           []string `json:"localPaths"`
+	ScrapeLanguage       string   `json:"scrapeLanguage,omitempty"`       // 播放源独立刮削语言（空=跟随全局设置）
+	ScrapeThreads        int      `json:"scrapeThreads,omitempty"`        // 播放源独立刮削并发线程数（1~16，0=默认 4）
+	ScrapeDelayMs        int      `json:"scrapeDelayMs,omitempty"`        // 播放源独立请求间隔流控毫秒数（0=不限速，0~30000）
+	ScrapeSkipExisting   bool     `json:"scrapeSkipExisting"`             // 跳过已有元数据（增量扫描，默认开启）
+	ScrapeWriteNFO       bool     `json:"scrapeWriteNfo,omitempty"`       // 刮削后写入本地 .nfo（仅本地目录有效）
+	ScrapeDownloadImages bool     `json:"scrapeDownloadImages,omitempty"` // 预先下载海报、剧照与分集封面到本地目录（仅本地目录有效）
+	ScrapeMaxBackdrops   int      `json:"scrapeMaxBackdrops,omitempty"`   // 最多刮削背景图数量（1~10，0=默认 3）
 	SortOrder     int      `json:"sortOrder"`
 	Online        bool     `json:"online"`
 	Scanning      bool     `json:"scanning"`

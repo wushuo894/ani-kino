@@ -324,6 +324,7 @@ func (a *App) SaveSource(src model.MediaSource) (model.MediaSource, error) {
 		if src.Type != model.SourceLocal && len(src.LocalPaths) == 0 {
 			src.LocalPaths = []string{"/"}
 		}
+		src.ScrapeLanguage = strings.TrimSpace(src.ScrapeLanguage)
 		if src.ScrapeThreads < 0 {
 			src.ScrapeThreads = 0
 		} else if src.ScrapeThreads > 16 {
@@ -333,6 +334,15 @@ func (a *App) SaveSource(src model.MediaSource) (model.MediaSource, error) {
 			src.ScrapeDelayMs = 0
 		} else if src.ScrapeDelayMs > 30000 {
 			src.ScrapeDelayMs = 30000
+		}
+		if src.ScrapeMaxBackdrops < 0 {
+			src.ScrapeMaxBackdrops = 0
+		} else if src.ScrapeMaxBackdrops > 10 {
+			src.ScrapeMaxBackdrops = 10
+		}
+		if src.Type != model.SourceLocal {
+			src.ScrapeWriteNFO = false
+			src.ScrapeDownloadImages = false
 		}
 	}
 	if src.ID == "" {
@@ -524,7 +534,7 @@ func (a *App) ScanMediaItem(sourceID, itemID string) (string, error) {
 		fileStem, skipLocalWrite := resolveLocalWritePrefix(sharedDir, *item, eps)
 		ctx, cancel := context.WithTimeout(context.Background(), singleScrapeTimeout(src.ScrapeDelayMs, len(eps)))
 		defer cancel()
-		out := a.newScraperEngineWithDelay(cfg, src.ScrapeDelayMs).ScrapeOne(ctx, scraper.ScrapeTask{
+		out := a.newScraperEngineForSource(cfg, src).ScrapeOne(ctx, scraper.ScrapeTask{
 			Item:           *item,
 			Episodes:       eps,
 			CleanTitle:     item.Title,
@@ -709,16 +719,17 @@ func (a *App) ForceRescrapeLocalItem(sourceID, itemID string, opts model.ForceSc
 	if strings.TrimSpace(cfg.TMDBAPIKey) == "" {
 		return "", errors.New("请先在「设置 → 刮削与媒体」中配置 TMDB API Key")
 	}
+	srcScrape := resolveSourceScrapeOptions(cfg, src)
 	ctx, cancel := context.WithTimeout(context.Background(), singleScrapeTimeout(src.ScrapeDelayMs, len(eps)))
 	defer cancel()
-	out := a.newScraperEngineWithDelay(cfg, src.ScrapeDelayMs).ScrapeOne(ctx, scraper.ScrapeTask{
+	out := a.newScraperEngineForSource(cfg, src).ScrapeOne(ctx, scraper.ScrapeTask{
 		Item:                 *item,
 		Episodes:             eps,
 		CleanTitle:           item.Title,
 		HintYear:             item.Year,
 		HintTMDBID:           item.TMDBID,
 		EpisodeGroupID:       item.EpisodeGroupID,
-		SkipNFO:              skipLocalWrite || (!opts.OverwriteNFO && !cfg.ScrapeWriteNFO),
+		SkipNFO:              skipLocalWrite || (!opts.OverwriteNFO && !srcScrape.writeNFO),
 		SkipArtwork:          skipLocalWrite,
 		FileStemPrefix:       fileStem,
 		ForceOverwriteNFO:    opts.OverwriteNFO,
@@ -1160,9 +1171,10 @@ func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptio
 						}
 					}
 					hint := res.ScrapeHints[it.ID]
+					srcScrape := resolveSourceScrapeOptions(cfg, src)
 					tasks = append(tasks, scraper.ScrapeTask{
 						Item:                 it,
-						SkipNFO:              skipNFO || (!forceOpts.OverwriteNFO && !cfg.ScrapeWriteNFO),
+						SkipNFO:              skipNFO || (!forceOpts.OverwriteNFO && !srcScrape.writeNFO),
 						SkipArtwork:          skipNFO,
 						FileStemPrefix:       fileStem,
 						ForceOverwriteNFO:    forceOpts.OverwriteNFO,
@@ -1186,9 +1198,10 @@ func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptio
 					continue
 				}
 				// 若用户开启了写入本地 NFO 或预先下载图像，但作品目录内尚缺对应本地文件，则不可被增量跳过
-				needLocalNFO := cfg.ScrapeWriteNFO && !skipNFO && it.DirPath != "" && it.ScrapeStatus != "nfo"
+				srcScrape := resolveSourceScrapeOptions(cfg, src)
+				needLocalNFO := srcScrape.writeNFO && !skipNFO && it.DirPath != "" && it.ScrapeStatus != "nfo"
 				posterInMediaDir := it.PosterPath != "" && it.DirPath != "" && filepath.Dir(filepath.Clean(it.PosterPath)) == filepath.Clean(it.DirPath)
-				needLocalImages := cfg.ScrapeWriteNFO && cfg.ScrapeDownloadImages && !skipNFO && it.DirPath != "" && !posterInMediaDir
+				needLocalImages := srcScrape.writeNFO && srcScrape.downloadImages && !skipNFO && it.DirPath != "" && !posterInMediaDir
 
 				// 2. 已有本地 NFO 且已具备海报图（且不缺本地目录海报）时直接跳过在线刮削
 				if it.ScrapeStatus == "nfo" && it.PosterPath != "" && !needLocalImages {
@@ -1197,7 +1210,7 @@ func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptio
 				// 3. 开启跳过已有元数据且指纹未变且不缺本地落盘文件时，直接复用旧元数据
 				if !needLocalNFO && !needLocalImages {
 					if prev, ok := existingByID[it.ID]; ok {
-						if cfg.ScrapeSkipExisting && prev.Fingerprint != "" && prev.Fingerprint == it.Fingerprint {
+						if srcScrape.skipExisting && prev.Fingerprint != "" && prev.Fingerprint == it.Fingerprint {
 							if (prev.ScrapeStatus == "scraped" && prev.PosterPath != "") ||
 								(prev.ScrapeStatus == "not_found" && nowSec-prev.LastScrapedAt < notFoundCooldownSec) {
 								res.Items[i] = mergePreservedMetadata(prev, it)
@@ -1228,11 +1241,9 @@ func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptio
 			}
 
 			if len(tasks) > 0 {
-				threads := scraper.ClampThreads(cfg.ScrapeThreads)
-				if src.ScrapeThreads > 0 {
-					threads = scraper.ClampThreads(src.ScrapeThreads)
-				}
-				eng := a.newScraperEngineWithDelay(cfg, src.ScrapeDelayMs)
+				srcScrape := resolveSourceScrapeOptions(cfg, src)
+				threads := srcScrape.threads
+				eng := a.newScraperEngineForSource(cfg, src)
 				rateDesc := ""
 				if src.ScrapeDelayMs > 0 {
 					if src.ScrapeDelayMs >= 1000 && src.ScrapeDelayMs%1000 == 0 {
@@ -1407,25 +1418,79 @@ func singleScrapeTimeout(delayMs, epCount int) time.Duration {
 	return timeout
 }
 
-func (a *App) newScraperEngine(cfg model.AppSettings) *scraper.Engine {
-	return a.newScraperEngineWithDelay(cfg, 0)
+type resolvedScrapeOptions struct {
+	language       string
+	threads        int
+	delayMs        int
+	skipExisting   bool
+	writeNFO       bool
+	downloadImages bool
+	maxBackdrops   int
 }
 
-func (a *App) newScraperEngineWithDelay(cfg model.AppSettings, delayMs int) *scraper.Engine {
+// resolveSourceScrapeOptions 合并全局默认语言与单播放源独立刮削配置。
+func resolveSourceScrapeOptions(cfg model.AppSettings, src *model.MediaSource) resolvedScrapeOptions {
+	lang := strings.TrimSpace(cfg.TMDBLanguage)
+	if lang == "" {
+		lang = "zh-CN"
+	}
+	threads := scraper.ClampThreads(cfg.ScrapeThreads)
+	maxBackdrops := cfg.ScrapeMaxBackdrops
+	if maxBackdrops <= 0 {
+		maxBackdrops = 3
+	}
+	out := resolvedScrapeOptions{
+		language:       lang,
+		threads:        threads,
+		skipExisting:   cfg.ScrapeSkipExisting,
+		writeNFO:       cfg.ScrapeWriteNFO,
+		downloadImages: cfg.ScrapeWriteNFO && cfg.ScrapeDownloadImages,
+		maxBackdrops:   maxBackdrops,
+	}
+	if src == nil {
+		return out
+	}
+	if l := strings.TrimSpace(src.ScrapeLanguage); l != "" {
+		out.language = l
+	}
+	if src.ScrapeThreads > 0 {
+		out.threads = scraper.ClampThreads(src.ScrapeThreads)
+	}
+	out.delayMs = src.ScrapeDelayMs
+	out.skipExisting = src.ScrapeSkipExisting
+	if src.ScrapeMaxBackdrops > 0 {
+		out.maxBackdrops = src.ScrapeMaxBackdrops
+	}
+	if src.Type == model.SourceLocal {
+		out.writeNFO = src.ScrapeWriteNFO
+		out.downloadImages = src.ScrapeWriteNFO && src.ScrapeDownloadImages
+	} else {
+		out.writeNFO = false
+		out.downloadImages = false
+	}
+	return out
+}
+
+func (a *App) newScraperEngine(cfg model.AppSettings) *scraper.Engine {
+	return a.newScraperEngineForSource(cfg, nil)
+}
+
+func (a *App) newScraperEngineForSource(cfg model.AppSettings, src *model.MediaSource) *scraper.Engine {
+	opts := resolveSourceScrapeOptions(cfg, src)
 	proxyURL := ""
 	if cfg.ProxyEnabled && strings.TrimSpace(cfg.ProxyURL) != "" {
 		proxyURL = strings.TrimSpace(cfg.ProxyURL)
 	}
 	tmdbCli := scraper.NewClient(scraper.Config{
 		APIKey:         cfg.TMDBAPIKey,
-		Language:       cfg.TMDBLanguage,
+		Language:       opts.language,
 		ProxyURL:       proxyURL,
 		CacheDir:       a.paths.CacheDir,
-		WriteNFO:       cfg.ScrapeWriteNFO,
-		DownloadImages: cfg.ScrapeWriteNFO && cfg.ScrapeDownloadImages,
-		MaxBackdrops:   cfg.ScrapeMaxBackdrops,
-		Threads:        cfg.ScrapeThreads,
-		RequestDelayMs: delayMs,
+		WriteNFO:       opts.writeNFO,
+		DownloadImages: opts.downloadImages,
+		MaxBackdrops:   opts.maxBackdrops,
+		Threads:        opts.threads,
+		RequestDelayMs: opts.delayMs,
 	})
 	return scraper.NewEngine(tmdbCli)
 }
@@ -1608,13 +1673,18 @@ func (a *App) ManualScrapeLocalItem(sourceID, itemID string, tmdbID int, mediaTy
 		return model.PlayDetail{}, errors.New("多部作品共用目录且无法区分文件名前缀，请取消写入 NFO 后重试")
 	}
 	egID := strings.TrimSpace(episodeGroupID)
+	src, _ := a.store.GetSource(item.SourceID)
+	var srcForScrape *model.MediaSource
 	delayMs := 0
-	if src, sErr := a.store.GetSource(item.SourceID); sErr == nil && src != nil {
+	if src != nil {
+		cp := *src
+		cp.ScrapeWriteNFO = writeNFO
+		srcForScrape = &cp
 		delayMs = src.ScrapeDelayMs
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), singleScrapeTimeout(delayMs, len(eps)))
 	defer cancel()
-	out := a.newScraperEngineWithDelay(cfg, delayMs).ScrapeOne(ctx, scraper.ScrapeTask{
+	out := a.newScraperEngineForSource(cfg, srcForScrape).ScrapeOne(ctx, scraper.ScrapeTask{
 		Item:              *item,
 		Episodes:          eps,
 		HintTMDBID:        tmdbID,

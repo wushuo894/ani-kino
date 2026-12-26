@@ -232,14 +232,13 @@ async function openEpisodeGroupModal() {
   showEpisodeGroupModal.value = true
   egLoading.value = true
   try {
-    const [groups, settings] = await Promise.all([
+    const [groups, sources] = await Promise.all([
       App.listTMDBEpisodeGroups(cur.tmdbId),
-      App.getSettings().catch(() => null),
+      App.listSources().catch(() => []),
     ])
     egOptions.value = groups || []
-    if (settings) {
-      egWriteNFO.value = Boolean(settings.scrapeWriteNfo)
-    }
+    const matchedSrc = sources.find((s) => s.id === cur.sourceId)
+    egWriteNFO.value = Boolean(matchedSrc?.scrapeWriteNfo)
   } catch (err: any) {
     message.error(err?.message || '获取 TMDB 剧集组列表失败')
   } finally {

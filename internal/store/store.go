@@ -203,14 +203,20 @@ type sourceAuthPayload struct {
 	Token         string `json:"token,omitempty"`
 	UserID        string `json:"userId,omitempty"`
 	AvatarTag     string `json:"avatarTag,omitempty"`
-	SkipTLSVerify bool   `json:"skipTlsVerify,omitempty"`
-	ProxyURL      string `json:"proxyUrl,omitempty"`
-	ScrapeThreads int    `json:"scrapeThreads,omitempty"`
-	ScrapeDelayMs int    `json:"scrapeDelayMs,omitempty"`
+	SkipTLSVerify        bool   `json:"skipTlsVerify,omitempty"`
+	ProxyURL             string `json:"proxyUrl,omitempty"`
+	ScrapeLanguage       string `json:"scrapeLanguage,omitempty"`
+	ScrapeThreads        int    `json:"scrapeThreads,omitempty"`
+	ScrapeDelayMs        int    `json:"scrapeDelayMs,omitempty"`
+	ScrapeSkipExisting   *bool  `json:"scrapeSkipExisting,omitempty"`
+	ScrapeWriteNFO       bool   `json:"scrapeWriteNfo,omitempty"`
+	ScrapeDownloadImages bool   `json:"scrapeDownloadImages,omitempty"`
+	ScrapeMaxBackdrops   int    `json:"scrapeMaxBackdrops,omitempty"`
 }
 
 func (s *Store) decodeSourceExtras(src *model.MediaSource, authCipher, pathsJSON string) error {
 	src.LocalPaths = []string{}
+	src.ScrapeSkipExisting = true
 	if pathsJSON != "" {
 		_ = json.Unmarshal([]byte(pathsJSON), &src.LocalPaths)
 	}
@@ -227,8 +233,15 @@ func (s *Store) decodeSourceExtras(src *model.MediaSource, authCipher, pathsJSON
 				src.AvatarTag = auth.AvatarTag
 				src.SkipTLSVerify = auth.SkipTLSVerify
 				src.ProxyURL = auth.ProxyURL
+				src.ScrapeLanguage = auth.ScrapeLanguage
 				src.ScrapeThreads = auth.ScrapeThreads
 				src.ScrapeDelayMs = auth.ScrapeDelayMs
+				if auth.ScrapeSkipExisting != nil {
+					src.ScrapeSkipExisting = *auth.ScrapeSkipExisting
+				}
+				src.ScrapeWriteNFO = auth.ScrapeWriteNFO
+				src.ScrapeDownloadImages = auth.ScrapeDownloadImages
+				src.ScrapeMaxBackdrops = auth.ScrapeMaxBackdrops
 			}
 		}
 	}
@@ -300,17 +313,23 @@ func (s *Store) SaveSource(src model.MediaSource) error {
 	if err != nil {
 		return err
 	}
+	skipExisting := src.ScrapeSkipExisting
 	authBytes, err := json.Marshal(sourceAuthPayload{
-		Username:      src.Username,
-		Password:      src.Password,
-		APIKey:        src.APIKey,
-		Token:         src.Token,
-		UserID:        src.UserID,
-		AvatarTag:     src.AvatarTag,
-		SkipTLSVerify: src.SkipTLSVerify,
-		ProxyURL:      src.ProxyURL,
-		ScrapeThreads: src.ScrapeThreads,
-		ScrapeDelayMs: src.ScrapeDelayMs,
+		Username:             src.Username,
+		Password:             src.Password,
+		APIKey:               src.APIKey,
+		Token:                src.Token,
+		UserID:               src.UserID,
+		AvatarTag:            src.AvatarTag,
+		SkipTLSVerify:        src.SkipTLSVerify,
+		ProxyURL:             src.ProxyURL,
+		ScrapeLanguage:       strings.TrimSpace(src.ScrapeLanguage),
+		ScrapeThreads:        src.ScrapeThreads,
+		ScrapeDelayMs:        src.ScrapeDelayMs,
+		ScrapeSkipExisting:   &skipExisting,
+		ScrapeWriteNFO:       src.ScrapeWriteNFO,
+		ScrapeDownloadImages: src.ScrapeDownloadImages,
+		ScrapeMaxBackdrops:   src.ScrapeMaxBackdrops,
 	})
 	if err != nil {
 		return err
