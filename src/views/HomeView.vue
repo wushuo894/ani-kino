@@ -25,8 +25,10 @@ import {
   ReorderThreeOutline,
   ShuffleOutline,
   Star,
+  TrashOutline,
 } from '@vicons/ionicons5'
 import ContextMenu, { type ContextMenuItem } from '../components/ContextMenu.vue'
+import DeleteMetadataModal from '../components/DeleteMetadataModal.vue'
 import HorizontalShelf from '../components/HorizontalShelf.vue'
 import type { ShelfSubTab } from '../components/TopNavBar.vue'
 import {
@@ -143,6 +145,13 @@ const ctxMenuItems = computed<ContextMenuItem[]>(() => {
         label: it.metadataLocked ? '解除元数据锁定' : '锁定元数据',
         icon: it.metadataLocked ? LockOpenOutline : LockClosedOutline,
         iconColor: it.metadataLocked ? '#fbbf24' : undefined,
+      },
+      {
+        key: 'delete-local-meta-item',
+        label: '清除本地元数据...',
+        icon: TrashOutline,
+        iconColor: '#f87171',
+        disabled: isScanning,
       },
     )
   }
@@ -300,12 +309,21 @@ const shelfMenuItems = computed<ContextMenuItem[]>(() => {
     { key: 'scan', label: scanLabel, icon: RefreshOutline, disabled: !canScan || isTriggering || isRunning },
   ]
   if (sh && sh.id.startsWith('local-dir:')) {
-    items.push({
-      key: 'force-scrape',
-      label: '强制重新刮削...',
-      icon: RefreshOutline,
-      disabled: isTriggering || isRunning,
-    })
+    items.push(
+      {
+        key: 'force-scrape',
+        label: '强制重新刮削...',
+        icon: RefreshOutline,
+        disabled: isTriggering || isRunning,
+      },
+      {
+        key: 'delete-local-meta-shelf',
+        label: '清除本地元数据...',
+        icon: TrashOutline,
+        iconColor: '#f87171',
+        disabled: isTriggering || isRunning,
+      },
+    )
   }
   items.push(
     { key: 'd1', type: 'divider' },
@@ -322,6 +340,44 @@ const forceModalTarget = ref<
   | { kind: 'item'; item: MediaItem }
   | null
 >(null)
+
+// 清除本地元数据弹窗状态（支持整库与单作品）
+const delMetaModalShow = ref(false)
+const delMetaSubmitting = ref(false)
+const delMetaTarget = ref<
+  | { kind: 'shelf'; shelf: MediaShelf }
+  | { kind: 'item'; item: MediaItem }
+  | null
+>(null)
+
+function openDeleteMetaModal(target: { kind: 'shelf'; shelf: MediaShelf } | { kind: 'item'; item: MediaItem }) {
+  delMetaTarget.value = target
+  delMetaModalShow.value = true
+}
+
+async function handleConfirmDeleteMeta(payload: { deleteNfo: boolean; deleteImages: boolean }) {
+  const target = delMetaTarget.value
+  if (!target || delMetaSubmitting.value) return
+  delMetaSubmitting.value = true
+  try {
+    const msg =
+      target.kind === 'shelf'
+        ? await App.deleteLocalSourceMetadata(target.shelf.sourceId, payload.deleteNfo, payload.deleteImages)
+        : await App.deleteLocalItemMetadata(
+            target.item.sourceId,
+            target.item.id,
+            payload.deleteNfo,
+            payload.deleteImages,
+          )
+    delMetaModalShow.value = false
+    message.success(msg || '已清除本地元数据')
+    emit('refresh')
+  } catch (err: any) {
+    message.error(err?.message || '清除本地元数据失败')
+  } finally {
+    delMetaSubmitting.value = false
+  }
+}
 const forceOpts = ref<ForceScrapeOptions>({
   overwriteMetadata: true,
   overwriteNfo: false,
@@ -430,6 +486,8 @@ async function handleShelfMenuSelect(key: string) {
     }
   } else if (key === 'force-scrape') {
     openForceScrapeModal({ kind: 'shelf', shelf: sh })
+  } else if (key === 'delete-local-meta-shelf') {
+    openDeleteMetaModal({ kind: 'shelf', shelf: sh })
   } else if (key === 'copy-title') {
     copyText(sh.title)
   }
@@ -465,6 +523,8 @@ async function handleCoverMenuSelect(key: string) {
     }
   } else if (key === 'force-scrape-item') {
     openForceScrapeModal({ kind: 'item', item: it })
+  } else if (key === 'delete-local-meta-item') {
+    openDeleteMetaModal({ kind: 'item', item: it })
   } else if (key === 'toggle-lock') {
     const next = !it.metadataLocked
     try {
@@ -1798,6 +1858,18 @@ function formatRelativeUpdate(ts: number): string {
       :title="shelfMenuTarget?.title"
       :items="shelfMenuItems"
       @select="handleShelfMenuSelect"
+    />
+
+    <!-- 清除本地元数据确认弹窗 -->
+    <DeleteMetadataModal
+      v-model:show="delMetaModalShow"
+      :title="
+        delMetaTarget?.kind === 'shelf'
+          ? `清除本地元数据 · ${delMetaTarget.shelf.title}`
+          : `清除本地元数据 · ${delMetaTarget?.item.title || ''}`
+      "
+      :submitting="delMetaSubmitting"
+      @confirm="handleConfirmDeleteMeta"
     />
 
     <!-- 强制重新刮削勾选弹窗 -->

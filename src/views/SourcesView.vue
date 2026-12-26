@@ -26,6 +26,7 @@ import {
   WifiOutline,
 } from '@vicons/ionicons5'
 import { App, type MediaSource, type ScanProgress } from '../mygo'
+import DeleteMetadataModal from '../components/DeleteMetadataModal.vue'
 
 const props = defineProps<{
   sources: MediaSource[]
@@ -38,6 +39,32 @@ const emit = defineEmits<{
 
 const message = useMessage()
 const dialog = useDialog()
+
+// 清除本地播放源元数据弹窗状态
+const delMetaShow = ref(false)
+const delMetaSubmitting = ref(false)
+const delMetaSource = ref<MediaSource | null>(null)
+
+function openDeleteMetaModal(src: MediaSource) {
+  delMetaSource.value = src
+  delMetaShow.value = true
+}
+
+async function handleConfirmDeleteSourceMeta(payload: { deleteNfo: boolean; deleteImages: boolean }) {
+  const src = delMetaSource.value
+  if (!src || delMetaSubmitting.value) return
+  delMetaSubmitting.value = true
+  try {
+    const msg = await App.deleteLocalSourceMetadata(src.id, payload.deleteNfo, payload.deleteImages)
+    delMetaShow.value = false
+    message.success(msg || '已清除本地元数据')
+    emit('updated')
+  } catch (err: any) {
+    message.error(err?.message || '清除本地元数据失败')
+  } finally {
+    delMetaSubmitting.value = false
+  }
+}
 const showModal = ref(false)
 const saving = ref(false)
 const testing = ref(false)
@@ -307,7 +334,12 @@ defineExpose({ openCreate })
 
       <!-- 播放源卡片列表 -->
       <div v-else class="source-cards">
-        <article v-for="src in sources" :key="src.id" class="source-card">
+        <article
+          v-for="src in sources"
+          :key="src.id"
+          class="source-card"
+          :style="{ '--type-color': getTypeMeta(src.type).color }"
+        >
           <div class="card-head">
             <div class="card-identity" @click="emit('open-source', src.id)">
               <div class="card-avatar-wrap">
@@ -318,44 +350,27 @@ defineExpose({ openCreate })
                   class="card-avatar-img"
                   @error="failedAvatars[src.id] = true"
                 />
-                <span
-                  v-else
-                  class="card-avatar-badge"
-                  :style="{ '--type-color': getTypeMeta(src.type).color }"
-                >
-                  {{ getTypeMeta(src.type).badge }}
+                <span v-else class="card-avatar-badge">
+                  <NIcon v-if="src.type === 'local'" :size="20"><FolderOpenOutline /></NIcon>
+                  <template v-else>{{ getTypeMeta(src.type).badge }}</template>
                 </span>
-                <span class="card-status-dot" :class="{ online: src.online }" />
               </div>
 
               <div class="card-title-meta">
-                <div class="card-name-row">
-                  <span class="card-name">{{ src.name }}</span>
-                  <span class="card-type-chip" :style="{ '--type-color': getTypeMeta(src.type).color }">
-                    {{ getTypeMeta(src.type).label }}
-                  </span>
-                </div>
+                <div class="card-name" :title="src.name">{{ src.name }}</div>
                 <div class="card-sub-meta">
+                  <span class="card-type-chip">{{ getTypeMeta(src.type).label }}</span>
+                  <span class="card-sub-dot">·</span>
                   <span>{{ src.itemCount }} 部作品</span>
-                  <span v-if="src.username">· {{ src.username }}</span>
+                  <template v-if="src.username">
+                    <span class="card-sub-dot">·</span>
+                    <span class="card-sub-user">{{ src.username }}</span>
+                  </template>
                 </div>
               </div>
             </div>
 
             <div class="card-actions">
-              <button
-                v-if="src.type === 'local'"
-                type="button"
-                class="card-scan-btn"
-                :disabled="scanMap[src.id]?.running || src.scanning"
-                @click="triggerScan(src.id)"
-              >
-                <NIcon :size="14" :class="{ 'spin-icon': scanMap[src.id]?.running || src.scanning }">
-                  <RefreshOutline />
-                </NIcon>
-                <span>{{ scanMap[src.id]?.running || src.scanning ? '扫描中' : '扫描' }}</span>
-              </button>
-
               <button type="button" class="card-icon-btn" title="编辑播放源" @click="openEdit(src)">
                 <NIcon :size="15"><CreateOutline /></NIcon>
               </button>
@@ -374,12 +389,12 @@ defineExpose({ openCreate })
           <div class="card-paths">
             <template v-if="src.type === 'local'">
               <div v-for="p in src.localPaths" :key="p" class="path-row" :title="p">
-                <NIcon :size="13" class="path-icon"><FolderOpenOutline /></NIcon>
+                <NIcon :size="14" class="path-icon"><FolderOpenOutline /></NIcon>
                 <span class="path-text">{{ p }}</span>
               </div>
             </template>
             <div v-else class="path-row" :title="src.url">
-              <NIcon :size="13" class="path-icon"><GlobeOutline /></NIcon>
+              <NIcon :size="14" class="path-icon"><GlobeOutline /></NIcon>
               <span class="path-text">{{ src.url }}</span>
             </div>
           </div>
@@ -389,17 +404,53 @@ defineExpose({ openCreate })
           </div>
 
           <div class="card-foot">
-            <span class="card-status-text">
-              {{ src.online ? '连接就绪' : '待连接' }}
+            <span class="card-status-text" :class="{ online: src.online }">
+              <span class="status-indicator" />
+              <span>{{ src.online ? '连接就绪' : '待连接' }}</span>
             </span>
-            <button type="button" class="card-enter-btn" @click="emit('open-source', src.id)">
-              <span>进入媒体库</span>
-              <NIcon :size="14"><ArrowForwardOutline /></NIcon>
-            </button>
+            <div class="card-foot-actions">
+              <button
+                v-if="src.type === 'local'"
+                type="button"
+                class="card-clean-btn"
+                :disabled="scanMap[src.id]?.running || src.scanning"
+                title="删除该目录下刮削生成的 .nfo 与本地图片（不删视频）"
+                @click="openDeleteMetaModal(src)"
+              >
+                <NIcon :size="13"><TrashOutline /></NIcon>
+                <span>清元数据</span>
+              </button>
+
+              <button
+                v-if="src.type === 'local'"
+                type="button"
+                class="card-scan-btn"
+                :disabled="scanMap[src.id]?.running || src.scanning"
+                @click="triggerScan(src.id)"
+              >
+                <NIcon :size="13" :class="{ 'spin-icon': scanMap[src.id]?.running || src.scanning }">
+                  <RefreshOutline />
+                </NIcon>
+                <span>{{ scanMap[src.id]?.running || src.scanning ? '扫描中' : '扫描' }}</span>
+              </button>
+
+              <button type="button" class="card-enter-btn" @click="emit('open-source', src.id)">
+                <span>进入媒体库</span>
+                <NIcon :size="14" class="enter-arrow"><ArrowForwardOutline /></NIcon>
+              </button>
+            </div>
           </div>
         </article>
       </div>
     </div>
+
+    <!-- 清除本地元数据确认弹窗 -->
+    <DeleteMetadataModal
+      v-model:show="delMetaShow"
+      :title="`清除本地元数据 · ${delMetaSource?.name || ''}`"
+      :submitting="delMetaSubmitting"
+      @confirm="handleConfirmDeleteSourceMeta"
+    />
 
     <!-- 无动画毛玻璃播放源配置弹窗 -->
     <Teleport to="body">
@@ -756,26 +807,30 @@ defineExpose({ openCreate })
 }
 
 .source-card {
-  padding: 18px 20px 14px;
+  position: relative;
+  overflow: hidden;
+  padding: 18px 20px 15px;
   border-radius: 18px;
-  background: var(--bg-surface);
+  background:
+    radial-gradient(240px 120px at 0% 0%, color-mix(in srgb, var(--type-color, var(--accent)) 9%, transparent), transparent 72%),
+    var(--bg-surface);
   border: 1px solid var(--border-subtle);
   backdrop-filter: blur(20px);
   display: flex;
   flex-direction: column;
   gap: 14px;
-  transition: border-color 0.18s ease, transform 0.18s ease, box-shadow 0.18s ease;
+  transition: border-color 0.2s ease, transform 0.2s ease, box-shadow 0.2s ease;
 }
 
 .source-card:hover {
-  border-color: var(--border-strong);
+  border-color: color-mix(in srgb, var(--type-color, var(--accent)) 36%, var(--border-strong));
   transform: translateY(-2px);
-  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.12);
+  box-shadow: 0 16px 36px rgba(0, 0, 0, 0.18);
 }
 
 .card-head {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
 }
@@ -785,7 +840,7 @@ defineExpose({ openCreate })
   min-width: 0;
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 13px;
   cursor: pointer;
 }
 
@@ -810,23 +865,14 @@ defineExpose({ openCreate })
 .card-avatar-badge {
   font-size: 15px;
   font-weight: 800;
-  color: #fff;
-  background: var(--type-color);
-}
-
-.card-status-dot {
-  position: absolute;
-  right: -2px;
-  bottom: -2px;
-  width: 11px;
-  height: 11px;
-  border-radius: 999px;
-  background: var(--status-offline);
-  border: 2px solid var(--bg-canvas);
-}
-
-.card-status-dot.online {
-  background: var(--accent);
+  color: var(--type-color);
+  background: linear-gradient(
+    145deg,
+    color-mix(in srgb, var(--type-color) 24%, transparent),
+    color-mix(in srgb, var(--type-color) 10%, transparent)
+  );
+  border: 1px solid color-mix(in srgb, var(--type-color) 30%, transparent);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
 }
 
 .card-title-meta {
@@ -834,89 +880,79 @@ defineExpose({ openCreate })
   min-width: 0;
 }
 
-.card-name-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
 .card-name {
-  font-size: 15.5px;
+  font-size: 16px;
   font-weight: 700;
+  line-height: 1.3;
+  letter-spacing: -0.01em;
   color: var(--ink-primary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.card-type-chip {
-  padding: 1px 8px;
-  border-radius: 999px;
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--type-color);
-  background: color-mix(in srgb, var(--type-color) 14%, transparent);
-  flex-shrink: 0;
-}
-
 .card-sub-meta {
-  margin-top: 3px;
+  margin-top: 5px;
   display: flex;
   align-items: center;
   gap: 6px;
   font-size: 12px;
   color: var(--ink-muted);
+  min-width: 0;
+}
+
+.card-type-chip {
+  padding: 1px 7px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.45;
+  color: var(--type-color);
+  background: color-mix(in srgb, var(--type-color) 13%, transparent);
+  border: 1px solid color-mix(in srgb, var(--type-color) 22%, transparent);
+  flex-shrink: 0;
+}
+
+.card-sub-dot {
+  opacity: 0.45;
+}
+
+.card-sub-user {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .card-actions {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   flex-shrink: 0;
-}
-
-.card-scan-btn {
-  height: 30px;
-  padding: 0 11px;
-  border-radius: 999px;
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-nav-hover);
-  color: var(--ink-primary);
-  font-size: 12px;
-  font-weight: 500;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  cursor: pointer;
-}
-
-.card-scan-btn:hover:not(:disabled) {
-  border-color: var(--accent-border);
-  background: var(--accent-soft);
-  color: var(--accent);
 }
 
 .card-icon-btn {
   width: 30px;
   height: 30px;
-  border-radius: 999px;
-  border: none;
+  border-radius: 9px;
+  border: 1px solid transparent;
   background: transparent;
   color: var(--ink-muted);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  transition: background 0.15s ease, color 0.15s ease;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
 }
 
 .card-icon-btn:hover {
   background: var(--bg-nav-hover);
+  border-color: var(--border-subtle);
   color: var(--ink-primary);
 }
 
 .card-icon-btn.danger:hover {
-  background: rgba(239, 68, 68, 0.14);
+  background: rgba(239, 68, 68, 0.12);
+  border-color: rgba(239, 68, 68, 0.24);
   color: #ef4444;
 }
 
@@ -930,15 +966,17 @@ defineExpose({ openCreate })
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 8px 11px;
+  padding: 8px 12px;
   border-radius: 10px;
-  background: var(--bg-nav-hover);
+  background: color-mix(in srgb, var(--bg-nav-hover) 82%, transparent);
+  border: 1px solid color-mix(in srgb, var(--border-subtle) 75%, transparent);
   font-size: 12px;
   color: var(--ink-secondary);
 }
 
 .path-icon {
-  opacity: 0.65;
+  color: var(--type-color, var(--ink-muted));
+  opacity: 0.78;
   flex-shrink: 0;
 }
 
@@ -948,6 +986,8 @@ defineExpose({ openCreate })
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11.5px;
 }
 
 .scan-status {
@@ -959,35 +999,121 @@ defineExpose({ openCreate })
 }
 
 .card-foot {
-  padding-top: 10px;
-  border-top: 1px solid var(--border-subtle);
+  padding-top: 12px;
+  border-top: 1px solid color-mix(in srgb, var(--border-subtle) 80%, transparent);
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 10px;
 }
 
 .card-status-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
   font-size: 12px;
   color: var(--ink-muted);
 }
 
-.card-enter-btn {
+.status-indicator {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--status-offline);
+}
+
+.card-status-text.online .status-indicator {
+  background: #22c55e;
+  box-shadow: 0 0 6px rgba(34, 197, 94, 0.6);
+}
+
+.card-foot-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.card-clean-btn {
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: 12px;
+  font-weight: 500;
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 4px 10px;
-  border-radius: 999px;
-  border: none;
-  background: transparent;
+  cursor: pointer;
+  transition: border-color 0.16s ease, background 0.16s ease, color 0.16s ease;
+}
+
+.card-clean-btn:hover:not(:disabled) {
+  border-color: rgba(239, 68, 68, 0.28);
+  background: rgba(239, 68, 68, 0.1);
+  color: #f87171;
+}
+
+.card-clean-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.card-scan-btn {
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 9px;
+  border: 1px solid var(--border-subtle);
+  background: color-mix(in srgb, var(--bg-nav-hover) 90%, transparent);
+  color: var(--ink-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  transition: border-color 0.16s ease, background 0.16s ease, color 0.16s ease;
+}
+
+.card-scan-btn:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  background: var(--bg-nav-hover);
+  color: var(--ink-primary);
+}
+
+.card-scan-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.card-enter-btn {
+  height: 30px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 12px;
+  border-radius: 9px;
+  border: 1px solid color-mix(in srgb, var(--accent) 26%, transparent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
   color: var(--accent);
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 600;
   cursor: pointer;
-  transition: background 0.15s ease;
+  transition: background 0.16s ease, border-color 0.16s ease, transform 0.16s ease;
 }
 
 .card-enter-btn:hover {
-  background: var(--accent-soft);
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 42%, transparent);
+}
+
+.enter-arrow {
+  transition: transform 0.16s ease;
+}
+
+.card-enter-btn:hover .enter-arrow {
+  transform: translateX(2px);
 }
 
 .spin-icon {

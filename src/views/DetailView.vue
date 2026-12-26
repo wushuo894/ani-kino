@@ -31,8 +31,10 @@ import {
   SparklesOutline,
   Star,
   SyncOutline,
+  TrashOutline,
 } from '@vicons/ionicons5'
 import ContextMenu, { type ContextMenuItem } from '../components/ContextMenu.vue'
+import DeleteMetadataModal from '../components/DeleteMetadataModal.vue'
 import HorizontalShelf from '../components/HorizontalShelf.vue'
 import { App, type EpisodeItem, type MediaItem, type PlayDetail, type PlayerPreset, type RelatedMedia, type TMDBEpisodeGroup, type TMDBSearchResult } from '../mygo'
 import { applyMonetFromUrl } from '../composables/useMonetColor'
@@ -277,6 +279,31 @@ async function handleApplyEpisodeGroup() {
   }
 }
 
+// 清除单个本地作品磁盘元数据弹窗状态
+const showDeleteMetaModal = ref(false)
+const deletingLocalMeta = ref(false)
+
+async function handleConfirmDeleteLocalMeta(payload: { deleteNfo: boolean; deleteImages: boolean }) {
+  if (!item.value || deletingLocalMeta.value) return
+  deletingLocalMeta.value = true
+  try {
+    const msg = await App.deleteLocalItemMetadata(
+      props.sourceId,
+      props.itemId,
+      payload.deleteNfo,
+      payload.deleteImages,
+    )
+    showDeleteMetaModal.value = false
+    message.success(msg || '已清除本地元数据')
+    emit('favorite-changed')
+    await loadDetail({ preserveState: true })
+  } catch (err: any) {
+    message.error(err?.message || '清除本地元数据失败')
+  } finally {
+    deletingLocalMeta.value = false
+  }
+}
+
 // 单集卡片右键菜单状态
 const epMenuShow = ref(false)
 const epMenuX = ref(0)
@@ -515,6 +542,8 @@ function handleMoreActionSelect(key: string) {
     void openEpisodeGroupModal()
   } else if (key === 'toggle-lock') {
     void handleToggleMetadataLock()
+  } else if (key === 'delete-local-meta') {
+    showDeleteMetaModal.value = true
   } else if (key === 'tmdb') {
     openTMDBPage()
   } else if (key === 'bangumi') {
@@ -1171,6 +1200,15 @@ async function openExternal(playerUrl: string) {
                       <span class="more-menu-label">
                         {{ item.metadataLocked ? '解除元数据锁定' : '锁定元数据' }}
                       </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      class="more-menu-item is-danger"
+                      @click="handleMoreActionSelect('delete-local-meta')"
+                    >
+                      <NIcon :size="15" class="more-menu-icon"><TrashOutline /></NIcon>
+                      <span class="more-menu-label">清除本地元数据...</span>
                     </button>
                   </template>
 
@@ -1878,7 +1916,7 @@ async function openExternal(playerUrl: string) {
               :disabled="egApplying"
               @click="egSelectedId = ''"
             >
-              恢复默认
+              清空
             </button>
           </div>
 
@@ -1950,11 +1988,19 @@ async function openExternal(playerUrl: string) {
               :disabled="egApplying || egLoading"
               @click="handleApplyEpisodeGroup"
             >
-              {{ egApplying ? '正在应用...' : egSelectedId.trim() ? '应用该剧集组' : '恢复默认播出季' }}
+              {{ egApplying ? '正在应用...' : '确定' }}
             </button>
           </div>
         </div>
       </div>
+
+      <!-- 清除本地元数据确认弹窗 -->
+      <DeleteMetadataModal
+        v-model:show="showDeleteMetaModal"
+        :title="`清除本地元数据 · ${item?.title || ''}`"
+        :submitting="deletingLocalMeta"
+        @confirm="handleConfirmDeleteLocalMeta"
+      />
 
       <!-- 单集毛玻璃右键菜单 -->
       <ContextMenu
@@ -3217,6 +3263,15 @@ async function openExternal(playerUrl: string) {
   color: #a5b4fc;
   background: rgba(129, 140, 248, 0.22);
   border-color: rgba(129, 140, 248, 0.38);
+}
+
+.more-menu-item.is-danger {
+  color: #fca5a5;
+}
+
+.more-menu-item.is-danger:hover {
+  background: rgba(239, 68, 68, 0.14);
+  color: #fecaca;
 }
 
 .eg-custom-row {

@@ -629,6 +629,127 @@ func (a *App) ForceRescrapeLocalItem(sourceID, itemID string, opts model.ForceSc
 	return fmt.Sprintf("已完成「%s」的强制刮削", out.Item.Title), nil
 }
 
+// DeleteLocalItemMetadata 快速删除单个本地作品磁盘上的刮削元数据（.nfo 与/或本地刮削图片），绝不删除视频或字幕文件。
+func (a *App) DeleteLocalItemMetadata(sourceID, itemID string, deleteNFO, deleteImages bool) (string, error) {
+	if !deleteNFO && !deleteImages {
+		return "", errors.New("请至少勾选一项要删除的元数据")
+	}
+	src, err := a.store.GetSource(sourceID)
+	if err != nil || src == nil || src.Type != model.SourceLocal {
+		return "", errors.New("仅本地播放源支持删除本地元数据")
+	}
+	item, err := a.store.GetLocalItem(itemID)
+	if err != nil || item == nil {
+		return "", fmt.Errorf("未找到本地作品：%w", err)
+	}
+	eps, err := a.store.ListLocalEpisodes(itemID)
+	if err != nil {
+		return "", err
+	}
+	sharedDir := false
+	if all, listErr := a.store.ListLocalItems(item.SourceID); listErr == nil {
+		for _, other := range all {
+			if other.ID != item.ID && other.DirPath == item.DirPath {
+				sharedDir = true
+				break
+			}
+		}
+	}
+	fileStem, skipLocal := resolveLocalWritePrefix(sharedDir, *item, eps)
+	if skipLocal {
+		return "", errors.New("多部作品共用同一目录且无法区分文件名前缀，已中止删除以防误删")
+	}
+
+	res, err := scraper.DeleteLocalItemMetadata(*item, eps, fileStem, deleteNFO, deleteImages)
+	if err != nil {
+		return "", fmt.Errorf("删除本地元数据失败：%w", err)
+	}
+
+	// 同步清理库内已不存在的本地图片路径与 NFO 状态，便于界面即时刷新
+	changed := false
+	if deleteNFO && item.ScrapeStatus == "nfo" {
+		item.ScrapeStatus = ""
+		changed = true
+	}
+	if deleteImages {
+		if item.PosterPath != "" && !localFileExists(item.PosterPath) {
+			item.PosterPath = ""
+			changed = true
+		}
+		if item.BackdropPath != "" && !localFileExists(item.BackdropPath) {
+			item.BackdropPath = ""
+			changed = true
+		}
+		if item.LogoPath != "" && !localFileExists(item.LogoPath) {
+			item.LogoPath = ""
+			changed = true
+		}
+		if len(item.BackdropPaths) > 0 {
+			kept := make([]string, 0, len(item.BackdropPaths))
+			for _, p := range item.BackdropPaths {
+				if localFileExists(p) {
+					kept = append(kept, p)
+				}
+			}
+			if len(kept) != len(item.BackdropPaths) {
+				item.BackdropPaths = kept
+				changed = true
+			}
+		}
+		for i := range eps {
+			if eps[i].ThumbPath != "" && !localFileExists(eps[i].ThumbPath) {
+				eps[i].ThumbPath = ""
+				changed = true
+			}
+		}
+	}
+	if changed {
+		_ = a.store.UpsertLocalItemWithEpisodes(item.SourceID, *item, eps)
+	}
+	return formatDeleteMetadataSummary(res), nil
+}
+
+// DeleteLocalSourceMetadata 快速删除整个本地播放源所有根目录下的刮削元数据（.nfo 与/或本地刮削图片），绝不删除视频或字幕文件。
+func (a *App) DeleteLocalSourceMetadata(sourceID string, deleteNFO, deleteImages bool) (string, error) {
+	if !deleteNFO && !deleteImages {
+		return "", errors.New("请至少勾选一项要删除的元数据")
+	}
+	src, err := a.store.GetSource(sourceID)
+	if err != nil || src == nil || src.Type != model.SourceLocal {
+		return "", errors.New("仅本地播放源支持删除本地元数据")
+	}
+	if len(src.LocalPaths) == 0 {
+		return "", errors.New("该本地播放源未配置目录")
+	}
+	res, err := scraper.DeleteLocalDirMetadata(src.LocalPaths, deleteNFO, deleteImages)
+	if err != nil {
+		return "", fmt.Errorf("删除本地元数据失败：%w", err)
+	}
+	return formatDeleteMetadataSummary(res), nil
+}
+
+func formatDeleteMetadataSummary(res scraper.DeleteLocalMetadataResult) string {
+	if res.DeletedNFO == 0 && res.DeletedImages == 0 {
+		return "未找到可删除的本地元数据文件"
+	}
+	parts := make([]string, 0, 2)
+	if res.DeletedNFO > 0 {
+		parts = append(parts, fmt.Sprintf("%d 个 .nfo", res.DeletedNFO))
+	}
+	if res.DeletedImages > 0 {
+		parts = append(parts, fmt.Sprintf("%d 张本地图片", res.DeletedImages))
+	}
+	return "已删除 " + strings.Join(parts, "、")
+}
+
+func localFileExists(p string) bool {
+	if strings.TrimSpace(p) == "" {
+		return false
+	}
+	info, err := os.Stat(p)
+	return err == nil && !info.IsDir()
+}
+
 // resolveLocalWritePrefix 为平铺在同一目录下的多部电影生成独立视频文件名前缀（<视频名>.nfo / <视频名>-poster / <视频名>-fanart），
 // 避免互相覆盖；若无法提取唯一前缀则跳过写入目录级文件。
 func resolveLocalWritePrefix(sharedDir bool, item model.MediaItem, eps []model.EpisodeItem) (fileStem string, skip bool) {

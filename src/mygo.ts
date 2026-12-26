@@ -779,6 +779,10 @@ export const App = {
   consumePendingDeepLink: bind<[], DeepLinkAction | null>("App.ConsumePendingDeepLink", () => []),
   /** CopyText 写入系统剪贴板。 */
   copyText: bind<[string], void>("App.CopyText", (text: string) => [text]),
+  /** DeleteLocalItemMetadata 快速删除单个本地作品磁盘上的刮削元数据（.nfo 与/或本地刮削图片），绝不删除视频或字幕文件。 */
+  deleteLocalItemMetadata: bind<[string, string, boolean, boolean], string>("App.DeleteLocalItemMetadata", (sourceID: string, itemID: string, deleteNFO: boolean, deleteImages: boolean) => [sourceID, itemID, deleteNFO, deleteImages]),
+  /** DeleteLocalSourceMetadata 快速删除整个本地播放源所有根目录下的刮削元数据（.nfo 与/或本地刮削图片），绝不删除视频或字幕文件。 */
+  deleteLocalSourceMetadata: bind<[string, boolean, boolean], string>("App.DeleteLocalSourceMetadata", (sourceID: string, deleteNFO: boolean, deleteImages: boolean) => [sourceID, deleteNFO, deleteImages]),
   /** DeleteSource 删除播放源；若该源被设为默认首页则自动回退到全部播放源。 */
   deleteSource: bind<[string], void>("App.DeleteSource", (sourceID: string) => [sourceID]),
   /** DeleteWatchHistory 删除单条观看记录（远端源同步清除服务端记录与续播进度，本地源删除本地记录）。 */
