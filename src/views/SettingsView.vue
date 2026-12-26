@@ -34,6 +34,7 @@ import {
   MoonOutline,
   OpenOutline,
   PlayCircleOutline,
+  ReorderTwoOutline,
   SaveOutline,
   SparklesOutline,
   SunnyOutline,
@@ -46,6 +47,7 @@ import {
   type AppSettings,
   type DanmakuAPISource,
   type ImageCacheStats,
+  type MediaShelf,
   type MediaSource,
   type PlayerAssetGuide,
   type PlayerPreset,
@@ -53,6 +55,7 @@ import {
   type URLSchemeStatus,
 } from '../mygo'
 import { formatFileSize } from '../utils/externalPlayer'
+import SourceTypeIcon from '../components/SourceTypeIcon.vue'
 
 type SettingGroup = 'appearance' | 'engine' | 'playback' | 'danmaku' | 'scraper' | 'system' | 'about'
 
@@ -83,6 +86,9 @@ const DEFAULT_SETTINGS: AppSettings = {
   homeShowContinue: true,
   homeShowSchedule: true,
   homeShowMyMedia: true,
+  homeSectionOrder: ['continue', 'schedule', 'mymedia', 'shelves'],
+  homeShelfOrder: [],
+  homeHiddenShelves: [],
   heroAutoPlay: true,
   heroAutoPlaySec: 8,
   posterDensity: 'normal',
@@ -518,6 +524,258 @@ const defaultHomeSourceOptions = computed(() => [
   })),
 ])
 
+const DEFAULT_HOME_SECTIONS = [
+  { key: 'continue', title: '继续观看', desc: '最近未看完的续播横图卡片' },
+  { key: 'schedule', title: '追番时间表', desc: 'ANI-RSS 按周几分组的今日更新表' },
+  { key: 'mymedia', title: '我的媒体', desc: '各媒体库入口横向封面卡片' },
+  { key: 'shelves', title: '媒体库海报行', desc: '按每个媒体库分排展示的横向海报墙' },
+] as const
+
+type HomeSectionKey = (typeof DEFAULT_HOME_SECTIONS)[number]['key']
+
+const allHomeShelves = ref<MediaShelf[]>([])
+const loadingHomeShelves = ref(false)
+const showShelfSortModal = ref(false)
+const shelfFilterSourceId = ref('')
+const shelfSearchQuery = ref('')
+const dragSectionKey = ref<HomeSectionKey | null>(null)
+const dragOverSectionKey = ref<HomeSectionKey | null>(null)
+const dragOverSectionPos = ref<'before' | 'after'>('before')
+
+const dragShelfKey = ref<string | null>(null)
+const dragOverShelfKey = ref<string | null>(null)
+const dragOverShelfPos = ref<'before' | 'after'>('before')
+
+function shelfUniqueKey(sh: Pick<MediaShelf, 'sourceId' | 'id'>): string {
+  return `${sh.sourceId}:${sh.id}`
+}
+
+function sourceNameById(sourceId: string): string {
+  return props.sources.find((s) => s.id === sourceId)?.name || sourceId
+}
+
+function sourceTypeById(sourceId: string): string {
+  return props.sources.find((s) => s.id === sourceId)?.type || 'local'
+}
+
+const orderedHomeSections = computed(() => {
+  const raw = settings.value.homeSectionOrder || []
+  const seen = new Set<string>()
+  const out: (typeof DEFAULT_HOME_SECTIONS)[number][] = []
+  for (const k of raw) {
+    const found = DEFAULT_HOME_SECTIONS.find((s) => s.key === k)
+    if (found && !seen.has(found.key)) {
+      seen.add(found.key)
+      out.push(found)
+    }
+  }
+  for (const s of DEFAULT_HOME_SECTIONS) {
+    if (!seen.has(s.key)) out.push(s)
+  }
+  return out
+})
+
+function isHomeSectionEnabled(key: HomeSectionKey): boolean {
+  if (key === 'continue') return Boolean(settings.value.homeShowContinue)
+  if (key === 'schedule') return Boolean(settings.value.homeShowSchedule)
+  if (key === 'mymedia') return Boolean(settings.value.homeShowMyMedia)
+  return true
+}
+
+function toggleHomeSectionEnabled(key: HomeSectionKey, val: boolean) {
+  if (key === 'continue') settings.value.homeShowContinue = val
+  else if (key === 'schedule') settings.value.homeShowSchedule = val
+  else if (key === 'mymedia') settings.value.homeShowMyMedia = val
+}
+
+function moveHomeSection(fromIdx: number, toIdx: number) {
+  const keys = orderedHomeSections.value.map((s) => s.key)
+  if (toIdx < 0 || toIdx >= keys.length || fromIdx === toIdx) return
+  const [moved] = keys.splice(fromIdx, 1)
+  keys.splice(toIdx, 0, moved)
+  settings.value.homeSectionOrder = keys
+}
+
+function onSectionDragOver(e: DragEvent, targetKey: HomeSectionKey) {
+  if (!dragSectionKey.value || dragSectionKey.value === targetKey) {
+    dragOverSectionKey.value = null
+    return
+  }
+  const el = e.currentTarget as HTMLElement | null
+  if (el) {
+    const rect = el.getBoundingClientRect()
+    dragOverSectionPos.value = e.clientY < rect.top + rect.height / 2 ? 'before' : 'after'
+  }
+  dragOverSectionKey.value = targetKey
+}
+
+function onSectionDrop(targetKey: HomeSectionKey) {
+  const srcKey = dragSectionKey.value
+  const pos = dragOverSectionPos.value
+  dragSectionKey.value = null
+  dragOverSectionKey.value = null
+  if (!srcKey || srcKey === targetKey) return
+  const keys = orderedHomeSections.value.map((s) => s.key)
+  const fromIdx = keys.indexOf(srcKey)
+  if (fromIdx < 0) return
+  const [moved] = keys.splice(fromIdx, 1)
+  const targetIdx = keys.indexOf(targetKey)
+  if (targetIdx < 0) return
+  const insertIdx = pos === 'after' ? targetIdx + 1 : targetIdx
+  keys.splice(insertIdx, 0, moved)
+  settings.value.homeSectionOrder = keys
+}
+
+function onSectionDragEnd() {
+  dragSectionKey.value = null
+  dragOverSectionKey.value = null
+}
+
+function resetHomeSectionOrder() {
+  settings.value.homeSectionOrder = ['continue', 'schedule', 'mymedia', 'shelves']
+}
+
+const orderedHomeShelves = computed<MediaShelf[]>(() => {
+  const orderList = settings.value.homeShelfOrder || []
+  const orderIdx = new Map<string, number>()
+  orderList.forEach((k, idx) => orderIdx.set(k, idx))
+  return allHomeShelves.value
+    .map((sh, origIdx) => ({ sh, origIdx, key: shelfUniqueKey(sh) }))
+    .sort((a, b) => {
+      const ia = orderIdx.has(a.key) ? (orderIdx.get(a.key) as number) : Number.MAX_SAFE_INTEGER
+      const ib = orderIdx.has(b.key) ? (orderIdx.get(b.key) as number) : Number.MAX_SAFE_INTEGER
+      if (ia !== ib) return ia - ib
+      return a.origIdx - b.origIdx
+    })
+    .map((e) => e.sh)
+})
+
+const shelfSourceFilterOptions = computed(() => {
+  const counts = new Map<string, number>()
+  for (const sh of allHomeShelves.value) {
+    counts.set(sh.sourceId, (counts.get(sh.sourceId) || 0) + 1)
+  }
+  const opts: { label: string; value: string }[] = [
+    { label: `全部播放源（${allHomeShelves.value.length}）`, value: '' },
+  ]
+  for (const [sid, cnt] of counts.entries()) {
+    opts.push({ label: `${sourceNameById(sid)}（${cnt}）`, value: sid })
+  }
+  return opts
+})
+
+const filteredOrderedHomeShelves = computed<MediaShelf[]>(() => {
+  const sid = shelfFilterSourceId.value
+  const kw = shelfSearchQuery.value.trim().toLowerCase()
+  return orderedHomeShelves.value.filter((sh) => {
+    if (sid && sh.sourceId !== sid) return false
+    if (kw) {
+      const titleHit = (sh.title || '').toLowerCase().includes(kw)
+      const srcHit = sourceNameById(sh.sourceId).toLowerCase().includes(kw)
+      if (!titleHit && !srcHit) return false
+    }
+    return true
+  })
+})
+
+const homeShelvesSummary = computed(() => {
+  const total = allHomeShelves.value.length
+  if (loadingHomeShelves.value && total === 0) return '正在读取媒体库列表...'
+  if (total === 0) return '添加并连接播放源后，可在此自定义首页展示的媒体库与顺序'
+  const hiddenSet = new Set(settings.value.homeHiddenShelves || [])
+  const visibleCount = allHomeShelves.value.filter((sh) => !hiddenSet.has(shelfUniqueKey(sh))).length
+  return `共 ${total} 个媒体库，当前在首页展示 ${visibleCount} 个`
+})
+
+function openShelfSortModal() {
+  shelfFilterSourceId.value = ''
+  shelfSearchQuery.value = ''
+  showShelfSortModal.value = true
+  if (allHomeShelves.value.length === 0) {
+    void loadAllHomeShelves()
+  }
+}
+
+function setFilteredShelvesVisible(visible: boolean) {
+  const cur = new Set(settings.value.homeHiddenShelves || [])
+  for (const sh of filteredOrderedHomeShelves.value) {
+    const key = shelfUniqueKey(sh)
+    if (visible) cur.delete(key)
+    else cur.add(key)
+  }
+  settings.value.homeHiddenShelves = Array.from(cur)
+}
+
+function isShelfVisibleOnHome(sh: MediaShelf): boolean {
+  const key = shelfUniqueKey(sh)
+  return !(settings.value.homeHiddenShelves || []).includes(key)
+}
+
+function toggleShelfVisibleOnHome(sh: MediaShelf, visible: boolean) {
+  const key = shelfUniqueKey(sh)
+  const cur = new Set(settings.value.homeHiddenShelves || [])
+  if (visible) {
+    cur.delete(key)
+  } else {
+    cur.add(key)
+  }
+  settings.value.homeHiddenShelves = Array.from(cur)
+}
+
+function onShelfDragOver(e: DragEvent, targetSh: MediaShelf) {
+  const targetKey = shelfUniqueKey(targetSh)
+  if (!dragShelfKey.value || dragShelfKey.value === targetKey) {
+    dragOverShelfKey.value = null
+    return
+  }
+  const el = e.currentTarget as HTMLElement | null
+  if (el) {
+    const rect = el.getBoundingClientRect()
+    dragOverShelfPos.value = e.clientY < rect.top + rect.height / 2 ? 'before' : 'after'
+  }
+  dragOverShelfKey.value = targetKey
+}
+
+function onShelfDrop(targetSh: MediaShelf) {
+  const srcKey = dragShelfKey.value
+  const targetKey = shelfUniqueKey(targetSh)
+  const pos = dragOverShelfPos.value
+  dragShelfKey.value = null
+  dragOverShelfKey.value = null
+  if (!srcKey || srcKey === targetKey) return
+  const keys = orderedHomeShelves.value.map((sh) => shelfUniqueKey(sh))
+  const fromIdx = keys.indexOf(srcKey)
+  if (fromIdx < 0) return
+  const [moved] = keys.splice(fromIdx, 1)
+  const targetIdx = keys.indexOf(targetKey)
+  if (targetIdx < 0) return
+  const insertIdx = pos === 'after' ? targetIdx + 1 : targetIdx
+  keys.splice(insertIdx, 0, moved)
+  settings.value.homeShelfOrder = keys
+}
+
+function onShelfDragEnd() {
+  dragShelfKey.value = null
+  dragOverShelfKey.value = null
+}
+
+function resetHomeShelvesConfig() {
+  settings.value.homeShelfOrder = []
+  settings.value.homeHiddenShelves = []
+}
+
+async function loadAllHomeShelves() {
+  loadingHomeShelves.value = true
+  try {
+    const shelves = await App.listHomeShelves('')
+    allHomeShelves.value = shelves || []
+  } catch {
+    allHomeShelves.value = []
+  } finally {
+    loadingHomeShelves.value = false
+  }
+}
+
 async function loadAll() {
   const [cfgRes, stRes, csRes, verRes, schemeRes] = await Promise.allSettled([
     App.getSettings(),
@@ -532,12 +790,22 @@ async function loadAll() {
     if (merged.defaultHomeSourceId && !props.sources.some((s) => s.id === merged.defaultHomeSourceId)) {
       merged.defaultHomeSourceId = ''
     }
+    if (!Array.isArray(merged.homeSectionOrder) || merged.homeSectionOrder.length === 0) {
+      merged.homeSectionOrder = [...DEFAULT_SETTINGS.homeSectionOrder]
+    }
+    if (!Array.isArray(merged.homeShelfOrder)) {
+      merged.homeShelfOrder = []
+    }
+    if (!Array.isArray(merged.homeHiddenShelves)) {
+      merged.homeHiddenShelves = []
+    }
     settings.value = merged
     savedSnapshot.value = JSON.stringify(settings.value)
   } else if (cfgRes.status === 'rejected') {
     savedSnapshot.value = JSON.stringify(settings.value)
     message.error(cfgRes.reason?.message || '读取设置失败，已展示默认配置')
   }
+  void loadAllHomeShelves()
   if (stRes.status === 'fulfilled' && stRes.value) {
     status.value = stRes.value
     emit('status-updated', stRes.value)
@@ -1077,12 +1345,15 @@ onBeforeUnmount(() => {
             </div>
           </div>
 
-          <div class="sub-heading">首页模块与轮播</div>
+          <div class="sub-heading-row">
+            <div class="sub-heading">首页模块与排序</div>
+            <NButton size="tiny" quaternary @click="resetHomeSectionOrder">恢复默认顺序</NButton>
+          </div>
           <div class="group-box">
             <div class="setting-row">
               <div class="row-text">
                 <div class="row-title">显示 Hero 大图轮播</div>
-                <div class="row-sub">首页顶部全屏移轴剧照轮播区</div>
+                <div class="row-sub">首页顶部固定全屏移轴剧照轮播区</div>
               </div>
               <NSwitch v-model:value="settings.homeShowHero" />
             </div>
@@ -1106,28 +1377,53 @@ onBeforeUnmount(() => {
               </div>
             </template>
 
-            <div class="setting-row">
-              <div class="row-text">
-                <div class="row-title">显示「继续观看」</div>
-                <div class="row-sub">在首页顶部展示最近未看完的续播横图卡片</div>
+              <div
+                v-for="sec in orderedHomeSections"
+                :key="sec.key"
+                class="setting-row sortable-row"
+                :class="{
+                  dragging: dragSectionKey === sec.key,
+                  'drop-before': dragOverSectionKey === sec.key && dragOverSectionPos === 'before',
+                  'drop-after': dragOverSectionKey === sec.key && dragOverSectionPos === 'after',
+                }"
+                draggable="true"
+                @dragstart="dragSectionKey = sec.key"
+                @dragover.prevent="(e) => onSectionDragOver(e, sec.key)"
+                @drop.prevent="onSectionDrop(sec.key)"
+                @dragend="onSectionDragEnd"
+              >
+                <div class="sortable-left">
+                  <span class="drag-handle" title="拖拽调整顺序">
+                    <NIcon :size="15"><ReorderTwoOutline /></NIcon>
+                  </span>
+                  <div class="row-text">
+                    <div class="row-title">{{ sec.title }}</div>
+                    <div class="row-sub">{{ sec.desc }}</div>
+                  </div>
+                </div>
+                <div class="sortable-controls">
+                  <NSwitch
+                    v-if="sec.key !== 'shelves'"
+                    :value="isHomeSectionEnabled(sec.key)"
+                    @update:value="(v) => toggleHomeSectionEnabled(sec.key, v)"
+                  />
+                  <NButton
+                    v-else
+                    size="tiny"
+                    secondary
+                    @click="openShelfSortModal"
+                  >
+                    管理媒体库
+                  </NButton>
+                </div>
               </div>
-              <NSwitch v-model:value="settings.homeShowContinue" />
-            </div>
 
             <div class="setting-row">
               <div class="row-text">
-                <div class="row-title">显示「追番时间表」</div>
-                <div class="row-sub">已接入 ANI-RSS 播放源时展示按周几分组的今日更新表</div>
+                <div class="row-title">首页媒体库排序与展示</div>
+                <div class="row-sub">{{ homeShelvesSummary }}</div>
               </div>
-              <NSwitch v-model:value="settings.homeShowSchedule" />
-            </div>
-
-            <div class="setting-row">
-              <div class="row-text">
-                <div class="row-title">显示「我的媒体」</div>
-                <div class="row-sub">展示各媒体库入口横向封面卡片</div>
-              </div>
-              <NSwitch v-model:value="settings.homeShowMyMedia" />
+              <NButton size="small" secondary @click="openShelfSortModal">自定义</NButton>
             </div>
           </div>
 
@@ -2654,6 +2950,84 @@ onBeforeUnmount(() => {
         </div>
       </div>
     </NModal>
+    <!-- 首页媒体库排序与展示独立弹窗 -->
+    <NModal v-model:show="showShelfSortModal" :auto-focus="false" transform-origin="center">
+      <div class="shelf-sort-modal" role="dialog" aria-modal="true" aria-label="首页媒体库排序与展示">
+        <div class="shelf-modal-head">
+          <div>
+            <h3>首页媒体库排序与展示</h3>
+            <p>拖拽调整各媒体库在首页的展示顺序，关闭开关可将其从首页隐藏</p>
+          </div>
+          <NButton size="small" quaternary @click="resetHomeShelvesConfig">重置默认</NButton>
+        </div>
+
+        <div v-if="orderedHomeShelves.length > 0" class="shelf-modal-toolbar">
+          <NSelect
+            v-if="shelfSourceFilterOptions.length > 2"
+            v-model:value="shelfFilterSourceId"
+            size="small"
+            :options="shelfSourceFilterOptions"
+            style="width: 190px; flex-shrink: 0"
+          />
+          <NInput
+            v-model:value="shelfSearchQuery"
+            size="small"
+            clearable
+            placeholder="搜索媒体库或播放源名称..."
+            style="flex: 1"
+          />
+          <div class="shelf-batch-btns">
+            <NButton size="tiny" secondary @click="setFilteredShelvesVisible(true)">全显</NButton>
+            <NButton size="tiny" quaternary @click="setFilteredShelvesVisible(false)">全隐</NButton>
+          </div>
+        </div>
+
+        <div class="shelf-modal-list">
+          <div v-if="loadingHomeShelves && orderedHomeShelves.length === 0" class="shelf-modal-empty">
+            正在读取全部播放源的媒体库列表...
+          </div>
+          <div v-else-if="filteredOrderedHomeShelves.length === 0" class="shelf-modal-empty">
+            {{ orderedHomeShelves.length === 0 ? '暂无可配置的媒体库，请先添加并连接播放源' : '未匹配到符合条件的媒体库' }}
+          </div>
+          <div
+            v-for="sh in filteredOrderedHomeShelves"
+            :key="shelfUniqueKey(sh)"
+            class="shelf-modal-row"
+            :class="{
+              dragging: dragShelfKey === shelfUniqueKey(sh),
+              'is-hidden-item': !isShelfVisibleOnHome(sh),
+              'drop-before': dragOverShelfKey === shelfUniqueKey(sh) && dragOverShelfPos === 'before',
+              'drop-after': dragOverShelfKey === shelfUniqueKey(sh) && dragOverShelfPos === 'after',
+            }"
+            draggable="true"
+            @dragstart="dragShelfKey = shelfUniqueKey(sh)"
+            @dragover.prevent="(e) => onShelfDragOver(e, sh)"
+            @drop.prevent="onShelfDrop(sh)"
+            @dragend="onShelfDragEnd"
+          >
+            <div class="sortable-left">
+              <span class="drag-handle" title="拖拽调整媒体库顺序">
+                <NIcon :size="15"><ReorderTwoOutline /></NIcon>
+              </span>
+              <SourceTypeIcon :type="sourceTypeById(sh.sourceId)" :size="28" :radius="8" />
+              <div class="row-text">
+                <div class="row-title">{{ sh.title }}</div>
+                <div class="row-sub">{{ sourceNameById(sh.sourceId) }}</div>
+              </div>
+            </div>
+            <NSwitch
+              :value="isShelfVisibleOnHome(sh)"
+              @update:value="(v) => toggleShelfVisibleOnHome(sh, v)"
+            />
+          </div>
+        </div>
+
+        <div class="shelf-modal-foot">
+          <span class="shelf-modal-stat">{{ homeShelvesSummary }}</span>
+          <NButton type="primary" size="small" @click="showShelfSortModal = false">完成</NButton>
+        </div>
+      </div>
+    </NModal>
   </div>
 </template>
 
@@ -3815,5 +4189,222 @@ onBeforeUnmount(() => {
   padding: 12px 22px;
   border-top: 1px solid var(--border-subtle);
   background: var(--bg-surface);
+}
+
+.sub-heading-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 22px;
+  margin-bottom: 10px;
+}
+
+.sub-heading-row .sub-heading {
+  margin: 0;
+}
+
+.shelf-sort-modal {
+  width: min(560px, calc(100vw - 48px));
+  max-height: min(640px, calc(100vh - 80px));
+  display: flex;
+  flex-direction: column;
+  border-radius: 20px;
+  overflow: hidden;
+  background: var(--bg-surface-strong);
+  border: 1px solid var(--border-subtle);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.36);
+  backdrop-filter: blur(28px) saturate(160%);
+  -webkit-backdrop-filter: blur(28px) saturate(160%);
+}
+
+.shelf-modal-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 20px 22px 14px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.shelf-modal-head h3 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--ink-primary);
+}
+
+.shelf-modal-head p {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.shelf-modal-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 22px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.shelf-batch-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.shelf-modal-list {
+  flex: 1;
+  min-height: 180px;
+  overflow-y: auto;
+  padding: 8px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.shelf-modal-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 10px;
+  border-radius: 12px;
+  transition: background 0.15s ease, opacity 0.15s ease;
+}
+
+.shelf-modal-row:hover {
+  background: var(--bg-nav-hover);
+}
+
+.shelf-modal-row.dragging {
+  opacity: 0.42;
+  background: var(--accent-soft);
+  outline: 1.5px dashed var(--accent-border);
+  outline-offset: -2px;
+}
+
+.shelf-modal-row.is-hidden-item .sortable-left {
+  opacity: 0.5;
+}
+
+.shelf-modal-empty {
+  padding: 40px 16px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--ink-muted);
+}
+
+.shelf-modal-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 22px;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+}
+
+.shelf-modal-stat {
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.sortable-row {
+  position: relative;
+  transition: background 0.15s ease, opacity 0.15s ease, transform 0.15s ease;
+}
+
+.sortable-row.dragging {
+  opacity: 0.42;
+  background: var(--accent-soft);
+  outline: 1.5px dashed var(--accent-border);
+  outline-offset: -2px;
+  border-radius: 10px;
+}
+
+.sortable-row.drop-before::before,
+.sortable-row.drop-after::after,
+.shelf-modal-row.drop-before::before,
+.shelf-modal-row.drop-after::after {
+  content: '';
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  height: 2.5px;
+  border-radius: 999px;
+  background: var(--accent);
+  box-shadow: 0 0 10px var(--accent-border);
+  pointer-events: none;
+  z-index: 3;
+}
+
+.sortable-row.drop-before::before,
+.shelf-modal-row.drop-before::before {
+  top: -1px;
+}
+
+.sortable-row.drop-after::after,
+.shelf-modal-row.drop-after::after {
+  bottom: -1px;
+}
+
+.sortable-row.drop-before,
+.sortable-row.drop-after,
+.shelf-modal-row.drop-before,
+.shelf-modal-row.drop-after {
+  background: var(--bg-nav-hover);
+}
+
+.sortable-row.is-hidden-item .sortable-left {
+  opacity: 0.52;
+}
+
+.sortable-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+
+.drag-handle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  color: var(--ink-muted);
+  cursor: grab;
+  flex-shrink: 0;
+  transition: color 0.15s ease, background 0.15s ease;
+}
+
+.drag-handle:hover {
+  color: var(--ink-primary);
+  background: var(--bg-nav-hover);
+}
+
+.drag-handle:active {
+  cursor: grabbing;
+}
+
+.sortable-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.sort-fixed-tag {
+  font-size: 11.5px;
+  color: var(--ink-muted);
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--bg-nav-hover);
+  min-width: 44px;
+  text-align: center;
 }
 </style>

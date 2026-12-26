@@ -264,7 +264,10 @@ type AppSettings struct {
 	HomeShowHero         bool    `json:"homeShowHero"`         // 首页显示 Hero 大图轮播
 	HomeShowContinue     bool    `json:"homeShowContinue"`     // 首页显示「继续观看」
 	HomeShowSchedule     bool    `json:"homeShowSchedule"`     // 首页显示「追番时间表」
-	HomeShowMyMedia      bool    `json:"homeShowMyMedia"`      // 首页显示「我的媒体」
+	HomeShowMyMedia      bool     `json:"homeShowMyMedia"`      // 首页显示「我的媒体」
+	HomeSectionOrder     []string `json:"homeSectionOrder"`     // 首页模块排序（continue | schedule | mymedia | shelves）
+	HomeShelfOrder       []string `json:"homeShelfOrder"`       // 首页媒体库自定义排序（key 为 sourceId:shelfId）
+	HomeHiddenShelves    []string `json:"homeHiddenShelves"`    // 首页隐藏的媒体库 key 列表（sourceId:shelfId）
 	HeroAutoPlay         bool    `json:"heroAutoPlay"`         // Hero 自动轮播
 	HeroAutoPlaySec      int     `json:"heroAutoPlaySec"`      // Hero 轮播间隔秒数
 	PosterDensity        string  `json:"posterDensity"`        // compact | normal | large
@@ -368,6 +371,9 @@ func DefaultSettings() AppSettings {
 		HomeShowContinue:     true,
 		HomeShowSchedule:     true,
 		HomeShowMyMedia:      true,
+		HomeSectionOrder:     []string{"continue", "schedule", "mymedia", "shelves"},
+		HomeShelfOrder:       []string{},
+		HomeHiddenShelves:    []string{},
 		HeroAutoPlay:         true,
 		HeroAutoPlaySec:      8,
 		PosterDensity:        "normal",

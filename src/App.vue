@@ -42,6 +42,9 @@ export interface UIPreferences {
   homeShowContinue: boolean
   homeShowSchedule: boolean
   homeShowMyMedia: boolean
+  homeSectionOrder: string[]
+  homeShelfOrder: string[]
+  homeHiddenShelves: string[]
   heroAutoPlay: boolean
   heroAutoPlaySec: number
   posterDensity: 'compact' | 'normal' | 'large'
@@ -57,6 +60,9 @@ const uiPrefs = ref<UIPreferences>({
   homeShowContinue: true,
   homeShowSchedule: true,
   homeShowMyMedia: true,
+  homeSectionOrder: ['continue', 'schedule', 'mymedia', 'shelves'],
+  homeShelfOrder: [],
+  homeHiddenShelves: [],
   heroAutoPlay: true,
   heroAutoPlaySec: 8,
   posterDensity: 'normal',
@@ -75,6 +81,12 @@ function syncUIPrefsFromSettings(cfg: AppSettings | null | undefined) {
     homeShowContinue: cfg.homeShowContinue ?? true,
     homeShowSchedule: cfg.homeShowSchedule ?? true,
     homeShowMyMedia: cfg.homeShowMyMedia ?? true,
+    homeSectionOrder:
+      Array.isArray(cfg.homeSectionOrder) && cfg.homeSectionOrder.length > 0
+        ? [...cfg.homeSectionOrder]
+        : ['continue', 'schedule', 'mymedia', 'shelves'],
+    homeShelfOrder: Array.isArray(cfg.homeShelfOrder) ? [...cfg.homeShelfOrder] : [],
+    homeHiddenShelves: Array.isArray(cfg.homeHiddenShelves) ? [...cfg.homeHiddenShelves] : [],
     heroAutoPlay: cfg.heroAutoPlay ?? true,
     heroAutoPlaySec: cfg.heroAutoPlaySec > 0 ? cfg.heroAutoPlaySec : 8,
     posterDensity: (cfg.posterDensity as UIPreferences['posterDensity']) || 'normal',

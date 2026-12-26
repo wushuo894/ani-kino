@@ -604,6 +604,12 @@ const prefs = computed<UIPreferences>(() => ({
   homeShowContinue: props.uiPrefs?.homeShowContinue ?? true,
   homeShowSchedule: props.uiPrefs?.homeShowSchedule ?? true,
   homeShowMyMedia: props.uiPrefs?.homeShowMyMedia ?? true,
+  homeSectionOrder:
+    Array.isArray(props.uiPrefs?.homeSectionOrder) && props.uiPrefs.homeSectionOrder.length > 0
+      ? props.uiPrefs.homeSectionOrder
+      : ['continue', 'schedule', 'mymedia', 'shelves'],
+  homeShelfOrder: Array.isArray(props.uiPrefs?.homeShelfOrder) ? props.uiPrefs.homeShelfOrder : [],
+  homeHiddenShelves: Array.isArray(props.uiPrefs?.homeHiddenShelves) ? props.uiPrefs.homeHiddenShelves : [],
   heroAutoPlay: props.uiPrefs?.heroAutoPlay ?? true,
   heroAutoPlaySec: props.uiPrefs?.heroAutoPlaySec ?? 8,
   posterDensity: props.uiPrefs?.posterDensity ?? 'normal',
@@ -1076,6 +1082,28 @@ onBeforeUnmount(() => {
   }
 })
 
+const DEFAULT_HOME_SECTION_ORDER = ['continue', 'schedule', 'mymedia', 'shelves'] as const
+type HomeSectionKey = (typeof DEFAULT_HOME_SECTION_ORDER)[number]
+
+// 按用户自定义排序与显隐配置过滤首页展示的媒体库（同时作用于「我的媒体」与下方海报行）
+const visibleShelves = computed<MediaShelf[]>(() => {
+  const hiddenSet = new Set(prefs.value.homeHiddenShelves || [])
+  const orderList = prefs.value.homeShelfOrder || []
+  const orderIdx = new Map<string, number>()
+  orderList.forEach((k, idx) => orderIdx.set(k, idx))
+
+  return props.shelves
+    .map((sh, origIdx) => ({ sh, origIdx, key: shelfKey(sh) }))
+    .filter((entry) => !hiddenSet.has(entry.key))
+    .sort((a, b) => {
+      const ia = orderIdx.has(a.key) ? (orderIdx.get(a.key) as number) : Number.MAX_SAFE_INTEGER
+      const ib = orderIdx.has(b.key) ? (orderIdx.get(b.key) as number) : Number.MAX_SAFE_INTEGER
+      if (ia !== ib) return ia - ib
+      return a.origIdx - b.origIdx
+    })
+    .map((entry) => entry.sh)
+})
+
 const showHeroBlock = computed(
   () => props.mode === 'home' && prefs.value.homeShowHero && Boolean(currentHero.value) && !props.keyword && !props.actorFilter,
 )
@@ -1086,8 +1114,52 @@ const showScheduleBlock = computed(
   () => props.mode === 'home' && prefs.value.homeShowSchedule && props.schedule.length > 0 && !props.keyword && !props.actorFilter,
 )
 const showMyMediaBlock = computed(
-  () => props.mode === 'home' && prefs.value.homeShowMyMedia && props.shelves.length > 0 && !props.keyword && !props.actorFilter,
+  () => props.mode === 'home' && prefs.value.homeShowMyMedia && visibleShelves.value.length > 0 && !props.keyword && !props.actorFilter,
 )
+const showShelvesBlock = computed(
+  () => props.mode === 'home' && visibleShelves.value.length > 0 && !props.keyword && !props.actorFilter,
+)
+
+const normalizedHomeSectionOrder = computed<HomeSectionKey[]>(() => {
+  const seen = new Set<HomeSectionKey>()
+  const out: HomeSectionKey[] = []
+  for (const raw of prefs.value.homeSectionOrder || []) {
+    if ((DEFAULT_HOME_SECTION_ORDER as readonly string[]).includes(raw) && !seen.has(raw as HomeSectionKey)) {
+      seen.add(raw as HomeSectionKey)
+      out.push(raw as HomeSectionKey)
+    }
+  }
+  for (const def of DEFAULT_HOME_SECTION_ORDER) {
+    if (!seen.has(def)) out.push(def)
+  }
+  return out
+})
+
+const homeSectionOrderMap = computed<Record<HomeSectionKey, number>>(() => {
+  const m = { continue: 0, schedule: 1, mymedia: 2, shelves: 3 }
+  normalizedHomeSectionOrder.value.forEach((k, idx) => {
+    m[k] = idx
+  })
+  return m
+})
+
+const firstVisibleHomeSection = computed<HomeSectionKey | null>(() => {
+  const visibility: Record<HomeSectionKey, boolean> = {
+    continue: showContinueBlock.value,
+    schedule: showScheduleBlock.value,
+    mymedia: showMyMediaBlock.value,
+    shelves: showShelvesBlock.value,
+  }
+  for (const key of normalizedHomeSectionOrder.value) {
+    if (visibility[key]) return key
+  }
+  return null
+})
+
+function homeSectionTopClass(key: HomeSectionKey) {
+  if (firstVisibleHomeSection.value !== key) return undefined
+  return showHeroBlock.value ? 'continue-first-shelf' : 'home-no-hero-top'
+}
 
 // ---- 今日更新 / 追番时间表 ----
 const selectedScheduleWeekday = ref<number | null>(null)
@@ -1296,11 +1368,17 @@ function formatRelativeUpdate(ts: number): string {
         </div>
       </section>
 
-      <!-- 首屏第一行：紧贴 Hero 下方的「继续观看」一列 16:9 横图卡片 -->
+      <!-- 首页可自由排序的模块流容器（继续观看 / 追番时间表 / 我的媒体 / 媒体库海报行） -->
+      <div
+        v-if="showContinueBlock || showScheduleBlock || showMyMediaBlock || showShelvesBlock"
+        class="home-sections-flow"
+      >
+      <!-- 首页模块：「继续观看」一列 16:9 横图卡片 -->
       <section
         v-if="showContinueBlock"
         class="shelf-section"
-        :class="showHeroBlock ? 'continue-first-shelf' : 'home-no-hero-top'"
+        :class="homeSectionTopClass('continue')"
+        :style="{ order: homeSectionOrderMap.continue }"
       >
         <div class="section-head">
           <h3>继续观看</h3>
@@ -1347,10 +1425,8 @@ function formatRelativeUpdate(ts: number): string {
       <section
         v-if="showScheduleBlock"
         class="shelf-section schedule-section"
-        :class="{
-          'continue-first-shelf': showHeroBlock && !showContinueBlock,
-          'home-no-hero-top': !showHeroBlock && !showContinueBlock,
-        }"
+        :class="homeSectionTopClass('schedule')"
+        :style="{ order: homeSectionOrderMap.schedule }"
       >
         <div class="schedule-head">
           <div class="schedule-title-wrap">
@@ -1436,21 +1512,19 @@ function formatRelativeUpdate(ts: number): string {
         </div>
       </section>
 
-      <!-- 首页第二行：「我的媒体」真实媒体库横向封面卡片 -->
+      <!-- 首页模块：「我的媒体」真实媒体库横向封面卡片 -->
       <section
         v-if="showMyMediaBlock"
         class="shelf-section"
-        :class="{
-          'continue-first-shelf': showHeroBlock && !showContinueBlock && !showScheduleBlock,
-          'home-no-hero-top': !showHeroBlock && !showContinueBlock && !showScheduleBlock,
-        }"
+        :class="homeSectionTopClass('mymedia')"
+        :style="{ order: homeSectionOrderMap.mymedia }"
       >
         <div class="section-head">
           <h3>我的媒体</h3>
         </div>
-        <HorizontalShelf :item-count="shelves.length">
+        <HorizontalShelf :item-count="visibleShelves.length">
           <article
-            v-for="sh in shelves"
+            v-for="sh in visibleShelves"
             :key="sh.id"
             class="view-cover-card"
             @click="emit('open-shelf', sh)"
@@ -1483,15 +1557,16 @@ function formatRelativeUpdate(ts: number): string {
       </section>
 
       <!-- 首页下方：按每个媒体库分排的 Full-Bleed 横向竖版海报行（电影 > / 番剧 > / 动画电影 >） -->
-      <template v-if="mode === 'home' && shelves.length > 0 && !keyword && !actorFilter">
+      <div
+        v-if="showShelvesBlock"
+        class="home-shelves-group"
+        :style="{ order: homeSectionOrderMap.shelves }"
+      >
         <section
-          v-for="(sh, shIdx) in shelves"
+          v-for="(sh, shIdx) in visibleShelves"
           :key="'row-' + sh.id"
           class="shelf-section poster-shelf-section"
-          :class="{
-            'continue-first-shelf': shIdx === 0 && showHeroBlock && !showContinueBlock && !showScheduleBlock && !showMyMediaBlock,
-            'home-no-hero-top': shIdx === 0 && !showHeroBlock && !showContinueBlock && !showScheduleBlock && !showMyMediaBlock,
-          }"
+          :class="shIdx === 0 ? homeSectionTopClass('shelves') : undefined"
         >
           <div
             class="section-head clickable"
@@ -1553,7 +1628,8 @@ function formatRelativeUpdate(ts: number): string {
             </article>
           </HorizontalShelf>
         </section>
-      </template>
+      </div>
+      </div>
 
       <!-- 二级媒体库次级工具栏（左排序胶囊 + 右密度/筛选/随机/总数，完全对齐参考图） -->
       <section v-if="mode === 'library'" class="lib-toolbar">
@@ -2486,6 +2562,16 @@ function formatRelativeUpdate(ts: number): string {
 
 .hero-stage.is-light .hero-dot.active {
   background: rgba(15, 23, 42, 0.78);
+}
+
+.home-sections-flow {
+  display: flex;
+  flex-direction: column;
+}
+
+.home-shelves-group {
+  display: flex;
+  flex-direction: column;
 }
 
 .shelf-section,

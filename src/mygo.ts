@@ -32,6 +32,12 @@ export interface AppSettings {
   homeShowSchedule: boolean;
   /** 首页显示「我的媒体」 */
   homeShowMyMedia: boolean;
+  /** 首页模块排序（continue | schedule | mymedia | shelves） */
+  homeSectionOrder: string[];
+  /** 首页媒体库自定义排序（key 为 sourceId:shelfId） */
+  homeShelfOrder: string[];
+  /** 首页隐藏的媒体库 key 列表（sourceId:shelfId） */
+  homeHiddenShelves: string[];
   /** Hero 自动轮播 */
   heroAutoPlay: boolean;
   /** Hero 轮播间隔秒数 */
