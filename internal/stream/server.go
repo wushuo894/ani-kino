@@ -34,7 +34,8 @@ import (
 const (
 	defaultTMDBImageBase = "https://image.tmdb.org/t/p"
 	defaultMaxCacheMB    = 2048
-	cacheEvictLowRatio   = 0.85            // 超限时一次清理至上限的 85%，避免边界频繁扫描
+	preferredListenAddr  = "127.0.0.1:47621" // 优先固定高位回环端口，使 WebView HTTP 磁盘缓存跨重启持续命中
+	cacheEvictLowRatio   = 0.85              // 超限时一次清理至上限的 85%，避免边界频繁扫描
 	cachePruneWriteStep  = 16 << 20        // 每累计写入 16 MB 触发一次后台上限检查
 	cachePruneMinElapsed = 5 * time.Minute // 或距上次检查满 5 分钟且有新写入时触发
 	cacheTouchInterval   = 1 * time.Hour   // 命中缓存时按 1 小时节流刷新 ModTime 维持近似 LRU
@@ -65,11 +66,22 @@ type Server struct {
 	remoteVer     uint64
 	remoteClients map[string]*cachedRemoteClient
 
+	imgFlightMu sync.Mutex
+	imgFlights  map[string]*imageFlightCall
+
 	maxCacheBytes  atomic.Int64 // 0 表示不限制
 	writtenSince   atomic.Int64
 	lastPruneUnix  atomic.Int64
 	pruningRunning atomic.Bool
 	lastImgErrUnix atomic.Int64
+}
+
+type imageFlightCall struct {
+	done        chan struct{}
+	data        []byte
+	contentType string
+	status      int
+	err         error
 }
 
 type cachedRemoteClient struct {
@@ -80,11 +92,14 @@ type cachedRemoteClient struct {
 	nfs      *mediafs.NFSFS
 }
 
-// Start 启动本地回环流媒体与图片缓存 HTTP 服务。
+// Start 启动本地回环流媒体与图片缓存 HTTP 服务（优先复用固定回环端口，被占用时回退随机端口）。
 func Start(st *store.Store, cacheDir string) (*Server, error) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ln, err := net.Listen("tcp", preferredListenAddr)
 	if err != nil {
-		return nil, err
+		ln, err = net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			return nil, err
+		}
 	}
 	_ = os.MkdirAll(cacheDir, 0o700)
 	s := &Server{
@@ -521,17 +536,64 @@ func (s *Server) handleRemoteImage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	data, ct, status, fetchErr := s.fetchRemoteImageSingleflight(r.Context(), cachePath, srcID, targetURL)
+	if fetchErr != nil || len(data) == 0 {
+		if status >= 400 {
+			http.Error(w, "fetch remote image failed", http.StatusBadGateway)
+		} else {
+			http.Error(w, "empty image", http.StatusBadGateway)
+		}
+		return
+	}
+	if ct != "" {
+		w.Header().Set("Content-Type", ct)
+	}
+	w.Header().Set("Cache-Control", "public, max-age=86400")
+	_, _ = w.Write(data)
+}
+
+// fetchRemoteImageSingleflight 对同一远端图片的并发回源请求做合并去重，避免首页多处引用同一张图时重复向远端下载与写盘。
+func (s *Server) fetchRemoteImageSingleflight(ctx context.Context, cachePath, srcID, targetURL string) ([]byte, string, int, error) {
+	s.imgFlightMu.Lock()
+	if s.imgFlights == nil {
+		s.imgFlights = make(map[string]*imageFlightCall)
+	}
+	if call, ok := s.imgFlights[cachePath]; ok {
+		s.imgFlightMu.Unlock()
+		select {
+		case <-call.done:
+			return call.data, call.contentType, call.status, call.err
+		case <-ctx.Done():
+			return nil, "", http.StatusGatewayTimeout, ctx.Err()
+		}
+	}
+	call := &imageFlightCall{done: make(chan struct{})}
+	s.imgFlights[cachePath] = call
+	s.imgFlightMu.Unlock()
+
+	defer func() {
+		s.imgFlightMu.Lock()
+		delete(s.imgFlights, cachePath)
+		s.imgFlightMu.Unlock()
+		close(call.done)
+	}()
+
+	// 使用独立超时上下文执行上游拉取，避免首个请求被客户端取消后连带中断其他等待中的同图请求
+	fetchCtx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+
 	var src model.MediaSource
-	if srcID != "" {
+	if srcID != "" && s.store != nil {
 		if loaded, err := s.store.GetSource(srcID); err == nil && loaded != nil {
 			src = *loaded
 		}
 	}
 	httpClient := emby.BuildHTTPClient(src)
-	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, targetURL, nil)
+	req, err := http.NewRequestWithContext(fetchCtx, http.MethodGet, targetURL, nil)
 	if err != nil {
-		http.Error(w, "bad url", http.StatusBadRequest)
-		return
+		call.status = http.StatusBadRequest
+		call.err = err
+		return nil, "", call.status, err
 	}
 	req.Header.Set("User-Agent", model.UserAgent())
 	if src.Type == model.SourceAniRSS {
@@ -541,23 +603,34 @@ func (s *Server) handleRemoteImage(w http.ResponseWriter, r *http.Request) {
 	}
 	resp, err := httpClient.Do(req)
 	if err != nil || resp.StatusCode >= 400 {
-		status := 0
+		status := http.StatusBadGateway
 		if resp != nil {
 			status = resp.StatusCode
 			_ = resp.Body.Close()
 		}
 		s.logRemoteImageError(targetURL, status, err)
-		http.Error(w, "fetch remote image failed", http.StatusBadGateway)
-		return
+		call.status = status
+		if err != nil {
+			call.err = err
+		} else {
+			call.err = fmt.Errorf("HTTP %d", status)
+		}
+		return nil, "", call.status, call.err
 	}
 	defer resp.Body.Close()
 
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 15<<20))
 	if err != nil || len(data) == 0 {
 		s.logRemoteImageError(targetURL, resp.StatusCode, err)
-		http.Error(w, "empty image", http.StatusBadGateway)
-		return
+		call.status = resp.StatusCode
+		if err != nil {
+			call.err = err
+		} else {
+			call.err = errors.New("empty image")
+		}
+		return nil, "", call.status, call.err
 	}
+
 	tmp := fmt.Sprintf("%s.%d.tmp", cachePath, time.Now().UnixNano())
 	if os.WriteFile(tmp, data, 0o600) == nil {
 		if os.Rename(tmp, cachePath) == nil {
@@ -566,11 +639,10 @@ func (s *Server) handleRemoteImage(w http.ResponseWriter, r *http.Request) {
 			_ = os.Remove(tmp)
 		}
 	}
-	if ct := resp.Header.Get("Content-Type"); ct != "" {
-		w.Header().Set("Content-Type", ct)
-	}
-	w.Header().Set("Cache-Control", "public, max-age=86400")
-	_, _ = w.Write(data)
+	call.data = data
+	call.contentType = resp.Header.Get("Content-Type")
+	call.status = http.StatusOK
+	return call.data, call.contentType, call.status, nil
 }
 
 func (s *Server) handleVideo(w http.ResponseWriter, r *http.Request) {

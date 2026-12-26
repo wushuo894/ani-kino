@@ -1439,6 +1439,7 @@ function homeSectionTopClass(key: HomeSectionKey) {
                 :src="cw.item.backdropUrl || cw.item.posterUrl"
                 :alt="cw.item.title"
                 loading="lazy"
+                decoding="async"
               />
               <span v-if="cw.completed" class="cw-done-badge" title="已看完">
                 <NIcon :size="11"><CheckmarkOutline /></NIcon>

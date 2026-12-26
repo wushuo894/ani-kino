@@ -50,6 +50,7 @@ const emit = defineEmits<{
         :src="item.posterUrl || item.backdropUrl"
         :alt="item.title"
         loading="lazy"
+        decoding="async"
       />
       <div v-else class="poster-fallback">{{ item.title.slice(0, 2) }}</div>
 

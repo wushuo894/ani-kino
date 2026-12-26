@@ -123,6 +123,7 @@ function formatRelativeUpdate(ts: number): string {
             :src="entry.item.posterUrl || entry.item.backdropUrl"
             :alt="entry.item.title"
             loading="lazy"
+            decoding="async"
           />
           <div v-else class="poster-fallback">{{ entry.item.title.slice(0, 2) }}</div>
           <button

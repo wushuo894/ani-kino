@@ -1,20 +1,25 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useEventListener, watchDebounced } from '@vueuse/core'
 import { createDiscreteApi, dateZhCN, NConfigProvider, NDialogProvider, NMessageProvider, zhCN, type GlobalThemeOverrides } from 'naive-ui'
 import { isMyGo, runtime } from 'mygo-runtime'
 import TopNavBar, { type NavTab, type ShelfSubTab } from './components/layout/TopNavBar.vue'
-import UpdateModal from './components/layout/UpdateModal.vue'
-import DonateModal from './components/layout/DonateModal.vue'
-import DetailView from './views/DetailView.vue'
-import HistoryView from './views/HistoryView.vue'
 import HomeView from './views/HomeView.vue'
-import PlayerView from './views/PlayerView.vue'
-import SettingsView from './views/SettingsView.vue'
-import SourcesView from './views/SourcesView.vue'
+import type DetailViewType from './views/DetailView.vue'
+import type SettingsViewType from './views/SettingsView.vue'
+import type SourcesViewType from './views/SourcesView.vue'
+
+// 非首屏视图与弹窗按需异步加载，减小首屏主包体积并加快冷启动解析速度
+const UpdateModal = defineAsyncComponent(() => import('./components/layout/UpdateModal.vue'))
+const DonateModal = defineAsyncComponent(() => import('./components/layout/DonateModal.vue'))
+const DetailView = defineAsyncComponent(() => import('./views/DetailView.vue'))
+const HistoryView = defineAsyncComponent(() => import('./views/HistoryView.vue'))
+const PlayerView = defineAsyncComponent(() => import('./views/PlayerView.vue'))
+const SettingsView = defineAsyncComponent(() => import('./views/SettingsView.vue'))
+const SourcesView = defineAsyncComponent(() => import('./views/SourcesView.vue'))
 import { useTheme, type ThemeMode } from './composables/useTheme'
 import { useAccent, applyAccentCssVars } from './composables/useAccent'
-import { useMonetColor } from './composables/useMonetColor'
+import { useMonetColor, setMonetEnabled } from './composables/useMonetColor'
 import {
   App as Backend,
   events,
@@ -77,6 +82,7 @@ const uiPrefs = ref<UIPreferences>({
 function syncUIPrefsFromSettings(cfg: AppSettings | null | undefined) {
   if (!cfg) return
   setAccentColor(cfg.accentColor || 'indigo', isDark.value)
+  setMonetEnabled(cfg.enableMonetBg ?? true)
   uiPrefs.value = {
     enableMonetBg: cfg.enableMonetBg ?? true,
     homeShowHero: cfg.homeShowHero ?? true,
@@ -247,7 +253,43 @@ const streamBaseURL = ref('')
 const presets = ref<PlayerPreset[]>([])
 
 const HOME_CACHE_PREFIX = 'anikino:home-cache:v1:'
+const LAST_BOOT_KEY = 'anikino:last-boot:v1'
 const LOOPBACK_ORIGIN_RE = /^http:\/\/127\.0\.0\.1:\d+/
+
+interface LastBootHints {
+  streamBaseURL: string
+  sourceId: string
+  startTab: NavTab
+}
+
+function readLastBootHints(): LastBootHints | null {
+  try {
+    const raw = localStorage.getItem(LAST_BOOT_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as Partial<LastBootHints>
+    return {
+      streamBaseURL: typeof parsed.streamBaseURL === 'string' ? parsed.streamBaseURL : '',
+      sourceId: typeof parsed.sourceId === 'string' ? parsed.sourceId : '',
+      startTab:
+        parsed.startTab === 'home' ||
+        parsed.startTab === 'library' ||
+        parsed.startTab === 'history' ||
+        parsed.startTab === 'favorites'
+          ? parsed.startTab
+          : 'home',
+    }
+  } catch {
+    return null
+  }
+}
+
+function writeLastBootHints(hints: LastBootHints) {
+  try {
+    localStorage.setItem(LAST_BOOT_KEY, JSON.stringify(hints))
+  } catch {
+    // 忽略存储异常
+  }
+}
 
 interface HomeCacheSnapshot {
   items: MediaItem[]
@@ -352,6 +394,19 @@ function applyHomeCache(sourceId: string): boolean {
   animeSchedule.value = cached.animeSchedule || []
   return true
 }
+
+// 挂载前同步利用上次启动记录的固定流端口与默认源恢复首页快照，消灭窗口弹出瞬间的骨架屏闪烁
+const initialBootHints = readLastBootHints()
+if (initialBootHints) {
+  if (initialBootHints.streamBaseURL) {
+    streamBaseURL.value = initialBootHints.streamBaseURL
+  }
+  activeTab.value = initialBootHints.startTab
+  activeSourceId.value = initialBootHints.sourceId
+  if (applyHomeCache(initialBootHints.sourceId)) {
+    loadingItems.value = false
+  }
+}
 const playerStatus = ref<PlayerRuntimeStatus | null>(null)
 const defaultPresetId = ref('anime4k')
 const showUpdateModal = ref(false)
@@ -370,9 +425,9 @@ const updateStatus = ref<AppUpdateStatus>({
   progressPct: 0,
   error: '',
 })
-const sourcesViewRef = ref<InstanceType<typeof SourcesView> | null>(null)
-const detailViewRef = ref<InstanceType<typeof DetailView> | null>(null)
-const settingsViewRef = ref<InstanceType<typeof SettingsView> | null>(null)
+const sourcesViewRef = ref<InstanceType<typeof SourcesViewType> | null>(null)
+const detailViewRef = ref<InstanceType<typeof DetailViewType> | null>(null)
+const settingsViewRef = ref<InstanceType<typeof SettingsViewType> | null>(null)
 const detailRefreshing = ref(false)
 const showUnsavedSettingsModal = ref(false)
 const unsavedSaving = ref(false)
@@ -571,7 +626,11 @@ async function refreshItems(silent = false) {
 }
 
 async function bootstrap() {
-  loadingItems.value = true
+  // 若同步阶段已通过快照渲染出首屏，则保持静默，不再把 loadingItems 置回 true 触发骨架屏
+  const hadPreloadedCache = items.value.length > 0 || homeShelves.value.length > 0
+  if (!hadPreloadedCache) {
+    loadingItems.value = true
+  }
   try {
     // 播放器状态探测（含系统硬件命令探测与动态库扫描）与预设列表放到后台异步拉取，不阻塞首屏缓存渲染
     void Backend.getPlayerPresets()
@@ -591,6 +650,7 @@ async function bootstrap() {
       Backend.getSettings().catch(() => null),
       Backend.listSources().catch(() => [] as MediaSource[]),
     ])
+    const portChanged = Boolean(baseUrl && streamBaseURL.value && baseUrl !== streamBaseURL.value)
     streamBaseURL.value = baseUrl
     sources.value = srcList
     if (cfg?.qualityPreset) {
@@ -602,14 +662,14 @@ async function bootstrap() {
     syncUIPrefsFromSettings(cfg)
 
     // 应用默认启动页面
-    if (
+    const startTab: NavTab =
       cfg?.defaultStartTab === 'home' ||
       cfg?.defaultStartTab === 'library' ||
       cfg?.defaultStartTab === 'history' ||
       cfg?.defaultStartTab === 'favorites'
-    ) {
-      activeTab.value = cfg.defaultStartTab
-    }
+        ? cfg.defaultStartTab
+        : 'home'
+    activeTab.value = startTab
 
     // 校验默认首页源是否仍存在；若已删除则回退到全部播放源并清理失效配置
     let preferredSourceId = cfg?.defaultHomeSourceId || ''
@@ -619,10 +679,20 @@ async function bootstrap() {
         Backend.saveSettings({ ...cfg, defaultHomeSourceId: '' }).catch(() => {})
       }
     }
+    const sourceChanged = activeSourceId.value !== preferredSourceId
     activeSourceId.value = preferredSourceId
 
-    // 命中持久化快照时立即展示首屏并解除骨架屏，改为后台静默拉取最新数据
-    const hasCache = applyHomeCache(preferredSourceId)
+    writeLastBootHints({
+      streamBaseURL: baseUrl,
+      sourceId: preferredSourceId,
+      startTab,
+    })
+
+    // 若尚未恢复缓存、或本次端口/默认源与上次预加载不一致，则重新应用并重写端口
+    let hasCache = hadPreloadedCache && !portChanged && !sourceChanged
+    if (!hasCache) {
+      hasCache = applyHomeCache(preferredSourceId)
+    }
     if (hasCache) {
       loadingItems.value = false
     }

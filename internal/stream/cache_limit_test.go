@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -192,5 +193,52 @@ func TestServeLocalFile_ImgCacheSniffsRealImageMIME(t *testing.T) {
 	serveLocalFile(rec2, req, webpPath)
 	if ct := rec2.Header().Get("Content-Type"); ct != "image/webp" {
 		t.Fatalf("Content-Type=%q, want image/webp", ct)
+	}
+}
+
+func TestHandleRemoteImage_Singleflight(t *testing.T) {
+	var hits atomic.Int32
+	pngBytes := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 1, 2, 3, 4}
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		time.Sleep(60 * time.Millisecond)
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(pngBytes)
+	}))
+	defer upstream.Close()
+
+	srv, err := Start(nil, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	imgURL := srv.RemoteImageURL("", upstream.URL+"/poster.png")
+	const workers = 6
+	var wg sync.WaitGroup
+	errs := make(chan error, workers)
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			resp, err := http.Get(imgURL)
+			if err != nil {
+				errs <- err
+				return
+			}
+			body, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusOK || !bytes.Equal(body, pngBytes) {
+				errs <- io.ErrUnexpectedEOF
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for e := range errs {
+		t.Fatalf("concurrent fetch error: %v", e)
+	}
+	if got := hits.Load(); got != 1 {
+		t.Fatalf("upstream hits=%d, want 1 (singleflight deduplication)", got)
 	}
 }
