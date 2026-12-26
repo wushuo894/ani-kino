@@ -90,6 +90,8 @@ const DEFAULT_SETTINGS: AppSettings = {
   showRatingBadge: true,
   showOriginalTitle: false,
   rememberWindowBounds: true,
+  enableTray: false,
+  closeToTray: true,
   windowWidth: 1280,
   windowHeight: 820,
   windowX: -1,
@@ -1055,6 +1057,22 @@ onBeforeUnmount(() => {
                 <div class="row-sub">关闭退出时保存当前窗口几何尺寸，下次启动自动还原</div>
               </div>
               <NSwitch v-model:value="settings.rememberWindowBounds" />
+            </div>
+
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">启用系统托盘</div>
+                <div class="row-sub">在系统菜单栏/任务栏托盘显示 AniKino 图标，保存后立即生效</div>
+              </div>
+              <NSwitch v-model:value="settings.enableTray" />
+            </div>
+
+            <div v-if="settings.enableTray" class="setting-row">
+              <div class="row-text">
+                <div class="row-title">关闭窗口时最小化到托盘</div>
+                <div class="row-sub">点击关闭按钮时隐藏主窗口并在后台继续运行（刮削不中断），可从托盘菜单彻底退出</div>
+              </div>
+              <NSwitch v-model:value="settings.closeToTray" />
             </div>
           </div>
 

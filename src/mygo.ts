@@ -48,6 +48,10 @@ export interface AppSettings {
   showOriginalTitle: boolean;
   /** 记住上次窗口大小与位置 */
   rememberWindowBounds: boolean;
+  /** 启用系统托盘图标 */
+  enableTray: boolean;
+  /** 关闭主窗口时最小化到系统托盘 */
+  closeToTray: boolean;
   /** 上次窗口宽度 */
   windowWidth: number;
   /** 上次窗口高度 */

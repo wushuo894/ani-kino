@@ -58,9 +58,13 @@ type App struct {
 	anirss   *anirss.Client
 	bangumi  *bangumi.Client
 
-	winMu        sync.RWMutex
-	mainWin      *mygo.Window
-	isFullscreen atomic.Bool
+	winMu         sync.RWMutex
+	mainWin       *mygo.Window
+	trayMu        sync.Mutex
+	tray          *mygo.Tray
+	forceQuitting atomic.Bool
+	quitPrompting atomic.Bool
+	isFullscreen  atomic.Bool
 	alwaysOnTop  atomic.Bool
 	miniMode     atomic.Bool
 	miniPrevW    int
@@ -202,6 +206,7 @@ func newApp() (*App, error) {
 
 // Shutdown 释放流服务、播放器与数据库连接。
 func (a *App) Shutdown() {
+	a.syncTray(false)
 	if a.player != nil {
 		if err := a.player.Stop(); err != nil {
 			log.Printf("[AniKino] 停止播放失败：%v", err)
@@ -4020,6 +4025,7 @@ func (a *App) SaveSettings(cfg model.AppSettings) error {
 		a.stream.SetMaxCacheMB(cfg.ImageCacheMaxMB)
 		a.stream.EnforceCacheLimitAsync()
 	}
+	a.syncTray(cfg.EnableTray)
 	return nil
 }
 

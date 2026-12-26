@@ -73,6 +73,15 @@ func main() {
 			window.Focus()
 		}
 	})
+	mygo.App.OnBeforeQuit(func(e *mygo.QuitEvent) {
+		if e != nil && e.SessionEnding {
+			app.forceQuitting.Store(true)
+			return
+		}
+		if !app.confirmQuitIfScraping() && e != nil {
+			e.PreventDefault()
+		}
+	})
 
 	mygo.App.WhenReady(func() {
 		winW, winH := 1280, 820
@@ -125,15 +134,33 @@ func main() {
 			_ = window.SetIcon(appIconPNG)
 		}
 		app.SetMainWindow(window)
+		if cfg, err := app.GetSettings(); err == nil && cfg.EnableTray {
+			app.syncTray(true)
+		}
 		window.OnFileDrop(func(e *mygo.FileDropEvent) {
 			if e != nil && len(e.Paths) > 0 {
 				app.HandleOpenFiles(e.Paths)
 			}
 		})
-		window.OnClose(func(_ *mygo.CloseEvent) {
+		window.OnClose(func(e *mygo.CloseEvent) {
 			w, h := window.Size()
 			x, y := window.Position()
 			app.SaveWindowBounds(w, h, x, y)
+			if app.forceQuitting.Load() {
+				return
+			}
+			if cfg, err := app.GetSettings(); err == nil && cfg.EnableTray && cfg.CloseToTray {
+				if e != nil {
+					e.PreventDefault()
+				}
+				window.Hide()
+				return
+			}
+			if !app.confirmQuitIfScraping() {
+				if e != nil {
+					e.PreventDefault()
+				}
+			}
 		})
 		window.OnClosed(func() { go app.StopPlayback() })
 	})

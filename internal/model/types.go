@@ -266,6 +266,8 @@ type AppSettings struct {
 	ShowRatingBadge      bool    `json:"showRatingBadge"`      // 封面显示社区评分角标
 	ShowOriginalTitle    bool    `json:"showOriginalTitle"`    // 卡片与详情页显示日语原名 / 副标题
 	RememberWindowBounds bool    `json:"rememberWindowBounds"` // 记住上次窗口大小与位置
+	EnableTray           bool    `json:"enableTray"`           // 启用系统托盘图标
+	CloseToTray          bool    `json:"closeToTray"`          // 关闭主窗口时最小化到系统托盘
 	WindowWidth          int     `json:"windowWidth"`          // 上次窗口宽度
 	WindowHeight         int     `json:"windowHeight"`         // 上次窗口高度
 	WindowX              int     `json:"windowX"`              // 上次窗口 X 坐标（-1 表示默认居中）
@@ -367,6 +369,8 @@ func DefaultSettings() AppSettings {
 		ShowRatingBadge:      true,
 		ShowOriginalTitle:    false,
 		RememberWindowBounds: true,
+		EnableTray:           false,
+		CloseToTray:          true,
 		WindowWidth:          1280,
 		WindowHeight:         820,
 		WindowX:              -1,
