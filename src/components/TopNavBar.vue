@@ -26,6 +26,7 @@ const props = defineProps<{
   activeTab: NavTab
   activeSourceId: string
   inDetail: boolean
+  inSettings?: boolean
   shelfTitle?: string
   shelfSubTab?: ShelfSubTab
   canGoBack: boolean
@@ -64,10 +65,10 @@ const shelfSubTabs: { id: ShelfSubTab; label: string }[] = [
   { id: 'collections', label: '合集' },
 ]
 
-const inShelfView = computed(() => !props.inDetail && !!props.shelfTitle)
+const inShelfView = computed(() => !props.inSettings && !props.inDetail && !!props.shelfTitle)
 
-// macOS 沉浸模式下，非媒体库视图将播放源/返回胶囊并入中间组，左上角仅留红绿灯
-const centerLeadingCapsule = computed(() => props.immersiveWindow && !inShelfView.value)
+// macOS 沉浸模式下，所有视图统一将播放源/返回按钮并入中间毛玻璃大胶囊，左上角仅留红绿灯
+const centerLeadingCapsule = computed(() => props.immersiveWindow)
 
 async function openSearch() {
   searchOpen.value = true
@@ -96,9 +97,9 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
     <!-- 独立底层拖动区域：避免把 app-region: drag 设在毛玻璃胶囊祖先上导致 Windows WebView2 backdrop-filter 失效 -->
     <div class="nav-drag-bg" aria-hidden="true" />
 
-    <!-- 左侧：媒体库态（圆返回钮 + 库名）；非 macOS 时放置返回/播放源胶囊，macOS 主态留空给红绿灯 -->
+    <!-- 左侧：非 macOS 媒体库态（圆返回钮 + 库名）与返回/播放源胶囊；macOS 沉浸态统一并入中间胶囊，左上角仅留红绿灯 -->
     <div class="nav-left">
-      <template v-if="inShelfView">
+      <template v-if="inShelfView && !immersiveWindow">
         <button type="button" class="circle-capsule" aria-label="返回" @click="emit('back-detail')">
           <NIcon :size="15"><ArrowBackOutline /></NIcon>
         </button>
@@ -128,9 +129,19 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
       </template>
     </div>
 
-    <!-- 中间浮岛胶囊区：macOS 主态/详情态将播放源或返回按钮融合进同一毛玻璃大胶囊 -->
+    <!-- 中间浮岛胶囊区：macOS 所有视图统一将播放源或返回按钮融合进同一毛玻璃大胶囊 -->
     <div class="nav-center">
       <nav v-if="inShelfView" class="glass-capsule center-capsule" aria-label="媒体库分类">
+        <button
+          v-if="immersiveWindow"
+          type="button"
+          class="seg-item seg-back"
+          :title="`返回首页（当前：${shelfTitle}）`"
+          @click="emit('back-detail')"
+        >
+          <NIcon :size="15"><ArrowBackOutline /></NIcon>
+          <span class="seg-back-title">{{ shelfTitle || '返回' }}</span>
+        </button>
         <button
           v-for="st in shelfSubTabs"
           :key="st.id"
@@ -231,7 +242,7 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
             <button
               type="button"
               class="circle-capsule"
-              :class="{ active: !canGoBack && activeTab === 'settings' }"
+              :class="{ active: inSettings }"
               aria-label="设置"
               @click="emit('select-tab', 'settings')"
             >
@@ -375,6 +386,13 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
 .seg-back {
   padding: 0 12px 0 10px;
   font-weight: 600;
+}
+
+.seg-back-title {
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .seg-item {

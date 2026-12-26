@@ -179,6 +179,7 @@ watch(
 )
 
 const activeTab = ref<NavTab>('home')
+const settingsOpen = ref(false)
 const activeSourceId = ref('')
 const activeDetail = ref<{ sourceId: string; itemId: string; preview?: MediaItem } | null>(null)
 const activePlayer = ref<{
@@ -349,7 +350,7 @@ const unsavedSaving = ref(false)
 let pendingLeaveAction: (() => void) | null = null
 
 function guardSettingsLeave(action: () => void) {
-  if (activeTab.value === 'settings' && settingsViewRef.value?.isDirty) {
+  if (settingsOpen.value && settingsViewRef.value?.isDirty) {
     pendingLeaveAction = action
     showUnsavedSettingsModal.value = true
     return
@@ -422,8 +423,13 @@ const currentTitle = computed(() => {
   return mainTabTitle.value
 })
 
-const canGoBack = computed(() => !!activeDetail.value || !!activeShelf.value)
+const canGoBack = computed(() => settingsOpen.value || !!activeDetail.value || !!activeShelf.value)
 const backLabel = computed(() => {
+  if (settingsOpen.value) {
+    if (activeDetail.value) return '返回剧集'
+    if (activeShelf.value) return `返回 ${activeShelf.value.title}`
+    return '返回'
+  }
   if (activeDetail.value) return activeShelf.value ? `返回 ${activeShelf.value.title}` : '返回'
   if (activeShelf.value) return '返回首页'
   return '返回'
@@ -538,8 +544,18 @@ async function bootstrap() {
 }
 
 function handleSelectTab(tab: NavTab) {
-  if (tab === activeTab.value && !activeDetail.value && !activeShelf.value) return
+  // 设置页作为独立覆盖层打开，不销毁底下的二级媒体库与剧集详情页；再次点击设置按钮直接返回上一页
+  if (tab === 'settings') {
+    if (settingsOpen.value) {
+      handleGoBack()
+    } else {
+      settingsOpen.value = true
+    }
+    return
+  }
+  if (!settingsOpen.value && tab === activeTab.value && !activeDetail.value && !activeShelf.value) return
   guardSettingsLeave(() => {
+    settingsOpen.value = false
     activeDetail.value = null
     activeShelf.value = null
     shelfItems.value = []
@@ -556,6 +572,7 @@ function handleSelectTab(tab: NavTab) {
 
 function handleSelectSource(sourceId: string) {
   guardSettingsLeave(() => {
+    settingsOpen.value = false
     activeDetail.value = null
     activeShelf.value = null
     shelfItems.value = []
@@ -563,7 +580,7 @@ function handleSelectSource(sourceId: string) {
     shelfSubTab.value = 'all'
     activeSourceId.value = sourceId
     actorFilter.value = ''
-    if (activeTab.value === 'sources' || activeTab.value === 'settings') {
+    if (activeTab.value === 'sources') {
       activeTab.value = 'home'
     }
     // 切换源时优先恢复该源缓存，无缓存时清空旧源内容展示骨架屏
@@ -634,6 +651,12 @@ async function handleOpenShelf(shelf: MediaShelf, forceRefresh = false) {
 }
 
 function handleGoBack() {
+  if (settingsOpen.value) {
+    guardSettingsLeave(() => {
+      settingsOpen.value = false
+    })
+    return
+  }
   if (activeDetail.value) {
     activeDetail.value = null
     if (!activeShelf.value) {
@@ -649,11 +672,15 @@ function handleGoBack() {
 }
 
 function handleOpenAddSource() {
-  activeDetail.value = null
-  activeTab.value = 'sources'
-  setTimeout(() => {
-    sourcesViewRef.value?.openCreate()
-  }, 50)
+  guardSettingsLeave(() => {
+    settingsOpen.value = false
+    activeDetail.value = null
+    activeShelf.value = null
+    activeTab.value = 'sources'
+    setTimeout(() => {
+      sourcesViewRef.value?.openCreate()
+    }, 50)
+  })
 }
 
 let playRequestSeq = 0
@@ -756,11 +783,11 @@ function mergeWithRemoteSearch(base: MediaItem[]): MediaItem[] {
 }
 
 function revealSearchResultsIfNeeded() {
-  const isNonBrowseTab =
-    activeTab.value === 'history' || activeTab.value === 'sources' || activeTab.value === 'settings'
-  if (!activeDetail.value && !isNonBrowseTab) return
+  const isNonBrowseTab = activeTab.value === 'history' || activeTab.value === 'sources'
+  if (!settingsOpen.value && !activeDetail.value && !isNonBrowseTab) return
 
   const doReveal = () => {
+    settingsOpen.value = false
     activeDetail.value = null
     if (!activeShelf.value && isNonBrowseTab) {
       activeTab.value = 'home'
@@ -770,7 +797,7 @@ function revealSearchResultsIfNeeded() {
     }
   }
 
-  if (!activeShelf.value && activeTab.value === 'settings') {
+  if (settingsOpen.value) {
     guardSettingsLeave(doReveal)
   } else {
     doReveal()
@@ -1036,6 +1063,7 @@ onBeforeUnmount(() => {
             :active-tab="activeTab"
             :active-source-id="activeSourceId"
             :in-detail="!!activeDetail"
+            :in-settings="settingsOpen"
             :shelf-title="activeShelf?.title"
             :shelf-sub-tab="shelfSubTab"
             :can-go-back="canGoBack"
@@ -1055,7 +1083,7 @@ onBeforeUnmount(() => {
           />
 
           <main class="app-main">
-            <div v-show="!activeDetail && !activeShelf" class="main-tab-layer">
+            <div v-show="!settingsOpen && !activeDetail && !activeShelf" class="main-tab-layer">
               <Transition name="page-fade" mode="out-in">
                 <HistoryView
                   v-if="activeTab === 'history'"
@@ -1074,16 +1102,6 @@ onBeforeUnmount(() => {
                   :sources="sources"
                   @updated="clearAllHomeCache(); refreshSources().then(refreshItems)"
                   @open-source="handleSelectSource"
-                />
-                <SettingsView
-                  v-else-if="activeTab === 'settings'"
-                  ref="settingsViewRef"
-                  key="tab:settings"
-                  :presets="presets"
-                  :sources="sources"
-                  @settings-saved="handleSettingsSaved"
-                  @status-updated="(st) => (playerStatus = st)"
-                  @check-updates="handleCheckUpdates(false)"
                 />
                 <HomeView
                   v-else
@@ -1112,11 +1130,11 @@ onBeforeUnmount(() => {
               </Transition>
             </div>
 
-            <!-- 独立二级媒体库覆盖层：进入媒体库时不销毁首页，进入详情页时不销毁二级媒体库 -->
-            <div v-if="activeShelf" v-show="!activeDetail" class="shelf-overlay-layer">
+            <!-- 独立二级媒体库覆盖层：进入媒体库时不销毁首页，进入详情页或设置页时不销毁二级媒体库 -->
+            <div v-if="activeShelf" v-show="!settingsOpen && !activeDetail" class="shelf-overlay-layer">
               <HomeView
                 :key="'shelf:' + activeShelf.id"
-                :visible="!activeDetail && !activePlayer"
+                :visible="!settingsOpen && !activeDetail && !activePlayer"
                 :items="shelfBrowseItems"
                 :continue-watching="continueWatching"
                 :shelves="homeShelves"
@@ -1142,6 +1160,7 @@ onBeforeUnmount(() => {
             <Transition name="detail-fade">
               <DetailView
                 v-if="activeDetail"
+                v-show="!settingsOpen"
                 ref="detailViewRef"
                 :key="'detail:' + activeDetail.sourceId + ':' + activeDetail.itemId"
                 class="detail-overlay-layer"
@@ -1157,6 +1176,20 @@ onBeforeUnmount(() => {
                 @open-detail="handleOpenDetail"
                 @play-started="handlePlayStarted"
               />
+            </Transition>
+
+            <!-- 独立设置页覆盖层：打开设置时不销毁二级媒体库与剧集详情页，返回时无损恢复原位置 -->
+            <Transition name="page-fade">
+              <div v-if="settingsOpen" class="settings-overlay-layer">
+                <SettingsView
+                  ref="settingsViewRef"
+                  :presets="presets"
+                  :sources="sources"
+                  @settings-saved="handleSettingsSaved"
+                  @status-updated="(st) => (playerStatus = st)"
+                  @check-updates="handleCheckUpdates(false)"
+                />
+              </div>
             </Transition>
           </main>
           </div>
@@ -1295,7 +1328,8 @@ onBeforeUnmount(() => {
 
 .main-tab-layer,
 .shelf-overlay-layer,
-.detail-overlay-layer {
+.detail-overlay-layer,
+.settings-overlay-layer {
   position: absolute;
   inset: 0;
   width: 100%;
@@ -1308,6 +1342,10 @@ onBeforeUnmount(() => {
 
 .detail-overlay-layer {
   z-index: 4;
+}
+
+.settings-overlay-layer {
+  z-index: 6;
 }
 
 /* 页面平滑淡入微缩放转场，消除首页与详情页切换时的跳变闪烁 */
