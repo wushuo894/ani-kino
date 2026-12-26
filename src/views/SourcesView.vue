@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { onKeyStroke } from '@vueuse/core'
 import {
   NButton,
@@ -26,7 +26,7 @@ import {
   TrashOutline,
   WifiOutline,
 } from '@vicons/ionicons5'
-import { App, type MediaSource, type RemoteDirEntry, type ScanProgress } from '../mygo'
+import { App, events, type MediaSource, type RemoteDirEntry, type ScanProgress } from '../mygo'
 import DeleteMetadataModal from '../components/DeleteMetadataModal.vue'
 import SourceTypeIcon from '../components/SourceTypeIcon.vue'
 
@@ -81,7 +81,7 @@ const plexPinPolling = ref(false)
 let plexPinTimer: ReturnType<typeof setInterval> | null = null
 const scanMap = reactive<Record<string, ScanProgress>>({})
 const failedAvatars = reactive<Record<string, boolean>>({})
-let pollTimer: ReturnType<typeof setInterval> | null = null
+let stopScanProgressListener: (() => void) | null = null
 
 watch(
   () => props.sources.map((s) => `${s.id}:${s.avatarUrl || ''}`).join('|'),
@@ -500,38 +500,60 @@ async function handleDelete(id: string) {
   }
 }
 
+function applyScanProgress(prog: ScanProgress, notifyOnFinish: boolean) {
+  if (!prog?.sourceId) return
+  const wasRunning = Boolean(scanMap[prog.sourceId]?.running)
+  scanMap[prog.sourceId] = prog
+  if (notifyOnFinish && wasRunning && !prog.running) {
+    if (prog.lastError) {
+      message.error(prog.lastError)
+    } else if (prog.message) {
+      message.success(prog.message)
+    }
+    emit('updated')
+  }
+}
+
+async function syncActiveScans() {
+  try {
+    const list = await App.listScanProgresses()
+    if (!Array.isArray(list)) return
+    for (const prog of list) {
+      if (prog?.sourceId) {
+        scanMap[prog.sourceId] = prog
+      }
+    }
+  } catch {
+    // 忽略非桌面环境或暂不可用时的初始化错误
+  }
+}
+
 async function triggerScan(sourceId: string) {
   try {
     await App.scanLocalSource(sourceId)
-    message.info('已开始扫描本地刮削目录')
-    startPoll(sourceId)
+    message.info('已开始扫描媒体库目录')
+    // 立即拉取一次当前状态，避免事件到达前按钮短暂可重复点击
+    const prog = await App.getScanProgress(sourceId).catch(() => null)
+    if (prog?.sourceId) {
+      scanMap[sourceId] = prog
+    }
   } catch (err: any) {
     message.error(err?.message || '启动扫描失败')
   }
 }
 
-function startPoll(sourceId: string) {
-  if (pollTimer) clearInterval(pollTimer)
-  pollTimer = setInterval(async () => {
-    const prog = await App.getScanProgress(sourceId)
-    scanMap[sourceId] = prog
-    if (!prog.running) {
-      if (pollTimer) {
-        clearInterval(pollTimer)
-        pollTimer = null
-      }
-      if (prog.lastError) {
-        message.error(prog.lastError)
-      } else if (prog.message) {
-        message.success(prog.message)
-      }
-      emit('updated')
-    }
-  }, 600)
-}
+onMounted(() => {
+  void syncActiveScans()
+  stopScanProgressListener = events.scanProgress.on((prog) => {
+    applyScanProgress(prog, true)
+  })
+})
 
 onBeforeUnmount(() => {
-  if (pollTimer) clearInterval(pollTimer)
+  if (stopScanProgressListener) {
+    stopScanProgressListener()
+    stopScanProgressListener = null
+  }
 })
 
 defineExpose({ openCreate })
