@@ -651,6 +651,10 @@ export interface PlayerRuntimeStatus {
   playing: boolean;
   currentTitle: string;
   currentPreset: string;
+  platform: string;
+  cpu: string;
+  gpu: string;
+  memory: string;
 }
 
 /** PlayerTrack 描述播放器当前媒体的音轨或字幕轨。 */
@@ -982,7 +986,7 @@ export const App = {
   getPlayerAssetGuide: bind<[], PlayerAssetGuide>("App.GetPlayerAssetGuide", () => []),
   /** GetPlayerPresets 返回内置的 4 档画质/超分预设。 */
   getPlayerPresets: bind<[], PlayerPreset[]>("App.GetPlayerPresets", () => []),
-  /** GetPlayerStatus 返回 libmpv 动态库、着色器与当前播放状态。 */
+  /** GetPlayerStatus 返回 libmpv 动态库、着色器、当前播放状态与主机硬件环境信息。 */
   getPlayerStatus: bind<[], PlayerRuntimeStatus>("App.GetPlayerStatus", () => []),
   /** GetRelatedItems 获取指定作品所属的系列/合集（Collection）以及相似/相关推荐列表（兼容所有播放源）。 */
   getRelatedItems: bind<[string, string], RelatedMedia>("App.GetRelatedItems", (sourceID: string, itemID: string) => [sourceID, itemID]),

@@ -514,6 +514,10 @@ type PlayerRuntimeStatus struct {
 	Playing          bool   `json:"playing"`
 	CurrentTitle     string `json:"currentTitle"`
 	CurrentPreset    string `json:"currentPreset"`
+	Platform         string `json:"platform"`
+	CPU              string `json:"cpu"`
+	GPU              string `json:"gpu"`
+	Memory           string `json:"memory"`
 }
 
 // PlayerAssetGuide 描述当前平台手动下载与导入播放内核、着色器、字体的指引信息。

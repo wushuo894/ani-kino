@@ -10,6 +10,7 @@
 </p>
 
 <p align="center">
+  <a href="https://ani-kino.wushuo.top"><img src="https://img.shields.io/badge/Website-ani--kino.wushuo.top-4f46e5" alt="Website" /></a>
   <a href="https://github.com/wushuo894/ani-kino/releases"><img src="https://img.shields.io/github/v/release/wushuo894/ani-kino?color=4f46e5&label=Release" alt="Release" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-CC%20BY--NC--ND%204.0-4f46e5" alt="License: CC BY-NC-ND 4.0" /></a>
   <img src="https://img.shields.io/badge/Platform-macOS%20%7C%20Windows%20%7C%20Linux-6366f1" alt="Platform" />

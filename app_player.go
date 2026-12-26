@@ -27,10 +27,16 @@ func (a *App) GetPlayerPresets() []model.PlayerPreset {
 	return player.BuiltinPresets()
 }
 
-// GetPlayerStatus 返回 libmpv 动态库、着色器与当前播放状态。
+// GetPlayerStatus 返回 libmpv 动态库、着色器、当前播放状态与主机硬件环境信息。
 func (a *App) GetPlayerStatus() model.PlayerRuntimeStatus {
 	cfg, _ := a.store.GetSettings()
-	return a.player.Status(cfg.LibmpvPath)
+	st := a.player.Status(cfg.LibmpvPath)
+	sys := detectSystemInfo()
+	st.Platform = sys.Platform
+	st.CPU = sys.CPU
+	st.GPU = sys.GPU
+	st.Memory = sys.Memory
+	return st
 }
 
 // DownloadPlayerAssets 一键下载 Anime4K 超分着色器包、内置 libmpv 内核与兜底字体。
