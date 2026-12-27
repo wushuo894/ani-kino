@@ -3069,15 +3069,6 @@ async function openExternal(playerUrl: string) {
   color: var(--accent);
 }
 
-.episodes-list.row {
-  display: flex;
-  gap: 14px;
-  overflow-x: auto;
-  padding-top: 8px;
-  padding-bottom: 12px;
-  margin-top: -8px;
-}
-
 .episodes-list.grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));

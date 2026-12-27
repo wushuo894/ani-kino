@@ -2515,55 +2515,6 @@ function homeSectionTopClass(key: HomeSectionKey) {
   padding-bottom: 18px;
 }
 
-.continue-row-wrap {
-  position: relative;
-  /* Full-bleed：左右突破父级 42px 内边距直达窗口边缘 */
-  margin: 0 -42px;
-}
-
-.continue-row-wrap.fade-right .continue-row {
-  -webkit-mask-image: linear-gradient(90deg, #000 0%, #000 calc(100% - 76px), transparent 100%);
-  mask-image: linear-gradient(90deg, #000 0%, #000 calc(100% - 76px), transparent 100%);
-}
-
-.continue-row-wrap.fade-left.fade-right .continue-row {
-  -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 56px, #000 calc(100% - 76px), transparent 100%);
-  mask-image: linear-gradient(90deg, transparent 0%, #000 56px, #000 calc(100% - 76px), transparent 100%);
-}
-
-.continue-row-wrap.fade-left:not(.fade-right) .continue-row {
-  -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 56px, #000 100%);
-  mask-image: linear-gradient(90deg, transparent 0%, #000 56px, #000 100%);
-}
-
-.continue-edge-blur {
-  position: absolute;
-  top: 0;
-  right: 0;
-  bottom: 0;
-  width: 68px;
-  pointer-events: none;
-  backdrop-filter: blur(4px);
-  -webkit-backdrop-filter: blur(4px);
-  -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 100%);
-  mask-image: linear-gradient(90deg, transparent 0%, #000 100%);
-}
-
-.continue-row {
-  display: flex;
-  align-items: flex-start;
-  gap: 14px;
-  overflow-x: auto;
-  padding: 24px 42px 20px;
-  margin-top: -24px;
-  margin-bottom: -16px;
-  scrollbar-width: none;
-}
-
-.continue-row::-webkit-scrollbar {
-  display: none;
-}
-
 .poster-shelf-section {
   padding-top: 8px;
   padding-bottom: 18px;
