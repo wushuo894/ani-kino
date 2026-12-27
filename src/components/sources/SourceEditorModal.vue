@@ -29,12 +29,13 @@ const emit = defineEmits<{
 
 const message = useMessage()
 
-type SourceTypeGroup = 'server' | 'storage'
+type SourceTypeGroup = 'server' | 'storage' | 'plugin'
 type SourceProxyMode = 'global' | 'direct' | 'custom'
 
 const sourceTypeGroups: { id: SourceTypeGroup; label: string }[] = [
   { id: 'server', label: '媒体服务器' },
   { id: 'storage', label: '网络与本地存储' },
+  { id: 'plugin', label: '插件' },
 ]
 
 const sourceTypeCards: {
@@ -121,7 +122,7 @@ const allTypeCards = computed(() => {
     badge: p.name.slice(0, 2).toUpperCase(),
     color: '#6366f1',
     desc: `插件 v${p.version}`,
-    group: 'server' as SourceTypeGroup,
+    group: 'plugin' as SourceTypeGroup,
     iconDataUrl: p.iconDataUrl || '',
     isPlugin: true,
     disabled: false,
@@ -176,6 +177,9 @@ function setPluginFieldValue(key: string, val: string) {
 async function refreshPluginSources() {
   try {
     pluginSources.value = (await App.listPluginSources()) || []
+    if (form.value.id) {
+      activeTypeGroup.value = getTypeMeta(form.value.type).group
+    }
   } catch {
     pluginSources.value = []
   }
@@ -336,7 +340,7 @@ function switchTypeGroup(group: SourceTypeGroup) {
   activeTypeGroup.value = group
   const curMeta = getTypeMeta(form.value.type)
   if (curMeta.group !== group) {
-    const first = sourceTypeCards.find((t) => t.group === group && !t.disabled)
+    const first = allTypeCards.value.find((t) => t.group === group && !t.disabled)
     if (first) selectSourceType(first.value)
   }
 }
@@ -535,7 +539,10 @@ onBeforeUnmount(() => {
                 </button>
               </div>
             </div>
-            <div class="type-card-grid">
+            <div v-if="activeTypeGroup === 'plugin' && visibleTypeCards.length === 0" class="plugin-empty-hint">
+              暂无已启用的媒体源插件，请前往「设置 → 插件与商店」安装并启用
+            </div>
+            <div v-else class="type-card-grid">
               <button
                 v-for="t in visibleTypeCards"
                 :key="t.value"
@@ -558,6 +565,7 @@ onBeforeUnmount(() => {
           </div>
 
           <!-- 2. 名称与基础信息 -->
+          <template v-if="!(activeTypeGroup === 'plugin' && visibleTypeCards.length === 0)">
           <div class="field-row" :class="{ 'two-col': form.type !== 'local' }">
             <div class="field-group">
               <label class="field-label">显示名称（可选）</label>
@@ -909,7 +917,8 @@ onBeforeUnmount(() => {
           </div>
 
           <!-- 4. 统一高级网络选项 -->
-          <div v-if="supportsHTTPAdvancedOptions(form.type)" class="advanced-box">
+          </template>
+          <div v-if="!(activeTypeGroup === 'plugin' && visibleTypeCards.length === 0) && supportsHTTPAdvancedOptions(form.type)" class="advanced-box">
             <button
               type="button"
               class="advanced-toggle"
@@ -1517,6 +1526,16 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 8px;
 }
+.plugin-empty-hint {
+  border-radius: 12px;
+  border: 1px dashed var(--border-strong);
+  background: var(--bg-surface);
+  padding: 20px 16px;
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--ink-muted);
+}
+
 .plugin-fields-wrap {
   display: flex;
   flex-direction: column;
