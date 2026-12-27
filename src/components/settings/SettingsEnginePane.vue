@@ -37,7 +37,6 @@ const aspectOptions = [
 const runtimeSummary = computed(() => {
   const st = props.status
   if (!st) return '正在检测内置播放引擎与资源状态...'
-  if (st.downloading) return st.downloadStage || '正在下载播放内核与资源...'
   const readyCount = [st.libmpvReady, st.shadersReady, st.fontReady].filter(Boolean).length
   if (readyCount === 3) {
     return '播放内核、超分着色器与兜底字体已全部就绪'

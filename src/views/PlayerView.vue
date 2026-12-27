@@ -418,7 +418,14 @@ const toastText = ref('')
 const holdingSpeed = ref(false)
 let speedBeforeHold = 1.0
 let rightHoldTriggered = false
-let lastStageClick = 0
+// 单击暂停延迟判别窗口：避免双击全屏时第一下点击先触发暂停导致冲突
+const { start: scheduleSingleClickPause, stop: cancelSingleClickPause, isPending: singleClickPending } = useTimeoutFn(
+  () => {
+    handleTogglePause()
+  },
+  220,
+  { immediate: false },
+)
 
 // 进度条拖拽与悬停预览状态（含缩略图抽帧预览）
 const seekBarRef = ref<HTMLElement | null>(null)
@@ -1441,16 +1448,15 @@ function onSeekHoverMove(e: MouseEvent) {
 
 function onStageClick() {
   if (showEpisodeDrawer.value) {
+    cancelSingleClickPause()
     showEpisodeDrawer.value = false
     return
   }
-  const now = Date.now()
-  if (now - lastStageClick < 280) {
-    lastStageClick = 0
+  if (singleClickPending.value) {
+    cancelSingleClickPause()
     handleToggleFullscreen()
   } else {
-    lastStageClick = now
-    handleTogglePause()
+    scheduleSingleClickPause()
   }
 }
 
