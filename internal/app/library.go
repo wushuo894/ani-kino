@@ -1344,15 +1344,29 @@ func (a *App) DeleteMediaWatchHistory(sourceID, itemID, episodeID string) error 
 				return errors.New("未找到对应的作品")
 			}
 			targets = targets[:0]
-			if detail.Item.MediaType == "series" {
-				// 服务端可能按分集独立保存进度，重置剧集条目不能代替清除这些记录。
-				for _, ep := range detail.Episodes {
-					if ep.Played || ep.PositionSec > 0 {
-						targets = append(targets, ep.ID)
+			bulkSeriesReset := src.Type == model.SourceEmby || src.Type == model.SourceJellyfin || src.Type == model.SourcePlex
+			if bulkSeriesReset {
+				// Emby/Jellyfin/Plex 对整部剧执行未看操作即可一次性重置全部分集的已看状态，
+				// 仅需额外清除仍带有中途续播进度（PositionSec > 0）的分集，避免长篇剧集产生上百次串行请求。
+				targets = append(targets, itemID)
+				if detail.Item.MediaType == "series" {
+					for _, ep := range detail.Episodes {
+						if ep.PositionSec > 0 {
+							targets = append(targets, ep.ID)
+						}
 					}
 				}
+			} else {
+				if detail.Item.MediaType == "series" {
+					// 其余远端插件可能按分集独立保存状态，重置剧集条目不能代替清除这些记录。
+					for _, ep := range detail.Episodes {
+						if ep.Played || ep.PositionSec > 0 {
+							targets = append(targets, ep.ID)
+						}
+					}
+				}
+				targets = append(targets, itemID)
 			}
-			targets = append(targets, itemID)
 		}
 
 		seen := map[string]bool{}
