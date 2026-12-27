@@ -30,6 +30,7 @@ import (
 	"github.com/wushuo894/ani-kino/internal/netproxy"
 	"github.com/wushuo894/ani-kino/internal/source/emby"
 	"github.com/wushuo894/ani-kino/internal/store"
+	"golang.org/x/sync/singleflight"
 )
 
 const (
@@ -71,8 +72,7 @@ type Server struct {
 	isoMu      sync.Mutex
 	isoStreams map[string]*bluray.Stream
 
-	imgFlightMu sync.Mutex
-	imgFlights  map[string]*imageFlightCall
+	imgFlights singleflight.Group
 
 	imgHeaderMu       sync.RWMutex
 	imgHeaderProvider func(src model.MediaSource, targetURL string) map[string]string
@@ -84,12 +84,10 @@ type Server struct {
 	lastImgErrUnix atomic.Int64
 }
 
-type imageFlightCall struct {
-	done        chan struct{}
+type remoteImageResult struct {
 	data        []byte
 	contentType string
 	status      int
-	err         error
 }
 
 type cachedRemoteClient struct {
@@ -577,30 +575,21 @@ func (s *Server) handleRemoteImage(w http.ResponseWriter, r *http.Request) {
 
 // fetchRemoteImageSingleflight 对同一远端图片的并发回源请求做合并去重，避免首页多处引用同一张图时重复向远端下载与写盘。
 func (s *Server) fetchRemoteImageSingleflight(ctx context.Context, cachePath, srcID, targetURL string) ([]byte, string, int, error) {
-	s.imgFlightMu.Lock()
-	if s.imgFlights == nil {
-		s.imgFlights = make(map[string]*imageFlightCall)
+	result := s.imgFlights.DoChan(cachePath, func() (any, error) {
+		data, contentType, status, err := s.fetchRemoteImage(cachePath, srcID, targetURL)
+		return remoteImageResult{data, contentType, status}, err
+	})
+	select {
+	case shared := <-result:
+		image := shared.Val.(remoteImageResult)
+		return image.data, image.contentType, image.status, shared.Err
+	case <-ctx.Done():
+		return nil, "", http.StatusGatewayTimeout, ctx.Err()
 	}
-	if call, ok := s.imgFlights[cachePath]; ok {
-		s.imgFlightMu.Unlock()
-		select {
-		case <-call.done:
-			return call.data, call.contentType, call.status, call.err
-		case <-ctx.Done():
-			return nil, "", http.StatusGatewayTimeout, ctx.Err()
-		}
-	}
-	call := &imageFlightCall{done: make(chan struct{})}
-	s.imgFlights[cachePath] = call
-	s.imgFlightMu.Unlock()
+}
 
-	defer func() {
-		s.imgFlightMu.Lock()
-		delete(s.imgFlights, cachePath)
-		s.imgFlightMu.Unlock()
-		close(call.done)
-	}()
-
+// fetchRemoteImage 下载并缓存图片，单个等待者取消时继续为其他等待者回源。
+func (s *Server) fetchRemoteImage(cachePath, srcID, targetURL string) ([]byte, string, int, error) {
 	// 使用独立超时上下文执行上游拉取，避免首个请求被客户端取消后连带中断其他等待中的同图请求
 	fetchCtx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
@@ -614,9 +603,7 @@ func (s *Server) fetchRemoteImageSingleflight(ctx context.Context, cachePath, sr
 	httpClient := emby.BuildHTTPClient(src)
 	req, err := http.NewRequestWithContext(fetchCtx, http.MethodGet, targetURL, nil)
 	if err != nil {
-		call.status = http.StatusBadRequest
-		call.err = err
-		return nil, "", call.status, err
+		return nil, "", http.StatusBadRequest, err
 	}
 	req.Header.Set("User-Agent", model.UserAgent())
 	if src.Type == model.SourceAniRSS {
@@ -644,26 +631,20 @@ func (s *Server) fetchRemoteImageSingleflight(ctx context.Context, cachePath, sr
 			_ = resp.Body.Close()
 		}
 		s.logRemoteImageError(srcID, status, err)
-		call.status = status
-		if err != nil {
-			call.err = err
-		} else {
-			call.err = fmt.Errorf("HTTP %d", status)
+		if err == nil {
+			err = fmt.Errorf("HTTP %d", status)
 		}
-		return nil, "", call.status, call.err
+		return nil, "", status, err
 	}
 	defer resp.Body.Close()
 
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 15<<20))
 	if err != nil || len(data) == 0 {
 		s.logRemoteImageError(srcID, resp.StatusCode, err)
-		call.status = resp.StatusCode
-		if err != nil {
-			call.err = err
-		} else {
-			call.err = errors.New("empty image")
+		if err == nil {
+			err = errors.New("empty image")
 		}
-		return nil, "", call.status, call.err
+		return nil, "", resp.StatusCode, err
 	}
 
 	tmp := fmt.Sprintf("%s.%d.tmp", cachePath, time.Now().UnixNano())
@@ -674,10 +655,7 @@ func (s *Server) fetchRemoteImageSingleflight(ctx context.Context, cachePath, sr
 			_ = os.Remove(tmp)
 		}
 	}
-	call.data = data
-	call.contentType = resp.Header.Get("Content-Type")
-	call.status = http.StatusOK
-	return call.data, call.contentType, call.status, nil
+	return data, resp.Header.Get("Content-Type"), http.StatusOK, nil
 }
 
 func (s *Server) handleVideo(w http.ResponseWriter, r *http.Request) {

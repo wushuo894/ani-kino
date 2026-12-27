@@ -97,18 +97,6 @@ func ResolveAnime4KShaders(shaderDir, mode string) []string {
 	return paths
 }
 
-// ResolveShaderPaths 根据预设返回当前磁盘上实际存在的着色器绝对路径列表。
-func ResolveShaderPaths(shaderDir string, preset model.PlayerPreset) []string {
-	paths := make([]string, 0, len(preset.Shaders))
-	for _, name := range preset.Shaders {
-		full := filepath.Join(shaderDir, name)
-		if info, err := os.Stat(full); err == nil && !info.IsDir() {
-			paths = append(paths, full)
-		}
-	}
-	return paths
-}
-
 // CountInstalledShaders 统计着色器目录中已安装的 .glsl 文件数。
 func CountInstalledShaders(shaderDir string) int {
 	entries, err := os.ReadDir(shaderDir)

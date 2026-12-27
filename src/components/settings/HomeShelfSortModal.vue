@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { applySortMove, useSortableList } from '../../composables/useSortableList'
 import { computed, ref, watch } from 'vue'
 import { NButton, NIcon, NInput, NModal, NSelect, NSwitch } from 'naive-ui'
 import { ReorderTwoOutline } from '@vicons/ionicons5'
@@ -23,10 +24,6 @@ const emit = defineEmits<{
 
 const shelfFilterSourceId = ref('')
 const shelfSearchQuery = ref('')
-const dragShelfKey = ref<string | null>(null)
-const dragOverShelfKey = ref<string | null>(null)
-const dragOverShelfPos = ref<'before' | 'after'>('before')
-
 watch(
   () => props.show,
   (vis) => {
@@ -114,42 +111,12 @@ function toggleShelfVisibleOnHome(sh: MediaShelf, visible: boolean) {
   emit('update:hiddenShelves', Array.from(cur))
 }
 
-function onShelfDragOver(e: DragEvent, targetSh: MediaShelf) {
-  const targetKey = shelfUniqueKey(targetSh)
-  if (!dragShelfKey.value || dragShelfKey.value === targetKey) {
-    dragOverShelfKey.value = null
-    return
-  }
-  const el = e.currentTarget as HTMLElement | null
-  if (el) {
-    const rect = el.getBoundingClientRect()
-    dragOverShelfPos.value = e.clientY < rect.top + rect.height / 2 ? 'before' : 'after'
-  }
-  dragOverShelfKey.value = targetKey
-}
-
-function onShelfDrop(targetSh: MediaShelf) {
-  const srcKey = dragShelfKey.value
-  const targetKey = shelfUniqueKey(targetSh)
-  const pos = dragOverShelfPos.value
-  dragShelfKey.value = null
-  dragOverShelfKey.value = null
-  if (!srcKey || srcKey === targetKey) return
-  const keys = orderedHomeShelves.value.map((sh) => shelfUniqueKey(sh))
-  const fromIdx = keys.indexOf(srcKey)
-  if (fromIdx < 0) return
-  const [moved] = keys.splice(fromIdx, 1)
-  const targetIdx = keys.indexOf(targetKey)
-  if (targetIdx < 0) return
-  const insertIdx = pos === 'after' ? targetIdx + 1 : targetIdx
-  keys.splice(insertIdx, 0, moved)
-  emit('update:shelfOrder', keys)
-}
-
-function onShelfDragEnd() {
-  dragShelfKey.value = null
-  dragOverShelfKey.value = null
-}
+const shelfListRef = ref<HTMLElement | null>(null)
+// 即使只显示筛选后的卡片，保存的也是完整顺序。
+useSortableList(shelfListRef, { item: '.shelf-modal-row', ghostClass: 'dragging' }, move => {
+  const next = applySortMove(orderedHomeShelves.value, shelfUniqueKey, move)
+  if (next) emit('update:shelfOrder', next.map(shelfUniqueKey))
+})
 
 function resetHomeShelvesConfig() {
   emit('update:shelfOrder', [])
@@ -194,7 +161,7 @@ function resetHomeShelvesConfig() {
         </div>
       </div>
 
-      <div class="shelf-modal-list">
+      <div ref="shelfListRef" class="shelf-modal-list">
         <div v-if="loading && orderedHomeShelves.length === 0" class="shelf-modal-empty">
           正在读取全部播放源的媒体库列表...
         </div>
@@ -205,17 +172,8 @@ function resetHomeShelvesConfig() {
           v-for="sh in filteredOrderedHomeShelves"
           :key="shelfUniqueKey(sh)"
           class="shelf-modal-row"
-          :class="{
-            dragging: dragShelfKey === shelfUniqueKey(sh),
-            'is-hidden-item': !isShelfVisibleOnHome(sh),
-            'drop-before': dragOverShelfKey === shelfUniqueKey(sh) && dragOverShelfPos === 'before',
-            'drop-after': dragOverShelfKey === shelfUniqueKey(sh) && dragOverShelfPos === 'after',
-          }"
-          draggable="true"
-          @dragstart="dragShelfKey = shelfUniqueKey(sh)"
-          @dragover.prevent="(e) => onShelfDragOver(e, sh)"
-          @drop.prevent="onShelfDrop(sh)"
-          @dragend="onShelfDragEnd"
+          :class="{ 'is-hidden-item': !isShelfVisibleOnHome(sh) }"
+          :data-id="shelfUniqueKey(sh)"
         >
           <div class="sortable-left">
             <span class="drag-handle" title="拖拽调整媒体库顺序">
@@ -330,32 +288,9 @@ function resetHomeShelvesConfig() {
   opacity: 0.5;
 }
 
-.shelf-modal-row.drop-before::before,
-.shelf-modal-row.drop-after::after {
-  content: '';
-  position: absolute;
-  left: 12px;
-  right: 12px;
-  height: 2.5px;
-  border-radius: 999px;
-  background: var(--accent);
-  box-shadow: 0 0 10px var(--accent-border);
-  pointer-events: none;
-  z-index: 3;
-}
 
-.shelf-modal-row.drop-before::before {
-  top: -1px;
-}
 
-.shelf-modal-row.drop-after::after {
-  bottom: -1px;
-}
 
-.shelf-modal-row.drop-before,
-.shelf-modal-row.drop-after {
-  background: var(--bg-nav-hover);
-}
 
 .sortable-left {
   display: flex;

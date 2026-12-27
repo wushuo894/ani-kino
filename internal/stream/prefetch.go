@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/wushuo894/ani-kino/internal/model"
+	"github.com/wushuo894/ani-kino/internal/netproxy"
 	"github.com/wushuo894/ani-kino/internal/source/emby"
 )
 
@@ -338,7 +339,7 @@ func (sess *rangeProxySession) ensureProbed(ctx context.Context) error {
 	// 部分服务器声明支持 Range 却始终返回完整文件，只对实际返回起始于 0 的合法前缀区间开启预读。
 	if resp.StatusCode == http.StatusPartialContent {
 		header := resp.Header.Get("Content-Range")
-		gotStart, gotEnd, total, ok := parseContentRange(header)
+		gotStart, gotEnd, total, ok := netproxy.ParseContentRange(header)
 		wantEnd := probeHeadSize - 1
 		if total > 0 && total-1 < wantEnd {
 			wantEnd = total - 1
@@ -370,37 +371,10 @@ func (sess *rangeProxySession) ensureProbed(ctx context.Context) error {
 	return nil
 }
 
-// parseContentRange 解析 "bytes start-end/total" 响应头。
-func parseContentRange(header string) (start, end, total int64, ok bool) {
-	s := strings.TrimSpace(header)
-	if len(s) < 6 || !strings.EqualFold(s[:6], "bytes ") {
-		return 0, 0, 0, false
-	}
-	body := strings.TrimSpace(s[6:])
-	slash := strings.IndexByte(body, '/')
-	if slash <= 0 {
-		return 0, 0, 0, false
-	}
-	tot, err := strconv.ParseInt(strings.TrimSpace(body[slash+1:]), 10, 64)
-	if err != nil || tot <= 0 {
-		return 0, 0, 0, false
-	}
-	rng := strings.TrimSpace(body[:slash])
-	dash := strings.IndexByte(rng, '-')
-	if dash <= 0 {
-		return 0, 0, 0, false
-	}
-	st, err1 := strconv.ParseInt(strings.TrimSpace(rng[:dash]), 10, 64)
-	en, err2 := strconv.ParseInt(strings.TrimSpace(rng[dash+1:]), 10, 64)
-	if err1 != nil || err2 != nil || st < 0 || en < st {
-		return 0, 0, 0, false
-	}
-	return st, en, tot, true
-}
-
 // validContentRange 同时验证区间和资源总长，避免不同版本的数据拼接。
 func validContentRange(header string, start, end, total int64) bool {
-	return strings.EqualFold(strings.TrimSpace(header), fmt.Sprintf("bytes %d-%d/%d", start, end, total))
+	gotStart, gotEnd, gotTotal, ok := netproxy.ParseContentRange(header)
+	return ok && gotStart == start && gotEnd == end && gotTotal == total
 }
 
 func (sess *rangeProxySession) prefetchAhead(currentIdx int64) {
@@ -571,18 +545,6 @@ func (sess *rangeProxySession) passthrough(w http.ResponseWriter, r *http.Reques
 	if r.Method != http.MethodHead {
 		_, _ = io.Copy(w, resp.Body)
 	}
-}
-
-func parseContentRangeTotal(header string) int64 {
-	idx := strings.LastIndex(header, "/")
-	if idx < 0 {
-		return 0
-	}
-	total, err := strconv.ParseInt(strings.TrimSpace(header[idx+1:]), 10, 64)
-	if err != nil || total <= 0 {
-		return 0
-	}
-	return total
 }
 
 func parseByteRange(header string, size int64) (start, end int64, isRange, ok bool) {

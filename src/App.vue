@@ -47,7 +47,6 @@ import {
   type MediaItem,
   type MediaShelf,
   type MediaSource,
-  type PlayerPreset,
   type PlayerRuntimeStatus,
   type PrivacyStatus,
   type ScanProgress,
@@ -281,7 +280,6 @@ const animeSchedule = ref<ScheduleDay[]>([])
 const loadingItems = ref(true)
 const loadError = ref('')
 const streamBaseURL = ref('')
-const presets = ref<PlayerPreset[]>([])
 
 const HOME_CACHE_PREFIX = 'anikino:home-cache:v1:'
 const LAST_BOOT_KEY = 'anikino:last-boot:v1'
@@ -783,12 +781,7 @@ async function bootstrap() {
     loadingItems.value = true
   }
   try {
-    // 播放器状态探测（含系统硬件命令探测与动态库扫描）与预设列表放到后台异步拉取，不阻塞首屏缓存渲染
-    void Backend.getPlayerPresets()
-      .then((presetList) => {
-        presets.value = presetList
-      })
-      .catch(() => {})
+    // 播放器状态探测放到后台执行，避免阻塞首屏缓存渲染。
     void Backend.getPlayerStatus()
       .then((st) => {
         playerStatus.value = st
@@ -1604,7 +1597,6 @@ onBeforeUnmount(() => {
             :title="activePlayer.title"
             :media="activePlayer.media"
             :episodes="activePlayer.episodes"
-            :presets="presets"
             :initial-preset-id="activePlayer.presetId"
             @close="handlePlayerClosed"
             @switch-episode="handlePlayerSwitchEpisode"
@@ -1758,7 +1750,6 @@ onBeforeUnmount(() => {
                 :source-id="activeDetail.sourceId"
                 :item-id="activeDetail.itemId"
                 :preview-item="activeDetail.preview"
-                :presets="presets"
                 :default-preset-id="defaultPresetId"
                 :show-original-title="uiPrefs.showOriginalTitle"
                 :download-tasks="downloadTasks"
@@ -1777,7 +1768,6 @@ onBeforeUnmount(() => {
               <div v-if="settingsOpen" class="settings-overlay-layer">
                 <SettingsView
                   ref="settingsViewRef"
-                  :presets="presets"
                   :sources="sources"
                   :privacy-status="privacyStatus"
                   @settings-saved="handleSettingsSaved"

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { applySortMove, useSortableList } from '../composables/useSortableList'
 import { onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { NButton, NIcon, useMessage } from 'naive-ui'
 import {
@@ -76,8 +77,7 @@ let stopScanProgressListener: (() => void) | null = null
 const orderedSources = ref<MediaSource[]>([...props.sources])
 const sortingMode = ref(false)
 const savingOrder = ref(false)
-const dragSourceId = ref('')
-const dragOverId = ref('')
+const sourceListRef = ref<HTMLElement | null>(null)
 
 watch(
   () => props.sources,
@@ -105,6 +105,16 @@ async function commitSourceOrder(nextList: MediaSource[]) {
   }
 }
 
+// 播放源仅在排序模式下允许拖拽，仍通过原有入口保存并回滚失败的顺序。
+useSortableList(sourceListRef, {
+  item: '.source-card',
+  disabled: () => !sortingMode.value || savingOrder.value || orderedSources.value.length < 2,
+  ghostClass: 'is-dragging',
+}, move => {
+  const next = applySortMove(orderedSources.value, source => source.id, move)
+  if (next) void commitSourceOrder(next)
+})
+
 function moveSource(index: number, delta: number) {
   if (savingOrder.value) return
   const target = index + delta
@@ -121,47 +131,6 @@ function pinSourceTop(index: number) {
   const [moved] = next.splice(index, 1)
   next.unshift(moved)
   void commitSourceOrder(next)
-}
-
-function onSourceDragStart(e: DragEvent, id: string) {
-  if (!sortingMode.value || orderedSources.value.length <= 1 || savingOrder.value) return
-  dragSourceId.value = id
-  dragOverId.value = ''
-  if (e.dataTransfer) {
-    e.dataTransfer.effectAllowed = 'move'
-    e.dataTransfer.setData('text/plain', id)
-  }
-}
-
-function onSourceDragOver(e: DragEvent, id: string) {
-  if (!sortingMode.value || !dragSourceId.value || dragSourceId.value === id) return
-  e.preventDefault()
-  if (e.dataTransfer) {
-    e.dataTransfer.dropEffect = 'move'
-  }
-  dragOverId.value = id
-}
-
-function onSourceDragLeave(id: string) {
-  if (dragOverId.value === id) {
-    dragOverId.value = ''
-  }
-}
-
-function onSourceDrop(e: DragEvent, targetId: string) {
-  if (!sortingMode.value) return
-  e.preventDefault()
-  const fromId = dragSourceId.value
-  dragSourceId.value = ''
-  dragOverId.value = ''
-  if (!fromId || fromId === targetId || savingOrder.value) return
-  const list = [...orderedSources.value]
-  const fromIdx = list.findIndex((s) => s.id === fromId)
-  const toIdx = list.findIndex((s) => s.id === targetId)
-  if (fromIdx < 0 || toIdx < 0 || fromIdx === toIdx) return
-  const [moved] = list.splice(fromIdx, 1)
-  list.splice(toIdx, 0, moved)
-  void commitSourceOrder(list)
 }
 
 const switchingLineSourceId = ref('')
@@ -193,11 +162,6 @@ async function handleAutoPickFastestLine(src: MediaSource) {
   } finally {
     autoPickingSourceId.value = ''
   }
-}
-
-function onSourceDragEnd() {
-  dragSourceId.value = ''
-  dragOverId.value = ''
 }
 
 watch(
@@ -424,24 +388,17 @@ defineExpose({ openCreate })
       </div>
 
       <!-- 播放源卡片列表 -->
-      <div v-else class="source-cards">
+      <div v-else ref="sourceListRef" class="source-cards">
         <article
           v-for="(src, idx) in orderedSources"
           :key="src.id"
+          :data-id="src.id"
           class="source-card"
           :class="{
             'is-hidden-source': src.hidden,
             'is-sorting': sortingMode,
-            'is-dragging': dragSourceId === src.id,
-            'is-drag-over': dragOverId === src.id && dragSourceId !== src.id,
           }"
           :style="{ '--type-color': getTypeMeta(src.type).color }"
-          :draggable="sortingMode && orderedSources.length > 1 && !savingOrder"
-          @dragstart="onSourceDragStart($event, src.id)"
-          @dragover="onSourceDragOver($event, src.id)"
-          @dragleave="onSourceDragLeave(src.id)"
-          @drop="onSourceDrop($event, src.id)"
-          @dragend="onSourceDragEnd"
         >
           <div v-if="sortingMode" class="sort-bar">
             <div class="sort-bar-left">
@@ -867,10 +824,6 @@ defineExpose({ openCreate })
   transform: scale(0.985);
 }
 
-.source-card.is-drag-over {
-  border-color: var(--accent) !important;
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 34%, transparent) !important;
-}
 
 .sort-bar {
   display: flex;

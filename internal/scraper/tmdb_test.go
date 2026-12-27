@@ -84,7 +84,7 @@ func TestTMDBClient_ScrapeBatchMovieAndTV(t *testing.T) {
 		},
 	}
 
-	outcomes := cli.ScrapeBatch(context.Background(), tasks, 4, nil)
+	outcomes := NewEngine(cli).ScrapeBatch(context.Background(), tasks, 4, nil)
 	if len(outcomes) != 2 {
 		t.Fatalf("expected 2 outcomes, got %d", len(outcomes))
 	}

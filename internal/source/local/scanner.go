@@ -623,44 +623,6 @@ func buildEpisode(itemID, seriesDir, videoPath string, info fs.FileInfo, seasonT
 	}
 }
 
-// findSidecarSubtitles 查找与视频文件同前缀的外挂字幕文件。
-func findSidecarSubtitles(dir, videoBase string) []model.SubtitleTrack {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return []model.SubtitleTrack{}
-	}
-	tracks := make([]model.SubtitleTrack, 0)
-	prefix := strings.ToLower(videoBase)
-	for _, entry := range entries {
-		if entry.IsDir() {
-			continue
-		}
-		name := entry.Name()
-		ext := strings.ToLower(filepath.Ext(name))
-		if !subExts[ext] {
-			continue
-		}
-		nameNoExt := strings.TrimSuffix(name, filepath.Ext(name))
-		lowerNoExt := strings.ToLower(nameNoExt)
-		if lowerNoExt != prefix && !strings.HasPrefix(lowerNoExt, prefix+".") && !strings.HasPrefix(lowerNoExt, prefix+"_") {
-			continue
-		}
-		suffix := strings.TrimLeft(nameNoExt[len(videoBase):], "._- ")
-		lang := detectSubLang(suffix)
-		title := suffix
-		if title == "" {
-			title = strings.ToUpper(strings.TrimPrefix(ext, ".")) + " 外挂字幕"
-		}
-		tracks = append(tracks, model.SubtitleTrack{
-			Title:    title,
-			Language: lang,
-			Format:   strings.TrimPrefix(ext, "."),
-			FilePath: filepath.Join(dir, name),
-		})
-	}
-	return tracks
-}
-
 func detectSubLang(tag string) string {
 	low := strings.ToLower(tag)
 	switch {

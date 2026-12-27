@@ -563,50 +563,12 @@ func (m *Manager) Play(req PlayRequest) error {
 	m.activeCtx = ctx
 	m.activeSurface = surface
 	m.activeDone = doneCh
-	m.activeLoadGen++
-	m.activeReq = req
-	m.activeReqFinished = false
 	m.activeWindowHandle = req.WindowHandle
 	m.activeCacheMode = req.Settings.CacheMode
 	m.activeAudioPassthrough = req.Settings.AudioPassthrough
 	m.activeDemuxerCacheMB = req.Settings.DemuxerCacheMB
-	m.stoppedManually = false
-	m.playing = true
-	m.transitioning = false
-	m.currentTitle = req.Title
-	m.currentPreset = preset.ID
-	m.currentVideoOpts = videoOpts
-	m.anime4kShaderList = joinShaderPaths(ResolveAnime4KShaders(m.shaderDir, videoOpts.Anime4KMode))
 	m.activeAnime4KShaders = ""
-	m.currentSubOpts = subOpts
-	m.currentSourceID = req.SourceID
-	m.currentItemID = req.ItemID
-	m.currentEpisodeID = req.EpisodeID
-	m.danmakuLoaded = req.DanmakuCount > 0
-	m.danmakuVisible = req.DanmakuCount > 0
-	m.danmakuCount = req.DanmakuCount
-	m.danmakuVersion = req.DanmakuVersion
-	m.danmakuMatch = nil
-	if req.DanmakuCount > 0 {
-		m.danmakuStatus = "loaded"
-	} else {
-		m.danmakuStatus = "idle"
-	}
-	m.currentMarkers = append([]model.EpisodeMarker(nil), req.Markers...)
-	m.secondarySubID = 0
-	m.seekStepSec = clampInt(req.Settings.SeekStepSec, 1, 60)
-	if m.seekStepSec <= 0 {
-		m.seekStepSec = 5
-	}
-	m.holdSpeed = clampFloat(req.Settings.HoldSpeed, 1.5, 4.0, 2.0)
-	m.screenshotDir = strings.TrimSpace(req.Settings.ScreenshotDir)
-	m.screenshotFmt = normalizeScreenshotFormat(req.Settings.ScreenshotFormat)
-	m.screenshotSub = req.Settings.ScreenshotIncludeSub
-	m.cachedMediaInfoAt = time.Time{}
-	m.cachedTracksAt = time.Time{}
-	m.cachedTracks = nil
-	m.cachedChaptersAt = time.Time{}
-	m.cachedChapters = nil
+	m.registerLoadLocked(req, preset.ID, videoOpts, subOpts)
 	m.mu.Unlock()
 	m.ctxMu.Unlock()
 
@@ -720,11 +682,7 @@ func (m *Manager) tryReuseActiveInstance(
 	// 若画质或字幕外观参数有变化，顺带同步至复用实例
 	if videoOpts != prevVideoOpts {
 		setProp("hwdec", resolveEffectiveHwdec(videoOpts.HwdecMode))
-		if videoOpts.Deband {
-			setProp("deband", "yes")
-		} else {
-			setProp("deband", "no")
-		}
+		applyVideoProperties(videoOpts, setProp)
 	}
 	if subOpts != prevSubOpts {
 		setProp("sub-scale", fmt.Sprintf("%.2f", subOpts.SubScale))
@@ -750,7 +708,25 @@ func (m *Manager) tryReuseActiveInstance(
 		}
 		m.activeAnime4KShaders = ""
 	}
-	m.anime4kShaderList = joinShaderPaths(ResolveAnime4KShaders(m.shaderDir, videoOpts.Anime4KMode))
+	m.registerLoadLocked(req, preset.ID, videoOpts, subOpts)
+	m.mu.Unlock()
+
+	code := api.commandString(ctx, fmt.Sprintf("loadfile %s replace", quoteMPV(req.TargetURL)))
+	m.ctxMu.RUnlock()
+	if code < 0 {
+		log.Printf("[AniKino][Player] 复用实例 loadfile 失败（错误码 %d），回退重建", code)
+		return false, nil
+	}
+
+	log.Printf("[AniKino][Player] 复用活跃 mpv 实例切集成功：title=%q source=%s", req.Title, req.SourceID)
+	if req.OnStarted != nil {
+		req.OnStarted()
+	}
+	return true, nil
+}
+
+// registerLoadLocked 初始化新片源的可见状态，调用方持有 mu。
+func (m *Manager) registerLoadLocked(req PlayRequest, presetID string, videoOpts model.VideoQualityOptions, subOpts model.SubtitleStyleOptions) {
 	m.activeLoadGen++
 	m.activeReq = req
 	m.activeReqFinished = false
@@ -758,8 +734,9 @@ func (m *Manager) tryReuseActiveInstance(
 	m.playing = true
 	m.transitioning = false
 	m.currentTitle = req.Title
-	m.currentPreset = preset.ID
+	m.currentPreset = presetID
 	m.currentVideoOpts = videoOpts
+	m.anime4kShaderList = joinShaderPaths(ResolveAnime4KShaders(m.shaderDir, videoOpts.Anime4KMode))
 	m.currentSubOpts = subOpts
 	m.currentSourceID = req.SourceID
 	m.currentItemID = req.ItemID
@@ -789,20 +766,6 @@ func (m *Manager) tryReuseActiveInstance(
 	m.cachedTracks = nil
 	m.cachedChaptersAt = time.Time{}
 	m.cachedChapters = nil
-	m.mu.Unlock()
-
-	code := api.commandString(ctx, fmt.Sprintf("loadfile %s replace", quoteMPV(req.TargetURL)))
-	m.ctxMu.RUnlock()
-	if code < 0 {
-		log.Printf("[AniKino][Player] 复用实例 loadfile 失败（错误码 %d），回退重建", code)
-		return false, nil
-	}
-
-	log.Printf("[AniKino][Player] 复用活跃 mpv 实例切集成功：title=%q source=%s", req.Title, req.SourceID)
-	if req.OnStarted != nil {
-		req.OnStarted()
-	}
-	return true, nil
 }
 
 // BeginWindowTransition 通知底层视频视图进入全屏/缩放过渡动画，短暂挂起 OpenGL 重绘以消除主线程争锁卡顿。
@@ -969,56 +932,8 @@ func (m *Manager) applyOptions(api *libmpvAPI, ctx uintptr, req PlayRequest, opt
 		log.Printf("[AniKino][Player] 已启用 libmpv HTTP 代理")
 	}
 
-	// 独立画质开关：HDR 动态色调映射 / 去色带 / 高质量缩放 / 补帧 / ICC / 填充 / 色彩 / Anime4K 超分
-	if opts.HDRToneMapping {
-		setOpt("hdr-compute-peak", "yes")
-		setOpt("tone-mapping", "spline")
-		setOpt("tone-mapping-mode", "hybrid")
-	} else {
-		setOpt("hdr-compute-peak", "no")
-		setOpt("tone-mapping", "auto")
-	}
-	if opts.Deband {
-		setOpt("deband", "yes")
-	} else {
-		setOpt("deband", "no")
-	}
-	if opts.HighQualityScale {
-		setOpt("scale", "ewa_lanczossharp")
-		setOpt("cscale", "ewa_lanczos")
-		setOpt("dscale", "mitchell")
-	} else {
-		setOpt("scale", "bilinear")
-		setOpt("cscale", "bilinear")
-		setOpt("dscale", "bilinear")
-	}
-	if opts.Interpolation {
-		setOpt("video-sync", "display-resample")
-		setOpt("interpolation", "yes")
-		setOpt("tscale", "oversample")
-	} else {
-		setOpt("interpolation", "no")
-	}
-	if opts.ICCProfileAuto {
-		setOpt("icc-profile-auto", "yes")
-	} else {
-		setOpt("icc-profile-auto", "no")
-	}
-	switch normalizeAspectMode(opts.AspectMode) {
-	case "fill":
-		setOpt("keepaspect", "yes")
-		setOpt("panscan", "1.0")
-	case "stretch":
-		setOpt("keepaspect", "no")
-		setOpt("panscan", "0.0")
-	default:
-		setOpt("keepaspect", "yes")
-		setOpt("panscan", "0.0")
-	}
-	setOpt("brightness", strconv.Itoa(opts.VideoBrightness))
-	setOpt("contrast", strconv.Itoa(opts.VideoContrast))
-	setOpt("saturation", strconv.Itoa(opts.VideoSaturation))
-	setOpt("gamma", strconv.Itoa(opts.VideoGamma))
+	// 首次起播与实时热切共用画质属性映射。
+	applyVideoProperties(opts, setOpt)
 
 	m.mu.Lock()
 	m.cachedMediaInfoAt = time.Time{}
@@ -2261,61 +2176,68 @@ func (m *Manager) ApplyVideoOptionsLive(opts model.VideoQualityOptions) error {
 
 	m.selectAnime4KShaders(ResolveAnime4KShaders(m.shaderDir, opts.Anime4KMode))
 
-	if opts.Deband {
-		_ = m.SetProperty("deband", "yes")
-	} else {
-		_ = m.SetProperty("deband", "no")
-	}
-	if opts.HDRToneMapping {
-		_ = m.SetProperty("hdr-compute-peak", "yes")
-		_ = m.SetProperty("tone-mapping", "spline")
-		_ = m.SetProperty("tone-mapping-mode", "hybrid")
-	} else {
-		_ = m.SetProperty("hdr-compute-peak", "no")
-		_ = m.SetProperty("tone-mapping", "auto")
-	}
-	if opts.HighQualityScale {
-		_ = m.SetProperty("scale", "ewa_lanczossharp")
-		_ = m.SetProperty("cscale", "ewa_lanczos")
-		_ = m.SetProperty("dscale", "mitchell")
-	} else {
-		_ = m.SetProperty("scale", "bilinear")
-		_ = m.SetProperty("cscale", "bilinear")
-		_ = m.SetProperty("dscale", "bilinear")
-	}
-	if opts.Interpolation {
-		_ = m.SetProperty("video-sync", "display-resample")
-		_ = m.SetProperty("interpolation", "yes")
-		_ = m.SetProperty("tscale", "oversample")
-	} else {
-		_ = m.SetProperty("interpolation", "no")
-	}
-	if opts.ICCProfileAuto {
-		_ = m.SetProperty("icc-profile-auto", "yes")
-	} else {
-		_ = m.SetProperty("icc-profile-auto", "no")
-	}
-	switch opts.AspectMode {
-	case "fill":
-		_ = m.SetProperty("keepaspect", "yes")
-		_ = m.SetProperty("panscan", "1.0")
-	case "stretch":
-		_ = m.SetProperty("keepaspect", "no")
-		_ = m.SetProperty("panscan", "0.0")
-	default:
-		_ = m.SetProperty("keepaspect", "yes")
-		_ = m.SetProperty("panscan", "0.0")
-	}
-	_ = m.SetProperty("brightness", strconv.Itoa(opts.VideoBrightness))
-	_ = m.SetProperty("contrast", strconv.Itoa(opts.VideoContrast))
-	_ = m.SetProperty("saturation", strconv.Itoa(opts.VideoSaturation))
-	_ = m.SetProperty("gamma", strconv.Itoa(opts.VideoGamma))
+	applyVideoProperties(opts, func(name, value string) {
+		_ = m.SetProperty(name, value)
+	})
 	_ = m.SetProperty("hwdec", resolveEffectiveHwdec(opts.HwdecMode))
 
 	m.mu.Lock()
 	m.currentVideoOpts = opts
 	m.mu.Unlock()
 	return nil
+}
+
+// applyVideoProperties 把画质选项转换为可在初始化或播放过程中设置的 mpv 属性。
+func applyVideoProperties(opts model.VideoQualityOptions, set func(name, value string)) {
+	if opts.HDRToneMapping {
+		set("hdr-compute-peak", "yes")
+		set("tone-mapping", "spline")
+		set("tone-mapping-mode", "hybrid")
+	} else {
+		set("hdr-compute-peak", "no")
+		set("tone-mapping", "auto")
+	}
+	if opts.Deband {
+		set("deband", "yes")
+	} else {
+		set("deband", "no")
+	}
+	if opts.HighQualityScale {
+		set("scale", "ewa_lanczossharp")
+		set("cscale", "ewa_lanczos")
+		set("dscale", "mitchell")
+	} else {
+		set("scale", "bilinear")
+		set("cscale", "bilinear")
+		set("dscale", "bilinear")
+	}
+	if opts.Interpolation {
+		set("video-sync", "display-resample")
+		set("interpolation", "yes")
+		set("tscale", "oversample")
+	} else {
+		set("interpolation", "no")
+	}
+	if opts.ICCProfileAuto {
+		set("icc-profile-auto", "yes")
+	} else {
+		set("icc-profile-auto", "no")
+	}
+	switch normalizeAspectMode(opts.AspectMode) {
+	case "fill":
+		set("keepaspect", "yes")
+		set("panscan", "1.0")
+	case "stretch":
+		set("keepaspect", "no")
+		set("panscan", "0.0")
+	default:
+		set("keepaspect", "yes")
+		set("panscan", "0.0")
+	}
+	set("brightness", strconv.Itoa(opts.VideoBrightness))
+	set("contrast", strconv.Itoa(opts.VideoContrast))
+	set("saturation", strconv.Itoa(opts.VideoSaturation))
+	set("gamma", strconv.Itoa(opts.VideoGamma))
 }
 
 func normalizeHwdecMode(mode string) string {
@@ -2389,26 +2311,6 @@ func clampFloat(v, minV, maxV, def float64) float64 {
 		return maxV
 	}
 	return v
-}
-
-// ApplyPresetLive 播放中实时热切换 4 档画质/超分预设。
-func (m *Manager) ApplyPresetLive(presetID string) error {
-	preset := ResolvePreset(presetID)
-	m.selectAnime4KShaders(ResolveShaderPaths(m.shaderDir, preset))
-
-	if preset.Deband {
-		_ = m.SetProperty("deband", "yes")
-	} else {
-		_ = m.SetProperty("deband", "no")
-	}
-	if preset.HDRMode == "hdr-vivid" {
-		_ = m.SetProperty("tone-mapping", "spline")
-		_ = m.SetProperty("tone-mapping-mode", "hybrid")
-	}
-	m.mu.Lock()
-	m.currentPreset = preset.ID
-	m.mu.Unlock()
-	return nil
 }
 
 func (m *Manager) ensureLoaded(customPath string) (*libmpvAPI, error) {

@@ -27,17 +27,6 @@ func isRemoteFavoriteSource(t string) bool {
 	return t == model.SourceEmby || t == model.SourceJellyfin
 }
 
-func (a *App) hasRemoteHistory(t string) bool {
-	if isRemoteHistorySource(t) {
-		return true
-	}
-	if a.registry != nil {
-		_, ok := a.registry.AsHistory(t)
-		return ok
-	}
-	return false
-}
-
 func (a *App) hasRemoteFavorite(t string) bool {
 	if isRemoteFavoriteSource(t) {
 		return true

@@ -1,6 +1,11 @@
 package model
 
-import "strings"
+import (
+	_ "embed"
+	"encoding/json"
+	"maps"
+	"strings"
+)
 
 // SourceType 播放源类型。
 const (
@@ -1054,29 +1059,20 @@ type BangumiUser struct {
 	Avatar   string `json:"avatar"`
 }
 
-// DefaultKeybindings 返回播放器默认快捷键映射表。
-func DefaultKeybindings() map[string]string {
-	return map[string]string{
-		"togglePause":     "Space",
-		"seekBack":        "ArrowLeft",
-		"seekForward":     "ArrowRight",
-		"volumeUp":        "ArrowUp",
-		"volumeDown":      "ArrowDown",
-		"toggleMute":      "KeyM",
-		"toggleFull":      "KeyF",
-		"screenshot":      "KeyS",
-		"toggleDanmaku":   "KeyD",
-		"prevEpisode":     "KeyP",
-		"nextEpisode":     "KeyN",
-		"frameBack":       "Comma",
-		"frameForward":    "Period",
-		"abLoop":          "KeyL",
-		"toggleMini":      "KeyI",
-		"subDelayMinus":   "BracketLeft",
-		"subDelayPlus":    "BracketRight",
-		"audioDelayMinus": "Minus",
-		"audioDelayPlus":  "Equal",
+//go:embed default_keybindings.json
+var defaultKeybindingsJSON []byte
+
+var defaultKeybindings = func() map[string]string {
+	var bindings map[string]string
+	if err := json.Unmarshal(defaultKeybindingsJSON, &bindings); err != nil {
+		panic(err)
 	}
+	return bindings
+}()
+
+// DefaultKeybindings 返回与前端共享的默认快捷键，每次返回独立的映射。
+func DefaultKeybindings() map[string]string {
+	return maps.Clone(defaultKeybindings)
 }
 
 // DBCleanupReport 描述一次手动数据库无效（孤儿）记录清理的统计结果。

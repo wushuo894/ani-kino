@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { getEpisodeSeasons, groupEpisodeVersions } from '../utils/episodes'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useIntervalFn, useStorage } from '@vueuse/core'
 import { useCopy } from '../composables/useCopy'
@@ -44,7 +45,7 @@ import EpisodeGroupModal from '../components/detail/EpisodeGroupModal.vue'
 import HorizontalShelf from '../components/common/HorizontalShelf.vue'
 import ShareLinkModal from '../components/common/ShareLinkModal.vue'
 import TmdbRematchModal from '../components/detail/TmdbRematchModal.vue'
-import { App, type DownloadTask, type EpisodeItem, type MediaItem, type PlayDetail, type PlayerPreset, type RelatedMedia } from '../mygo'
+import { App, type DownloadTask, type EpisodeItem, type MediaItem, type PlayDetail, type RelatedMedia } from '../mygo'
 import { applyMonetFromUrl } from '../composables/useMonetColor'
 import { confirmAction } from '../composables/useConfirmDialog'
 import { EXTERNAL_PLAYERS, formatDateCN, formatFileSize } from '../utils/externalPlayer'
@@ -55,7 +56,6 @@ const props = defineProps<{
   itemId: string
   visible?: boolean
   previewItem?: MediaItem
-  presets: PlayerPreset[]
   defaultPresetId: string
   showOriginalTitle?: boolean
   downloadTasks?: DownloadTask[]
@@ -702,55 +702,8 @@ function handleDetailBackdropLoad(e: Event, slotIdx: number) {
 }
 const episodes = computed(() => detail.value?.episodes ?? [])
 
-// 按 (season, episode) 聚合多版本文件，避免同一集在剧集墙重复出现多张卡片
-interface EpisodeGroup {
-  key: string
-  primary: EpisodeItem
-  versions: EpisodeItem[]
-}
-
-const episodeGroups = computed<EpisodeGroup[]>(() => {
-  const map = new Map<string, EpisodeGroup>()
-  for (const ep of episodes.value) {
-    const key = `${ep.season}:${ep.episode}`
-    const existing = map.get(key)
-    if (existing) {
-      existing.versions.push(ep)
-    } else {
-      map.set(key, { key, primary: ep, versions: [ep] })
-    }
-  }
-  return Array.from(map.values())
-})
-
-interface SeasonOption {
-  season: number
-  title: string
-  count: number
-}
-
-// 按季分组：正片各季升序，特别篇（Season 0）排在最后
-const seasons = computed<SeasonOption[]>(() => {
-  const map = new Map<number, SeasonOption>()
-  for (const grp of episodeGroups.value) {
-    const s = grp.primary.season
-    const existing = map.get(s)
-    if (existing) {
-      existing.count++
-    } else {
-      map.set(s, {
-        season: s,
-        title: grp.primary.seasonTitle || (s === 0 ? '特别篇' : `第 ${s} 季`),
-        count: 1,
-      })
-    }
-  }
-  return Array.from(map.values()).sort((a, b) => {
-    if (a.season === 0) return 1
-    if (b.season === 0) return -1
-    return a.season - b.season
-  })
-})
+const episodeGroups = computed(() => groupEpisodeVersions(episodes.value))
+const seasons = computed(() => getEpisodeSeasons(episodeGroups.value.map(group => group.primary), true))
 
 const currentSeasonOption = computed(
   () => seasons.value.find((s) => s.season === activeSeason.value) ?? seasons.value[0] ?? null,

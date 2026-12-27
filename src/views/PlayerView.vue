@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import defaultKeybindings from '../../internal/model/default_keybindings.json'
+import { groupEpisodeVersions } from '../utils/episodes'
 import { defineAsyncComponent, computed, markRaw, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useDebounceFn, useEventListener, useIntervalFn, useStorage, useTimeoutFn } from '@vueuse/core'
 import { NButton, NIcon, NInput, NSlider, NSwitch, useMessage } from 'naive-ui'
@@ -41,7 +43,6 @@ import {
   type MediaSource,
   type PlayerDanmakuPayload,
   type PlayerPlaybackState,
-  type PlayerPreset,
   type SourceLine,
   type SourceLineProbeResult,
 } from '../mygo'
@@ -66,7 +67,6 @@ const props = defineProps<{
   title: string
   media?: MediaItem
   episodes: EpisodeItem[]
-  presets: PlayerPreset[]
   initialPresetId: string
 }>()
 
@@ -427,7 +427,9 @@ async function handleOnlineSubLoaded(fileName: string) {
 const danmakuCanvasRef = ref<InstanceType<typeof DanmakuCanvas> | null>(null)
 const screenshotBusy = ref(false)
 const screenshotCooldown = ref(false)
-let screenshotCooldownTimer: ReturnType<typeof setTimeout> | null = null
+const { start: startScreenshotCooldown } = useTimeoutFn(() => {
+  screenshotCooldown.value = false
+}, 1000, { immediate: false })
 let lastNotReadyToastAt = 0
 
 // 等当前媒体完成起播，并且存在视频轨道画面时才允许截图。
@@ -444,42 +446,11 @@ const screenshotBtnTitle = computed(() => {
   return '一键截图 (s)'
 })
 
-const DEFAULT_KEYBINDINGS: Record<string, string> = {
-  togglePause: 'Space',
-  seekBack: 'ArrowLeft',
-  seekForward: 'ArrowRight',
-  volumeUp: 'ArrowUp',
-  volumeDown: 'ArrowDown',
-  toggleMute: 'KeyM',
-  toggleFull: 'KeyF',
-  screenshot: 'KeyS',
-  toggleDanmaku: 'KeyD',
-  prevEpisode: 'KeyP',
-  nextEpisode: 'KeyN',
-  frameBack: 'Comma',
-  frameForward: 'Period',
-  abLoop: 'KeyL',
-  toggleMini: 'KeyI',
-  subDelayMinus: 'BracketLeft',
-  subDelayPlus: 'BracketRight',
-  audioDelayMinus: 'Minus',
-  audioDelayPlus: 'Equal',
-}
-const keybindings = ref<Record<string, string>>({ ...DEFAULT_KEYBINDINGS })
+const defaultPlayerKeys: Record<string, string> = defaultKeybindings
+const keybindings = ref<Record<string, string>>({ ...defaultKeybindings })
 
 // 去重后的单集列表（按 season:episode 保留主版本用于选集抽屉与上下集切换）
-const uniqueEpisodes = computed<EpisodeItem[]>(() => {
-  const seen = new Set<string>()
-  const out: EpisodeItem[] = []
-  for (const ep of props.episodes) {
-    const k = `${ep.season}:${ep.episode}`
-    if (!seen.has(k)) {
-      seen.add(k)
-      out.push(ep)
-    }
-  }
-  return out
-})
+const uniqueEpisodes = computed(() => groupEpisodeVersions(props.episodes).map(group => group.primary))
 
 const currentEpisodeIndex = computed(() => {
   const activeId = state.value.episodeId || props.episodeId
@@ -1292,11 +1263,7 @@ async function handleScreenshot(fromShortcut = false) {
   } finally {
     screenshotBusy.value = false
     screenshotCooldown.value = true
-    if (screenshotCooldownTimer) clearTimeout(screenshotCooldownTimer)
-    screenshotCooldownTimer = setTimeout(() => {
-      screenshotCooldown.value = false
-      screenshotCooldownTimer = null
-    }, 1000)
+    startScreenshotCooldown()
   }
 }
 
@@ -1378,8 +1345,6 @@ function calcSeekPct(clientX: number): number {
 function onSeekMouseDown(e: MouseEvent) {
   draggingSeek.value = true
   dragPct.value = calcSeekPct(e.clientX)
-  window.addEventListener('mousemove', onSeekDragMove)
-  window.addEventListener('mouseup', onSeekDragUp)
 }
 
 function onSeekDragMove(e: MouseEvent) {
@@ -1389,8 +1354,7 @@ function onSeekDragMove(e: MouseEvent) {
 }
 
 async function onSeekDragUp(e: MouseEvent) {
-  window.removeEventListener('mousemove', onSeekDragMove)
-  window.removeEventListener('mouseup', onSeekDragUp)
+  if (!draggingSeek.value) return
   const pct = calcSeekPct(e.clientX)
   draggingSeek.value = false
   if (state.value.durationSec > 0) {
@@ -1444,7 +1408,7 @@ function onStageClick() {
 }
 
 function matchKey(e: KeyboardEvent, action: string): boolean {
-  const code = keybindings.value[action] || DEFAULT_KEYBINDINGS[action]
+  const code = keybindings.value[action] || defaultPlayerKeys[action]
   return Boolean(code && e.code === code)
 }
 
@@ -1685,6 +1649,9 @@ const topControlsVisible = computed(
     showDanmakuPanel.value,
 )
 
+// 监听由 VueUse 随播放器销毁，拖动处理器只在进度条拖动时响应。
+useEventListener(window, 'mousemove', onSeekDragMove)
+useEventListener(window, 'mouseup', onSeekDragUp)
 useEventListener(window, 'keydown', handleKeydown)
 useEventListener(window, 'keyup', handleKeyup)
 useIntervalFn(pollState, 500)
@@ -1705,7 +1672,7 @@ onMounted(() => {
       showPlaybackSpeed.value = Boolean(cfg.showPlaybackSpeed)
       danmakuAreaPct.value = cfg.danmakuAreaPct || 50
       if (cfg.keybindings && Object.keys(cfg.keybindings).length > 0) {
-        keybindings.value = { ...DEFAULT_KEYBINDINGS, ...cfg.keybindings }
+        keybindings.value = { ...defaultKeybindings, ...cfg.keybindings }
       }
     })
     .catch(() => {})
@@ -1719,15 +1686,9 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   stopLineSwitchListener?.()
-  if (screenshotCooldownTimer) {
-    clearTimeout(screenshotCooldownTimer)
-    screenshotCooldownTimer = null
-  }
   if (state.value.miniMode) {
     Backend.playerToggleMiniMode().catch(() => {})
   }
-  window.removeEventListener('mousemove', onSeekDragMove)
-  window.removeEventListener('mouseup', onSeekDragUp)
   if ('mediaSession' in navigator) {
     for (const action of ['play', 'pause', 'previoustrack', 'nexttrack', 'seekbackward', 'seekforward'] as const) {
       try {

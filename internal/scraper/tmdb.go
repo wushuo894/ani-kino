@@ -18,7 +18,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/wushuo894/ani-kino/internal/model"
@@ -424,47 +423,6 @@ type ScrapeOutcome struct {
 	Episodes []model.EpisodeItem
 	Matched  bool
 	Err      error
-}
-
-// ScrapeBatch 使用可配置并发线程数批量刮削多个本地条目。
-func (c *Client) ScrapeBatch(ctx context.Context, tasks []ScrapeTask, threads int, onProgress func(done, total int, title string)) []ScrapeOutcome {
-	n := len(tasks)
-	outcomes := make([]ScrapeOutcome, n)
-	if n == 0 {
-		return outcomes
-	}
-	workers := ClampThreads(threads)
-	if workers > n {
-		workers = n
-	}
-
-	jobs := make(chan int, n)
-	for i := 0; i < n; i++ {
-		jobs <- i
-	}
-	close(jobs)
-
-	var doneCount atomic.Int32
-	var wg sync.WaitGroup
-	for w := 0; w < workers; w++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for idx := range jobs {
-				if ctx.Err() != nil {
-					outcomes[idx] = ScrapeOutcome{Item: tasks[idx].Item, Episodes: tasks[idx].Episodes, Err: ctx.Err()}
-					continue
-				}
-				outcomes[idx] = c.ScrapeOne(ctx, tasks[idx])
-				cur := int(doneCount.Add(1))
-				if onProgress != nil {
-					onProgress(cur, n, outcomes[idx].Item.Title)
-				}
-			}
-		}()
-	}
-	wg.Wait()
-	return outcomes
 }
 
 // ScrapeOne 对单个本地条目执行 TMDB 刮削并填充元数据、单集详情与本地图片缓存。

@@ -73,15 +73,13 @@ func TestFinishBeforeNextPlayback(t *testing.T) {
 func TestReuseActiveInstanceOnSwitch(t *testing.T) {
 	var eventsOrder []string
 	var lastCmd string
-	var startProp string
+	properties := make(map[string]string)
 
 	api := &libmpvAPI{
 		libPath:           "/fake/libmpv.dylib",
 		getPropertyString: func(uintptr, string) *byte { return nil },
 		setPropertyString: func(_ uintptr, name, val string) int32 {
-			if name == "start" {
-				startProp = val
-			}
+			properties[name] = val
 			return 0
 		},
 		commandString: func(_ uintptr, cmd string) int32 {
@@ -129,7 +127,7 @@ func TestReuseActiveInstanceOnSwitch(t *testing.T) {
 			},
 		},
 		ResolvePreset("original"),
-		model.VideoQualityOptions{},
+		model.VideoQualityOptions{HighQualityScale: true, HDRToneMapping: true, VideoBrightness: 5},
 		model.SubtitleStyleOptions{},
 	)
 	if err != nil {
@@ -141,8 +139,11 @@ func TestReuseActiveInstanceOnSwitch(t *testing.T) {
 	if len(eventsOrder) != 2 || eventsOrder[0] != "ep1-finished" || eventsOrder[1] != "ep2-started" {
 		t.Fatalf("切集回调顺序异常：%v", eventsOrder)
 	}
-	if startProp != "none" {
-		t.Fatalf("新集未重置 start 属性：%q", startProp)
+	if properties["start"] != "none" {
+		t.Fatalf("新集未重置 start 属性：%q", properties["start"])
+	}
+	if properties["scale"] != "ewa_lanczossharp" || properties["tone-mapping"] != "spline" || properties["brightness"] != "5" {
+		t.Fatalf("复用实例未应用完整画质配置：%v", properties)
 	}
 	if !strings.Contains(lastCmd, "loadfile") || !strings.Contains(lastCmd, "ep2.mkv") {
 		t.Fatalf("未发送预期的 loadfile replace 命令：%q", lastCmd)

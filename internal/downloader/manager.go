@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -1158,14 +1157,8 @@ func downloadRangeTotal(resp *http.Response, offset int64) (int64, bool) {
 	if resp.StatusCode != http.StatusPartialContent {
 		return 0, false
 	}
-	unit, span, _ := strings.Cut(strings.TrimSpace(resp.Header.Get("Content-Range")), " ")
-	interval, size, _ := strings.Cut(span, "/")
-	first, last, _ := strings.Cut(interval, "-")
-	start, startErr := strconv.ParseInt(first, 10, 64)
-	end, endErr := strconv.ParseInt(last, 10, 64)
-	total, totalErr := strconv.ParseInt(size, 10, 64)
-	return total, strings.EqualFold(unit, "bytes") && startErr == nil && endErr == nil && totalErr == nil &&
-		start == offset && end >= start && total > 0 && end == total-1 &&
+	start, end, total, ok := netproxy.ParseContentRange(resp.Header.Get("Content-Range"))
+	return total, ok && start == offset && end == total-1 &&
 		(resp.ContentLength < 0 || resp.ContentLength == total-start)
 }
 

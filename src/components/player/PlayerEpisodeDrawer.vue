@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { getEpisodeSeasons } from '../../utils/episodes'
 import { computed, nextTick, ref, watch } from 'vue'
 import { useStorage } from '@vueuse/core'
 import { NIcon } from 'naive-ui'
@@ -27,28 +28,7 @@ const emit = defineEmits<{
 const viewMode = useStorage<'list' | 'grid'>('anikino:player-episode-view-mode', 'list')
 const gridDesc = useStorage<boolean>('anikino:player-episode-grid-desc', false)
 
-// 右侧选集抽屉按季分组（正片各季升序，特别篇 Season 0 排在最后）
-const drawerSeasons = computed(() => {
-  const map = new Map<number, { season: number; title: string; count: number }>()
-  for (const ep of props.episodes) {
-    const s = ep.season
-    const existing = map.get(s)
-    if (existing) {
-      existing.count++
-    } else {
-      map.set(s, {
-        season: s,
-        title: ep.seasonTitle || (s === 0 ? '特别篇' : `第 ${s} 季`),
-        count: 1,
-      })
-    }
-  }
-  return Array.from(map.values()).sort((a, b) => {
-    if (a.season === 0) return 1
-    if (b.season === 0) return -1
-    return a.season - b.season
-  })
-})
+const drawerSeasons = computed(() => getEpisodeSeasons(props.episodes, true))
 
 const drawerSeason = ref<number>(1)
 const drawerListRef = ref<HTMLElement | null>(null)

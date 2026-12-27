@@ -1,21 +1,11 @@
 <script setup lang="ts">
+import { getEpisodeSeasons, groupEpisodeVersions, type EpisodeGroup } from '../../utils/episodes'
 import { computed, ref, watch } from 'vue'
 import { useStorage } from '@vueuse/core'
 import { NButton, NCheckbox, NIcon, NModal, NSpin, useMessage } from 'naive-ui'
 import { CheckmarkOutline, GridOutline, ListOutline } from '@vicons/ionicons5'
 import { App, type DownloadTask, type EpisodeItem } from '../../mygo'
 import { formatFileSize } from '../../utils/externalPlayer'
-
-interface EpisodeGroup {
-  key: string
-  primary: EpisodeItem
-  versions: EpisodeItem[]
-}
-
-interface SeasonOption {
-  season: number
-  title: string
-}
 
 const props = defineProps<{
   show: boolean
@@ -50,35 +40,8 @@ const effectiveEpisodes = computed<EpisodeItem[]>(() =>
 
 const displayTitle = computed(() => props.title || fetchedTitle.value || '批量下载')
 
-const episodeGroups = computed<EpisodeGroup[]>(() => {
-  const map = new Map<string, EpisodeGroup>()
-  const ordered: EpisodeGroup[] = []
-  for (const ep of effectiveEpisodes.value) {
-    const key = `${ep.season}:${ep.episode}`
-    const existing = map.get(key)
-    if (existing) {
-      existing.versions.push(ep)
-    } else {
-      const grp: EpisodeGroup = { key, primary: ep, versions: [ep] }
-      map.set(key, grp)
-      ordered.push(grp)
-    }
-  }
-  return ordered
-})
-
-const seasons = computed<SeasonOption[]>(() => {
-  const map = new Map<number, string>()
-  for (const g of episodeGroups.value) {
-    const s = g.primary.season
-    if (!map.has(s)) {
-      map.set(s, g.primary.seasonTitle || (s === 0 ? '特别篇' : `第 ${s} 季`))
-    }
-  }
-  return Array.from(map.entries())
-    .sort((a, b) => a[0] - b[0])
-    .map(([season, title]) => ({ season, title }))
-})
+const episodeGroups = computed(() => groupEpisodeVersions(effectiveEpisodes.value))
+const seasons = computed(() => getEpisodeSeasons(episodeGroups.value.map(group => group.primary)))
 
 const downloadedEpSet = computed(() => {
   const set = new Set<string>()

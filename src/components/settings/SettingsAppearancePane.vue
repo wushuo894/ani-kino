@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { applySortMove, useSortableList } from '../../composables/useSortableList'
 import { computed, ref } from 'vue'
 import { NButton, NIcon, NModal, NSelect, NSpace, NSwitch } from 'naive-ui'
 import {
@@ -178,10 +179,6 @@ const DEFAULT_HOME_SECTIONS = [
 
 type HomeSectionKey = (typeof DEFAULT_HOME_SECTIONS)[number]['key']
 
-const dragSectionKey = ref<HomeSectionKey | null>(null)
-const dragOverSectionKey = ref<HomeSectionKey | null>(null)
-const dragOverSectionPos = ref<'before' | 'after'>('before')
-
 const orderedHomeSections = computed(() => {
   const raw = props.settings.homeSectionOrder || []
   const seen = new Set<string>()
@@ -212,44 +209,11 @@ function toggleHomeSectionEnabled(key: HomeSectionKey, val: boolean) {
   else if (key === 'mymedia') props.settings.homeShowMyMedia = val
 }
 
-function onSectionDragOver(e: DragEvent, targetKey: HomeSectionKey) {
-  if (!dragSectionKey.value || dragSectionKey.value === targetKey) {
-    dragOverSectionKey.value = null
-    return
-  }
-  const el = e.currentTarget as HTMLElement | null
-  if (el) {
-    const rect = el.getBoundingClientRect()
-    dragOverSectionPos.value = e.clientY - rect.top < rect.height / 2 ? 'before' : 'after'
-  }
-  dragOverSectionKey.value = targetKey
-}
-
-function onSectionDrop(targetKey: HomeSectionKey) {
-  const srcKey = dragSectionKey.value
-  if (!srcKey || srcKey === targetKey) {
-    onSectionDragEnd()
-    return
-  }
-  const list = orderedHomeSections.value.map((s) => s.key)
-  const fromIdx = list.indexOf(srcKey)
-  if (fromIdx < 0) {
-    onSectionDragEnd()
-    return
-  }
-  list.splice(fromIdx, 1)
-  let toIdx = list.indexOf(targetKey)
-  if (toIdx < 0) toIdx = list.length
-  else if (dragOverSectionPos.value === 'after') toIdx++
-  list.splice(toIdx, 0, srcKey)
-  props.settings.homeSectionOrder = list
-  onSectionDragEnd()
-}
-
-function onSectionDragEnd() {
-  dragSectionKey.value = null
-  dragOverSectionKey.value = null
-}
+const homeSectionListRef = ref<HTMLElement | null>(null)
+useSortableList(homeSectionListRef, { item: '.sortable-row', ghostClass: 'dragging' }, move => {
+  const next = applySortMove(orderedHomeSections.value, section => section.key, move)
+  if (next) props.settings.homeSectionOrder = next.map(section => section.key)
+})
 
 function resetHomeSectionOrder() {
   props.settings.homeSectionOrder = DEFAULT_HOME_SECTIONS.map((s) => s.key)
@@ -320,7 +284,7 @@ function resetHomeSectionOrder() {
       <div class="sub-heading">首页模块与排序</div>
       <NButton size="tiny" quaternary @click="resetHomeSectionOrder">恢复默认顺序</NButton>
     </div>
-    <div class="group-box">
+    <div ref="homeSectionListRef" class="group-box">
       <div class="setting-row">
         <div class="row-text">
           <div class="row-title">显示 Hero 大图轮播</div>
@@ -352,16 +316,7 @@ function resetHomeSectionOrder() {
         v-for="sec in orderedHomeSections"
         :key="sec.key"
         class="setting-row sortable-row"
-        :class="{
-          dragging: dragSectionKey === sec.key,
-          'drop-before': dragOverSectionKey === sec.key && dragOverSectionPos === 'before',
-          'drop-after': dragOverSectionKey === sec.key && dragOverSectionPos === 'after',
-        }"
-        draggable="true"
-        @dragstart="dragSectionKey = sec.key"
-        @dragover.prevent="(e) => onSectionDragOver(e, sec.key)"
-        @drop.prevent="onSectionDrop(sec.key)"
-        @dragend="onSectionDragEnd"
+        :data-id="sec.key"
       >
         <div class="sortable-left">
           <span class="drag-handle" title="拖拽调整顺序">
@@ -653,32 +608,9 @@ function resetHomeSectionOrder() {
   border-radius: 10px;
 }
 
-.sortable-row.drop-before::before,
-.sortable-row.drop-after::after {
-  content: '';
-  position: absolute;
-  left: 12px;
-  right: 12px;
-  height: 2.5px;
-  border-radius: 999px;
-  background: var(--accent);
-  box-shadow: 0 0 10px var(--accent-border);
-  pointer-events: none;
-  z-index: 3;
-}
 
-.sortable-row.drop-before::before {
-  top: -1px;
-}
 
-.sortable-row.drop-after::after {
-  bottom: -1px;
-}
 
-.sortable-row.drop-before,
-.sortable-row.drop-after {
-  background: var(--bg-nav-hover);
-}
 
 .sortable-left {
   display: flex;

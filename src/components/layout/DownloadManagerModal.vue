@@ -14,6 +14,8 @@ import {
   TrashOutline,
 } from '@vicons/ionicons5'
 import { App, type DownloadTask } from '../../mygo'
+import DownloadEpisodeRow from './DownloadEpisodeRow.vue'
+import { formatBytes, formatETA, formatSpeed, progressPct, statusText, videoRangeClass } from '../../utils/downloadDisplay'
 import { confirmAction, confirmWithCheckbox } from '../../composables/useConfirmDialog'
 
 interface SeasonBucket {
@@ -121,12 +123,6 @@ const completedTasks = computed(() =>
 
 function formatSeasonLabel(season: number): string {
   return season === 0 ? '特别篇' : `第 ${season} 季`
-}
-
-function formatEpisodeBadge(t: DownloadTask): string {
-  if (!t.episode && t.episode !== 0) return 'EP'
-  const e = Number.isInteger(t.episode) ? String(t.episode).padStart(2, '0') : String(t.episode)
-  return `E${e}`
 }
 
 function buildGroupedEntries(list: DownloadTask[], tabKey: string): DownloadListEntry[] {
@@ -408,57 +404,6 @@ const missingCompletedTasks = computed(() =>
   completedTasks.value.filter((t) => t.fileMissing),
 )
 
-function formatBytes(bytes?: number): string {
-  if (!bytes || bytes <= 0) return '0 B'
-  const units = ['B', 'KB', 'MB', 'GB', 'TB']
-  let val = bytes
-  let idx = 0
-  while (val >= 1024 && idx < units.length - 1) {
-    val /= 1024
-    idx++
-  }
-  return val >= 100 || idx === 0 ? `${Math.round(val)} ${units[idx]}` : `${val.toFixed(1)} ${units[idx]}`
-}
-
-function formatSpeed(bps?: number): string {
-  if (!bps || bps <= 0) return '0 KB/s'
-  return `${formatBytes(bps)}/s`
-}
-
-function formatETA(t: DownloadTask): string {
-  if (t.status !== 'downloading' || !t.speedBps || t.speedBps <= 0 || !t.totalBytes || t.totalBytes <= t.downloadedBytes) {
-    return ''
-  }
-  const sec = Math.ceil((t.totalBytes - t.downloadedBytes) / t.speedBps)
-  if (sec < 60) return `${sec}s`
-  const min = Math.floor(sec / 60)
-  const remSec = sec % 60
-  if (min < 60) return `${min}m ${remSec}s`
-  const hr = Math.floor(min / 60)
-  return `${hr}h ${min % 60}m`
-}
-
-function progressPct(t: DownloadTask): number {
-  if (t.status === 'completed') return 100
-  if (!t.totalBytes || t.totalBytes <= 0) return 0
-  return Math.min(100, Math.round((t.downloadedBytes / t.totalBytes) * 100))
-}
-
-function statusText(t: DownloadTask): string {
-  switch (t.status) {
-    case 'downloading':
-      return t.errorMsg || formatSpeed(t.speedBps)
-    case 'queued':
-      return '排队中'
-    case 'paused':
-      return '已暂停'
-    case 'failed':
-      return t.errorMsg || '下载失败'
-    default:
-      return ''
-  }
-}
-
 function taskSubtitle(t: DownloadTask): string {
   const parts: string[] = []
   if (t.mediaType !== 'movie') {
@@ -473,13 +418,6 @@ function taskSubtitle(t: DownloadTask): string {
   }
   if (t.sourceName) parts.push(t.sourceName)
   return parts.join(' · ')
-}
-
-function videoRangeClass(vr?: string): string {
-  if (!vr) return ''
-  if (vr === 'DV') return 'is-dv'
-  if (vr === 'HDR10+' || vr === 'HDR Vivid' || vr === 'HDR10' || vr === 'HDR' || vr === 'HLG') return 'is-hdr'
-  return ''
 }
 
 async function handlePause(t: DownloadTask) {
@@ -821,127 +759,16 @@ async function confirmClearCompleted() {
                   </div>
 
                   <div class="dl-ep-list">
-                    <div
+                    <DownloadEpisodeRow
                       v-for="t in activeSeasonForGroup(entry).tasks"
                       :key="t.id"
-                      class="dl-ep-row"
-                      :class="`is-${t.status}`"
-                    >
-                      <span class="dl-ep-badge" :class="{ 'is-done': t.status === 'completed' }">
-                        {{ formatEpisodeBadge(t) }}
-                      </span>
-
-                      <div class="dl-ep-body">
-                        <div class="dl-ep-top">
-                          <div class="dl-title-wrap">
-                            <span class="dl-ep-title" :title="t.episodeTitle || t.title">
-                              {{ t.episodeTitle && t.episodeTitle !== t.title ? t.episodeTitle : `第 ${t.episode} 集` }}
-                            </span>
-                            <span v-if="t.videoResolution" class="dl-tag">{{ t.videoResolution }}</span>
-                            <span
-                              v-if="t.videoRange && t.videoRange !== 'SDR'"
-                              class="dl-tag"
-                              :class="videoRangeClass(t.videoRange)"
-                            >
-                              {{ t.videoRange === 'DV' ? '杜比视界' : t.videoRange }}
-                            </span>
-                          </div>
-                          <span v-if="t.status === 'completed' && t.fileMissing" class="dl-missing-label">文件已移除</span>
-                          <span v-else-if="t.status === 'completed'" class="dl-done-label">已完成</span>
-                          <span v-else class="dl-pct-text">{{ progressPct(t) }}%</span>
-                        </div>
-
-                        <template v-if="t.status === 'completed'">
-                          <div class="dl-meta">
-                            <span class="dl-meta-bytes">{{ formatBytes(t.totalBytes || t.downloadedBytes) }}</span>
-                            <span class="dl-path-hint" :title="t.savePath">{{ t.savePath }}</span>
-                          </div>
-                        </template>
-                        <template v-else>
-                          <div class="dl-bar-track is-thin">
-                            <div
-                              class="dl-bar-fill"
-                              :class="`is-${t.status}`"
-                              :style="{ width: `${progressPct(t)}%` }"
-                            />
-                          </div>
-
-                          <div class="dl-meta">
-                            <span class="dl-meta-bytes">
-                              {{ formatBytes(t.downloadedBytes) }}
-                              <template v-if="t.totalBytes > 0"> / {{ formatBytes(t.totalBytes) }}</template>
-                            </span>
-                            <span class="dl-meta-status" :class="`is-${t.status}`" :title="t.errorMsg || ''">
-                              {{ statusText(t) }}
-                              <template v-if="formatETA(t)"> · 剩余 {{ formatETA(t) }}</template>
-                            </span>
-                          </div>
-                        </template>
-                      </div>
-
-                      <div class="dl-row-actions">
-                        <template v-if="t.status === 'completed'">
-                          <button
-                            v-if="!t.fileMissing"
-                            type="button"
-                            class="dl-play-btn is-sm"
-                            title="直接播放"
-                            @click="emit('play-local', t)"
-                          >
-                            <NIcon :size="12"><PlayOutline /></NIcon>
-                            <span>播放</span>
-                          </button>
-                          <button
-                            v-if="!t.fileMissing"
-                            type="button"
-                            class="dl-ghost-btn is-sm"
-                            title="在文件夹中显示"
-                            @click="handleOpenFolder(t.id)"
-                          >
-                            <NIcon :size="14"><FolderOpenOutline /></NIcon>
-                          </button>
-                          <button
-                            type="button"
-                            class="dl-ghost-btn is-sm is-danger"
-                            title="删除"
-                            @click="confirmDelete(t)"
-                          >
-                            <NIcon :size="14"><TrashOutline /></NIcon>
-                          </button>
-                        </template>
-                        <template v-else>
-                          <button
-                            v-if="t.status === 'downloading' || t.status === 'queued'"
-                            type="button"
-                            class="dl-ghost-btn is-sm"
-                            title="暂停"
-                            @click="handlePause(t)"
-                          >
-                            <NIcon :size="15"><PauseOutline /></NIcon>
-                          </button>
-                          <button
-                            v-else
-                            type="button"
-                            class="dl-ghost-btn is-sm is-accent"
-                            :title="t.status === 'failed' ? '重试' : '继续'"
-                            @click="handleResume(t)"
-                          >
-                            <NIcon :size="15">
-                              <RefreshOutline v-if="t.status === 'failed'" />
-                              <PlayOutline v-else />
-                            </NIcon>
-                          </button>
-                          <button
-                            type="button"
-                            class="dl-ghost-btn is-sm is-danger"
-                            title="取消并移除"
-                            @click="confirmDelete(t)"
-                          >
-                            <NIcon :size="14"><TrashOutline /></NIcon>
-                          </button>
-                        </template>
-                      </div>
-                    </div>
+                      :task="t"
+                      @play="emit('play-local', $event)"
+                      @open-folder="handleOpenFolder"
+                      @remove="confirmDelete"
+                      @pause="handlePause"
+                      @resume="handleResume"
+                    />
                   </div>
                 </div>
               </div>
@@ -1130,67 +957,15 @@ async function confirmClearCompleted() {
                   </div>
 
                   <div class="dl-ep-list">
-                    <div
+                    <DownloadEpisodeRow
                       v-for="t in activeSeasonForGroup(entry).tasks"
                       :key="t.id"
-                      class="dl-ep-row is-completed"
-                    >
-                      <span class="dl-ep-badge">{{ formatEpisodeBadge(t) }}</span>
-
-                      <div class="dl-ep-body">
-                        <div class="dl-ep-top">
-                          <div class="dl-title-wrap">
-                            <span class="dl-ep-title" :title="t.episodeTitle || t.title">
-                              {{ t.episodeTitle && t.episodeTitle !== t.title ? t.episodeTitle : `第 ${t.episode} 集` }}
-                            </span>
-                            <span v-if="t.videoResolution" class="dl-tag">{{ t.videoResolution }}</span>
-                            <span
-                              v-if="t.videoRange && t.videoRange !== 'SDR'"
-                              class="dl-tag"
-                              :class="videoRangeClass(t.videoRange)"
-                            >
-                              {{ t.videoRange === 'DV' ? '杜比视界' : t.videoRange }}
-                            </span>
-                            <span v-if="t.fileMissing" class="dl-tag is-missing">文件已移除</span>
-                          </div>
-                        </div>
-
-                        <div class="dl-meta">
-                          <span class="dl-meta-bytes">{{ formatBytes(t.totalBytes || t.downloadedBytes) }}</span>
-                          <span class="dl-path-hint" :title="t.savePath">{{ t.savePath }}</span>
-                        </div>
-                      </div>
-
-                      <div class="dl-row-actions">
-                        <button
-                          v-if="!t.fileMissing"
-                          type="button"
-                          class="dl-play-btn is-sm"
-                          title="直接播放"
-                          @click="emit('play-local', t)"
-                        >
-                          <NIcon :size="12"><PlayOutline /></NIcon>
-                          <span>播放</span>
-                        </button>
-                        <button
-                          v-if="!t.fileMissing"
-                          type="button"
-                          class="dl-ghost-btn is-sm"
-                          title="在文件夹中显示"
-                          @click="handleOpenFolder(t.id)"
-                        >
-                          <NIcon :size="14"><FolderOpenOutline /></NIcon>
-                        </button>
-                        <button
-                          type="button"
-                          class="dl-ghost-btn is-sm is-danger"
-                          title="删除"
-                          @click="confirmDelete(t)"
-                        >
-                          <NIcon :size="14"><TrashOutline /></NIcon>
-                        </button>
-                      </div>
-                    </div>
+                      :task="t"
+                      completed-tab
+                      @play="emit('play-local', $event)"
+                      @open-folder="handleOpenFolder"
+                      @remove="confirmDelete"
+                    />
                   </div>
                 </div>
               </div>
@@ -1525,7 +1300,7 @@ async function confirmClearCompleted() {
   gap: 10px;
 }
 
-.dl-title-wrap {
+:deep(.dl-title-wrap) {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -1540,7 +1315,7 @@ async function confirmClearCompleted() {
   white-space: nowrap;
 }
 
-.dl-tag {
+:deep(.dl-tag) {
   flex-shrink: 0;
   font-size: 10px;
   font-weight: 700;
@@ -1550,26 +1325,26 @@ async function confirmClearCompleted() {
   background: rgba(15, 23, 42, 0.08);
 }
 
-:global(:root[data-appearance="dark"]) .dl-tag {
+:global(:root[data-appearance="dark"] .dl-shell .dl-tag) {
   background: rgba(148, 163, 184, 0.16);
 }
 
-.dl-tag.is-dv {
+:deep(.dl-tag.is-dv) {
   color: #fde68a;
   background: linear-gradient(135deg, rgba(28, 22, 10, 0.92), rgba(56, 41, 12, 0.88));
 }
 
-.dl-tag.is-hdr {
+:deep(.dl-tag.is-hdr) {
   color: #c2410c;
   background: rgba(234, 88, 12, 0.14);
 }
 
-:global(:root[data-appearance="dark"]) .dl-tag.is-hdr {
+:global(:root[data-appearance="dark"] .dl-shell .dl-tag.is-hdr) {
   color: #fed7aa;
   background: rgba(154, 52, 18, 0.48);
 }
 
-.dl-pct-text {
+:deep(.dl-pct-text) {
   font-size: 12px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
@@ -1585,7 +1360,7 @@ async function confirmClearCompleted() {
   white-space: nowrap;
 }
 
-.dl-bar-track {
+:deep(.dl-bar-track) {
   position: relative;
   height: 4px;
   border-radius: 999px;
@@ -1593,11 +1368,11 @@ async function confirmClearCompleted() {
   overflow: hidden;
 }
 
-:global(:root[data-appearance="dark"]) .dl-bar-track {
+:global(:root[data-appearance="dark"] .dl-shell .dl-bar-track) {
   background: rgba(148, 163, 184, 0.16);
 }
 
-.dl-bar-fill {
+:deep(.dl-bar-fill) {
   position: relative;
   height: 100%;
   border-radius: 999px;
@@ -1605,7 +1380,7 @@ async function confirmClearCompleted() {
   transition: width 0.28s ease;
 }
 
-.dl-bar-fill.is-downloading::after {
+:deep(.dl-bar-fill.is-downloading::after) {
   content: '';
   position: absolute;
   inset: 0;
@@ -1618,19 +1393,19 @@ async function confirmClearCompleted() {
   to { transform: translateX(100%); }
 }
 
-.dl-bar-fill.is-paused {
+:deep(.dl-bar-fill.is-paused) {
   background: #f59e0b;
 }
 
-.dl-bar-fill.is-failed {
+:deep(.dl-bar-fill.is-failed) {
   background: #ef4444;
 }
 
-.dl-bar-fill.is-queued {
+:deep(.dl-bar-fill.is-queued) {
   background: rgba(100, 116, 139, 0.45);
 }
 
-.dl-meta {
+:deep(.dl-meta) {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1640,34 +1415,34 @@ async function confirmClearCompleted() {
   font-variant-numeric: tabular-nums;
 }
 
-.dl-meta-status {
+:deep(.dl-meta-status) {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.dl-meta-status.is-downloading {
+:deep(.dl-meta-status.is-downloading) {
   color: var(--accent, #4f46e5);
   font-weight: 600;
 }
 
-.dl-meta-status.is-paused {
+:deep(.dl-meta-status.is-paused) {
   color: #d97706;
 }
 
-:global(:root[data-appearance="dark"]) .dl-meta-status.is-paused {
+:global(:root[data-appearance="dark"] .dl-shell .dl-meta-status.is-paused) {
   color: #fbbf24;
 }
 
-.dl-meta-status.is-failed {
+:deep(.dl-meta-status.is-failed) {
   color: #dc2626;
 }
 
-:global(:root[data-appearance="dark"]) .dl-meta-status.is-failed {
+:global(:root[data-appearance="dark"] .dl-shell .dl-meta-status.is-failed) {
   color: #f87171;
 }
 
-.dl-path-hint {
+:deep(.dl-path-hint) {
   flex: 1;
   min-width: 0;
   text-align: right;
@@ -1678,14 +1453,14 @@ async function confirmClearCompleted() {
   white-space: nowrap;
 }
 
-.dl-row-actions {
+:deep(.dl-row-actions) {
   display: inline-flex;
   align-items: center;
   gap: 4px;
   flex-shrink: 0;
 }
 
-.dl-play-btn {
+:deep(.dl-play-btn) {
   height: 30px;
   padding: 0 12px;
   border-radius: 999px;
@@ -1702,12 +1477,12 @@ async function confirmClearCompleted() {
   transition: filter 0.15s ease, transform 0.15s ease;
 }
 
-.dl-play-btn:hover {
+:deep(.dl-play-btn:hover) {
   filter: brightness(1.08);
   transform: translateY(-0.5px);
 }
 
-.dl-ghost-btn {
+:deep(.dl-ghost-btn) {
   width: 32px;
   height: 32px;
   border-radius: 999px;
@@ -1721,29 +1496,29 @@ async function confirmClearCompleted() {
   transition: background-color 0.16s ease, color 0.16s ease;
 }
 
-.dl-ghost-btn:hover {
+:deep(.dl-ghost-btn:hover) {
   background: rgba(15, 23, 42, 0.07);
   color: var(--ink-primary);
 }
 
-:global(:root[data-appearance="dark"]) .dl-ghost-btn:hover {
+:global(:root[data-appearance="dark"] .dl-shell .dl-ghost-btn:hover) {
   background: rgba(148, 163, 184, 0.14);
 }
 
-.dl-ghost-btn.is-accent {
+:deep(.dl-ghost-btn.is-accent) {
   color: var(--accent, #4f46e5);
 }
 
-.dl-ghost-btn.is-accent:hover {
+:deep(.dl-ghost-btn.is-accent:hover) {
   background: var(--accent-soft, rgba(79, 70, 229, 0.14));
 }
 
-.dl-ghost-btn.is-danger:hover {
+:deep(.dl-ghost-btn.is-danger:hover) {
   background: rgba(239, 68, 68, 0.12);
   color: #dc2626;
 }
 
-:global(:root[data-appearance="dark"]) .dl-ghost-btn.is-danger:hover {
+:global(:root[data-appearance="dark"] .dl-shell .dl-ghost-btn.is-danger:hover) {
   background: rgba(248, 113, 113, 0.14);
   color: #f87171;
 }
@@ -1910,7 +1685,7 @@ async function confirmClearCompleted() {
   padding-top: 4px;
 }
 
-.dl-ep-row {
+:deep(.dl-ep-row) {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -1919,19 +1694,19 @@ async function confirmClearCompleted() {
   transition: background-color 0.15s ease;
 }
 
-.dl-ep-row:hover {
+:deep(.dl-ep-row:hover) {
   background: rgba(15, 23, 42, 0.045);
 }
 
-:global(:root[data-appearance="dark"]) .dl-ep-row:hover {
+:global(:root[data-appearance="dark"] .dl-shell .dl-ep-row:hover) {
   background: rgba(148, 163, 184, 0.08);
 }
 
-.dl-ep-row.is-downloading {
+:deep(.dl-ep-row.is-downloading) {
   background: linear-gradient(90deg, var(--accent-soft, rgba(79, 70, 229, 0.08)), transparent 85%);
 }
 
-.dl-ep-badge {
+:deep(.dl-ep-badge) {
   flex-shrink: 0;
   min-width: 38px;
   height: 24px;
@@ -1947,49 +1722,49 @@ async function confirmClearCompleted() {
   justify-content: center;
 }
 
-:global(:root[data-appearance="dark"]) .dl-ep-badge {
+:global(:root[data-appearance="dark"] .dl-shell .dl-ep-badge) {
   background: rgba(148, 163, 184, 0.14);
 }
 
-.dl-ep-badge.is-done {
+:deep(.dl-ep-badge.is-done) {
   color: #059669;
   background: rgba(16, 185, 129, 0.14);
 }
 
-:global(:root[data-appearance="dark"]) .dl-ep-badge.is-done {
+:global(:root[data-appearance="dark"] .dl-shell .dl-ep-badge.is-done) {
   color: #34d399;
   background: rgba(16, 185, 129, 0.16);
 }
 
-.dl-done-label {
+:deep(.dl-done-label) {
   font-size: 11px;
   font-weight: 600;
   color: #059669;
   flex-shrink: 0;
 }
 
-:global(:root[data-appearance="dark"]) .dl-done-label {
+:global(:root[data-appearance="dark"] .dl-shell .dl-done-label) {
   color: #34d399;
 }
 
-.dl-missing-label {
+:deep(.dl-missing-label) {
   font-size: 11px;
   font-weight: 600;
   color: var(--ink-muted);
   flex-shrink: 0;
 }
 
-.dl-tag.is-missing {
+:deep(.dl-tag.is-missing) {
   color: #b45309;
   background: rgba(245, 158, 11, 0.14);
 }
 
-:global(:root[data-appearance="dark"]) .dl-tag.is-missing {
+:global(:root[data-appearance="dark"] .dl-shell .dl-tag.is-missing) {
   color: #fbbf24;
   background: rgba(245, 158, 11, 0.16);
 }
 
-.dl-ep-body {
+:deep(.dl-ep-body) {
   flex: 1;
   min-width: 0;
   display: flex;
@@ -1997,14 +1772,14 @@ async function confirmClearCompleted() {
   gap: 4px;
 }
 
-.dl-ep-top {
+:deep(.dl-ep-top) {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
 }
 
-.dl-ep-title {
+:deep(.dl-ep-title) {
   font-size: 12.5px;
   font-weight: 600;
   overflow: hidden;
@@ -2012,17 +1787,17 @@ async function confirmClearCompleted() {
   white-space: nowrap;
 }
 
-.dl-bar-track.is-thin {
+:deep(.dl-bar-track.is-thin) {
   height: 3px;
 }
 
-.dl-play-btn.is-sm {
+:deep(.dl-play-btn.is-sm) {
   height: 26px;
   padding: 0 10px;
   font-size: 11.5px;
 }
 
-.dl-ghost-btn.is-sm {
+:deep(.dl-ghost-btn.is-sm) {
   width: 28px;
   height: 28px;
 }

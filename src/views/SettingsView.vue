@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import defaultKeybindings from '../../internal/model/default_keybindings.json'
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useIntervalFn } from '@vueuse/core'
 import { confirmAction } from '../composables/useConfirmDialog'
@@ -42,7 +43,6 @@ import {
   type ImageCacheStats,
   type MediaShelf,
   type MediaSource,
-  type PlayerPreset,
   type PlayerRuntimeStatus,
   type PrivacyStatus,
 } from '../mygo'
@@ -50,7 +50,6 @@ import {
 type SettingGroup = 'appearance' | 'engine' | 'playback' | 'subtitle' | 'danmaku' | 'scraper' | 'download' | 'plugins' | 'network' | 'general' | 'about'
 
 const props = defineProps<{
-  presets: PlayerPreset[]
   sources: MediaSource[]
   privacyStatus?: PrivacyStatus
 }>()
@@ -161,27 +160,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   danmakuBlockKeywords: '',
   bangumiToken: '',
   bangumiAutoSync: false,
-  keybindings: {
-    togglePause: 'Space',
-    seekBack: 'ArrowLeft',
-    seekForward: 'ArrowRight',
-    volumeUp: 'ArrowUp',
-    volumeDown: 'ArrowDown',
-    toggleMute: 'KeyM',
-    toggleFull: 'KeyF',
-    screenshot: 'KeyS',
-    toggleDanmaku: 'KeyD',
-    prevEpisode: 'KeyP',
-    nextEpisode: 'KeyN',
-    frameBack: 'Comma',
-    frameForward: 'Period',
-    abLoop: 'KeyL',
-    toggleMini: 'KeyI',
-    subDelayMinus: 'BracketLeft',
-    subDelayPlus: 'BracketRight',
-    audioDelayMinus: 'Minus',
-    audioDelayPlus: 'Equal',
-  },
+  keybindings: { ...defaultKeybindings },
   screenshotDir: '',
   screenshotFormat: 'png',
   screenshotIncludeSub: true,

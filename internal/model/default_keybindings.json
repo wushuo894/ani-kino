@@ -1,0 +1,21 @@
+{
+  "togglePause": "Space",
+  "seekBack": "ArrowLeft",
+  "seekForward": "ArrowRight",
+  "volumeUp": "ArrowUp",
+  "volumeDown": "ArrowDown",
+  "toggleMute": "KeyM",
+  "toggleFull": "KeyF",
+  "screenshot": "KeyS",
+  "toggleDanmaku": "KeyD",
+  "prevEpisode": "KeyP",
+  "nextEpisode": "KeyN",
+  "frameBack": "Comma",
+  "frameForward": "Period",
+  "abLoop": "KeyL",
+  "toggleMini": "KeyI",
+  "subDelayMinus": "BracketLeft",
+  "subDelayPlus": "BracketRight",
+  "audioDelayMinus": "Minus",
+  "audioDelayPlus": "Equal"
+}
