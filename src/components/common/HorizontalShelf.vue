@@ -55,6 +55,26 @@ function scrollByPage(direction: -1 | 1) {
   el.scrollBy({ left: direction * step, behavior: 'smooth' })
 }
 
+// 仅横向滚动轨道使目标元素居中进入视野（不牵动外层页面垂直滚动位置）
+function scrollToSelector(selector: string, smooth = false) {
+  const track = trackRef.value
+  if (!track) return
+  const target = track.querySelector<HTMLElement>(selector)
+  if (!target) return
+  const trackRect = track.getBoundingClientRect()
+  const targetRect = target.getBoundingClientRect()
+  const maxScroll = Math.max(0, track.scrollWidth - track.clientWidth)
+  const rawLeft = track.scrollLeft + (targetRect.left - trackRect.left) - (track.clientWidth - targetRect.width) / 2
+  const nextLeft = Math.max(0, Math.min(maxScroll, rawLeft))
+  track.scrollTo({ left: nextLeft, behavior: smooth ? 'smooth' : 'auto' })
+  requestAnimationFrame(updateEdges)
+}
+
+defineExpose({
+  scrollToSelector,
+  updateEdges,
+})
+
 watch(
   () => props.itemCount,
   async () => {

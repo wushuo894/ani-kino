@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { NIcon } from 'naive-ui'
 import { CheckmarkOutline, CloseOutline } from '@vicons/ionicons5'
 import type { EpisodeItem } from '../../mygo'
@@ -39,14 +39,32 @@ const drawerSeasons = computed(() => {
 })
 
 const drawerSeason = ref<number>(1)
+const drawerListRef = ref<HTMLElement | null>(null)
+
+async function scrollActiveEpisodeIntoView(smooth = false) {
+  await nextTick()
+  const list = drawerListRef.value
+  if (!list) return
+  const active = list.querySelector<HTMLElement>('.drawer-ep-item.active')
+  if (!active) return
+  const maxScroll = Math.max(0, list.scrollHeight - list.clientHeight)
+  const targetTop = Math.max(
+    0,
+    Math.min(maxScroll, active.offsetTop - (list.clientHeight - active.offsetHeight) / 2),
+  )
+  list.scrollTo({ top: targetTop, behavior: smooth ? 'smooth' : 'auto' })
+}
 
 watch(
   [() => props.currentEpisode, () => props.show],
-  ([ep, open]) => {
+  ([ep, open], [, prevOpen]) => {
     if (ep) {
       drawerSeason.value = ep.season
     } else if (open && drawerSeasons.value.length > 0) {
       drawerSeason.value = drawerSeasons.value[0].season
+    }
+    if (open) {
+      void scrollActiveEpisodeIntoView(Boolean(prevOpen))
     }
   },
   { immediate: true },
@@ -97,7 +115,7 @@ function isCurrentDrawerEpisode(ep: EpisodeItem): boolean {
         />
       </button>
     </div>
-    <div class="drawer-list">
+    <div ref="drawerListRef" class="drawer-list">
       <button
         v-for="ep in visibleDrawerEpisodes"
         :key="ep.id"

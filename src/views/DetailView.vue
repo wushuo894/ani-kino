@@ -81,11 +81,27 @@ const loading = ref(true)
 const detail = ref<PlayDetail | null>(null)
 const detailPageRef = ref<HTMLElement | null>(null)
 const episodesSectionRef = ref<HTMLElement | null>(null)
+const episodesShelfRef = ref<InstanceType<typeof HorizontalShelf> | HTMLElement | null>(null)
 let autoScrolledItemKey = ''
 let savedDetailScrollTop = 0
 const selectedEpisodeId = ref('')
 const activeSeason = ref<number>(1)
 const viewMode = useStorage<'row' | 'grid'>('anikino:detail-episode-view-mode', 'row')
+
+// 自动将剧集横向列表滚动定位到当前选中集（不触发外层详情页垂直跳动）
+async function scrollSelectedEpisodeIntoView(smooth = false) {
+  await nextTick()
+  const inst = episodesShelfRef.value as { scrollToSelector?: (sel: string, smooth?: boolean) => void } | null
+  if (inst && typeof inst.scrollToSelector === 'function') {
+    inst.scrollToSelector('.ep-card.selected', smooth)
+  }
+}
+
+watch(viewMode, (mode) => {
+  if (mode === 'row') {
+    void scrollSelectedEpisodeIntoView(false)
+  }
+})
 // 剧集卡片可见字段偏好
 const epCardFields = useStorage(
   'anikino:detail-episode-card-fields',
@@ -283,6 +299,9 @@ async function loadDetail(options: LoadDetailOptions = {}) {
           detailPageRef.value.scrollTop = savedDetailScrollTop
         }
       }
+      if (seq === loadSeq) {
+        void scrollSelectedEpisodeIntoView(true)
+      }
     } else {
       const preferred =
         res.episodes.find((ep) => ep.id === res.lastEpisodeId) ??
@@ -298,6 +317,9 @@ async function loadDetail(options: LoadDetailOptions = {}) {
         if (seq === loadSeq) {
           alignInitialPeek()
         }
+      }
+      if (seq === loadSeq) {
+        void scrollSelectedEpisodeIntoView(false)
       }
     }
   } catch (err: any) {
@@ -1644,6 +1666,7 @@ async function openExternal(playerUrl: string) {
           <component
             v-else
             :is="viewMode === 'row' ? HorizontalShelf : 'div'"
+            ref="episodesShelfRef"
             :item-count="visibleEpisodeGroups.length"
             :class="viewMode === 'grid' ? ['episodes-list', 'grid'] : undefined"
           >

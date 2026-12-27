@@ -432,19 +432,39 @@ const cachePct = computed(() => {
   return Math.min(100, Math.max(0, (state.value.cacheEndSec / state.value.durationSec) * 100))
 })
 
-const hoverPreviewLabel = computed(() => {
+const hoverActiveSec = computed(() => {
   const dur = state.value.durationSec
-  if (dur <= 0) return '00:00'
-  const sec = hoverPct.value * dur
-  let text = formatClock(sec)
+  if (dur <= 0) return 0
+  const pct = draggingSeek.value ? dragPct.value : hoverPct.value
+  return Math.max(0, Math.min(dur, pct * dur))
+})
+
+const hoverPreviewTime = computed(() => formatClock(hoverActiveSec.value))
+
+// 悬浮或拖拽进度条时命中的章节信息（含章节名与进度条高亮区间）
+const hoverChapterInfo = computed(() => {
+  const dur = state.value.durationSec
   const chs = state.value.chapters || []
+  if (dur <= 0 || chs.length === 0) return null
+  const sec = hoverActiveSec.value
+  let hitIdx = 0
   for (let i = chs.length - 1; i >= 0; i--) {
-    if (sec >= chs[i].time && chs[i].title) {
-      text += ` · ${chs[i].title}`
+    if (sec >= chs[i].time) {
+      hitIdx = i
       break
     }
   }
-  return text
+  const cur = chs[hitIdx]
+  const nextStart = hitIdx + 1 < chs.length ? Math.min(dur, chs[hitIdx + 1].time) : dur
+  const startSec = Math.max(0, Math.min(dur, cur.time))
+  const startPct = (startSec / dur) * 100
+  const widthPct = Math.max(0, ((nextStart - startSec) / dur) * 100)
+  return {
+    index: hitIdx,
+    title: cur.title?.trim() || `第 ${hitIdx + 1} 章`,
+    startPct,
+    widthPct,
+  }
 })
 
 // 当前播放时间点命中的章节下标（用于章节列表高亮）
@@ -1839,7 +1859,8 @@ onBeforeUnmount(() => {
             class="seek-preview-thumb"
             @error="hoverThumbFailed = true"
           />
-          <span class="seek-preview-label">{{ hoverPreviewLabel }}</span>
+          <span v-if="hoverChapterInfo" class="seek-preview-chapter">{{ hoverChapterInfo.title }}</span>
+          <span class="seek-preview-label">{{ hoverPreviewTime }}</span>
         </div>
 
         <DanmakuHeatmap
@@ -1852,6 +1873,14 @@ onBeforeUnmount(() => {
 
         <div class="seek-track" :class="{ expanded: hoverSeek || draggingSeek }">
           <div class="seek-cache" :style="{ width: `${cachePct}%` }" />
+          <div
+            v-if="(hoverSeek || draggingSeek) && hoverChapterInfo"
+            class="seek-chapter-highlight"
+            :style="{
+              left: `${hoverChapterInfo.startPct}%`,
+              width: `${hoverChapterInfo.widthPct}%`,
+            }"
+          />
           <div class="seek-fill" :style="{ width: `${progressPct}%` }" />
           <span
             v-for="(ch, idx) in state.chapters.slice(1)"
@@ -2929,8 +2958,30 @@ onBeforeUnmount(() => {
   background: #000;
 }
 
+.seek-preview-chapter {
+  max-width: 210px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #c7d2fe;
+  line-height: 1.25;
+}
+
 .seek-preview-label {
   line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+}
+
+.seek-chapter-highlight {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-radius: 999px;
+  background: rgba(165, 180, 252, 0.42);
+  pointer-events: none;
+  transition: left 0.12s ease, width 0.12s ease;
 }
 
 .seek-track {
