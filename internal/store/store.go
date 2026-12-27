@@ -857,13 +857,20 @@ func upsertLocalItemInTx(ctx context.Context, tx *sql.Tx, qtx *dbgen.Queries, so
 		return err
 	}
 
+	// 扩展字段与分集一同提交，任一写入失败就回滚整批。
 	egID := strings.TrimSpace(item.EpisodeGroupID)
 	if len(item.BackdropPaths) > 0 {
-		if bpBytes, mErr := json.Marshal(item.BackdropPaths); mErr == nil {
-			_, _ = tx.ExecContext(ctx, `UPDATE local_items SET backdrop_paths_json = ?, episode_group_id = ?, bangumi_id = ? WHERE id = ?`, string(bpBytes), egID, item.BangumiID, item.ID)
+		bpBytes, err := json.Marshal(item.BackdropPaths)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE local_items SET backdrop_paths_json = ?, episode_group_id = ?, bangumi_id = ? WHERE id = ?`, string(bpBytes), egID, item.BangumiID, item.ID); err != nil {
+			return err
 		}
 	} else {
-		_, _ = tx.ExecContext(ctx, `UPDATE local_items SET episode_group_id = ?, bangumi_id = ? WHERE id = ?`, egID, item.BangumiID, item.ID)
+		if _, err := tx.ExecContext(ctx, `UPDATE local_items SET episode_group_id = ?, bangumi_id = ? WHERE id = ?`, egID, item.BangumiID, item.ID); err != nil {
+			return err
+		}
 	}
 	if len(eps) > 0 {
 		if err := qtx.DeleteLocalEpisodesByItem(ctx, item.ID); err != nil {

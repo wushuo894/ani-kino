@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/wushuo894/ani-kino/internal/model"
 	"github.com/wushuo894/ani-kino/internal/source/local"
 )
 
@@ -249,5 +250,57 @@ func TestEpisodeGroupPreservedOnForceRescrapeAndAbsoluteFallback(t *testing.T) {
 	})
 	if out2.Err != nil || out2.Item.EpisodeGroupID != egID || groupHits != 2 {
 		t.Fatalf("强制重刮未保留剧集组: err=%v eg=%q hits=%d", out2.Err, out2.Item.EpisodeGroupID, groupHits)
+	}
+}
+
+// 已绑定剧集组时，加载失败不得请求默认季、回退到插件或覆盖现有 NFO。
+func TestEpisodeGroupFailureKeepsExistingMetadata(t *testing.T) {
+	for name, response := range map[string]string{
+		"请求失败": "",
+		"没有分集": `{"groups":[{"order":1,"episodes":[]}]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/tv/999":
+					_, _ = w.Write([]byte(`{"name":"远端片名","poster_path":"/poster.jpg"}`))
+				case "/tv/episode_group/group":
+					if response == "" {
+						http.Error(w, "unavailable", http.StatusServiceUnavailable)
+						return
+					}
+					_, _ = w.Write([]byte(response))
+				default:
+					t.Errorf("加载剧集组失败后收到额外请求：%s", r.URL.Path)
+					http.NotFound(w, r)
+				}
+			}))
+			defer srv.Close()
+
+			dir := t.TempDir()
+			nfoPath := filepath.Join(dir, "tvshow.nfo")
+			const existingNFO = "<tvshow><title>原片名</title><tmdbegid>group</tmdbegid></tvshow>"
+			if err := os.WriteFile(nfoPath, []byte(existingNFO), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			client := NewClient(Config{
+				APIKey: "test-key", APIBase: srv.URL, ImageBase: srv.URL, WriteNFO: true, DownloadImages: true,
+			})
+			other := &stubProvider{name: "other", fn: func(task ScrapeTask) ScrapeOutcome {
+				t.Error("已绑定剧集组的作品不应回退到其他刮削源")
+				return ScrapeOutcome{Item: task.Item, Episodes: task.Episodes, Matched: true}
+			}}
+			out := NewEngine(other, client).ScrapeOne(context.Background(), ScrapeTask{
+				Item:     model.MediaItem{MediaType: "series", DirPath: dir, TMDBID: 999, EpisodeGroupID: "group"},
+				Episodes: []model.EpisodeItem{{Season: 2, Episode: 1, EpisodeTitle: "原集名"}},
+			})
+			if out.Err == nil || !strings.Contains(out.Err.Error(), "剧集组") || out.Matched ||
+				out.Episodes[0].Season != 2 || out.Episodes[0].EpisodeTitle != "原集名" {
+				t.Fatalf("剧集组失败结果异常：%+v", out)
+			}
+			if raw, err := os.ReadFile(nfoPath); err != nil || string(raw) != existingNFO {
+				t.Fatalf("原 NFO 未保留：%q，%v", raw, err)
+			}
+		})
 	}
 }

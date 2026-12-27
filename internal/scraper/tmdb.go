@@ -35,9 +35,9 @@ var ErrInvalidAPIKey = errors.New("TMDB API Key 无效或已过期")
 
 // Config 描述 TMDB 刮削客户端运行参数。
 type Config struct {
-	APIKey    string
-	Language  string
-	ProxyURL  string
+	APIKey         string
+	Language       string
+	ProxyURL       string
 	CacheDir       string
 	WriteNFO       bool
 	DownloadImages bool // 仅在 WriteNFO 为 true 时生效：刮削时预先下载海报/剧照/分集封面到作品目录
@@ -473,8 +473,15 @@ func (c *Client) ScrapeOne(ctx context.Context, task ScrapeTask) ScrapeOutcome {
 	eps := append([]model.EpisodeItem(nil), task.Episodes...)
 	now := time.Now().Unix()
 
+	// 已绑定剧集组时按剧集刮削，避免搜索回退到电影后丢失绑定。
+	effectiveGroupID := task.selectedEpisodeGroup()
+	if effectiveGroupID != "" && task.ForceType != "" && task.ForceType != "series" {
+		return ScrapeOutcome{Item: item, Episodes: eps, Err: errors.New("TMDB 剧集组仅支持剧集")}
+	}
 	targetType := task.ForceType
-	if targetType == "" {
+	if effectiveGroupID != "" {
+		targetType = "series"
+	} else if targetType == "" {
 		targetType = item.MediaType
 	}
 	if targetType != "movie" && targetType != "series" {
@@ -488,7 +495,7 @@ func (c *Client) ScrapeOne(ctx context.Context, task ScrapeTask) ScrapeOutcome {
 	if tmdbID <= 0 && task.HintIMDbID != "" {
 		if id, mt, err := c.FindByIMDb(ctx, task.HintIMDbID); err == nil && id > 0 {
 			tmdbID = id
-			if task.ForceType == "" && mt != "" {
+			if task.ForceType == "" && effectiveGroupID == "" && mt != "" {
 				targetType = mt
 			}
 		}
@@ -504,7 +511,7 @@ func (c *Client) ScrapeOne(ctx context.Context, task ScrapeTask) ScrapeOutcome {
 			return ScrapeOutcome{Item: item, Episodes: eps, Err: err}
 		}
 		// 若按默认类型未搜到，交叉尝试另一种类型（例如单文件剧场版或单集特别篇）
-		if len(results) == 0 && task.ForceType == "" {
+		if len(results) == 0 && task.ForceType == "" && effectiveGroupID == "" {
 			alt := "series"
 			if targetType == "series" {
 				alt = "movie"
@@ -529,10 +536,6 @@ func (c *Client) ScrapeOne(ctx context.Context, task ScrapeTask) ScrapeOutcome {
 
 	saveLocalArtwork := !task.SkipArtwork && item.DirPath != "" && ((c.writeNFO && c.downloadImages) || task.ForceOverwriteImages)
 	fileStem := strings.TrimSpace(task.FileStemPrefix)
-	effectiveGroupID := strings.TrimSpace(task.EpisodeGroupID)
-	if effectiveGroupID == "" && !task.ClearEpisodeGroup && targetType == "series" {
-		effectiveGroupID = strings.TrimSpace(item.EpisodeGroupID)
-	}
 	var seasonsMeta map[int]SeasonNFOData
 	if targetType == "series" {
 		item, eps, seasonsMeta, err = c.applyTVDetail(ctx, item, eps, tmdbID, effectiveGroupID, saveLocalArtwork, task.ForceOverwriteImages)
@@ -841,41 +844,6 @@ func (c *Client) applyTVDetail(ctx context.Context, item model.MediaItem, eps []
 		}
 	}
 	item.Actors = buildActors(detail.Credits.Cast, c.imageBase)
-	// 并行处理作品主视觉（海报、多张剧照与 ClearLogo）
-	var tvArtWG sync.WaitGroup
-	var tvPoster, tvLogo string
-	var tvBackdrops []string
-	if detail.PosterPath != "" {
-		tvArtWG.Add(1)
-		go func() {
-			defer tvArtWG.Done()
-			tvPoster = c.resolveArtwork(ctx, "w500", detail.PosterPath, saveLocalArtwork, forceOverwriteImages, item.DirPath, "poster")
-		}()
-	}
-	tvArtWG.Add(1)
-	go func() {
-		defer tvArtWG.Done()
-		tvBackdrops = c.resolveBackdrops(ctx, detail.BackdropPath, detail.Images.Backdrops, saveLocalArtwork, forceOverwriteImages, item.DirPath, "")
-	}()
-	if logoRemote := pickBestTMDBLogo(detail.Images.Logos, c.language); logoRemote != "" {
-		tvArtWG.Add(1)
-		go func() {
-			defer tvArtWG.Done()
-			tvLogo = c.resolveArtwork(ctx, "w500", logoRemote, saveLocalArtwork, forceOverwriteImages, item.DirPath, "clearlogo")
-		}()
-	}
-	tvArtWG.Wait()
-	if tvPoster != "" {
-		item.PosterPath = tvPoster
-	}
-	if len(tvBackdrops) > 0 {
-		item.BackdropPath = tvBackdrops[0]
-		item.BackdropPaths = tvBackdrops
-	}
-	if tvLogo != "" {
-		item.LogoPath = tvLogo
-	}
-
 	// 按本地实际存在的季号去重后，逐季批量拉取单集元数据（避免 24 集发 24 次请求）
 	seasonTitles := map[int]string{}
 	seasonsMeta := map[int]SeasonNFOData{}
@@ -914,8 +882,8 @@ func (c *Client) applyTVDetail(ctx context.Context, item model.MediaItem, eps []
 
 	// 若指定了 TMDB 剧集组，优先按剧集组的分季（Order）与组内序号（Order+1）映射单集元数据，
 	// 同时建立跨组绝对集数索引，兼容本地连续编号（如 S01E25）与绝对顺序/篇章分季之间的映射。
-	usedGroup := false
-	if episodeGroupID != "" {
+	usedGroup := episodeGroupID != ""
+	if usedGroup {
 		var grpPayload struct {
 			Groups []struct {
 				Name     string `json:"name"`
@@ -931,58 +899,97 @@ func (c *Client) applyTVDetail(ctx context.Context, item model.MediaItem, eps []
 				} `json:"episodes"`
 			} `json:"groups"`
 		}
-		if err := c.getJSON(ctx, "/tv/episode_group/"+url.PathEscape(episodeGroupID), nil, &grpPayload); err == nil && len(grpPayload.Groups) > 0 {
-			usedGroup = true
-			sort.SliceStable(grpPayload.Groups, func(i, j int) bool {
-				return grpPayload.Groups[i].Order < grpPayload.Groups[j].Order
+		// 先确认指定剧集组可用，再下载图片或写入任何本地文件。
+		if err := c.getJSON(ctx, "/tv/episode_group/"+url.PathEscape(episodeGroupID), nil, &grpPayload); err != nil {
+			return item, eps, nil, fmt.Errorf("加载 TMDB 剧集组 %s 失败：%w", episodeGroupID, err)
+		}
+		sort.SliceStable(grpPayload.Groups, func(i, j int) bool {
+			return grpPayload.Groups[i].Order < grpPayload.Groups[j].Order
+		})
+		absCounter := 0
+		for idx, grp := range grpPayload.Groups {
+			sNum := grp.Order
+			if sNum <= 0 {
+				sNum = idx + 1
+			}
+			grpTitle := strings.TrimSpace(grp.Name)
+			if grpTitle != "" {
+				seasonTitles[sNum] = grpTitle
+				sm := seasonsMeta[sNum]
+				sm.SeasonNumber = sNum
+				sm.Title = grpTitle
+				seasonsMeta[sNum] = sm
+			}
+			sort.SliceStable(grp.Episodes, func(i, j int) bool {
+				return grp.Episodes[i].Order < grp.Episodes[j].Order
 			})
-			absCounter := 0
-			for idx, grp := range grpPayload.Groups {
-				sNum := grp.Order
-				if sNum <= 0 {
-					sNum = idx + 1
+			for eIdx, e := range grp.Episodes {
+				epNo := e.Order + 1
+				if epNo <= 0 {
+					epNo = eIdx + 1
 				}
-				grpTitle := strings.TrimSpace(grp.Name)
-				if grpTitle != "" {
-					seasonTitles[sNum] = grpTitle
-					sm := seasonsMeta[sNum]
-					sm.SeasonNumber = sNum
-					sm.Title = grpTitle
-					seasonsMeta[sNum] = sm
+				meta := tmdbEpMeta{
+					Name:      e.Name,
+					Overview:  strings.TrimSpace(e.Overview),
+					AirDate:   e.AirDate,
+					Runtime:   e.Runtime,
+					StillPath: e.StillPath,
 				}
-				sort.SliceStable(grp.Episodes, func(i, j int) bool {
-					return grp.Episodes[i].Order < grp.Episodes[j].Order
-				})
-				for eIdx, e := range grp.Episodes {
-					epNo := e.Order + 1
-					if epNo <= 0 {
-						epNo = eIdx + 1
+				epMap[fmt.Sprintf("%d:%d", sNum, epNo)] = meta
+				// 若单季剧集组同时按原集号匹配，作为补充键
+				if e.EpisodeNumber > 0 {
+					altKey := fmt.Sprintf("%d:%d", sNum, e.EpisodeNumber)
+					if _, exists := epMap[altKey]; !exists {
+						epMap[altKey] = meta
 					}
-					meta := tmdbEpMeta{
-						Name:      e.Name,
-						Overview:  strings.TrimSpace(e.Overview),
-						AirDate:   e.AirDate,
-						Runtime:   e.Runtime,
-						StillPath: e.StillPath,
-					}
-					epMap[fmt.Sprintf("%d:%d", sNum, epNo)] = meta
-					// 若单季剧集组同时按原集号匹配，作为补充键
-					if e.EpisodeNumber > 0 {
-						altKey := fmt.Sprintf("%d:%d", sNum, e.EpisodeNumber)
-						if _, exists := epMap[altKey]; !exists {
-							epMap[altKey] = meta
-						}
-					}
-					absCounter++
-					absMap[absCounter] = tmdbGroupEpMeta{
-						tmdbEpMeta:       meta,
-						GroupSeason:      sNum,
-						GroupSeasonTitle: grpTitle,
-						GroupEpisode:     epNo,
-					}
+				}
+				absCounter++
+				absMap[absCounter] = tmdbGroupEpMeta{
+					tmdbEpMeta:       meta,
+					GroupSeason:      sNum,
+					GroupSeasonTitle: grpTitle,
+					GroupEpisode:     epNo,
 				}
 			}
 		}
+		if len(absMap) == 0 {
+			return item, eps, nil, fmt.Errorf("TMDB 剧集组 %s 没有可用的分集", episodeGroupID)
+		}
+	}
+
+	// 并行处理作品主视觉（海报、多张剧照与 ClearLogo）
+	var tvArtWG sync.WaitGroup
+	var tvPoster, tvLogo string
+	var tvBackdrops []string
+	if detail.PosterPath != "" {
+		tvArtWG.Add(1)
+		go func() {
+			defer tvArtWG.Done()
+			tvPoster = c.resolveArtwork(ctx, "w500", detail.PosterPath, saveLocalArtwork, forceOverwriteImages, item.DirPath, "poster")
+		}()
+	}
+	tvArtWG.Add(1)
+	go func() {
+		defer tvArtWG.Done()
+		tvBackdrops = c.resolveBackdrops(ctx, detail.BackdropPath, detail.Images.Backdrops, saveLocalArtwork, forceOverwriteImages, item.DirPath, "")
+	}()
+	if logoRemote := pickBestTMDBLogo(detail.Images.Logos, c.language); logoRemote != "" {
+		tvArtWG.Add(1)
+		go func() {
+			defer tvArtWG.Done()
+			tvLogo = c.resolveArtwork(ctx, "w500", logoRemote, saveLocalArtwork, forceOverwriteImages, item.DirPath, "clearlogo")
+		}()
+	}
+	tvArtWG.Wait()
+	if tvPoster != "" {
+		item.PosterPath = tvPoster
+	}
+	if len(tvBackdrops) > 0 {
+		item.BackdropPath = tvBackdrops[0]
+		item.BackdropPaths = tvBackdrops
+	}
+	if tvLogo != "" {
+		item.LogoPath = tvLogo
 	}
 
 	if !usedGroup && len(seasonsNeeded) > 0 {

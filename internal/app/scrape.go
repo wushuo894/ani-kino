@@ -15,6 +15,8 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -637,40 +639,77 @@ func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptio
 			return
 		}
 
+		// 以已提交的快照为准生成写入差量。只有作品字段变化时，保留 SQLite 中已有的分集。
+		committed := make(map[string]store.LocalItemWithEpisodes)
+		changedEntries := func(entries []store.LocalItemWithEpisodes) []store.LocalItemWithEpisodes {
+			changed := make([]store.LocalItemWithEpisodes, 0, len(entries))
+			for _, entry := range entries {
+				prev, wasCommitted := committed[entry.Item.ID]
+				prevEps := existingEpsByID[entry.Item.ID]
+				if wasCommitted {
+					prevEps = prev.Episodes
+				}
+				sameEpisodes := reflect.DeepEqual(prevEps, entry.Episodes)
+				if sameEpisodes && wasCommitted && reflect.DeepEqual(prev.Item, entry.Item) {
+					continue
+				}
+				if sameEpisodes {
+					entry.Episodes = nil
+				}
+				changed = append(changed, entry)
+			}
+			return changed
+		}
+
 		// 微批落库缓冲：扫描/刮削途中按条数（maxBatch）或时间（1s）合并为单事务提交，
 		// 兼顾「边扫边看」实时性与极低 SQLite 写放大。
 		type batchFlusher struct {
 			ctx       context.Context
 			mu        sync.Mutex
 			maxBatch  int
-			buf       []store.LocalItemWithEpisodes
+			buf       map[string]store.LocalItemWithEpisodes
 			lastFlush time.Time
 		}
 		newBatchFlusher := func(ctx context.Context, maxBatch int) *batchFlusher {
-			return &batchFlusher{ctx: ctx, maxBatch: maxBatch, lastFlush: time.Now()}
+			return &batchFlusher{
+				ctx: ctx, maxBatch: maxBatch, lastFlush: time.Now(),
+				buf: make(map[string]store.LocalItemWithEpisodes, maxBatch),
+			}
+		}
+		// 同一阶段按提交顺序更新快照。失败的批次留给最终保存重试。
+		flushBatchLocked := func(bf *batchFlusher, force bool) {
+			if len(bf.buf) == 0 || (!force && len(bf.buf) < bf.maxBatch && time.Since(bf.lastFlush) < time.Second) {
+				return
+			}
+			chunk := make([]store.LocalItemWithEpisodes, 0, len(bf.buf))
+			for _, entry := range bf.buf {
+				chunk = append(chunk, entry)
+			}
+			clear(bf.buf)
+			bf.lastFlush = time.Now()
+			if err := a.store.UpsertLocalItemsBatchContext(bf.ctx, sourceID, changedEntries(chunk)); err != nil {
+				if bf.ctx.Err() == nil {
+					log.Printf("[AniKino][Scanner] 批量增量落库失败：%v", err)
+				}
+				return
+			}
+			for _, entry := range chunk {
+				committed[entry.Item.ID] = entry
+			}
 		}
 		flushBatch := func(bf *batchFlusher, force bool) {
 			bf.mu.Lock()
-			if len(bf.buf) == 0 || (!force && len(bf.buf) < bf.maxBatch && time.Since(bf.lastFlush) < time.Second) {
-				bf.mu.Unlock()
-				return
-			}
-			chunk := bf.buf
-			bf.buf = nil
-			bf.lastFlush = time.Now()
-			bf.mu.Unlock()
-			if err := a.store.UpsertLocalItemsBatchContext(bf.ctx, sourceID, chunk); err != nil && bf.ctx.Err() == nil {
-				log.Printf("[AniKino][Scanner] 批量增量落库失败：%v", err)
-			}
+			defer bf.mu.Unlock()
+			flushBatchLocked(bf, force)
 		}
 		pushBatch := func(bf *batchFlusher, it model.MediaItem, eps []model.EpisodeItem) {
 			if bf.ctx.Err() != nil {
 				return
 			}
 			bf.mu.Lock()
-			bf.buf = append(bf.buf, store.LocalItemWithEpisodes{Item: it, Episodes: eps})
-			bf.mu.Unlock()
-			flushBatch(bf, false)
+			defer bf.mu.Unlock()
+			bf.buf[it.ID] = store.LocalItemWithEpisodes{Item: it, Episodes: eps}
+			flushBatchLocked(bf, false)
 		}
 
 		var (
@@ -687,9 +726,15 @@ func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptio
 			if len(eps) == 0 {
 				return
 			}
-			if prev, ok := existingByID[it.ID]; ok && (prev.MetadataLocked || prev.ScrapeStatus == "scraped") {
-				it = mergePreservedMetadata(prev, it)
-				eps = mergePreservedEpisodes(existingEpsByID[it.ID], eps)
+			if prev, ok := existingByID[it.ID]; ok {
+				// 剧集组映射已可浏览，等待刮削结果后再决定是否替换旧索引。
+				if prev.EpisodeGroupID != "" || it.EpisodeGroupID != "" {
+					return
+				}
+				if prev.MetadataLocked || prev.ScrapeStatus == "scraped" {
+					it = mergePreservedMetadata(prev, it)
+					eps = mergePreservedEpisodes(existingEpsByID[it.ID], eps, false)
+				}
 			}
 			pushBatch(scanFlusher, it, eps)
 		}
@@ -772,9 +817,18 @@ func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptio
 			if !ok {
 				continue
 			}
+			// NFO 或文件名没有提供剧集组时，沿用库内绑定及其分集编号。
+			if it.EpisodeGroupID == "" && prev.EpisodeGroupID != "" {
+				it.EpisodeGroupID = prev.EpisodeGroupID
+				if it.TMDBID <= 0 {
+					it.TMDBID = prev.TMDBID
+				}
+				res.Items[i] = it
+				res.Episodes[it.ID] = mergePreservedEpisodes(existingEpsByID[it.ID], res.Episodes[it.ID], true)
+			}
 			if prev.MetadataLocked {
 				res.Items[i] = mergePreservedMetadata(prev, it)
-				res.Episodes[it.ID] = mergePreservedEpisodes(existingEpsByID[it.ID], res.Episodes[it.ID])
+				res.Episodes[it.ID] = mergePreservedEpisodes(existingEpsByID[it.ID], res.Episodes[it.ID], prev.EpisodeGroupID != "")
 			} else if it.ScrapeStatus == "nfo" && it.TMDBID > 0 && it.TMDBID == prev.TMDBID {
 				if it.PosterPath == "" {
 					res.Items[i].PosterPath = prev.PosterPath
@@ -782,9 +836,10 @@ func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptio
 				if it.BackdropPath == "" {
 					res.Items[i].BackdropPath = prev.BackdropPath
 				}
-				res.Episodes[it.ID] = mergePreservedEpisodes(existingEpsByID[it.ID], res.Episodes[it.ID])
+				res.Episodes[it.ID] = mergePreservedEpisodes(existingEpsByID[it.ID], res.Episodes[it.ID], false)
 			}
 		}
+		keepPreviousGroup := make(map[string]bool)
 		scrapeAuthFailed := false
 		// 若开启在线刮削，对无 NFO 且未命中增量跳过的条目启动多线程 TMDB 刮削
 		if onlyRewriteNFO && len(res.Items) > 0 {
@@ -795,7 +850,7 @@ func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptio
 				it := res.Items[i]
 				if prev, ok := existingByID[it.ID]; ok {
 					res.Items[i] = mergePreservedMetadata(prev, it)
-					res.Episodes[it.ID] = mergePreservedEpisodes(existingEpsByID[it.ID], res.Episodes[it.ID])
+					res.Episodes[it.ID] = mergePreservedEpisodes(existingEpsByID[it.ID], res.Episodes[it.ID], prev.EpisodeGroupID != "")
 					it = res.Items[i]
 				}
 				if it.MetadataLocked && !forceOpts.IncludeLocked {
@@ -844,13 +899,9 @@ func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptio
 						if !forceOpts.OverwriteMetadata && forceOpts.OverwriteImages {
 							it = mergePreservedMetadata(prev, it)
 							res.Items[i] = it
-							res.Episodes[it.ID] = mergePreservedEpisodes(existingEpsByID[it.ID], res.Episodes[it.ID])
+							res.Episodes[it.ID] = mergePreservedEpisodes(existingEpsByID[it.ID], res.Episodes[it.ID], prev.EpisodeGroupID != "")
 						} else if it.TMDBID <= 0 && prev.TMDBID > 0 {
 							it.TMDBID = prev.TMDBID
-						}
-						// 强制重新刮削绝不刷掉已绑定的剧集组 ID（优先保留 NFO 中显式写入的 <tmdbegid>，否则沿用库内记录）
-						if it.EpisodeGroupID == "" && prev.EpisodeGroupID != "" {
-							it.EpisodeGroupID = prev.EpisodeGroupID
 						}
 					}
 					hint := res.ScrapeHints[it.ID]
@@ -898,16 +949,13 @@ func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptio
 							if (prev.ScrapeStatus == "scraped" && prev.PosterPath != "") ||
 								(prev.ScrapeStatus == "not_found" && nowSec-prev.LastScrapedAt < notFoundCooldownSec) {
 								res.Items[i] = mergePreservedMetadata(prev, it)
-								res.Episodes[it.ID] = mergePreservedEpisodes(existingEpsByID[it.ID], res.Episodes[it.ID])
+								res.Episodes[it.ID] = mergePreservedEpisodes(existingEpsByID[it.ID], res.Episodes[it.ID], prev.EpisodeGroupID != "")
 								continue
 							}
 						}
 					}
 				}
 
-				if prev, ok := existingByID[it.ID]; ok && it.EpisodeGroupID == "" && prev.EpisodeGroupID != "" {
-					it.EpisodeGroupID = prev.EpisodeGroupID
-				}
 				hint := res.ScrapeHints[it.ID]
 				tasks = append(tasks, scraper.ScrapeTask{
 					Item:           it,
@@ -965,10 +1013,13 @@ func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptio
 					}
 					idx := taskItemIdx[k]
 					it := res.Items[idx]
+					if prev, ok := existingByID[it.ID]; ok && !out.Matched && (prev.EpisodeGroupID != "" || it.EpisodeGroupID != "") {
+						return
+					}
 					if prev, ok := existingByID[it.ID]; ok && !out.Matched && prev.ScrapeStatus == "scraped" {
 						preserved := mergePreservedMetadata(prev, it)
 						preserved.Fingerprint = ""
-						preservedEps := mergePreservedEpisodes(existingEpsByID[it.ID], res.Episodes[it.ID])
+						preservedEps := mergePreservedEpisodes(existingEpsByID[it.ID], res.Episodes[it.ID], false)
 						pushBatch(scrapeFlusher, preserved, preservedEps)
 						return
 					}
@@ -1001,10 +1052,18 @@ func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptio
 					}
 					// 查询失败或暂时未命中时复用旧元数据，清空指纹供下次重试。
 					it := res.Items[idx]
+					if prev, ok := existingByID[it.ID]; ok && !out.Matched && (prev.EpisodeGroupID != "" || it.EpisodeGroupID != "") {
+						// 使用原记录及分集映射，避免将文件名解析出的默认季号写回已绑定剧集组的作品。
+						keepPreviousGroup[it.ID] = true
+						if out.Err != nil {
+							log.Printf("[AniKino][Scraper] 刮削 %q 失败，保留旧剧集组映射：%v", prev.Title, out.Err)
+						}
+						continue
+					}
 					if prev, ok := existingByID[it.ID]; ok && !out.Matched && prev.ScrapeStatus == "scraped" {
 						res.Items[idx] = mergePreservedMetadata(prev, it)
 						res.Items[idx].Fingerprint = ""
-						res.Episodes[it.ID] = mergePreservedEpisodes(existingEpsByID[it.ID], res.Episodes[it.ID])
+						res.Episodes[it.ID] = mergePreservedEpisodes(existingEpsByID[it.ID], res.Episodes[it.ID], false)
 						if out.Err != nil {
 							log.Printf("[AniKino] 刮削失败，保留旧元数据：%v", out.Err)
 						}
@@ -1030,6 +1089,10 @@ func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptio
 		finalBatch := make([]store.LocalItemWithEpisodes, 0, len(res.Items))
 		for _, it := range res.Items {
 			keepIDs[it.ID] = struct{}{}
+			if keepPreviousGroup[it.ID] {
+				epCount += len(existingEpsByID[it.ID])
+				continue
+			}
 			eps := res.Episodes[it.ID]
 			epCount += len(eps)
 			finalBatch = append(finalBatch, store.LocalItemWithEpisodes{Item: it, Episodes: eps})
@@ -1038,7 +1101,7 @@ func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptio
 
 		// 取消期间不再用目录扫描快照覆盖已完成的刮削，也不执行过期分集清理。
 		saveStage := "write_index"
-		saveErr := a.store.UpsertLocalItemsBatchContext(scanCtx, sourceID, finalBatch)
+		saveErr := a.store.UpsertLocalItemsBatchContext(scanCtx, sourceID, changedEntries(finalBatch))
 		if saveErr == nil {
 			indexedItems, indexedEpisodes = len(res.Items), epCount
 			saveStage = "prune_index"
@@ -1395,6 +1458,8 @@ func preserveLocalIDs(res *local.ScanResult, old map[string][]model.EpisodeItem)
 		res.Items[i].ID = id
 		res.ScrapeHints[id] = res.ScrapeHints[it.ID]
 		delete(res.ScrapeHints, it.ID)
+		// 扫描微批可能仍引用原分集，复制后再调整 ID，保留已提交快照。
+		eps = slices.Clone(eps)
 		for j := range eps {
 			eps[j].ItemID = id
 			eps[j].ID = local.EpisodeID(id, eps[j].FilePath)
@@ -1428,7 +1493,8 @@ func mergePreservedMetadata(prev, scanned model.MediaItem) model.MediaItem {
 	return merged
 }
 
-func mergePreservedEpisodes(prevEps, scannedEps []model.EpisodeItem) []model.EpisodeItem {
+// mergePreservedEpisodes 按文件路径恢复旧分集元数据，需要时沿用剧集组映射的季号和集号。
+func mergePreservedEpisodes(prevEps, scannedEps []model.EpisodeItem, preserveGroupNumbers bool) []model.EpisodeItem {
 	if len(prevEps) == 0 {
 		return scannedEps
 	}
@@ -1439,6 +1505,10 @@ func mergePreservedEpisodes(prevEps, scannedEps []model.EpisodeItem) []model.Epi
 	out := make([]model.EpisodeItem, len(scannedEps))
 	for i, ep := range scannedEps {
 		if old, ok := byPath[ep.FilePath]; ok {
+			if preserveGroupNumbers {
+				ep.Season = old.Season
+				ep.Episode = old.Episode
+			}
 			if old.EpisodeTitle != "" {
 				ep.EpisodeTitle = old.EpisodeTitle
 			}
@@ -1591,6 +1661,9 @@ func (a *App) ManualScrapeLocalItemWithProvider(sourceID, itemID, providerID, ex
 	})
 	if out.Err != nil {
 		return model.PlayDetail{}, out.Err
+	}
+	if !out.Matched {
+		return model.PlayDetail{}, errors.New("所选刮削源未返回匹配的作品")
 	}
 	if err := a.store.UpsertLocalItemWithEpisodes(item.SourceID, out.Item, out.Episodes); err != nil {
 		return model.PlayDetail{}, err

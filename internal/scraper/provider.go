@@ -3,6 +3,7 @@ package scraper
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -72,11 +73,34 @@ func (e *Engine) SearchWithProvider(ctx context.Context, providerID, query, medi
 	return nil, errors.New("指定的刮削源不可用或未启用")
 }
 
+// selectedEpisodeGroup 优先使用本次选择，普通刷新沿用作品已绑定的剧集组。
+func (task ScrapeTask) selectedEpisodeGroup() string {
+	if id := strings.TrimSpace(task.EpisodeGroupID); id != "" {
+		return id
+	}
+	if !task.ClearEpisodeGroup {
+		return strings.TrimSpace(task.Item.EpisodeGroupID)
+	}
+	return ""
+}
+
 // ScrapeOne 按优先级链式尝试各刮削源：首个命中确立主元数据，若存在缺失的高价值字段（如 ClearLogo、高清宽屏剧照、缺失分集图或简介），
 // 自动向后续已启用的刮削源发起无损混合补全（只填空，不覆盖主源已有文字）。
 func (e *Engine) ScrapeOne(ctx context.Context, task ScrapeTask) ScrapeOutcome {
 	if len(e.providers) == 0 {
 		return ScrapeOutcome{Item: task.Item, Episodes: task.Episodes, Err: errors.New("未注册任何元数据刮削源")}
+	}
+	// TMDB 剧集组决定分集编号，交给 TMDB 独立完成，避免其他源回退或补全时混入默认分季。
+	if task.selectedEpisodeGroup() != "" {
+		if task.HintProviderID != "" && task.HintProviderID != "tmdb" {
+			return ScrapeOutcome{Item: task.Item, Episodes: task.Episodes, Err: errors.New("TMDB 剧集组需要使用 TMDB 刮削源")}
+		}
+		for _, p := range e.providers {
+			if p.Name() == "tmdb" {
+				return p.ScrapeOne(ctx, task)
+			}
+		}
+		return ScrapeOutcome{Item: task.Item, Episodes: task.Episodes, Err: errors.New("当前媒体库未启用 TMDB，无法加载已选剧集组")}
 	}
 	if task.HintProviderID != "" {
 		for _, p := range e.providers {
