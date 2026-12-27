@@ -3,11 +3,11 @@ import { computed, ref, watch } from 'vue'
 import { NButton, NIcon, NModal, NSwitch, useMessage } from 'naive-ui'
 import { CheckmarkOutline, CopyOutline, DocumentTextOutline, LinkOutline } from '@vicons/ionicons5'
 import { App, type MediaItem } from '../../mygo'
+import { useCopy } from '../../composables/useCopy'
 import {
   buildShareLink,
   buildShareSummary,
   buildSocialShareUrl,
-  copyTextToClipboard,
   formatShareEpisodeTag,
   formatShareTimestamp,
   type SocialSharePlatform,
@@ -31,6 +31,7 @@ const emit = defineEmits<{
 }>()
 
 const message = useMessage()
+const { copyText } = useCopy()
 
 const includeEpisode = ref(true)
 const includePos = ref(true)
@@ -94,7 +95,7 @@ function markCopied(kind: 'url' | 'text') {
 }
 
 async function handleCopyUrl() {
-  const ok = await copyTextToClipboard(shareResult.value.url)
+  const ok = await copyText(shareResult.value.url)
   if (!ok) {
     message.error('复制链接失败')
     return
@@ -104,7 +105,7 @@ async function handleCopyUrl() {
 }
 
 async function handleCopyText() {
-  const ok = await copyTextToClipboard(shareFullText.value)
+  const ok = await copyText(shareFullText.value)
   if (!ok) {
     message.error('复制推荐文案失败')
     return

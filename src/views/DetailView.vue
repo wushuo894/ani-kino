@@ -30,12 +30,14 @@ import {
   SearchOutline,
   ShareSocialOutline,
   Star,
+  SwapVerticalOutline,
   SyncOutline,
   TrashOutline,
 } from '@vicons/ionicons5'
 import BatchDownloadModal from '../components/common/BatchDownloadModal.vue'
 import ContextMenu, { type ContextMenuItem } from '../components/common/ContextMenu.vue'
 import DeleteMetadataModal from '../components/common/DeleteMetadataModal.vue'
+import DetailRelatedSection from '../components/detail/DetailRelatedSection.vue'
 import EpisodeGroupModal from '../components/detail/EpisodeGroupModal.vue'
 import HorizontalShelf from '../components/common/HorizontalShelf.vue'
 import ShareLinkModal from '../components/common/ShareLinkModal.vue'
@@ -44,6 +46,7 @@ import { App, type DownloadTask, type EpisodeItem, type MediaItem, type PlayDeta
 import { applyMonetFromUrl } from '../composables/useMonetColor'
 import { confirmAction } from '../composables/useConfirmDialog'
 import { EXTERNAL_PLAYERS, formatDateCN, formatFileSize } from '../utils/externalPlayer'
+import { formatClock } from '../utils/format'
 
 const props = defineProps<{
   sourceId: string
@@ -87,6 +90,7 @@ let savedDetailScrollTop = 0
 const selectedEpisodeId = ref('')
 const activeSeason = ref<number>(1)
 const viewMode = useStorage<'row' | 'grid'>('anikino:detail-episode-view-mode', 'row')
+const gridSortDesc = useStorage<boolean>('anikino:detail-episode-grid-desc', false)
 
 // 自动将剧集横向列表滚动定位到当前选中集（不触发外层详情页垂直跳动）
 async function scrollSelectedEpisodeIntoView(smooth = false) {
@@ -196,15 +200,6 @@ const epMenuShow = ref(false)
 const epMenuX = ref(0)
 const epMenuY = ref(0)
 const epMenuTarget = ref<EpisodeItem | null>(null)
-
-function formatClock(sec: number): string {
-  const s = Math.max(0, Math.floor(sec))
-  const h = Math.floor(s / 3600)
-  const m = Math.floor((s % 3600) / 60)
-  const r = s % 60
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return h > 0 ? `${h}:${pad(m)}:${pad(r)}` : `${pad(m)}:${pad(r)}`
-}
 
 // 格式化字幕芯片文案，避免标题已含格式后缀时重复拼出 "(ASS) (ASS)"
 function formatSubtitleChip(sub: { title?: string; language?: string; format?: string }): string {
@@ -763,6 +758,14 @@ const seasonDropdownOptions = computed(() =>
 const visibleEpisodeGroups = computed(() => {
   if (seasons.value.length <= 1) return episodeGroups.value
   return episodeGroups.value.filter((g) => g.primary.season === activeSeason.value)
+})
+
+const displayedEpisodeGroups = computed(() => {
+  const list = visibleEpisodeGroups.value
+  if (viewMode.value === 'grid' && gridSortDesc.value && list.length > 1) {
+    return [...list].reverse()
+  }
+  return list
 })
 
 function getEpisodeProgressPct(ep: EpisodeItem): number {
@@ -1630,6 +1633,17 @@ async function openExternal(playerUrl: string) {
                   </label>
                 </div>
               </NPopover>
+              <button
+                v-if="viewMode === 'grid' && visibleEpisodeGroups.length > 1"
+                type="button"
+                class="ep-sort-btn"
+                :class="{ active: gridSortDesc }"
+                :title="gridSortDesc ? '当前倒序（最新在前），点击切换正序' : '当前正序，点击切换倒序'"
+                @click="gridSortDesc = !gridSortDesc"
+              >
+                <NIcon :size="14"><SwapVerticalOutline /></NIcon>
+                <span>{{ gridSortDesc ? '倒序' : '正序' }}</span>
+              </button>
               <div class="view-toggle">
                 <button
                   type="button"
@@ -1671,7 +1685,7 @@ async function openExternal(playerUrl: string) {
             :class="viewMode === 'grid' ? ['episodes-list', 'grid'] : undefined"
           >
             <article
-              v-for="grp in visibleEpisodeGroups"
+              v-for="grp in displayedEpisodeGroups"
               :key="grp.key"
               class="ep-card"
               :class="{
@@ -1796,78 +1810,13 @@ async function openExternal(playerUrl: string) {
           </component>
         </template>
 
-        <!-- 演职员 / 声优表 -->
-        <div v-if="item.actors && item.actors.length > 0" class="actors-section">
-          <HorizontalShelf :item-count="item.actors.length">
-            <div
-              v-for="actor in item.actors"
-              :key="actor.name"
-              class="actor-card"
-              @click="emit('filter-actor', actor.name)"
-            >
-              <div class="actor-avatar">
-                <img v-if="actor.thumb" :src="actor.thumb" :alt="actor.name" loading="lazy" />
-                <span v-else>{{ actor.name.slice(0, 1) }}</span>
-              </div>
-              <div class="actor-name" :title="actor.name">{{ actor.name }}</div>
-              <div v-if="actor.role" class="actor-role" :title="actor.role">{{ actor.role }}</div>
-            </div>
-          </HorizontalShelf>
-        </div>
-
-        <!-- 所属系列 / 合集作品 -->
-        <div
-          v-if="relatedMedia && relatedMedia.collectionItems.length > 0"
-          class="related-section"
-        >
-          <div class="related-head">
-            <span class="related-title">所属系列 · {{ relatedMedia.collectionName }}</span>
-            <span class="related-count">{{ relatedMedia.collectionItems.length }} 部相关</span>
-          </div>
-          <HorizontalShelf :item-count="relatedMedia.collectionItems.length">
-            <article
-              v-for="rel in relatedMedia.collectionItems"
-              :key="'col:' + rel.sourceId + ':' + rel.id"
-              class="related-card"
-              @click="emit('open-detail', rel.sourceId, rel.id)"
-            >
-              <div class="related-poster">
-                <img v-if="rel.posterUrl" :src="rel.posterUrl" :alt="rel.title" loading="lazy" />
-                <div v-else class="related-poster-empty">{{ rel.title.slice(0, 2) }}</div>
-                <span v-if="rel.rating > 0" class="related-rating">★ {{ rel.rating.toFixed(1) }}</span>
-              </div>
-              <div class="related-card-title" :title="rel.title">{{ rel.title }}</div>
-              <div v-if="rel.year" class="related-card-year">{{ rel.year }}</div>
-            </article>
-          </HorizontalShelf>
-        </div>
-
-        <!-- 相关与推荐作品 -->
-        <div
-          v-if="relatedMedia && relatedMedia.similarItems.length > 0"
-          class="related-section"
-        >
-          <div class="related-head">
-            <span class="related-title">相关与推荐</span>
-            <span class="related-count">{{ relatedMedia.similarItems.length }} 部</span>
-          </div>
-          <HorizontalShelf :item-count="relatedMedia.similarItems.length">
-            <article
-              v-for="rel in relatedMedia.similarItems"
-              :key="'sim:' + rel.sourceId + ':' + rel.id"
-              class="related-card"
-              @click="emit('open-detail', rel.sourceId, rel.id)"
-            >
-              <div class="related-poster">
-                <img v-if="rel.posterUrl" :src="rel.posterUrl" :alt="rel.title" loading="lazy" />
-                <div v-else class="related-poster-empty">{{ rel.title.slice(0, 2) }}</div>
-                <span v-if="rel.rating > 0" class="related-rating">★ {{ rel.rating.toFixed(1) }}</span>
-              </div>
-              <div class="related-card-title" :title="rel.title">{{ rel.title }}</div>
-              <div v-if="rel.year" class="related-card-year">{{ rel.year }}</div>
-            </article>
-          </HorizontalShelf>
-        </div>
+        <!-- 演职员、所属系列与相关推荐 -->
+        <DetailRelatedSection
+          :actors="item.actors"
+          :related-media="relatedMedia"
+          @filter-actor="(name) => emit('filter-actor', name)"
+          @open-detail="(sid, iid) => emit('open-detail', sid, iid)"
+        />
 
         <!-- 媒体信息折叠开关（位于页面最底部，默认折叠，居中展示） -->
         <div v-if="selectedEpisode" class="media-info-wrap">
@@ -3085,6 +3034,33 @@ async function openExternal(playerUrl: string) {
   font-size: 12px;
   color: var(--ink-secondary);
   cursor: pointer;
+}
+
+.ep-sort-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: 9px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--ink-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: color 0.16s ease, border-color 0.16s ease, background-color 0.16s ease;
+}
+
+.ep-sort-btn:hover {
+  color: var(--ink-primary);
+  border-color: var(--border-strong);
+}
+
+.ep-sort-btn.active {
+  color: #ffffff;
+  background: var(--accent);
+  border-color: transparent;
 }
 
 .view-toggle {

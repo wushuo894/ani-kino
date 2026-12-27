@@ -1,4 +1,5 @@
 import type { MediaItem } from '../mygo'
+import { formatClock } from './format'
 
 export interface ShareLinkOptions {
   item?: Partial<MediaItem> | null
@@ -62,15 +63,8 @@ export function buildShareLink(opts: ShareLinkOptions): ShareLinkResult {
   }
 }
 
-/** 格式化秒数为 MM:SS 或 H:MM:SS，用于分享提示文案。 */
-export function formatShareTimestamp(sec: number): string {
-  const s = Math.max(0, Math.floor(sec))
-  const h = Math.floor(s / 3600)
-  const m = Math.floor((s % 3600) / 60)
-  const r = s % 60
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return h > 0 ? `${h}:${pad(m)}:${pad(r)}` : `${pad(m)}:${pad(r)}`
-}
+/** 格式化秒数为 MM:SS 或 H:MM:SS，用于分享提示文案（复用公共 formatClock）。 */
+export const formatShareTimestamp = formatClock
 
 /** 格式化季集标签（如 S01E07）。 */
 export function formatShareEpisodeTag(season?: number, episode?: number): string {
@@ -128,32 +122,5 @@ export function buildSocialShareUrl(
       return {
         primary: `mailto:?subject=${encodeURIComponent(payload.summary)}&body=${encodeURIComponent(fullText)}`,
       }
-  }
-}
-
-/** 将文本复制到系统剪贴板（优先 Clipboard API，降级兼容 WebView）。 */
-export async function copyTextToClipboard(text: string): Promise<boolean> {
-  if (!text) return false
-  try {
-    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-      await navigator.clipboard.writeText(text)
-      return true
-    }
-  } catch {
-    // 降级使用 execCommand
-  }
-  try {
-    const el = document.createElement('textarea')
-    el.value = text
-    el.setAttribute('readonly', '')
-    el.style.position = 'fixed'
-    el.style.opacity = '0'
-    document.body.appendChild(el)
-    el.select()
-    const ok = document.execCommand('copy')
-    document.body.removeChild(el)
-    return ok
-  } catch {
-    return false
   }
 }

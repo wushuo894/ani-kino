@@ -26,6 +26,12 @@ import {
 import RemoteDirBrowserModal from './RemoteDirBrowserModal.vue'
 import SourceTypeIcon from '../common/SourceTypeIcon.vue'
 import PluginConfigModal from '../plugins/PluginConfigModal.vue'
+import {
+  BUILTIN_SOURCE_TYPE_CARDS as sourceTypeCards,
+  isIndexedSourceType,
+  isRemoteFSType,
+  type SourceTypeGroup,
+} from '../../utils/sourceTypes'
 
 export interface SourcePrefill {
   type?: string
@@ -48,34 +54,12 @@ const emit = defineEmits<{
 
 const message = useMessage()
 
-type SourceTypeGroup = 'server' | 'storage' | 'plugin'
 type SourceProxyMode = 'global' | 'direct' | 'custom'
 
 const sourceTypeGroups: { id: SourceTypeGroup; label: string }[] = [
   { id: 'server', label: '媒体服务器' },
   { id: 'storage', label: '网络与本地存储' },
   { id: 'plugin', label: '插件' },
-]
-
-const sourceTypeCards: {
-  value: string
-  label: string
-  badge: string
-  color: string
-  desc: string
-  group: SourceTypeGroup
-  disabled?: boolean
-  iconDataUrl?: string
-}[] = [
-  { value: 'emby', label: 'Emby', badge: 'EM', color: '#52b54b', desc: '媒体服务器', group: 'server' },
-  { value: 'jellyfin', label: 'Jellyfin', badge: 'JF', color: '#aa5cc3', desc: '开源媒体库', group: 'server' },
-  { value: 'plex', label: 'Plex', badge: 'PX', color: '#e5a00d', desc: 'Token 接入', group: 'server' },
-  { value: 'anirss', label: 'ANI-RSS', badge: 'AR', color: '#6366f1', desc: 'API Key 接入', group: 'server' },
-  { value: 'openlist', label: 'OpenList', badge: 'OL', color: '#06b6d4', desc: '网盘聚合 / AList', group: 'storage' },
-  { value: 'webdav', label: 'WebDAV', badge: 'WD', color: '#0ea5e9', desc: '网盘 / NAS', group: 'storage' },
-  { value: 'smb', label: 'SMB', badge: 'SM', color: '#14b8a6', desc: '局域网共享', group: 'storage' },
-  { value: 'nfs', label: 'NFS', badge: 'NF', color: '#f97316', desc: 'Linux / NAS', group: 'storage' },
-  { value: 'local', label: '本地目录', badge: '本', color: '#38bdf8', desc: '读取刮削文件', group: 'storage' },
 ]
 
 const localScrapeThreadOptions = [
@@ -211,14 +195,6 @@ const sourceScrapeLangOptions = computed(() => [
   { label: '日本語 (ja-JP)', value: 'ja-JP' },
   { label: 'English (en-US)', value: 'en-US' },
 ])
-
-function isRemoteFSType(t: string): boolean {
-  return t === 'webdav' || t === 'openlist' || t === 'smb' || t === 'nfs'
-}
-
-function isIndexedSourceType(t: string): boolean {
-  return t === 'local' || isRemoteFSType(t)
-}
 
 function getTypeMeta(type: string) {
   return allTypeCards.value.find((t) => t.value === type) ?? sourceTypeCards[sourceTypeCards.length - 1]

@@ -75,35 +75,11 @@ watch(
   },
 )
 
-const sourceTypeCards: {
-  value: string
-  label: string
-  badge: string
-  color: string
-  desc: string
-}[] = [
-  { value: 'emby', label: 'Emby', badge: 'EM', color: '#52b54b', desc: '媒体服务器' },
-  { value: 'jellyfin', label: 'Jellyfin', badge: 'JF', color: '#aa5cc3', desc: '开源媒体库' },
-  { value: 'plex', label: 'Plex', badge: 'PX', color: '#e5a00d', desc: 'Token 接入' },
-  { value: 'anirss', label: 'ANI-RSS', badge: 'AR', color: '#6366f1', desc: 'API Key 接入' },
-  { value: 'openlist', label: 'OpenList', badge: 'OL', color: '#06b6d4', desc: '网盘聚合 / AList' },
-  { value: 'webdav', label: 'WebDAV', badge: 'WD', color: '#0ea5e9', desc: '网盘 / NAS' },
-  { value: 'smb', label: 'SMB', badge: 'SM', color: '#14b8a6', desc: '局域网共享' },
-  { value: 'nfs', label: 'NFS', badge: 'NF', color: '#f97316', desc: 'Linux / NAS' },
-  { value: 'local', label: '本地目录', badge: '本', color: '#38bdf8', desc: '读取刮削文件' },
-]
-
-function isRemoteFSType(t: string): boolean {
-  return t === 'webdav' || t === 'openlist' || t === 'smb' || t === 'nfs'
-}
-
-function isIndexedSourceType(t: string): boolean {
-  return t === 'local' || isRemoteFSType(t)
-}
-
-function getTypeMeta(type: string) {
-  return sourceTypeCards.find((t) => t.value === type) ?? sourceTypeCards[sourceTypeCards.length - 1]
-}
+import {
+  BUILTIN_SOURCE_TYPE_CARDS as sourceTypeCards,
+  getBuiltinSourceTypeMeta as getTypeMeta,
+  isIndexedSourceType,
+} from '../utils/sourceTypes'
 
 function formatScrapeDelay(ms?: number): string {
   const v = ms || 0

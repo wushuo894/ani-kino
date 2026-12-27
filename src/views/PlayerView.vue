@@ -13,7 +13,6 @@ import {
   ExpandOutline,
   FolderOpenOutline,
   InformationCircleOutline,
-  LanguageOutline,
   LayersOutline,
   ListOutline,
   MusicalNotesOutline,
@@ -44,9 +43,12 @@ import {
 import DanmakuCanvas from '../components/player/DanmakuCanvas.vue'
 import DanmakuHeatmap from '../components/player/DanmakuHeatmap.vue'
 import PlayerEpisodeDrawer from '../components/player/PlayerEpisodeDrawer.vue'
+import PlayerQualityPanel from '../components/player/PlayerQualityPanel.vue'
+import PlayerSubtitlePanel from '../components/player/PlayerSubtitlePanel.vue'
 import PlayerStatsOverlay from '../components/player/PlayerStatsOverlay.vue'
 import WinControlsCapsule from '../components/layout/WinControlsCapsule.vue'
 import ShareLinkModal from '../components/common/ShareLinkModal.vue'
+import { formatClock } from '../utils/format'
 
 const props = defineProps<{
   immersiveWindow: boolean
@@ -521,12 +523,6 @@ const aspectOptions = [
   { id: 'stretch', label: '拉伸' },
 ]
 
-const subOverrideOptions = [
-  { id: 'no', label: '保留' },
-  { id: 'yes', label: '温和' },
-  { id: 'force', label: '强制' },
-]
-
 const qualitySummaryLabel = computed(() => {
   if (state.value.anime4kMode === 'hq') return 'Anime4K 高清'
   if (state.value.anime4kMode === 'fast') return 'Anime4K 轻量'
@@ -552,15 +548,6 @@ const audioOptions = computed(() =>
       }))
     : [{ label: '暂无可选音轨', key: 'none', disabled: true }],
 )
-
-function formatClock(sec: number): string {
-  const s = Math.max(0, Math.floor(sec || 0))
-  const h = Math.floor(s / 3600)
-  const m = Math.floor((s % 3600) / 60)
-  const r = s % 60
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return h > 0 ? `${h}:${pad(m)}:${pad(r)}` : `${pad(m)}:${pad(r)}`
-}
 
 const toastDelayMs = ref(1800)
 const { start: startToastHide, stop: stopToastHide } = useTimeoutFn(
@@ -1972,143 +1959,12 @@ onBeforeUnmount(() => {
               </button>
             </template>
 
-            <div class="quality-popover">
-              <div class="qp-head">画质与解码</div>
-
-              <div class="qp-row col">
-                <span class="qp-label">Anime4K 超分</span>
-                <div class="qp-segment">
-                  <button
-                    v-for="opt in anime4kOptions"
-                    :key="opt.id"
-                    type="button"
-                    class="qp-seg-btn"
-                    :class="{ active: (state.anime4kMode || 'off') === opt.id }"
-                    @click="applyVideoOptionPatch({ anime4kMode: opt.id }, `Anime4K 超分：${opt.label}`)"
-                  >
-                    {{ opt.label }}
-                  </button>
-                </div>
-              </div>
-
-              <div class="qp-row">
-                <span class="qp-label">去色带（Deband）</span>
-                <NSwitch
-                  size="small"
-                  :value="state.deband"
-                  @update:value="(v: boolean) => applyVideoOptionPatch({ deband: v }, v ? '已开启去色带' : '已关闭去色带')"
-                />
-              </div>
-
-              <div class="qp-row">
-                <span class="qp-label">HDR 动态色调映射</span>
-                <NSwitch
-                  size="small"
-                  :value="state.hdrToneMapping"
-                  @update:value="(v: boolean) => applyVideoOptionPatch({ hdrToneMapping: v }, v ? '已开启 HDR 色调映射' : '已关闭 HDR 色调映射')"
-                />
-              </div>
-
-              <div class="qp-row">
-                <span class="qp-label">高质量缩放</span>
-                <NSwitch
-                  size="small"
-                  :value="state.highQualityScale"
-                  @update:value="(v: boolean) => applyVideoOptionPatch({ highQualityScale: v }, v ? '已开启高质量缩放' : '已关闭高质量缩放')"
-                />
-              </div>
-
-              <div class="qp-row">
-                <span class="qp-label">补帧平滑</span>
-                <NSwitch
-                  size="small"
-                  :value="state.interpolation"
-                  @update:value="(v: boolean) => applyVideoOptionPatch({ interpolation: v }, v ? '已开启补帧平滑' : '已关闭补帧平滑')"
-                />
-              </div>
-
-              <div class="qp-row">
-                <span class="qp-label">ICC 自动校色</span>
-                <NSwitch
-                  size="small"
-                  :value="state.iccProfileAuto"
-                  @update:value="(v: boolean) => applyVideoOptionPatch({ iccProfileAuto: v }, v ? '已开启 ICC 校色' : '已关闭 ICC 校色')"
-                />
-              </div>
-
-              <div class="qp-row col">
-                <span class="qp-label">硬件解码</span>
-                <div class="qp-segment">
-                  <button
-                    v-for="opt in hwdecOptions"
-                    :key="opt.id"
-                    type="button"
-                    class="qp-seg-btn"
-                    :class="{ active: (state.hwdecMode || 'auto-safe') === opt.id }"
-                    @click="applyVideoOptionPatch({ hwdecMode: opt.id }, `硬件解码：${opt.label}`)"
-                  >
-                    {{ opt.label }}
-                  </button>
-                </div>
-              </div>
-
-              <div class="qp-row col">
-                <span class="qp-label">画面填充</span>
-                <div class="qp-segment">
-                  <button
-                    v-for="opt in aspectOptions"
-                    :key="opt.id"
-                    type="button"
-                    class="qp-seg-btn"
-                    :class="{ active: (state.aspectMode || 'auto') === opt.id }"
-                    @click="applyVideoOptionPatch({ aspectMode: opt.id }, `画面填充：${opt.label}`)"
-                  >
-                    {{ opt.label }}
-                  </button>
-                </div>
-              </div>
-
-              <div class="qp-divider" />
-
-              <div class="qp-row">
-                <span class="qp-label">色彩微调</span>
-                <button
-                  v-if="state.videoBrightness || state.videoContrast || state.videoSaturation || state.videoGamma"
-                  type="button"
-                  class="qp-reset-btn"
-                  @click="applyVideoOptionPatch({ videoBrightness: 0, videoContrast: 0, videoSaturation: 0, videoGamma: 0 }, '已重置画面色彩')"
-                >
-                  重置
-                </button>
-              </div>
-              <div class="qp-slider-row">
-                <span>亮度 {{ state.videoBrightness }}</span>
-                <NSlider :value="state.videoBrightness" :min="-50" :max="50" :step="1" :tooltip="false" @update:value="(v: number) => applyVideoOptionPatch({ videoBrightness: v })" />
-              </div>
-              <div class="qp-slider-row">
-                <span>对比 {{ state.videoContrast }}</span>
-                <NSlider :value="state.videoContrast" :min="-50" :max="50" :step="1" :tooltip="false" @update:value="(v: number) => applyVideoOptionPatch({ videoContrast: v })" />
-              </div>
-              <div class="qp-slider-row">
-                <span>饱和 {{ state.videoSaturation }}</span>
-                <NSlider :value="state.videoSaturation" :min="-50" :max="50" :step="1" :tooltip="false" @update:value="(v: number) => applyVideoOptionPatch({ videoSaturation: v })" />
-              </div>
-              <div class="qp-slider-row">
-                <span>伽马 {{ state.videoGamma }}</span>
-                <NSlider :value="state.videoGamma" :min="-50" :max="50" :step="1" :tooltip="false" @update:value="(v: number) => applyVideoOptionPatch({ videoGamma: v })" />
-              </div>
-
-              <div class="qp-divider" />
-
-              <div class="qp-row">
-                <span class="qp-label">常驻加载速度</span>
-                <NSwitch
-                  size="small"
-                  :value="showPlaybackSpeed"
-                  @update:value="handleTogglePlaybackSpeed"
-                />
-              </div>
-            </div>
+            <PlayerQualityPanel
+              :state="state"
+              :show-playback-speed="showPlaybackSpeed"
+              @apply-patch="applyVideoOptionPatch"
+              @toggle-playback-speed="handleTogglePlaybackSpeed"
+            />
           </NPopover>
 
           <NPopover
@@ -2231,123 +2087,22 @@ onBeforeUnmount(() => {
               </button>
             </template>
 
-            <div class="quality-popover sub-popover">
-              <div class="qp-head">主字幕</div>
-              <div class="qp-track-list">
-                <button
-                  type="button"
-                  class="qp-track-btn"
-                  :class="{ active: !subTracks.some((t) => t.selected) }"
-                  @click="handleSelectSub('0')"
-                >
-                  <span>关闭主字幕</span>
-                </button>
-                <button
-                  v-for="t in subTracks"
-                  :key="'pri-' + t.id"
-                  type="button"
-                  class="qp-track-btn"
-                  :class="{ active: t.selected }"
-                  @click="handleSelectSub(String(t.id))"
-                >
-                  <span>{{ t.title || t.lang || '字幕 ' + t.id }}{{ t.external ? ' · 外挂' : '' }}</span>
-                </button>
-              </div>
-
-              <template v-if="subTracks.length > 1">
-                <div class="qp-divider" />
-                <div class="qp-head">双语副字幕</div>
-                <div class="qp-track-list">
-                  <button
-                    type="button"
-                    class="qp-track-btn"
-                    :class="{ active: !state.secondarySubId }"
-                    @click="handleSelectSecondarySub(0)"
-                  >
-                    <span>关闭副字幕</span>
-                  </button>
-                  <button
-                    v-for="t in subTracks"
-                    :key="'sec-' + t.id"
-                    type="button"
-                    class="qp-track-btn"
-                    :class="{ active: state.secondarySubId === t.id }"
-                    @click="handleSelectSecondarySub(t.id)"
-                  >
-                    <span>{{ t.title || t.lang || '字幕 ' + t.id }}</span>
-                  </button>
-                </div>
-              </template>
-
-              <div class="qp-divider" />
-              <div class="qp-slider-row">
-                <span>字号 {{ state.subScale.toFixed(1) }}x</span>
-                <NSlider :value="state.subScale" :min="0.5" :max="2.0" :step="0.1" :tooltip="false" @update:value="(v: number) => applySubStylePatch({ subScale: v })" />
-              </div>
-              <div class="qp-slider-row">
-                <span>位置 {{ state.subPos }}%</span>
-                <NSlider :value="state.subPos" :min="0" :max="100" :step="5" :tooltip="false" @update:value="(v: number) => applySubStylePatch({ subPos: v })" />
-              </div>
-              <div class="qp-row col">
-                <span class="qp-label">ASS 样式覆盖</span>
-                <div class="qp-segment">
-                  <button
-                    v-for="opt in subOverrideOptions"
-                    :key="opt.id"
-                    type="button"
-                    class="qp-seg-btn"
-                    :class="{ active: (state.subAssOverride || 'no') === opt.id }"
-                    @click="applySubStylePatch({ subAssOverride: opt.id }, `ASS 覆盖：${opt.label}`)"
-                  >
-                    {{ opt.label }}
-                  </button>
-                </div>
-              </div>
-              <div class="qp-row">
-                <span class="qp-label">优先黑边显示</span>
-                <NSwitch
-                  size="small"
-                  :value="state.subUseMargins"
-                  @update:value="(v: boolean) => applySubStylePatch({ subUseMargins: v }, v ? '字幕优先显示在黑边' : '字幕显示在画面内')"
-                />
-              </div>
-
-              <div class="qp-divider" />
-              <div class="qp-row">
-                <span class="qp-label">音频延迟 {{ Math.round((state.audioDelay || 0) * 1000) }}ms</span>
-                <div class="qp-seg">
-                  <button type="button" class="qp-seg-btn" @click="handleAudioDelay(-0.05)">-50ms</button>
-                  <button type="button" class="qp-seg-btn" @click="handleResetAudioDelay">0</button>
-                  <button type="button" class="qp-seg-btn" @click="handleAudioDelay(0.05)">+50ms</button>
-                </div>
-              </div>
-
-              <div class="qp-divider" />
-              <button type="button" class="qp-action-btn" :disabled="convertingSub || translatingSubAI" @click="handleConvertSubToSC">
-                <NIcon :size="14"><LanguageOutline /></NIcon>
-                <span>{{ convertingSub ? '正在繁转简...' : '外挂字幕一键繁 → 简' }}</span>
-              </button>
-              <button type="button" class="qp-action-btn" :disabled="translatingSubAI || convertingSub" @click="handleTranslateSubAI">
-                <NIcon :size="14"><SparklesOutline /></NIcon>
-                <span>
-                  {{
-                    translatingSubAI
-                      ? aiTranslatePct > 0
-                        ? `AI 翻译中 ${aiTranslatePct}%...`
-                        : '正在 AI 翻译字幕...'
-                      : 'AI 翻译当前外挂字幕'
-                  }}
-                </span>
-              </button>
-              <button type="button" class="qp-action-btn" @click="openOnlineSubSearch">
-                <NIcon :size="14"><SearchOutline /></NIcon>
-                <span>在线搜索字幕</span>
-              </button>
-              <button type="button" class="qp-action-btn" @click="handleLoadLocalSubtitle">
-                <NIcon :size="14"><FolderOpenOutline /></NIcon>
-                <span>加载本地字幕（.ass / .srt）</span>
-              </button>
-            </div>
+            <PlayerSubtitlePanel
+              :state="state"
+              :sub-tracks="subTracks"
+              :converting-sub="convertingSub"
+              :translating-sub-a-i="translatingSubAI"
+              :ai-translate-pct="aiTranslatePct"
+              @select-sub="handleSelectSub"
+              @select-secondary-sub="handleSelectSecondarySub"
+              @apply-style="applySubStylePatch"
+              @audio-delay="handleAudioDelay"
+              @reset-audio-delay="handleResetAudioDelay"
+              @convert-sc="handleConvertSubToSC"
+              @translate-ai="handleTranslateSubAI"
+              @open-online-search="openOnlineSubSearch"
+              @load-local="handleLoadLocalSubtitle"
+            />
           </NPopover>
 
           <NPopover

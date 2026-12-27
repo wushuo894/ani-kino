@@ -1,0 +1,400 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, ref } from 'vue'
+import { NButton, NInput, NInputNumber, NSwitch, useMessage } from 'naive-ui'
+import { App, type AppSettings } from '../../mygo'
+
+const props = defineProps<{
+  settings: AppSettings
+  defaultKeybindings: Record<string, string>
+}>()
+
+const message = useMessage()
+
+interface LangPreset {
+  id: string
+  label: string
+  codes: string
+  match: string[]
+}
+
+const defaultSpeedOptions = [0.75, 1, 1.25, 1.5, 2]
+const seekStepOptions = [3, 5, 10, 15, 30]
+const holdSpeedOptions = [1.5, 2, 2.5, 3]
+
+const audioLangPresets: LangPreset[] = [
+  { id: 'ja', label: '日语', codes: 'jpn,ja,jp', match: ['jpn', 'ja', 'jp'] },
+  { id: 'zh', label: '国语', codes: 'zho,chi,zh,cmn', match: ['zho', 'chi', 'zh', 'cmn'] },
+  { id: 'en', label: '英语', codes: 'eng,en', match: ['eng', 'en'] },
+  { id: 'auto', label: '默认', codes: '', match: [] },
+]
+
+const screenshotFormatOptions = [
+  { id: 'png', label: 'PNG' },
+  { id: 'webp', label: 'WebP' },
+  { id: 'jpg', label: 'JPG' },
+]
+
+const activeAudioLang = computed(() => {
+  const first = (props.settings?.preferAudioLang || '')
+    .split(',')
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean)[0]
+  if (!first) return 'auto'
+  for (const p of audioLangPresets) {
+    if (p.match.includes(first)) return p.id
+  }
+  return audioLangPresets[0].id
+})
+
+function selectAudioLang(preset: LangPreset) {
+  props.settings.preferAudioLang = preset.codes
+}
+
+async function pickScreenshotDir() {
+  const picked = await App.pickScreenshotDirectory()
+  if (picked) {
+    props.settings.screenshotDir = picked
+  }
+}
+
+const recordingKeyAction = ref('')
+const keybindingItems = [
+  { action: 'togglePause', label: '播放 / 暂停' },
+  { action: 'seekBack', label: '快退' },
+  { action: 'seekForward', label: '快进（长按倍速）' },
+  { action: 'volumeUp', label: '增大音量' },
+  { action: 'volumeDown', label: '减小音量' },
+  { action: 'toggleMute', label: '静音切换' },
+  { action: 'toggleFull', label: '全屏切换' },
+  { action: 'screenshot', label: '一键截图' },
+  { action: 'toggleDanmaku', label: '弹幕开关' },
+  { action: 'prevEpisode', label: '上一集' },
+  { action: 'nextEpisode', label: '下一集' },
+  { action: 'frameBack', label: '逐帧后退' },
+  { action: 'frameForward', label: '逐帧前进' },
+  { action: 'abLoop', label: 'A-B 区间循环' },
+  { action: 'toggleMini', label: '迷你置顶浮窗' },
+  { action: 'subDelayMinus', label: '字幕延迟 -0.1s' },
+  { action: 'subDelayPlus', label: '字幕延迟 +0.1s' },
+  { action: 'audioDelayMinus', label: '音频延迟 -50ms' },
+  { action: 'audioDelayPlus', label: '音频延迟 +50ms' },
+]
+
+function formatKeyCode(code: string): string {
+  if (!code) return '未设置'
+  return code
+    .replace(/^Key/, '')
+    .replace(/^Digit/, '')
+    .replace('ArrowLeft', '←')
+    .replace('ArrowRight', '→')
+    .replace('ArrowUp', '↑')
+    .replace('ArrowDown', '↓')
+    .replace('BracketLeft', '[')
+    .replace('BracketRight', ']')
+    .replace('Comma', ',')
+    .replace('Period', '.')
+    .replace('Minus', '-')
+    .replace('Equal', '=')
+}
+
+let activeKeyRecorder: ((e: KeyboardEvent) => void) | null = null
+
+function stopRecordKey() {
+  if (activeKeyRecorder) {
+    window.removeEventListener('keydown', activeKeyRecorder, true)
+    activeKeyRecorder = null
+  }
+  recordingKeyAction.value = ''
+}
+
+function startRecordKey(action: string) {
+  stopRecordKey()
+  recordingKeyAction.value = action
+  const onKey = (e: KeyboardEvent) => {
+    e.preventDefault()
+    e.stopPropagation()
+    stopRecordKey()
+    if (e.key !== 'Escape' && e.code) {
+      if (!props.settings.keybindings) {
+        props.settings.keybindings = { ...props.defaultKeybindings }
+      }
+      props.settings.keybindings[action] = e.code
+    }
+  }
+  activeKeyRecorder = onKey
+  window.addEventListener('keydown', onKey, true)
+}
+
+function resetKeybindings() {
+  props.settings.keybindings = { ...props.defaultKeybindings }
+  message.info('已恢复默认快捷键，点击保存生效')
+}
+
+onBeforeUnmount(() => {
+  stopRecordKey()
+})
+</script>
+
+<template>
+  <section class="setting-pane">
+    <div class="pane-head">
+      <h2>播放与操控</h2>
+      <p>配置音频、倍速、音轨偏好、跳过片头片尾、截图与快捷键</p>
+    </div>
+
+    <div class="sub-heading">音频、倍速与操控</div>
+    <div class="group-box">
+      <div class="setting-row">
+        <div class="row-text">
+          <div class="row-title">多声道混音标准化</div>
+          <div class="row-sub">5.1 / 7.1 声道下混为立体声时平衡人声音量</div>
+        </div>
+        <NSwitch v-model:value="settings.audioNormalize" />
+      </div>
+
+      <div class="setting-row">
+        <div class="row-text">
+          <div class="row-title">音频源码直通</div>
+          <div class="row-sub">将 AC3 / EAC3 / TrueHD / DTS 原始音轨直接透传至功放</div>
+        </div>
+        <NSwitch v-model:value="settings.audioPassthrough" />
+      </div>
+
+      <div class="setting-row">
+        <div class="row-text">
+          <div class="row-title">倍速音调校正</div>
+          <div class="row-sub">加速或减速播放时保持人声原始音调不变声</div>
+        </div>
+        <NSwitch v-model:value="settings.audioPitchCorrection" />
+      </div>
+
+      <div class="setting-row">
+        <div class="row-text">
+          <div class="row-title">记住音量与静音</div>
+          <div class="row-sub">下次开播自动沿用上次退出时的音量状态</div>
+        </div>
+        <NSwitch v-model:value="settings.rememberVolume" />
+      </div>
+
+      <div class="setting-row">
+        <div class="row-text">
+          <div class="row-title">默认播放倍速</div>
+          <div class="row-sub">每次开始播放新剧集时的初始速度</div>
+        </div>
+        <div class="lang-segment" role="radiogroup" aria-label="默认播放倍速">
+          <button
+            v-for="sp in defaultSpeedOptions"
+            :key="sp"
+            type="button"
+            class="lang-seg-btn"
+            :class="{ active: Math.abs((settings.defaultSpeed || 1) - sp) < 0.05 }"
+            @click="settings.defaultSpeed = sp"
+          >
+            {{ sp }}x
+          </button>
+        </div>
+      </div>
+
+      <div class="setting-row">
+        <div class="row-text">
+          <div class="row-title">快进 / 快退步长</div>
+          <div class="row-sub">按左右方向键单次跳转的秒数</div>
+        </div>
+        <div class="lang-segment" role="radiogroup" aria-label="快进快退步长">
+          <button
+            v-for="sec in seekStepOptions"
+            :key="sec"
+            type="button"
+            class="lang-seg-btn"
+            :class="{ active: (settings.seekStepSec || 5) === sec }"
+            @click="settings.seekStepSec = sec"
+          >
+            {{ sec }}s
+          </button>
+        </div>
+      </div>
+
+      <div class="setting-row">
+        <div class="row-text">
+          <div class="row-title">长按 → 临时倍速</div>
+          <div class="row-sub">播放中按住右方向键触发临时快进，松开自动恢复</div>
+        </div>
+        <div class="lang-segment" role="radiogroup" aria-label="长按临时倍速">
+          <button
+            v-for="sp in holdSpeedOptions"
+            :key="sp"
+            type="button"
+            class="lang-seg-btn"
+            :class="{ active: Math.abs((settings.holdSpeed || 2) - sp) < 0.05 }"
+            @click="settings.holdSpeed = sp"
+          >
+            {{ sp }}x
+          </button>
+        </div>
+      </div>
+
+      <div class="setting-row">
+        <div class="row-text">
+          <div class="row-title">最大音量上限（%）</div>
+          <div class="row-sub">允许软件增益超过 100% 应对低音量片源</div>
+        </div>
+        <NInputNumber v-model:value="settings.maxVolume" size="small" :min="100" :max="200" :step="10" style="width: 118px" />
+      </div>
+
+      <div class="setting-row">
+        <div class="row-text">
+          <div class="row-title">常驻显示实时网速</div>
+          <div class="row-sub">缓冲阶段始终显示；开启后正常播放时也会在右上角显示网速</div>
+        </div>
+        <NSwitch v-model:value="settings.showPlaybackSpeed" />
+      </div>
+    </div>
+
+    <div class="sub-heading">番剧偏好与音轨</div>
+    <div class="group-box">
+      <div class="setting-row">
+        <div class="row-text">
+          <div class="row-title">播完自动连播</div>
+          <div class="row-sub">自动衔接下一集，季末自动顺延至下一季</div>
+        </div>
+        <NSwitch v-model:value="settings.autoPlayNext" />
+      </div>
+
+      <div class="setting-row">
+        <div class="row-text">
+          <div class="row-title">识别章节片头片尾</div>
+          <div class="row-sub">自动识别视频内置的 OP / ED 章节标记</div>
+        </div>
+        <NSwitch v-model:value="settings.skipIntroEnabled" />
+      </div>
+
+      <div class="setting-row">
+        <div class="row-text">
+          <div class="row-title">首选音轨语言</div>
+          <div class="row-sub">开播时自动优先匹配对应语种音轨</div>
+        </div>
+        <div class="lang-segment" role="radiogroup" aria-label="首选音轨语言">
+          <button
+            v-for="p in audioLangPresets"
+            :key="p.id"
+            type="button"
+            class="lang-seg-btn"
+            :class="{ active: activeAudioLang === p.id }"
+            @click="selectAudioLang(p)"
+          >
+            {{ p.label }}
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <div class="sub-heading">片头 / 片尾自动跳过</div>
+    <div class="group-box">
+      <div class="setting-row">
+        <div class="row-text">
+          <div class="row-title">自动跳过片头（OP）</div>
+          <div class="row-sub">检测到服务端 Marker 或章节片头时自动秒跳，无需手动点击</div>
+        </div>
+        <NSwitch v-model:value="settings.autoSkipIntro" />
+      </div>
+
+      <div class="setting-row">
+        <div class="row-text">
+          <div class="row-title">自动跳过片尾（ED）</div>
+          <div class="row-sub">检测到片尾时自动跳至片尾结束 / 衔接下一集</div>
+        </div>
+        <NSwitch v-model:value="settings.autoSkipCredits" />
+      </div>
+    </div>
+
+    <div class="sub-heading">一键截图（播放中按 s 键）</div>
+    <div class="group-box">
+      <div class="setting-row">
+        <div class="row-text">
+          <div class="row-title">截图保存目录</div>
+          <div class="row-sub">留空则默认保存到系统桌面</div>
+        </div>
+        <div class="row-control wide">
+          <NInput v-model:value="settings.screenshotDir" size="small" placeholder="默认桌面" />
+          <NButton size="small" secondary @click="pickScreenshotDir">浏览</NButton>
+        </div>
+      </div>
+
+      <div class="setting-row">
+        <div class="row-text">
+          <div class="row-title">截图格式</div>
+          <div class="row-sub">PNG 无损最清晰，WebP / JPG 体积更小</div>
+        </div>
+        <div class="lang-segment" role="radiogroup" aria-label="截图格式">
+          <button
+            v-for="opt in screenshotFormatOptions"
+            :key="opt.id"
+            type="button"
+            class="lang-seg-btn"
+            :class="{ active: (settings.screenshotFormat || 'png') === opt.id }"
+            @click="settings.screenshotFormat = opt.id"
+          >
+            {{ opt.label }}
+          </button>
+        </div>
+      </div>
+
+      <div class="setting-row">
+        <div class="row-text">
+          <div class="row-title">截图包含字幕与弹幕</div>
+          <div class="row-sub">关闭则只截取纯净视频画面（适合截壁纸）</div>
+        </div>
+        <NSwitch v-model:value="settings.screenshotIncludeSub" />
+      </div>
+    </div>
+
+    <div class="sub-heading" style="display: flex; justify-content: space-between; align-items: center">
+      <span>播放页快捷键自定义（点击按键后按下新键录入，Esc 取消）</span>
+      <NButton size="tiny" secondary @click="resetKeybindings">恢复默认</NButton>
+    </div>
+    <div class="group-box">
+      <div v-for="kb in keybindingItems" :key="kb.action" class="setting-row compact">
+        <span class="row-title">{{ kb.label }}</span>
+        <button
+          type="button"
+          class="keycap-btn"
+          :class="{ recording: recordingKeyAction === kb.action }"
+          @click="startRecordKey(kb.action)"
+        >
+          {{
+            recordingKeyAction === kb.action
+              ? '请按键...'
+              : formatKeyCode(settings.keybindings?.[kb.action] || defaultKeybindings[kb.action] || '')
+          }}
+        </button>
+      </div>
+    </div>
+  </section>
+</template>
+
+<style scoped src="./pane-common.css"></style>
+<style scoped>
+.keycap-btn {
+  min-width: 78px;
+  padding: 4px 12px;
+  border-radius: 7px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+  font-size: 12px;
+  font-weight: 600;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  cursor: pointer;
+}
+
+.keycap-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.keycap-btn.recording {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+</style>
