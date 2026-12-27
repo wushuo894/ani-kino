@@ -3,6 +3,8 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { onKeyStroke } from '@vueuse/core'
 import { NButton, NIcon, NInput, NSelect, NSwitch, useMessage } from 'naive-ui'
 import {
+  ArrowDownOutline,
+  ArrowUpOutline,
   CheckmarkCircleOutline,
   ChevronDownOutline,
   CloseOutline,
@@ -10,11 +12,20 @@ import {
   GlobeOutline,
   KeyOutline,
   PersonOutline,
+  SettingsOutline,
+  SparklesOutline,
   WifiOutline,
 } from '@vicons/ionicons5'
-import { App, type MediaSource, type PluginParamField, type PluginSourceMeta } from '../../mygo'
+import {
+  App,
+  type MediaSource,
+  type PluginParamField,
+  type PluginScraperMeta,
+  type PluginSourceMeta,
+} from '../../mygo'
 import RemoteDirBrowserModal from './RemoteDirBrowserModal.vue'
 import SourceTypeIcon from '../common/SourceTypeIcon.vue'
+import PluginConfigModal from '../plugins/PluginConfigModal.vue'
 
 const props = defineProps<{
   show: boolean
@@ -233,6 +244,7 @@ function emptyForm(): MediaSource {
     localPaths: [],
     localPathTypes: {},
     scrapeEnabled: true,
+    scrapeProviders: [],
     scrapeLanguage: '',
     scrapeThreads: 0,
     scrapeDelayMs: 0,
@@ -251,6 +263,70 @@ function emptyForm(): MediaSource {
 }
 
 const form = ref<MediaSource>(emptyForm())
+
+const allScraperProviders = ref<PluginScraperMeta[]>([])
+const scraperConfigOpen = ref(false)
+const scraperConfigTarget = ref<PluginScraperMeta | null>(null)
+
+function openScraperConfig(prov: PluginScraperMeta) {
+  scraperConfigTarget.value = prov
+  scraperConfigOpen.value = true
+}
+
+function ensureDefaultScrapeProviders() {
+  if ((form.value.scrapeProviders?.length || 0) > 0 || allScraperProviders.value.length === 0) {
+    return
+  }
+  const ready = allScraperProviders.value.filter((p) => p.configured).map((p) => p.id)
+  form.value.scrapeProviders =
+    ready.length > 0 ? ready : allScraperProviders.value.map((p) => p.id)
+}
+
+async function refreshScraperProviders() {
+  try {
+    allScraperProviders.value = (await App.listScraperProviders()) || []
+    ensureDefaultScrapeProviders()
+  } catch {
+    allScraperProviders.value = []
+  }
+}
+
+const orderedCustomScrapers = computed(() => {
+  const selectedIds = form.value.scrapeProviders || []
+  const byId = new Map(allScraperProviders.value.map((p) => [p.id, p]))
+  const enabled: PluginScraperMeta[] = []
+  const seen = new Set<string>()
+  for (const id of selectedIds) {
+    const meta = byId.get(id)
+    if (meta && !seen.has(id)) {
+      seen.add(id)
+      enabled.push(meta)
+    }
+  }
+  const disabled = allScraperProviders.value.filter((p) => !seen.has(p.id))
+  return { enabled, disabled }
+})
+
+function toggleCustomScraper(id: string, checked: boolean) {
+  const cur = [...(form.value.scrapeProviders || [])]
+  if (checked) {
+    if (!cur.includes(id)) cur.push(id)
+  } else {
+    const idx = cur.indexOf(id)
+    if (idx >= 0) cur.splice(idx, 1)
+  }
+  form.value.scrapeProviders = cur
+}
+
+function moveCustomScraper(id: string, delta: -1 | 1) {
+  const cur = [...(form.value.scrapeProviders || [])]
+  const idx = cur.indexOf(id)
+  const nextIdx = idx + delta
+  if (idx < 0 || nextIdx < 0 || nextIdx >= cur.length) return
+  const [picked] = cur.splice(idx, 1)
+  cur.splice(nextIdx, 0, picked)
+  form.value.scrapeProviders = cur
+}
 
 async function refreshGlobalProxyInfo() {
   try {
@@ -311,6 +387,7 @@ watch(
         localPaths: [...(src.localPaths || [])],
         localPathTypes: { ...(src.localPathTypes || {}) },
         scrapeEnabled: src.scrapeEnabled ?? true,
+        scrapeProviders: [...(src.scrapeProviders || [])],
         scrapeLanguage: src.scrapeLanguage ?? '',
         scrapeThreads: src.scrapeThreads ?? 0,
         scrapeDelayMs: src.scrapeDelayMs ?? 0,
@@ -333,6 +410,7 @@ watch(
     }
     void refreshGlobalProxyInfo()
     void refreshPluginSources()
+    void refreshScraperProviders()
   },
 )
 
@@ -821,15 +899,122 @@ onBeforeUnmount(() => {
           <div v-if="isIndexedSourceType(form.type)" class="scrape-policy-box">
             <div class="scrape-switch-row">
               <div class="scrape-switch-text">
-                <div class="scrape-policy-title">启用 TMDB 自动刮削</div>
+                <div class="scrape-policy-title">启用在线自动刮削</div>
                 <div class="scrape-switch-sub">
-                  扫描此播放源时自动通过 TMDB 识别无 .nfo 的电影与剧集；关闭后仅读取已有 .nfo 与文件名
+                  扫描此媒体库时自动通过刮削源识别无 .nfo 的电影与剧集；关闭后仅读取已有 .nfo 与文件名
                 </div>
               </div>
               <NSwitch v-model:value="form.scrapeEnabled" size="small" />
             </div>
 
             <template v-if="form.scrapeEnabled">
+              <div class="src-scraper-box">
+                <div class="src-scraper-head">
+                  <div>
+                    <div class="scrape-switch-title">刮削源与优先级</div>
+                    <div class="scrape-switch-sub">
+                      选择此媒体库使用的刮削源，按从上到下的顺序优先匹配并自动回退
+                    </div>
+                  </div>
+                </div>
+
+                <div class="src-scraper-list">
+                  <div
+                    v-for="(prov, idx) in orderedCustomScrapers.enabled"
+                    :key="prov.id"
+                    class="src-scraper-row"
+                  >
+                    <span class="src-scraper-rank">{{ idx + 1 }}</span>
+                    <div class="src-scraper-icon" :class="{ 'has-img': Boolean(prov.iconDataUrl) }">
+                      <img v-if="prov.iconDataUrl" :src="prov.iconDataUrl" :alt="prov.name" />
+                      <NIcon v-else :size="14"><SparklesOutline /></NIcon>
+                    </div>
+                    <div class="src-scraper-info">
+                      <span class="src-scraper-name">{{ prov.name }}</span>
+                      <span class="src-scraper-state" :class="prov.configured ? 'ok' : 'warn'">
+                        {{ prov.configured ? '已就绪' : '未配置 Key' }}
+                      </span>
+                    </div>
+                    <div class="src-scraper-ops">
+                      <NButton
+                        v-if="!prov.builtin && (prov.fields?.length || 0) > 0"
+                        size="tiny"
+                        quaternary
+                        circle
+                        title="配置参数（如 Token）"
+                        @click="openScraperConfig(prov)"
+                      >
+                        <template #icon><NIcon><SettingsOutline /></NIcon></template>
+                      </NButton>
+                      <NButton
+                        size="tiny"
+                        quaternary
+                        circle
+                        :disabled="idx === 0"
+                        title="提高优先级"
+                        @click="moveCustomScraper(prov.id, -1)"
+                      >
+                        <template #icon><NIcon><ArrowUpOutline /></NIcon></template>
+                      </NButton>
+                      <NButton
+                        size="tiny"
+                        quaternary
+                        circle
+                        :disabled="idx === orderedCustomScrapers.enabled.length - 1"
+                        title="降低优先级"
+                        @click="moveCustomScraper(prov.id, 1)"
+                      >
+                        <template #icon><NIcon><ArrowDownOutline /></NIcon></template>
+                      </NButton>
+                      <NSwitch
+                        :value="true"
+                        size="small"
+                        @update:value="(v) => toggleCustomScraper(prov.id, v)"
+                      />
+                    </div>
+                  </div>
+
+                  <div
+                    v-for="prov in orderedCustomScrapers.disabled"
+                    :key="prov.id"
+                    class="src-scraper-row is-off"
+                  >
+                    <span class="src-scraper-rank off">-</span>
+                    <div class="src-scraper-icon" :class="{ 'has-img': Boolean(prov.iconDataUrl) }">
+                      <img v-if="prov.iconDataUrl" :src="prov.iconDataUrl" :alt="prov.name" />
+                      <NIcon v-else :size="14"><SparklesOutline /></NIcon>
+                    </div>
+                    <div class="src-scraper-info">
+                      <span class="src-scraper-name">{{ prov.name }}</span>
+                      <span class="src-scraper-state" :class="prov.configured ? 'ok' : 'warn'">
+                        {{ prov.configured ? '未启用' : '未配置 Key' }}
+                      </span>
+                    </div>
+                    <div class="src-scraper-ops">
+                      <NButton
+                        v-if="!prov.builtin && (prov.fields?.length || 0) > 0"
+                        size="tiny"
+                        quaternary
+                        circle
+                        title="配置参数（如 Token）"
+                        @click="openScraperConfig(prov)"
+                      >
+                        <template #icon><NIcon><SettingsOutline /></NIcon></template>
+                      </NButton>
+                      <NSwitch
+                        :value="false"
+                        size="small"
+                        @update:value="(v) => toggleCustomScraper(prov.id, v)"
+                      />
+                    </div>
+                  </div>
+
+                  <div v-if="orderedCustomScrapers.enabled.length === 0" class="src-scraper-warn">
+                    请至少开启一个刮削源，否则该媒体库将跳过在线刮削
+                  </div>
+                </div>
+              </div>
+
               <div class="field-row two-col">
                 <div class="field-group">
                   <label class="field-label">刮削语言</label>
@@ -1021,6 +1206,14 @@ onBeforeUnmount(() => {
     :type-label="getTypeMeta(form.type).label"
     :selected-paths="form.localPaths"
     @add-path="handleAddRemotePath"
+  />
+
+  <!-- 刮削插件参数配置弹窗（如 Bangumi Token / 自定义 API 地址） -->
+  <PluginConfigModal
+    v-model:show="scraperConfigOpen"
+    :plugin-id="scraperConfigTarget?.id || ''"
+    :plugin-name="scraperConfigTarget?.name || ''"
+    :fields="scraperConfigTarget?.fields || []"
   />
 </template>
 
@@ -1540,5 +1733,133 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+
+.src-scraper-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+}
+
+.src-scraper-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.src-scraper-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.src-scraper-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 7px 9px;
+  border-radius: 9px;
+  background: var(--bg-surface-strong);
+  border: 1px solid var(--border-subtle);
+}
+
+.src-scraper-row.is-off {
+  opacity: 0.62;
+  background: transparent;
+}
+
+.src-scraper-rank {
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.src-scraper-rank.off {
+  background: var(--bg-surface-strong);
+  color: var(--ink-muted);
+}
+
+.src-scraper-icon {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.src-scraper-icon.has-img {
+  background: transparent;
+}
+
+.src-scraper-icon img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.src-scraper-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.src-scraper-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.src-scraper-state {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.src-scraper-state.ok {
+  background: rgba(34, 197, 94, 0.14);
+  color: #22c55e;
+}
+
+.src-scraper-state.warn {
+  background: rgba(245, 158, 11, 0.14);
+  color: #f59e0b;
+}
+
+.src-scraper-ops {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.src-scraper-warn {
+  font-size: 11.5px;
+  color: #f59e0b;
+  padding: 2px 4px;
 }
 </style>

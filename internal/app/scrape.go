@@ -52,7 +52,7 @@ func (a *App) ScanMediaItem(sourceID, itemID string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		if !src.ScrapeEnabled || !a.hasAnyScraperAvailable(cfg) {
+		if !src.ScrapeEnabled || !a.hasAnyScraperAvailableForSource(cfg, src) {
 			if err := a.ScanLocalSource(sourceID); err != nil {
 				return "", err
 			}
@@ -257,8 +257,9 @@ func (a *App) ForceRescrapeLocalSource(sourceID string, opts model.ForceScrapeOp
 	}
 	if opts.OverwriteMetadata || opts.OverwriteImages {
 		cfg, _ := a.store.GetSettings()
-		if !a.hasAnyScraperAvailable(cfg) {
-			return errors.New("请先在「设置 → 刮削与媒体」中配置 TMDB API Key，或在插件商店启用刮削插件")
+		src, _ := a.store.GetSource(sourceID)
+		if !a.hasAnyScraperAvailableForSource(cfg, src) {
+			return errors.New("当前媒体库没有可用的刮削源，请检查 TMDB API Key 或媒体库独立刮削源配置")
 		}
 	}
 	return a.scanLocalSource(sourceID, &opts)
@@ -316,8 +317,8 @@ func (a *App) ForceRescrapeLocalItem(sourceID, itemID string, opts model.ForceSc
 	if err != nil {
 		return "", err
 	}
-	if !a.hasAnyScraperAvailable(cfg) {
-		return "", errors.New("请先在「设置 → 刮削与媒体」中配置 TMDB API Key，或在插件商店启用刮削插件")
+	if !a.hasAnyScraperAvailableForSource(cfg, src) {
+		return "", errors.New("当前媒体库没有可用的刮削源，请检查 TMDB API Key 或媒体库独立刮削源配置")
 	}
 	srcScrape := resolveSourceScrapeOptions(cfg, src)
 	ctx, cancel := context.WithTimeout(context.Background(), singleScrapeTimeout(src.ScrapeDelayMs, len(eps)))
@@ -604,7 +605,7 @@ func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptio
 		}()
 
 		cfg, _ := a.store.GetSettings()
-		enableScrape := (src.ScrapeEnabled || forceOpts != nil) && a.hasAnyScraperAvailable(cfg)
+		enableScrape := (src.ScrapeEnabled || forceOpts != nil) && a.hasAnyScraperAvailableForSource(cfg, src)
 		onlyRewriteNFO := forceOpts != nil && forceOpts.OverwriteNFO && !forceOpts.OverwriteMetadata && !forceOpts.OverwriteImages
 
 		// 先批量读取已有索引，用于增量跳过、保留手动锁定元数据与冷却期过滤（仅 2 次 SQL，消除 N+1）
@@ -1196,6 +1197,27 @@ func (a *App) hasAnyScraperAvailable(cfg model.AppSettings) bool {
 	return a.plugins != nil && len(a.plugins.ListEnabledScrapers()) > 0
 }
 
+func (a *App) hasAnyScraperAvailableForSource(cfg model.AppSettings, src *model.MediaSource) bool {
+	if src == nil || len(src.ScrapeProviders) == 0 {
+		return a.hasAnyScraperAvailable(cfg)
+	}
+	available := make(map[string]bool)
+	if strings.TrimSpace(cfg.TMDBAPIKey) != "" {
+		available["tmdb"] = true
+	}
+	if a.plugins != nil {
+		for _, sp := range a.plugins.ListEnabledScrapers() {
+			available[sp.ID()] = true
+		}
+	}
+	for _, id := range src.ScrapeProviders {
+		if available[strings.TrimSpace(id)] {
+			return true
+		}
+	}
+	return false
+}
+
 func (a *App) newScraperEngine(cfg model.AppSettings) *scraper.Engine {
 	return a.newScraperEngineForSource(cfg, nil)
 }
@@ -1245,6 +1267,19 @@ func (a *App) newScraperEngineForSource(cfg model.AppSettings, src *model.MediaS
 
 	ordered := make([]scraper.MetadataProvider, 0, len(available))
 	seen := make(map[string]bool, len(available))
+
+	// 若该播放源配置了独立刮削源与优先级，仅按该列表顺序启用与回退
+	if src != nil && len(src.ScrapeProviders) > 0 {
+		for _, id := range src.ScrapeProviders {
+			id = strings.TrimSpace(id)
+			if p, ok := available[id]; ok && !seen[id] {
+				seen[id] = true
+				ordered = append(ordered, p)
+			}
+		}
+		return scraper.NewEngine(ordered...)
+	}
+
 	for _, id := range cfg.ScraperPriority {
 		id = strings.TrimSpace(id)
 		if p, ok := available[id]; ok && !seen[id] {
@@ -1261,8 +1296,14 @@ func (a *App) newScraperEngineForSource(cfg model.AppSettings, src *model.MediaS
 	return scraper.NewEngine(ordered...)
 }
 
-// ListScraperProviders 返回当前所有在线刮削源（内置 TMDB 与已启用的刮削插件），按用户优先级排序。
+// ListScraperProviders 返回当前所有在线刮削源（内置 TMDB 与已启用的刮削插件），按全局优先级排序。
 func (a *App) ListScraperProviders() []model.PluginScraperMeta {
+	return a.ListScraperProvidersForSource("")
+}
+
+// ListScraperProvidersForSource 返回适用于指定媒体库的在线刮削源列表：
+// 若该媒体库配置了独立刮削源与优先级，则将其专属源置顶排在最前，其余可用源紧随其后（方便手动识别时一键切换）。
+func (a *App) ListScraperProvidersForSource(sourceID string) []model.PluginScraperMeta {
 	cfg, _ := a.store.GetSettings()
 	byID := make(map[string]model.PluginScraperMeta)
 	defaultOrder := []string{"tmdb"}
@@ -1283,18 +1324,26 @@ func (a *App) ListScraperProviders() []model.PluginScraperMeta {
 
 	out := make([]model.PluginScraperMeta, 0, len(byID))
 	seen := make(map[string]bool, len(byID))
-	for _, id := range cfg.ScraperPriority {
+	push := func(id string) {
 		id = strings.TrimSpace(id)
 		if m, ok := byID[id]; ok && !seen[id] {
 			seen[id] = true
 			out = append(out, m)
 		}
 	}
-	for _, id := range defaultOrder {
-		if m, ok := byID[id]; ok && !seen[id] {
-			seen[id] = true
-			out = append(out, m)
+
+	if sid := strings.TrimSpace(sourceID); sid != "" {
+		if src, err := a.store.GetSource(sid); err == nil && src != nil && len(src.ScrapeProviders) > 0 {
+			for _, id := range src.ScrapeProviders {
+				push(id)
+			}
 		}
+	}
+	for _, id := range cfg.ScraperPriority {
+		push(id)
+	}
+	for _, id := range defaultOrder {
+		push(id)
 	}
 	return out
 }
@@ -1501,6 +1550,8 @@ func (a *App) ManualScrapeLocalItemWithProvider(sourceID, itemID, providerID, ex
 	if src != nil {
 		cp := *src
 		cp.ScrapeWriteNFO = writeNFO
+		// 手动识别已通过 HintProviderID 显式指定刮削源，放行全部可用源以便跨源纠偏
+		cp.ScrapeProviders = nil
 		srcForScrape = &cp
 		delayMs = src.ScrapeDelayMs
 	}

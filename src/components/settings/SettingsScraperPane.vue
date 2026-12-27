@@ -2,9 +2,10 @@
 import { onMounted, ref, watch } from 'vue'
 import { NButton, NIcon, NInput, NSelect, useMessage } from 'naive-ui'
 import { confirmAction } from '../../composables/useConfirmDialog'
-import { ArrowDownOutline, ArrowUpOutline, SparklesOutline, TrashOutline } from '@vicons/ionicons5'
+import { SettingsOutline, SparklesOutline, TrashOutline } from '@vicons/ionicons5'
 import { App, type AppSettings, type ImageCacheStats, type PluginScraperMeta } from '../../mygo'
 import { formatFileSize } from '../../utils/externalPlayer'
+import PluginConfigModal from '../plugins/PluginConfigModal.vue'
 
 const props = defineProps<{
   settings: AppSettings
@@ -20,6 +21,13 @@ const emit = defineEmits<{
 const message = useMessage()
 const clearingCache = ref(false)
 const providers = ref<PluginScraperMeta[]>([])
+const configModalOpen = ref(false)
+const configTarget = ref<PluginScraperMeta | null>(null)
+
+function openProviderConfig(prov: PluginScraperMeta) {
+  configTarget.value = prov
+  configModalOpen.value = true
+}
 
 const tmdbLangOptions = [
   { label: '简体中文 (zh-CN)', value: 'zh-CN' },
@@ -43,16 +51,6 @@ async function loadProviders() {
   } catch {
     providers.value = []
   }
-}
-
-function moveProvider(index: number, delta: -1 | 1) {
-  const nextIdx = index + delta
-  if (nextIdx < 0 || nextIdx >= providers.value.length) return
-  const list = [...providers.value]
-  const [picked] = list.splice(index, 1)
-  list.splice(nextIdx, 0, picked)
-  providers.value = list
-  props.settings.scraperPriority = list.map((p) => p.id)
 }
 
 watch(
@@ -100,17 +98,16 @@ async function handleClearCache() {
   <section class="setting-pane">
     <div class="pane-head">
       <h2>刮削与媒体</h2>
-      <p>刮削源优先级、TMDB 凭据、默认语言与封面缓存管理</p>
+      <p>在线刮削源配置、TMDB 凭据、默认语言与封面缓存管理</p>
     </div>
 
     <div class="sub-heading-row">
-      <div class="sub-heading">刮削源与优先级</div>
+      <div class="sub-heading">在线刮削源</div>
       <NButton size="tiny" quaternary @click="emit('open-plugins')">获取更多刮削插件</NButton>
     </div>
     <div class="group-box">
-      <div v-for="(prov, idx) in providers" :key="prov.id" class="setting-row">
+      <div v-for="prov in providers" :key="prov.id" class="setting-row">
         <div class="prov-left">
-          <div class="prov-rank">{{ idx + 1 }}</div>
           <div class="prov-icon" :class="{ 'has-img': Boolean(prov.iconDataUrl) }">
             <img v-if="prov.iconDataUrl" :src="prov.iconDataUrl" :alt="prov.name" />
             <NIcon v-else :size="16"><SparklesOutline /></NIcon>
@@ -123,34 +120,23 @@ async function handleClearCache() {
                 {{ prov.configured ? '已就绪' : '未配置 Key' }}
               </span>
             </div>
-            <div class="row-sub">{{ prov.description || '在线元数据刮削源，按顺序优先匹配并在未命中时自动回退' }}</div>
+            <div class="row-sub">{{ prov.description || '在线元数据刮削源' }}</div>
           </div>
         </div>
         <div class="prov-ops">
           <NButton
+            v-if="!prov.builtin && (prov.fields?.length || 0) > 0"
             size="tiny"
-            quaternary
-            circle
-            :disabled="idx === 0"
-            title="提高优先级"
-            @click="moveProvider(idx, -1)"
+            secondary
+            @click="openProviderConfig(prov)"
           >
-            <template #icon><NIcon><ArrowUpOutline /></NIcon></template>
-          </NButton>
-          <NButton
-            size="tiny"
-            quaternary
-            circle
-            :disabled="idx === providers.length - 1"
-            title="降低优先级"
-            @click="moveProvider(idx, 1)"
-          >
-            <template #icon><NIcon><ArrowDownOutline /></NIcon></template>
+            <template #icon><NIcon><SettingsOutline /></NIcon></template>
+            配置
           </NButton>
         </div>
       </div>
-      <div v-if="providers.length <= 1" class="setting-row prov-hint-row">
-        <div class="row-sub">可在「插件与商店」安装 Bangumi 等刮削插件，自动按上方顺序链式匹配与回退</div>
+      <div class="setting-row prov-hint-row">
+        <div class="row-sub">每个媒体库可独立勾选刮削源与匹配优先级，可在「播放源管理」中单独设置</div>
       </div>
     </div>
 
@@ -231,6 +217,12 @@ async function handleClearCache() {
         </div>
       </div>
     </div>
+    <PluginConfigModal
+      v-model:show="configModalOpen"
+      :plugin-id="configTarget?.id || ''"
+      :plugin-name="configTarget?.name || ''"
+      :fields="configTarget?.fields || []"
+    />
   </section>
 </template>
 
@@ -255,20 +247,6 @@ async function handleClearCache() {
   gap: 11px;
   min-width: 0;
   flex: 1;
-}
-
-.prov-rank {
-  width: 20px;
-  height: 20px;
-  border-radius: 6px;
-  background: var(--bg-surface-strong);
-  color: var(--ink-secondary);
-  font-size: 11px;
-  font-weight: 700;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
 }
 
 .prov-icon {

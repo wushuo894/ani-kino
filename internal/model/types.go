@@ -42,7 +42,8 @@ type MediaSource struct {
 	ProxyURL      string   `json:"proxyUrl"`
 	LocalPaths           []string          `json:"localPaths"`
 	LocalPathTypes       map[string]string `json:"localPathTypes,omitempty"` // 按目录指定媒体类型（空=自动，movie=电影，series=剧集）
-	ScrapeEnabled        bool     `json:"scrapeEnabled"`                  // 是否对此播放源启用 TMDB 自动刮削（默认开启）
+	ScrapeEnabled        bool     `json:"scrapeEnabled"`                  // 是否对此播放源启用在线自动刮削（默认开启）
+	ScrapeProviders      []string `json:"scrapeProviders,omitempty"`      // 播放源独立刮削源与优先级（空=跟随全局；非空则仅按此顺序匹配与回退）
 	ScrapeLanguage       string   `json:"scrapeLanguage,omitempty"`       // 播放源独立刮削语言（空=跟随全局设置）
 	ScrapeThreads        int      `json:"scrapeThreads,omitempty"`        // 播放源独立刮削并发线程数（1~16，0=默认 4）
 	ScrapeDelayMs        int      `json:"scrapeDelayMs,omitempty"`        // 播放源独立请求间隔流控毫秒数（0=不限速，0~30000）

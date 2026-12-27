@@ -67,7 +67,7 @@ watch(
     selectedEpisodeGroupId.value = ''
     if (!isRemoteServer.value) {
       try {
-        const list = (await App.listScraperProviders()) || []
+        const list = (await App.listScraperProvidersForSource(props.sourceId)) || []
         scraperProviders.value = list
         const ready = list.find((p) => p.configured) || list[0]
         selectedProviderId.value = ready?.id || 'tmdb'

@@ -253,8 +253,9 @@ type sourceAuthPayload struct {
 	AvatarTag     string `json:"avatarTag,omitempty"`
 	SkipTLSVerify        bool   `json:"skipTlsVerify,omitempty"`
 	ProxyURL             string `json:"proxyUrl,omitempty"`
-	ScrapeEnabled        *bool  `json:"scrapeEnabled,omitempty"`
-	ScrapeLanguage       string `json:"scrapeLanguage,omitempty"`
+	ScrapeEnabled        *bool             `json:"scrapeEnabled,omitempty"`
+	ScrapeProviders      []string          `json:"scrapeProviders,omitempty"`
+	ScrapeLanguage       string            `json:"scrapeLanguage,omitempty"`
 	ScrapeThreads        int    `json:"scrapeThreads,omitempty"`
 	ScrapeDelayMs        int    `json:"scrapeDelayMs,omitempty"`
 	ScrapeSkipExisting   *bool  `json:"scrapeSkipExisting,omitempty"`
@@ -264,6 +265,29 @@ type sourceAuthPayload struct {
 	LocalPathTypes       map[string]string `json:"localPathTypes,omitempty"`
 	Hidden               bool              `json:"hidden,omitempty"`
 	Extra                map[string]string `json:"extra,omitempty"`
+}
+
+func normalizeScrapeProviders(raw []string) []string {
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(raw))
+	seen := make(map[string]struct{}, len(raw))
+	for _, id := range raw {
+		v := strings.TrimSpace(id)
+		if v == "" {
+			continue
+		}
+		if _, ok := seen[v]; ok {
+			continue
+		}
+		seen[v] = struct{}{}
+		out = append(out, v)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 func normalizeLocalPathTypes(paths []string, raw map[string]string) map[string]string {
@@ -311,6 +335,9 @@ func (s *Store) decodeSourceExtras(src *model.MediaSource, authCipher, pathsJSON
 				src.ProxyURL = auth.ProxyURL
 				if auth.ScrapeEnabled != nil {
 					src.ScrapeEnabled = *auth.ScrapeEnabled
+				}
+				if len(auth.ScrapeProviders) > 0 {
+					src.ScrapeProviders = append([]string(nil), auth.ScrapeProviders...)
 				}
 				src.ScrapeLanguage = auth.ScrapeLanguage
 				src.ScrapeThreads = auth.ScrapeThreads
@@ -423,6 +450,7 @@ func (s *Store) SaveSource(src model.MediaSource) error {
 		SkipTLSVerify:        src.SkipTLSVerify,
 		ProxyURL:             src.ProxyURL,
 		ScrapeEnabled:        &scrapeEnabled,
+		ScrapeProviders:      normalizeScrapeProviders(src.ScrapeProviders),
 		ScrapeLanguage:       strings.TrimSpace(src.ScrapeLanguage),
 		ScrapeThreads:        src.ScrapeThreads,
 		ScrapeDelayMs:        src.ScrapeDelayMs,

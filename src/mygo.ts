@@ -640,8 +640,10 @@ export interface MediaSource {
   localPaths: string[];
   /** 按目录指定媒体类型（空=自动，movie=电影，series=剧集） */
   localPathTypes?: Record<string, string>;
-  /** 是否对此播放源启用 TMDB 自动刮削（默认开启） */
+  /** 是否对此播放源启用在线自动刮削（默认开启） */
   scrapeEnabled: boolean;
+  /** 播放源独立刮削源与优先级（空=跟随全局；非空则仅按此顺序匹配与回退） */
+  scrapeProviders?: string[];
   /** 播放源独立刮削语言（空=跟随全局设置） */
   scrapeLanguage?: string;
   /** 播放源独立刮削并发线程数（1~16，0=默认 4） */
@@ -1350,8 +1352,13 @@ export const App = {
   listPluginSources: bind<[], PluginSourceMeta[]>("App.ListPluginSources", () => []),
   /** ListScanProgresses 返回所有正在进行或最近结束的扫描/刮削进度快照（按更新时间倒序）。 */
   listScanProgresses: bind<[], ScanProgress[]>("App.ListScanProgresses", () => []),
-  /** ListScraperProviders 返回当前所有在线刮削源（内置 TMDB 与已启用的刮削插件），按用户优先级排序。 */
+  /** ListScraperProviders 返回当前所有在线刮削源（内置 TMDB 与已启用的刮削插件），按全局优先级排序。 */
   listScraperProviders: bind<[], PluginScraperMeta[]>("App.ListScraperProviders", () => []),
+  /**
+   * ListScraperProvidersForSource 返回适用于指定媒体库的在线刮削源列表：
+   * 若该媒体库配置了独立刮削源与优先级，则将其专属源置顶排在最前，其余可用源紧随其后（方便手动识别时一键切换）。
+   */
+  listScraperProvidersForSource: bind<[string], PluginScraperMeta[]>("App.ListScraperProvidersForSource", (sourceID: string) => [sourceID]),
   /** ListShelfCollections 返回指定二级媒体库下的真实合集列表（Emby/Jellyfin BoxSet、Plex Collections、本地按 TMDB 合集聚合）。 */
   listShelfCollections: bind<[string, string], FolderEntry[]>("App.ListShelfCollections", (sourceID: string, shelfID: string) => [sourceID, shelfID]),
   /** ListShelfItems 按具体媒体库（shelfID）拉取该库全部作品。 */
