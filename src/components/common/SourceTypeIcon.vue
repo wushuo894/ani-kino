@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { LayersOutline } from '@vicons/ionicons5'
 import { getPluginIcon } from '../../composables/usePluginIcons'
 
@@ -34,11 +34,12 @@ const boxRadius = computed(() => (props.radius > 0 ? props.radius : Math.round(p
 const iconPx = computed(() => Math.round(props.size * 0.56))
 // 普通播放源优先使用显式图标，其次读取插件图标。
 const resolvedIcon = computed(() => props.type === 'all' ? '' : props.iconUrl || getPluginIcon(props.type))
+const failedIcon = ref('')
 </script>
 
 <template>
   <img
-    v-if="resolvedIcon"
+    v-if="resolvedIcon && resolvedIcon !== failedIcon"
     :src="resolvedIcon"
     :style="{
       width: `${size}px`,
@@ -48,6 +49,7 @@ const resolvedIcon = computed(() => props.type === 'all' ? '' : props.iconUrl ||
     class="src-type-plugin-img"
     alt=""
     aria-hidden="true"
+    @error="failedIcon = resolvedIcon"
   />
   <span
     v-else

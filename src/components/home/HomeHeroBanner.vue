@@ -297,7 +297,7 @@ onBeforeUnmount(() => {
       class="hero-backdrop"
       :class="{ 'is-active': activeHeroBgSlot === 0, 'is-ambient': heroBgLowRes[0] }"
       :src="heroBgSlots[0]"
-      :alt="currentHero.title"
+      alt=""
       fetchpriority="high"
       @load="handleHeroBackdropLoad($event, 0)"
     />
@@ -306,7 +306,7 @@ onBeforeUnmount(() => {
       class="hero-backdrop"
       :class="{ 'is-active': activeHeroBgSlot === 1, 'is-ambient': heroBgLowRes[1] }"
       :src="heroBgSlots[1]"
-      :alt="currentHero.title"
+      alt=""
       fetchpriority="high"
       @load="handleHeroBackdropLoad($event, 1)"
     />
@@ -330,8 +330,8 @@ onBeforeUnmount(() => {
 
     <Transition name="hero-content-fade" mode="out-in">
       <div :key="currentHero.sourceId + ':' + currentHero.id" class="hero-content">
-        <img v-if="currentHero.logoUrl" class="hero-logo" :src="currentHero.logoUrl" :alt="currentHero.title" fetchpriority="high" />
-        <h1 v-else class="hero-title">{{ currentHero.title }}</h1>
+        <img v-if="currentHero.logoUrl" class="hero-logo" data-image-fallback="title" :src="currentHero.logoUrl" :alt="currentHero.title" fetchpriority="high" />
+        <h1 class="hero-title">{{ currentHero.title }}</h1>
 
         <div class="hero-meta">
           <span v-if="currentHero.year">{{ currentHero.year }}</span>

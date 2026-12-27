@@ -1,6 +1,9 @@
 import { createApp } from 'vue'
 import App from './App.vue'
 import './styles/theme.css'
+import { installImageFallback } from './utils/imageFallback'
+
+installImageFallback()
 
 // 全局禁用浏览器原生右键菜单，但保留输入框与显式可选文字区域的复制/粘贴菜单
 document.addEventListener('contextmenu', (e) => {

@@ -1151,8 +1151,8 @@ async function openExternal(playerUrl: string) {
           <!-- 左下栏：居中 ClearLogo + 3 工具按钮 + 全宽主播放按钮 -->
           <div class="hero-left-col">
             <div class="logo-box">
-              <img v-if="item.logoUrl" class="clear-logo" :src="item.logoUrl" :alt="item.title" />
-              <h1 v-else class="fallback-title">{{ item.title }}</h1>
+              <img v-if="item.logoUrl" class="clear-logo" data-image-fallback="title" :src="item.logoUrl" :alt="item.title" />
+              <h1 class="fallback-title">{{ item.title }}</h1>
               <div
                 v-if="showOriginalTitle && item.originalTitle && item.originalTitle !== item.title"
                 class="detail-original-title"
@@ -1710,7 +1710,7 @@ async function openExternal(playerUrl: string) {
                 <img
                   v-if="grp.primary.thumbUrl || item.backdropUrl || item.posterUrl"
                   :src="grp.primary.thumbUrl || item.backdropUrl || item.posterUrl"
-                  :alt="grp.primary.episodeTitle"
+                  :alt="grp.primary.episodeTitle || item.title"
                   loading="lazy"
                 />
                 <button
