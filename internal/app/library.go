@@ -836,7 +836,11 @@ func (a *App) invalidatePlayDetailCache(sourceID, itemID string) {
 // GetPlayDetail 聚合指定作品的剧场详情页数据与单集列表（兼容本地与 Emby/Jellyfin/Plex/ANI-RSS）。
 // 详情页主动加载始终拉取最新数据并刷新短时缓存，同时通过 singleflight 合并同作品并发请求。
 func (a *App) GetPlayDetail(sourceID, itemID string) (model.PlayDetail, error) {
-	return a.getPlayDetailCached(sourceID, itemID, false)
+	detail, err := a.getPlayDetailCached(sourceID, itemID, false)
+	if err == nil && sourceID != "" && detail.LastEpisodeID != "" {
+		a.prefetchResolveStreamAsync(sourceID, itemID, detail.LastEpisodeID)
+	}
+	return detail, err
 }
 
 // getPlayDetailCached 在 allowCache=true 时优先复用 25 秒内的新鲜详情缓存（供点击播放与切集秒开），

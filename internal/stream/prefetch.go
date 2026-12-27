@@ -18,9 +18,10 @@ import (
 )
 
 const (
-	prefetchChunkSize int64 = 2 << 20 // 2 MiB 每分片
-	prefetchMaxChunks       = 24      // 单流滑窗最多缓存 24 片（48 MiB）
-	maxProxySessions        = 4       // 最多保留 4 个并发代理会话（当前集 + 预热下一集）
+	probeHeadSize     int64 = 256 << 10 // 256 KiB 探测首块，1 次 RTT 同时拿到文件总长与容器头数据
+	prefetchChunkSize int64 = 2 << 20   // 2 MiB 每分片
+	prefetchMaxChunks       = 24        // 单流滑窗最多缓存 24 片（48 MiB）
+	maxProxySessions        = 4         // 最多保留 4 个并发代理会话（当前集 + 预热下一集）
 )
 
 type cachedChunk struct {
@@ -46,8 +47,9 @@ type rangeProxySession struct {
 	headers     map[string]string
 	lastAccess  int64
 
-	probeMu sync.Mutex
-	probed  bool
+	probeMu  sync.Mutex
+	probed   bool
+	headData []byte // 探测阶段一次性拉回的前 256 KiB 数据，供 libmpv 首字节秒吐解析容器头
 
 	mu       sync.Mutex
 	chunks   map[int64]*cachedChunk
@@ -179,8 +181,9 @@ func (s *Server) WarmupRangeProxy(proxyURL string) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
+	// ensureProbed 已一次性取回前 256 KiB 首块数据，随后异步预读后续分片即可秒吐首帧
 	if sess.ensureProbed(ctx) == nil && sess.rangeOK && sess.size > 0 {
-		_, _ = sess.getChunk(ctx, 0)
+		sess.prefetchAhead(0)
 	}
 }
 
@@ -219,8 +222,10 @@ func (s *Server) handleProxyRange(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 首片成功后才发送响应头，防止错误被伪装成成功的空响应。
-	if r.Method != http.MethodHead {
+	// 若命中探测阶段已缓存的前 256 KiB 首块数据，则零等待立刻发响应头并秒吐给 libmpv，
+	// 避免首帧出画被整片 2 MiB 阻塞；未命中首块时再等待对应分片就绪。
+	headLen := int64(len(sess.headData))
+	if r.Method != http.MethodHead && start >= headLen {
 		if _, err := sess.getChunk(r.Context(), start/prefetchChunkSize); err != nil {
 			http.Error(w, "upstream range failed", http.StatusBadGateway)
 			return
@@ -245,6 +250,18 @@ func (s *Server) handleProxyRange(w http.ResponseWriter, r *http.Request) {
 	}
 
 	pos := start
+	// 先零延迟吐出探测首块数据，同时后台预热完整 chunk 0 与后续分片
+	if pos < headLen {
+		sess.prefetchAhead(0)
+		headEnd := headLen - 1
+		if end < headEnd {
+			headEnd = end
+		}
+		if _, err := w.Write(sess.headData[pos : headEnd+1]); err != nil {
+			return
+		}
+		pos = headEnd + 1
+	}
 	for pos <= end {
 		if r.Context().Err() != nil {
 			return
@@ -286,7 +303,7 @@ func (sess *rangeProxySession) ensureProbed(ctx context.Context) error {
 		return err
 	}
 	sess.applyHeaders(req)
-	req.Header.Set("Range", "bytes=0-0")
+	req.Header.Set("Range", fmt.Sprintf("bytes=0-%d", probeHeadSize-1))
 	resp, err := sess.client.Do(req)
 	if err != nil {
 		return err
@@ -295,19 +312,64 @@ func (sess *rangeProxySession) ensureProbed(ctx context.Context) error {
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
 		return fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
-	// 部分服务器声明支持 Range 却始终返回完整文件，只对实际返回正确区间的源开启预读。
+	// 部分服务器声明支持 Range 却始终返回完整文件，只对实际返回起始于 0 的合法前缀区间开启预读。
 	if resp.StatusCode == http.StatusPartialContent {
 		header := resp.Header.Get("Content-Range")
-		total := parseContentRangeTotal(header)
-		if total > 0 && validContentRange(header, 0, 0, total) {
-			sess.size = total
-			sess.rangeOK = true
+		gotStart, gotEnd, total, ok := parseContentRange(header)
+		wantEnd := probeHeadSize - 1
+		if total > 0 && total-1 < wantEnd {
+			wantEnd = total - 1
+		}
+		if ok && gotStart == 0 && gotEnd >= 0 && gotEnd <= wantEnd && total > gotEnd {
+			head, rErr := io.ReadAll(io.LimitReader(resp.Body, gotEnd+1))
+			if rErr == nil && int64(len(head)) == gotEnd+1 {
+				sess.size = total
+				sess.rangeOK = true
+				sess.headData = head
+				// 若整文件已完整读回，直接填满 chunk 0，免除后续重复请求
+				if total <= gotEnd+1 {
+					sess.mu.Lock()
+					if sess.chunks == nil {
+						sess.chunks = make(map[int64]*cachedChunk)
+					}
+					sess.chunks[0] = &cachedChunk{data: head, lastUsed: time.Now().UnixNano()}
+					sess.mu.Unlock()
+				}
+			}
 		}
 	}
 	sess.resolvedURL = resp.Request.URL.String()
 	sess.contentType = resp.Header.Get("Content-Type")
 	sess.probed = true
 	return nil
+}
+
+// parseContentRange 解析 "bytes start-end/total" 响应头。
+func parseContentRange(header string) (start, end, total int64, ok bool) {
+	s := strings.TrimSpace(header)
+	if len(s) < 6 || !strings.EqualFold(s[:6], "bytes ") {
+		return 0, 0, 0, false
+	}
+	body := strings.TrimSpace(s[6:])
+	slash := strings.IndexByte(body, '/')
+	if slash <= 0 {
+		return 0, 0, 0, false
+	}
+	tot, err := strconv.ParseInt(strings.TrimSpace(body[slash+1:]), 10, 64)
+	if err != nil || tot <= 0 {
+		return 0, 0, 0, false
+	}
+	rng := strings.TrimSpace(body[:slash])
+	dash := strings.IndexByte(rng, '-')
+	if dash <= 0 {
+		return 0, 0, 0, false
+	}
+	st, err1 := strconv.ParseInt(strings.TrimSpace(rng[:dash]), 10, 64)
+	en, err2 := strconv.ParseInt(strings.TrimSpace(rng[dash+1:]), 10, 64)
+	if err1 != nil || err2 != nil || st < 0 || en < st {
+		return 0, 0, 0, false
+	}
+	return st, en, tot, true
 }
 
 // validContentRange 同时验证区间和资源总长，避免不同版本的数据拼接。

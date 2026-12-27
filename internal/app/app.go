@@ -72,6 +72,11 @@ type adminCacheEntry struct {
 	expiresAt   time.Time
 }
 
+type resolvedStreamCacheEntry struct {
+	stream    model.ResolvedStream
+	expiresAt time.Time
+}
+
 // App 是通过 MyGo 绑定暴露给 Vue 前端的本机服务。
 type App struct {
 	paths    *paths.AppPaths
@@ -141,8 +146,10 @@ type App struct {
 	detailCacheMu sync.Mutex
 	detailCache   map[string]playDetailCacheEntry
 	detailFlights map[string]*playDetailFlight
-	adminCacheMu  sync.RWMutex
-	adminCache    map[string]adminCacheEntry
+	adminCacheMu    sync.RWMutex
+	adminCache      map[string]adminCacheEntry
+	resolveCacheMu  sync.RWMutex
+	resolveCache    map[string]resolvedStreamCacheEntry
 
 	npMu              sync.Mutex
 	npMeta            nowPlayingMeta

@@ -164,8 +164,59 @@ func (a *App) PickLibmpvFile() (string, error) {
 
 // PlayEpisode 调起独立原生 libmpv 窗口播放指定剧集（兼容本地与 Emby/Jellyfin）。
 func (a *App) PlayEpisode(sourceID, itemID, episodeID, presetID string) error {
-	a.pauseDownloadsForPlayback()
+	go a.pauseDownloadsForPlayback()
 	return a.playEpisode(a.player.BeginPlayback(), sourceID, itemID, episodeID, presetID)
+}
+
+const resolveStreamCacheTTL = 30 * time.Second
+
+// resolveStreamCached 带 30 秒 TTL 缓存调用插件/远端源的 ResolveStream，配合详情页预热显著降低启播等待。
+func (a *App) resolveStreamCached(ctx context.Context, src model.MediaSource, itemID, episodeID string) (*model.ResolvedStream, error) {
+	mp, ok := a.registry.AsMediaResolve(src.Type)
+	if !ok {
+		return nil, nil
+	}
+	key := src.ID + "|" + itemID + "|" + episodeID
+	now := time.Now()
+	a.resolveCacheMu.RLock()
+	if entry, hit := a.resolveCache[key]; hit && now.Before(entry.expiresAt) {
+		copied := entry.stream
+		a.resolveCacheMu.RUnlock()
+		return &copied, nil
+	}
+	a.resolveCacheMu.RUnlock()
+
+	resolved, err := mp.ResolveStream(ctx, src, itemID, episodeID)
+	if err != nil || resolved == nil {
+		return resolved, err
+	}
+	a.resolveCacheMu.Lock()
+	if a.resolveCache == nil {
+		a.resolveCache = make(map[string]resolvedStreamCacheEntry)
+	}
+	a.resolveCache[key] = resolvedStreamCacheEntry{
+		stream:    *resolved,
+		expiresAt: now.Add(resolveStreamCacheTTL),
+	}
+	a.resolveCacheMu.Unlock()
+	return resolved, nil
+}
+
+// prefetchResolveStreamAsync 进入详情页后后台静默预解析即将播放分集的直链（不下载视频流，防网盘风控）。
+func (a *App) prefetchResolveStreamAsync(sourceID, itemID, episodeID string) {
+	src, err := a.store.GetSource(sourceID)
+	if err != nil || src == nil {
+		return
+	}
+	if _, ok := a.registry.AsMediaResolve(src.Type); !ok {
+		return
+	}
+	srcCopy := *src
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_, _ = a.resolveStreamCached(ctx, srcCopy, itemID, episodeID)
+	}()
 }
 
 // playEpisode 自动连播复用原会话，防止迟到的请求覆盖用户的新选择。
@@ -244,10 +295,10 @@ func (a *App) playEpisode(seq uint64, sourceID, itemID, episodeID, presetID stri
 		a.playingOffline.Store(false)
 		if item.SourceType != model.SourceLocal || target == "" {
 			target = ep.StreamURL
-			// 若播放源支持按需动态解析播放直链（如插件源飞牛影视），在起播前拉取实时直链、鉴权头与外挂字幕
-			if mp, ok := a.registry.AsMediaResolve(item.SourceType); ok && playSrc.ID != "" {
+			// 若播放源支持按需动态解析播放直链（如插件源飞牛/极空间/夸克/IPTV），优先命中详情页预热缓存
+			if _, ok := a.registry.AsMediaResolve(item.SourceType); ok && playSrc.ID != "" {
 				rCtx, rCancel := context.WithTimeout(context.Background(), 15*time.Second)
-				resolved, rErr := mp.ResolveStream(rCtx, playSrc, item.ID, ep.ID)
+				resolved, rErr := a.resolveStreamCached(rCtx, playSrc, item.ID, ep.ID)
 				rCancel()
 				if rErr == nil && resolved != nil && strings.TrimSpace(resolved.URL) != "" {
 					target = resolved.URL
@@ -281,6 +332,10 @@ func (a *App) playEpisode(seq uint64, sourceID, itemID, episodeID, presetID stri
 			mpvHTTPProxy = ""
 		} else {
 			target, mpvHTTPProxy = a.resolvePlayTargetAndProxy(target, cfg, playSrc)
+		}
+		// 若走了本地 Range 预读代理，立刻后台并发拉取前 256 KiB 首块，与 libmpv 初始化及原生视图挂载并行
+		if a.stream != nil && strings.Contains(target, "/stream/proxy-range?id=") {
+			go a.stream.WarmupRangeProxy(target)
 		}
 	}
 	if offlineFile != "" && strings.EqualFold(filepath.Ext(target), ".iso") && a.stream != nil {
@@ -402,9 +457,12 @@ func (a *App) playEpisode(seq uint64, sourceID, itemID, episodeID, presetID stri
 			a.curDmAPIEp = 0
 			a.curDmOffset = 0
 			a.dmMu.Unlock()
-			// 本地/ANI-RSS 源开播即记录一条本机观看记录；Emby/Jellyfin/Plex 立即上报建立服务端实时播放会话
+			// 本地/ANI-RSS 源异步记录本机观看记录，避免 SQLite 写盘阻塞起播主链路；远端源异步建立服务端播放会话
 			if !a.hasRemoteHistory(item.SourceType) {
-				_ = a.store.UpsertWatchHistory(makeHistorySnapshot(startSec, ep.DurationSec, false))
+				snap := makeHistorySnapshot(startSec, ep.DurationSec, false)
+				go func() {
+					_ = a.store.UpsertWatchHistory(snap)
+				}()
 			} else if playSrc.ID != "" {
 				srcCopy := playSrc
 				epID := ep.ID
@@ -442,7 +500,7 @@ func (a *App) playEpisode(seq uint64, sourceID, itemID, episodeID, presetID stri
 			if nextAutoEp != nil {
 				nextID = nextAutoEp.ID
 			}
-			a.setNowPlayingMeta(npTitle, npArtist, npAlbum, artURL, item.SourceID, item.ID, prevID, nextID, presetID)
+			go a.setNowPlayingMeta(npTitle, npArtist, npAlbum, artURL, item.SourceID, item.ID, prevID, nextID, presetID)
 		},
 		Title:            title,
 		SourceID:         item.SourceID,

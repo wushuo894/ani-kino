@@ -549,10 +549,10 @@ func (m *Manager) Play(req PlayRequest) error {
 	m.mu.Unlock()
 	m.ctxMu.Unlock()
 
+	go m.runEventLoop(api, ctx, surface, wid != 0, doneCh, req)
 	if req.OnStarted != nil {
 		req.OnStarted()
 	}
-	go m.runEventLoop(api, ctx, surface, wid != 0, doneCh, req)
 	return nil
 }
 
