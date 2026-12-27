@@ -118,7 +118,7 @@ export function buildSocialShareUrl(
       return { primary: `https://service.weibo.com/share/share.php?title=${encodeURIComponent(fullText)}` }
     case 'qq':
       return {
-        primary: `https://connect.qq.com/widget/shareqq/index.html?title=${encodeURIComponent(payload.title || 'AniKino 作品分享')}&summary=${encodeURIComponent(fullText)}&url=${encodeURIComponent('https://anikino.wushuo.top')}`,
+        primary: `https://connect.qq.com/widget/shareqq/index.html?title=${encodeURIComponent(payload.title || 'AniKino 作品分享')}&summary=${encodeURIComponent(fullText)}&url=${encodeURIComponent('https://ani-kino.wushuo.top/')}`,
       }
     case 'reddit':
       return {
