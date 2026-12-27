@@ -47,6 +47,7 @@ type Runtime struct {
 	manifest   model.PluginManifest
 	imageProxy ImageProxyFunc
 
+	callCtx context.Context // VM 串行执行期间传给插件 HTTP 请求的取消信号
 	mu      sync.Mutex
 	vm      *goja.Runtime
 	exports *goja.Object
@@ -113,6 +114,8 @@ func (r *Runtime) initVM(scriptSrc string) error {
 		}
 	}()
 
+	r.callCtx = ctx
+	defer func() { r.callCtx = nil }()
 	_, err := vm.RunString(scriptSrc)
 	close(done)
 	if err != nil {
@@ -159,6 +162,12 @@ func (r *Runtime) Call(ctx context.Context, fnName string, out any, args ...any)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
+	// 排队等待同一插件的调用可能已经被取消，避免再次进入 VM。
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	r.callCtx = ctx
+	defer func() { r.callCtx = nil }()
 	if r.vm == nil || r.exports == nil {
 		return errors.New("插件运行时未初始化")
 	}
@@ -186,17 +195,16 @@ func (r *Runtime) Call(ctx context.Context, fnName string, out any, args ...any)
 		jsArgs = append(jsArgs, r.vm.ToValue(plain))
 	}
 
-	done := make(chan struct{})
-	go func() {
-		select {
-		case <-ctx.Done():
-			r.vm.Interrupt("插件执行超时或已取消")
-		case <-done:
-		}
-	}()
-
+	// 退出时等待中断回调结束，防止前一次取消信号落到下一个关键词上。
+	interrupted := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		r.vm.Interrupt("插件执行超时或已取消")
+		close(interrupted)
+	})
 	res, err := fn(r.exports, jsArgs...)
-	close(done)
+	if !stop() {
+		<-interrupted
+	}
 	r.vm.ClearInterrupt()
 	if err != nil {
 		return fmt.Errorf("插件 %s.%s 调用失败：%w", r.pluginID, fnName, err)
@@ -299,7 +307,7 @@ func (r *Runtime) injectBridge(vm *goja.Runtime) {
 		if reqOpts.Body != "" {
 			bodyReader = strings.NewReader(reqOpts.Body)
 		}
-		httpReq, err := http.NewRequest(method, targetURL, bodyReader)
+		httpReq, err := http.NewRequestWithContext(r.callCtx, method, targetURL, bodyReader)
 		if err != nil {
 			panic(vm.NewGoError(err))
 		}

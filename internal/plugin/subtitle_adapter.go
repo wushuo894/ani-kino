@@ -73,12 +73,31 @@ func (a *SubtitleAdapter) Search(ctx context.Context, req subtitle.OnlineSearchR
 		"proxyUrl":  req.ProxyURL,
 		"config":    a.currentConfig(),
 	}
-	var raw []model.OnlineSubtitleItem
+	// 显式接收多种时间格式，避免字符串时间导致整个插件结果反序列化失败。
+	var raw []struct {
+		model.OnlineSubtitleItem
+		subtitle.ResultTimes
+		FileSize    any `json:"fileSize"`
+		Size        any `json:"size"`
+		FileBytes   any `json:"file_size"`
+		Resolution  any `json:"resolution"`
+		PublishedAt any `json:"publishedAt"`
+	}
 	if err := rt.Call(ctx, "search", &raw, payload); err != nil {
 		return nil, err
 	}
 	out := make([]model.OnlineSubtitleItem, 0, len(raw))
-	for i, it := range raw {
+	for i, row := range raw {
+		it := row.OnlineSubtitleItem
+		// 兼容插件以字符串返回文件字节数、以数字返回视频高度。
+		it.FileSize = subtitle.ResultCount(row.FileSize, row.FileBytes, row.Size)
+		if resolution, ok := row.Resolution.(string); ok {
+			it.Resolution = strings.TrimSpace(resolution)
+		} else if height := subtitle.ResultCount(row.Resolution); height > 0 {
+			it.Resolution = fmt.Sprintf("%dp", height)
+		}
+		row.ResultTimes.PublishedAt = row.PublishedAt
+		it.PublishedAt = row.ResultTimes.UnixMillis()
 		if strings.TrimSpace(it.Title) == "" && strings.TrimSpace(it.DownloadURL) == "" {
 			continue
 		}
@@ -88,9 +107,6 @@ func (a *SubtitleAdapter) Search(ctx context.Context, req subtitle.OnlineSearchR
 			it.ID = fmt.Sprintf("%s-%d", a.manifest.ID, i)
 		}
 		out = append(out, it)
-		if len(out) >= 30 {
-			break
-		}
 	}
 	return out, nil
 }

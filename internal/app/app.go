@@ -139,6 +139,8 @@ type App struct {
 	dlMu            sync.Mutex
 	pendingDeepLink *model.DeepLinkAction
 
+	subtitleSearches sync.Map // 搜索会话 ID → *subtitleSearch，同批关键词共享取消信号
+
 	scanMu       sync.Mutex
 	scanProgress map[string]model.ScanProgress
 	scanCancels  map[string]context.CancelFunc
@@ -358,6 +360,11 @@ func HandleWindowClose(a *App, w *mygo.Window, e *mygo.CloseEvent) {
 
 // Shutdown 释放流服务、播放器与数据库连接。
 func (a *App) Shutdown() {
+	// 先停止在途字幕请求，再关闭插件及数据库。
+	a.subtitleSearches.Range(func(key, _ any) bool {
+		a.CancelSubtitleSearch(key.(string))
+		return true
+	})
 	if a.downloader != nil {
 		a.downloader.Shutdown()
 	}

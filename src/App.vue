@@ -248,6 +248,7 @@ const activePlayer = ref<{
   itemId: string
   episodeId: string
   title: string
+  media?: MediaItem
   episodes: EpisodeItem[]
   presetId: string
 } | null>(null)
@@ -1040,6 +1041,7 @@ async function handleQuickPlay(sourceId: string, itemId: string, episodeId: stri
     itemId,
     episodeId,
     title: initFullTitle,
+    media: cwHit?.item ?? preview,
     episodes: [],
     presetId,
   }
@@ -1056,6 +1058,7 @@ async function handleQuickPlay(sourceId: string, itemId: string, episodeId: stri
         ...activePlayer.value,
         episodeId: ep?.id || activePlayer.value.episodeId,
         title: fullTitle,
+        media: detail.item,
         episodes: eps,
       }
     })
@@ -1082,6 +1085,7 @@ async function handlePlayStarted(payload: {
   itemId: string
   episodeId: string
   title: string
+  media?: MediaItem
   episodes: EpisodeItem[]
   presetId: string
 }) {
@@ -1108,7 +1112,7 @@ async function handlePlayerSwitchEpisode(nextEpId: string) {
   if (!cur) return
   const seq = ++playRequestSeq
   const ep = cur.episodes.find((e) => e.id === nextEpId)
-  const baseTitle = cur.title.split(' · ')[0] || cur.title
+  const baseTitle = cur.media?.title || cur.title
   const fullTitle = ep?.episodeTitle && ep.episodeTitle !== baseTitle ? `${baseTitle} · ${ep.episodeTitle}` : baseTitle
   playerLaunching.value = true
   activePlayer.value = {
@@ -1355,6 +1359,7 @@ async function handleDeepLinkAction(act: DeepLinkAction | null) {
             itemId: act.itemId,
             episodeId: targetEp.id,
             title: fullTitle,
+            media: detail.item,
             episodes: detail.episodes,
             presetId,
           }
@@ -1630,6 +1635,7 @@ onBeforeUnmount(() => {
             :item-id="activePlayer.itemId"
             :episode-id="activePlayer.episodeId"
             :title="activePlayer.title"
+            :media="activePlayer.media"
             :episodes="activePlayer.episodes"
             :presets="presets"
             :initial-preset-id="activePlayer.presetId"

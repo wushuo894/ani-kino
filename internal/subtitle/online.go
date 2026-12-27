@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -41,6 +42,23 @@ type OnlineProvider interface {
 	Name() string
 	Search(ctx context.Context, req OnlineSearchRequest) ([]model.OnlineSubtitleItem, error)
 	ResolveDownload(ctx context.Context, item model.OnlineSubtitleItem, proxyURL string) (string, map[string]string, error)
+}
+
+// ResultCount 兼容字幕源返回的整数和十进制字符串，忽略未知值和带单位的模糊数字。
+func ResultCount(values ...any) int64 {
+	for _, raw := range values {
+		switch v := raw.(type) {
+		case float64:
+			if n := int64(v); n > 0 && float64(n) == v {
+				return n
+			}
+		case string:
+			if n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64); err == nil && n > 0 {
+				return n
+			}
+		}
+	}
+	return 0
 }
 
 // XunleiProvider 是内置免 Key、国内直连的迅雷在线字幕源。
@@ -90,13 +108,20 @@ func (x *XunleiProvider) Search(ctx context.Context, req OnlineSearchRequest) ([
 	var payload struct {
 		Code int `json:"code"`
 		Data []struct {
-			GCID      string   `json:"gcid"`
-			CID       string   `json:"cid"`
-			URL       string   `json:"url"`
-			Ext       string   `json:"ext"`
-			Name      string   `json:"name"`
-			Languages []string `json:"languages"`
-			Score     float64  `json:"score"`
+			ResultTimes
+			Size          any      `json:"size"`
+			FileSize      any      `json:"file_size"`
+			FileBytes     any      `json:"fileSize"`
+			Downloads     any      `json:"downloads"`
+			DownloadCount any      `json:"download_count"`
+			GroupName     string   `json:"group_name"`
+			GCID          string   `json:"gcid"`
+			CID           string   `json:"cid"`
+			URL           string   `json:"url"`
+			Ext           string   `json:"ext"`
+			Name          string   `json:"name"`
+			Languages     []string `json:"languages"`
+			Score         float64  `json:"score"`
 		} `json:"data"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&payload); err != nil {
@@ -121,7 +146,8 @@ func (x *XunleiProvider) Search(ctx context.Context, req OnlineSearchRequest) ([
 		}
 		title := strings.TrimSpace(d.Name)
 		if title == "" {
-			title = fmt.Sprintf("%s.%s", q, ext)
+			// 不用搜索词伪造文件名，避免无名称的结果误进置顶组。
+			title = "未命名字幕." + ext
 		}
 		lang := strings.Join(d.Languages, " / ")
 		id := strings.TrimSpace(d.GCID)
@@ -129,6 +155,10 @@ func (x *XunleiProvider) Search(ctx context.Context, req OnlineSearchRequest) ([
 			id = fmt.Sprintf("xl-%d", i)
 		}
 		out = append(out, model.OnlineSubtitleItem{
+			FileSize:     ResultCount(d.FileSize, d.FileBytes, d.Size),
+			Downloads:    int(ResultCount(d.Downloads, d.DownloadCount)),
+			GroupName:    strings.TrimSpace(d.GroupName),
+			PublishedAt:  d.UnixMillis(),
 			ProviderID:   x.ID(),
 			ProviderName: x.Name(),
 			ID:           id,
@@ -138,14 +168,8 @@ func (x *XunleiProvider) Search(ctx context.Context, req OnlineSearchRequest) ([
 			DownloadURL:  dl,
 			Score:        d.Score,
 		})
-		if len(out) >= 30 {
-			break
-		}
 	}
-
-	sort.SliceStable(out, func(i, j int) bool {
-		return subtitleCandidateRank(out[i]) > subtitleCandidateRank(out[j])
-	})
+	// 由搜索列表跨源统一排序后再截取，避免靠后的精确匹配被提前丢弃。
 	return out, nil
 }
 
@@ -154,20 +178,6 @@ func (x *XunleiProvider) ResolveDownload(_ context.Context, item model.OnlineSub
 		return "", nil, errors.New("该字幕缺少下载链接")
 	}
 	return item.DownloadURL, item.Headers, nil
-}
-
-func subtitleCandidateRank(it model.OnlineSubtitleItem) float64 {
-	score := it.Score
-	low := strings.ToLower(it.Language + " " + it.Title)
-	if strings.Contains(low, "简") || strings.Contains(low, "chs") || strings.Contains(low, "sc") || strings.Contains(low, "zh-hans") || strings.Contains(low, "双语") {
-		score += 40
-	} else if strings.Contains(low, "中") || strings.Contains(low, "zh") || strings.Contains(low, "chi") || strings.Contains(low, "繁") {
-		score += 25
-	}
-	if strings.EqualFold(it.Format, "ass") || strings.EqualFold(it.Format, "ssa") {
-		score += 10
-	}
-	return score
 }
 
 func inferSubExtFromURL(rawURL string) string {

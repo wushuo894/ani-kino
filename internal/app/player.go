@@ -1447,8 +1447,48 @@ func (a *App) ListOnlineSubtitleProviders() []model.PluginSubtitleMeta {
 	return out
 }
 
+// subtitleSearch 统一控制一次搜索内两批关键词及所有字幕源的生命周期。
+type subtitleSearch struct {
+	ctx    context.Context
+	cancel context.CancelFunc
+}
+
+// BeginSubtitleSearch 创建有时限的搜索会话，页面异常退出也能自动释放。
+func (a *App) BeginSubtitleSearch() string {
+	id := newID()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	a.subtitleSearches.Store(id, &subtitleSearch{ctx, cancel})
+	context.AfterFunc(ctx, func() { a.subtitleSearches.Delete(id) })
+	return id
+}
+
+// CancelSubtitleSearch 仅中止指定会话，旧弹窗的清理不会打断下一次搜索。
+func (a *App) CancelSubtitleSearch(id string) {
+	if value, ok := a.subtitleSearches.LoadAndDelete(id); ok {
+		value.(*subtitleSearch).cancel()
+	}
+}
+
+// SearchSubtitleTerm 查询单个关键词，已取消的会话不允许启动新请求。
+func (a *App) SearchSubtitleTerm(id, providerID, query string, season int, episode float64, tmdbID int, mediaType string) ([]model.OnlineSubtitleItem, error) {
+	value, ok := a.subtitleSearches.Load(id)
+	if !ok {
+		return nil, context.Canceled
+	}
+	ctx := value.(*subtitleSearch).ctx
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return a.searchOnlineSubtitles(ctx, providerID, query, season, episode, tmdbID, mediaType)
+}
+
 // SearchOnlineSubtitles 在指定字幕源（留空并发聚合全部启用源）中检索在线外挂字幕。
 func (a *App) SearchOnlineSubtitles(providerID, query string, season int, episode float64, tmdbID int, mediaType string) ([]model.OnlineSubtitleItem, error) {
+	return a.searchOnlineSubtitles(context.Background(), providerID, query, season, episode, tmdbID, mediaType)
+}
+
+// searchOnlineSubtitles 让内置源和插件同时继承会话取消和单次超时。
+func (a *App) searchOnlineSubtitles(parent context.Context, providerID, query string, season int, episode float64, tmdbID int, mediaType string) ([]model.OnlineSubtitleItem, error) {
 	q := strings.TrimSpace(query)
 	if q == "" {
 		return []model.OnlineSubtitleItem{}, nil
@@ -1473,7 +1513,7 @@ func (a *App) SearchOnlineSubtitles(providerID, query string, season int, episod
 	if pid != "" {
 		for _, p := range providers {
 			if p.ID() == pid {
-				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+				ctx, cancel := context.WithTimeout(parent, 20*time.Second)
 				defer cancel()
 				return p.Search(ctx, req)
 			}
@@ -1482,7 +1522,7 @@ func (a *App) SearchOnlineSubtitles(providerID, query string, season int, episod
 	}
 
 	// 聚合搜索：并发查询所有已启用字幕源，单源失败不影响其他源返回
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(parent, 20*time.Second)
 	defer cancel()
 
 	results := make([][]model.OnlineSubtitleItem, len(providers))

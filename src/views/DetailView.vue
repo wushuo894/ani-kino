@@ -67,6 +67,7 @@ const emit = defineEmits<{
       itemId: string
       episodeId: string
       title: string
+      media: MediaItem
       episodes: EpisodeItem[]
       presetId: string
     },
@@ -914,6 +915,7 @@ function handlePlayEpisode(ep: EpisodeItem) {
     itemId: item.value.id,
     episodeId: ep.id,
     title: fullTitle,
+    media: item.value,
     episodes: detail.value?.episodes ?? [],
     presetId: currentPresetId.value,
   })

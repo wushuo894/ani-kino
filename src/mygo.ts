@@ -707,6 +707,18 @@ export interface MediaSource {
 
 /** OnlineSubtitleItem 表示在线字幕检索返回的单条候选字幕（兼容内置迅雷源与 subtitle 插件）。 */
 export interface OnlineSubtitleItem {
+  /** 字幕文件或压缩包大小（字节） */
+  fileSize?: number;
+  /** 字幕组 */
+  groupName?: string;
+  /** 适配的视频版本 */
+  videoSource?: string;
+  /** 适配的分辨率 */
+  resolution?: string;
+  /** 单集、合集或全集 */
+  scope?: string;
+  /** 发布时间（Unix 毫秒），未知时省略 */
+  publishedAt?: number;
   providerId: string;
   providerName: string;
   id: string;
@@ -1266,6 +1278,8 @@ export interface Window {}
 
 /** App 是通过 MyGo 绑定暴露给 Vue 前端的本机服务。 */
 export const App = {
+  /** BeginSubtitleSearch 创建有时限的搜索会话，页面异常退出也能自动释放。 */
+  beginSubtitleSearch: bind<[], string>("App.BeginSubtitleSearch", () => []),
   /** BrowseRemoteDirs 统一浏览 WebDAV / OpenList / SMB / NFS 在指定远程路径下的子目录列表（供前端远程目录浏览器使用）。 */
   browseRemoteDirs: bind<[MediaSource, string], RemoteDirEntry[]>("App.BrowseRemoteDirs", (src: MediaSource, dirPath: string) => [src, dirPath]),
   /**
@@ -1281,6 +1295,8 @@ export const App = {
   cancelLocalScan: bind<[string], void>("App.CancelLocalScan", (sourceID: string) => [sourceID]),
   /** CancelPlayerDownload 取消下载任务。 */
   cancelPlayerDownload: bind<[], void>("App.CancelPlayerDownload", () => []),
+  /** CancelSubtitleSearch 仅中止指定会话，旧弹窗的清理不会打断下一次搜索。 */
+  cancelSubtitleSearch: bind<[string], void>("App.CancelSubtitleSearch", (id: string) => [id]),
   /** CheckAISubtitleCapability 检测当前设备对 macOS 系统端侧模型（Apple FoundationModels）的可用状态。 */
   checkAISubtitleCapability: bind<[], AISubtitleCapability>("App.CheckAISubtitleCapability", () => []),
   /** CheckDonatePrompt 在用户退出播放器回到主界面时调用，满足观影里程碑与防打扰频控时返回展示状态。 */
@@ -1600,6 +1616,8 @@ export const App = {
   searchRemoteMatchCandidates: bind<[string, string, string, number], TMDBSearchResult[]>("App.SearchRemoteMatchCandidates", (sourceID: string, query: string, mediaType: string, year: number) => [sourceID, query, mediaType, year]),
   /** SearchScraperCandidates 在指定刮削源（留空按优先级自动选择）中搜索候选作品。 */
   searchScraperCandidates: bind<[string, string, string, number], TMDBSearchResult[]>("App.SearchScraperCandidates", (providerID: string, query: string, mediaType: string, year: number) => [providerID, query, mediaType, year]),
+  /** SearchSubtitleTerm 查询单个关键词，已取消的会话不允许启动新请求。 */
+  searchSubtitleTerm: bind<[string, string, string, number, number, number, string], OnlineSubtitleItem[]>("App.SearchSubtitleTerm", (id: string, providerID: string, query: string, season: number, episode: number, tmdbID: number, mediaType: string) => [id, providerID, query, season, episode, tmdbID, mediaType]),
   /** SearchTMDB 在默认刮削源中搜索电影或剧集候选，供详情页手动重新识别使用（向后兼容）。 */
   searchTMDB: bind<[string, string, number], TMDBSearchResult[]>("App.SearchTMDB", (query: string, mediaType: string, year: number) => [query, mediaType, year]),
   /** SetEmbyEpisodeGroup 通过 Emby 神医助手插件外部 ID 写入剧集组 ID 并触发强制刷新（仅 Emby 管理员可用）。 */

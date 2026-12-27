@@ -1208,6 +1208,12 @@ type AISubtitleTranslateProgress struct {
 
 // OnlineSubtitleItem 表示在线字幕检索返回的单条候选字幕（兼容内置迅雷源与 subtitle 插件）。
 type OnlineSubtitleItem struct {
+	FileSize     int64             `json:"fileSize,omitempty"` // 字幕文件或压缩包大小（字节）
+	GroupName    string            `json:"groupName,omitempty"` // 字幕组
+	VideoSource  string            `json:"videoSource,omitempty"` // 适配的视频版本
+	Resolution   string            `json:"resolution,omitempty"` // 适配的分辨率
+	Scope        string            `json:"scope,omitempty"` // 单集、合集或全集
+	PublishedAt  int64             `json:"publishedAt,omitempty"` // 发布时间（Unix 毫秒），未知时省略
 	ProviderID   string            `json:"providerId"`
 	ProviderName string            `json:"providerName"`
 	ID           string            `json:"id"`
