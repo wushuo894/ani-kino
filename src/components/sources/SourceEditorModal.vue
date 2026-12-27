@@ -1213,6 +1213,7 @@ onBeforeUnmount(() => {
     v-model:show="scraperConfigOpen"
     :plugin-id="scraperConfigTarget?.id || ''"
     :plugin-name="scraperConfigTarget?.name || ''"
+    :icon-data-url="scraperConfigTarget?.iconDataUrl"
     :fields="scraperConfigTarget?.fields || []"
   />
 </template>

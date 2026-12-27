@@ -221,6 +221,7 @@ async function handleClearCache() {
       v-model:show="configModalOpen"
       :plugin-id="configTarget?.id || ''"
       :plugin-name="configTarget?.name || ''"
+      :icon-data-url="configTarget?.iconDataUrl"
       :fields="configTarget?.fields || []"
     />
   </section>
