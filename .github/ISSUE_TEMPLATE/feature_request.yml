@@ -1,0 +1,33 @@
+name: 功能建议
+description: 提出新功能想法、交互优化或新的媒体服务/协议支持需求
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        欢迎提出改进想法！如希望接入新的媒体服务、刮削源、字幕源或主题，也可以在 [插件仓库](https://github.com/wushuo894/ani-kino-plugins) 了解插件开发。
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: 使用场景与痛点
+      description: 描述你当前遇到的不便或希望解决的实际问题
+      placeholder: 例如：当我有多个 Emby 反代线路时，希望……
+    validations:
+      required: true
+
+  - type: textarea
+    id: solution
+    attributes:
+      label: 期望的实现方式
+      description: 描述你理想中的交互、配置或效果
+      placeholder: 例如：希望在播放页顶栏增加……
+    validations:
+      required: true
+
+  - type: textarea
+    id: extra
+    attributes:
+      label: 参考案例或补充说明（可选）
+      description: 可以附上其他播放器的交互参考、截图或相关接口文档链接
