@@ -78,6 +78,7 @@ const message = useMessage()
 
 const state = ref<PlayerPlaybackState>({
   active: true,
+  playbackReady: false,
   paused: false,
   buffering: false,
   muted: false,
@@ -419,9 +420,9 @@ const screenshotCooldown = ref(false)
 let screenshotCooldownTimer: ReturnType<typeof setTimeout> | null = null
 let lastNotReadyToastAt = 0
 
-// 视频首帧已解码就绪（有真实画面宽高时才允许截图）
+// 等当前媒体完成起播，并且存在视频轨道画面时才允许截图。
 const videoReady = computed(
-  () => state.value.active && state.value.videoWidth > 0 && state.value.videoHeight > 0,
+  () => isVideoReady.value && state.value.videoWidth > 0 && state.value.videoHeight > 0,
 )
 const screenshotDisabled = computed(
   () => !videoReady.value || screenshotBusy.value || screenshotCooldown.value,
@@ -1551,6 +1552,7 @@ watch(
     // 手动切集时立即失效在途弹幕请求并清空旧弹幕，同时重置视频就绪态防止切集瞬间误截图
     resetDanmakuPayload()
     danmakuOffset.value = 0
+    state.value.playbackReady = false
     state.value.videoWidth = 0
     state.value.videoHeight = 0
     state.value.durationSec = 0
@@ -1614,7 +1616,8 @@ function formatNetSpeed(bytesPerSec: number): string {
 }
 
 const playbackSpeedText = computed(() => formatNetSpeed(state.value.cacheSpeedBytes || 0))
-const isVideoReady = computed(() => state.value.videoWidth > 0 || state.value.durationSec > 0)
+// 视频和弹幕共用起播状态，切集期间立即隐藏旧弹幕，新弹幕数据仍可提前取得。
+const isVideoReady = computed(() => !props.launching && state.value.playbackReady)
 // 预计播完时间（按剩余时长与当前倍速动态计算）
 const estimatedEndTimeText = computed(() => {
   const dur = state.value.durationSec
@@ -1731,7 +1734,7 @@ onBeforeUnmount(() => {
     <!-- 独立 Canvas 弹幕渲染层：与 mpv 主/副字幕彻底隔离，支持 60fps 滚动、彩色、顶部/底部、缓冲冻结与实时偏移 -->
     <DanmakuCanvas
       ref="danmakuCanvasRef"
-      :visible="state.danmakuLoaded && state.danmakuVisible"
+      :visible="isVideoReady && state.danmakuLoaded && state.danmakuVisible"
       :paused="state.paused || state.buffering"
       :position-sec="state.positionSec"
       :speed="state.speed"

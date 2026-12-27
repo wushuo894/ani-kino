@@ -862,6 +862,7 @@ type SystemUsage struct {
 // PlayerPlaybackState 实时播放状态快照，供 Vue 自制播放页高频同步渲染。
 type PlayerPlaybackState struct {
 	Active        bool            `json:"active"`
+	PlaybackReady bool            `json:"playbackReady"` // 当前媒体已完成起播
 	Paused        bool            `json:"paused"`
 	Buffering     bool            `json:"buffering"`
 	Muted         bool            `json:"muted"`

@@ -100,6 +100,7 @@ type Manager struct {
 	activeSurface          *embeddedSurface
 	activeDone             chan struct{}
 	activeLoadGen          uint64      // 同一 mpv_handle 内每次 loadfile 递增的世代号（用于复用切集防串集）
+	readyLoadGen           uint64      // 已收到起播完成事件的媒体世代
 	activeReq              PlayRequest // 当前世代对应的播放请求
 	activeReqFinished      bool        // 当前世代 OnFinished 是否已执行，防止重复上报
 	activeWindowHandle     uintptr
@@ -1181,6 +1182,12 @@ func (m *Manager) runEventLoop(api *libmpvAPI, ctx uintptr, surface *embeddedSur
 		}
 		if ev.EventID == mpvEventPlaybackRestart && subsMounted && !recheckedAfterRestart {
 			recheckedAfterRestart = true
+			// 时长和分辨率可在黑屏阶段已知，等 mpv 完成起播才开放前端视频叠层。
+			m.mu.Lock()
+			if m.activeCtx == ctx && m.activeLoadGen == curGen {
+				m.readyLoadGen = curGen
+			}
+			m.mu.Unlock()
 			if curReq.Settings.PreferSubtitleLang != "" && !m.userPickedSub.Load() {
 				ensureSubtitleSelected(api, ctx, curReq.Settings.PreferSubtitleLang)
 			}
@@ -1358,6 +1365,7 @@ func (m *Manager) GetPlaybackState() model.PlayerPlaybackState {
 	cachedChapters := m.cachedChapters
 	st := model.PlayerPlaybackState{
 		Active:           playingActive || m.transitioning,
+		PlaybackReady:    playingActive && !m.transitioning && m.readyLoadGen == curLoadGen,
 		Title:            m.currentTitle,
 		PresetID:         m.currentPreset,
 		Anime4KMode:      m.currentVideoOpts.Anime4KMode,

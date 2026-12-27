@@ -839,6 +839,8 @@ export interface PlayerDanmakuPayload {
 /** PlayerPlaybackState 实时播放状态快照，供 Vue 自制播放页高频同步渲染。 */
 export interface PlayerPlaybackState {
   active: boolean;
+  /** 当前媒体已完成起播 */
+  playbackReady: boolean;
   paused: boolean;
   buffering: boolean;
   muted: boolean;
