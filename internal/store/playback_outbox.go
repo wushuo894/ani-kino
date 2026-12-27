@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/wushuo894/ani-kino/internal/model"
@@ -20,6 +21,21 @@ const createPlaybackOutboxSQL = `CREATE TABLE IF NOT EXISTS playback_outbox (
 	pending INTEGER NOT NULL DEFAULT 1,
 	PRIMARY KEY (source_id, episode_key)
 );`
+
+// migratePlaybackOutbox 保留旧队列的快照。旧表中的记录本来就尚未确认，迁移后仍应参与补传。
+func (s *Store) migratePlaybackOutbox() error {
+	var hasPending bool
+	if err := s.db.QueryRow(`SELECT EXISTS (SELECT 1 FROM pragma_table_info('playback_outbox') WHERE name = 'pending')`).Scan(&hasPending); err != nil {
+		return fmt.Errorf("检查播放进度队列表结构失败：%w", err)
+	}
+	if hasPending {
+		return nil
+	}
+	if _, err := s.db.Exec(`ALTER TABLE playback_outbox ADD COLUMN pending INTEGER NOT NULL DEFAULT 1`); err != nil {
+		return fmt.Errorf("迁移播放进度队列表失败：%w", err)
+	}
+	return nil
+}
 
 // PendingPlayback 是尚未确认送达的远端播放进度，保存最新一次本机操作。
 type PendingPlayback struct {

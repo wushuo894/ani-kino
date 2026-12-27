@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import defaultKeybindings from '../../internal/model/default_keybindings.json'
+import { version as bundledAppVersion } from '../../mygo.json'
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useIntervalFn } from '@vueuse/core'
 import { confirmAction } from '../composables/useConfirmDialog'
@@ -202,7 +203,7 @@ watch(activeGroup, () => {
 const settings = ref<AppSettings>({ ...DEFAULT_SETTINGS })
 const status = ref<PlayerRuntimeStatus | null>(null)
 const cacheStats = ref<ImageCacheStats>({ fileCount: 0, totalSize: 0 })
-const appVersion = ref('1.0.1')
+const appVersion = ref(bundledAppVersion)
 const saving = ref(false)
 const clearingAssets = ref(false)
 const showManualImportModal = ref(false)

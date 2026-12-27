@@ -735,7 +735,14 @@ type aniPlayItem struct {
 
 func (c *Client) fetchListAni(ctx context.Context, src model.MediaSource) (*listAniResp, error) {
 	var raw apiResult[listAniResp]
-	if err := c.postJSON(ctx, src, "/api/listAni", map[string]any{}, &raw); err != nil {
+	err := c.postJSON(ctx, src, "/api/listAni", map[string]any{}, &raw)
+	var syntaxErr *json.SyntaxError
+	// listAni 是只读接口。响应 JSON 损坏时重试一次，业务错误和写操作沿用原有处理。
+	if errors.As(err, &syntaxErr) && ctx.Err() == nil {
+		raw = apiResult[listAniResp]{}
+		err = c.postJSON(ctx, src, "/api/listAni", map[string]any{}, &raw)
+	}
+	if err != nil {
 		return nil, err
 	}
 	if raw.Code != 200 {

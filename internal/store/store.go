@@ -247,7 +247,7 @@ func (s *Store) migrate() error {
 			return fmt.Errorf("数据库初始化失败：%w", err)
 		}
 	}
-	return nil
+	return s.migratePlaybackOutbox()
 }
 
 type sourceAuthPayload struct {

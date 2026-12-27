@@ -3,6 +3,7 @@ import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, r
 import { useEventListener, watchDebounced } from '@vueuse/core'
 import { dateZhCN, NConfigProvider, NDialogProvider, NMessageProvider, zhCN, type GlobalThemeOverrides, type MessageProviderInst } from 'naive-ui'
 import { isMyGo, runtime } from 'mygo-runtime'
+import { version as bundledAppVersion } from '../mygo.json'
 import TopNavBar, { type NavTab, type ShelfSubTab } from './components/layout/TopNavBar.vue'
 import AppConfirmModal from './components/common/AppConfirmModal.vue'
 import AppToastDetails from './components/common/AppToastDetails.vue'
@@ -460,7 +461,7 @@ const donateWatchedEpisodes = ref(0)
 const updateStatus = ref<AppUpdateStatus>({
   state: 'idle',
   builtinEnabled: false,
-  currentVersion: '1.0.1',
+  currentVersion: bundledAppVersion,
   latestVersion: '',
   releaseNotes: '',
   publishedAt: '',

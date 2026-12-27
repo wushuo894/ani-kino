@@ -14,7 +14,7 @@ body:
       label: 版本与环境信息
       description: 可直接在 AniKino「设置 → 关于 → 复制环境信息」一键复制粘贴
       placeholder: |
-        AniKino v1.0.1 (macOS / Windows / Linux)
+        AniKino v1.0.2 (macOS / Windows / Linux)
         播放内核：libmpv ...
         超分着色器：...
     validations:

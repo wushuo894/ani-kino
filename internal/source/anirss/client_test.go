@@ -4,14 +4,37 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/wushuo894/ani-kino/internal/model"
 )
+
+func TestListItemsRetriesMalformedListAniResponse(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/listAni" {
+			http.NotFound(w, r)
+			return
+		}
+		if calls.Add(1) == 1 {
+			_, _ = io.WriteString(w, `{"code":200,"data":{"weekList":[{}{}]}}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"code":200,"data":{"weekList":[{"items":[{"id":"ani-1","title":"测试番剧"}]}]}}`)
+	}))
+	defer srv.Close()
+
+	items, err := NewClient(nil).ListItems(context.Background(), model.MediaSource{ID: "ani", URL: srv.URL})
+	if err != nil || len(items) != 1 || items[0].ID != "ani-1" || calls.Load() != 2 {
+		t.Fatalf("重试未取得订阅列表：items=%+v, calls=%d, err=%v", items, calls.Load(), err)
+	}
+}
 
 func TestAniRSSClient_ListAndPlayDetail(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
