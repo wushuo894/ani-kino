@@ -231,7 +231,7 @@ func TestManagerLifecycleAndStoreCatalog(t *testing.T) {
 }
 
 func TestFnosPluginEndToEndWithMockServer(t *testing.T) {
-	fnosPkg := "/Users/wushuo/Documents/code/ani-kino-plugins/dist/ani-kino-plugin-fnos.akpkg"
+	fnosPkg := filepath.Join("..", "..", "ani-kino-plugins", "dist", "ani-kino-plugin-fnos.akpkg")
 	if _, err := os.Stat(fnosPkg); err != nil {
 		t.Skipf("fnos package not present at %s: %v", fnosPkg, err)
 	}
@@ -421,7 +421,7 @@ func TestFnosPluginEndToEndWithMockServer(t *testing.T) {
 }
 
 func TestZSpacePluginEndToEndWithMockServer(t *testing.T) {
-	zspacePkg := "/Users/wushuo/Documents/code/ani-kino-plugins/dist/ani-kino-plugin-zspace.akpkg"
+	zspacePkg := filepath.Join("..", "..", "ani-kino-plugins", "dist", "ani-kino-plugin-zspace.akpkg")
 	if _, err := os.Stat(zspacePkg); err != nil {
 		t.Skipf("zspace package not present at %s: %v", zspacePkg, err)
 	}

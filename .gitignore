@@ -15,4 +15,8 @@ build/
 *.db-shm
 *.db-wal
 
+# 独立插件子仓库
+/ani-kino-plugins/
+/ani-kino-plugins-sources/
+
 ./release.sh
