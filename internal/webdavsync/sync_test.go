@@ -35,6 +35,9 @@ func TestEncodeDecodeEnvelopePlainAndEncrypted(t *testing.T) {
 		PlayedItems: []model.PlayedItemRecord{
 			{ID: "src-emby:item-1:ep-1", SourceID: "src-emby", ItemID: "item-1", EpisodeID: "ep-1", Played: true, UpdatedAt: 1700000006000},
 		},
+		HistoryDeletions: []model.WatchHistoryDeletion{
+			{SourceID: "src-emby", ItemID: "item-2", DeletedAt: 1700000007000},
+		},
 	}
 
 	// 1. 明文模式（空密码）：验证标准 ZIP 内包含 manifest.json 与各模块 JSON 文件
@@ -67,6 +70,9 @@ func TestEncodeDecodeEnvelopePlainAndEncrypted(t *testing.T) {
 	}
 	if len(decodedPlain.WatchHistory) != 1 || decodedPlain.WatchHistory[0].PositionSec != 420 {
 		t.Fatalf("明文解包观看历史不匹配：%+v", decodedPlain.WatchHistory)
+	}
+	if len(decodedPlain.HistoryDeletions) != 1 || decodedPlain.HistoryDeletions[0] != payload.HistoryDeletions[0] {
+		t.Fatalf("明文解包删除记录不匹配：%+v", decodedPlain.HistoryDeletions)
 	}
 
 	// 2. 加密模式（AES-256-GCM + PBKDF2-SHA256）：ZIP 仅包含 manifest.json 与 payload.enc
@@ -102,6 +108,9 @@ func TestEncodeDecodeEnvelopePlainAndEncrypted(t *testing.T) {
 	}
 	if len(decodedEnc.PlayedItems) != 1 || !decodedEnc.PlayedItems[0].Played {
 		t.Fatalf("加密解包已看标记不匹配：%+v", decodedEnc.PlayedItems)
+	}
+	if len(decodedEnc.HistoryDeletions) != 1 || decodedEnc.HistoryDeletions[0] != payload.HistoryDeletions[0] {
+		t.Fatalf("加密解包删除记录不匹配：%+v", decodedEnc.HistoryDeletions)
 	}
 }
 

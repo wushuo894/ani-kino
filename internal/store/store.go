@@ -185,6 +185,7 @@ func (s *Store) migrate() error {
 		`CREATE INDEX IF NOT EXISTS idx_watch_history_item ON watch_history(source_id, item_id);`,
 		`CREATE INDEX IF NOT EXISTS idx_watch_history_item_ep ON watch_history(item_id, episode_id);`,
 		`CREATE INDEX IF NOT EXISTS idx_watch_history_updated ON watch_history(updated_at DESC);`,
+		createWatchHistoryDeletionsSQL,
 		`CREATE TABLE IF NOT EXISTS favorites (
 			id TEXT PRIMARY KEY,
 			source_id TEXT NOT NULL,
@@ -1288,7 +1289,6 @@ func (s *Store) UpsertWatchHistory(item model.WatchHistoryItem) error {
 	if item.ID == "" {
 		item.ID = item.SourceID + ":" + item.ItemID
 	}
-	item.UpdatedAt = time.Now().UnixMilli()
 	var completed int64
 	if item.Completed {
 		completed = 1
@@ -1306,6 +1306,10 @@ func (s *Store) UpsertWatchHistory(item model.WatchHistoryItem) error {
 	}
 	if !exists {
 		return nil
+	}
+	item.UpdatedAt, err = nextHistoryUpdate(ctx, tx, item.SourceID, item.ItemID, item.ID)
+	if err != nil {
+		return err
 	}
 	qtx := s.q.WithTx(tx)
 	err = qtx.UpsertWatchHistory(ctx, dbgen.UpsertWatchHistoryParams{
@@ -1343,70 +1347,39 @@ func (s *Store) UpsertWatchHistory(item model.WatchHistoryItem) error {
 // SetPlayed 设置本地作品或单集的已看 / 未看状态（episodeID 为空时在单事务内同步作用到整部作品及全部单集）。
 func (s *Store) SetPlayed(sourceID, itemID, episodeID string, played bool) error {
 	ctx := context.Background()
-	now := time.Now().UnixMilli()
-	if episodeID == "" {
-		var eps []model.EpisodeItem
-		if played {
-			eps, _ = s.ListLocalEpisodes(itemID)
-		}
-		tx, err := s.db.BeginTx(ctx, nil)
-		if err != nil {
-			return err
-		}
-		defer tx.Rollback()
-		qtx := s.q.WithTx(tx)
-
-		if !played {
-			if err := qtx.DeletePlayedByItem(ctx, dbgen.DeletePlayedByItemParams{SourceID: sourceID, ItemID: itemID}); err != nil {
-				return err
-			}
-			if err := qtx.DeleteWatchHistoryByItem(ctx, dbgen.DeleteWatchHistoryByItemParams{SourceID: sourceID, ItemID: itemID}); err != nil {
-				return err
-			}
-			return tx.Commit()
-		}
-		key := sourceID + ":" + itemID + ":"
-		if err := qtx.UpsertPlayedItem(ctx, dbgen.UpsertPlayedItemParams{
-			ID: key, SourceID: sourceID, ItemID: itemID, EpisodeID: "", UpdatedAt: now,
-		}); err != nil {
-			return err
-		}
-		for _, ep := range eps {
-			epKey := sourceID + ":" + itemID + ":" + ep.ID
-			if err := qtx.UpsertPlayedItem(ctx, dbgen.UpsertPlayedItemParams{
-				ID: epKey, SourceID: sourceID, ItemID: itemID, EpisodeID: ep.ID, UpdatedAt: now,
-			}); err != nil {
-				return err
-			}
-		}
-		return tx.Commit()
-	}
-
-	epKey := sourceID + ":" + itemID + ":" + episodeID
 	if !played {
-		// 单集历史、单集已看和整部已看标记一起更新，避免清除失败后状态不一致。
-		tx, err := s.db.BeginTx(ctx, nil)
-		if err != nil {
-			return err
-		}
-		defer tx.Rollback()
-		qtx := s.q.WithTx(tx)
-		if err := qtx.DeletePlayedByID(ctx, epKey); err != nil {
-			return err
-		}
-		if err := qtx.DeletePlayedByID(ctx, sourceID+":"+itemID+":"); err != nil {
-			return err
-		}
-		if err := qtx.DeleteWatchHistoryByEpisode(ctx, dbgen.DeleteWatchHistoryByEpisodeParams{
-			SourceID: sourceID, ItemID: itemID, EpisodeID: episodeID,
+		// 历史、已看与同步删除标记一起提交。
+		return s.deleteMediaWatchHistory(sourceID, itemID, episodeID)
+	}
+	var eps []model.EpisodeItem
+	if episodeID == "" {
+		eps, _ = s.ListLocalEpisodes(itemID)
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	now, err := nextHistoryUpdate(ctx, tx, sourceID, itemID, "")
+	if err != nil {
+		return err
+	}
+	qtx := s.q.WithTx(tx)
+	// 整部作品标为已看时，作品和本地单集使用同一个写入时间。
+	key := sourceID + ":" + itemID + ":"
+	if err := qtx.UpsertPlayedItem(ctx, dbgen.UpsertPlayedItemParams{
+		ID: key + episodeID, SourceID: sourceID, ItemID: itemID, EpisodeID: episodeID, UpdatedAt: now,
+	}); err != nil {
+		return err
+	}
+	for _, ep := range eps {
+		if err := qtx.UpsertPlayedItem(ctx, dbgen.UpsertPlayedItemParams{
+			ID: key + ep.ID, SourceID: sourceID, ItemID: itemID, EpisodeID: ep.ID, UpdatedAt: now,
 		}); err != nil {
 			return err
 		}
-		return tx.Commit()
 	}
-	return s.q.UpsertPlayedItem(ctx, dbgen.UpsertPlayedItemParams{
-		ID: epKey, SourceID: sourceID, ItemID: itemID, EpisodeID: episodeID, UpdatedAt: now,
-	})
+	return tx.Commit()
 }
 
 // GetWatchHistory 获取某部媒体的最新观看记录。
@@ -1580,20 +1553,61 @@ func (s *Store) ListContinueWatching(limit int) ([]model.ContinueWatchingItem, e
 
 // DeleteWatchHistory 删除单条观看记录。
 func (s *Store) DeleteWatchHistory(historyID string) error {
-	return s.q.DeleteWatchHistory(context.Background(), historyID)
+	ctx := context.Background()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	// 单条删除只覆盖该历史 ID，继续保留对应的已看状态。
+	deletion := model.WatchHistoryDeletion{HistoryID: historyID, DeletedAt: time.Now().UnixMilli()}
+	err = tx.QueryRowContext(ctx, `SELECT source_id FROM watch_history WHERE id = ?`, historyID).Scan(&deletion.SourceID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if err := applyWatchHistoryDeletion(ctx, tx, deletion, false); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // ClearWatchHistory 清空全部观看记录。
 func (s *Store) ClearWatchHistory() error {
-	return s.q.ClearWatchHistoryAll(context.Background())
+	return s.ClearWatchHistoryBySource("")
 }
 
 // ClearWatchHistoryBySource 清空指定播放源的本地观看记录（sourceID 为空时清空全部）。
 func (s *Store) ClearWatchHistoryBySource(sourceID string) error {
-	if strings.TrimSpace(sourceID) == "" {
-		return s.ClearWatchHistory()
+	ctx := context.Background()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
 	}
-	return s.q.ClearWatchHistoryBySource(context.Background(), sourceID)
+	defer tx.Rollback()
+	if strings.TrimSpace(sourceID) == "" {
+		// 为所有可同步的源记录清除时刻，包括尚未拉取历史的源。
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO watch_history_deletions (source_id, item_id, episode_id, history_id, deleted_at)
+			SELECT id, '', '', '', MAX(?, COALESCE((
+				SELECT MAX(updated_at) FROM watch_history WHERE source_id = media_sources.id
+			), 0)) FROM media_sources WHERE type != ?
+			ON CONFLICT (source_id, item_id, episode_id, history_id)
+			DO UPDATE SET deleted_at = MAX(deleted_at, excluded.deleted_at)
+		`, time.Now().UnixMilli(), model.SourceLocal); err != nil {
+			return err
+		}
+		if err := s.q.WithTx(tx).ClearWatchHistoryAll(ctx); err != nil {
+			return err
+		}
+	} else if err := applyWatchHistoryDeletion(ctx, tx, model.WatchHistoryDeletion{
+		SourceID: sourceID, DeletedAt: time.Now().UnixMilli(),
+	}, false); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // ToggleFavorite 切换收藏状态并返回切换后的结果。

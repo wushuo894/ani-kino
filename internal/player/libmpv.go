@@ -30,6 +30,7 @@ const (
 	mpvEventLogMessage      = 2
 	mpvEventEndFile         = 7
 	mpvEventFileLoaded      = 8
+	mpvEventVideoReconfig   = 17
 	mpvEventPlaybackRestart = 21
 
 	mpvEndFileReasonError = 4
@@ -125,6 +126,8 @@ type Manager struct {
 	currentTitle           string
 	currentPreset          string
 	currentVideoOpts       model.VideoQualityOptions
+	anime4kShaderList      string // 当前选中的着色器，可在 4K 片源播放期间保留。
+	activeAnime4KShaders   string // 当前实际写入 libmpv 的着色器。
 	currentSubOpts         model.SubtitleStyleOptions
 	currentSourceID        string
 	currentItemID          string
@@ -562,6 +565,8 @@ func (m *Manager) Play(req PlayRequest) error {
 	m.currentTitle = req.Title
 	m.currentPreset = preset.ID
 	m.currentVideoOpts = videoOpts
+	m.anime4kShaderList = joinShaderPaths(ResolveAnime4KShaders(m.shaderDir, videoOpts.Anime4KMode))
+	m.activeAnime4KShaders = ""
 	m.currentSubOpts = subOpts
 	m.currentSourceID = req.SourceID
 	m.currentItemID = req.ItemID
@@ -709,16 +714,6 @@ func (m *Manager) tryReuseActiveInstance(
 		} else {
 			setProp("deband", "no")
 		}
-		shaders := ResolveAnime4KShaders(m.shaderDir, videoOpts.Anime4KMode)
-		if len(shaders) > 0 {
-			sep := ":"
-			if runtime.GOOS == "windows" {
-				sep = ";"
-			}
-			setProp("glsl-shaders", strings.Join(shaders, sep))
-		} else {
-			setProp("glsl-shaders", "")
-		}
 	}
 	if subOpts != prevSubOpts {
 		setProp("sub-scale", fmt.Sprintf("%.2f", subOpts.SubScale))
@@ -735,6 +730,16 @@ func (m *Manager) tryReuseActiveInstance(
 		m.ctxMu.RUnlock()
 		return true, context.Canceled
 	}
+	// 清除旧集的着色器，等新片源完成起播后再按其分辨率启用。
+	if m.activeAnime4KShaders != "" {
+		if api.setPropertyString(ctx, "glsl-shaders", "") < 0 {
+			m.mu.Unlock()
+			m.ctxMu.RUnlock()
+			return false, nil
+		}
+		m.activeAnime4KShaders = ""
+	}
+	m.anime4kShaderList = joinShaderPaths(ResolveAnime4KShaders(m.shaderDir, videoOpts.Anime4KMode))
 	m.activeLoadGen++
 	m.activeReq = req
 	m.activeReqFinished = false
@@ -1008,21 +1013,17 @@ func (m *Manager) applyOptions(api *libmpvAPI, ctx uintptr, req PlayRequest, opt
 	m.cachedMediaInfoAt = time.Time{}
 	m.mu.Unlock()
 
-	shaders := ResolveAnime4KShaders(m.shaderDir, opts.Anime4KMode)
-	if len(shaders) > 0 {
-		sep := ":"
-		if runtime.GOOS == "windows" {
-			sep = ";"
-		}
-		setOpt("glsl-shaders", strings.Join(shaders, sep))
-	}
-
 	// 音频、倍速与记忆音量
 	if req.Settings.AudioNormalize {
 		setOpt("audio-normalize-downmix", "yes")
 	}
 	if req.Settings.AudioPassthrough {
-		setOpt("audio-spdif", "ac3,eac3,dts-hd,truehd")
+		passthroughCodecs := "ac3,eac3,dts-hd,truehd"
+		if runtime.GOOS == "darwin" {
+			// macOS 的 E-AC-3 直通路径曾触发 libmpv 闪退，改用 PCM 解码输出。
+			passthroughCodecs = "ac3,dts-hd,truehd"
+		}
+		setOpt("audio-spdif", passthroughCodecs)
 	}
 	if req.Settings.AudioPitchCorrection {
 		setOpt("audio-pitch-correction", "yes")
@@ -1292,11 +1293,16 @@ func (m *Manager) runEventLoop(api *libmpvAPI, ctx uintptr, surface *embeddedSur
 			}
 			m.mu.Unlock()
 			if current {
+				m.refreshAnime4KShaders(ctx, curGen)
 				logDecoderConfiguration(api, ctx)
 			}
 			if curReq.Settings.PreferSubtitleLang != "" && !m.userPickedSub.Load() {
 				ensureSubtitleSelected(api, ctx, curReq.Settings.PreferSubtitleLang)
 			}
+		}
+		if ev.EventID == mpvEventVideoReconfig && recheckedAfterRestart {
+			// 自适应流在播放中变更片源分辨率时重新判断。
+			m.refreshAnime4KShaders(ctx, curGen)
 		}
 		if ev.EventID == mpvEventEndFile {
 			// 若已有新一集接管当前实例，本次 END_FILE 属于被 loadfile replace 顶掉的旧文件，直接忽略继续服务新一集
@@ -2198,12 +2204,7 @@ func (m *Manager) ApplyVideoOptionsLive(opts model.VideoQualityOptions) error {
 	m.cachedMediaInfoAt = time.Time{}
 	m.mu.Unlock()
 
-	shaders := ResolveAnime4KShaders(m.shaderDir, opts.Anime4KMode)
-	sep := ":"
-	if runtime.GOOS == "windows" {
-		sep = ";"
-	}
-	_ = m.SetProperty("glsl-shaders", strings.Join(shaders, sep))
+	m.selectAnime4KShaders(ResolveAnime4KShaders(m.shaderDir, opts.Anime4KMode))
 
 	if opts.Deband {
 		_ = m.SetProperty("deband", "yes")
@@ -2338,12 +2339,8 @@ func clampFloat(v, minV, maxV, def float64) float64 {
 // ApplyPresetLive 播放中实时热切换 4 档画质/超分预设。
 func (m *Manager) ApplyPresetLive(presetID string) error {
 	preset := ResolvePreset(presetID)
-	shaders := ResolveShaderPaths(m.shaderDir, preset)
-	sep := ":"
-	if runtime.GOOS == "windows" {
-		sep = ";"
-	}
-	_ = m.SetProperty("glsl-shaders", strings.Join(shaders, sep))
+	m.selectAnime4KShaders(ResolveShaderPaths(m.shaderDir, preset))
+
 	if preset.Deband {
 		_ = m.SetProperty("deband", "yes")
 	} else {

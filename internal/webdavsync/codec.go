@@ -33,13 +33,14 @@ const (
 	// pbkdf2SaltLen 随机盐长度（字节）。
 	pbkdf2SaltLen = 16
 
-	zipManifestFile     = "manifest.json"
-	zipEncryptedPayload = "payload.enc"
-	zipSourcesFile      = "sources.json"
-	zipSettingsFile     = "settings.json"
-	zipFavoritesFile    = "favorites.json"
-	zipHistoryFile      = "watch_history.json"
-	zipPlayedItemsFile  = "played_items.json"
+	zipManifestFile         = "manifest.json"
+	zipEncryptedPayload     = "payload.enc"
+	zipSourcesFile          = "sources.json"
+	zipSettingsFile         = "settings.json"
+	zipFavoritesFile        = "favorites.json"
+	zipHistoryFile          = "watch_history.json"
+	zipPlayedItemsFile      = "played_items.json"
+	zipHistoryDeletionsFile = "watch_history_deletions.json"
 )
 
 var (
@@ -51,14 +52,15 @@ var (
 
 // SyncPayload 同步包实际载荷（不含本地目录源与本机硬件/路径专属设置）。
 type SyncPayload struct {
-	SchemaVersion int                      `json:"schemaVersion"`
-	AppVersion    string                   `json:"appVersion"`
-	ExportedAt    int64                    `json:"exportedAt"`
-	Sources       []model.MediaSource      `json:"sources"`
-	Settings      model.AppSettings        `json:"settings"`
-	Favorites     []model.FavoriteRecord   `json:"favorites"`
-	WatchHistory  []model.WatchHistoryItem `json:"watchHistory"`
-	PlayedItems   []model.PlayedItemRecord `json:"playedItems"`
+	SchemaVersion    int                          `json:"schemaVersion"`
+	AppVersion       string                       `json:"appVersion"`
+	ExportedAt       int64                        `json:"exportedAt"`
+	Sources          []model.MediaSource          `json:"sources"`
+	Settings         model.AppSettings            `json:"settings"`
+	Favorites        []model.FavoriteRecord       `json:"favorites"`
+	WatchHistory     []model.WatchHistoryItem     `json:"watchHistory"`
+	PlayedItems      []model.PlayedItemRecord     `json:"playedItems"`
+	HistoryDeletions []model.WatchHistoryDeletion `json:"historyDeletions,omitempty"`
 }
 
 // Envelope 存放在 ZIP 内 manifest.json 的明文元信息与加密参数。
@@ -196,6 +198,13 @@ func EncodeEnvelope(payload SyncPayload, appVersion, encryptionPassword string) 
 			_ = zw.Close()
 			return nil, Envelope{}, err
 		}
+		// 作为可选模块写入，旧版本仍可读取原有模块。
+		if len(payload.HistoryDeletions) > 0 {
+			if err := writeZipJSON(zw, zipHistoryDeletionsFile, payload.HistoryDeletions); err != nil {
+				_ = zw.Close()
+				return nil, Envelope{}, err
+			}
+		}
 	}
 
 	if err := zw.Close(); err != nil {
@@ -326,6 +335,14 @@ func DecodeEnvelope(raw []byte, encryptionPassword string) (SyncPayload, Envelop
 		if err := json.Unmarshal(b, part.dest); err != nil {
 			return SyncPayload{}, env, fmt.Errorf("同步包解析 %s 失败：%w", part.name, err)
 		}
+	}
+	// 旧快照可能没有删除模块，有该模块时须完整解析。
+	deletions, err := readZipEntry(zr, zipHistoryDeletionsFile)
+	if err == nil {
+		err = json.Unmarshal(deletions, &payload.HistoryDeletions)
+	}
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return SyncPayload{}, env, fmt.Errorf("同步包读取删除记录失败：%w", err)
 	}
 	return validateSyncPayload(payload, env)
 }

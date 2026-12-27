@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -418,7 +419,8 @@ func (m *Manager) Enqueue(task model.DownloadTask) (model.DownloadTask, error) {
 
 	m.emit(ev)
 	m.schedule()
-	return cp, nil
+	// 调度器会更新 cp，返回未共享的入队快照。
+	return task, nil
 }
 
 // Pause 暂停单个下载中或排队中的任务。
@@ -979,11 +981,12 @@ func (m *Manager) downloadTarget(ctx context.Context, snap model.DownloadTask, t
 	}
 	defer resp.Body.Close()
 
-	// 若续传偏移超出服务端文件长度（416），从头重新下载
-	if resp.StatusCode == http.StatusRequestedRangeNotSatisfiable && offset > 0 {
+	// 续传响应必须覆盖从请求偏移到文件末尾的完整区间。
+	rangeTotal, validRange := downloadRangeTotal(resp, offset)
+	if offset > 0 && (resp.StatusCode == http.StatusRequestedRangeNotSatisfiable ||
+		(resp.StatusCode == http.StatusPartialContent && !validRange)) {
 		log.Printf("[AniKino][Download] range_rejected task=%q offset=%d status=%d", snap.ID, offset, resp.StatusCode)
 		_ = resp.Body.Close()
-		_ = os.Remove(tempPath)
 		offset = 0
 		req2, err2 := http.NewRequestWithContext(ctx, http.MethodGet, target.StreamURL, nil)
 		if err2 != nil {
@@ -996,10 +999,14 @@ func (m *Manager) downloadTarget(ctx context.Context, snap model.DownloadTask, t
 			return fmt.Errorf("重新下载失败：%w", err)
 		}
 		defer resp.Body.Close()
+		rangeTotal, validRange = downloadRangeTotal(resp, offset)
 	}
 
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
 		return netproxy.HTTPStatusError{Code: resp.StatusCode, Message: fmt.Sprintf("下载失败（HTTP %d）", resp.StatusCode)}
+	}
+	if resp.StatusCode == http.StatusPartialContent && !validRange {
+		return errors.New("下载失败：服务端返回的 Content-Range 不完整或不匹配")
 	}
 
 	// 若入队前未知文件大小，在收到响应 ContentLength 后再执行一次 auto 同大小跳过判定
@@ -1019,14 +1026,14 @@ func (m *Manager) downloadTarget(ctx context.Context, snap model.DownloadTask, t
 	if resp.StatusCode == http.StatusPartialContent && offset > 0 {
 		log.Printf("[AniKino][Download] transfer task=%q mode=resume offset=%d status=%d", snap.ID, offset, resp.StatusCode)
 		fileFlags |= os.O_APPEND
-		if resp.ContentLength > 0 {
-			totalBytes = offset + resp.ContentLength
-		}
+		totalBytes = rangeTotal
 	} else {
 		log.Printf("[AniKino][Download] transfer task=%q mode=restart requestedOffset=%d status=%d", snap.ID, offset, resp.StatusCode)
 		offset = 0
 		fileFlags |= os.O_TRUNC
-		if resp.ContentLength > 0 {
+		if resp.StatusCode == http.StatusPartialContent {
+			totalBytes = rangeTotal
+		} else if resp.ContentLength > 0 {
 			totalBytes = resp.ContentLength
 		}
 	}
@@ -1046,8 +1053,13 @@ func (m *Manager) downloadTarget(ctx context.Context, snap model.DownloadTask, t
 	windowStart := time.Now()
 	var windowBytes int64
 
+	var body io.Reader = resp.Body
+	if resp.StatusCode == http.StatusPartialContent {
+		// 最多写入声明区间的字节数，循环结束后再检查响应体是否确实结束。
+		body = &io.LimitedReader{R: resp.Body, N: rangeTotal - offset}
+	}
 	for {
-		n, readErr := resp.Body.Read(buf)
+		n, readErr := body.Read(buf)
 		if n > 0 {
 			if _, wErr := f.Write(buf[:n]); wErr != nil {
 				_ = f.Sync()
@@ -1104,6 +1116,17 @@ func (m *Manager) downloadTarget(ctx context.Context, snap model.DownloadTask, t
 		}
 	}
 
+	if resp.StatusCode == http.StatusPartialContent {
+		if downloaded != rangeTotal {
+			_ = f.Close()
+			return fmt.Errorf("下载响应体长度不匹配：%w", io.ErrUnexpectedEOF)
+		}
+		if n, readErr := io.ReadFull(resp.Body, buf[:1]); n != 0 || !errors.Is(readErr, io.EOF) {
+			_ = f.Close()
+			return errors.New("下载失败：响应体超出 Content-Range 或读取未正常结束")
+		}
+	}
+
 	if err := f.Sync(); err != nil {
 		_ = f.Close()
 		return fmt.Errorf("同步文件落盘失败：%w", err)
@@ -1128,6 +1151,22 @@ func (m *Manager) downloadTarget(ctx context.Context, snap model.DownloadTask, t
 		m.downloadSubtitles(ctx, httpClient, target.Source, snap.SavePath, target.Subtitles)
 	}
 	return nil
+}
+
+// downloadRangeTotal 验证开放末尾的 Range 请求是否收到了正确的文件后缀。
+func downloadRangeTotal(resp *http.Response, offset int64) (int64, bool) {
+	if resp.StatusCode != http.StatusPartialContent {
+		return 0, false
+	}
+	unit, span, _ := strings.Cut(strings.TrimSpace(resp.Header.Get("Content-Range")), " ")
+	interval, size, _ := strings.Cut(span, "/")
+	first, last, _ := strings.Cut(interval, "-")
+	start, startErr := strconv.ParseInt(first, 10, 64)
+	end, endErr := strconv.ParseInt(last, 10, 64)
+	total, totalErr := strconv.ParseInt(size, 10, 64)
+	return total, strings.EqualFold(unit, "bytes") && startErr == nil && endErr == nil && totalErr == nil &&
+		start == offset && end >= start && total > 0 && end == total-1 &&
+		(resp.ContentLength < 0 || resp.ContentLength == total-start)
 }
 
 // isRetryableDownloadError 判断下载错误是否属于可自动重试的网络/瞬时服务端波动。

@@ -1067,8 +1067,11 @@ func (a *App) SetPlayed(sourceID, itemID, episodeID string, played bool) error {
 				if err := rp.SetPlayed(ctx, *src, itemID, targetEp, played); err != nil {
 					return err
 				}
-				_ = a.store.SetPlayed(sourceID, itemID, episodeID, played)
 				a.invalidatePlayDetailCache(sourceID, itemID)
+				if err := a.store.SetPlayed(sourceID, itemID, episodeID, played); err != nil {
+					return err
+				}
+				a.scheduleAutoWebDAVPushForSource(sourceID, "set-played")
 				return nil
 			}
 		}
@@ -1408,9 +1411,7 @@ func (a *App) ClearWatchHistory(sourceID string, remoteIDs []string) error {
 			cleared++
 		}
 	}
-	if sourceID != "" && len(plans) > 0 {
-		return nil
-	}
+	// 服务端清除成功后，同步清除本机记录，避免旧快照恢复观看历史。
 	if err := a.store.ClearWatchHistoryBySource(sourceID); err != nil {
 		return err
 	}

@@ -47,6 +47,7 @@ func TestManagerDownloadResumeAndUA(t *testing.T) {
 				_, _ = fmt.Sscanf(strings.TrimPrefix(rng, "bytes="), "%d-", &start)
 				if start > 0 && start < len(payload) {
 					w.Header().Set("Content-Length", fmt.Sprintf("%d", len(payload)-start))
+					w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, len(payload)-1, len(payload)))
 					w.WriteHeader(http.StatusPartialContent)
 					_, _ = w.Write(payload[start:])
 					return
@@ -148,6 +149,7 @@ func TestResumeSafeBackoffFixesCorruptedTail(t *testing.T) {
 			_, _ = fmt.Sscanf(strings.TrimPrefix(rng, "bytes="), "%d-", &start)
 			if start >= 0 && start < len(payload) {
 				w.Header().Set("Content-Length", fmt.Sprintf("%d", len(payload)-start))
+				w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, len(payload)-1, len(payload)))
 				w.WriteHeader(http.StatusPartialContent)
 				_, _ = w.Write(payload[start:])
 				return
@@ -421,6 +423,42 @@ func TestDownloadFailoverRestartsPartial(t *testing.T) {
 	}
 	got, err := os.ReadFile(task.SavePath)
 	if err != nil || string(got) != newBody {
+		t.Fatalf("成品内容不正确：%q，%v", got, err)
+	}
+}
+
+// TestDownloadRestartsOnMismatchedRange 确认上游返回错误偏移时会重新下载完整文件。
+func TestDownloadRestartsOnMismatchedRange(t *testing.T) {
+	const payload = "0123456789"
+	requests := make(chan string, 2)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requested := r.Header.Get("Range")
+		requests <- requested
+		if requested != "" {
+			// 故意返回从第 3 字节开始的合法后缀，实际请求从第 4 字节开始。
+			w.Header().Set("Content-Range", "bytes 3-9/10")
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = w.Write([]byte(payload[3:]))
+			return
+		}
+		_, _ = w.Write([]byte(payload))
+	}))
+	defer server.Close()
+
+	savePath := filepath.Join(t.TempDir(), "video.mkv")
+	task := model.DownloadTask{ID: "range", SavePath: savePath, TempPath: savePath + ".part"}
+	if err := os.WriteFile(task.TempPath, []byte(payload[:4]), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := NewManager(nil, nil, nil, nil)
+	if err := m.downloadTarget(context.Background(), task, ResolvedTarget{StreamURL: server.URL, CanDownload: true}, false); err != nil {
+		t.Fatal(err)
+	}
+	if len(requests) != 2 || <-requests != "bytes=4-" || <-requests != "" {
+		t.Fatal("应先尝试续传，再发起完整下载")
+	}
+	got, err := os.ReadFile(savePath)
+	if err != nil || string(got) != payload {
 		t.Fatalf("成品内容不正确：%q，%v", got, err)
 	}
 }

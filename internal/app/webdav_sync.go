@@ -361,16 +361,21 @@ func (a *App) buildSyncPayload() (webdavsync.SyncPayload, int, error) {
 		}
 		syncPlayed = append(syncPlayed, p)
 	}
+	deletions, err := a.store.ListWatchHistoryDeletions()
+	if err != nil {
+		return webdavsync.SyncPayload{}, 0, err
+	}
 
 	return webdavsync.SyncPayload{
-		SchemaVersion: webdavsync.CurrentSchemaVersion,
-		AppVersion:    a.GetAppVersion(),
-		ExportedAt:    time.Now().UnixMilli(),
-		Sources:       syncSources,
-		Settings:      settings,
-		Favorites:     syncFavs,
-		WatchHistory:  syncHistory,
-		PlayedItems:   syncPlayed,
+		SchemaVersion:    webdavsync.CurrentSchemaVersion,
+		AppVersion:       a.GetAppVersion(),
+		ExportedAt:       time.Now().UnixMilli(),
+		Sources:          syncSources,
+		Settings:         settings,
+		Favorites:        syncFavs,
+		WatchHistory:     syncHistory,
+		PlayedItems:      syncPlayed,
+		HistoryDeletions: deletions,
 	}, skippedLocal, nil
 }
 
@@ -447,7 +452,10 @@ func (a *App) applySyncPayload(payload webdavsync.SyncPayload, env webdavsync.En
 		importedFavs++
 	}
 
-	// 按时间戳较新者胜出合并观看历史与已看标记
+	// 先合并删除范围，随后拦截快照内较旧的历史与已看标记。
+	if err := a.store.MergeWatchHistoryDeletions(payload.HistoryDeletions); err != nil {
+		return model.WebDAVSyncResult{}, fmt.Errorf("合并观看历史删除记录失败：%w", err)
+	}
 	mergedHistory, err := a.store.MergeWatchHistoryBatch(payload.WatchHistory)
 	if err != nil {
 		warnings = append(warnings, "观看历史合并失败："+err.Error())

@@ -95,3 +95,74 @@ func TestWebDAVSyncConfigAndHistoryMerge(t *testing.T) {
 		t.Fatalf("期望合并 1 条已看标记，实际 %d", mergedPlayed)
 	}
 }
+
+// TestWatchHistoryDeletionSync 覆盖本机删单集、远端同步以及旧快照重复拉取。
+func TestWatchHistoryDeletionSync(t *testing.T) {
+	first, err := Open(":memory:", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Close()
+	second, err := Open(":memory:", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.Close()
+	history := []model.WatchHistoryItem{
+		{ID: "src:show:e1", SourceID: "src", ItemID: "show", EpisodeID: "e1", UpdatedAt: 100},
+		{ID: "src:show:e2", SourceID: "src", ItemID: "show", EpisodeID: "e2", UpdatedAt: 100},
+	}
+	played := []model.PlayedItemRecord{
+		{SourceID: "src", ItemID: "show", Played: true, UpdatedAt: 100},
+		{SourceID: "src", ItemID: "show", EpisodeID: "e1", Played: true, UpdatedAt: 100},
+		{SourceID: "src", ItemID: "show", EpisodeID: "e2", Played: true, UpdatedAt: 100},
+	}
+	for _, st := range []*Store{first, second} {
+		if err := st.SaveSource(model.MediaSource{ID: "src", Name: "Remote", Type: model.SourceEmby, URL: "https://e.test"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.MergeWatchHistoryBatch(history); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.MergePlayedItemsBatch(played); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := first.SetPlayed("src", "show", "e1", false); err != nil {
+		t.Fatal(err)
+	}
+	deletions, err := first.ListWatchHistoryDeletions()
+	if err != nil || len(deletions) != 1 {
+		t.Fatalf("应导出一条删除记录：%+v，错误：%v", deletions, err)
+	}
+	if err := second.MergeWatchHistoryDeletions(deletions); err != nil {
+		t.Fatal(err)
+	}
+	for _, st := range []*Store{first, second} {
+		if n, err := st.MergeWatchHistoryBatch(history); err != nil || n != 0 {
+			t.Fatalf("旧进度被恢复：合并 %d 条，错误：%v", n, err)
+		}
+		if n, err := st.MergePlayedItemsBatch(played); err != nil || n != 0 {
+			t.Fatalf("旧已看标记被恢复：合并 %d 条，错误：%v", n, err)
+		}
+		remaining, err := st.ListAllWatchHistory()
+		if err != nil || len(remaining) != 1 || remaining[0].EpisodeID != "e2" {
+			t.Fatalf("其他单集应保留：%+v，错误：%v", remaining, err)
+		}
+		markers, err := st.ListAllPlayedItems()
+		if err != nil || len(markers) != 1 || markers[0].EpisodeID != "e2" {
+			t.Fatalf("仅应保留其他单集的已看状态：%+v，错误：%v", markers, err)
+		}
+	}
+	history[0].UpdatedAt = deletions[0].DeletedAt + 1
+	if n, err := second.MergeWatchHistoryBatch(history[:1]); err != nil || n != 1 {
+		t.Fatalf("重新观看产生的新进度应可合并：合并 %d 条，错误：%v", n, err)
+	}
+	if err := second.MergeWatchHistoryDeletions(deletions); err != nil {
+		t.Fatal(err)
+	}
+	retained, err := second.ListAllWatchHistory()
+	if err != nil || len(retained) != 2 {
+		t.Fatalf("重新拉取删除记录应保留新进度：%+v，错误：%v", retained, err)
+	}
+}

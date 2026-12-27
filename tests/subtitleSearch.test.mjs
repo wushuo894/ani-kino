@@ -72,6 +72,7 @@ test('物语系列正片优先，手动搜索评论音轨时恢复正常排名',
   assert.deepEqual(subtitleMetadata(rows[2], ctx).tags, ['简体', '评论音轨', '单集'])
   assert.deepEqual(subtitleMetadata({ title: names[0] }, ctx).tags, ['繁体', '单集'])
   assert.equal(rank(ctx, names, '评论音轨')[0].title, names[1])
+  assert.equal(rank(ctx, names, 'Nekomonogatari Shiro')[2].title, names[3])
 })
 
 // 控制每个请求的完成顺序，验证先返回先展示，命中足够时不补搜。
@@ -82,7 +83,8 @@ test('首批同时发出三个词，乱序返回时立即展示并跳过第二�
     (_, term) => new Promise(resolve => calls.push({ term, resolve })),
     () => true, rows => displays.push(rows.length))
   assert.equal(calls.length, 3)
-  const result = id => ({ id, providerId: 'one', title: '葬送的芙莉莲 S01E07' })
+  // 使用不同发布名称模拟独立候选，重复候选仍应跨批合并。
+  const result = id => ({ id, providerId: 'one', title: `葬送的芙莉莲 S01E07 ${id}` })
   calls[2].resolve([result('c')])
   await Promise.resolve()
   assert.deepEqual(displays, [1])

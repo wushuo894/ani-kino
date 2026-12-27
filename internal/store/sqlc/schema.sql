@@ -80,6 +80,15 @@ CREATE TABLE watch_history (
 	updated_at INTEGER NOT NULL
 );
 
+CREATE TABLE watch_history_deletions (
+	source_id TEXT NOT NULL REFERENCES media_sources(id) ON DELETE CASCADE,
+	item_id TEXT NOT NULL,
+	episode_id TEXT NOT NULL,
+	history_id TEXT NOT NULL,
+	deleted_at INTEGER NOT NULL,
+	PRIMARY KEY (source_id, item_id, episode_id, history_id)
+);
+
 CREATE TABLE favorites (
 	id TEXT PRIMARY KEY,
 	source_id TEXT NOT NULL,

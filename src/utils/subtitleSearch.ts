@@ -196,6 +196,7 @@ function createSubtitleRanking(query: string, ctx: SubtitleContext) {
   const base = key(baseTitle)
   const original = key(ctx.originalTitle || '')
   const keyword = key(query)
+  const manualKeyword = keyword.length >= 2 && keyword !== key(subtitleQueries(ctx)[0] || '')
   const file = videoStem(ctx.fileName)
   // 先移除片名本身的数字，例如《86》与《2001 太空漫游》，保留独立季号。
   const titles = [baseTitle, ctx.originalTitle?.replace(seasonPattern, '').trim()]
@@ -232,16 +233,17 @@ function createSubtitleRanking(query: string, ctx: SubtitleContext) {
     if (!conflict) {
       if (exact) level = 3
       else if (main || alias) level = precise ? 3 : identified || pinned ? 2 : 1
-      // 迅雷/字幕组常使用罗马音或英文名（如 Ao no Hako），未命中中文片名但集号精准命中且无冲突时仍视为高度匹配
-      else if (identified) level = 2
+      // 用户手动输入的译名或罗马音也可为集数匹配提供片名依据。
+      else if (manualKeyword && identified && normalized.includes(keyword)) level = 2
     }
     const secondary = isCommentary(name) && !queryCommentary
     if (secondary) level = Math.min(level, 1)
-    return { item: { ...item, level }, pinned: pinned && !conflict && !secondary, order }
+    return { item: { ...item, level }, pinned: pinned && !conflict && !secondary, order, keys: new Set<string>() }
   }
 
   type Entry = ReturnType<typeof scoreItem>
-  const unique = new Map<string, Entry>()
+  const byKey = new Map<string, Entry>()
+  let nextOrder = 0
   let ranked: Entry[] = []
 
   // 同级同日期时保留首次出现的顺序，即使较新记录替换了旧数据。
@@ -250,14 +252,23 @@ function createSubtitleRanking(query: string, ctx: SubtitleContext) {
       (b.item.publishedAt || 0) - (a.item.publishedAt || 0) || a.order - b.order
   }
 
-  // 同源、同标题、同格式且同大小（含未知大小 0）的重复上传项合并去重，优先保留信息更完整的一条。
-  function dedupKey(item: OnlineSubtitleItem) {
+  // 同时识别相同链接与同源重复上传项，缺少标题和链接时回退到来源 ID。
+  function dedupKeys(item: OnlineSubtitleItem) {
     const normTitle = (item.title || '').trim().toLowerCase()
-    if (!normTitle) return subtitleKey(item)
-    return `${item.providerId}|${normTitle}|${(item.format || '').trim().toLowerCase()}|${item.fileSize || 0}`
+    const keys: string[] = []
+    if (item.downloadUrl) keys.push(JSON.stringify(['url', item.downloadUrl]))
+    if (normTitle) {
+      keys.push(JSON.stringify(['file', item.providerId, normTitle, (item.format || '').trim().toLowerCase(), item.fileSize || 0]))
+    }
+    return keys.length ? keys : [JSON.stringify(['id', item.providerId, item.id])]
   }
 
-  function isBetterDuplicate(next: OnlineSubtitleItem, prev: OnlineSubtitleItem) {
+  // 同一个链接可能带有不同描述，先保留匹配更可信的描述，再比较元数据。
+  function isBetterDuplicate(nextEntry: Entry, prevEntry: Entry) {
+    const next = nextEntry.item
+    const prev = prevEntry.item
+    if (next.level !== prev.level) return next.level > prev.level
+    if (nextEntry.pinned !== prevEntry.pinned) return nextEntry.pinned
     if ((next.publishedAt || 0) !== (prev.publishedAt || 0)) {
       return (next.publishedAt || 0) > (prev.publishedAt || 0)
     }
@@ -269,19 +280,36 @@ function createSubtitleRanking(query: string, ctx: SubtitleContext) {
 
   // 仅排序本批的变更项，再与已有序列表线性合并。
   function add(batch: OnlineSubtitleItem[]) {
-    const changed = new Map<string, Entry>()
+    const changed = new Set<Entry>()
     const replaced = new Set<Entry>()
     for (const item of batch) {
-      const id = dedupKey(item)
-      const old = unique.get(id)
-      if (old && !isBetterDuplicate(item, old.item)) continue
-      if (old) replaced.add(old)
-      const entry = scoreItem(item, old?.order ?? unique.size)
-      unique.set(id, entry)
-      changed.set(id, entry)
+      const keys = dedupKeys(item)
+      const matches = new Set(keys.map(key => byKey.get(key)).filter((row): row is Entry => row !== undefined))
+      const candidate = scoreItem(item, nextOrder++)
+      let winner = candidate
+      let order = candidate.order
+      for (const old of matches) {
+        order = Math.min(order, old.order)
+        if (!isBetterDuplicate(winner, old)) winner = old
+      }
+      if (matches.size === 1 && matches.has(winner)) {
+        for (const key of keys) {
+          winner.keys.add(key)
+          byKey.set(key, winner)
+        }
+        continue
+      }
+      // 把同一结果已知的链接与元数据键都指向保留项，后续批次仍可按任一键去重。
+      const entry = { ...winner, order, keys: new Set(keys) }
+      for (const old of matches) {
+        if (!changed.delete(old)) replaced.add(old)
+        for (const key of old.keys) entry.keys.add(key)
+      }
+      for (const key of entry.keys) byKey.set(key, entry)
+      changed.add(entry)
     }
     if (!changed.size) return false
-    const incoming = [...changed.values()].sort(compare)
+    const incoming = [...changed].sort(compare)
     const merged: Entry[] = []
     let i = 0
     for (const row of ranked) {

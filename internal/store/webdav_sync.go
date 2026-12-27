@@ -256,6 +256,20 @@ func (s *Store) MergeWatchHistoryBatch(items []model.WatchHistoryItem) (int, err
 		if it.ID == "" {
 			it.ID = it.SourceID + ":" + it.ItemID
 		}
+		// 即使本机已没有原记录，也要用删除时间拦截旧快照。
+		var deleted bool
+		if err := tx.QueryRowContext(ctx, `
+			SELECT EXISTS (
+				SELECT 1 FROM watch_history_deletions WHERE source_id = ? AND deleted_at >= ?
+				  AND (history_id = '' OR history_id = ?) AND (item_id = '' OR item_id = ?)
+				  AND (episode_id = '' OR episode_id = ?)
+			)
+		`, it.SourceID, it.UpdatedAt, it.ID, it.ItemID, it.EpisodeID).Scan(&deleted); err != nil {
+			return merged, err
+		}
+		if deleted {
+			continue
+		}
 		var localUpdatedAt int64
 		err := tx.QueryRowContext(ctx, `SELECT updated_at FROM watch_history WHERE id = ?`, it.ID).Scan(&localUpdatedAt)
 		if err == nil && localUpdatedAt >= it.UpdatedAt {
@@ -341,6 +355,19 @@ func (s *Store) MergePlayedItemsBatch(items []model.PlayedItemRecord) (int, erro
 		}
 		if it.ID == "" {
 			it.ID = it.SourceID + ":" + it.ItemID + ":" + it.EpisodeID
+		}
+		// 单集删除也覆盖整部作品的旧已看标记。
+		var deleted bool
+		if err := tx.QueryRowContext(ctx, `
+			SELECT EXISTS (
+				SELECT 1 FROM watch_history_deletions WHERE source_id = ? AND item_id = ?
+				  AND history_id = '' AND deleted_at >= ? AND (episode_id IN ('', ?) OR ? = '')
+			)
+		`, it.SourceID, it.ItemID, it.UpdatedAt, it.EpisodeID, it.EpisodeID).Scan(&deleted); err != nil {
+			return merged, err
+		}
+		if deleted {
+			continue
 		}
 		var localUpdatedAt int64
 		err := tx.QueryRowContext(ctx, `SELECT updated_at FROM played_items WHERE id = ?`, it.ID).Scan(&localUpdatedAt)

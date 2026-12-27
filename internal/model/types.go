@@ -359,6 +359,16 @@ type WatchHistoryItem struct {
 	UpdatedAt    int64   `json:"updatedAt"`
 }
 
+// WatchHistoryDeletion 记录一次播放历史清除。HistoryID 指向单条历史，空 ItemID 指向整个源的历史。
+// 指定 ItemID 时同时清除已看状态，EpisodeID 为空时覆盖整部作品。
+type WatchHistoryDeletion struct {
+	SourceID  string `json:"sourceId"`
+	ItemID    string `json:"itemId,omitempty"`
+	EpisodeID string `json:"episodeId,omitempty"`
+	HistoryID string `json:"historyId,omitempty"`
+	DeletedAt int64  `json:"deletedAt"`
+}
+
 // DanmakuAPISource 单个在线弹幕 API 源配置（兼容弹弹Play v2 / 自建 danmaku-api）。
 type DanmakuAPISource struct {
 	ID      string `json:"id"`
