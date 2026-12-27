@@ -37,6 +37,7 @@ import {
   App as Backend,
   type DanmakuSearchEpisode,
   type EpisodeItem,
+  type MediaItem,
   type PlayerDanmakuPayload,
   type PlayerPlaybackState,
   type PlayerPreset,
@@ -56,6 +57,7 @@ const props = defineProps<{
   itemId: string
   episodeId: string
   title: string
+  media?: MediaItem
   episodes: EpisodeItem[]
   presets: PlayerPreset[]
   initialPresetId: string
@@ -269,9 +271,12 @@ const showOnlineSubModal = ref(false)
 let aiTranslatePollTimer: number | null = null
 
 const currentEpisodeMeta = computed(() => {
-  const epId = state.value.episodeId || props.episodeId
+  const epId = props.launching ? props.episodeId : state.value.episodeId || props.episodeId
   return props.episodes.find((e) => e.id === epId) ?? null
 })
+
+// 搜索使用媒体库原名，保留片名中的间隔号；外部直链使用传入的完整标题。
+const mediaTitle = computed(() => (props.media?.title || props.title || '').trim())
 
 function openOnlineSubSearch() {
   showSubPanel.value = false
@@ -358,8 +363,8 @@ const currentEpisode = computed<EpisodeItem | null>(() => {
 
 // 为剧集生成标准 SxxExx 标识（电影正片与外部直链不显示）
 const currentSeasonEpisodeCode = computed(() => {
-  if (props.sourceId === 'direct') return ''
-  const ep = currentEpisode.value
+  if (props.sourceId === 'direct' || props.media?.mediaType === 'movie') return ''
+  const ep = currentEpisodeMeta.value ?? currentEpisode.value
   if (!ep || ep.seasonTitle === '正片') return ''
   if (typeof ep.season !== 'number' || typeof ep.episode !== 'number' || ep.season < 0 || ep.episode <= 0) {
     return ''
@@ -374,6 +379,21 @@ const currentSeasonEpisodeCode = computed(() => {
   return `S${sStr}E${eStr}`
 })
 
+// 传递当前播放版本的原始元数据，搜索不依赖顶栏的展示格式。
+const subtitleContext = computed(() => {
+  const ep = currentEpisodeMeta.value
+  return {
+    title: mediaTitle.value,
+    originalTitle: props.media?.originalTitle,
+    mediaType: props.media?.mediaType,
+    year: props.media?.year,
+    season: ep?.season ?? 0,
+    episode: ep?.episode ?? 0,
+    fileName: props.sourceId === 'direct' ? '' : ep?.fileName,
+    versionLabel: ep?.versionLabel,
+  }
+})
+
 // 播放页顶栏标题：剧集自动将 SxxExx 融入标题中（如“青之箱 · S01E07 千夏学姐”）
 const displayPlayerTitle = computed(() => {
   const raw = (state.value.title || props.title || '').trim()
@@ -381,12 +401,9 @@ const displayPlayerTitle = computed(() => {
   if (!code) return raw
   if (!raw) return code
   if (raw.toUpperCase().includes(code)) return raw
-  const sep = ' · '
-  const sepIdx = raw.indexOf(sep)
-  if (sepIdx > 0) {
-    return `${raw.slice(0, sepIdx)} · ${code} ${raw.slice(sepIdx + sep.length)}`
-  }
-  return `${raw} · ${code}`
+  const episodeTitle = currentEpisodeMeta.value?.episodeTitle?.trim()
+  const suffix = episodeTitle && episodeTitle !== mediaTitle.value ? ' ' + episodeTitle : ''
+  return `${mediaTitle.value} · ${code}${suffix}`
 })
 
 const prevEpisode = computed(() =>
@@ -993,7 +1010,7 @@ function toggleDanmakuGroup(key: string) {
 }
 
 async function handleSearchDanmaku() {
-  const kw = (danmakuKeyword.value || props.title.split(' · ')[0] || '').trim()
+  const kw = (danmakuKeyword.value || mediaTitle.value).trim()
   if (!kw) return
   danmakuKeyword.value = kw
   danmakuSearching.value = true
@@ -2507,9 +2524,8 @@ onBeforeUnmount(() => {
     <!-- 右侧毛玻璃选集抽屉 -->
     <OnlineSubtitleModal
       v-model:show="showOnlineSubModal"
-      :default-query="state.title || props.title || ''"
-      :season="currentEpisodeMeta?.season || 0"
-      :episode="currentEpisodeMeta?.episode || 0"
+      :context="subtitleContext"
+      :tmdb-id="media?.tmdbId"
       @loaded="handleOnlineSubLoaded"
     />
 
