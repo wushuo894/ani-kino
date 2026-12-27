@@ -109,11 +109,27 @@ export function getAccentPreset(id: string): AccentPreset {
 }
 
 export function applyAccentCssVars(id: string, isDark: boolean) {
+  // 若当前启用了主题插件，优先由主题插件的 CSS 变量接管，不写入行内样式覆盖
+  if (document.documentElement.hasAttribute('data-plugin-theme')) {
+    clearAccentInlineVars()
+    return
+  }
   const preset = getAccentPreset(id)
   const root = document.documentElement
   root.style.setProperty('--accent', isDark ? preset.dark : preset.light)
   root.style.setProperty('--accent-soft', isDark ? preset.darkSoft : preset.lightSoft)
   root.style.setProperty('--accent-border', isDark ? preset.darkBorder : preset.lightBorder)
+}
+
+export function clearAccentInlineVars() {
+  const root = document.documentElement
+  root.style.removeProperty('--accent')
+  root.style.removeProperty('--accent-soft')
+  root.style.removeProperty('--accent-border')
+}
+
+export function reapplyCurrentAccent(isDark: boolean) {
+  applyAccentCssVars(accentId.value, isDark)
 }
 
 export function useAccent() {

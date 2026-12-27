@@ -5,7 +5,7 @@ import { createDiscreteApi, dateZhCN, NConfigProvider, NDialogProvider, NMessage
 import { isMyGo, runtime } from 'mygo-runtime'
 import TopNavBar, { type NavTab, type ShelfSubTab } from './components/layout/TopNavBar.vue'
 import AppConfirmModal from './components/common/AppConfirmModal.vue'
-import { applyActivePluginTheme } from './composables/usePluginTheme'
+import { activePluginThemeTokens, applyActivePluginTheme, syncPluginThemeTokens } from './composables/usePluginTheme'
 import HomeView from './views/HomeView.vue'
 import type DetailViewType from './views/DetailView.vue'
 import type SettingsViewType from './views/SettingsView.vue'
@@ -132,30 +132,34 @@ watch(
 // 统一覆盖 Naive UI 默认 Vue 亮绿色，随当前剧场强调色动态联动
 const naiveThemeOverrides = computed<GlobalThemeOverrides>(() => {
   const acc = currentAccent.value
+  const pt = activePluginThemeTokens.value
+  const primary = pt?.accent || (isDark.value ? acc.dark : acc.light)
+  const hover = pt?.accent || (isDark.value ? acc.darkHover : acc.lightHover)
+  const pressed = pt?.accent || (isDark.value ? acc.darkPressed : acc.lightPressed)
   return isDark.value
     ? {
         common: {
-          primaryColor: acc.dark,
-          primaryColorHover: acc.darkHover,
-          primaryColorPressed: acc.darkPressed,
-          primaryColorSuppl: acc.dark,
+          primaryColor: primary,
+          primaryColorHover: hover,
+          primaryColorPressed: pressed,
+          primaryColorSuppl: primary,
           borderRadius: '10px',
-          modalColor: '#161b26',
-          popoverColor: '#181e2c',
+          modalColor: pt?.modalBg || '#161b26',
+          popoverColor: pt?.popoverBg || '#181e2c',
         },
         Switch: {
-          railColorActive: acc.darkPressed,
+          railColorActive: pressed,
         },
         Progress: {
-          fillColor: acc.dark,
+          fillColor: primary,
         },
       }
     : {
         common: {
-          primaryColor: acc.light,
-          primaryColorHover: acc.lightHover,
-          primaryColorPressed: acc.lightPressed,
-          primaryColorSuppl: acc.lightHover,
+          primaryColor: primary,
+          primaryColorHover: hover,
+          primaryColorPressed: pressed,
+          primaryColorSuppl: hover,
           borderRadius: '10px',
         },
         Switch: {
@@ -1486,6 +1490,9 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
 
 onMounted(async () => {
   void applyActivePluginTheme()
+  watch(isDark, () => {
+    setTimeout(syncPluginThemeTokens, 0)
+  })
   if (winImmersive) {
     detectWindows10()
   }

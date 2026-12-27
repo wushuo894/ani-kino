@@ -680,7 +680,7 @@ onMounted(() => {
 
 .seg-tab.active {
   background: var(--accent-soft);
-  color: var(--accent-primary);
+  color: var(--accent);
   font-weight: 600;
 }
 
@@ -697,7 +697,7 @@ onMounted(() => {
 
 .seg-tab.active .seg-count {
   background: rgba(99, 102, 241, 0.18);
-  color: var(--accent-primary);
+  color: var(--accent);
 }
 
 .seg-badge-update {
@@ -708,7 +708,7 @@ onMounted(() => {
   height: 17px;
   padding: 0 5px;
   border-radius: 999px;
-  background: var(--accent-primary);
+  background: var(--accent);
   color: #fff;
   font-size: 10.5px;
   font-weight: 600;
@@ -763,8 +763,8 @@ onMounted(() => {
 
 .source-chip-btn.active {
   background: var(--accent-soft);
-  border-color: var(--accent-primary);
-  color: var(--accent-primary);
+  border-color: var(--accent);
+  color: var(--accent);
 }
 
 /* 可折叠插件源配置条 */
@@ -798,7 +798,7 @@ onMounted(() => {
 .reset-link {
   border: none;
   background: transparent;
-  color: var(--accent-primary);
+  color: var(--accent);
   font-size: 12px;
   cursor: pointer;
   padding: 0;
@@ -848,8 +848,8 @@ onMounted(() => {
 
 .tag-pill.active {
   background: var(--accent-soft);
-  border-color: var(--accent-primary);
-  color: var(--accent-primary);
+  border-color: var(--accent);
+  color: var(--accent);
   font-weight: 600;
 }
 
@@ -1180,7 +1180,7 @@ onMounted(() => {
   height: 54px;
   border-radius: 16px;
   background: var(--accent-soft);
-  color: var(--accent-primary);
+  color: var(--accent);
   display: flex;
   align-items: center;
   justify-content: center;
