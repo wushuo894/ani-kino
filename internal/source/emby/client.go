@@ -818,7 +818,7 @@ func (c *Client) GetPlayDetail(ctx context.Context, src model.MediaSource, itemI
 
 	var rawItem embyItem
 	itemPath := fmt.Sprintf(
-		"/Users/%s/Items/%s?Fields=Overview,Genres,ProductionYear,PremiereDate,RunTimeTicks,CommunityRating,People,MediaSources,OriginalTitle,RecursiveItemCount,UserData,CanDownload",
+		"/Users/%s/Items/%s?Fields=Overview,Genres,ProductionYear,PremiereDate,RunTimeTicks,CommunityRating,People,MediaSources,OriginalTitle,RecursiveItemCount,UserData,CanDownload,ProviderIds",
 		url.PathEscape(src.UserID),
 		url.PathEscape(itemID),
 	)
@@ -1770,6 +1770,7 @@ func (c *Client) convertMediaItem(src model.MediaSource, it embyItem) model.Medi
 		updatedAt = dateAdded
 	}
 
+	tmdbID, bangumiID := extractProviderIDs(it.ProviderIds)
 	return model.MediaItem{
 		ID:                 it.ID,
 		SourceID:           src.ID,
@@ -1799,7 +1800,93 @@ func (c *Client) convertMediaItem(src model.MediaSource, it embyItem) model.Medi
 		CriticRating:       it.CriticRating,
 		OfficialRating:     it.OfficialRating,
 		Director:           director,
+		TMDBID:             tmdbID,
+		BangumiID:          bangumiID,
 	}
+}
+
+// extractProviderIDs 从 Emby/Jellyfin 的 ProviderIds 映射中提取 TMDB ID 与 Bangumi ID。
+func extractProviderIDs(pids map[string]string) (tmdbID int, bangumiID int) {
+	for k, v := range pids {
+		val := strings.TrimSpace(v)
+		if val == "" {
+			continue
+		}
+		lk := strings.ToLower(strings.TrimSpace(k))
+		switch {
+		case lk == "tmdb" && tmdbID == 0:
+			if n, err := strconv.Atoi(val); err == nil && n > 0 {
+				tmdbID = n
+			}
+		case (lk == "bangumi" || lk == "bgm" || lk == "bgmtv" || lk == "bangumitv") && bangumiID == 0:
+			if n, err := strconv.Atoi(val); err == nil && n > 0 {
+				bangumiID = n
+			}
+		}
+	}
+	return tmdbID, bangumiID
+}
+
+// FindByExternalID 利用 Emby/Jellyfin 原生 AnyProviderIdEquals 参数按 TMDB ID 或 Bangumi ID 精准定位作品。
+func (c *Client) FindByExternalID(ctx context.Context, src model.MediaSource, tmdbID, bangumiID int, mediaType string) (*model.MediaItem, error) {
+	if src.UserID == "" {
+		return nil, errors.New("未获取 Emby UserID")
+	}
+	var providerQueries []string
+	if tmdbID > 0 {
+		providerQueries = append(providerQueries, fmt.Sprintf("tmdb.%d", tmdbID))
+	}
+	if bangumiID > 0 {
+		providerQueries = append(providerQueries,
+			fmt.Sprintf("bangumi.%d", bangumiID),
+			fmt.Sprintf("bgm.%d", bangumiID),
+		)
+	}
+	if len(providerQueries) == 0 {
+		return nil, errors.New("缺少外部 ID")
+	}
+
+	includeTypes := "Series,Movie"
+	switch strings.ToLower(strings.TrimSpace(mediaType)) {
+	case model.MediaMovie:
+		includeTypes = "Movie"
+	case model.MediaSeries:
+		includeTypes = "Series"
+	}
+
+	queryOnce := func(types string) (*model.MediaItem, error) {
+		path := fmt.Sprintf(
+			"/Users/%s/Items?IncludeItemTypes=%s&Recursive=true&AnyProviderIdEquals=%s&Fields=Overview,Genres,ProductionYear,PremiereDate,RunTimeTicks,CommunityRating,OriginalTitle,RecursiveItemCount,UserData,ProviderIds&Limit=5",
+			url.PathEscape(src.UserID),
+			url.QueryEscape(types),
+			url.QueryEscape(strings.Join(providerQueries, ",")),
+		)
+		var resp struct {
+			Items []embyItem `json:"Items"`
+		}
+		if err := c.getJSON(ctx, BuildHTTPClient(src), src, path, &resp); err != nil {
+			return nil, err
+		}
+		if len(resp.Items) == 0 {
+			return nil, nil
+		}
+		item := c.convertMediaItem(src, resp.Items[0])
+		if item.TMDBID == 0 && tmdbID > 0 {
+			item.TMDBID = tmdbID
+		}
+		if item.BangumiID == 0 && bangumiID > 0 {
+			item.BangumiID = bangumiID
+		}
+		return &item, nil
+	}
+
+	if item, err := queryOnce(includeTypes); err == nil && item != nil {
+		return item, nil
+	}
+	if includeTypes != "Series,Movie" {
+		return queryOnce("Series,Movie")
+	}
+	return nil, nil
 }
 
 func (c *Client) expandEpisodeVersions(src model.MediaSource, itemID string, ep embyItem) []model.EpisodeItem {
@@ -2138,6 +2225,7 @@ type embyItem struct {
 	Path                    string            `json:"Path"`
 	RecursiveItemCount      int               `json:"RecursiveItemCount"`
 	CanDownload             *bool             `json:"CanDownload"`
+	ProviderIds             map[string]string `json:"ProviderIds"`
 	ImageTags               map[string]string `json:"ImageTags"`
 	BackdropImageTags       []string          `json:"BackdropImageTags"`
 	UserData                struct {

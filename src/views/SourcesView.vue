@@ -16,7 +16,7 @@ import {
 import { App, events, type MediaSource, type PrivacyStatus, type ScanProgress } from '../mygo'
 import { confirmAction } from '../composables/useConfirmDialog'
 import DeleteMetadataModal from '../components/common/DeleteMetadataModal.vue'
-import SourceEditorModal from '../components/sources/SourceEditorModal.vue'
+import SourceEditorModal, { type SourcePrefill } from '../components/sources/SourceEditorModal.vue'
 import SourceTypeIcon from '../components/common/SourceTypeIcon.vue'
 
 const props = defineProps<{
@@ -61,6 +61,7 @@ async function handleConfirmDeleteSourceMeta(payload: { deleteNfo: boolean; dele
 }
 const showModal = ref(false)
 const editingSource = ref<MediaSource | null>(null)
+const prefillDraft = ref<SourcePrefill | null>(null)
 const scanMap = reactive<Record<string, ScanProgress>>({})
 const failedAvatars = reactive<Record<string, boolean>>({})
 let stopScanProgressListener: (() => void) | null = null
@@ -111,13 +112,15 @@ function formatScrapeDelay(ms?: number): string {
   return `流控 ${v}ms`
 }
 
-function openCreate() {
+function openCreate(prefill?: SourcePrefill | null) {
   editingSource.value = null
+  prefillDraft.value = prefill ?? null
   showModal.value = true
 }
 
 function openEdit(src: MediaSource) {
   editingSource.value = src
+  prefillDraft.value = null
   showModal.value = true
 }
 
@@ -453,6 +456,7 @@ defineExpose({ openCreate })
     <SourceEditorModal
       v-model:show="showModal"
       :editing-source="editingSource"
+      :prefill="prefillDraft"
       :default-sort-order="sources.length"
       @saved="handleSourceSaved"
     />

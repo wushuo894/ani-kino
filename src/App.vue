@@ -5,6 +5,8 @@ import { createDiscreteApi, dateZhCN, NConfigProvider, NDialogProvider, NMessage
 import { isMyGo, runtime } from 'mygo-runtime'
 import TopNavBar, { type NavTab, type ShelfSubTab } from './components/layout/TopNavBar.vue'
 import AppConfirmModal from './components/common/AppConfirmModal.vue'
+import { confirmAction } from './composables/useConfirmDialog'
+import type { SourcePrefill } from './components/sources/SourceEditorModal.vue'
 import { activePluginThemeTokens, applyActivePluginTheme, syncPluginThemeTokens } from './composables/usePluginTheme'
 import HomeView from './views/HomeView.vue'
 import type DetailViewType from './views/DetailView.vue'
@@ -985,15 +987,18 @@ function handleGoBack() {
 }
 
 const pendingOpenAddSource = ref(false)
+const pendingAddSourcePrefill = ref<SourcePrefill | null>(null)
 
 watch(sourcesViewRef, (inst) => {
   if (inst && pendingOpenAddSource.value) {
     pendingOpenAddSource.value = false
-    inst.openCreate()
+    const draft = pendingAddSourcePrefill.value
+    pendingAddSourcePrefill.value = null
+    inst.openCreate(draft)
   }
 })
 
-function handleOpenAddSource() {
+function handleOpenAddSource(prefill?: SourcePrefill | null) {
   guardSettingsLeave(() => {
     settingsOpen.value = false
     activeDetail.value = null
@@ -1001,8 +1006,10 @@ function handleOpenAddSource() {
     activeTab.value = 'sources'
     if (sourcesViewRef.value) {
       pendingOpenAddSource.value = false
-      sourcesViewRef.value.openCreate()
+      pendingAddSourcePrefill.value = null
+      sourcesViewRef.value.openCreate(prefill ?? null)
     } else {
+      pendingAddSourcePrefill.value = prefill ?? null
       pendingOpenAddSource.value = true
     }
   })
@@ -1264,9 +1271,11 @@ async function handleCheckUpdates(silent = false) {
 
 async function handleDeepLinkAction(act: DeepLinkAction | null) {
   if (!act) return
+
+  // 1. 直链播放：anikino://play?url=...
   if (act.action === 'play' && act.url) {
     try {
-      const presetId = defaultPresetId.value || 'anime4k'
+      const presetId = act.preset || defaultPresetId.value || 'anime4k'
       await Backend.playDirectURL(act.url, act.title || '', act.subUrl || '', act.startSec || 0, presetId)
       const displayTitle = act.title || '外部直链播放'
       activeDetail.value = null
@@ -1305,11 +1314,150 @@ async function handleDeepLinkAction(act: DeepLinkAction | null) {
         presetId,
       }
     } catch {
-      // 忽略无效直链错误
+      notifyAppError('直链播放启动失败')
     }
     return
   }
 
+  // 2. 全库搜索：anikino://search?q=...
+  if (act.action === 'search' && act.query) {
+    activePlayer.value = null
+    settingsOpen.value = false
+    activeDetail.value = null
+    activeShelf.value = null
+    handleSearchKeywordUpdate(act.query)
+    return
+  }
+
+  // 3. 页面直达：anikino://go/<tab>
+  if (act.action === 'go' && act.target) {
+    const target = act.target
+    if (target === 'downloads') {
+      downloadModalShow.value = true
+      return
+    }
+    if (target === 'settings' || target === 'plugins') {
+      activePlayer.value = null
+      settingsOpen.value = true
+      if (target === 'plugins') {
+        await nextTick()
+        settingsViewRef.value?.selectGroup('plugins')
+      }
+      return
+    }
+    if (
+      target === 'home' ||
+      target === 'library' ||
+      target === 'favorites' ||
+      target === 'history' ||
+      target === 'sources'
+    ) {
+      activePlayer.value = null
+      handleSelectTab(target)
+    }
+    return
+  }
+
+  // 4. 一键安装插件（必须弹出二次确认框）：anikino://plugin/install?id=... 或 ?url=...
+  if (act.action === 'plugin_install') {
+    const isStore = Boolean(act.pluginId)
+    const targetLabel = isStore ? `官方插件商店：${act.pluginId}` : `外部链接：${act.pluginUrl}`
+    const ok = await confirmAction({
+      title: isStore ? '确认安装插件' : '确认从外部链接安装插件',
+      content: isStore
+        ? `外部链接请求安装以下插件，确认后将从官方插件商店下载并安装：\n${targetLabel}`
+        : `外部链接请求从第三方地址下载并安装插件包，请仅安装来源可信的插件：\n${targetLabel}`,
+      tone: isStore ? 'info' : 'warning',
+      confirmText: '确认安装',
+      cancelText: '取消',
+    })
+    if (!ok) return
+    try {
+      notifyAppInfo?.('正在下载并安装插件...')
+      const installed = isStore
+        ? await Backend.installPluginFromStore(act.pluginId!)
+        : await Backend.installPluginFromURL(act.pluginUrl!)
+      await refreshSources()
+      void applyActivePluginTheme()
+      notifyAppInfo?.(`插件「${installed.manifest?.name || installed.manifest?.id || act.pluginId || '已安装'}」安装成功`)
+    } catch (err: any) {
+      notifyAppError(err?.message || '安装插件失败')
+    }
+    return
+  }
+
+  // 5. 预填添加播放源（仅打开弹窗预填，绝不静默写入）：anikino://source/add?type=...&name=...&url=...
+  if (act.action === 'source_add') {
+    activePlayer.value = null
+    handleOpenAddSource({
+      type: act.sourceType || undefined,
+      name: act.sourceName || undefined,
+      url: act.sourceUrl || undefined,
+      username: act.username || undefined,
+    })
+    notifyAppInfo?.('已为您预填播放源信息，请核对并补全凭据后保存')
+    return
+  }
+
+  // 6. 播放遥控：anikino://control/<cmd>
+  if (act.action === 'control' && act.command) {
+    const cmd = act.command
+    try {
+      switch (cmd) {
+        case 'toggle':
+          await Backend.playerTogglePause()
+          break
+        case 'play':
+          await Backend.playerSetPaused(false)
+          break
+        case 'pause':
+          await Backend.playerSetPaused(true)
+          break
+        case 'mute':
+          await Backend.playerToggleMute()
+          break
+        case 'stop':
+          Backend.stopPlayback()
+          handlePlayerClosed()
+          break
+        case 'seek':
+          if (act.hasDelta) {
+            await Backend.playerSeekRelative(act.delta || 0)
+          } else if (act.hasValue) {
+            await Backend.playerSeek(act.value || 0)
+          }
+          break
+        case 'volume': {
+          if (act.hasDelta) {
+            const st = await Backend.getPlaybackState()
+            const nextVol = Math.max(0, Math.min(150, Math.round((st.volume || 100) + (act.delta || 0))))
+            await Backend.playerSetVolume(nextVol)
+          } else if (act.hasValue) {
+            const nextVol = Math.max(0, Math.min(150, Math.round(act.value || 0)))
+            await Backend.playerSetVolume(nextVol)
+          }
+          break
+        }
+        case 'next':
+        case 'prev': {
+          const cur = activePlayer.value
+          if (!cur || !cur.episodes || cur.episodes.length <= 1) break
+          const idx = cur.episodes.findIndex((e) => e.id === cur.episodeId)
+          if (idx < 0) break
+          const targetIdx = cmd === 'next' ? idx + 1 : idx - 1
+          if (targetIdx >= 0 && targetIdx < cur.episodes.length) {
+            await handlePlayerSwitchEpisode(cur.episodes[targetIdx].id)
+          }
+          break
+        }
+      }
+    } catch (err: any) {
+      notifyAppError(err?.message || '播放控制执行失败')
+    }
+    return
+  }
+
+  // 7. 打开作品 / 定位剧集与时间点：anikino://open?...
   if (act.action === 'open') {
     if (sources.value.length === 0) {
       try {
@@ -1318,40 +1466,87 @@ async function handleDeepLinkAction(act: DeepLinkAction | null) {
         // 忽略
       }
     }
-    const targetSrc =
-      sources.value.find((s) => s.id === act.source) ??
-      sources.value.find((s) => s.type.toLowerCase() === act.source.toLowerCase()) ??
-      sources.value[0]
-    if (!targetSrc) return
 
-    activeSourceId.value = targetSrc.id
-    if (!act.itemId) {
+    let resolvedSourceId = ''
+    let resolvedItemId = act.itemId || ''
+    let resolvedPreview: MediaItem | undefined
+
+    // 优先通过 tmdbId / bangumiId 跨源定位作品
+    if (!resolvedItemId && ((act.tmdbId || 0) > 0 || (act.bangumiId || 0) > 0)) {
+      try {
+        const matched = await Backend.resolveMediaByExternalID(
+          act.tmdbId || 0,
+          act.bangumiId || 0,
+          act.mediaType || '',
+        )
+        if (matched) {
+          resolvedSourceId = matched.sourceId
+          resolvedItemId = matched.id
+          resolvedPreview = matched
+        }
+      } catch (err: any) {
+        notifyAppError(err?.message || '媒体库中未找到匹配的作品')
+        return
+      }
+    } else {
+      const targetSrc =
+        sources.value.find((s) => s.id === act.source) ??
+        sources.value.find((s) => s.type.toLowerCase() === (act.source || '').toLowerCase()) ??
+        sources.value[0]
+      if (!targetSrc) return
+      resolvedSourceId = targetSrc.id
+    }
+
+    if (!resolvedSourceId) return
+    settingsOpen.value = false
+    activeSourceId.value = resolvedSourceId
+    if (!resolvedItemId) {
       activeDetail.value = null
       activeTab.value = 'home'
       refreshItems()
       return
     }
 
-    if (act.autoplay || act.episode > 0) {
+    const wantPlay = Boolean(act.autoplay || (act.episode || 0) > 0 || (act.startSec || 0) > 0)
+    if (wantPlay) {
       try {
-        const detail = await Backend.getPlayDetail(targetSrc.id, act.itemId)
+        const detail = await Backend.getPlayDetail(resolvedSourceId, resolvedItemId)
         if (detail.episodes && detail.episodes.length > 0) {
           let targetEp = detail.episodes[0]
-          if (act.episode > 0) {
-            targetEp = detail.episodes.find((e) => Math.abs(e.episode - act.episode) < 0.01) ?? targetEp
+          const wantEp = act.episode || 0
+          const hasSeason = (act.season || 0) > 0 || /\bseason=0\b/i.test(act.rawUrl || '')
+          if (wantEp > 0) {
+            if (hasSeason) {
+              targetEp =
+                detail.episodes.find(
+                  (e) => e.season === (act.season || 0) && Math.abs(e.episode - wantEp) < 0.01,
+                ) ??
+                detail.episodes.find((e) => Math.abs(e.episode - wantEp) < 0.01) ??
+                targetEp
+            } else {
+              targetEp = detail.episodes.find((e) => Math.abs(e.episode - wantEp) < 0.01) ?? targetEp
+            }
+          } else if (hasSeason) {
+            targetEp = detail.episodes.find((e) => e.season === (act.season || 0)) ?? targetEp
           } else if (detail.lastEpisodeId) {
             targetEp = detail.episodes.find((e) => e.id === detail.lastEpisodeId) ?? targetEp
           }
-          const presetId = defaultPresetId.value || 'anime4k'
-          await Backend.playEpisode(targetSrc.id, act.itemId, targetEp.id, presetId)
+
+          const presetId = act.preset || defaultPresetId.value || 'anime4k'
+          const startPos = act.startSec || 0
+          if (startPos > 0) {
+            await Backend.playEpisodeAt(resolvedSourceId, resolvedItemId, targetEp.id, presetId, startPos)
+          } else {
+            await Backend.playEpisode(resolvedSourceId, resolvedItemId, targetEp.id, presetId)
+          }
           const fullTitle =
             targetEp.episodeTitle && targetEp.episodeTitle !== detail.item.title
               ? `${detail.item.title} · ${targetEp.episodeTitle}`
               : detail.item.title
-          activeDetail.value = { sourceId: targetSrc.id, itemId: act.itemId, preview: detail.item }
+          activeDetail.value = { sourceId: resolvedSourceId, itemId: resolvedItemId, preview: detail.item }
           activePlayer.value = {
-            sourceId: targetSrc.id,
-            itemId: act.itemId,
+            sourceId: resolvedSourceId,
+            itemId: resolvedItemId,
             episodeId: targetEp.id,
             title: fullTitle,
             media: detail.item,
@@ -1366,7 +1561,11 @@ async function handleDeepLinkAction(act: DeepLinkAction | null) {
     }
 
     activePlayer.value = null
-    activeDetail.value = { sourceId: targetSrc.id, itemId: act.itemId }
+    activeDetail.value = {
+      sourceId: resolvedSourceId,
+      itemId: resolvedItemId,
+      preview: resolvedPreview,
+    }
   }
 }
 

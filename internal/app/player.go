@@ -165,7 +165,13 @@ func (a *App) PickLibmpvFile() (string, error) {
 // PlayEpisode 调起独立原生 libmpv 窗口播放指定剧集（兼容本地与 Emby/Jellyfin）。
 func (a *App) PlayEpisode(sourceID, itemID, episodeID, presetID string) error {
 	go a.pauseDownloadsForPlayback()
-	return a.playEpisode(a.player.BeginPlayback(), sourceID, itemID, episodeID, presetID)
+	return a.playEpisode(a.player.BeginPlayback(), sourceID, itemID, episodeID, presetID, -1)
+}
+
+// PlayEpisodeAt 从指定起始秒数起播剧集（startSec < 0 表示按默认历史续播点起播；供时间点分享链接使用）。
+func (a *App) PlayEpisodeAt(sourceID, itemID, episodeID, presetID string, startSec float64) error {
+	go a.pauseDownloadsForPlayback()
+	return a.playEpisode(a.player.BeginPlayback(), sourceID, itemID, episodeID, presetID, startSec)
 }
 
 const resolveStreamCacheTTL = 30 * time.Second
@@ -283,7 +289,7 @@ func (a *App) prefetchResolveStreamAsync(sourceID, itemID, episodeID string) {
 }
 
 // playEpisode 自动连播复用原会话，防止迟到的请求覆盖用户的新选择。
-func (a *App) playEpisode(seq uint64, sourceID, itemID, episodeID, presetID string) (playbackErr error) {
+func (a *App) playEpisode(seq uint64, sourceID, itemID, episodeID, presetID string, overrideStartSec float64) (playbackErr error) {
 	if !a.player.IsCurrent(seq) {
 		return context.Canceled
 	}
@@ -328,7 +334,9 @@ func (a *App) playEpisode(seq uint64, sourceID, itemID, episodeID, presetID stri
 	}
 
 	var startSec float64
-	if hist, _ := a.store.GetWatchHistory(item.SourceID, item.ID); hist != nil && hist.EpisodeID == ep.ID && !hist.Completed {
+	if overrideStartSec >= 0 {
+		startSec = overrideStartSec
+	} else if hist, _ := a.store.GetWatchHistory(item.SourceID, item.ID); hist != nil && hist.EpisodeID == ep.ID && !hist.Completed {
 		startSec = hist.PositionSec
 	} else if !ep.Played && ep.PositionSec > 5 {
 		startSec = ep.PositionSec
@@ -632,7 +640,7 @@ func (a *App) playEpisode(seq uint64, sourceID, itemID, episodeID, presetID stri
 			// 单集正常播完且开启自动连播时，自动衔接下一集（含跨季衔接）
 			if naturalEnd && cfg.AutoPlayNext && nextAutoEp != nil {
 				go func(nextID string) {
-					if err := a.playEpisode(seq, item.SourceID, item.ID, nextID, presetID); err != nil && !errors.Is(err, context.Canceled) {
+					if err := a.playEpisode(seq, item.SourceID, item.ID, nextID, presetID, -1); err != nil && !errors.Is(err, context.Canceled) {
 						log.Printf("[AniKino][Player] 自动连播下一集失败：%v", err)
 					}
 				}(nextAutoEp.ID)
@@ -1061,6 +1069,22 @@ func (a *App) GetPlaybackState() model.PlayerPlaybackState {
 // PlayerTogglePause 切换播放 / 暂停。
 func (a *App) PlayerTogglePause() error {
 	err := a.player.Command("cycle pause")
+	if err == nil {
+		go func() {
+			time.Sleep(80 * time.Millisecond)
+			a.syncNowPlayingState(true)
+		}()
+	}
+	return err
+}
+
+// PlayerSetPaused 显式设置暂停（true）或恢复播放（false），供 anikino://control/play 与 pause 幂等控制。
+func (a *App) PlayerSetPaused(paused bool) error {
+	val := "no"
+	if paused {
+		val = "yes"
+	}
+	err := a.player.SetProperty("pause", val)
 	if err == nil {
 		go func() {
 			time.Sleep(80 * time.Millisecond)

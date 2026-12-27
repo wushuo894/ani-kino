@@ -11,6 +11,7 @@ import (
 	"log"
 	"mime"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -858,6 +859,59 @@ func (m *Manager) InstallFromStore(ctx context.Context, sourceURL, pluginID, dow
 
 	repoKey := fmt.Sprintf("%s/%s", entry.Owner, entry.Repo)
 	return m.InstallPackageFile(tmpPath, repoKey)
+}
+
+// InstallFromURL 从指定 http/https 链接下载 .akpkg（或 .zip）插件包并安全安装或升级。
+func (m *Manager) InstallFromURL(ctx context.Context, rawURL, downloadProxy string) (model.InstalledPlugin, error) {
+	trimmed := strings.TrimSpace(rawURL)
+	u, err := url.Parse(trimmed)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+		return model.InstalledPlugin{}, errors.New("插件链接仅支持有效的 http/https 地址")
+	}
+
+	dlURL := trimmed
+	// 仅对 GitHub 相关链接叠加下载代理，避免错误拼接其他直链域名
+	host := strings.ToLower(u.Hostname())
+	if pfx := strings.TrimSpace(downloadProxy); pfx != "" &&
+		(strings.HasPrefix(pfx, "http://") || strings.HasPrefix(pfx, "https://")) &&
+		(host == "github.com" || host == "raw.githubusercontent.com" || strings.HasSuffix(host, ".githubusercontent.com")) {
+		dlURL = strings.TrimRight(pfx, "/") + "/" + trimmed
+	}
+
+	client := netproxy.SharedHTTPClient("", false, 90*time.Second)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, dlURL, nil)
+	if err != nil {
+		return model.InstalledPlugin{}, fmt.Errorf("构造插件下载请求失败：%w", err)
+	}
+	req.Header.Set("User-Agent", model.UserAgent())
+	req.Header.Set("Cache-Control", "no-cache")
+	req.Header.Set("Pragma", "no-cache")
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return model.InstalledPlugin{}, fmt.Errorf("下载插件包失败：%w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		return model.InstalledPlugin{}, fmt.Errorf("下载插件包失败：HTTP %d", resp.StatusCode)
+	}
+
+	tmpFile, err := os.CreateTemp(m.dir, "_dl_url_*.akpkg")
+	if err != nil {
+		return model.InstalledPlugin{}, err
+	}
+	tmpPath := tmpFile.Name()
+	defer os.Remove(tmpPath)
+
+	if _, err := io.Copy(tmpFile, io.LimitReader(resp.Body, maxPackageBytes)); err != nil {
+		_ = tmpFile.Close()
+		return model.InstalledPlugin{}, fmt.Errorf("保存插件包失败：%w", err)
+	}
+	if err := tmpFile.Close(); err != nil {
+		return model.InstalledPlugin{}, err
+	}
+
+	return m.InstallPackageFile(tmpPath, "")
 }
 
 func (m *Manager) loadState() {

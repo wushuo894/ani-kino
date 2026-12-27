@@ -1204,6 +1204,9 @@ defineExpose({
   isDirty,
   save: handleSave,
   discard: handleDiscard,
+  selectGroup: (group: SettingGroup) => {
+    activeGroup.value = group
+  },
 })
 
 async function pickLibmpv() {

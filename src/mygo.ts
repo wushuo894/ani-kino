@@ -371,24 +371,60 @@ export interface DanmakuSearchEpisode {
 /** DeepLinkAction 描述一次 anikino:// 自定义协议唤起动作。 */
 export interface DeepLinkAction {
   rawUrl: string;
-  /** "play" | "open" */
+  /** "play" | "open" | "search" | "go" | "plugin_install" | "source_add" | "control" */
   action: string;
-  /** 直接播放的视频流或本地文件路径 */
-  url: string;
+  /** play 直链播放参数 */
+  url?: string;
   /** 可选播放标题 */
-  title: string;
+  title?: string;
   /** 可选外挂字幕地址 */
-  subUrl: string;
-  /** 可选起播秒数 */
-  startSec: number;
-  /** 播放源 ID 或类型（如 "anirss"） */
-  source: string;
+  subUrl?: string;
+  /** 可选起播秒数（play 与 open 时间点分享共用） */
+  startSec?: number;
+  /** 可选画质预设 ID */
+  preset?: string;
+  /** open 作品定位参数（支持 source+item 或 tmdbId / bangumiId） */
+  source?: string;
   /** 作品 / 订阅 ID */
-  itemId: string;
+  itemId?: string;
+  /** TMDB 作品 ID */
+  tmdbId?: number;
+  /** Bangumi 条目 ID */
+  bangumiId?: number;
+  /** "movie" | "series" */
+  mediaType?: string;
+  /** 可选季号 */
+  season?: number;
   /** 可选目标集数 */
-  episode: number;
+  episode?: number;
   /** 是否自动起播 */
-  autoplay: boolean;
+  autoplay?: boolean;
+  /** search / go 导航参数 */
+  query?: string;
+  /** 页面直达目标（home | library | favorites | history | sources | settings | plugins | downloads） */
+  target?: string;
+  /** plugin_install 插件安装参数（前端必须先弹确认框） */
+  pluginId?: string;
+  /** 外部 .akpkg 下载链接 */
+  pluginUrl?: string;
+  /** source_add 预填添加播放源参数（绝不接受密码/Token/APIKey，前端仅预填弹窗由用户确认） */
+  sourceType?: string;
+  /** 播放源名称 */
+  sourceName?: string;
+  /** 服务器地址 */
+  sourceUrl?: string;
+  /** 可选用户名 */
+  username?: string;
+  /** control 播放遥控参数 */
+  command?: string;
+  /** 绝对值（如 volume=80 或 seek pos=120） */
+  value?: number;
+  /** 是否显式传入 value/pos */
+  hasValue?: boolean;
+  /** 相对增量（如 seek delta=15） */
+  delta?: number;
+  /** 是否显式传入 delta */
+  hasDelta?: boolean;
 }
 
 /** DonatePromptStatus 返回当前是否应弹出居中感谢/捐赠提示及观影陪伴统计。 */
@@ -632,6 +668,7 @@ export interface MediaItem {
   officialRating?: string;
   director?: string;
   tmdbId?: number;
+  bangumiId?: number;
   /** TMDB 剧集组 ID（对应 tvshow.nfo 的 <tmdbegid>） */
   episodeGroupId?: string;
   /** nfo | scraped | manual | not_found */
@@ -1411,6 +1448,8 @@ export const App = {
   installAppUpdate: bind<[], void>("App.InstallAppUpdate", () => []),
   /** InstallPluginFromStore 从官方插件商店一键下载并安装/升级指定插件。 */
   installPluginFromStore: bind<[string], InstalledPlugin>("App.InstallPluginFromStore", (pluginID: string) => [pluginID]),
+  /** InstallPluginFromURL 从外部 http/https 链接下载并安装 .akpkg 插件包（供 anikino://plugin/install?url=... 调用）。 */
+  installPluginFromURL: bind<[string], InstalledPlugin>("App.InstallPluginFromURL", (rawURL: string) => [rawURL]),
   /** InstallPluginPackage 打开系统文件选择框导入本地 .akpkg（或 .zip）插件包。 */
   installPluginPackage: bind<[], InstalledPlugin>("App.InstallPluginPackage", () => []),
   /** ListAISubtitleModels 从 OpenAI 官方或自定义中转站拉取可用模型列表，供设置页一键选择。 */
@@ -1488,6 +1527,8 @@ export const App = {
   playDirectURL: bind<[string, string, string, number, string], void>("App.PlayDirectURL", (rawURL: string, title: string, subURL: string, startSec: number, presetID: string) => [rawURL, title, subURL, startSec, presetID]),
   /** PlayEpisode 调起独立原生 libmpv 窗口播放指定剧集（兼容本地与 Emby/Jellyfin）。 */
   playEpisode: bind<[string, string, string, string], void>("App.PlayEpisode", (sourceID: string, itemID: string, episodeID: string, presetID: string) => [sourceID, itemID, episodeID, presetID]),
+  /** PlayEpisodeAt 从指定起始秒数起播剧集（startSec < 0 表示按默认历史续播点起播；供时间点分享链接使用）。 */
+  playEpisodeAt: bind<[string, string, string, string, number], void>("App.PlayEpisodeAt", (sourceID: string, itemID: string, episodeID: string, presetID: string, startSec: number) => [sourceID, itemID, episodeID, presetID, startSec]),
   /** PlayerAddAudioDelay 微调音频时间轴延迟（秒，解决蓝牙耳机音画不同步）。 */
   playerAddAudioDelay: bind<[number], void>("App.PlayerAddAudioDelay", (delta: number) => [delta]),
   /** PlayerAddSubDelay 微调字幕时间轴延迟（秒）。 */
@@ -1529,6 +1570,8 @@ export const App = {
   playerSetAudioTrack: bind<[number], void>("App.PlayerSetAudioTrack", (trackID: number) => [trackID]),
   /** PlayerSetDanmakuOffset 实时调整当前弹幕的时间轴偏移（秒），前端 Canvas 层即时生效。 */
   playerSetDanmakuOffset: bind<[number], void>("App.PlayerSetDanmakuOffset", (offsetSec: number) => [offsetSec]),
+  /** PlayerSetPaused 显式设置暂停（true）或恢复播放（false），供 anikino://control/play 与 pause 幂等控制。 */
+  playerSetPaused: bind<[boolean], void>("App.PlayerSetPaused", (paused: boolean) => [paused]),
   /** PlayerSetSecondarySubtitleTrack 切换双语副字幕轨 ID（<= 0 时关闭副字幕）。 */
   playerSetSecondarySubtitleTrack: bind<[number], void>("App.PlayerSetSecondarySubtitleTrack", (trackID: number) => [trackID]),
   /** PlayerSetSpeed 设置播放倍速。 */
@@ -1584,6 +1627,8 @@ export const App = {
   reloadPlugin: bind<[string], InstalledPlugin>("App.ReloadPlugin", (pluginID: string) => [pluginID]),
   /** RematchRemoteItem 更改 Emby / Jellyfin / Plex 服务端作品的 TMDB 匹配并触发强制刷新（需管理员权限）。 */
   rematchRemoteItem: bind<[string, string, string, number, string, number], void>("App.RematchRemoteItem", (sourceID: string, itemID: string, mediaType: string, tmdbID: number, title: string, year: number) => [sourceID, itemID, mediaType, tmdbID, title, year]),
+  /** ResolveMediaByExternalID 按 TMDB ID 或 Bangumi ID 在所有可见播放源（本地库 + Emby/Jellyfin）中定位作品。 */
+  resolveMediaByExternalID: bind<[number, number, string], MediaItem | null>("App.ResolveMediaByExternalID", (tmdbID: number, bangumiID: number, mediaType: string) => [tmdbID, bangumiID, mediaType]),
   /** RestoreWebDAVSnapshot 从指定的远端历史快照恢复数据到本地。 */
   restoreWebDAVSnapshot: bind<[string], WebDAVSyncResult>("App.RestoreWebDAVSnapshot", (snapshotName: string) => [snapshotName]),
   /** ResumeAllDownloads 恢复全部已暂停或失败的下载任务。 */

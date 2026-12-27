@@ -27,9 +27,17 @@ import RemoteDirBrowserModal from './RemoteDirBrowserModal.vue'
 import SourceTypeIcon from '../common/SourceTypeIcon.vue'
 import PluginConfigModal from '../plugins/PluginConfigModal.vue'
 
+export interface SourcePrefill {
+  type?: string
+  name?: string
+  url?: string
+  username?: string
+}
+
 const props = defineProps<{
   show: boolean
   editingSource: MediaSource | null
+  prefill?: SourcePrefill | null
   defaultSortOrder: number
 }>()
 
@@ -403,13 +411,23 @@ watch(
       showAdvanced.value = Boolean(src.proxyUrl || src.skipTlsVerify)
     } else {
       form.value = emptyForm()
-      activeTypeGroup.value = 'server'
+      if (props.prefill) {
+        if (props.prefill.type) form.value.type = props.prefill.type
+        if (props.prefill.name) form.value.name = props.prefill.name
+        if (props.prefill.url) form.value.url = props.prefill.url
+        if (props.prefill.username) form.value.username = props.prefill.username
+      }
+      activeTypeGroup.value = getTypeMeta(form.value.type).group
       authMode.value = 'password'
       initProxyModeFromForm('')
       showAdvanced.value = false
     }
     void refreshGlobalProxyInfo()
-    void refreshPluginSources()
+    void refreshPluginSources().then(() => {
+      if (!props.editingSource && props.prefill?.type) {
+        activeTypeGroup.value = getTypeMeta(form.value.type).group
+      }
+    })
     void refreshScraperProviders()
   },
 )

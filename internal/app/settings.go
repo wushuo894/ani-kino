@@ -619,8 +619,15 @@ func (a *App) GetStreamBaseURL() string {
 // ---- anikino:// 自定义 URL Scheme 唤起与直链播放 ----
 
 // ParseDeepLink 解析 anikino:// 协议链接：
-//   - anikino://play?url=<视频直链或本地路径>&title=<标题>&sub=<外挂字幕>&pos=<起始秒数>
-//   - anikino://open?source=<sourceId或anirss>&item=<itemId>&episode=<集数>&autoplay=1
+//   - anikino://play?url=<视频直链或本地路径>&title=<标题>&sub=<外挂字幕>&pos=<起始秒数>&preset=<画质预设>
+//   - anikino://open?source=<sourceId或anirss>&item=<itemId>&season=<季>&episode=<集>&pos=<秒>&autoplay=1
+//   - anikino://open?tmdbId=<id>&type=<movie|series>&season=<季>&episode=<集>&pos=<秒>
+//   - anikino://open?bangumiId=<id>&season=<季>&episode=<集>&pos=<秒>
+//   - anikino://search?q=<关键词>
+//   - anikino://go/<home|library|favorites|history|sources|settings|plugins|downloads>
+//   - anikino://plugin/install?id=<插件ID> 或 ?url=<https://...akpkg>
+//   - anikino://source/add?type=<源类型>&name=<名称>&url=<地址>&username=<用户名>（忽略凭据参数）
+//   - anikino://control/<toggle|play|pause|next|prev|seek|mute|volume|stop>
 func ParseDeepLink(rawURL string) (*model.DeepLinkAction, error) {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil {
@@ -630,40 +637,170 @@ func ParseDeepLink(rawURL string) (*model.DeepLinkAction, error) {
 		return nil, fmt.Errorf("不支持的协议：%s", u.Scheme)
 	}
 	host := strings.ToLower(strings.TrimSpace(u.Host))
-	if host == "" {
-		host = strings.ToLower(strings.Trim(u.Path, "/"))
+	subPath := strings.ToLower(strings.Trim(u.Path, "/"))
+	if host == "" && subPath != "" {
+		parts := strings.SplitN(subPath, "/", 2)
+		host = parts[0]
+		if len(parts) > 1 {
+			subPath = parts[1]
+		} else {
+			subPath = ""
+		}
 	}
+
 	q := u.Query()
+	firstNonEmpty := func(keys ...string) string {
+		for _, k := range keys {
+			if v := strings.TrimSpace(q.Get(k)); v != "" {
+				return v
+			}
+		}
+		return ""
+	}
+
 	act := &model.DeepLinkAction{
 		RawURL: rawURL,
 		Action: host,
 		URL:    strings.TrimSpace(q.Get("url")),
 		Title:  strings.TrimSpace(q.Get("title")),
 		SubURL: strings.TrimSpace(q.Get("sub")),
+		Preset: strings.TrimSpace(q.Get("preset")),
 		Source: strings.TrimSpace(q.Get("source")),
 		ItemID: strings.TrimSpace(q.Get("item")),
 	}
-	if posStr := strings.TrimSpace(q.Get("pos")); posStr != "" {
-		if v, err := strconv.ParseFloat(posStr, 64); err == nil && v > 0 {
+	if posStr := firstNonEmpty("pos", "t", "time"); posStr != "" {
+		if v, pErr := strconv.ParseFloat(posStr, 64); pErr == nil && v > 0 {
 			act.StartSec = v
 		}
 	}
-	if epStr := strings.TrimSpace(q.Get("episode")); epStr != "" {
-		if v, err := strconv.ParseFloat(epStr, 64); err == nil && v > 0 {
+	if sStr := firstNonEmpty("season", "s"); sStr != "" {
+		if v, pErr := strconv.Atoi(sStr); pErr == nil && v >= 0 {
+			act.Season = v
+		}
+	}
+	if epStr := firstNonEmpty("episode", "ep", "e"); epStr != "" {
+		if v, pErr := strconv.ParseFloat(epStr, 64); pErr == nil && v > 0 {
 			act.Episode = v
+		}
+	}
+	if tmdbStr := firstNonEmpty("tmdbId", "tmdbid", "tmdb"); tmdbStr != "" {
+		if v, pErr := strconv.Atoi(tmdbStr); pErr == nil && v > 0 {
+			act.TMDBID = v
+		}
+	}
+	if bgmStr := firstNonEmpty("bangumiId", "bangumiid", "bgmId", "bgmid", "bgm"); bgmStr != "" {
+		if v, pErr := strconv.Atoi(bgmStr); pErr == nil && v > 0 {
+			act.BangumiID = v
+		}
+	}
+	if mt := strings.ToLower(firstNonEmpty("type", "mediaType", "mediatype")); mt != "" {
+		switch mt {
+		case "movie", "film":
+			act.MediaType = model.MediaMovie
+		case "series", "tv", "show", "anime":
+			act.MediaType = model.MediaSeries
 		}
 	}
 	auto := strings.ToLower(strings.TrimSpace(q.Get("autoplay")))
 	act.Autoplay = auto == "1" || auto == "true" || auto == "yes"
 
-	switch act.Action {
+	switch host {
 	case "play":
 		if act.URL == "" {
 			return nil, errors.New("anikino://play 缺少 url 参数")
 		}
 	case "open":
-		if act.ItemID == "" && act.Source == "" {
-			return nil, errors.New("anikino://open 缺少 source 或 item 参数")
+		if act.ItemID == "" && act.Source == "" && act.TMDBID == 0 && act.BangumiID == 0 {
+			return nil, errors.New("anikino://open 缺少 source、item、tmdbId 或 bangumiId 参数")
+		}
+	case "search":
+		act.Action = "search"
+		act.Query = firstNonEmpty("q", "query", "keyword")
+		if act.Query == "" && subPath != "" {
+			if unesc, uErr := url.PathUnescape(subPath); uErr == nil {
+				act.Query = strings.TrimSpace(unesc)
+			}
+		}
+		if act.Query == "" {
+			return nil, errors.New("anikino://search 缺少 q 参数")
+		}
+	case "go", "nav", "tab":
+		act.Action = "go"
+		target := subPath
+		if target == "" {
+			target = strings.ToLower(firstNonEmpty("target", "tab", "page"))
+		}
+		if idx := strings.IndexByte(target, '/'); idx >= 0 {
+			target = target[:idx]
+		}
+		switch target {
+		case "home", "library", "favorites", "history", "sources", "settings", "plugins", "downloads":
+			act.Target = target
+		default:
+			return nil, fmt.Errorf("不支持的页面直达目标：%s", target)
+		}
+	case "plugin", "install-plugin":
+		if host == "plugin" && subPath != "" && subPath != "install" {
+			return nil, fmt.Errorf("不支持的插件操作：%s", subPath)
+		}
+		act.Action = "plugin_install"
+		act.PluginID = firstNonEmpty("id", "pluginId", "plugin")
+		act.PluginURL = firstNonEmpty("url", "link", "package")
+		act.URL = "" // 清空直链播放字段避免歧义
+		if act.PluginID == "" && act.PluginURL == "" {
+			return nil, errors.New("anikino://plugin/install 缺少 id 或 url 参数")
+		}
+		if act.PluginURL != "" {
+			pu, pErr := url.Parse(act.PluginURL)
+			if pErr != nil || (pu.Scheme != "https" && pu.Scheme != "http") || pu.Host == "" {
+				return nil, errors.New("插件下载链接仅支持有效的 http/https 地址")
+			}
+		}
+	case "source", "add-source":
+		if host == "source" && subPath != "" && subPath != "add" {
+			return nil, fmt.Errorf("不支持的播放源操作：%s", subPath)
+		}
+		act.Action = "source_add"
+		act.SourceType = strings.TrimSpace(firstNonEmpty("type", "sourceType"))
+		act.SourceName = strings.TrimSpace(firstNonEmpty("name", "title"))
+		act.SourceURL = strings.TrimSpace(firstNonEmpty("url", "server", "host"))
+		act.Username = strings.TrimSpace(firstNonEmpty("username", "user"))
+		act.URL = "" // 避免误入直链播放
+		if act.SourceType == "" && act.SourceURL == "" && act.SourceName == "" {
+			return nil, errors.New("anikino://source/add 至少需要 type、name 或 url 参数")
+		}
+	case "control", "player":
+		act.Action = "control"
+		cmd := subPath
+		if cmd == "" {
+			cmd = strings.ToLower(firstNonEmpty("cmd", "command", "action"))
+		}
+		if idx := strings.IndexByte(cmd, '/'); idx >= 0 {
+			cmd = cmd[:idx]
+		}
+		switch cmd {
+		case "toggle", "play", "pause", "next", "prev", "seek", "mute", "volume", "stop":
+			act.Command = cmd
+		default:
+			return nil, fmt.Errorf("不支持的播放控制指令：%s", cmd)
+		}
+		if valStr := firstNonEmpty("value", "v", "pos"); valStr != "" {
+			if v, pErr := strconv.ParseFloat(valStr, 64); pErr == nil {
+				act.Value = v
+				act.HasValue = true
+			}
+		}
+		if deltaStr := firstNonEmpty("delta", "offset", "by"); deltaStr != "" {
+			if v, pErr := strconv.ParseFloat(deltaStr, 64); pErr == nil {
+				act.Delta = v
+				act.HasDelta = true
+			}
+		}
+		if cmd == "seek" && !act.HasValue && !act.HasDelta {
+			return nil, errors.New("anikino://control/seek 缺少 pos 或 delta 参数")
+		}
+		if cmd == "volume" && !act.HasValue && !act.HasDelta {
+			return nil, errors.New("anikino://control/volume 缺少 value 或 delta 参数")
 		}
 	default:
 		// 若省略 host 但携带了 url 参数，按 play 处理

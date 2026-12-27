@@ -39,6 +39,7 @@ var (
 type tvshowNFO struct {
 	TMDBID        string `xml:"tmdbid"`
 	TMDBEGID      string `xml:"tmdbegid"`
+	BangumiID     string `xml:"bangumiid"`
 	Title         string `xml:"title"`
 	OriginalTitle string `xml:"originaltitle"`
 	Plot          string `xml:"plot"`
@@ -312,6 +313,7 @@ func parseSeriesDir(ctx context.Context, sourceID, dirPath, nfoPath string) (*mo
 		Title:          title,
 		OriginalTitle:  strings.TrimSpace(meta.OriginalTitle),
 		TMDBID:         parseInt(meta.TMDBID),
+		BangumiID:      parseInt(meta.BangumiID),
 		EpisodeGroupID: strings.TrimSpace(meta.TMDBEGID),
 		Plot:           strings.TrimSpace(meta.Plot),
 		Rating:        parseRating(meta),
@@ -465,6 +467,7 @@ func parseMovieDir(ctx context.Context, sourceID, dirPath string) (*model.MediaI
 		Title:          title,
 		OriginalTitle:  strings.TrimSpace(meta.OriginalTitle),
 		TMDBID:         parseInt(meta.TMDBID),
+		BangumiID:      parseInt(meta.BangumiID),
 		EpisodeGroupID: strings.TrimSpace(meta.TMDBEGID),
 		Plot:           strings.TrimSpace(meta.Plot),
 		Rating:        parseRating(meta),

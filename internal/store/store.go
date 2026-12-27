@@ -157,6 +157,7 @@ func (s *Store) migrate() error {
 			last_scraped_at INTEGER DEFAULT 0,
 			backdrop_paths_json TEXT DEFAULT '[]',
 			episode_group_id TEXT DEFAULT '',
+			bangumi_id INTEGER DEFAULT 0,
 			FOREIGN KEY (source_id) REFERENCES media_sources(id) ON DELETE CASCADE
 		);`,
 		`CREATE INDEX IF NOT EXISTS idx_local_items_source ON local_items(source_id);`,
@@ -241,6 +242,10 @@ func (s *Store) migrate() error {
 			return fmt.Errorf("数据库初始化失败：%w", err)
 		}
 	}
+	// 增量补齐老数据库缺失的扩展列（忽略列已存在错误）
+	_, _ = s.db.Exec(`ALTER TABLE local_items ADD COLUMN bangumi_id INTEGER DEFAULT 0;`)
+	_, _ = s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_local_items_tmdb ON local_items(tmdb_id);`)
+	_, _ = s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_local_items_bangumi ON local_items(bangumi_id);`)
 	return nil
 }
 
@@ -583,7 +588,7 @@ func (s *Store) ReplaceLocalLibrary(sourceID string, items []model.MediaItem, ep
 				_, _ = tx.ExecContext(ctx, `UPDATE local_items SET backdrop_paths_json = ? WHERE id = ?`, string(bpBytes), item.ID)
 			}
 		}
-		_, _ = tx.ExecContext(ctx, `UPDATE local_items SET episode_group_id = ? WHERE id = ?`, strings.TrimSpace(item.EpisodeGroupID), item.ID)
+		_, _ = tx.ExecContext(ctx, `UPDATE local_items SET episode_group_id = ?, bangumi_id = ? WHERE id = ?`, strings.TrimSpace(item.EpisodeGroupID), item.BangumiID, item.ID)
 		for _, ep := range episodes[item.ID] {
 			subBytes, _ := json.Marshal(ep.Subtitles)
 			if err := qtx.InsertLocalEpisode(ctx, dbgen.InsertLocalEpisodeParams{
@@ -691,10 +696,10 @@ func upsertLocalItemInTx(ctx context.Context, tx *sql.Tx, qtx *dbgen.Queries, so
 	egID := strings.TrimSpace(item.EpisodeGroupID)
 	if len(item.BackdropPaths) > 0 {
 		if bpBytes, mErr := json.Marshal(item.BackdropPaths); mErr == nil {
-			_, _ = tx.ExecContext(ctx, `UPDATE local_items SET backdrop_paths_json = ?, episode_group_id = ? WHERE id = ?`, string(bpBytes), egID, item.ID)
+			_, _ = tx.ExecContext(ctx, `UPDATE local_items SET backdrop_paths_json = ?, episode_group_id = ?, bangumi_id = ? WHERE id = ?`, string(bpBytes), egID, item.BangumiID, item.ID)
 		}
-	} else if egID != "" {
-		_, _ = tx.ExecContext(ctx, `UPDATE local_items SET episode_group_id = ? WHERE id = ?`, egID, item.ID)
+	} else {
+		_, _ = tx.ExecContext(ctx, `UPDATE local_items SET episode_group_id = ?, bangumi_id = ? WHERE id = ?`, egID, item.BangumiID, item.ID)
 	}
 	if len(eps) > 0 {
 		if err := qtx.DeleteLocalEpisodesByItem(ctx, item.ID); err != nil {
@@ -906,7 +911,7 @@ func (s *Store) ListLocalItems(sourceID string) ([]model.MediaItem, error) {
 	return items, nil
 }
 
-// hydrateLocalExtraFields 批量回填扩展列（剧集组 ID 等），保持与 sqlc 生成查询解耦。
+// hydrateLocalExtraFields 批量回填扩展列（剧集组 ID、Bangumi ID 等），保持与 sqlc 生成查询解耦。
 func (s *Store) hydrateLocalExtraFields(ctx context.Context, sourceID string, items []model.MediaItem) {
 	if len(items) == 0 {
 		return
@@ -916,29 +921,73 @@ func (s *Store) hydrateLocalExtraFields(ctx context.Context, sourceID string, it
 		err  error
 	)
 	if sourceID != "" {
-		rows, err = s.readDB.QueryContext(ctx, `SELECT id, COALESCE(episode_group_id, '') FROM local_items WHERE source_id = ? AND episode_group_id != ''`, sourceID)
+		rows, err = s.readDB.QueryContext(ctx, `SELECT id, COALESCE(episode_group_id, ''), COALESCE(bangumi_id, 0) FROM local_items WHERE source_id = ? AND (episode_group_id != '' OR bangumi_id > 0)`, sourceID)
 	} else {
-		rows, err = s.readDB.QueryContext(ctx, `SELECT id, COALESCE(episode_group_id, '') FROM local_items WHERE episode_group_id != ''`)
+		rows, err = s.readDB.QueryContext(ctx, `SELECT id, COALESCE(episode_group_id, ''), COALESCE(bangumi_id, 0) FROM local_items WHERE episode_group_id != '' OR bangumi_id > 0`)
 	}
 	if err != nil {
 		return
 	}
 	defer rows.Close()
-	egMap := make(map[string]string)
+	type extraRow struct {
+		egID  string
+		bgmID int
+	}
+	extraMap := make(map[string]extraRow)
 	for rows.Next() {
 		var id, egID string
-		if rows.Scan(&id, &egID) == nil && egID != "" {
-			egMap[id] = egID
+		var bgmID int
+		if rows.Scan(&id, &egID, &bgmID) == nil && (egID != "" || bgmID > 0) {
+			extraMap[id] = extraRow{egID: egID, bgmID: bgmID}
 		}
 	}
-	if len(egMap) == 0 {
+	if len(extraMap) == 0 {
 		return
 	}
 	for i := range items {
-		if eg, ok := egMap[items[i].ID]; ok {
-			items[i].EpisodeGroupID = eg
+		if ex, ok := extraMap[items[i].ID]; ok {
+			if ex.egID != "" {
+				items[i].EpisodeGroupID = ex.egID
+			}
+			if ex.bgmID > 0 {
+				items[i].BangumiID = ex.bgmID
+			}
 		}
 	}
+}
+
+// FindLocalItemByExternalID 按 TMDB ID 或 Bangumi ID 查找本地库作品（优先匹配指定 mediaType）。
+func (s *Store) FindLocalItemByExternalID(tmdbID, bangumiID int, mediaType string) (*model.MediaItem, error) {
+	if tmdbID <= 0 && bangumiID <= 0 {
+		return nil, sql.ErrNoRows
+	}
+	ctx := context.Background()
+	mt := strings.ToLower(strings.TrimSpace(mediaType))
+	var itemID string
+	var err error
+	if tmdbID > 0 {
+		if mt == model.MediaMovie || mt == model.MediaSeries {
+			err = s.readDB.QueryRowContext(ctx, `SELECT id FROM local_items WHERE tmdb_id = ? AND media_type = ? ORDER BY updated_at DESC LIMIT 1`, tmdbID, mt).Scan(&itemID)
+		}
+		if itemID == "" {
+			err = s.readDB.QueryRowContext(ctx, `SELECT id FROM local_items WHERE tmdb_id = ? ORDER BY updated_at DESC LIMIT 1`, tmdbID).Scan(&itemID)
+		}
+	}
+	if itemID == "" && bangumiID > 0 {
+		if mt == model.MediaMovie || mt == model.MediaSeries {
+			err = s.readDB.QueryRowContext(ctx, `SELECT id FROM local_items WHERE bangumi_id = ? AND media_type = ? ORDER BY updated_at DESC LIMIT 1`, bangumiID, mt).Scan(&itemID)
+		}
+		if itemID == "" {
+			err = s.readDB.QueryRowContext(ctx, `SELECT id FROM local_items WHERE bangumi_id = ? ORDER BY updated_at DESC LIMIT 1`, bangumiID).Scan(&itemID)
+		}
+	}
+	if itemID == "" {
+		if err == nil {
+			err = sql.ErrNoRows
+		}
+		return nil, err
+	}
+	return s.GetLocalItem(itemID)
 }
 
 // GetLocalItem 获取单个本地媒体主记录。
@@ -955,11 +1004,15 @@ func (s *Store) GetLocalItem(itemID string) (*model.MediaItem, error) {
 		r.Fingerprint, r.LastScrapedAt, r.EpCount, r.Fav, r.Played,
 	)
 	var bpRaw, egID string
-	if scanErr := s.readDB.QueryRowContext(context.Background(), `SELECT COALESCE(backdrop_paths_json, '[]'), COALESCE(episode_group_id, '') FROM local_items WHERE id = ?`, itemID).Scan(&bpRaw, &egID); scanErr == nil {
+	var bgmID int
+	if scanErr := s.readDB.QueryRowContext(context.Background(), `SELECT COALESCE(backdrop_paths_json, '[]'), COALESCE(episode_group_id, ''), COALESCE(bangumi_id, 0) FROM local_items WHERE id = ?`, itemID).Scan(&bpRaw, &egID, &bgmID); scanErr == nil {
 		if bpRaw != "" {
 			_ = json.Unmarshal([]byte(bpRaw), &item.BackdropPaths)
 		}
 		item.EpisodeGroupID = strings.TrimSpace(egID)
+		if bgmID > 0 {
+			item.BangumiID = bgmID
+		}
 	}
 	return &item, nil
 }

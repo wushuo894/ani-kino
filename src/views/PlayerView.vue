@@ -23,6 +23,7 @@ import {
   PlaySkipForwardOutline,
   RepeatOutline,
   SearchOutline,
+  ShareSocialOutline,
   SparklesOutline,
   SpeedometerOutline,
   SwapVerticalOutline,
@@ -45,6 +46,7 @@ import DanmakuHeatmap from '../components/player/DanmakuHeatmap.vue'
 import PlayerEpisodeDrawer from '../components/player/PlayerEpisodeDrawer.vue'
 import PlayerStatsOverlay from '../components/player/PlayerStatsOverlay.vue'
 import WinControlsCapsule from '../components/layout/WinControlsCapsule.vue'
+import ShareLinkModal from '../components/common/ShareLinkModal.vue'
 
 const props = defineProps<{
   immersiveWindow: boolean
@@ -554,6 +556,18 @@ function showToast(msg: string, ms = 1800) {
   stopToastHide()
   toastDelayMs.value = ms
   startToastHide()
+}
+
+const showShareModal = ref(false)
+const shareSnapshotPos = ref(0)
+
+function handleShareCurrentTimestamp() {
+  if (props.sourceId === 'direct') {
+    showToast('外部直链暂不支持作品时间点分享')
+    return
+  }
+  shareSnapshotPos.value = Math.floor(displayPositionSec.value || state.value.positionSec || 0)
+  showShareModal.value = true
 }
 
 const { start: startHideUI, stop: stopHideUI } = useTimeoutFn(
@@ -1709,6 +1723,15 @@ onBeforeUnmount(() => {
           </svg>
         </button>
         <button
+          v-if="sourceId !== 'direct'"
+          type="button"
+          class="top-icon-btn hide-compact"
+          title="分享作品或当前时间点"
+          @click="handleShareCurrentTimestamp"
+        >
+          <NIcon :size="16"><ShareSocialOutline /></NIcon>
+        </button>
+        <button
           type="button"
           class="top-icon-btn hide-compact"
           :class="{ active: showStats }"
@@ -2518,6 +2541,18 @@ onBeforeUnmount(() => {
       :context="subtitleContext"
       :tmdb-id="media?.tmdbId"
       @loaded="handleOnlineSubLoaded"
+    />
+
+    <ShareLinkModal
+      v-model:show="showShareModal"
+      :item="media"
+      :source-id="sourceId"
+      :item-id="itemId"
+      :title="mediaTitle"
+      :season="(currentEpisodeMeta ?? currentEpisode)?.season"
+      :episode="(currentEpisodeMeta ?? currentEpisode)?.episode"
+      :episode-title="(currentEpisodeMeta ?? currentEpisode)?.episodeTitle"
+      :pos="shareSnapshotPos"
     />
 
     <PlayerEpisodeDrawer

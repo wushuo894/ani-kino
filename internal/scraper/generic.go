@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -156,6 +157,11 @@ func ApplyScrapedMetadata(ctx context.Context, opts ApplyOptions, task ScrapeTas
 		}
 		if detail.TMDBID > 0 {
 			item.TMDBID = detail.TMDBID
+		}
+		if opts.ProviderID == "ani-kino-plugin-bangumi" || strings.Contains(strings.ToLower(opts.ProviderID), "bangumi") {
+			if bgmID := parsePositiveInt(detail.ExternalID); bgmID > 0 {
+				item.BangumiID = bgmID
+			}
 		}
 		if len(detail.Actors) > 0 {
 			actors := make([]model.Actor, 0, len(detail.Actors))
@@ -477,4 +483,12 @@ func downloadGenericImage(ctx context.Context, client *http.Client, rawURL strin
 		return false
 	}
 	return true
+}
+
+func parsePositiveInt(raw string) int {
+	n, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil || n <= 0 {
+		return 0
+	}
+	return n
 }

@@ -1512,4 +1512,61 @@ func (a *App) remapStreamURL(raw string) string {
 	return a.stream.FileURL(localTMDBPath)
 }
 
+// ResolveMediaByExternalID 按 TMDB ID 或 Bangumi ID 在所有可见播放源（本地库 + Emby/Jellyfin）中定位作品。
+func (a *App) ResolveMediaByExternalID(tmdbID, bangumiID int, mediaType string) (*model.MediaItem, error) {
+	if tmdbID <= 0 && bangumiID <= 0 {
+		return nil, errors.New("缺少 tmdbId 或 bangumiId")
+	}
+
+	// 1. 优先查本地索引库（本地目录 / WebDAV / SMB / NFS / OpenList）
+	if item, err := a.store.FindLocalItemByExternalID(tmdbID, bangumiID, mediaType); err == nil && item != nil {
+		if src, sErr := a.store.GetSource(item.SourceID); sErr == nil && a.isSourceVisible(*src) {
+			a.hydrateItemURLs(item)
+			return item, nil
+		}
+	}
+
+	// 2. 并发查询所有可见的 Emby / Jellyfin 播放源（利用原生 AnyProviderIdEquals 参数）
+	sources, err := a.store.ListSources()
+	if err != nil {
+		return nil, err
+	}
+	var embySources []model.MediaSource
+	for _, s := range sources {
+		if !a.isSourceVisible(s) {
+			continue
+		}
+		if s.Type == model.SourceEmby || s.Type == model.SourceJellyfin {
+			embySources = append(embySources, s)
+		}
+	}
+	if len(embySources) > 0 && a.emby != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		resCh := make(chan *model.MediaItem, len(embySources))
+		var wg sync.WaitGroup
+		for _, src := range embySources {
+			wg.Add(1)
+			go func(s model.MediaSource) {
+				defer wg.Done()
+				if found, fErr := a.emby.FindByExternalID(ctx, s, tmdbID, bangumiID, mediaType); fErr == nil && found != nil {
+					select {
+					case resCh <- found:
+					default:
+					}
+				}
+			}(src)
+		}
+		go func() {
+			wg.Wait()
+			close(resCh)
+		}()
+		if found, ok := <-resCh; ok && found != nil {
+			return found, nil
+		}
+	}
+
+	return nil, errors.New("当前媒体库中未找到匹配的作品")
+}
+
 // ---- 播放内核与画质控制 ----

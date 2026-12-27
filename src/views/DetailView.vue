@@ -28,6 +28,7 @@ import {
   PlayOutline,
   RefreshOutline,
   SearchOutline,
+  ShareSocialOutline,
   Star,
   SyncOutline,
   TrashOutline,
@@ -37,6 +38,7 @@ import ContextMenu, { type ContextMenuItem } from '../components/common/ContextM
 import DeleteMetadataModal from '../components/common/DeleteMetadataModal.vue'
 import EpisodeGroupModal from '../components/detail/EpisodeGroupModal.vue'
 import HorizontalShelf from '../components/common/HorizontalShelf.vue'
+import ShareLinkModal from '../components/common/ShareLinkModal.vue'
 import TmdbRematchModal from '../components/detail/TmdbRematchModal.vue'
 import { App, type DownloadTask, type EpisodeItem, type MediaItem, type PlayDetail, type PlayerPreset, type RelatedMedia } from '../mygo'
 import { applyMonetFromUrl } from '../composables/useMonetColor'
@@ -1002,6 +1004,7 @@ const epMenuItems = computed<ContextMenuItem[]>(() => {
   }
   items.push(
     { key: 'd2', type: 'divider' },
+    { key: 'share-ep', label: '分享此集', icon: ShareSocialOutline },
     { key: 'copy-title', label: '复制集标题', icon: CopyOutline },
     ...(ep.filePath ? [{ key: 'copy-path', label: '复制文件路径', icon: DocumentTextOutline }] : []),
   )
@@ -1041,6 +1044,7 @@ function handleEpisodeMenuSelect(key: string) {
   }
   else if (key === 'remote-refresh-ep') void handleRemoteScrape(ep.id, 'episode', false)
   else if (key === 'remote-force-ep') void handleRemoteScrape(ep.id, 'episode', true)
+  else if (key === 'share-ep') void handleShareEpisode(ep)
   else if (key === 'copy-title') handleCopy(ep.episodeTitle, '集标题')
   else if (key === 'copy-path') handleCopy(ep.filePath, '文件路径')
 }
@@ -1053,6 +1057,21 @@ async function handleCopy(text: string, label: string) {
   } else {
     message.error(`复制${label}失败`)
   }
+}
+
+const shareModalShow = ref(false)
+const shareTargetEpisode = ref<EpisodeItem | null>(null)
+
+function handleShareItem() {
+  if (!item.value) return
+  shareTargetEpisode.value = null
+  shareModalShow.value = true
+}
+
+function handleShareEpisode(ep: EpisodeItem) {
+  if (!item.value) return
+  shareTargetEpisode.value = ep
+  shareModalShow.value = true
 }
 
 async function openExternal(playerUrl: string) {
@@ -1183,6 +1202,15 @@ async function openExternal(playerUrl: string) {
                 @click="openBatchDownloadModal"
               >
                 <NIcon :size="18"><CloudDownloadOutline /></NIcon>
+              </button>
+
+              <button
+                type="button"
+                class="tool-circle"
+                title="分享作品"
+                @click="handleShareItem"
+              >
+                <NIcon :size="18"><ShareSocialOutline /></NIcon>
               </button>
 
               <button
@@ -2013,6 +2041,17 @@ async function openExternal(playerUrl: string) {
         :subtitle="epMenuSubtitle"
         :items="epMenuItems"
         @select="handleEpisodeMenuSelect"
+      />
+
+      <!-- 作品与单集分享弹窗 -->
+      <ShareLinkModal
+        v-model:show="shareModalShow"
+        :item="item"
+        :source-id="sourceId"
+        :item-id="itemId"
+        :season="shareTargetEpisode?.season"
+        :episode="shareTargetEpisode?.episode"
+        :episode-title="shareTargetEpisode?.episodeTitle"
       />
 
       <!-- 剧集批量下载弹窗（与封面右键共享同一组件） -->

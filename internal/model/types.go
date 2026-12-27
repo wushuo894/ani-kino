@@ -115,6 +115,7 @@ type MediaItem struct {
 	OfficialRating     string   `json:"officialRating,omitempty"`
 	Director           string   `json:"director,omitempty"`
 	TMDBID             int      `json:"tmdbId,omitempty"`
+	BangumiID          int      `json:"bangumiId,omitempty"`
 	EpisodeGroupID     string   `json:"episodeGroupId,omitempty"` // TMDB 剧集组 ID（对应 tvshow.nfo 的 <tmdbegid>）
 	ScrapeStatus       string   `json:"scrapeStatus,omitempty"`   // nfo | scraped | manual | not_found
 	MetadataLocked     bool     `json:"metadataLocked,omitempty"` // 手动修正后加锁，跳过自动刮削覆盖
@@ -884,16 +885,46 @@ type PlayerPlaybackState struct {
 
 // DeepLinkAction 描述一次 anikino:// 自定义协议唤起动作。
 type DeepLinkAction struct {
-	RawURL   string  `json:"rawUrl"`
-	Action   string  `json:"action"`   // "play" | "open"
-	URL      string  `json:"url"`      // 直接播放的视频流或本地文件路径
-	Title    string  `json:"title"`    // 可选播放标题
-	SubURL   string  `json:"subUrl"`   // 可选外挂字幕地址
-	StartSec float64 `json:"startSec"` // 可选起播秒数
-	Source   string  `json:"source"`   // 播放源 ID 或类型（如 "anirss"）
-	ItemID   string  `json:"itemId"`   // 作品 / 订阅 ID
-	Episode  float64 `json:"episode"`  // 可选目标集数
-	Autoplay bool    `json:"autoplay"` // 是否自动起播
+	RawURL string `json:"rawUrl"`
+	Action string `json:"action"` // "play" | "open" | "search" | "go" | "plugin_install" | "source_add" | "control"
+
+	// play 直链播放参数
+	URL      string  `json:"url,omitempty"`      // 直接播放的视频流或本地文件路径
+	Title    string  `json:"title,omitempty"`    // 可选播放标题
+	SubURL   string  `json:"subUrl,omitempty"`   // 可选外挂字幕地址
+	StartSec float64 `json:"startSec,omitempty"` // 可选起播秒数（play 与 open 时间点分享共用）
+	Preset   string  `json:"preset,omitempty"`   // 可选画质预设 ID
+
+	// open 作品定位参数（支持 source+item 或 tmdbId / bangumiId）
+	Source    string  `json:"source,omitempty"`    // 播放源 ID 或类型（如 "anirss"）
+	ItemID    string  `json:"itemId,omitempty"`    // 作品 / 订阅 ID
+	TMDBID    int     `json:"tmdbId,omitempty"`    // TMDB 作品 ID
+	BangumiID int     `json:"bangumiId,omitempty"` // Bangumi 条目 ID
+	MediaType string  `json:"mediaType,omitempty"` // "movie" | "series"
+	Season    int     `json:"season,omitempty"`    // 可选季号
+	Episode   float64 `json:"episode,omitempty"`   // 可选目标集数
+	Autoplay  bool    `json:"autoplay,omitempty"`  // 是否自动起播
+
+	// search / go 导航参数
+	Query  string `json:"query,omitempty"`  // 搜索关键词
+	Target string `json:"target,omitempty"` // 页面直达目标（home | library | favorites | history | sources | settings | plugins | downloads）
+
+	// plugin_install 插件安装参数（前端必须先弹确认框）
+	PluginID  string `json:"pluginId,omitempty"`  // 官方商店插件 ID
+	PluginURL string `json:"pluginUrl,omitempty"` // 外部 .akpkg 下载链接
+
+	// source_add 预填添加播放源参数（绝不接受密码/Token/APIKey，前端仅预填弹窗由用户确认）
+	SourceType string `json:"sourceType,omitempty"` // emby | jellyfin | plex | anirss | webdav | openlist | smb | nfs | local | 插件源 ID
+	SourceName string `json:"sourceName,omitempty"` // 播放源名称
+	SourceURL  string `json:"sourceUrl,omitempty"`  // 服务器地址
+	Username   string `json:"username,omitempty"`   // 可选用户名
+
+	// control 播放遥控参数
+	Command  string  `json:"command,omitempty"`  // toggle | play | pause | next | prev | seek | mute | volume | stop
+	Value    float64 `json:"value,omitempty"`    // 绝对值（如 volume=80 或 seek pos=120）
+	HasValue bool    `json:"hasValue,omitempty"` // 是否显式传入 value/pos
+	Delta    float64 `json:"delta,omitempty"`    // 相对增量（如 seek delta=15）
+	HasDelta bool    `json:"hasDelta,omitempty"` // 是否显式传入 delta
 }
 
 // URLSchemeStatus 描述 anikino:// 协议在当前系统的注册状态。

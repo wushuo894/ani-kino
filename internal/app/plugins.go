@@ -65,6 +65,25 @@ func (a *App) InstallPluginFromStore(pluginID string) (model.InstalledPlugin, er
 	return info, err
 }
 
+// InstallPluginFromURL 从外部 http/https 链接下载并安装 .akpkg 插件包（供 anikino://plugin/install?url=... 调用）。
+func (a *App) InstallPluginFromURL(rawURL string) (model.InstalledPlugin, error) {
+	if a.plugins == nil {
+		return model.InstalledPlugin{}, errors.New("插件管理器未初始化")
+	}
+	downloadProxy := ""
+	if cfg, err := a.store.GetSettings(); err == nil {
+		downloadProxy = netproxy.EffectiveDownloadProxy(cfg)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	info, err := a.plugins.InstallFromURL(ctx, rawURL, downloadProxy)
+	if err == nil {
+		a.invalidatePlayDetailCache("", "")
+		a.invalidateSourceAdminCache("")
+	}
+	return info, err
+}
+
 // InstallPluginPackage 打开系统文件选择框导入本地 .akpkg（或 .zip）插件包。
 func (a *App) InstallPluginPackage() (model.InstalledPlugin, error) {
 	if a.plugins == nil {
