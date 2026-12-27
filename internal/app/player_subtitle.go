@@ -321,7 +321,14 @@ func (a *App) PlayerDownloadAndLoadSubtitle(item model.OnlineSubtitleItem) (stri
 		}
 	}
 
-	outPath, err := subtitle.DownloadOnlineSubtitle(ctx, dlURL, headers, item.Format, a.paths.CacheDir, proxyURL)
+	a.dmMu.Lock()
+	dlHint := subtitle.OnlineDownloadHint{
+		Season:  a.curDmSeason,
+		Episode: a.curDmEpisode,
+	}
+	a.dmMu.Unlock()
+
+	outPath, err := subtitle.DownloadOnlineSubtitle(ctx, dlURL, headers, item.Format, a.paths.CacheDir, proxyURL, dlHint)
 	if err != nil {
 		return "", err
 	}

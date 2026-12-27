@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -194,6 +195,12 @@ func inferSubExtFromURL(rawURL string) string {
 	}
 }
 
+// OnlineDownloadHint 供在线字幕压缩包解压时按当前播放季/集精准挑选对应分集字幕。
+type OnlineDownloadHint struct {
+	Season  int
+	Episode float64
+}
+
 // DownloadOnlineSubtitle 下载在线字幕（自动识别并解压 .zip 压缩包中的最佳中文字幕），落盘到缓存目录供 libmpv 热挂载。
 func DownloadOnlineSubtitle(
 	ctx context.Context,
@@ -202,6 +209,7 @@ func DownloadOnlineSubtitle(
 	formatHint string,
 	cacheDir string,
 	proxyURL string,
+	hints ...OnlineDownloadHint,
 ) (string, error) {
 	rawURL := strings.TrimSpace(downloadURL)
 	if !strings.HasPrefix(rawURL, "http://") && !strings.HasPrefix(rawURL, "https://") {
@@ -254,9 +262,13 @@ func DownloadOnlineSubtitle(
 	}
 
 	// 检测是否为 ZIP 压缩包（PK\x03\x04）
+	var hint OnlineDownloadHint
+	if len(hints) > 0 {
+		hint = hints[0]
+	}
 	var ext string
 	if len(data) >= 4 && data[0] == 0x50 && data[1] == 0x4B && data[2] == 0x03 && data[3] == 0x04 {
-		extracted, extractedExt, zErr := extractBestSubtitleFromZIP(data)
+		extracted, extractedExt, zErr := extractBestSubtitleFromZIP(data, hint)
 		if zErr != nil {
 			return "", zErr
 		}
@@ -289,7 +301,84 @@ func DownloadOnlineSubtitle(
 	return outPath, nil
 }
 
-func extractBestSubtitleFromZIP(zipBytes []byte) ([]byte, string, error) {
+var (
+	reZipCleanTech = regexp.MustCompile(`(?i)\b\d+(?:p|i|bit|fps)\b|[xh][. ]?26[45]\b|(?:19|20)\d{2}\b`)
+	reZipSeasonEp  = regexp.MustCompile(`(?i)\bs(\d{1,2})\s*[._-]?\s*e(\d{1,4}(?:\.\d+)?)\b`)
+	reZipSeason    = regexp.MustCompile(`(?i)(?:\bs(\d{1,2})\b|\bseason\s*(\d{1,2})\b|第\s*(\d{1,2})\s*[季期])`)
+	reZipEpCN      = regexp.MustCompile(`第\s*(\d{1,4}(?:\.\d+)?)\s*[话話集]`)
+	reZipEpEN      = regexp.MustCompile(`(?i)(?:^|[^a-z])ep?[._\-\s]?(\d{1,4}(?:\.\d+)?)(?:v\d+)?(?:$|[^0-9])`)
+	reZipEpBare    = regexp.MustCompile(`(?:^|[\s._\-\[【(])(\d{1,3}(?:\.\d+)?)(?:v\d+)?(?:$|[\s._\-\]】)])`)
+)
+
+func hasSubtitleToken(low, token string) bool {
+	if token == "" || low == "" {
+		return false
+	}
+	start := 0
+	for {
+		idx := strings.Index(low[start:], token)
+		if idx < 0 {
+			return false
+		}
+		pos := start + idx
+		end := pos + len(token)
+		leftOK := pos == 0 || !isASCIILetter(low[pos-1])
+		rightOK := end == len(low) || !isASCIILetter(low[end])
+		if leftOK && rightOK {
+			return true
+		}
+		start = pos + 1
+	}
+}
+
+func isASCIILetter(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+func parseZipSubtitleSeasonEp(name string) (season int, hasSeason bool, episode float64, hasEpisode bool) {
+	base := strings.TrimSuffix(filepath.Base(name), filepath.Ext(name))
+	cleaned := reZipCleanTech.ReplaceAllString(base, " ")
+	if m := reZipSeasonEp.FindStringSubmatch(cleaned); len(m) == 3 {
+		if s, err := strconv.Atoi(m[1]); err == nil {
+			season, hasSeason = s, true
+		}
+		if e, err := strconv.ParseFloat(m[2], 64); err == nil {
+			episode, hasEpisode = e, true
+		}
+		return
+	}
+	if m := reZipSeason.FindStringSubmatch(cleaned); len(m) >= 4 {
+		for _, g := range m[1:] {
+			if g != "" {
+				if s, err := strconv.Atoi(g); err == nil {
+					season, hasSeason = s, true
+					break
+				}
+			}
+		}
+	}
+	if m := reZipEpCN.FindStringSubmatch(cleaned); len(m) == 2 {
+		if e, err := strconv.ParseFloat(m[1], 64); err == nil {
+			episode, hasEpisode = e, true
+			return
+		}
+	}
+	if m := reZipEpEN.FindStringSubmatch(cleaned); len(m) == 2 {
+		if e, err := strconv.ParseFloat(m[1], 64); err == nil {
+			episode, hasEpisode = e, true
+			return
+		}
+	}
+	noSeason := reZipSeason.ReplaceAllString(cleaned, " ")
+	if m := reZipEpBare.FindStringSubmatch(noSeason); len(m) == 2 {
+		if e, err := strconv.ParseFloat(m[1], 64); err == nil {
+			episode, hasEpisode = e, true
+		}
+	}
+	return
+}
+
+func extractBestSubtitleFromZIP(zipBytes []byte, hint OnlineDownloadHint) ([]byte, string, error) {
 	zr, err := zip.NewReader(bytes.NewReader(zipBytes), int64(len(zipBytes)))
 	if err != nil {
 		return nil, "", fmt.Errorf("解压字幕压缩包失败：%w", err)
@@ -314,11 +403,44 @@ func extractBestSubtitleFromZIP(zipBytes []byte) ([]byte, string, error) {
 			sc += 20
 		}
 		low := strings.ToLower(f.Name)
-		if strings.Contains(low, "简") || strings.Contains(low, "chs") || strings.Contains(low, "sc") || strings.Contains(low, "zh-hans") {
+		// 简体优先，并使用词边界校验 sc/tc/zh，避免 disc/screen/script 等英文单词误判
+		if strings.Contains(low, "简") ||
+			strings.Contains(low, "chs") ||
+			strings.Contains(low, "hans") ||
+			strings.Contains(low, "jpsc") ||
+			strings.Contains(low, "scjp") ||
+			hasSubtitleToken(low, "sc") {
 			sc += 40
-		} else if strings.Contains(low, "中") || strings.Contains(low, "zh") || strings.Contains(low, "chi") || strings.Contains(low, "双语") {
+		} else if strings.Contains(low, "繁") ||
+			strings.Contains(low, "cht") ||
+			strings.Contains(low, "hant") ||
+			strings.Contains(low, "中") ||
+			strings.Contains(low, "双语") ||
+			hasSubtitleToken(low, "tc") ||
+			hasSubtitleToken(low, "zh") ||
+			hasSubtitleToken(low, "chi") {
 			sc += 25
 		}
+
+		// 若为整季字幕压缩包，优先按当前播放季号与集号精准挑选对应分集
+		if hint.Episode > 0 {
+			candSeason, hasSeason, candEp, hasEp := parseZipSubtitleSeasonEp(f.Name)
+			if hasEp {
+				if candEp == hint.Episode {
+					sc += 200
+				} else {
+					sc -= 180
+				}
+			}
+			if hasSeason && hint.Season > 0 {
+				if candSeason == hint.Season {
+					sc += 40
+				} else {
+					sc -= 150
+				}
+			}
+		}
+
 		cands = append(cands, cand{file: f, ext: ext, score: sc})
 	}
 	if len(cands) == 0 {

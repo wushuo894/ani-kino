@@ -232,6 +232,8 @@ function createSubtitleRanking(query: string, ctx: SubtitleContext) {
     if (!conflict) {
       if (exact) level = 3
       else if (main || alias) level = precise ? 3 : identified || pinned ? 2 : 1
+      // 迅雷/字幕组常使用罗马音或英文名（如 Ao no Hako），未命中中文片名但集号精准命中且无冲突时仍视为高度匹配
+      else if (identified) level = 2
     }
     const secondary = isCommentary(name) && !queryCommentary
     if (secondary) level = Math.min(level, 1)
@@ -248,14 +250,31 @@ function createSubtitleRanking(query: string, ctx: SubtitleContext) {
       (b.item.publishedAt || 0) - (a.item.publishedAt || 0) || a.order - b.order
   }
 
+  // 同源、同标题、同格式且同大小（含未知大小 0）的重复上传项合并去重，优先保留信息更完整的一条。
+  function dedupKey(item: OnlineSubtitleItem) {
+    const normTitle = (item.title || '').trim().toLowerCase()
+    if (!normTitle) return subtitleKey(item)
+    return `${item.providerId}|${normTitle}|${(item.format || '').trim().toLowerCase()}|${item.fileSize || 0}`
+  }
+
+  function isBetterDuplicate(next: OnlineSubtitleItem, prev: OnlineSubtitleItem) {
+    if ((next.publishedAt || 0) !== (prev.publishedAt || 0)) {
+      return (next.publishedAt || 0) > (prev.publishedAt || 0)
+    }
+    if ((next.downloads || 0) !== (prev.downloads || 0)) {
+      return (next.downloads || 0) > (prev.downloads || 0)
+    }
+    return (next.score || 0) > (prev.score || 0)
+  }
+
   // 仅排序本批的变更项，再与已有序列表线性合并。
   function add(batch: OnlineSubtitleItem[]) {
     const changed = new Map<string, Entry>()
     const replaced = new Set<Entry>()
     for (const item of batch) {
-      const id = subtitleKey(item)
+      const id = dedupKey(item)
       const old = unique.get(id)
-      if (old && (old.item.publishedAt || 0) >= (item.publishedAt || 0)) continue
+      if (old && !isBetterDuplicate(item, old.item)) continue
       if (old) replaced.add(old)
       const entry = scoreItem(item, old?.order ?? unique.size)
       unique.set(id, entry)
@@ -302,10 +321,10 @@ function fansubGroup(name: string) {
 // 区分简繁与双语，多个语言代码表示可用语种，只有明确的双语标记才标注双语。
 function languageLabel(name: string, language = '') {
   const hint = `${language} ${name}`.replace(/_/g, '-')
-  if (/简日|簡日|日简|日簡|\b(?:chs[._-]?jpn?|jpn?[._-]?chs)\b/i.test(hint)) return '简日双语'
-  if (/繁日|日繁|\b(?:cht[._-]?jpn?|jpn?[._-]?cht)\b/i.test(hint)) return '繁日双语'
-  if (/简英|簡英|英简|英簡|\b(?:chs[._-]?eng?|eng?[._-]?chs)\b/i.test(hint)) return '简英双语'
-  if (/繁英|英繁|\b(?:cht[._-]?eng?|eng?[._-]?cht)\b/i.test(hint)) return '繁英双语'
+  if (/简日|簡日|日简|日簡|\b(?:(?:chs|sc)[._-]?jpn?|jpn?[._-]?(?:chs|sc))\b/i.test(hint)) return '简日双语'
+  if (/繁日|日繁|\b(?:(?:cht|tc)[._-]?jpn?|jpn?[._-]?(?:cht|tc))\b/i.test(hint)) return '繁日双语'
+  if (/简英|簡英|英简|英簡|\b(?:(?:chs|sc)[._-]?eng?|eng?[._-]?(?:chs|sc))\b/i.test(hint)) return '简英双语'
+  if (/繁英|英繁|\b(?:(?:cht|tc)[._-]?eng?|eng?[._-]?(?:cht|tc))\b/i.test(hint)) return '繁英双语'
   if (/中日|日中/.test(hint)) return '中日双语'
   if (/中英|英中/.test(hint)) return '中英双语'
   const simplified = /Chinese[ ._-]*Simplified|\.sc\.|简体|簡體|简中|簡中|\b(?:chs|zh[-_]?(?:hans|cn))\b/i.test(hint)
