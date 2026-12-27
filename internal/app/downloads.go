@@ -168,6 +168,12 @@ func (a *App) resolveDownloadTarget(ctx context.Context, task model.DownloadTask
 
 	detail, err := a.getPlayDetailCached(task.SourceID, task.ItemID, false)
 	if err != nil {
+		if nextSrc, switched := a.tryAutoFailoverSource(*src); switched {
+			*src = nextSrc
+			detail, err = a.getPlayDetailCached(task.SourceID, task.ItemID, false)
+		}
+	}
+	if err != nil {
 		return downloader.ResolvedTarget{}, fmt.Errorf("解析媒体下载信息失败：%w", err)
 	}
 

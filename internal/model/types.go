@@ -26,11 +26,43 @@ const (
 )
 
 // MediaSource 统一的播放源配置实体（Emby / Jellyfin / Plex / 本地目录）。
+// SourceLine 描述同一播放源下的单条可用线路（内网/公网/反代入口共享同一账号、进度与媒体库）。
+type SourceLine struct {
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	URL           string `json:"url"`
+	ProxyURL      string `json:"proxyUrl,omitempty"`      // 线路独立代理（空=跟随源默认设置，"direct"=强制直连）
+	SkipTLSVerify bool   `json:"skipTlsVerify,omitempty"` // 线路独立忽略 TLS 证书校验
+}
+
+// SourceLineProbeResult 描述单条播放源线路的连通性与延迟测速结果。
+type SourceLineProbeResult struct {
+	LineID    string `json:"lineId"`
+	Name      string `json:"name"`
+	URL       string `json:"url"`
+	OK        bool   `json:"ok"`
+	LatencyMs int64  `json:"latencyMs"`
+	Error     string `json:"error,omitempty"`
+}
+
+// SourceLineSwitchNotice 在后台自动故障回退切换线路时推送给前端刷新状态与轻提示。
+type SourceLineSwitchNotice struct {
+	SourceID   string `json:"sourceId"`
+	SourceName string `json:"sourceName"`
+	LineID     string `json:"lineId"`
+	LineName   string `json:"lineName"`
+	LatencyMs  int64  `json:"latencyMs"`
+	Auto       bool   `json:"auto"`
+}
+
 type MediaSource struct {
 	ID            string   `json:"id"`
 	Name          string   `json:"name"`
 	Type          string   `json:"type"`
 	URL           string   `json:"url"`
+	Lines         []SourceLine `json:"lines,omitempty"`        // 多线路列表（空表示单线路）
+	ActiveLineID  string       `json:"activeLineId,omitempty"` // 当前激活线路 ID
+	AutoFailover  bool         `json:"autoFailover,omitempty"` // 开启后连接失败时自动测速切换至最快可用线路
 	Username      string   `json:"username"`
 	Password      string   `json:"password,omitempty"`
 	APIKey        string   `json:"apiKey,omitempty"`

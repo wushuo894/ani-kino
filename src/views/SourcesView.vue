@@ -15,10 +15,11 @@ import {
   RefreshOutline,
   ReorderThreeOutline,
   ServerOutline,
+  SpeedometerOutline,
   SwapVerticalOutline,
   TrashOutline,
 } from '@vicons/ionicons5'
-import { App, events, type MediaSource, type PrivacyStatus, type ScanProgress } from '../mygo'
+import { App, events, type MediaSource, type PrivacyStatus, type ScanProgress, type SourceLine } from '../mygo'
 import { confirmAction } from '../composables/useConfirmDialog'
 import DeleteMetadataModal from '../components/common/DeleteMetadataModal.vue'
 import SourceEditorModal, { type SourcePrefill } from '../components/sources/SourceEditorModal.vue'
@@ -161,6 +162,37 @@ function onSourceDrop(e: DragEvent, targetId: string) {
   const [moved] = list.splice(fromIdx, 1)
   list.splice(toIdx, 0, moved)
   void commitSourceOrder(list)
+}
+
+const switchingLineSourceId = ref('')
+const autoPickingSourceId = ref('')
+
+async function handleQuickSwitchLine(src: MediaSource, line: SourceLine) {
+  if (switchingLineSourceId.value || src.activeLineId === line.id) return
+  switchingLineSourceId.value = src.id
+  try {
+    await App.switchSourceLine(src.id, line.id)
+    message.success(`「${src.name}」已切换至线路「${line.name}」`)
+    emit('updated')
+  } catch (err: any) {
+    message.error(err?.message || '切换线路失败')
+  } finally {
+    switchingLineSourceId.value = ''
+  }
+}
+
+async function handleAutoPickFastestLine(src: MediaSource) {
+  if (autoPickingSourceId.value) return
+  autoPickingSourceId.value = src.id
+  try {
+    const best = await App.autoSelectFastestSourceLine(src.id)
+    message.success(`「${src.name}」已优选最快线路「${best.name}」（${best.latencyMs}ms）`)
+    emit('updated')
+  } catch (err: any) {
+    message.error(err?.message || '测速优选失败')
+  } finally {
+    autoPickingSourceId.value = ''
+  }
 }
 
 function onSourceDragEnd() {
@@ -528,6 +560,31 @@ defineExpose({ openCreate })
               <NIcon :size="14" class="path-icon"><GlobeOutline /></NIcon>
               <span class="path-text">{{ src.url }}</span>
             </div>
+            <!-- 多线路快捷切换与测速选最快 -->
+            <div v-if="src.lines && src.lines.length > 1" class="card-lines-row">
+              <button
+                v-for="line in src.lines"
+                :key="line.id"
+                type="button"
+                class="card-line-pill"
+                :class="{ active: src.activeLineId === line.id }"
+                :disabled="switchingLineSourceId === src.id || autoPickingSourceId === src.id"
+                :title="line.url"
+                @click="handleQuickSwitchLine(src, line)"
+              >
+                {{ line.name }}
+              </button>
+              <button
+                type="button"
+                class="card-line-auto-btn"
+                :disabled="autoPickingSourceId === src.id || switchingLineSourceId === src.id"
+                title="并发测速并自动切换到延迟最低的线路"
+                @click="handleAutoPickFastestLine(src)"
+              >
+                <NIcon :size="12"><SpeedometerOutline /></NIcon>
+                <span>{{ autoPickingSourceId === src.id ? '测速中...' : '选最快' }}</span>
+              </button>
+            </div>
           </div>
 
           <div v-if="scanMap[src.id]?.message" class="scan-status">
@@ -865,6 +922,65 @@ defineExpose({ openCreate })
 
 .card-icon-btn:disabled {
   opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.card-lines-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  margin-top: 6px;
+}
+
+.card-line-pill {
+  height: 22px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-nav-hover);
+  color: var(--ink-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.card-line-pill:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--ink-primary);
+}
+
+.card-line-pill.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.card-line-auto-btn {
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px dashed var(--border-strong);
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: 11px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.card-line-auto-btn:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.card-line-pill:disabled,
+.card-line-auto-btn:disabled {
+  opacity: 0.5;
   cursor: not-allowed;
 }
 

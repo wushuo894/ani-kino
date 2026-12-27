@@ -708,12 +708,17 @@ export interface MediaShelf {
   items: MediaItem[];
 }
 
-/** MediaSource 统一的播放源配置实体（Emby / Jellyfin / Plex / 本地目录）。 */
 export interface MediaSource {
   id: string;
   name: string;
   type: string;
   url: string;
+  /** 多线路列表（空表示单线路） */
+  lines?: SourceLine[];
+  /** 当前激活线路 ID */
+  activeLineId?: string;
+  /** 开启后连接失败时自动测速切换至最快可用线路 */
+  autoFailover?: boolean;
   username: string;
   password?: string;
   apiKey?: string;
@@ -1132,6 +1137,40 @@ export interface ScheduleItem {
   lastDownloadTime: number;
 }
 
+/**
+ * MediaSource 统一的播放源配置实体（Emby / Jellyfin / Plex / 本地目录）。
+ * SourceLine 描述同一播放源下的单条可用线路（内网/公网/反代入口共享同一账号、进度与媒体库）。
+ */
+export interface SourceLine {
+  id: string;
+  name: string;
+  url: string;
+  /** 线路独立代理（空=跟随源默认设置，"direct"=强制直连） */
+  proxyUrl?: string;
+  /** 线路独立忽略 TLS 证书校验 */
+  skipTlsVerify?: boolean;
+}
+
+/** SourceLineProbeResult 描述单条播放源线路的连通性与延迟测速结果。 */
+export interface SourceLineProbeResult {
+  lineId: string;
+  name: string;
+  url: string;
+  ok: boolean;
+  latencyMs: number;
+  error?: string;
+}
+
+/** SourceLineSwitchNotice 在后台自动故障回退切换线路时推送给前端刷新状态与轻提示。 */
+export interface SourceLineSwitchNotice {
+  sourceId: string;
+  sourceName: string;
+  lineId: string;
+  lineName: string;
+  latencyMs: number;
+  auto: boolean;
+}
+
 /** SubtitleStyleOptions 字幕外观与排布实时参数。 */
 export interface SubtitleStyleOptions {
   /** 0.5..2.0 */
@@ -1331,6 +1370,8 @@ export interface Window {}
 
 /** App 是通过 MyGo 绑定暴露给 Vue 前端的本机服务。 */
 export const App = {
+  /** AutoSelectFastestSourceLine 并发测速指定播放源全部线路并自动切换至延迟最低的可用线路。 */
+  autoSelectFastestSourceLine: bind<[string], SourceLineProbeResult>("App.AutoSelectFastestSourceLine", (sourceID: string) => [sourceID]),
   /** BeginSubtitleSearch 创建有时限的搜索会话，页面异常退出也能自动释放。 */
   beginSubtitleSearch: bind<[], string>("App.BeginSubtitleSearch", () => []),
   /** BrowseRemoteDirs 统一浏览 WebDAV / OpenList / SMB / NFS 在指定远程路径下的子目录列表（供前端远程目录浏览器使用）。 */
@@ -1600,6 +1641,8 @@ export const App = {
   playerSetVideoOptions: bind<[VideoQualityOptions], void>("App.PlayerSetVideoOptions", (opts: VideoQualityOptions) => [opts]),
   /** PlayerSetVolume 设置音量（0 ~ 150），若开启记忆音量则自动防抖保存。 */
   playerSetVolume: bind<[number], void>("App.PlayerSetVolume", (vol: number) => [vol]),
+  /** PlayerSwitchSourceLine 在播放过程中不断播热切当前播放源的线路，保留当前播放进度无缝续播。 */
+  playerSwitchSourceLine: bind<[string], SourceLine>("App.PlayerSwitchSourceLine", (lineID: string) => [lineID]),
   /** PlayerToggleABLoop 依次循环切换 A 点 -> B 点 -> 清除 A-B 循环。 */
   playerToggleABLoop: bind<[], void>("App.PlayerToggleABLoop", () => []),
   /** PlayerToggleAlwaysOnTop 切换主窗口置顶状态并返回切换后的布尔值。 */
@@ -1699,6 +1742,8 @@ export const App = {
   shutdown: bind<[], void>("App.Shutdown", () => []),
   /** StopPlayback 停止当前播放并卸载主窗口底层视频层，同时释放预读分片内存缓存。 */
   stopPlayback: bind<[], void>("App.StopPlayback", () => []),
+  /** SwitchSourceLine 切换指定播放源的当前激活线路，同步生效地址并清理该源旧线路缓存与代理会话。 */
+  switchSourceLine: bind<[string, string], MediaSource>("App.SwitchSourceLine", (sourceID: string, lineID: string) => [sourceID, lineID]),
   /** SyncBangumiEpisode 手动将指定番剧的某一集同步到 Bangumi 标记为「看过」。 */
   syncBangumiEpisode: bind<[string, string, number], string>("App.SyncBangumiEpisode", (title: string, originalTitle: string, episode: number) => [title, originalTitle, episode]),
   /** TestAISubtitleConfig 使用指定参数（支持测试尚未保存的表单值）试译一句日语台词，验证 AI 字幕配置是否可用。 */
@@ -1711,6 +1756,8 @@ export const App = {
   testProxy: bind<[string], number>("App.TestProxy", (proxyURL: string) => [proxyURL]),
   /** TestSourceConnection 通过统一媒体源注册表测试播放源连通性与认证凭据。 */
   testSourceConnection: bind<[MediaSource], MediaSource>("App.TestSourceConnection", (src: MediaSource) => [src]),
+  /** TestSourceLines 并发测速指定播放源（或编辑器草稿）的全部线路，返回每条线路的连通性与延迟。 */
+  testSourceLines: bind<[MediaSource], SourceLineProbeResult[]>("App.TestSourceLines", (src: MediaSource) => [src]),
   /** TestWebDAVSync 测试当前云同步后端（WebDAV 或 iCloud Drive）连通性、目录读写权限，并探测远端同步包摘要。 */
   testWebDAVSync: bind<[WebDAVSyncConfig], WebDAVRemoteInfo>("App.TestWebDAVSync", (cfg: WebDAVSyncConfig) => [cfg]),
   /** ToggleFavorite 切换作品收藏状态：Emby / Jellyfin 纯走服务端接口，其余源走本地存储。 */
@@ -1748,4 +1795,6 @@ export const events = {
   windowFullscreen: event<boolean>("windowFullscreen"),
   /** downloadProgressEvent 向前端实时推送媒体下载任务队列的进度、速率与状态变更。 */
   downloadProgress: event<DownloadSummaryEvent>("downloadProgress"),
+  /** sourceLineSwitchedEvent 在后台自动故障回退切换线路时向前端广播，供提示与刷新顶栏状态。 */
+  sourceLineSwitched: event<SourceLineSwitchNotice>("source-line-switched"),
 } as const;

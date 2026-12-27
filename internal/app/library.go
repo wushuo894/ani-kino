@@ -88,6 +88,14 @@ func (a *App) ListItems(sourceID string) ([]model.MediaItem, error) {
 			defer cancel()
 			list, err := provider.ListItems(ctx, *src)
 			if err != nil {
+				if nextSrc, switched := a.tryAutoFailoverSource(*src); switched {
+					*src = nextSrc
+					retryCtx, retryCancel := context.WithTimeout(context.Background(), 20*time.Second)
+					list, err = provider.ListItems(retryCtx, *src)
+					retryCancel()
+				}
+			}
+			if err != nil {
 				log.Printf("[AniKino][Library] ListItems(%s/%s) 失败：%v", src.Type, src.Name, err)
 			} else if !a.hasRemoteFavorite(src.Type) {
 				a.applyLocalFavorites(list)
@@ -139,7 +147,16 @@ func (a *App) ListItems(sourceID string) ([]model.MediaItem, error) {
 				defer wg.Done()
 				ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 				defer cancel()
-				if remoteItems, err := p.ListItems(ctx, s); err == nil {
+				remoteItems, err := p.ListItems(ctx, s)
+				if err != nil {
+					if nextSrc, switched := a.tryAutoFailoverSource(s); switched {
+						s = nextSrc
+						retryCtx, retryCancel := context.WithTimeout(context.Background(), 12*time.Second)
+						remoteItems, err = p.ListItems(retryCtx, s)
+						retryCancel()
+					}
+				}
+				if err == nil {
 					if !a.hasRemoteFavorite(s.Type) {
 						a.applyLocalFavorites(remoteItems)
 					}
@@ -292,6 +309,14 @@ func (a *App) ListHomeShelves(sourceID string) ([]model.MediaShelf, error) {
 			defer cancel()
 			out, err := sp.ListHomeShelves(ctx, *src)
 			if err != nil {
+				if nextSrc, switched := a.tryAutoFailoverSource(*src); switched {
+					*src = nextSrc
+					retryCtx, retryCancel := context.WithTimeout(context.Background(), 20*time.Second)
+					out, err = sp.ListHomeShelves(retryCtx, *src)
+					retryCancel()
+				}
+			}
+			if err != nil {
 				log.Printf("[AniKino][Library] ListHomeShelves(%s/%s) 失败：%v", src.Type, src.Name, err)
 			}
 			return out, err
@@ -313,7 +338,16 @@ func (a *App) ListHomeShelves(sourceID string) ([]model.MediaShelf, error) {
 					defer wg.Done()
 					ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 					defer cancel()
-					if remoteShelves, err := provider.ListHomeShelves(ctx, s); err == nil {
+					remoteShelves, err := provider.ListHomeShelves(ctx, s)
+					if err != nil {
+						if nextSrc, switched := a.tryAutoFailoverSource(s); switched {
+							s = nextSrc
+							retryCtx, retryCancel := context.WithTimeout(context.Background(), 15*time.Second)
+							remoteShelves, err = provider.ListHomeShelves(retryCtx, s)
+							retryCancel()
+						}
+					}
+					if err == nil {
 						results[i] = remoteShelves
 					} else {
 						log.Printf("[AniKino][Library] ListHomeShelves(%s/%s) 失败：%v", s.Type, s.Name, err)
@@ -924,6 +958,14 @@ func (a *App) fetchPlayDetail(sourceID, itemID string) (model.PlayDetail, error)
 				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 				defer cancel()
 				res, err := provider.GetPlayDetail(ctx, *src, itemID)
+				if err != nil {
+					if nextSrc, switched := a.tryAutoFailoverSource(*src); switched {
+						*src = nextSrc
+						retryCtx, retryCancel := context.WithTimeout(context.Background(), 20*time.Second)
+						res, err = provider.GetPlayDetail(retryCtx, *src, itemID)
+						retryCancel()
+					}
+				}
 				if err != nil {
 					return detail, err
 				}

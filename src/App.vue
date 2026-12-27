@@ -1294,6 +1294,7 @@ const { handleDeepLinkAction } = useDeepLinkHandler({
 let stopDeepLinkListener: (() => void) | null = null
 let stopScanProgressListener: (() => void) | null = null
 let stopWebDAVSyncListener: (() => void) | null = null
+let stopSourceLineSwitchedListener: (() => void) | null = null
 let stopWindowFullscreenListener: (() => void) | null = null
 const scanTasks = ref<ScanProgress[]>([])
 const scanLiveRefreshAt = new Map<string, number>()
@@ -1464,6 +1465,14 @@ onMounted(async () => {
     isNativeFullscreen.value = Boolean(full)
     syncWinMaximizedState()
   })
+  stopSourceLineSwitchedListener = events.sourceLineSwitched.on((ev) => {
+    if (!ev) return
+    appMessage.info(
+      `「${ev.sourceName}」主线路不可达，已自动切换至「${ev.lineName}」（${ev.latencyMs}ms）`,
+      { duration: 4500 },
+    )
+    void refreshSources()
+  })
   stopWebDAVSyncListener = events.webdavSync.on((res) => {
     if (res?.action === 'auto-error' || res?.error) {
       appMessage.warning(`自动云同步失败：${res.error || '请检查云同步配置'}`, { duration: 5000 })
@@ -1515,6 +1524,10 @@ onBeforeUnmount(() => {
   if (stopWebDAVSyncListener) {
     stopWebDAVSyncListener()
     stopWebDAVSyncListener = null
+  }
+  if (stopSourceLineSwitchedListener) {
+    stopSourceLineSwitchedListener()
+    stopSourceLineSwitchedListener = null
   }
   if (stopDownloadListener) {
     stopDownloadListener()
@@ -1605,6 +1618,7 @@ onBeforeUnmount(() => {
             @clear-finished-scans="handleClearFinishedScans"
             @lock-privacy="handleLockPrivacy"
             @open-downloads="downloadModalShow = true"
+            @sources-updated="clearAllHomeCache(); refreshPrivacyStatus(); refreshSources().then(() => refreshItems())"
           />
 
           <main class="app-main">

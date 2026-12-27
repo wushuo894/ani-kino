@@ -24,6 +24,7 @@ import {
   type PluginSourceMeta,
 } from '../../mygo'
 import RemoteDirBrowserModal from './RemoteDirBrowserModal.vue'
+import SourceLinesEditor from './SourceLinesEditor.vue'
 import SourceTypeIcon from '../common/SourceTypeIcon.vue'
 import PluginConfigModal from '../plugins/PluginConfigModal.vue'
 import {
@@ -200,6 +201,21 @@ const sourceScrapeLangOptions = computed(() => [
 function getTypeMeta(type: string) {
   return allTypeCards.value.find((t) => t.value === type) ?? sourceTypeCards[sourceTypeCards.length - 1]
 }
+
+function supportsMultiLine(type: string): boolean {
+  return (
+    type === 'emby' ||
+    type === 'jellyfin' ||
+    type === 'plex' ||
+    type === 'webdav' ||
+    type === 'openlist' ||
+    type === 'anirss'
+  )
+}
+
+const hasMultiLines = computed(
+  () => supportsMultiLine(form.value.type) && (form.value.lines?.length ?? 0) > 0,
+)
 
 function supportsHTTPAdvancedOptions(type: string): boolean {
   return (
@@ -642,7 +658,7 @@ async function handleSave() {
 
           <!-- 2. 名称与基础信息 -->
           <template v-if="!(activeTypeGroup === 'plugin' && visibleTypeCards.length === 0)">
-          <div class="field-row" :class="{ 'two-col': form.type !== 'local' }">
+          <div class="field-row" :class="{ 'two-col': form.type !== 'local' && !hasMultiLines }">
             <div class="field-group">
               <label class="field-label">显示名称（可选）</label>
               <NInput
@@ -651,7 +667,7 @@ async function handleSave() {
               />
             </div>
 
-            <div v-if="form.type !== 'local'" class="field-group">
+            <div v-if="form.type !== 'local' && !hasMultiLines" class="field-group">
               <label class="field-label">服务器地址</label>
               <NInput
                 v-model:value="form.url"
@@ -677,6 +693,15 @@ async function handleSave() {
               </NInput>
             </div>
           </div>
+
+          <SourceLinesEditor
+            v-if="supportsMultiLine(form.type)"
+            :source="form"
+            @update:lines="(v) => (form.lines = v)"
+            @update:active-line-id="(v) => (form.activeLineId = v)"
+            @update:url="(v) => (form.url = v)"
+            @update:auto-failover="(v) => (form.autoFailover = v)"
+          />
 
           <!-- 3A. 本地目录选择 -->
           <template v-if="form.type === 'local'">

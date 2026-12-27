@@ -269,7 +269,68 @@ type sourceAuthPayload struct {
 	ScrapeMaxBackdrops   int               `json:"scrapeMaxBackdrops,omitempty"`
 	LocalPathTypes       map[string]string `json:"localPathTypes,omitempty"`
 	Hidden               bool              `json:"hidden,omitempty"`
+	Lines                []model.SourceLine `json:"lines,omitempty"`
+	ActiveLineID         string             `json:"activeLineId,omitempty"`
+	AutoFailover         bool               `json:"autoFailover,omitempty"`
 	Extra                map[string]string `json:"extra,omitempty"`
+}
+
+func normalizeSourceLines(raw []model.SourceLine, activeID string) ([]model.SourceLine, string) {
+	if len(raw) == 0 {
+		return nil, ""
+	}
+	act := strings.TrimSpace(activeID)
+	out := make([]model.SourceLine, 0, len(raw))
+	seenID := make(map[string]struct{}, len(raw))
+	seenURL := make(map[string]string, len(raw)) // 归一化 URL → 保留的线路 ID
+	for i, l := range raw {
+		u := strings.TrimRight(strings.TrimSpace(l.URL), "/")
+		if u == "" {
+			continue
+		}
+		urlKey := strings.ToLower(u)
+		if keptID, dupURL := seenURL[urlKey]; dupURL {
+			// 若被去重的重复项恰好是当前激活线路，则把激活态迁移到保留的那条线路
+			if strings.TrimSpace(l.ID) == act && act != "" {
+				act = keptID
+			}
+			continue
+		}
+		id := strings.TrimSpace(l.ID)
+		if id == "" {
+			id = fmt.Sprintf("line-%d", i+1)
+		}
+		if _, dup := seenID[id]; dup {
+			id = fmt.Sprintf("%s-%d", id, i+1)
+		}
+		seenID[id] = struct{}{}
+		seenURL[urlKey] = id
+		name := strings.TrimSpace(l.Name)
+		if name == "" {
+			name = fmt.Sprintf("线路 %d", len(out)+1)
+		}
+		out = append(out, model.SourceLine{
+			ID:            id,
+			Name:          name,
+			URL:           u,
+			ProxyURL:      strings.TrimSpace(l.ProxyURL),
+			SkipTLSVerify: l.SkipTLSVerify,
+		})
+	}
+	if len(out) == 0 {
+		return nil, ""
+	}
+	matched := false
+	for _, l := range out {
+		if l.ID == act {
+			matched = true
+			break
+		}
+	}
+	if !matched {
+		act = out[0].ID
+	}
+	return out, act
 }
 
 func normalizeScrapeProviders(raw []string) []string {
@@ -354,6 +415,10 @@ func (s *Store) decodeSourceExtras(src *model.MediaSource, authCipher, pathsJSON
 				src.ScrapeDownloadImages = auth.ScrapeDownloadImages
 				src.ScrapeMaxBackdrops = auth.ScrapeMaxBackdrops
 				src.Hidden = auth.Hidden
+				if len(auth.Lines) > 0 {
+					src.Lines, src.ActiveLineID = normalizeSourceLines(auth.Lines, auth.ActiveLineID)
+				}
+				src.AutoFailover = auth.AutoFailover
 				if len(auth.Extra) > 0 {
 					extraCopy := make(map[string]string, len(auth.Extra))
 					for k, v := range auth.Extra {
@@ -444,6 +509,15 @@ func (s *Store) SaveSource(src model.MediaSource) error {
 	if src.LocalPaths == nil {
 		src.LocalPaths = []string{}
 	}
+	src.Lines, src.ActiveLineID = normalizeSourceLines(src.Lines, src.ActiveLineID)
+	if len(src.Lines) > 0 {
+		for _, l := range src.Lines {
+			if l.ID == src.ActiveLineID {
+				src.URL = l.URL
+				break
+			}
+		}
+	}
 
 	pathsBytes, err := json.Marshal(src.LocalPaths)
 	if err != nil {
@@ -471,6 +545,9 @@ func (s *Store) SaveSource(src model.MediaSource) error {
 		ScrapeMaxBackdrops:   src.ScrapeMaxBackdrops,
 		LocalPathTypes:       normalizeLocalPathTypes(src.LocalPaths, src.LocalPathTypes),
 		Hidden:               src.Hidden,
+		Lines:                src.Lines,
+		ActiveLineID:         src.ActiveLineID,
+		AutoFailover:         src.AutoFailover,
 		Extra:                src.Extra,
 	})
 	if err != nil {

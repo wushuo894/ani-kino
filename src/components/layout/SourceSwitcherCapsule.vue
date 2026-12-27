@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { NIcon } from 'naive-ui'
+import { NIcon, useMessage } from 'naive-ui'
 import AppPopover from '../common/AppPopover.vue'
 import {
   AddCircleOutline,
@@ -9,7 +9,7 @@ import {
   ChevronDownOutline,
   ServerOutline,
 } from '@vicons/ionicons5'
-import type { MediaSource } from '../../mygo'
+import { App, type MediaSource, type SourceLine } from '../../mygo'
 import SourceTypeIcon from '../common/SourceTypeIcon.vue'
 
 const props = defineProps<{
@@ -23,7 +23,49 @@ const emit = defineEmits<{
   'select-source': [sourceId: string]
   'manage-sources': []
   'add-source': []
+  'sources-updated': []
 }>()
+
+const message = useMessage()
+const switchingLineKey = ref('')
+// 本地乐观映射：切线成功瞬间立即高亮新线路，避免等待父组件 refreshSources 返回时出现视觉延迟
+const optimisticActiveLineMap = ref<Record<string, string>>({})
+
+watch(
+  () => props.sources,
+  () => {
+    optimisticActiveLineMap.value = {}
+  },
+)
+
+function effectiveActiveLineId(src: MediaSource): string {
+  return optimisticActiveLineMap.value[src.id] || src.activeLineId || ''
+}
+
+// 多线路源在副标题展示当前线路名，一眼看出跑在哪条线路
+function activeLineLabel(src: MediaSource): string {
+  if (!src.lines || src.lines.length < 2) return ''
+  const id = effectiveActiveLineId(src)
+  return src.lines.find((l) => l.id === id)?.name || ''
+}
+
+async function handleSwitchLine(src: MediaSource, line: SourceLine) {
+  if (switchingLineKey.value || effectiveActiveLineId(src) === line.id) return
+  switchingLineKey.value = `${src.id}:${line.id}`
+  optimisticActiveLineMap.value = { ...optimisticActiveLineMap.value, [src.id]: line.id }
+  try {
+    await App.switchSourceLine(src.id, line.id)
+    message.success(`「${src.name}」已切换至线路「${line.name}」`)
+    emit('sources-updated')
+  } catch (err: any) {
+    const next = { ...optimisticActiveLineMap.value }
+    delete next[src.id]
+    optimisticActiveLineMap.value = next
+    message.error(err?.message || '切换线路失败')
+  } finally {
+    switchingLineKey.value = ''
+  }
+}
 
 const sourceMenuOpen = ref(false)
 const avatarFailed = ref(false)
@@ -145,32 +187,57 @@ function handleAddSource() {
         <NIcon v-if="!activeSourceId" class="pop-check" :size="15"><CheckmarkOutline /></NIcon>
       </button>
 
-      <button
+      <div
         v-for="src in sources"
         :key="src.id"
-        type="button"
-        class="pop-source-item"
-        :class="{ active: activeSourceId === src.id }"
-        @click="handlePickSource(src.id)"
+        class="pop-source-group"
+        :class="{
+          active: activeSourceId === src.id,
+          'has-lines': Boolean(src.lines && src.lines.length > 1),
+        }"
       >
-        <img
-          v-if="src.avatarUrl && !listAvatarFailed[src.id]"
-          :src="src.avatarUrl"
-          :alt="src.name"
-          class="pop-avatar"
-          @error="listAvatarFailed[src.id] = true"
-        />
-        <SourceTypeIcon v-else :type="src.type" :size="30" :radius="9" />
-        <div class="pop-item-info">
-          <span class="pop-item-name">{{ src.name }}</span>
-          <span class="pop-item-sub">
-            {{ sourceBadgeMeta(src.type).typeName }} · {{ src.itemCount }} 部
-          </span>
+        <button
+          type="button"
+          class="pop-source-item"
+          :class="{ active: activeSourceId === src.id && !(src.lines && src.lines.length > 1) }"
+          @click="handlePickSource(src.id)"
+        >
+          <img
+            v-if="src.avatarUrl && !listAvatarFailed[src.id]"
+            :src="src.avatarUrl"
+            :alt="src.name"
+            class="pop-avatar"
+            @error="listAvatarFailed[src.id] = true"
+          />
+          <SourceTypeIcon v-else :type="src.type" :size="30" :radius="9" />
+          <div class="pop-item-info">
+            <span class="pop-item-name">{{ src.name }}</span>
+            <span class="pop-item-sub">
+              {{ sourceBadgeMeta(src.type).typeName }}<template v-if="activeLineLabel(src)"> · {{ activeLineLabel(src) }}</template> · {{ src.itemCount }} 部
+            </span>
+          </div>
+          <NIcon v-if="activeSourceId === src.id" class="pop-check" :size="15">
+            <CheckmarkOutline />
+          </NIcon>
+        </button>
+
+        <!-- 配置了多线路时收在同一圆角卡片内，归属感清晰不割裂 -->
+        <div v-if="src.lines && src.lines.length > 1" class="pop-line-bar">
+          <button
+            v-for="line in src.lines"
+            :key="line.id"
+            type="button"
+            class="pop-line-chip"
+            :class="{ active: effectiveActiveLineId(src) === line.id }"
+            :disabled="Boolean(switchingLineKey)"
+            :title="line.url"
+            @click.stop="handleSwitchLine(src, line)"
+          >
+            <span class="pop-line-dot" />
+            <span>{{ line.name }}</span>
+          </button>
         </div>
-        <NIcon v-if="activeSourceId === src.id" class="pop-check" :size="15">
-          <CheckmarkOutline />
-        </NIcon>
-      </button>
+      </div>
 
       <div class="pop-divider" />
 
@@ -440,6 +507,74 @@ function handleAddSource() {
   margin: 5px 8px;
   background: currentColor;
   opacity: 0.08;
+}
+
+.pop-source-group {
+  display: flex;
+  flex-direction: column;
+  border-radius: 12px;
+  transition: background-color 0.14s ease;
+}
+
+.pop-source-group.has-lines.active {
+  background: color-mix(in srgb, var(--accent, #6366f1) 14%, transparent);
+}
+
+.pop-source-group.has-lines:not(.active) {
+  background: rgba(148, 163, 184, 0.06);
+}
+
+.pop-line-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin: 0 10px 8px;
+  padding-top: 7px;
+  border-top: 1px solid rgba(148, 163, 184, 0.14);
+}
+
+.pop-line-chip {
+  height: 22px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  background: rgba(148, 163, 184, 0.08);
+  color: inherit;
+  opacity: 0.78;
+  font-size: 11px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.pop-line-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.45;
+  flex-shrink: 0;
+}
+
+.pop-line-chip:hover:not(:disabled) {
+  opacity: 1;
+  border-color: color-mix(in srgb, var(--accent, #6366f1) 55%, transparent);
+}
+
+.pop-line-chip.active {
+  opacity: 1;
+  border-color: color-mix(in srgb, var(--accent, #6366f1) 65%, transparent);
+  background: color-mix(in srgb, var(--accent, #6366f1) 22%, transparent);
+  color: var(--accent, #818cf8);
+  font-weight: 600;
+}
+
+.pop-line-chip.active .pop-line-dot {
+  background: #34d399;
+  opacity: 1;
 }
 
 .pop-action-item {

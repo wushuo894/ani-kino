@@ -49,3 +49,21 @@ func TestStore_ReorderSources(t *testing.T) {
 		t.Fatalf("new source should append to end, got: %+v", list2)
 	}
 }
+
+func TestNormalizeSourceLines_DedupsURLAndPreservesActive(t *testing.T) {
+	lines, active := normalizeSourceLines([]model.SourceLine{
+		{ID: "l1", Name: "主线路", URL: "https://Emby.Example.com:8096/"},
+		{ID: "l2", Name: "重复线路", URL: "https://emby.example.com:8096"},
+		{ID: "l3", Name: "备用线路", URL: "https://hk.example.com:8096/"},
+	}, "l2")
+
+	if len(lines) != 2 {
+		t.Fatalf("expected 2 unique lines, got %d: %+v", len(lines), lines)
+	}
+	if active != "l1" {
+		t.Fatalf("expected active migrated to l1, got %q", active)
+	}
+	if lines[0].URL != "https://Emby.Example.com:8096" || lines[1].URL != "https://hk.example.com:8096" {
+		t.Fatalf("unexpected normalized URLs: %+v", lines)
+	}
+}

@@ -58,6 +58,7 @@ const emit = defineEmits<{
   'clear-finished-scans': []
   'lock-privacy': []
   'open-downloads': []
+  'sources-updated': []
 }>()
 
 const searchOpen = ref(false)
@@ -146,6 +147,7 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
           @select-source="(id) => emit('select-source', id)"
           @manage-sources="emit('select-tab', 'sources')"
           @add-source="emit('add-source')"
+          @sources-updated="emit('sources-updated')"
         />
       </template>
     </div>
@@ -196,6 +198,7 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
             @select-source="(id) => emit('select-source', id)"
             @manage-sources="emit('select-tab', 'sources')"
             @add-source="emit('add-source')"
+            @sources-updated="emit('sources-updated')"
           />
         </template>
 

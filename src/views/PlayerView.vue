@@ -12,6 +12,7 @@ import {
   ContractOutline,
   ExpandOutline,
   FolderOpenOutline,
+  GlobeOutline,
   InformationCircleOutline,
   LayersOutline,
   ListOutline,
@@ -36,9 +37,12 @@ import {
   type DanmakuSearchEpisode,
   type EpisodeItem,
   type MediaItem,
+  type MediaSource,
   type PlayerDanmakuPayload,
   type PlayerPlaybackState,
   type PlayerPreset,
+  type SourceLine,
+  type SourceLineProbeResult,
 } from '../mygo'
 import DanmakuCanvas from '../components/player/DanmakuCanvas.vue'
 import DanmakuHeatmap from '../components/player/DanmakuHeatmap.vue'
@@ -145,6 +149,82 @@ const showChapterPanel = ref(false)
 const showSpeedPanel = ref(false)
 const showAudioPanel = ref(false)
 const showVersionPanel = ref(false)
+const showLinePanel = ref(false)
+const currentSourceObj = ref<MediaSource | null>(null)
+const lineProbeMap = ref<Record<string, SourceLineProbeResult>>({})
+const lineProbing = ref(false)
+const lineSwitching = ref(false)
+
+const availableSourceLines = computed<SourceLine[]>(() => currentSourceObj.value?.lines || [])
+const activeSourceLineId = computed(() => currentSourceObj.value?.activeLineId || '')
+const activeSourceLineName = computed(() => {
+  const cur = availableSourceLines.value.find((l) => l.id === activeSourceLineId.value)
+  return cur?.name || '线路'
+})
+
+async function refreshCurrentSourceLines() {
+  const sid = (state.value.sourceId || props.sourceId || '').trim()
+  if (!sid) {
+    currentSourceObj.value = null
+    return
+  }
+  try {
+    const list = (await Backend.listSources()) || []
+    currentSourceObj.value = list.find((s) => s.id === sid) || null
+  } catch {
+    currentSourceObj.value = null
+  }
+}
+
+async function handleProbePlayerLines() {
+  if (lineProbing.value || !currentSourceObj.value || availableSourceLines.value.length <= 1) return
+  lineProbing.value = true
+  try {
+    const res = (await Backend.testSourceLines(currentSourceObj.value)) || []
+    const nextMap: Record<string, SourceLineProbeResult> = {}
+    for (const r of res) {
+      nextMap[r.lineId] = r
+    }
+    lineProbeMap.value = nextMap
+  } catch {
+    // 忽略测速异常
+  } finally {
+    lineProbing.value = false
+  }
+}
+
+async function handleSwitchPlayerLine(line: SourceLine) {
+  if (lineSwitching.value || line.id === activeSourceLineId.value) return
+  lineSwitching.value = true
+  showLinePanel.value = false
+  showToast(`正在切换线路「${line.name}」并续播...`, 2400)
+  try {
+    const switched = await Backend.playerSwitchSourceLine(line.id)
+    if (currentSourceObj.value) {
+      currentSourceObj.value = { ...currentSourceObj.value, activeLineId: switched.id, url: switched.url }
+    }
+    showToast(`已切换至线路「${switched.name || line.name}」`, 1800)
+  } catch (err: any) {
+    message.error(err?.message || '切换线路失败')
+  } finally {
+    lineSwitching.value = false
+  }
+}
+
+watch(
+  () => props.sourceId,
+  () => {
+    lineProbeMap.value = {}
+    void refreshCurrentSourceLines()
+  },
+  { immediate: true },
+)
+
+watch(showLinePanel, (open) => {
+  if (open) {
+    void handleProbePlayerLines()
+  }
+})
 const showSubPanel = ref(false)
 const showDanmakuPanel = ref(false)
 const showEpisodeDrawer = ref(false)
@@ -1674,6 +1754,7 @@ onBeforeUnmount(() => {
           showSpeedPanel ||
           showAudioPanel ||
           showVersionPanel ||
+          showLinePanel ||
           showSubPanel ||
           showDanmakuPanel,
         'mac-safe': immersiveWindow && !state.fullscreen,
@@ -1692,6 +1773,71 @@ onBeforeUnmount(() => {
       </div>
 
       <div class="top-right">
+        <!-- 多线路热切按钮：播放中不断播切换线路并保留当前进度续播 -->
+        <AppPopover
+          v-if="availableSourceLines.length > 1"
+          v-model:show="showLinePanel"
+          trigger="click"
+          placement="bottom-end"
+          raw
+          :show-arrow="false"
+        >
+          <template #trigger>
+            <button
+              type="button"
+              class="top-glass-btn"
+              :class="{ active: showLinePanel }"
+              :disabled="lineSwitching"
+              title="切换播放源线路（保留进度无缝续播）"
+            >
+              <NIcon :size="15"><GlobeOutline /></NIcon>
+              <span class="btn-label">{{ activeSourceLineName }}</span>
+            </button>
+          </template>
+          <div class="quality-popover player-list-popover">
+            <div class="qp-row" style="padding-bottom: 6px; border-bottom: 1px solid rgba(255, 255, 255, 0.08)">
+              <span class="qp-head" style="border: none; padding: 0">切换线路</span>
+              <button
+                type="button"
+                class="qp-mini-btn"
+                :disabled="lineProbing"
+                @click="handleProbePlayerLines"
+              >
+                {{ lineProbing ? '测速中...' : '测速' }}
+              </button>
+            </div>
+            <div class="player-list-items">
+              <button
+                v-for="line in availableSourceLines"
+                :key="line.id"
+                type="button"
+                class="player-list-item"
+                :class="{ active: line.id === activeSourceLineId }"
+                :disabled="lineSwitching"
+                :title="line.url"
+                @click="handleSwitchPlayerLine(line)"
+              >
+                <span class="player-list-label">{{ line.name }}</span>
+                <span
+                  v-if="lineProbeMap[line.id]"
+                  class="player-line-ping"
+                  :class="
+                    !lineProbeMap[line.id].ok
+                      ? 'is-err'
+                      : lineProbeMap[line.id].latencyMs <= 120
+                        ? 'is-fast'
+                        : lineProbeMap[line.id].latencyMs <= 350
+                          ? 'is-mid'
+                          : 'is-slow'
+                  "
+                >
+                  {{ lineProbeMap[line.id].ok ? `${lineProbeMap[line.id].latencyMs}ms` : '不可达' }}
+                </span>
+                <span v-if="line.id === activeSourceLineId" class="player-list-check">✓</span>
+              </button>
+            </div>
+          </div>
+        </AppPopover>
         <AppPopover
           v-if="currentVersions.length > 1"
           v-model:show="showVersionPanel"
@@ -1853,6 +1999,7 @@ onBeforeUnmount(() => {
           showSpeedPanel ||
           showAudioPanel ||
           showVersionPanel ||
+          showLinePanel ||
           showSubPanel ||
           showDanmakuPanel,
       }"
@@ -3223,6 +3370,26 @@ onBeforeUnmount(() => {
   color: #a5b4fc;
   font-size: 12px;
   font-weight: 700;
+}
+
+.player-line-ping {
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.player-line-ping.is-fast {
+  color: #34d399;
+}
+
+.player-line-ping.is-mid {
+  color: #facc15;
+}
+
+.player-line-ping.is-slow,
+.player-line-ping.is-err {
+  color: #f87171;
 }
 
 .qp-head {

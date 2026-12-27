@@ -105,6 +105,9 @@ func (a *App) SaveSource(src model.MediaSource) (model.MediaSource, error) {
 	if src.Type == "" {
 		src.Type = model.SourceLocal
 	}
+	if supportsMultiLineSource(src.Type) && len(src.Lines) > 0 {
+		syncActiveLineToSource(&src)
+	}
 	if src.Type == model.SourceLocal && len(src.LocalPaths) == 0 {
 		return src, errors.New("请至少选择一个本地刮削目录")
 	}

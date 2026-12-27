@@ -154,6 +154,8 @@ type App struct {
 	detailFlights map[string]*playDetailFlight
 	adminCacheMu    sync.RWMutex
 	adminCache      map[string]adminCacheEntry
+	lineFailoverMu  sync.Mutex
+	lineFailoverAt  map[string]time.Time
 	resolveCacheMu  sync.Mutex
 	resolveCache    map[streamKey]resolvedStreamCacheEntry
 	resolveFlights  map[streamKey]*streamFlight
