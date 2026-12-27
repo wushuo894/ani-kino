@@ -683,7 +683,7 @@ func (a *App) HandleOpenFiles(paths []string) {
 	}
 	videoExts := map[string]bool{
 		".mkv": true, ".mp4": true, ".webm": true, ".mov": true,
-		".avi": true, ".ts": true, ".m2ts": true, ".flv": true, ".m4v": true, ".strm": true,
+		".avi": true, ".ts": true, ".m2ts": true, ".flv": true, ".m4v": true, ".strm": true, ".iso": true,
 	}
 	subExts := map[string]bool{
 		".ass": true, ".ssa": true, ".srt": true, ".sup": true, ".vtt": true,
@@ -711,6 +711,8 @@ func (a *App) HandleOpenFiles(paths []string) {
 			if resolved, err := local.ResolveSTRMTarget(target); err == nil {
 				target = resolved
 			}
+		} else if strings.EqualFold(filepath.Ext(target), ".iso") && a.stream != nil {
+			target = a.stream.BlurayISOURL(target)
 		}
 		title := strings.TrimSuffix(filepath.Base(videoPath), filepath.Ext(videoPath))
 		q := url.Values{}

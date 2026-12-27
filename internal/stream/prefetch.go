@@ -116,6 +116,7 @@ func (s *Server) RegisterRangeProxy(rawURL string, conns int, src model.MediaSou
 
 // ClearProxySessions 释放全部 Range 预读代理会话及其分片内存缓存（用于停止播放后主动归还内存）。
 func (s *Server) ClearProxySessions() {
+	s.clearBlurayISOSessions()
 	s.proxyMu.Lock()
 	sessions := s.proxySessions
 	s.proxySessions = nil

@@ -24,6 +24,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/wushuo894/ani-kino/internal/bluray"
 	"github.com/wushuo894/ani-kino/internal/mediafs"
 	"github.com/wushuo894/ani-kino/internal/model"
 	"github.com/wushuo894/ani-kino/internal/netproxy"
@@ -65,6 +66,9 @@ type Server struct {
 	remoteMu      sync.RWMutex
 	remoteVer     uint64
 	remoteClients map[string]*cachedRemoteClient
+
+	isoMu      sync.Mutex
+	isoStreams map[string]*bluray.Stream
 
 	imgFlightMu sync.Mutex
 	imgFlights  map[string]*imageFlightCall
@@ -118,6 +122,7 @@ func Start(st *store.Store, cacheDir string) (*Server, error) {
 	mux.HandleFunc("/stream/remote-image", s.handleRemoteImage)
 	mux.HandleFunc("/stream/seek-thumb", s.handleSeekThumb)
 	mux.HandleFunc("/stream/proxy-range", s.handleProxyRange)
+	mux.HandleFunc("/stream/bluray-iso", s.handleBlurayISO)
 
 	s.httpSrv = &http.Server{Handler: withCORS(mux)}
 	go func() {
@@ -133,6 +138,7 @@ func (s *Server) BaseURL() string {
 
 // Close 关闭 HTTP 流服务并释放所有已缓存的远程文件系统长连接会话。
 func (s *Server) Close() error {
+	s.clearBlurayISOSessions()
 	s.clearRemoteClients()
 	if s.httpSrv != nil {
 		return s.httpSrv.Close()
@@ -659,6 +665,10 @@ func (s *Server) handleVideo(w http.ResponseWriter, r *http.Request) {
 	ep, err := s.store.GetLocalEpisode(epID)
 	if err != nil || ep == nil || ep.FilePath == "" {
 		http.NotFound(w, r)
+		return
+	}
+	if strings.EqualFold(filepath.Ext(ep.FilePath), ".iso") {
+		s.serveBlurayISO(w, r, ep.FilePath)
 		return
 	}
 	if mediafs.IsRemotePath(ep.FilePath) {

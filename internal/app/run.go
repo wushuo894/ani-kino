@@ -112,7 +112,7 @@ func setupMacMenu(svc *App, getMainWindow func() *mygo.Window) {
 								Filters: []mygo.FileFilter{
 									{
 										Name:       "视频文件",
-										Extensions: []string{"mkv", "mp4", "webm", "mov", "avi", "ts", "m2ts", "flv", "m4v", "strm"},
+										Extensions: []string{"mkv", "mp4", "webm", "mov", "avi", "ts", "m2ts", "flv", "m4v", "strm", "iso"},
 									},
 								},
 							})

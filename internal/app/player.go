@@ -250,8 +250,14 @@ func (a *App) playEpisode(seq uint64, sourceID, itemID, episodeID, presetID stri
 				return resolveErr
 			}
 			target = resolved
+		} else if strings.EqualFold(filepath.Ext(target), ".iso") && a.stream != nil {
+			// 本地蓝光 ISO 经由本机 UDF 2.50 / MPLS 拼接流提供给 libmpv
+			target = a.stream.BlurayISOURL(target)
 		}
 		target, mpvHTTPProxy = a.resolvePlayTargetAndProxy(target, cfg, playSrc)
+	}
+	if offlineFile != "" && strings.EqualFold(filepath.Ext(target), ".iso") && a.stream != nil {
+		target = a.stream.BlurayISOURL(target)
 	}
 
 	title := item.Title
