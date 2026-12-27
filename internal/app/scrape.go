@@ -1533,11 +1533,6 @@ func mergePreservedEpisodes(prevEps, scannedEps []model.EpisodeItem, preserveGro
 	return out
 }
 
-// SearchTMDB 在默认刮削源中搜索电影或剧集候选，供详情页手动重新识别使用（向后兼容）。
-func (a *App) SearchTMDB(query, mediaType string, year int) ([]model.TMDBSearchResult, error) {
-	return a.SearchScraperCandidates("", query, mediaType, year)
-}
-
 // SearchScraperCandidates 在指定刮削源（留空按优先级自动选择）中搜索候选作品。
 func (a *App) SearchScraperCandidates(providerID, query, mediaType string, year int) ([]model.TMDBSearchResult, error) {
 	cfg, err := a.store.GetSettings()

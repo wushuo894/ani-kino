@@ -42,10 +42,7 @@ func openRotatingWriter(path string, limit int64) (*RotatingWriter, error) {
 	if err := cleanLogHistory(path, now); err != nil {
 		return nil, err
 	}
-	if err := migrateLegacyBackup(path); err != nil {
-		return nil, err
-	}
-	if err := trimLegacyLog(path, limit); err != nil {
+	if err := trimLogFile(path, limit); err != nil {
 		return nil, err
 	}
 	w := &RotatingWriter{path: path, limit: limit, now: time.Now}
@@ -75,13 +72,7 @@ func cleanLogHistory(path string, now time.Time) error {
 			continue
 		}
 		date, err := time.Parse(logDateLayout, suffix)
-		if suffix == "1" {
-			info, err := entry.Info()
-			if err != nil {
-				continue
-			}
-			date = dayOf(info.ModTime())
-		} else if err != nil {
+		if err != nil {
 			continue
 		}
 		if date.Before(oldest) {
@@ -93,28 +84,8 @@ func cleanLogHistory(path string, now time.Time) error {
 	return nil
 }
 
-// migrateLegacyBackup 用旧备份的日期归档，已有当日备份时保留较新的一个。
-func migrateLegacyBackup(path string) error {
-	old := path + ".1"
-	info, err := os.Stat(old)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	archive := path + "." + dayOf(info.ModTime()).Format(logDateLayout)
-	if existing, err := os.Stat(archive); err == nil && !existing.ModTime().Before(info.ModTime()) {
-		return os.Remove(old)
-	}
-	if err := trimLegacyLog(old, maxLogFileBytes); err != nil {
-		return err
-	}
-	return os.Rename(old, archive)
-}
-
-// trimLegacyLog 只读取需要保留的尾部，避免加载整份旧日志。
-func trimLegacyLog(path string, limit int64) error {
+// trimLogFile 限制单文件大小，仅保留尾部内容并保持原修改时间。
+func trimLogFile(path string, limit int64) error {
 	info, err := os.Stat(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil

@@ -37,9 +37,9 @@ func TestListContinueWatching_NoDeadlockWithSingleConn(t *testing.T) {
 		t.Fatalf("upsert watch history: %v", err)
 	}
 
-	list, err := st.ListContinueWatching(20)
+	list, err := st.ListContinueWatchingForSource("", 20)
 	if err != nil {
-		t.Fatalf("ListContinueWatching failed: %v", err)
+		t.Fatalf("ListContinueWatchingForSource failed: %v", err)
 	}
 	if len(list) != 0 {
 		t.Fatalf("expected 0 local items, got %d", len(list))

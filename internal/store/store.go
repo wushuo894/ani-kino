@@ -162,6 +162,8 @@ func (s *Store) migrate() error {
 			FOREIGN KEY (source_id) REFERENCES media_sources(id) ON DELETE CASCADE
 		);`,
 		`CREATE INDEX IF NOT EXISTS idx_local_items_source ON local_items(source_id);`,
+		`CREATE INDEX IF NOT EXISTS idx_local_items_tmdb ON local_items(tmdb_id);`,
+		`CREATE INDEX IF NOT EXISTS idx_local_items_bangumi ON local_items(bangumi_id);`,
 		createEpisodesSQL,
 		`CREATE INDEX IF NOT EXISTS idx_local_episodes_item ON local_episodes(item_id);`,
 		`CREATE TABLE IF NOT EXISTS watch_history (
@@ -245,10 +247,6 @@ func (s *Store) migrate() error {
 			return fmt.Errorf("数据库初始化失败：%w", err)
 		}
 	}
-	// 增量补齐老数据库缺失的扩展列（忽略列已存在错误）
-	_, _ = s.db.Exec(`ALTER TABLE local_items ADD COLUMN bangumi_id INTEGER DEFAULT 0;`)
-	_, _ = s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_local_items_tmdb ON local_items(tmdb_id);`)
-	_, _ = s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_local_items_bangumi ON local_items(bangumi_id);`)
 	return nil
 }
 
@@ -1552,11 +1550,6 @@ func (s *Store) ListContinueWatchingForSource(sourceID string, limit int) ([]mod
 		limit = 30
 	}
 	return s.listWatchHistory(strings.TrimSpace(sourceID), limit, true)
-}
-
-// ListContinueWatching 返回全源最近继续观看记录列表（兼容旧调用）。
-func (s *Store) ListContinueWatching(limit int) ([]model.ContinueWatchingItem, error) {
-	return s.ListContinueWatchingForSource("", limit)
 }
 
 // DeleteWatchHistory 删除单条观看记录。

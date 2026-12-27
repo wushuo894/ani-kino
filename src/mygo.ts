@@ -1759,8 +1759,6 @@ export const App = {
   searchScraperCandidates: bind<[string, string, string, number], TMDBSearchResult[]>("App.SearchScraperCandidates", (providerID: string, query: string, mediaType: string, year: number) => [providerID, query, mediaType, year]),
   /** SearchSubtitleTerm 查询单个关键词，已取消的会话不允许启动新请求。 */
   searchSubtitleTerm: bind<[string, string, string, number, number, number, string], OnlineSubtitleItem[]>("App.SearchSubtitleTerm", (id: string, providerID: string, query: string, season: number, episode: number, tmdbID: number, mediaType: string) => [id, providerID, query, season, episode, tmdbID, mediaType]),
-  /** SearchTMDB 在默认刮削源中搜索电影或剧集候选，供详情页手动重新识别使用（向后兼容）。 */
-  searchTMDB: bind<[string, string, number], TMDBSearchResult[]>("App.SearchTMDB", (query: string, mediaType: string, year: number) => [query, mediaType, year]),
   /** SetEmbyEpisodeGroup 通过 Emby 神医助手插件外部 ID 写入剧集组 ID 并触发强制刷新（仅 Emby 管理员可用）。 */
   setEmbyEpisodeGroup: bind<[string, string, string], void>("App.SetEmbyEpisodeGroup", (sourceID: string, itemID: string, episodeGroupID: string) => [sourceID, itemID, episodeGroupID]),
   /** SetLocalMetadataLocked 切换单个本地作品的元数据锁定状态（锁定后自动扫描与默认批量强制刮削均跳过该条目）。 */
