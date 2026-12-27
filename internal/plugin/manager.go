@@ -505,6 +505,8 @@ func (m *Manager) FetchStoreCatalog(ctx context.Context, sourceURL string) (mode
 		return model.PluginStoreCatalog{}, err
 	}
 	req.Header.Set("User-Agent", model.UserAgent())
+	req.Header.Set("Cache-Control", "no-cache")
+	req.Header.Set("Pragma", "no-cache")
 
 	resp, err := client.Do(req)
 	if err != nil {
@@ -568,30 +570,62 @@ func (m *Manager) InstallFromStore(ctx context.Context, sourceURL, pluginID, dow
 		return model.InstalledPlugin{}, fmt.Errorf("该插件需要 AniKino %s 或更高版本（当前 %s）", entry.MinVersion, m.appVersion)
 	}
 
-	dlURL := fmt.Sprintf("https://github.com/%s/%s/releases/latest/download/%s",
-		strings.TrimSpace(entry.Owner),
-		strings.TrimSpace(entry.Repo),
-		strings.TrimSpace(entry.Filename),
-	)
-	if pfx := strings.TrimSpace(downloadProxy); pfx != "" && (strings.HasPrefix(pfx, "http://") || strings.HasPrefix(pfx, "https://")) {
-		dlURL = strings.TrimRight(pfx, "/") + "/" + dlURL
+	owner := strings.TrimSpace(entry.Owner)
+	repo := strings.TrimSpace(entry.Repo)
+	filename := strings.TrimSpace(entry.Filename)
+	verTag := "v" + strings.TrimPrefix(strings.TrimSpace(entry.Version), "v")
+
+	// 优先按精确版本 tag 下载，彻底规避下载代理/CDN 缓存 releases/latest/download 旧包的问题；
+	// 若仓库采用聚合 latest Release（单插件版本无独立 tag）返回 404，则带防缓存参数回退到 latest。
+	candidates := []string{
+		fmt.Sprintf("https://github.com/%s/%s/releases/download/%s/%s", owner, repo, verTag, filename),
+		fmt.Sprintf("https://github.com/%s/%s/releases/latest/download/%s?v=%s&t=%d", owner, repo, filename, verTag, time.Now().Unix()),
 	}
 
 	client := netproxy.SharedHTTPClient("", false, 90*time.Second)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, dlURL, nil)
-	if err != nil {
-		return model.InstalledPlugin{}, err
-	}
-	req.Header.Set("User-Agent", model.UserAgent())
+	var (
+		resp    *http.Response
+		dlURL   string
+		lastErr error
+	)
+	for _, rawURL := range candidates {
+		dlURL = rawURL
+		if pfx := strings.TrimSpace(downloadProxy); pfx != "" && (strings.HasPrefix(pfx, "http://") || strings.HasPrefix(pfx, "https://")) {
+			dlURL = strings.TrimRight(pfx, "/") + "/" + rawURL
+		}
+		req, rErr := http.NewRequestWithContext(ctx, http.MethodGet, dlURL, nil)
+		if rErr != nil {
+			lastErr = rErr
+			continue
+		}
+		req.Header.Set("User-Agent", model.UserAgent())
+		req.Header.Set("Cache-Control", "no-cache")
+		req.Header.Set("Pragma", "no-cache")
 
-	resp, err := client.Do(req)
-	if err != nil {
-		return model.InstalledPlugin{}, fmt.Errorf("下载插件包失败：%w", err)
+		r, dErr := client.Do(req)
+		if dErr != nil {
+			lastErr = fmt.Errorf("下载插件包失败：%w", dErr)
+			continue
+		}
+		if r.StatusCode == http.StatusNotFound {
+			_ = r.Body.Close()
+			lastErr = fmt.Errorf("下载插件包失败：HTTP 404（%s）", dlURL)
+			continue
+		}
+		if r.StatusCode >= 400 {
+			_ = r.Body.Close()
+			return model.InstalledPlugin{}, fmt.Errorf("下载插件包失败：HTTP %d（%s）", r.StatusCode, dlURL)
+		}
+		resp = r
+		break
+	}
+	if resp == nil {
+		if lastErr != nil {
+			return model.InstalledPlugin{}, lastErr
+		}
+		return model.InstalledPlugin{}, fmt.Errorf("下载插件包失败：%s", dlURL)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode >= 400 {
-		return model.InstalledPlugin{}, fmt.Errorf("下载插件包失败：HTTP %d（%s）", resp.StatusCode, dlURL)
-	}
 
 	tmpFile, err := os.CreateTemp(m.dir, "_dl_*.akpkg")
 	if err != nil {
