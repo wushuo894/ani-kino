@@ -1,14 +1,13 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { NButton, NIcon, NInput, NSwitch, NSelect, useMessage } from 'naive-ui'
+import { NButton, NDropdown, NIcon, NSwitch, useMessage } from 'naive-ui'
 import {
   AddOutline,
-  ArrowDownOutline,
-  ArrowUpOutline,
   CheckmarkCircle,
+  ChevronDownOutline,
+  EllipsisHorizontal,
   RadioButtonOffOutline,
   SpeedometerOutline,
-  TrashOutline,
 } from '@vicons/ionicons5'
 import { App, type MediaSource, type SourceLine, type SourceLineProbeResult } from '../../mygo'
 
@@ -31,12 +30,13 @@ const lines = computed(() => props.source.lines || [])
 
 // 线路独立网络策略：跟随播放源默认 / 强制直连（内网线路绕过全局代理）
 const proxyModeOptions = [
-  { label: '跟随默认', value: '' },
-  { label: '强制直连', value: 'direct' },
+  { label: '跟随默认代理', key: 'default' },
+  { label: '强制直连', key: 'direct' },
 ]
 
+// 菜单使用明确的选项键，跟随默认代理时仍保存为空值。
 function lineProxyMode(line: SourceLine): string {
-  return (line.proxyUrl || '').trim().toLowerCase() === 'direct' ? 'direct' : ''
+  return (line.proxyUrl || '').trim().toLowerCase() === 'direct' ? 'direct' : 'default'
 }
 
 function normalizeLineURL(raw?: string): string {
@@ -148,6 +148,22 @@ async function handleProbeAll() {
   }
 }
 
+// 根据线路位置禁用无法执行的排序操作。
+function lineMenuOptions(index: number) {
+  return [
+    { label: '上移', key: 'up', disabled: index === 0 },
+    { label: '下移', key: 'down', disabled: index === lines.value.length - 1 },
+    { label: '移除线路', key: 'remove' },
+  ]
+}
+
+// 复用原有排序与移除逻辑，保留激活线路的同步行为。
+function handleLineMenuSelect(index: number, key: string) {
+  if (key === 'up') moveLine(index, -1)
+  if (key === 'down') moveLine(index, 1)
+  if (key === 'remove') removeLine(index)
+}
+
 function latencyClass(r?: SourceLineProbeResult): string {
   if (!r) return ''
   if (!r.ok) return 'is-err'
@@ -160,15 +176,12 @@ function latencyClass(r?: SourceLineProbeResult): string {
 <template>
   <div class="lines-box">
     <div class="lines-head">
-      <div class="lines-head-left">
-        <span class="lines-title">多线路管理（可选）</span>
-        <span class="lines-desc">为同一服务器配置内网/公网/反代线路，支持一键切换与播放中无缝热切</span>
-      </div>
+      <span class="lines-title">多线路管理</span>
       <div class="lines-head-actions">
         <NButton
           v-if="lines.length > 0"
           size="tiny"
-          secondary
+          quaternary
           :loading="probing"
           @click="handleProbeAll"
         >
@@ -180,6 +193,7 @@ function latencyClass(r?: SourceLineProbeResult): string {
           {{ lines.length > 0 ? '添加线路' : '配置多线路' }}
         </NButton>
       </div>
+      <span v-if="lines.length === 0" class="lines-desc">为同一服务器添加内网、公网或反代地址</span>
     </div>
 
     <div v-if="lines.length > 0" class="lines-list">
@@ -194,6 +208,7 @@ function latencyClass(r?: SourceLineProbeResult): string {
           class="line-radio-btn"
           :class="{ active: line.id === source.activeLineId }"
           :title="line.id === source.activeLineId ? '当前激活线路' : '设为当前线路'"
+          :aria-pressed="line.id === source.activeLineId"
           @click="selectActive(line)"
         >
           <NIcon :size="16">
@@ -202,31 +217,25 @@ function latencyClass(r?: SourceLineProbeResult): string {
           </NIcon>
         </button>
 
-        <NInput
-          class="line-name-input"
-          size="small"
+        <input
+          class="line-input line-name-input"
           :value="line.name"
           placeholder="线路名"
-          @update:value="(v: string) => updateLine(idx, { name: v })"
-        />
+          aria-label="线路名称"
+          @input="updateLine(idx, { name: ($event.target as HTMLInputElement).value })"
+        >
 
-        <NInput
-          class="line-url-input"
-          size="small"
-          :status="duplicateLineIds.has(line.id) ? 'warning' : undefined"
+        <!-- 名称和地址可直接编辑，只有悬停或聚焦时显示输入框。 -->
+        <input
+          class="line-input line-url-input"
           :value="line.url"
+          :class="{ 'is-duplicate': duplicateLineIds.has(line.id) }"
           placeholder="https://line.example.com:8096"
-          @update:value="(v: string) => updateLine(idx, { url: v })"
-        />
-
-        <NSelect
-          class="line-proxy-select"
-          size="small"
-          :value="lineProxyMode(line)"
-          :options="proxyModeOptions"
-          :consistent-menu-width="false"
-          @update:value="(v: string) => updateLine(idx, { proxyUrl: v })"
-        />
+          aria-label="线路地址"
+          inputmode="url"
+          spellcheck="false"
+          @input="updateLine(idx, { url: ($event.target as HTMLInputElement).value })"
+        >
 
         <span
           v-if="duplicateLineIds.has(line.id)"
@@ -241,46 +250,46 @@ function latencyClass(r?: SourceLineProbeResult): string {
           :class="latencyClass(probeMap[line.id])"
           :title="probeMap[line.id].error || `${probeMap[line.id].latencyMs} ms`"
         >
-          {{ probeMap[line.id].ok ? `${probeMap[line.id].latencyMs}ms` : '不可达' }}
+          {{ probeMap[line.id].ok ? `${probeMap[line.id].latencyMs} ms` : '不可达' }}
         </span>
 
-        <div class="line-ops">
+        <NDropdown
+          trigger="click"
+          placement="bottom-end"
+          :value="lineProxyMode(line)"
+          :options="proxyModeOptions"
+          @select="(key: string) => updateLine(idx, { proxyUrl: key === 'direct' ? 'direct' : '' })"
+        >
+          <button type="button" class="line-button line-proxy-btn" aria-haspopup="menu">
+            {{ lineProxyMode(line) === 'direct' ? '强制直连' : '默认代理' }}
+            <NIcon :size="11"><ChevronDownOutline /></NIcon>
+          </button>
+        </NDropdown>
+
+        <NDropdown
+          trigger="click"
+          placement="bottom-end"
+          :options="lineMenuOptions(idx)"
+          @select="(key: string) => handleLineMenuSelect(idx, key)"
+        >
           <button
             type="button"
-            class="line-op-btn"
-            title="上移"
-            :disabled="idx === 0"
-            @click="moveLine(idx, -1)"
+            class="line-button line-menu-btn"
+            title="线路操作"
+            aria-label="线路操作"
+            aria-haspopup="menu"
           >
-            <NIcon :size="13"><ArrowUpOutline /></NIcon>
+            <NIcon :size="16"><EllipsisHorizontal /></NIcon>
           </button>
-          <button
-            type="button"
-            class="line-op-btn"
-            title="下移"
-            :disabled="idx === lines.length - 1"
-            @click="moveLine(idx, 1)"
-          >
-            <NIcon :size="13"><ArrowDownOutline /></NIcon>
-          </button>
-          <button
-            type="button"
-            class="line-op-btn danger"
-            title="移除线路"
-            @click="removeLine(idx)"
-          >
-            <NIcon :size="13"><TrashOutline /></NIcon>
-          </button>
-        </div>
+        </NDropdown>
+
       </div>
     </div>
     <div v-if="lines.length > 1" class="lines-failover-row">
-      <div class="lines-failover-text">
-        <span class="lines-failover-label">线路故障自动回退</span>
-        <span class="lines-failover-desc">当前线路连接失败或超时时，自动测速切至最快可用备用线路</span>
-      </div>
+      <span class="lines-failover-label">故障时自动切到最快可用备用线路</span>
       <NSwitch
         size="small"
+        aria-label="故障时自动切到最快可用备用线路"
         :value="Boolean(source.autoFailover)"
         @update:value="(v: boolean) => emit('update:autoFailover', v)"
       />
@@ -292,25 +301,17 @@ function latencyClass(r?: SourceLineProbeResult): string {
 .lines-box {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 10px 12px;
+  gap: 6px;
+  padding: 10px 12px 8px;
   border-radius: 12px;
   border: 1px solid var(--border-subtle);
-  background: color-mix(in srgb, var(--bg-surface) 70%, transparent);
 }
 
 .lines-head {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-}
-
-.lines-head-left {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
+  gap: 4px 8px;
 }
 
 .lines-title {
@@ -320,6 +321,7 @@ function latencyClass(r?: SourceLineProbeResult): string {
 }
 
 .lines-desc {
+  grid-column: 1 / -1;
   font-size: 11px;
   color: var(--ink-muted);
 }
@@ -332,28 +334,25 @@ function latencyClass(r?: SourceLineProbeResult): string {
 }
 
 .lines-list {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
+  border-top: 1px solid var(--border-subtle);
 }
 
 .line-row {
-  display: flex;
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr) auto auto 24px;
   align-items: center;
-  gap: 6px;
-  padding: 5px 6px;
-  border-radius: 9px;
-  border: 1px solid transparent;
-  background: var(--bg-nav-hover);
+  gap: 0 4px;
+  padding: 5px 0;
+  border-bottom: 1px solid var(--border-subtle);
 }
 
-.line-row.active {
-  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
-  background: color-mix(in srgb, var(--accent) 8%, var(--bg-nav-hover));
+.line-row.active .line-name-input {
+  color: var(--accent);
 }
 
 .line-radio-btn {
-  width: 24px;
+  grid-area: 1 / 1;
+  width: 22px;
   height: 24px;
   padding: 0;
   border: none;
@@ -370,28 +369,56 @@ function latencyClass(r?: SourceLineProbeResult): string {
   color: var(--accent);
 }
 
+.line-input {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  height: 24px;
+  padding: 0 4px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--ink-primary);
+  font: inherit;
+}
+
+.line-input::placeholder {
+  color: var(--ink-muted);
+}
+
+.line-input:hover {
+  background: var(--bg-nav-hover);
+}
+
+.line-input:focus {
+  background: var(--bg-nav-hover);
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
 .line-name-input {
-  width: 106px;
-  flex-shrink: 0;
+  grid-area: 1 / 2;
+  font-size: 13px;
+  font-weight: 600;
 }
 
 .line-url-input {
-  flex: 1;
-  min-width: 0;
+  grid-area: 2 / 2 / 3 / -1;
+  font-size: 12px;
+  color: var(--ink-secondary);
 }
 
-.line-proxy-select {
-  width: 92px;
-  flex-shrink: 0;
+.line-url-input.is-duplicate {
+  color: #eab308;
 }
 
 .line-ping {
-  min-width: 44px;
+  grid-area: 1 / 3;
   text-align: right;
   font-size: 11px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
-  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .line-ping.is-fast {
@@ -407,16 +434,8 @@ function latencyClass(r?: SourceLineProbeResult): string {
   color: #f87171;
 }
 
-.line-ops {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  flex-shrink: 0;
-}
-
-.line-op-btn {
-  width: 22px;
-  height: 22px;
+.line-button {
+  min-height: 24px;
   border-radius: 6px;
   border: none;
   background: transparent;
@@ -427,18 +446,24 @@ function latencyClass(r?: SourceLineProbeResult): string {
   cursor: pointer;
 }
 
-.line-op-btn:hover:not(:disabled) {
-  background: var(--bg-surface);
+.line-proxy-btn {
+  grid-area: 1 / 4;
+  gap: 4px;
+  padding: 0 4px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.line-menu-btn {
+  grid-area: 1 / 5;
+  width: 24px;
+  padding: 0;
+}
+
+.line-button:hover,
+.line-button:focus-visible {
+  background: var(--bg-nav-hover);
   color: var(--ink-primary);
-}
-
-.line-op-btn.danger:hover:not(:disabled) {
-  color: #f87171;
-}
-
-.line-op-btn:disabled {
-  opacity: 0.35;
-  cursor: not-allowed;
 }
 
 .lines-failover-row {
@@ -446,26 +471,15 @@ function latencyClass(r?: SourceLineProbeResult): string {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding-top: 8px;
-  margin-top: 2px;
-  border-top: 1px dashed var(--border-subtle);
-}
-
-.lines-failover-text {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
+  padding-top: 2px;
 }
 
 .lines-failover-label {
   font-size: 12px;
-  font-weight: 600;
-  color: var(--ink-primary);
+  color: var(--ink-secondary);
 }
 
-.lines-failover-desc {
-  font-size: 11px;
-  color: var(--ink-muted);
+.lines-failover-row :deep(.n-switch) {
+  flex-shrink: 0;
 }
 </style>
