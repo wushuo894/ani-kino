@@ -66,6 +66,7 @@ const PLUGIN_TYPE_LABELS: Record<string, string> = {
   source: '媒体源',
   danmaku: '弹幕',
   scraper: '刮削',
+  subtitle: '字幕',
   shader: '着色器',
   theme: '主题',
 }
@@ -84,6 +85,7 @@ function pluginAccentClass(type: string): string {
     case 'danmaku':
       return 'accent-danmaku'
     case 'scraper':
+    case 'subtitle':
       return 'accent-scraper'
     case 'theme':
     case 'shader':

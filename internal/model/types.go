@@ -1205,3 +1205,28 @@ type AISubtitleTranslateProgress struct {
 	Stage   string `json:"stage,omitempty"`
 	Error   string `json:"error,omitempty"`
 }
+
+// OnlineSubtitleItem 表示在线字幕检索返回的单条候选字幕（兼容内置迅雷源与 subtitle 插件）。
+type OnlineSubtitleItem struct {
+	ProviderID   string            `json:"providerId"`
+	ProviderName string            `json:"providerName"`
+	ID           string            `json:"id"`
+	Title        string            `json:"title"`
+	Language     string            `json:"language,omitempty"`
+	Format       string            `json:"format,omitempty"` // ass | srt | vtt | zip 等
+	DownloadURL  string            `json:"downloadUrl,omitempty"`
+	Headers      map[string]string `json:"headers,omitempty"`
+	Score        float64           `json:"score,omitempty"`
+	Downloads    int               `json:"downloads,omitempty"`
+}
+
+// PluginSubtitleMeta 描述可用的在线字幕源元信息（内置迅雷与已启用字幕插件统一表示）。
+type PluginSubtitleMeta struct {
+	ID          string             `json:"id"`
+	Name        string             `json:"name"`
+	Description string             `json:"description,omitempty"`
+	Version     string             `json:"version,omitempty"`
+	Builtin     bool               `json:"builtin,omitempty"`
+	IconDataURL string             `json:"iconDataUrl,omitempty"`
+	Fields      []PluginParamField `json:"fields,omitempty"`
+}

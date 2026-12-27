@@ -44,6 +44,7 @@ import {
 import DanmakuCanvas from '../components/player/DanmakuCanvas.vue'
 import DanmakuHeatmap from '../components/player/DanmakuHeatmap.vue'
 import PlayerEpisodeDrawer from '../components/player/PlayerEpisodeDrawer.vue'
+import OnlineSubtitleModal from '../components/player/OnlineSubtitleModal.vue'
 import PlayerStatsOverlay from '../components/player/PlayerStatsOverlay.vue'
 import WinControlsCapsule from '../components/layout/WinControlsCapsule.vue'
 
@@ -264,7 +265,23 @@ let lastAutoSkippedKey = ''
 const convertingSub = ref(false)
 const translatingSubAI = ref(false)
 const aiTranslatePct = ref(0)
+const showOnlineSubModal = ref(false)
 let aiTranslatePollTimer: number | null = null
+
+const currentEpisodeMeta = computed(() => {
+  const epId = state.value.episodeId || props.episodeId
+  return props.episodes.find((e) => e.id === epId) ?? null
+})
+
+function openOnlineSubSearch() {
+  showSubPanel.value = false
+  showOnlineSubModal.value = true
+}
+
+async function handleOnlineSubLoaded(fileName: string) {
+  showToast(`已加载在线字幕：${fileName}`, 1800)
+  await pollState()
+}
 const danmakuCanvasRef = ref<InstanceType<typeof DanmakuCanvas> | null>(null)
 const screenshotBusy = ref(false)
 const screenshotCooldown = ref(false)
@@ -2264,6 +2281,10 @@ onBeforeUnmount(() => {
                   }}
                 </span>
               </button>
+              <button type="button" class="qp-action-btn" @click="openOnlineSubSearch">
+                <NIcon :size="14"><SearchOutline /></NIcon>
+                <span>在线搜索字幕</span>
+              </button>
               <button type="button" class="qp-action-btn" @click="handleLoadLocalSubtitle">
                 <NIcon :size="14"><FolderOpenOutline /></NIcon>
                 <span>加载本地字幕（.ass / .srt）</span>
@@ -2484,6 +2505,14 @@ onBeforeUnmount(() => {
     </footer>
 
     <!-- 右侧毛玻璃选集抽屉 -->
+    <OnlineSubtitleModal
+      v-model:show="showOnlineSubModal"
+      :default-query="state.title || props.title || ''"
+      :season="currentEpisodeMeta?.season || 0"
+      :episode="currentEpisodeMeta?.episode || 0"
+      @loaded="handleOnlineSubLoaded"
+    />
+
     <PlayerEpisodeDrawer
       v-model:show="showEpisodeDrawer"
       :episodes="uniqueEpisodes"

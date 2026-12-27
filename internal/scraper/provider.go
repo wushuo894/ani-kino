@@ -69,7 +69,8 @@ func (e *Engine) SearchWithProvider(ctx context.Context, providerID, query, medi
 	return nil, errors.New("指定的刮削源不可用或未启用")
 }
 
-// ScrapeOne 按优先级链式尝试各刮削源，首个命中即返回。
+// ScrapeOne 按优先级链式尝试各刮削源：首个命中确立主元数据，若存在缺失的高价值字段（如 ClearLogo、高清宽屏剧照、缺失分集图或简介），
+// 自动向后续已启用的刮削源发起无损混合补全（只填空，不覆盖主源已有文字）。
 func (e *Engine) ScrapeOne(ctx context.Context, task ScrapeTask) ScrapeOutcome {
 	if len(e.providers) == 0 {
 		return ScrapeOutcome{Item: task.Item, Episodes: task.Episodes, Err: errors.New("未注册任何元数据刮削源")}
@@ -82,17 +83,221 @@ func (e *Engine) ScrapeOne(ctx context.Context, task ScrapeTask) ScrapeOutcome {
 		}
 		return ScrapeOutcome{Item: task.Item, Episodes: task.Episodes, Err: errors.New("指定的刮削源不可用或未启用")}
 	}
-	var lastOut ScrapeOutcome
+
+	var (
+		primary    ScrapeOutcome
+		primaryIdx = -1
+		lastOut    ScrapeOutcome
+	)
 	for i, p := range e.providers {
 		out := p.ScrapeOne(ctx, task)
 		if out.Matched && out.Err == nil {
-			return out
+			primary = out
+			primaryIdx = i
+			break
 		}
 		if i == 0 || out.Err == nil {
 			lastOut = out
 		}
 	}
-	return lastOut
+	if primaryIdx < 0 {
+		return lastOut
+	}
+
+	// 若主源已完备或没有后续补全源，直接返回
+	if primaryIdx >= len(e.providers)-1 || !needsMetadataEnrichment(primary) {
+		return primary
+	}
+
+	// 向后续刮削源无损补全缺失字段（如 ClearLogo / 宽屏剧照 / 缺失单集图与简介）
+	enriched := primary
+	mergedAny := false
+	for i := primaryIdx + 1; i < len(e.providers); i++ {
+		if ctx.Err() != nil || !needsMetadataEnrichment(enriched) {
+			break
+		}
+		subTask := task
+		subTask.Item = enriched.Item
+		subTask.Episodes = enriched.Episodes
+		subTask.SkipNFO = true // 由主流程在补全后统一落盘，避免重复写盘
+		if enriched.Item.Title != "" {
+			subTask.CleanTitle = enriched.Item.Title
+		}
+		if enriched.Item.Year > 0 {
+			subTask.HintYear = enriched.Item.Year
+		}
+		if enriched.Item.TMDBID > 0 {
+			subTask.HintTMDBID = enriched.Item.TMDBID
+		}
+		extra := e.providers[i].ScrapeOne(ctx, subTask)
+		if !extra.Matched || extra.Err != nil {
+			continue
+		}
+		if mergeEnrichedOutcome(&enriched, extra) {
+			mergedAny = true
+		}
+	}
+
+	// 若补全产生了新字段且原本允许写 NFO，刷新一次本地 NFO
+	if mergedAny && !task.SkipNFO && !task.ImagesOnly && enriched.Item.DirPath != "" && task.ForceOverwriteNFO {
+		fileStem := ""
+		if enriched.Item.MediaType != "series" {
+			fileStem = task.FileStemPrefix
+		}
+		_ = WriteLocalNFOWithStem(enriched.Item, fileStem)
+		if enriched.Item.MediaType == "series" {
+			_ = WriteEpisodeNFOs(enriched.Item, enriched.Episodes)
+		}
+	}
+	return enriched
+}
+
+// hasOnlyPosterFallbackBackdrop 判断当前背景图是否只是用竖版海报充数（如 Bangumi 无独立横版剧照）。
+func hasOnlyPosterFallbackBackdrop(it model.MediaItem) bool {
+	if it.BackdropPath == "" {
+		return true
+	}
+	if it.PosterPath != "" && it.BackdropPath == it.PosterPath && len(it.BackdropPaths) <= 1 {
+		return true
+	}
+	return false
+}
+
+func needsMetadataEnrichment(out ScrapeOutcome) bool {
+	it := out.Item
+	if it.LogoPath == "" || it.PosterPath == "" || hasOnlyPosterFallbackBackdrop(it) {
+		return true
+	}
+	if it.Plot == "" || it.Director == "" || len(it.Actors) == 0 || len(it.Genres) == 0 || it.Rating <= 0 {
+		return true
+	}
+	for _, ep := range out.Episodes {
+		if ep.EpisodeTitle == "" || ep.ThumbPath == "" {
+			return true
+		}
+	}
+	return false
+}
+
+// mergeEnrichedOutcome 将次级刮削源的结果无损合并进主结果：严格只补空缺字段与更优独立剧照/Logo，不覆盖主源已有文字。
+func mergeEnrichedOutcome(dst *ScrapeOutcome, extra ScrapeOutcome) bool {
+	changed := false
+	d := &dst.Item
+	e := extra.Item
+
+	if d.OriginalTitle == "" && e.OriginalTitle != "" {
+		d.OriginalTitle = e.OriginalTitle
+		changed = true
+	}
+	if d.Plot == "" && e.Plot != "" {
+		d.Plot = e.Plot
+		changed = true
+	}
+	if d.Rating <= 0 && e.Rating > 0 {
+		d.Rating = e.Rating
+		changed = true
+	}
+	if d.Year <= 0 && e.Year > 0 {
+		d.Year = e.Year
+		changed = true
+	}
+	if d.Premiered == "" && e.Premiered != "" {
+		d.Premiered = e.Premiered
+		changed = true
+	}
+	if d.Runtime <= 0 && e.Runtime > 0 {
+		d.Runtime = e.Runtime
+		changed = true
+	}
+	if len(d.Genres) == 0 && len(e.Genres) > 0 {
+		d.Genres = e.Genres
+		changed = true
+	}
+	if d.Collection == "" && e.Collection != "" {
+		d.Collection = e.Collection
+		changed = true
+	}
+	if d.Director == "" && e.Director != "" {
+		d.Director = e.Director
+		changed = true
+	}
+	if len(d.Actors) == 0 && len(e.Actors) > 0 {
+		d.Actors = e.Actors
+		changed = true
+	}
+	if d.TMDBID <= 0 && e.TMDBID > 0 {
+		d.TMDBID = e.TMDBID
+		changed = true
+	}
+
+	// 图片补全：海报、ClearLogo、以及独立横版剧照（替换仅海报兜底的背景图）
+	if d.PosterPath == "" && e.PosterPath != "" {
+		d.PosterPath = e.PosterPath
+		changed = true
+	}
+	if d.LogoPath == "" && e.LogoPath != "" {
+		d.LogoPath = e.LogoPath
+		changed = true
+	}
+	extraHasRealBackdrop := e.BackdropPath != "" && (e.PosterPath == "" || e.BackdropPath != e.PosterPath)
+	if hasOnlyPosterFallbackBackdrop(*d) && extraHasRealBackdrop {
+		d.BackdropPath = e.BackdropPath
+		if len(e.BackdropPaths) > 0 {
+			d.BackdropPaths = e.BackdropPaths
+		} else {
+			d.BackdropPaths = []string{e.BackdropPath}
+		}
+		changed = true
+	} else if len(e.BackdropPaths) > 0 && len(d.BackdropPaths) < len(e.BackdropPaths) {
+		seen := make(map[string]struct{}, len(d.BackdropPaths))
+		for _, p := range d.BackdropPaths {
+			seen[p] = struct{}{}
+		}
+		for _, p := range e.BackdropPaths {
+			if p == "" || (d.PosterPath != "" && p == d.PosterPath) {
+				continue
+			}
+			if _, ok := seen[p]; !ok {
+				d.BackdropPaths = append(d.BackdropPaths, p)
+				seen[p] = struct{}{}
+				changed = true
+			}
+		}
+	}
+
+	// 单集补全：按 ID 或 (Season, Episode) 对齐补全缺失的标题、简介、播出日期与单集封面
+	if len(dst.Episodes) > 0 && len(extra.Episodes) > 0 {
+		byID := make(map[string]model.EpisodeItem, len(extra.Episodes))
+		for _, ep := range extra.Episodes {
+			if ep.ID != "" {
+				byID[ep.ID] = ep
+			}
+		}
+		for i := range dst.Episodes {
+			ee, ok := byID[dst.Episodes[i].ID]
+			if !ok {
+				continue
+			}
+			if dst.Episodes[i].EpisodeTitle == "" && ee.EpisodeTitle != "" {
+				dst.Episodes[i].EpisodeTitle = ee.EpisodeTitle
+				changed = true
+			}
+			if dst.Episodes[i].Overview == "" && ee.Overview != "" {
+				dst.Episodes[i].Overview = ee.Overview
+				changed = true
+			}
+			if dst.Episodes[i].Aired == "" && ee.Aired != "" {
+				dst.Episodes[i].Aired = ee.Aired
+				changed = true
+			}
+			if dst.Episodes[i].ThumbPath == "" && ee.ThumbPath != "" {
+				dst.Episodes[i].ThumbPath = ee.ThumbPath
+				changed = true
+			}
+		}
+	}
+
+	return changed
 }
 
 // ScrapeBatch 使用可配置并发线程数（1..16）并行刮削多个本地条目。

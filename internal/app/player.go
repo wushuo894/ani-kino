@@ -1421,6 +1421,139 @@ func (a *App) PlayerTranslateSubtitleAI() (string, error) {
 	return filepath.Base(outPath), nil
 }
 
+func (a *App) allOnlineSubtitleProviders() []subtitle.OnlineProvider {
+	list := []subtitle.OnlineProvider{subtitle.NewXunleiProvider()}
+	if a.plugins != nil {
+		for _, p := range a.plugins.ListEnabledSubtitleProviders() {
+			list = append(list, p)
+		}
+	}
+	return list
+}
+
+// ListOnlineSubtitleProviders 返回内置迅雷字幕与所有已启用的在线字幕插件列表。
+func (a *App) ListOnlineSubtitleProviders() []model.PluginSubtitleMeta {
+	out := []model.PluginSubtitleMeta{
+		{
+			ID:          "xunlei",
+			Name:        "迅雷字幕（内置）",
+			Description: "免 API Key、国内直连，覆盖热门电影、美剧与番剧中文字幕",
+			Builtin:     true,
+		},
+	}
+	if a.plugins != nil {
+		out = append(out, a.plugins.ListEnabledSubtitleMetas()...)
+	}
+	return out
+}
+
+// SearchOnlineSubtitles 在指定字幕源（留空并发聚合全部启用源）中检索在线外挂字幕。
+func (a *App) SearchOnlineSubtitles(providerID, query string, season int, episode float64, tmdbID int, mediaType string) ([]model.OnlineSubtitleItem, error) {
+	q := strings.TrimSpace(query)
+	if q == "" {
+		return []model.OnlineSubtitleItem{}, nil
+	}
+	cfg, _ := a.store.GetSettings()
+	proxyURL := ""
+	if cfg.ProxyEnabled && strings.TrimSpace(cfg.ProxyURL) != "" {
+		proxyURL = strings.TrimSpace(cfg.ProxyURL)
+	}
+	req := subtitle.OnlineSearchRequest{
+		Query:     q,
+		Season:    season,
+		Episode:   episode,
+		TMDBID:    tmdbID,
+		MediaType: mediaType,
+		Language:  cfg.TMDBLanguage,
+		ProxyURL:  proxyURL,
+	}
+
+	providers := a.allOnlineSubtitleProviders()
+	pid := strings.TrimSpace(providerID)
+	if pid != "" {
+		for _, p := range providers {
+			if p.ID() == pid {
+				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+				defer cancel()
+				return p.Search(ctx, req)
+			}
+		}
+		return nil, errors.New("指定的在线字幕源不可用或未启用")
+	}
+
+	// 聚合搜索：并发查询所有已启用字幕源，单源失败不影响其他源返回
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	results := make([][]model.OnlineSubtitleItem, len(providers))
+	errs := make([]error, len(providers))
+	var wg sync.WaitGroup
+	for i, p := range providers {
+		wg.Add(1)
+		go func(idx int, prov subtitle.OnlineProvider) {
+			defer wg.Done()
+			items, err := prov.Search(ctx, req)
+			results[idx] = items
+			errs[idx] = err
+		}(i, p)
+	}
+	wg.Wait()
+
+	merged := make([]model.OnlineSubtitleItem, 0, 32)
+	var firstErr error
+	for i := range results {
+		if errs[i] != nil && firstErr == nil {
+			firstErr = errs[i]
+		}
+		merged = append(merged, results[i]...)
+	}
+	if len(merged) == 0 && firstErr != nil {
+		return nil, firstErr
+	}
+	return merged, nil
+}
+
+// PlayerDownloadAndLoadSubtitle 下载（并自动解压 ZIP）选中的在线字幕文件，立即热挂载到当前播放器。
+func (a *App) PlayerDownloadAndLoadSubtitle(item model.OnlineSubtitleItem) (string, error) {
+	cfg, _ := a.store.GetSettings()
+	proxyURL := ""
+	if cfg.ProxyEnabled && strings.TrimSpace(cfg.ProxyURL) != "" {
+		proxyURL = strings.TrimSpace(cfg.ProxyURL)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	dlURL := strings.TrimSpace(item.DownloadURL)
+	headers := item.Headers
+	if dlURL == "" {
+		var prov subtitle.OnlineProvider
+		for _, p := range a.allOnlineSubtitleProviders() {
+			if p.ID() == item.ProviderID {
+				prov = p
+				break
+			}
+		}
+		if prov == nil {
+			return "", errors.New("未找到对应的在线字幕源")
+		}
+		var err error
+		dlURL, headers, err = prov.ResolveDownload(ctx, item, proxyURL)
+		if err != nil {
+			return "", err
+		}
+	}
+
+	outPath, err := subtitle.DownloadOnlineSubtitle(ctx, dlURL, headers, item.Format, a.paths.CacheDir, proxyURL)
+	if err != nil {
+		return "", err
+	}
+	if err := a.player.LoadExternalSubtitle(outPath); err != nil {
+		return "", err
+	}
+	return filepath.Base(outPath), nil
+}
+
 // PlayerGetSeekThumbURL 返回当前播放视频在指定秒数处的进度条预览缩略图 URL。
 // 对 WebDAV / SMB / NFS 远程文件系统禁用 ffmpeg 远程抽帧，防止滑动进度条产生高频并发 Range 请求触发网盘风控。
 func (a *App) PlayerGetSeekThumbURL(sec int) string {

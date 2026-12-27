@@ -49,6 +49,7 @@ type loadedPlugin struct {
 	dir      string
 	adapter  *SourceAdapter
 	scraper  *ScraperAdapter
+	subtitle *SubtitleAdapter
 	themeCSS string
 }
 
@@ -166,6 +167,7 @@ func (m *Manager) activateLocked(lp *loadedPlugin) {
 	lp.info.Error = ""
 	lp.adapter = nil
 	lp.scraper = nil
+	lp.subtitle = nil
 	lp.themeCSS = ""
 
 	switch strings.ToLower(strings.TrimSpace(lp.info.Manifest.Type)) {
@@ -209,6 +211,27 @@ func (m *Manager) activateLocked(lp *loadedPlugin) {
 		}
 		pid := lp.info.Manifest.ID
 		lp.scraper = NewScraperAdapter(lp.info.Manifest, lp.dir, func() map[string]string {
+			cfg, _ := m.GetPluginConfig(pid)
+			return cfg
+		})
+		lp.info.Loaded = true
+	case "subtitle":
+		entry := strings.TrimSpace(lp.info.Manifest.Entry)
+		if entry == "" {
+			entry = "index.js"
+		}
+		entryPath := filepath.Join(lp.dir, filepath.Clean(entry))
+		rel, err := filepath.Rel(lp.dir, entryPath)
+		if err != nil || strings.HasPrefix(rel, "..") {
+			lp.info.Error = fmt.Sprintf("非法的插件入口路径：%s", entry)
+			return
+		}
+		if info, statErr := os.Stat(entryPath); statErr != nil || info.IsDir() {
+			lp.info.Error = fmt.Sprintf("缺少插件入口脚本：%s", entry)
+			return
+		}
+		pid := lp.info.Manifest.ID
+		lp.subtitle = NewSubtitleAdapter(lp.info.Manifest, lp.dir, func() map[string]string {
 			cfg, _ := m.GetPluginConfig(pid)
 			return cfg
 		})
@@ -347,6 +370,48 @@ func (m *Manager) ListEnabledScraperMetas() []model.PluginScraperMeta {
 	return out
 }
 
+// ListEnabledSubtitleProviders 返回所有已启用且成功加载的在线字幕插件适配器。
+func (m *Manager) ListEnabledSubtitleProviders() []*SubtitleAdapter {
+	m.mu.RLock()
+	out := make([]*SubtitleAdapter, 0)
+	for _, lp := range m.plugins {
+		if lp.info.Enabled && lp.info.Loaded && lp.subtitle != nil {
+			out = append(out, lp.subtitle)
+		}
+	}
+	m.mu.RUnlock()
+	sort.Slice(out, func(i, j int) bool {
+		return strings.ToLower(out[i].manifest.Name) < strings.ToLower(out[j].manifest.Name)
+	})
+	return out
+}
+
+// ListEnabledSubtitleMetas 返回所有已启用且成功加载的在线字幕插件元信息。
+func (m *Manager) ListEnabledSubtitleMetas() []model.PluginSubtitleMeta {
+	m.mu.RLock()
+	out := make([]model.PluginSubtitleMeta, 0)
+	for _, lp := range m.plugins {
+		if !lp.info.Enabled || !lp.info.Loaded || lp.subtitle == nil {
+			continue
+		}
+		mf := lp.info.Manifest
+		out = append(out, model.PluginSubtitleMeta{
+			ID:          mf.ID,
+			Name:        mf.Name,
+			Description: mf.Description,
+			Version:     mf.Version,
+			Builtin:     false,
+			IconDataURL: lp.info.IconDataURL,
+			Fields:      mf.Params.Fields,
+		})
+	}
+	m.mu.RUnlock()
+	sort.Slice(out, func(i, j int) bool {
+		return strings.ToLower(out[i].Name) < strings.ToLower(out[j].Name)
+	})
+	return out
+}
+
 // GetPluginConfig 读取指定插件的持久化配置，自动按 plugin.json 声明的默认值补全缺失项。
 func (m *Manager) GetPluginConfig(pluginID string) (map[string]string, error) {
 	m.mu.RLock()
@@ -453,6 +518,7 @@ func (m *Manager) SetEnabled(pluginID string, enabled bool) (model.InstalledPlug
 		}
 		lp.adapter = nil
 		lp.scraper = nil
+		lp.subtitle = nil
 		lp.themeCSS = ""
 		lp.info.Loaded = false
 		lp.info.Error = ""

@@ -705,6 +705,21 @@ export interface MediaSource {
   updatedAt: number;
 }
 
+/** OnlineSubtitleItem 表示在线字幕检索返回的单条候选字幕（兼容内置迅雷源与 subtitle 插件）。 */
+export interface OnlineSubtitleItem {
+  providerId: string;
+  providerName: string;
+  id: string;
+  title: string;
+  language?: string;
+  /** ass | srt | vtt | zip 等 */
+  format?: string;
+  downloadUrl?: string;
+  headers?: Record<string, string>;
+  score?: number;
+  downloads?: number;
+}
+
 /** PlayDetail 剧场详情页完整聚合数据结构（与 ani-rss 详情页布局对齐）。 */
 export interface PlayDetail {
   item: MediaItem;
@@ -974,6 +989,17 @@ export interface PluginStoreEntry {
   installedVersion?: string;
   hasUpdate?: boolean;
   compatible: boolean;
+}
+
+/** PluginSubtitleMeta 描述可用的在线字幕源元信息（内置迅雷与已启用字幕插件统一表示）。 */
+export interface PluginSubtitleMeta {
+  id: string;
+  name: string;
+  description?: string;
+  version?: string;
+  builtin?: boolean;
+  iconDataUrl?: string;
+  fields?: PluginParamField[];
 }
 
 /** PrivacyStatus 描述当前隐藏播放源与隐私锁的运行时状态。 */
@@ -1387,6 +1413,8 @@ export const App = {
   listInstalledPlugins: bind<[], InstalledPlugin[]>("App.ListInstalledPlugins", () => []),
   /** ListItems 返回指定播放源（为空时聚合全部播放源）的媒体列表。 */
   listItems: bind<[string], MediaItem[]>("App.ListItems", (sourceID: string) => [sourceID]),
+  /** ListOnlineSubtitleProviders 返回内置迅雷字幕与所有已启用的在线字幕插件列表。 */
+  listOnlineSubtitleProviders: bind<[], PluginSubtitleMeta[]>("App.ListOnlineSubtitleProviders", () => []),
   /** ListPluginSources 返回所有已启用且加载成功的媒体源插件元信息（供前端添加源弹窗动态渲染）。 */
   listPluginSources: bind<[], PluginSourceMeta[]>("App.ListPluginSources", () => []),
   /** ListScanProgresses 返回所有正在进行或最近结束的扫描/刮削进度快照（按更新时间倒序）。 */
@@ -1452,6 +1480,8 @@ export const App = {
   playerApplyRemoteDanmaku: bind<[string, string, number], number>("App.PlayerApplyRemoteDanmaku", (sourceURL: string, apiKey: string, episodeID: number) => [sourceURL, apiKey, episodeID]),
   /** PlayerConvertSubtitleToSC 将当前激活的外挂繁体字幕实时转换为简体字幕并热挂载。 */
   playerConvertSubtitleToSC: bind<[], string>("App.PlayerConvertSubtitleToSC", () => []),
+  /** PlayerDownloadAndLoadSubtitle 下载（并自动解压 ZIP）选中的在线字幕文件，立即热挂载到当前播放器。 */
+  playerDownloadAndLoadSubtitle: bind<[OnlineSubtitleItem], string>("App.PlayerDownloadAndLoadSubtitle", (item: OnlineSubtitleItem) => [item]),
   /** PlayerFrameStep 逐帧前进或逐帧后退一帧。 */
   playerFrameStep: bind<[boolean], void>("App.PlayerFrameStep", (forward: boolean) => [forward]),
   /** PlayerGetAITranslateProgress 查询当前播放器 AI 字幕翻译的实时进度。 */
@@ -1562,6 +1592,8 @@ export const App = {
   scanMediaItem: bind<[string, string], string>("App.ScanMediaItem", (sourceID: string, itemID: string) => [sourceID, itemID]),
   /** ScanMediaLibrary 触发指定媒体库扫描：本地源执行本地目录扫描与刮削，Emby / Jellyfin / Plex 通知服务端刷新对应媒体库。 */
   scanMediaLibrary: bind<[string, string], string>("App.ScanMediaLibrary", (sourceID: string, libraryID: string) => [sourceID, libraryID]),
+  /** SearchOnlineSubtitles 在指定字幕源（留空并发聚合全部启用源）中检索在线外挂字幕。 */
+  searchOnlineSubtitles: bind<[string, string, number, number, number, string], OnlineSubtitleItem[]>("App.SearchOnlineSubtitles", (providerID: string, query: string, season: number, episode: number, tmdbID: number, mediaType: string) => [providerID, query, season, episode, tmdbID, mediaType]),
   /** SearchRemoteItems 调用 Emby / Jellyfin / Plex 远端服务端全库搜索接口。 */
   searchRemoteItems: bind<[string, string], MediaItem[]>("App.SearchRemoteItems", (sourceID: string, keyword: string) => [sourceID, keyword]),
   /** SearchRemoteMatchCandidates 为服务端更改匹配搜索 TMDB 候选列表（优先使用本地 TMDB Key，未配置时对 Emby/Jellyfin 自动回退服务端搜索）。 */
