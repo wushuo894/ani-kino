@@ -123,7 +123,7 @@ function pinSourceTop(index: number) {
 }
 
 function onSourceDragStart(e: DragEvent, id: string) {
-  if (orderedSources.value.length <= 1 || savingOrder.value) return
+  if (!sortingMode.value || orderedSources.value.length <= 1 || savingOrder.value) return
   dragSourceId.value = id
   dragOverId.value = ''
   if (e.dataTransfer) {
@@ -133,7 +133,7 @@ function onSourceDragStart(e: DragEvent, id: string) {
 }
 
 function onSourceDragOver(e: DragEvent, id: string) {
-  if (!dragSourceId.value || dragSourceId.value === id) return
+  if (!sortingMode.value || !dragSourceId.value || dragSourceId.value === id) return
   e.preventDefault()
   if (e.dataTransfer) {
     e.dataTransfer.dropEffect = 'move'
@@ -148,6 +148,7 @@ function onSourceDragLeave(id: string) {
 }
 
 function onSourceDrop(e: DragEvent, targetId: string) {
+  if (!sortingMode.value) return
   e.preventDefault()
   const fromId = dragSourceId.value
   dragSourceId.value = ''
@@ -403,7 +404,7 @@ defineExpose({ openCreate })
             'is-drag-over': dragOverId === src.id && dragSourceId !== src.id,
           }"
           :style="{ '--type-color': getTypeMeta(src.type).color }"
-          :draggable="orderedSources.length > 1 && !savingOrder"
+          :draggable="sortingMode && orderedSources.length > 1 && !savingOrder"
           @dragstart="onSourceDragStart($event, src.id)"
           @dragover="onSourceDragOver($event, src.id)"
           @dragleave="onSourceDragLeave(src.id)"
