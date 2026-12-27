@@ -882,3 +882,229 @@ func TestBangumiScraperPluginEndToEnd(t *testing.T) {
 		t.Fatalf("expected poster.jpg downloaded: %v", err)
 	}
 }
+
+func TestOfficialScraperPluginsSuiteEndToEnd(t *testing.T) {
+	distDir := filepath.Join("..", "..", "ani-kino-plugins", "dist")
+	jpegBytes := []byte{0xFF, 0xD8, 0xFF, 0xD9}
+
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/img/") {
+			w.Header().Set("Content-Type", "image/jpeg")
+			_, _ = w.Write(jpegBytes)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		// AniList GraphQL
+		case r.Method == http.MethodPost && r.URL.Path == "/anilist":
+			var body struct {
+				Query string `json:"query"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if strings.Contains(body.Query, "Page(") {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"data": map[string]any{
+						"Page": map[string]any{
+							"media": []map[string]any{{
+								"id":           154587,
+								"format":       "TV",
+								"title":        map[string]any{"native": "葬送のフリーレン", "romaji": "Sousou no Frieren", "english": "Frieren"},
+								"startDate":    map[string]any{"year": 2023, "month": 9, "day": 29},
+								"averageScore": 91,
+								"description":  "After a ten-year quest.",
+								"coverImage":   map[string]any{"extraLarge": srv.URL + "/img/al-poster.jpg"},
+							}},
+						},
+					},
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": map[string]any{
+					"Media": map[string]any{
+						"id":                154587,
+						"format":            "TV",
+						"title":             map[string]any{"native": "葬送のフリーレン", "romaji": "Sousou no Frieren", "english": "Frieren"},
+						"startDate":         map[string]any{"year": 2023, "month": 9, "day": 29},
+						"averageScore":      91,
+						"duration":          24,
+						"genres":            []string{"Fantasy", "Adventure"},
+						"description":       "After a ten-year quest.",
+						"coverImage":        map[string]any{"extraLarge": srv.URL + "/img/al-poster.jpg"},
+						"bannerImage":       srv.URL + "/img/al-banner.jpg",
+						"streamingEpisodes": []map[string]any{{"title": "Episode 1 - The Journey's End", "thumbnail": srv.URL + "/img/al-ep1.jpg"}},
+					},
+				},
+			})
+
+		// TVmaze
+		case r.URL.Path == "/tvmaze/search/shows":
+			_ = json.NewEncoder(w).Encode([]map[string]any{{
+				"show": map[string]any{
+					"id":        169,
+					"name":      "Breaking Bad",
+					"premiered": "2008-01-20",
+					"rating":    map[string]any{"average": 9.3},
+					"summary":   "<p>A chemistry teacher.</p>",
+					"image":     map[string]any{"original": srv.URL + "/img/tvm-poster.jpg"},
+				},
+			}})
+		case r.URL.Path == "/tvmaze/shows/169":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id":             169,
+				"name":           "Breaking Bad",
+				"premiered":      "2008-01-20",
+				"averageRuntime": 47,
+				"genres":         []string{"Drama", "Crime"},
+				"rating":         map[string]any{"average": 9.3},
+				"summary":        "<p>A chemistry teacher.</p>",
+				"image":          map[string]any{"original": srv.URL + "/img/tvm-poster.jpg"},
+				"_embedded": map[string]any{
+					"episodes": []map[string]any{{"season": 1, "number": 1, "name": "Pilot", "airdate": "2008-01-20", "runtime": 58}},
+					"seasons":  []map[string]any{{"number": 1, "name": "Season 1"}},
+					"cast":     []map[string]any{{"person": map[string]any{"name": "Bryan Cranston"}, "character": map[string]any{"name": "Walter White"}}},
+				},
+			})
+
+		// TVDB v4
+		case r.Method == http.MethodPost && r.URL.Path == "/tvdb/login":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"token": "tvdb-jwt-token"}})
+		case r.URL.Path == "/tvdb/search":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": []map[string]any{{
+					"type":           "series",
+					"tvdb_id":        "424536",
+					"name":           "Frieren",
+					"year":           "2023",
+					"first_air_time": "2023-09-29",
+					"translations":   map[string]any{"zho": "葬送的芙莉莲"},
+					"image_url":      srv.URL + "/img/tvdb-poster.jpg",
+				}},
+			})
+		case r.URL.Path == "/tvdb/series/424536/extended":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": map[string]any{
+					"id":         424536,
+					"name":       "Frieren",
+					"year":       "2023",
+					"firstAired": "2023-09-29",
+					"image":      srv.URL + "/img/tvdb-poster.jpg",
+					"artworks":   []map[string]any{{"type": 3, "image": srv.URL + "/img/tvdb-bd.jpg"}, {"type": 23, "image": srv.URL + "/img/tvdb-logo.png"}},
+				},
+			})
+		case r.URL.Path == "/tvdb/series/424536/translations/zho":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"name": "葬送的芙莉莲", "overview": "勇者一行之后的故事"}})
+		case r.URL.Path == "/tvdb/series/424536/episodes/default/zho":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": map[string]any{
+					"episodes": []map[string]any{{"seasonNumber": 1, "number": 1, "name": "冒险的终点", "aired": "2023-09-29"}},
+				},
+			})
+
+		// MyAnimeList (Jikan v4)
+		case r.URL.Path == "/mal/anime":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": []map[string]any{{
+					"mal_id":         52991,
+					"type":           "TV",
+					"title":          "Sousou no Frieren",
+					"title_japanese": "葬送のフリーレン",
+					"year":           2023,
+					"score":          9.32,
+					"aired":          map[string]any{"from": "2023-09-29T00:00:00+00:00"},
+					"images":         map[string]any{"jpg": map[string]any{"large_image_url": srv.URL + "/img/mal-poster.jpg"}},
+				}},
+			})
+		case r.URL.Path == "/mal/anime/52991/full":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": map[string]any{
+					"mal_id":         52991,
+					"type":           "TV",
+					"title":          "Sousou no Frieren",
+					"title_japanese": "葬送のフリーレン",
+					"year":           2023,
+					"score":          9.32,
+					"duration":       "24 min per ep",
+					"synopsis":       "A fantasy story.",
+					"aired":          map[string]any{"from": "2023-09-29T00:00:00+00:00"},
+					"images":         map[string]any{"jpg": map[string]any{"large_image_url": srv.URL + "/img/mal-poster.jpg"}},
+				},
+			})
+		case r.URL.Path == "/mal/anime/52991/characters":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []any{}})
+		case r.URL.Path == "/mal/anime/52991/episodes":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": []map[string]any{{"mal_id": 1, "title": "The Journey's End", "aired": "2023-09-29T00:00:00+00:00"}},
+			})
+
+		// Fanart.tv v3
+		case r.URL.Path == "/fanart/movies/19995":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"name":            "Avatar",
+				"tmdb_id":         "19995",
+				"hdmovielogo":     []map[string]any{{"url": srv.URL + "/img/fa-logo.png", "lang": "zh", "likes": "10"}},
+				"movieposter":     []map[string]any{{"url": srv.URL + "/img/fa-poster.jpg", "lang": "zh", "likes": "8"}},
+				"moviebackground": []map[string]any{{"url": srv.URL + "/img/fa-bd.jpg", "lang": "", "likes": "12"}},
+			})
+
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	cases := []struct {
+		id        string
+		pkg       string
+		cfg       map[string]string
+		query     string
+		mediaType string
+		wantTitle string
+	}{
+		{"ani-kino-plugin-anilist", "ani-kino-plugin-anilist.akpkg", map[string]string{"apiUrl": srv.URL + "/anilist"}, "Frieren", "series", "葬送のフリーレン"},
+		{"ani-kino-plugin-tvmaze", "ani-kino-plugin-tvmaze.akpkg", map[string]string{"apiBase": srv.URL + "/tvmaze"}, "Breaking Bad", "series", "Breaking Bad"},
+		{"ani-kino-plugin-tvdb", "ani-kino-plugin-tvdb.akpkg", map[string]string{"apiBase": srv.URL + "/tvdb", "apiKey": "test-key"}, "Frieren", "series", "葬送的芙莉莲"},
+		{"ani-kino-plugin-mal", "ani-kino-plugin-mal.akpkg", map[string]string{"apiBase": srv.URL + "/mal"}, "Frieren", "series", "Sousou no Frieren"},
+		{"ani-kino-plugin-fanart", "ani-kino-plugin-fanart.akpkg", map[string]string{"apiBase": srv.URL + "/fanart", "apiKey": "fa-key"}, "19995", "movie", "Avatar"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.id, func(t *testing.T) {
+			pkgPath := filepath.Join(distDir, tc.pkg)
+			if _, err := os.Stat(pkgPath); err != nil {
+				t.Skipf("package missing: %s", pkgPath)
+			}
+			mgr := NewManager(t.TempDir(), "1.0.0", source.NewRegistry(), nil)
+			if _, err := mgr.InstallPackageFile(pkgPath, ""); err != nil {
+				t.Fatalf("install failed: %v", err)
+			}
+			if err := mgr.SavePluginConfig(tc.id, tc.cfg); err != nil {
+				t.Fatalf("save config failed: %v", err)
+			}
+			scrapers := mgr.ListEnabledScrapers()
+			if len(scrapers) != 1 {
+				t.Fatalf("expected 1 scraper, got %d", len(scrapers))
+			}
+			eng := scraper.NewEngine(scrapers[0].Bind(scraper.ApplyOptions{
+				Language: "zh-CN",
+				CacheDir: t.TempDir(),
+			}))
+			cands, err := eng.SearchMedia(context.Background(), tc.query, tc.mediaType, 0)
+			if err != nil || len(cands) == 0 {
+				t.Fatalf("search failed: cands=%+v err=%v", cands, err)
+			}
+			out := eng.ScrapeOne(context.Background(), scraper.ScrapeTask{
+				Item:       model.MediaItem{ID: "it-1", MediaType: tc.mediaType, Title: tc.query},
+				Episodes:   []model.EpisodeItem{{ID: "ep-1", Season: 1, Episode: 1}},
+				CleanTitle: tc.query,
+			})
+			if out.Err != nil || !out.Matched || out.Item.Title != tc.wantTitle {
+				t.Fatalf("scrape mismatch: matched=%v title=%q want=%q err=%v", out.Matched, out.Item.Title, tc.wantTitle, out.Err)
+			}
+			if out.Item.PosterPath == "" {
+				t.Fatalf("expected poster downloaded for %s", tc.id)
+			}
+		})
+	}
+}
