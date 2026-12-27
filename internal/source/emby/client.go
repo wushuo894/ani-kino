@@ -1492,6 +1492,24 @@ func (c *Client) ClearWatchRecord(ctx context.Context, src model.MediaSource, ta
 	return errors.Join(progressErr, c.doRequest(ctx, httpClient, src, http.MethodDelete, playedPath))
 }
 
+// HideFromResume 调用 Emby 原生 HideFromResume 接口将作品移出「继续观看 / 接下来观看」，同时保留已看记录。
+func (c *Client) HideFromResume(ctx context.Context, src model.MediaSource, targetItemID string, hide bool) error {
+	if err := c.ensureReady(ctx, &src); err != nil {
+		return err
+	}
+	realID := strings.SplitN(strings.TrimSpace(targetItemID), "::", 2)[0]
+	if realID == "" {
+		return errors.New("无效的条目 ID")
+	}
+	httpClient := BuildHTTPClient(src)
+	hideFlag := "false"
+	if hide {
+		hideFlag = "true"
+	}
+	reqPath := fmt.Sprintf("/Users/%s/Items/%s/HideFromResume?Hide=%s", url.PathEscape(src.UserID), url.PathEscape(realID), hideFlag)
+	return c.doRequest(ctx, httpClient, src, http.MethodPost, reqPath)
+}
+
 func parseEmbyItemAndSourceID(targetItemID string) (itemID, mediaSourceID string) {
 	parts := strings.SplitN(strings.TrimSpace(targetItemID), "::", 2)
 	itemID = strings.TrimSpace(parts[0])

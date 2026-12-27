@@ -44,6 +44,11 @@ type HistoryProvider interface {
 	ClearWatchHistory(ctx context.Context, src model.MediaSource, itemID string) error
 }
 
+// ResumeHider 可选能力：支持将作品直接移出「继续观看」列表而不破坏已看状态（如 Emby HideFromResume / Plex removeFromContinueWatching）。
+type ResumeHider interface {
+	HideFromResume(ctx context.Context, src model.MediaSource, itemID, episodeID string) error
+}
+
 // PlaybackReporter 可选能力：支持向服务端上报播放中进度、结束进度与已看状态。
 type PlaybackReporter interface {
 	SetPlayed(ctx context.Context, src model.MediaSource, itemID, episodeID string, played bool) error
@@ -191,6 +196,16 @@ func (r *Registry) AsHistory(sourceType string) (HistoryProvider, bool) {
 	}
 	hp, ok := p.(HistoryProvider)
 	return hp, ok
+}
+
+// AsResumeHider 返回支持原生「移出继续观看」能力的适配器。
+func (r *Registry) AsResumeHider(sourceType string) (ResumeHider, bool) {
+	p, err := r.Get(sourceType)
+	if err != nil || !allowsCapability(p, "hideFromResume") {
+		return nil, false
+	}
+	rh, ok := p.(ResumeHider)
+	return rh, ok
 }
 
 // AsReporter 返回支持播放进度与已看状态上报的适配器。

@@ -1582,6 +1582,49 @@ func (s *Store) DeleteWatchHistory(historyID string) error {
 	return tx.Commit()
 }
 
+// HideFromContinueWatching 仅将指定作品从本地继续观看记录中移出，保留其已看状态。
+func (s *Store) HideFromContinueWatching(sourceID, itemID string) error {
+	if strings.TrimSpace(sourceID) == "" || strings.TrimSpace(itemID) == "" {
+		return errors.New("缺少播放源或作品 ID")
+	}
+	ctx := context.Background()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	rows, err := tx.QueryContext(ctx, `SELECT id FROM watch_history WHERE source_id = ? AND item_id = ?`, sourceID, itemID)
+	if err != nil {
+		return err
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		ids = append(ids, id)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	now := time.Now().UnixMilli()
+	for _, id := range ids {
+		// 逐条按 history_id 记录删除，只移除继续观看记录而不清 played_items 已看状态。
+		deletion := model.WatchHistoryDeletion{
+			SourceID:  sourceID,
+			HistoryID: id,
+			DeletedAt: now,
+		}
+		if err := applyWatchHistoryDeletion(ctx, tx, deletion, false); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 // ClearWatchHistory 清空全部观看记录。
 func (s *Store) ClearWatchHistory() error {
 	return s.ClearWatchHistoryBySource("")

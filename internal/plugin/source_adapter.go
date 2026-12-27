@@ -101,6 +101,8 @@ func (a *SourceAdapter) HasCapability(cap string) bool {
 		return rt.HasFunction("setFavorite")
 	case "history":
 		return rt.HasFunction("listContinueWatching") || rt.HasFunction("listWatchHistory")
+	case "hidefromresume":
+		return rt.HasFunction("hideFromResume")
 	case "progress":
 		return rt.HasFunction("reportProgress") || rt.HasFunction("reportStopped") || rt.HasFunction("setPlayed")
 	case "count":
@@ -303,6 +305,17 @@ func (a *SourceAdapter) ClearWatchHistory(ctx context.Context, src model.MediaSo
 		return errors.New("此播放源插件不支持清除服务端观看记录")
 	}
 	return rt.Call(ctx, "clearWatchHistory", nil, src, itemID)
+}
+
+func (a *SourceAdapter) HideFromResume(ctx context.Context, src model.MediaSource, itemID, episodeID string) error {
+	rt, err := a.ensureRuntime()
+	if err != nil {
+		return err
+	}
+	if !rt.HasFunction("hideFromResume") {
+		return errors.New("此播放源插件不支持移出继续观看")
+	}
+	return rt.Call(ctx, "hideFromResume", nil, src, itemID, episodeID)
 }
 
 func (a *SourceAdapter) SetPlayed(ctx context.Context, src model.MediaSource, itemID, episodeID string, played bool) error {

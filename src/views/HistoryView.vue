@@ -3,7 +3,7 @@ import { computed } from 'vue'
 import { NButton, NIcon, NProgress, NTag, useMessage } from 'naive-ui'
 import { PlayOutline, TrashOutline } from '@vicons/ionicons5'
 import { App, type ContinueWatchingItem, type MediaSource } from '../mygo'
-import { confirmAction, confirmWithCheckbox } from '../composables/useConfirmDialog'
+import { confirmAction } from '../composables/useConfirmDialog'
 
 const props = defineProps<{
   records: ContinueWatchingItem[]
@@ -85,41 +85,18 @@ function formatDuration(sec: number): string {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
 }
 
-async function doRemove(rec: ContinueWatchingItem, wholeSeries = false) {
+async function doRemove(rec: ContinueWatchingItem) {
   try {
-    if (wholeSeries) {
-      await App.deleteMediaWatchHistory(rec.item.sourceId, rec.item.id, '')
-      message.success(isRemoteSourceType(rec.item.sourceType) ? '已同步清除整部剧集的服务端观看记录' : '已删除整部剧集的播放记录')
-    } else {
-      await App.deleteWatchHistory(rec.historyId)
-      message.success(isRemoteSourceType(rec.item.sourceType) ? '已同步清除服务端观看记录' : '已移除记录')
-    }
+    await App.deleteWatchHistory(rec.historyId)
+    message.success(isRemoteSourceType(rec.item.sourceType) ? '已同步清除服务端观看记录' : '已移除记录')
     emit('updated')
   } catch (err: any) {
     message.error(err?.message || '移除记录失败')
-    if (wholeSeries) emit('updated')
   }
 }
 
 async function handleRemove(rec: ContinueWatchingItem) {
-  const isRemote = isRemoteSourceType(rec.item.sourceType)
-  if (rec.item.mediaType === 'series' && rec.episodeId) {
-    const { confirmed, checked } = await confirmWithCheckbox({
-      title: `删除「${rec.item.title}」的观看记录？`,
-      content: isRemote
-        ? '默认仅清除当前分集在服务端的续播进度与已看状态；若前面仍有已看分集，剧集可能继续显示在「继续观看」中。'
-        : '默认仅移除当前分集的播放记录；勾选下方选项可清除整部剧集并从「继续观看」移除。',
-      tone: 'warning',
-      confirmText: '确认删除',
-      checkboxLabel: '同时删除整部剧集的所有播放记录（从继续观看移除）',
-      checkboxDefaultChecked: false,
-    })
-    if (confirmed) {
-      await doRemove(rec, checked)
-    }
-    return
-  }
-  if (isRemote) {
+  if (isRemoteSourceType(rec.item.sourceType)) {
     const ok = await confirmAction({
       title: '清除服务端观看记录',
       content: `确定移除《${rec.item.title}》的观看记录？此操作将同步清除服务端该条目的观看进度与已看状态。`,

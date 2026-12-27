@@ -76,6 +76,21 @@ func (a *EmbyAdapter) ClearWatchHistory(ctx context.Context, src model.MediaSour
 	return a.cli.ClearWatchRecord(ctx, src, itemID)
 }
 
+func (a *EmbyAdapter) HideFromResume(ctx context.Context, src model.MediaSource, itemID, episodeID string) error {
+	if src.Type != model.SourceEmby {
+		return fmt.Errorf("%s 暂不支持移出继续观看", src.Type)
+	}
+	// Emby 原生支持 HideFromResume（同时隐藏 Resume 与 NextUp 且保留已看状态）；
+	// 优先对作品 ID 调用，若剧集带有当前分集 ID 也一并隐藏，避免单集续播残留。
+	err := a.cli.HideFromResume(ctx, src, itemID, true)
+	epReal, _, _ := strings.Cut(strings.TrimSpace(episodeID), "::")
+	itemReal, _, _ := strings.Cut(strings.TrimSpace(itemID), "::")
+	if err == nil && epReal != "" && epReal != itemReal {
+		_ = a.cli.HideFromResume(ctx, src, epReal, true)
+	}
+	return err
+}
+
 func (a *EmbyAdapter) SetPlayed(ctx context.Context, src model.MediaSource, itemID, episodeID string, played bool) error {
 	target := episodeID
 	if target == "" {
@@ -141,6 +156,10 @@ func (a *PlexAdapter) ListWatchHistory(ctx context.Context, src model.MediaSourc
 
 func (a *PlexAdapter) ClearWatchHistory(ctx context.Context, src model.MediaSource, itemID string) error {
 	return a.cli.ClearWatchRecord(ctx, src, itemID)
+}
+
+func (a *PlexAdapter) HideFromResume(ctx context.Context, src model.MediaSource, itemID, _ string) error {
+	return a.cli.RemoveFromContinueWatching(ctx, src, itemID)
 }
 
 func (a *PlexAdapter) SetPlayed(ctx context.Context, src model.MediaSource, itemID, episodeID string, played bool) error {

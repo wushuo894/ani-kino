@@ -1314,6 +1314,66 @@ func (a *App) DeleteWatchHistory(historyID string) error {
 	return nil
 }
 
+// CanHideFromContinueWatching 返回指定播放源是否原生支持「移出继续观看」（不清除已看状态）。
+func (a *App) CanHideFromContinueWatching(sourceID string) bool {
+	if strings.TrimSpace(sourceID) == "" {
+		return false
+	}
+	src, err := a.store.GetSource(sourceID)
+	if err != nil || src == nil || !a.isSourceVisible(*src) {
+		return false
+	}
+	if src.Type == model.SourceJellyfin {
+		return false
+	}
+	if _, ok := a.registry.AsResumeHider(src.Type); ok {
+		return true
+	}
+	if _, isRemoteHistory := a.registry.AsHistory(src.Type); isRemoteHistory {
+		return false
+	}
+	return true
+}
+
+// HideFromContinueWatching 将作品移出「继续观看」列表并保留已看记录（仅支持原生移出能力的源，不回退清除播放进度）。
+func (a *App) HideFromContinueWatching(sourceID, itemID, episodeID string) error {
+	if strings.TrimSpace(sourceID) == "" || strings.TrimSpace(itemID) == "" {
+		return errors.New("缺少播放源或作品 ID")
+	}
+	src, err := a.store.GetSource(sourceID)
+	if err != nil || src == nil || !a.isSourceVisible(*src) {
+		return errors.New("未找到可访问的播放源")
+	}
+	if src.Type == model.SourceJellyfin {
+		return errors.New("Jellyfin 暂不支持移出继续观看")
+	}
+	defer a.invalidatePlayDetailCache(sourceID, itemID)
+
+	if rh, ok := a.registry.AsResumeHider(src.Type); ok {
+		a.playbackSendMu.Lock()
+		defer a.playbackSendMu.Unlock()
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		if err := rh.HideFromResume(ctx, *src, itemID, episodeID); err != nil {
+			return err
+		}
+		_ = a.store.DeletePlaybackCheckpointsByItem(context.Background(), src.ID, itemID)
+		if episodeID != "" {
+			_ = a.store.DeletePlaybackCheckpoint(context.Background(), src.ID, playbackEpisodeKey(src.Type, episodeID))
+		}
+		return nil
+	}
+	if _, isRemoteHistory := a.registry.AsHistory(src.Type); isRemoteHistory {
+		return errors.New("当前播放源不支持移出继续观看")
+	}
+	if err := a.store.HideFromContinueWatching(sourceID, itemID); err != nil {
+		return err
+	}
+	_ = a.store.DeletePlaybackCheckpointsByItem(context.Background(), src.ID, itemID)
+	a.scheduleAutoWebDAVPushForSource(sourceID, "delete-history")
+	return nil
+}
+
 // DeleteMediaWatchHistory 清除指定作品或单集的历史、续播进度和已看状态。
 func (a *App) DeleteMediaWatchHistory(sourceID, itemID, episodeID string) error {
 	if strings.TrimSpace(sourceID) == "" || strings.TrimSpace(itemID) == "" {

@@ -1404,6 +1404,8 @@ export const App = {
   browseShelfFolder: bind<[string, string, string], FolderBrowseResult>("App.BrowseShelfFolder", (sourceID: string, shelfID: string, folderID: string) => [sourceID, shelfID, folderID]),
   /** CanDownloadSource 供前端查询指定播放源是否允许下载（严格遵循 Emby/Jellyfin/Plex 服务端权限，本地目录源返回 false）。 */
   canDownloadSource: bind<[string], boolean>("App.CanDownloadSource", (sourceID: string) => [sourceID]),
+  /** CanHideFromContinueWatching 返回指定播放源是否原生支持「移出继续观看」（不清除已看状态）。 */
+  canHideFromContinueWatching: bind<[string], boolean>("App.CanHideFromContinueWatching", (sourceID: string) => [sourceID]),
   /** CancelAppUpdate 取消正在进行的应用更新下载。 */
   cancelAppUpdate: bind<[], void>("App.CancelAppUpdate", () => []),
   /** CancelLocalScan 手动中止指定播放源正在执行的扫描或刮削任务（已刮削结果仍会安全保存）。 */
@@ -1518,6 +1520,8 @@ export const App = {
   handleDeepLink: bind<[string], void>("App.HandleDeepLink", (rawURL: string) => [rawURL]),
   /** HandleOpenFiles 处理系统右键「打开方式」或直接拖入窗口的视频、.strm、外挂字幕或 XML 弹幕文件。 */
   handleOpenFiles: bind<[string[]], void>("App.HandleOpenFiles", (paths: string[]) => [paths]),
+  /** HideFromContinueWatching 将作品移出「继续观看」列表并保留已看记录（仅支持原生移出能力的源，不回退清除播放进度）。 */
+  hideFromContinueWatching: bind<[string, string, string], void>("App.HideFromContinueWatching", (sourceID: string, itemID: string, episodeID: string) => [sourceID, itemID, episodeID]),
   /** ImportConfigBackup 从 JSON 备份文件恢复播放源、全局设置与本地收藏。 */
   importConfigBackup: bind<[], ImportResult>("App.ImportConfigBackup", () => []),
   /** ImportPlayerFont 弹出文件选择器，将用户手动下载的兜底字幕字体导入到内置目录。 */

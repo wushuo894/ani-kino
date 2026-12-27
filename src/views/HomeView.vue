@@ -15,6 +15,7 @@ import {
   CloseOutline,
   CloudDownloadOutline,
   CopyOutline,
+  EyeOffOutline,
   FolderOpenOutline,
   FunnelOutline,
   GlobeOutline,
@@ -60,7 +61,7 @@ import {
 } from '../mygo'
 import type { UIPreferences } from '../App.vue'
 import { useCopy } from '../composables/useCopy'
-import { confirmAction, confirmWithCheckbox } from '../composables/useConfirmDialog'
+import { confirmAction } from '../composables/useConfirmDialog'
 import { getTitleInitial, getTitleSortKey, matchMediaItem } from '../utils/search'
 
 const props = defineProps<{
@@ -135,7 +136,7 @@ watch(
 const ctxMenuShow = ref(false)
 const ctxMenuX = ref(0)
 const ctxMenuY = ref(0)
-const ctxMenuTarget = ref<{ item: MediaItem; episodeId?: string } | null>(null)
+const ctxMenuTarget = ref<{ item: MediaItem; episodeId?: string; fromContinueWatching?: boolean } | null>(null)
 const scanningItemKey = ref('')
 const sourceAdminMap = ref<Record<string, boolean>>({})
 const sourceAdminPending = new Set<string>()
@@ -172,6 +173,8 @@ function ensureSourceAdminChecked(sourceId: string, srcType?: string) {
 
 const sourceDownloadMap = ref<Record<string, boolean>>({})
 const sourceDownloadPending = new Set<string>()
+const sourceHideResumeMap = ref<Record<string, boolean>>({})
+const sourceHideResumePending = new Set<string>()
 
 // 当首页书架数据刷新（如编辑播放源或重新加载）时清空前端权限缓存，避免旧结果长期滞留
 watch(
@@ -179,8 +182,23 @@ watch(
   () => {
     sourceAdminMap.value = {}
     sourceDownloadMap.value = {}
+    sourceHideResumeMap.value = {}
   },
 )
+
+function ensureSourceHideResumeChecked(sourceId: string) {
+  if (!sourceId) return
+  if (sourceId in sourceHideResumeMap.value || sourceHideResumePending.has(sourceId)) return
+  sourceHideResumePending.add(sourceId)
+  void App.canHideFromContinueWatching(sourceId)
+    .then((ok) => {
+      sourceHideResumeMap.value = { ...sourceHideResumeMap.value, [sourceId]: Boolean(ok) }
+    })
+    .catch(() => {})
+    .finally(() => {
+      sourceHideResumePending.delete(sourceId)
+    })
+}
 
 function ensureSourceDownloadChecked(sourceId: string, srcType?: string) {
   if (!sourceId || srcType === 'local') return
@@ -206,6 +224,26 @@ function isRemoteAdminForItem(item: MediaItem): boolean {
   const matchedShelf = props.shelves.find((s) => s.sourceId === item.sourceId)
   if (matchedShelf) return Boolean(matchedShelf.canScan)
   return Boolean(sourceAdminMap.value[item.sourceId])
+}
+
+function canHideFromContinueWatching(item: MediaItem): boolean {
+  if (!item.sourceId) return false
+  if (item.sourceId in sourceHideResumeMap.value) {
+    return Boolean(sourceHideResumeMap.value[item.sourceId])
+  }
+  switch (item.sourceType) {
+    case 'emby':
+    case 'plex':
+    case 'local':
+    case 'webdav':
+    case 'openlist':
+    case 'smb':
+    case 'nfs':
+    case 'anirss':
+      return true
+    default:
+      return false
+  }
 }
 
 function canScanItem(item: MediaItem): boolean {
@@ -322,6 +360,15 @@ const ctxMenuItems = computed<ContextMenuItem[]>(() => {
       icon: it.played ? CloseCircleOutline : CheckmarkCircleOutline,
       iconColor: it.played ? undefined : '#818cf8',
     },
+  )
+  if (target.fromContinueWatching && canHideFromContinueWatching(it)) {
+    items.push({
+      key: 'hide-from-resume',
+      label: '移出继续观看',
+      icon: EyeOffOutline,
+    })
+  }
+  items.push(
     {
       key: 'delete-watch-history',
       label: '删除播放记录…',
@@ -350,12 +397,15 @@ const ctxMenuSubtitle = computed(() => {
   return parts.join(' · ')
 })
 
-function openCoverMenu(e: MouseEvent, item: MediaItem, episodeId?: string) {
+function openCoverMenu(e: MouseEvent, item: MediaItem, episodeId?: string, fromContinueWatching = false) {
   shelfMenuShow.value = false
   ctxMenuShow.value = false
   ensureSourceAdminChecked(item.sourceId, item.sourceType)
   ensureSourceDownloadChecked(item.sourceId, item.sourceType)
-  ctxMenuTarget.value = { item, episodeId }
+  if (fromContinueWatching) {
+    ensureSourceHideResumeChecked(item.sourceId)
+  }
+  ctxMenuTarget.value = { item, episodeId, fromContinueWatching }
   nextTick(() => {
     ctxMenuX.value = e.clientX
     ctxMenuY.value = e.clientY
@@ -752,32 +802,36 @@ async function handleShelfMenuSelect(key: string) {
   }
 }
 
-// 继续观看中的剧集卡片支持勾选「删除整部剧集」或仅清当前集；其余卡片直接清除整部作品。
-async function handleDeleteCoverHistory(it: MediaItem, episodeId?: string) {
-  let targetEpisodeId = ''
-  if (episodeId && it.mediaType === 'series') {
-    const { confirmed, checked } = await confirmWithCheckbox({
-      title: `删除「${it.title}」的播放记录？`,
-      content: '仅清除当前集时，若前面仍有已看分集，剧集可能会继续显示在「继续观看」中。',
-      tone: 'warning',
-      confirmText: '删除',
-      checkboxLabel: '删除整部剧集的所有播放记录（从继续观看彻底移除）',
-      checkboxDefaultChecked: false,
-    })
-    if (!confirmed) return
-    targetEpisodeId = checked ? '' : episodeId
-  } else {
-    const ok = await confirmAction({
-      title: `删除「${it.title}」的播放记录？`,
-      content: '将清除整部作品的播放记录、续播进度和已看状态，并从继续观看列表移除。',
-      tone: 'warning',
-      confirmText: '删除',
-    })
-    if (!ok) return
-  }
+// 将作品从「继续观看」移出并保留已看记录（Emby 走 HideFromResume，Plex 走 removeFromContinueWatching）。
+async function handleHideFromContinueWatching(it: MediaItem, episodeId?: string) {
+  const ok = await confirmAction({
+    title: `将「${it.title}」移出继续观看？`,
+    content: '仅从「继续观看」列表隐藏，不会清除已看状态。',
+    tone: 'info',
+    confirmText: '移出',
+  })
+  if (!ok) return
   try {
-    await App.deleteMediaWatchHistory(it.sourceId, it.id, targetEpisodeId)
-    message.success(targetEpisodeId ? '已清除当前集播放记录' : '已删除整部作品播放记录')
+    await App.hideFromContinueWatching(it.sourceId, it.id, episodeId || '')
+    message.success(`已将「${it.title}」移出继续观看`)
+    emit('history-deleted')
+  } catch (err: any) {
+    message.error(err?.message || '移出继续观看失败')
+  }
+}
+
+// 删除指定作品的播放记录、续播进度和已看状态（继续观看中如需保留已看状态可使用「移出继续观看」）。
+async function handleDeleteCoverHistory(it: MediaItem) {
+  const ok = await confirmAction({
+    title: `删除「${it.title}」的播放记录？`,
+    content: '将清除整部作品的播放记录、续播进度和已看状态。',
+    tone: 'warning',
+    confirmText: '删除',
+  })
+  if (!ok) return
+  try {
+    await App.deleteMediaWatchHistory(it.sourceId, it.id, '')
+    message.success('已删除播放记录')
   } catch (err: any) {
     message.error(err?.message || '删除播放记录失败')
   } finally {
@@ -869,8 +923,10 @@ async function handleCoverMenuSelect(key: string) {
     } catch (err: any) {
       message.error(err?.message || '切换锁定状态失败')
     }
+  } else if (key === 'hide-from-resume') {
+    await handleHideFromContinueWatching(it, target.episodeId)
   } else if (key === 'delete-watch-history') {
-    await handleDeleteCoverHistory(it, target.episodeId)
+    await handleDeleteCoverHistory(it)
   } else if (key === 'toggle-played') {
     const next = !it.played
     try {
@@ -1681,7 +1737,7 @@ const searchBusy = computed(() => showSearchHeader.value && (props.searchPending
             :key="cw.historyId"
             class="continue-card"
             @click="emit('open-detail', cw.item.sourceId, cw.item.id)"
-            @contextmenu.prevent="openCoverMenu($event, cw.item, cw.episodeId)"
+            @contextmenu.prevent="openCoverMenu($event, cw.item, cw.episodeId, true)"
           >
             <div class="continue-thumb">
               <img

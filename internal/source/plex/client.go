@@ -885,6 +885,17 @@ func (c *Client) ClearWatchRecord(ctx context.Context, src model.MediaSource, ra
 	return errors.Join(progressErr, c.SetPlayed(ctx, src, realKey, false))
 }
 
+// RemoveFromContinueWatching 调用 Plex 原生接口将作品移出「继续观看」，同时保留已看状态。
+func (c *Client) RemoveFromContinueWatching(ctx context.Context, src model.MediaSource, ratingKey string) error {
+	httpClient := BuildHTTPClient(src)
+	realKey := strings.SplitN(strings.TrimSpace(ratingKey), "::", 2)[0]
+	if realKey == "" {
+		return errors.New("无效的 Plex ratingKey")
+	}
+	reqPath := fmt.Sprintf("/actions/removeFromContinueWatching?ratingKey=%s", url.QueryEscape(realKey))
+	return c.doRequest(ctx, httpClient, src, http.MethodPut, reqPath)
+}
+
 // GetPlaybackBookmark 读单个 Plex 条目的用户进度，用于判断延迟重传是否仍然安全。
 func (c *Client) GetPlaybackBookmark(ctx context.Context, src model.MediaSource, episodeID string) (model.PlaybackBookmark, error) {
 	key, _, _ := strings.Cut(episodeID, "::")
