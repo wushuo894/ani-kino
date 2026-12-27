@@ -1,7 +1,14 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
+import { useStorage } from '@vueuse/core'
 import { NIcon } from 'naive-ui'
-import { CheckmarkOutline, CloseOutline } from '@vicons/ionicons5'
+import {
+  CheckmarkOutline,
+  CloseOutline,
+  GridOutline,
+  ListOutline,
+  SwapVerticalOutline,
+} from '@vicons/ionicons5'
 import type { EpisodeItem } from '../../mygo'
 
 const props = defineProps<{
@@ -14,6 +21,10 @@ const emit = defineEmits<{
   'update:show': [value: boolean]
   select: [episode: EpisodeItem]
 }>()
+
+// 持久化选集抽屉视图模式（列表 / 网格）与网格倒序开关
+const viewMode = useStorage<'list' | 'grid'>('anikino:player-episode-view-mode', 'list')
+const gridDesc = useStorage<boolean>('anikino:player-episode-grid-desc', false)
 
 // 右侧选集抽屉按季分组（正片各季升序，特别篇 Season 0 排在最后）
 const drawerSeasons = computed(() => {
@@ -45,7 +56,7 @@ async function scrollActiveEpisodeIntoView(smooth = false) {
   await nextTick()
   const list = drawerListRef.value
   if (!list) return
-  const active = list.querySelector<HTMLElement>('.drawer-ep-item.active')
+  const active = list.querySelector<HTMLElement>('.drawer-ep-item.active, .drawer-grid-item.active')
   if (!active) return
   const maxScroll = Math.max(0, list.scrollHeight - list.clientHeight)
   const targetTop = Math.max(
@@ -70,9 +81,21 @@ watch(
   { immediate: true },
 )
 
+watch([viewMode, drawerSeason, gridDesc], () => {
+  if (props.show) {
+    void scrollActiveEpisodeIntoView(false)
+  }
+})
+
 const visibleDrawerEpisodes = computed<EpisodeItem[]>(() => {
-  if (drawerSeasons.value.length <= 1) return props.episodes
-  return props.episodes.filter((ep) => ep.season === drawerSeason.value)
+  const list =
+    drawerSeasons.value.length <= 1
+      ? props.episodes
+      : props.episodes.filter((ep) => ep.season === drawerSeason.value)
+  if (viewMode.value === 'grid' && gridDesc.value && list.length > 1) {
+    return [...list].reverse()
+  }
+  return list
 })
 
 function isCurrentDrawerEpisode(ep: EpisodeItem): boolean {
@@ -80,22 +103,50 @@ function isCurrentDrawerEpisode(ep: EpisodeItem): boolean {
   if (!cur) return false
   return ep.id === cur.id || (ep.season === cur.season && ep.episode === cur.episode)
 }
+
+function toggleViewMode() {
+  viewMode.value = viewMode.value === 'list' ? 'grid' : 'list'
+}
 </script>
 
 <template>
   <aside v-if="show" class="episode-drawer">
     <div class="drawer-head">
-      <span>
+      <span class="drawer-head-title">
         剧集列表（{{
           drawerSeasons.length > 1
             ? `${visibleDrawerEpisodes.length} / ${episodes.length} 集`
             : `${episodes.length} 集`
         }}）
       </span>
-      <button type="button" class="drawer-close-btn" @click="emit('update:show', false)">
-        <NIcon :size="16"><CloseOutline /></NIcon>
-      </button>
+      <div class="drawer-head-actions">
+        <button
+          v-if="viewMode === 'grid' && visibleDrawerEpisodes.length > 1"
+          type="button"
+          class="drawer-icon-btn"
+          :class="{ active: gridDesc }"
+          :title="gridDesc ? '当前倒序，点击切换正序' : '当前正序，点击切换倒序'"
+          @click="gridDesc = !gridDesc"
+        >
+          <NIcon :size="15"><SwapVerticalOutline /></NIcon>
+        </button>
+        <button
+          type="button"
+          class="drawer-icon-btn"
+          :title="viewMode === 'list' ? '切换为网格视图' : '切换为列表视图'"
+          @click="toggleViewMode"
+        >
+          <NIcon :size="15">
+            <GridOutline v-if="viewMode === 'list'" />
+            <ListOutline v-else />
+          </NIcon>
+        </button>
+        <button type="button" class="drawer-icon-btn" title="关闭" @click="emit('update:show', false)">
+          <NIcon :size="16"><CloseOutline /></NIcon>
+        </button>
+      </div>
     </div>
+
     <div v-if="drawerSeasons.length > 1" class="drawer-seasons" role="tablist" aria-label="切换季">
       <button
         v-for="s in drawerSeasons"
@@ -115,7 +166,9 @@ function isCurrentDrawerEpisode(ep: EpisodeItem): boolean {
         />
       </button>
     </div>
-    <div ref="drawerListRef" class="drawer-list">
+
+    <!-- 列表视图 -->
+    <div v-if="viewMode === 'list'" ref="drawerListRef" class="drawer-list">
       <button
         v-for="ep in visibleDrawerEpisodes"
         :key="ep.id"
@@ -128,6 +181,24 @@ function isCurrentDrawerEpisode(ep: EpisodeItem): boolean {
         <span class="drawer-ep-title">{{ ep.episodeTitle }}</span>
         <NIcon v-if="ep.played" :size="14" class="drawer-ep-done"><CheckmarkOutline /></NIcon>
       </button>
+    </div>
+
+    <!-- 网格视图 -->
+    <div v-else ref="drawerListRef" class="drawer-grid-scroll">
+      <div class="drawer-grid">
+        <button
+          v-for="ep in visibleDrawerEpisodes"
+          :key="ep.id"
+          type="button"
+          class="drawer-grid-item"
+          :class="{ active: isCurrentDrawerEpisode(ep), played: ep.played }"
+          :title="ep.episodeTitle ? `第 ${ep.episode} 集 · ${ep.episodeTitle}` : `第 ${ep.episode} 集`"
+          @click="emit('select', ep)"
+        >
+          <span class="drawer-grid-num">{{ ep.episode }}</span>
+          <NIcon v-if="ep.played" :size="10" class="drawer-grid-done"><CheckmarkOutline /></NIcon>
+        </button>
+      </div>
     </div>
   </aside>
 </template>
@@ -150,32 +221,53 @@ function isCurrentDrawerEpisode(ep: EpisodeItem): boolean {
 }
 
 .drawer-head {
-  padding: 12px 14px;
+  padding: 10px 10px 10px 14px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.1);
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   font-size: 13px;
   font-weight: 700;
   color: #ffffff;
 }
 
-.drawer-close-btn {
+.drawer-head-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.drawer-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.drawer-icon-btn {
   width: 28px;
   height: 28px;
   border-radius: 8px;
   border: none;
   background: transparent;
-  color: rgba(241, 245, 249, 0.85);
+  color: rgba(241, 245, 249, 0.82);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease;
 }
 
-.drawer-close-btn:hover {
+.drawer-icon-btn:hover {
   background: rgba(255, 255, 255, 0.12);
   color: #ffffff;
+}
+
+.drawer-icon-btn.active {
+  background: rgba(129, 140, 248, 0.28);
+  color: #c7d2fe;
 }
 
 .drawer-seasons {
@@ -290,5 +382,68 @@ function isCurrentDrawerEpisode(ep: EpisodeItem): boolean {
   align-self: center;
   color: #94a3b8;
   flex-shrink: 0;
+}
+
+.drawer-grid-scroll {
+  flex: 1;
+  overflow-y: auto;
+  padding: 10px;
+  overscroll-behavior: contain;
+}
+
+.drawer-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.drawer-grid-item {
+  position: relative;
+  height: 40px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.05);
+  color: rgba(241, 245, 249, 0.88);
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.drawer-grid-item:hover {
+  background: rgba(255, 255, 255, 0.12);
+  border-color: rgba(255, 255, 255, 0.22);
+  color: #ffffff;
+}
+
+.drawer-grid-item.played:not(.active) {
+  color: rgba(203, 213, 225, 0.65);
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.drawer-grid-item.active {
+  background: rgba(129, 140, 248, 0.3);
+  border-color: rgba(129, 140, 248, 0.68);
+  color: #ffffff;
+  font-weight: 700;
+}
+
+.drawer-grid-num {
+  line-height: 1;
+}
+
+.drawer-grid-done {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  color: #94a3b8;
+}
+
+.drawer-grid-item.active .drawer-grid-done {
+  color: #c7d2fe;
 }
 </style>
