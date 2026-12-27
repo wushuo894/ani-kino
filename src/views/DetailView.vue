@@ -28,7 +28,6 @@ import {
   PlayOutline,
   RefreshOutline,
   SearchOutline,
-  SparklesOutline,
   Star,
   SyncOutline,
   TrashOutline,
@@ -793,13 +792,6 @@ const selectedGroupVersions = computed<EpisodeItem[]>(() => {
   return episodeGroups.value.find((g) => g.key === key)?.versions ?? [selectedEpisode.value]
 })
 
-const versionDropdownOptions = computed(() =>
-  selectedGroupVersions.value.map((ver) => ({
-    label: `${ver.versionLabel || ver.extName || '默认版本'}${ver.fileSize ? ' · ' + formatFileSize(ver.fileSize) : ''}${ver.id === selectedEpisode.value?.id ? ' ✓' : ''}`,
-    key: ver.id,
-  })),
-)
-
 const displayEpisodeTotal = computed(() => {
   if (!item.value) return 0
   return Math.max(item.value.totalEpisodes || 0, episodeGroups.value.length)
@@ -861,17 +853,6 @@ const movieHeroSpecs = computed(() => {
     codec,
   }
 })
-
-const presetOptions = computed(() =>
-  props.presets.map((p) => ({
-    label: `${p.name}${p.id === currentPresetId.value ? ' ✓' : ''}`,
-    key: p.id,
-  })),
-)
-
-const currentPresetName = computed(
-  () => props.presets.find((p) => p.id === currentPresetId.value)?.name ?? '动漫超分',
-)
 
 const plotParagraphs = computed(() =>
   (item.value?.plot || '')

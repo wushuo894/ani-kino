@@ -183,7 +183,10 @@ func (s *Server) WarmupRangeProxy(proxyURL string) {
 	defer cancel()
 	// ensureProbed 已一次性取回前 256 KiB 首块数据，随后异步预读后续分片即可秒吐首帧
 	if sess.ensureProbed(ctx) == nil && sess.rangeOK && sess.size > 0 {
-		sess.prefetchAhead(0)
+		// 先取齐首片，再让后续预读占用连接，播放器可复用在途请求。
+		if _, err := sess.getChunk(ctx, 0); err == nil {
+			sess.prefetchAhead(0)
+		}
 	}
 }
 
@@ -250,9 +253,8 @@ func (s *Server) handleProxyRange(w http.ResponseWriter, r *http.Request) {
 	}
 
 	pos := start
-	// 先零延迟吐出探测首块数据，同时后台预热完整 chunk 0 与后续分片
+	// 先零延迟吐出探测首块数据，剩余区间由当前分片优先读取
 	if pos < headLen {
-		sess.prefetchAhead(0)
 		headEnd := headLen - 1
 		if end < headEnd {
 			headEnd = end
@@ -267,13 +269,12 @@ func (s *Server) handleProxyRange(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		chunkIdx := pos / prefetchChunkSize
-		// 异步触发后续 conns 个分片并发预读
-		sess.prefetchAhead(chunkIdx)
-
 		data, err := sess.getChunk(r.Context(), chunkIdx)
 		if err != nil {
 			return
 		}
+		// 当前片已就绪，再发起后续预读，避免抢占首片连接。
+		sess.prefetchAhead(chunkIdx)
 		offsetInChunk := pos - chunkIdx*prefetchChunkSize
 		if offsetInChunk >= int64(len(data)) {
 			return
@@ -427,7 +428,7 @@ func (sess *rangeProxySession) getChunk(ctx context.Context, idx int64) ([]byte,
 	inf.err = err
 	close(inf.done)
 	delete(sess.inflight, idx)
-	if err == nil && len(data) > 0 {
+	if err == nil && len(data) > 0 && sess.chunks != nil {
 		sess.chunks[idx] = &cachedChunk{
 			data:     data,
 			lastUsed: time.Now().UnixNano(),
@@ -452,6 +453,15 @@ func (sess *rangeProxySession) fetchChunk(ctx context.Context, idx int64) ([]byt
 		end = sess.size - 1
 	}
 
+	// 第 0 片仅下载探测前缀之后的字节，仍按完整分片缓存和寻址。
+	var prefix []byte
+	if idx == 0 {
+		prefix = sess.headData
+		start = int64(len(prefix))
+		if start > end {
+			return prefix, nil
+		}
+	}
 	target := sess.resolvedURL
 	if target == "" {
 		target = sess.rawURL
@@ -472,12 +482,14 @@ func (sess *rangeProxySession) fetchChunk(ctx context.Context, idx int64) ([]byt
 		return nil, fmt.Errorf("分片 %d 返回区间不匹配（HTTP %d）", idx, resp.StatusCode)
 	}
 	size := end - start + 1
-	data, err := io.ReadAll(io.LimitReader(resp.Body, size+1))
-	if err != nil {
-		return nil, err
+	data := make([]byte, int64(len(prefix))+size)
+	copy(data, prefix)
+	if _, err := io.ReadFull(resp.Body, data[len(prefix):]); err != nil {
+		return nil, fmt.Errorf("分片 %d 长度不匹配: %w", idx, err)
 	}
-	if int64(len(data)) != size {
-		return nil, fmt.Errorf("分片 %d 长度不匹配", idx)
+	// 对没有 Content-Length 的响应也保留超长分片检查。
+	if n, err := resp.Body.Read(make([]byte, 1)); n != 0 || err != io.EOF {
+		return nil, fmt.Errorf("分片 %d 响应长度异常", idx)
 	}
 	return data, nil
 }

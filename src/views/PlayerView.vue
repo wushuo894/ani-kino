@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, markRaw, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { defineAsyncComponent, computed, markRaw, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useEventListener, useIntervalFn, useStorage, useTimeoutFn } from '@vueuse/core'
 import { NButton, NIcon, NInput, NPopover, NSlider, NSwitch, useMessage } from 'naive-ui'
 import {
@@ -8,9 +8,7 @@ import {
   CameraOutline,
   ChatbubbleEllipses,
   ChatbubbleEllipsesOutline,
-  CheckmarkOutline,
   ChevronDownOutline,
-  CloseOutline,
   ContractOutline,
   ExpandOutline,
   FolderOpenOutline,
@@ -45,7 +43,6 @@ import {
 import DanmakuCanvas from '../components/player/DanmakuCanvas.vue'
 import DanmakuHeatmap from '../components/player/DanmakuHeatmap.vue'
 import PlayerEpisodeDrawer from '../components/player/PlayerEpisodeDrawer.vue'
-import OnlineSubtitleModal from '../components/player/OnlineSubtitleModal.vue'
 import PlayerStatsOverlay from '../components/player/PlayerStatsOverlay.vue'
 import WinControlsCapsule from '../components/layout/WinControlsCapsule.vue'
 
@@ -267,6 +264,9 @@ let lastAutoSkippedKey = ''
 const convertingSub = ref(false)
 const translatingSubAI = ref(false)
 const aiTranslatePct = ref(0)
+// 搜索代码首次打开时才加载，来源选择在关闭后保留到本次播放结束。
+const OnlineSubtitleModal = defineAsyncComponent(() => import('../components/player/OnlineSubtitleModal.vue'))
+const onlineSubtitleProvider = ref('')
 const showOnlineSubModal = ref(false)
 let aiTranslatePollTimer: number | null = null
 
@@ -530,17 +530,6 @@ const audioOptions = computed(() =>
       }))
     : [{ label: '暂无可选音轨', key: 'none', disabled: true }],
 )
-
-const subOptions = computed(() => {
-  const anySelected = subTracks.value.some((t) => t.selected)
-  return [
-    { label: `关闭字幕${!anySelected ? ' ✓' : ''}`, key: '0' },
-    ...subTracks.value.map((t) => ({
-      label: `${t.title || t.lang || '字幕 ' + t.id}${t.external ? ' [外挂]' : ''}${t.selected ? ' ✓' : ''}`,
-      key: String(t.id),
-    })),
-  ]
-})
 
 function formatClock(sec: number): string {
   const s = Math.max(0, Math.floor(sec || 0))
@@ -2523,6 +2512,8 @@ onBeforeUnmount(() => {
 
     <!-- 右侧毛玻璃选集抽屉 -->
     <OnlineSubtitleModal
+      v-if="showOnlineSubModal"
+      v-model:provider="onlineSubtitleProvider"
       v-model:show="showOnlineSubModal"
       :context="subtitleContext"
       :tmdb-id="media?.tmdbId"

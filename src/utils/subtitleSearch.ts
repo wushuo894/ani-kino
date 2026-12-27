@@ -100,7 +100,7 @@ export async function searchSubtitleBatches(
 ) {
   const defaults = subtitleQueryBatches(ctx)
   const batches = query === defaults[0]?.[0] ? defaults : [[query]]
-  const items: OnlineSubtitleItem[] = []
+  const ranking = createSubtitleRanking(query, ctx)
   let ranked: RankedSubtitle[] = []
   let firstError: unknown
   const started = Date.now()
@@ -110,6 +110,14 @@ export async function searchSubtitleBatches(
     const jobs = terms.flatMap(term => providers.map(provider => ({ provider, term })))
     let cursor = 0
     let succeeded = false
+    let pending: ReturnType<typeof setTimeout> | undefined
+    // 首个结果立即展示，随后在同一帧内合并列表更新，批次结束前强制刷新。
+    function flush() {
+      pending = undefined
+      if (!active()) return
+      ranked = ranking.visible()
+      show(ranked, index > 0)
+    }
     // 部分来源失败不影响其余请求；取消后停止领取新任务，并丢弃迟到的响应。
     async function worker() {
       while (active() && cursor < jobs.length) {
@@ -123,13 +131,16 @@ export async function searchSubtitleBatches(
           continue
         }
         if (!active()) return
-        if (!batch?.length) continue
-        for (const item of batch) items.push(item)
-        ranked = rankSubtitles(items, query, ctx)
-        show(ranked, index > 0)
+        if (!batch?.length || !ranking.add(batch)) continue
+        if (!ranked.length) flush()
+        else if (pending === undefined) pending = setTimeout(flush, 16)
       }
     }
     await Promise.all(Array.from({ length: Math.min(index ? 2 : 3, jobs.length) }, worker))
+    if (pending !== undefined) {
+      clearTimeout(pending)
+      flush()
+    }
     if (!succeeded || ranked.filter(item => item.level >= 2).length >= 3) break
   }
   if (active() && !ranked.length && firstError) throw firstError
@@ -173,6 +184,13 @@ function isCommentary(text: string) {
 
 // 对合并后的结果分级，同级按发布时间倒序，缺少时间时稳定保留原顺序。
 export function rankSubtitles(items: OnlineSubtitleItem[], query: string, ctx: SubtitleContext): RankedSubtitle[] {
+  const ranking = createSubtitleRanking(query, ctx)
+  ranking.add(items)
+  return ranking.visible()
+}
+
+// 一次查询共用片名和版本上下文，仅对新增或发布日期更新的记录评分。
+function createSubtitleRanking(query: string, ctx: SubtitleContext) {
   const title = key(ctx.title)
   const baseTitle = ctx.title.replace(seasonPattern, '').trim()
   const base = key(baseTitle)
@@ -182,12 +200,8 @@ export function rankSubtitles(items: OnlineSubtitleItem[], query: string, ctx: S
   // 先移除片名本身的数字，例如《86》与《2001 太空漫游》，保留独立季号。
   const titles = [baseTitle, ctx.originalTitle?.replace(seasonPattern, '').trim()]
     .filter((t): t is string => !!t).sort((a, b) => b.length - a.length)
-  const unique = new Map<string, OnlineSubtitleItem>()
-  for (const item of items) {
-    const id = subtitleKey(item)
-    if (!unique.has(id) || (item.publishedAt || 0) > (unique.get(id)?.publishedAt || 0)) unique.set(id, item)
-  }
-  const ranked = Array.from(unique.values(), item => {
+  const queryCommentary = isCommentary(query)
+  function scoreItem(item: OnlineSubtitleItem, order: number) {
     const name = item.title || ''
     const normalized = key(name)
     const exact = file && key(file) === key(name.replace(/\.(ass|ssa|srt|vtt|zip)$/i, '').replace(/(?:[._-](?:chs|cht|sc|tc|zh|en))+$/i, ''))
@@ -219,20 +233,61 @@ export function rankSubtitles(items: OnlineSubtitleItem[], query: string, ctx: S
       if (exact) level = 3
       else if (main || alias) level = precise ? 3 : identified || pinned ? 2 : 1
     }
-    const secondary = isCommentary(name) && !isCommentary(query)
+    const secondary = isCommentary(name) && !queryCommentary
     if (secondary) level = Math.min(level, 1)
-    return { item: { ...item, level }, pinned: pinned && !conflict && !secondary }
-  })
-  ranked.sort((a, b) => b.item.level - a.item.level || Number(b.pinned) - Number(a.pinned) ||
-    (b.item.publishedAt || 0) - (a.item.publishedAt || 0))
+    return { item: { ...item, level }, pinned: pinned && !conflict && !secondary, order }
+  }
 
-  // 限额在排序后应用，避免截掉排在来源列表末尾的精确匹配。
-  const counts = new Map<string, number>()
-  return ranked.filter(({ item }) => {
-    const count = counts.get(item.providerId) || 0
-    counts.set(item.providerId, count + 1)
-    return count < 30
-  }).map(({ item }) => item)
+  type Entry = ReturnType<typeof scoreItem>
+  const unique = new Map<string, Entry>()
+  let ranked: Entry[] = []
+
+  // 同级同日期时保留首次出现的顺序，即使较新记录替换了旧数据。
+  function compare(a: Entry, b: Entry) {
+    return b.item.level - a.item.level || Number(b.pinned) - Number(a.pinned) ||
+      (b.item.publishedAt || 0) - (a.item.publishedAt || 0) || a.order - b.order
+  }
+
+  // 仅排序本批的变更项，再与已有序列表线性合并。
+  function add(batch: OnlineSubtitleItem[]) {
+    const changed = new Map<string, Entry>()
+    const replaced = new Set<Entry>()
+    for (const item of batch) {
+      const id = subtitleKey(item)
+      const old = unique.get(id)
+      if (old && (old.item.publishedAt || 0) >= (item.publishedAt || 0)) continue
+      if (old) replaced.add(old)
+      const entry = scoreItem(item, old?.order ?? unique.size)
+      unique.set(id, entry)
+      changed.set(id, entry)
+    }
+    if (!changed.size) return false
+    const incoming = [...changed.values()].sort(compare)
+    const merged: Entry[] = []
+    let i = 0
+    for (const row of ranked) {
+      if (replaced.has(row)) continue
+      while (i < incoming.length && compare(incoming[i], row) < 0) merged.push(incoming[i++])
+      merged.push(row)
+    }
+    while (i < incoming.length) merged.push(incoming[i++])
+    ranked = merged
+    return true
+  }
+
+  // 先排序再限制每个来源的展示数，保留末尾返回的高匹配字幕。
+  function visible() {
+    const counts = new Map<string, number>()
+    const result: RankedSubtitle[] = []
+    for (const { item } of ranked) {
+      const count = counts.get(item.providerId) || 0
+      if (count >= 30) continue
+      counts.set(item.providerId, count + 1)
+      result.push(item)
+    }
+    return result
+  }
+  return { add, visible }
 }
 
 // 仅识别有明确字幕组标识或常见署名的括号内容，避免把片名和压制参数当成字幕组。

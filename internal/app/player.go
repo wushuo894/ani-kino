@@ -170,36 +170,99 @@ func (a *App) PlayEpisode(sourceID, itemID, episodeID, presetID string) error {
 
 const resolveStreamCacheTTL = 30 * time.Second
 
-// resolveStreamCached 带 30 秒 TTL 缓存调用插件/远端源的 ResolveStream，配合详情页预热显著降低启播等待。
+// streamKey 按源、作品和剧集隔离缓存，避免标识中含分隔符时发生冲突。
+type streamKey struct{ source, item, episode string }
+
+type streamFlight struct {
+	done   chan struct{}
+	stream *model.ResolvedStream
+	err    error
+}
+
+// invalidateStreams 在源更新或移除时隔离旧请求，防止迟到的结果写回。
+func (a *App) invalidateStreams(sourceID string) {
+	a.resolveCacheMu.Lock()
+	defer a.resolveCacheMu.Unlock()
+	for k := range a.resolveCache {
+		if k.source == sourceID {
+			delete(a.resolveCache, k)
+		}
+	}
+	for k := range a.resolveFlights {
+		if k.source == sourceID {
+			delete(a.resolveFlights, k)
+		}
+	}
+}
+
+// cacheStreamLocked 写入时回收过期条目，满额时淘汰最早到期的直链。
+func (a *App) cacheStreamLocked(key streamKey, stream model.ResolvedStream) {
+	const capacity = 128
+	now := time.Now()
+	if a.resolveCache == nil {
+		a.resolveCache = make(map[streamKey]resolvedStreamCacheEntry)
+	}
+	var oldest streamKey
+	var expiry time.Time
+	for k, entry := range a.resolveCache {
+		if !now.Before(entry.expiresAt) {
+			delete(a.resolveCache, k)
+		} else if expiry.IsZero() || entry.expiresAt.Before(expiry) {
+			oldest, expiry = k, entry.expiresAt
+		}
+	}
+	if len(a.resolveCache) >= capacity {
+		delete(a.resolveCache, oldest)
+	}
+	a.resolveCache[key] = resolvedStreamCacheEntry{stream: stream, expiresAt: now.Add(resolveStreamCacheTTL)}
+}
+
+// resolveStreamCached 合并预解析与播放请求，各调用方可独立停止等待。
 func (a *App) resolveStreamCached(ctx context.Context, src model.MediaSource, itemID, episodeID string) (*model.ResolvedStream, error) {
 	mp, ok := a.registry.AsMediaResolve(src.Type)
 	if !ok {
 		return nil, nil
 	}
-	key := src.ID + "|" + itemID + "|" + episodeID
-	now := time.Now()
-	a.resolveCacheMu.RLock()
-	if entry, hit := a.resolveCache[key]; hit && now.Before(entry.expiresAt) {
-		copied := entry.stream
-		a.resolveCacheMu.RUnlock()
-		return &copied, nil
-	}
-	a.resolveCacheMu.RUnlock()
-
-	resolved, err := mp.ResolveStream(ctx, src, itemID, episodeID)
-	if err != nil || resolved == nil {
-		return resolved, err
-	}
+	key := streamKey{src.ID, itemID, episodeID}
 	a.resolveCacheMu.Lock()
-	if a.resolveCache == nil {
-		a.resolveCache = make(map[string]resolvedStreamCacheEntry)
+	if entry, hit := a.resolveCache[key]; hit && time.Now().Before(entry.expiresAt) {
+		a.resolveCacheMu.Unlock()
+		return &entry.stream, nil
 	}
-	a.resolveCache[key] = resolvedStreamCacheEntry{
-		stream:    *resolved,
-		expiresAt: now.Add(resolveStreamCacheTTL),
+	f := a.resolveFlights[key]
+	if f == nil {
+		if a.resolveFlights == nil {
+			a.resolveFlights = make(map[streamKey]*streamFlight)
+		}
+		f = &streamFlight{done: make(chan struct{})}
+		a.resolveFlights[key] = f
+		go func() {
+			// 预热等待超时不应取消正在被播放流程复用的解析。
+			shared, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			f.stream, f.err = mp.ResolveStream(shared, src, itemID, episodeID)
+			a.resolveCacheMu.Lock()
+			if a.resolveFlights[key] == f {
+				delete(a.resolveFlights, key)
+				if f.err == nil && f.stream != nil {
+					a.cacheStreamLocked(key, *f.stream)
+				}
+			}
+			close(f.done)
+			a.resolveCacheMu.Unlock()
+		}()
 	}
 	a.resolveCacheMu.Unlock()
-	return resolved, nil
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-f.done:
+		if f.stream == nil {
+			return nil, f.err
+		}
+		result := *f.stream
+		return &result, f.err
+	}
 }
 
 // prefetchResolveStreamAsync 进入详情页后后台静默预解析即将播放分集的直链（不下载视频流，防网盘风控）。
@@ -1449,15 +1512,18 @@ func (a *App) ListOnlineSubtitleProviders() []model.PluginSubtitleMeta {
 
 // subtitleSearch 统一控制一次搜索内两批关键词及所有字幕源的生命周期。
 type subtitleSearch struct {
-	ctx    context.Context
-	cancel context.CancelFunc
+	once               sync.Once
+	language, proxyURL string
+	providers          []subtitle.OnlineProvider
+	ctx                context.Context
+	cancel             context.CancelFunc
 }
 
 // BeginSubtitleSearch 创建有时限的搜索会话，页面异常退出也能自动释放。
 func (a *App) BeginSubtitleSearch() string {
 	id := newID()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	a.subtitleSearches.Store(id, &subtitleSearch{ctx, cancel})
+	a.subtitleSearches.Store(id, &subtitleSearch{ctx: ctx, cancel: cancel})
 	context.AfterFunc(ctx, func() { a.subtitleSearches.Delete(id) })
 	return id
 }
@@ -1475,40 +1541,35 @@ func (a *App) SearchSubtitleTerm(id, providerID, query string, season int, episo
 	if !ok {
 		return nil, context.Canceled
 	}
-	ctx := value.(*subtitleSearch).ctx
-	if err := ctx.Err(); err != nil {
+	session := value.(*subtitleSearch)
+	parent := session.ctx
+	if err := parent.Err(); err != nil {
 		return nil, err
 	}
-	return a.searchOnlineSubtitles(ctx, providerID, query, season, episode, tmdbID, mediaType)
-}
-
-// SearchOnlineSubtitles 在指定字幕源（留空并发聚合全部启用源）中检索在线外挂字幕。
-func (a *App) SearchOnlineSubtitles(providerID, query string, season int, episode float64, tmdbID int, mediaType string) ([]model.OnlineSubtitleItem, error) {
-	return a.searchOnlineSubtitles(context.Background(), providerID, query, season, episode, tmdbID, mediaType)
-}
-
-// searchOnlineSubtitles 让内置源和插件同时继承会话取消和单次超时。
-func (a *App) searchOnlineSubtitles(parent context.Context, providerID, query string, season int, episode float64, tmdbID int, mediaType string) ([]model.OnlineSubtitleItem, error) {
 	q := strings.TrimSpace(query)
 	if q == "" {
 		return []model.OnlineSubtitleItem{}, nil
 	}
-	cfg, _ := a.store.GetSettings()
-	proxyURL := ""
-	if cfg.ProxyEnabled && strings.TrimSpace(cfg.ProxyURL) != "" {
-		proxyURL = strings.TrimSpace(cfg.ProxyURL)
-	}
+	// 同一会话首个有效请求创建快照，并发关键词共享配置和来源列表。
+	session.once.Do(func() {
+		cfg, _ := a.store.GetSettings()
+		session.language = cfg.TMDBLanguage
+		if cfg.ProxyEnabled {
+			session.proxyURL = strings.TrimSpace(cfg.ProxyURL)
+		}
+		session.providers = a.allOnlineSubtitleProviders()
+	})
 	req := subtitle.OnlineSearchRequest{
 		Query:     q,
 		Season:    season,
 		Episode:   episode,
 		TMDBID:    tmdbID,
 		MediaType: mediaType,
-		Language:  cfg.TMDBLanguage,
-		ProxyURL:  proxyURL,
+		Language:  session.language,
+		ProxyURL:  session.proxyURL,
 	}
 
-	providers := a.allOnlineSubtitleProviders()
+	providers := session.providers
 	pid := strings.TrimSpace(providerID)
 	if pid != "" {
 		for _, p := range providers {

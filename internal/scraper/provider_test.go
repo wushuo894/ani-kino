@@ -84,3 +84,31 @@ func TestEngineHybridMetadataEnrichment(t *testing.T) {
 		t.Fatalf("expected episode thumb enriched, got %q", out.Episodes[0].ThumbPath)
 	}
 }
+
+// TestEnrichmentBudget 验证跳过无关图片源、限制补全请求以及可选字段不触发补全。
+func TestEnrichmentBudget(t *testing.T) {
+	item := model.MediaItem{ID: "one", PosterPath: "poster", BackdropPath: "wide"}
+	primary := &stubProvider{name: "primary", fn: func(task ScrapeTask) ScrapeOutcome {
+		return ScrapeOutcome{Matched: true, Item: task.Item}
+	}}
+	calls := 0
+	miss := func(task ScrapeTask) ScrapeOutcome { calls++; return ScrapeOutcome{} }
+	images := &stubProvider{name: "ani-kino-plugin-fanart", fn: func(task ScrapeTask) ScrapeOutcome {
+		t.Fatal("图片源不应补全文字")
+		return ScrapeOutcome{}
+	}}
+	engine := NewEngine(primary, images, &stubProvider{name: "a", fn: miss}, &stubProvider{name: "b", fn: miss}, &stubProvider{name: "c", fn: miss})
+	engine.ScrapeOne(context.Background(), ScrapeTask{Item: item})
+	if calls != 2 {
+		t.Fatalf("补全调用次数 %d", calls)
+	}
+	engine.ScrapeOne(context.Background(), ScrapeTask{Item: item})
+	if calls != 3 {
+		t.Fatalf("重复请求了已尝试的来源: %d", calls)
+	}
+	item.ID, item.Plot = "two", "简介"
+	engine.ScrapeOne(context.Background(), ScrapeTask{Item: item})
+	if calls != 3 {
+		t.Fatal("仅缺少可选字段时不应补全")
+	}
+}

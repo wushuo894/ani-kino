@@ -153,8 +153,9 @@ type App struct {
 	detailFlights map[string]*playDetailFlight
 	adminCacheMu    sync.RWMutex
 	adminCache      map[string]adminCacheEntry
-	resolveCacheMu  sync.RWMutex
-	resolveCache    map[string]resolvedStreamCacheEntry
+	resolveCacheMu  sync.Mutex
+	resolveCache    map[streamKey]resolvedStreamCacheEntry
+	resolveFlights  map[streamKey]*streamFlight
 
 	npMu              sync.Mutex
 	npMeta            nowPlayingMeta

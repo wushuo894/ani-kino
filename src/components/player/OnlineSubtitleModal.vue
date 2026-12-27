@@ -31,7 +31,7 @@ function subtitleDate(timestamp?: number) {
 }
 
 const providers = ref<PluginSubtitleMeta[]>([])
-const selectedProviderId = ref('') // 空字符串表示聚合搜索全部启用源
+const selectedProviderId = defineModel<string>('provider', { required: true }) // 空字符串表示聚合搜索全部启用源
 const query = ref('')
 const searching = ref(false)
 const loadingId = ref('')
@@ -116,6 +116,8 @@ watch(
       void handleSearch()
     }
   },
+  // 异步挂载时弹窗已经可见，首次渲染直接启动默认搜索。
+  { immediate: true },
 )
 
 function selectProvider(id: string) {

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useStorage } from '@vueuse/core'
-import { NButton, NDropdown, NIcon, NPopover, NProgress, NSelect, NTag, useMessage } from 'naive-ui'
+import { NButton, NIcon, NPopover, NProgress, NSelect, NTag, useMessage } from 'naive-ui'
 import {
   AddOutline,
   ArrowDownOutline,
@@ -9,7 +9,6 @@ import {
   ChatbubbleEllipsesOutline,
   CheckmarkCircleOutline,
   CheckmarkOutline,
-  ChevronBackOutline,
   ChevronForwardOutline,
   CloseCircleOutline,
   CloudDownloadOutline,
@@ -29,7 +28,6 @@ import {
   ReorderThreeOutline,
   SearchOutline,
   ShuffleOutline,
-  Star,
   TrashOutline,
 } from '@vicons/ionicons5'
 import AlphaIndexRail from '../components/home/AlphaIndexRail.vue'
@@ -1031,66 +1029,6 @@ const yearOptions = computed(() => {
   return Array.from(set)
     .sort((a, b) => b - a)
     .map((y) => ({ label: `${y} 年`, value: y }))
-})
-
-const sortOptions = [
-  { label: '最近入库', value: 'updated' },
-  { label: '评分最高', value: 'rating' },
-  { label: '年份最新', value: 'year' },
-  { label: '标题排序', value: 'title' },
-]
-
-const mediaTypeCards = computed(() => {
-  const series = props.items.filter((i) => i.mediaType === 'series')
-  const movies = props.items.filter((i) => i.mediaType === 'movie')
-  const collections = new Set(props.items.map((i) => i.collection).filter(Boolean)).size
-  const favs = props.items.filter((i) => i.favorite)
-  return [
-    {
-      id: 'series',
-      title: '番剧 / 剧集',
-      sub: 'ANIME & SERIES',
-      count: series.length,
-      gradient: 'linear-gradient(135deg, rgba(79, 70, 229, 0.72) 0%, rgba(37, 99, 235, 0.52) 100%)',
-      action: () => {
-        selectedMediaType.value = 'series'
-        groupByCollection.value = false
-        emit('switch-tab', 'library')
-      },
-    },
-    {
-      id: 'movie',
-      title: '电影 / 剧场版',
-      sub: 'MOVIES',
-      count: movies.length,
-      gradient: 'linear-gradient(135deg, rgba(190, 24, 93, 0.72) 0%, rgba(234, 88, 12, 0.52) 100%)',
-      action: () => {
-        selectedMediaType.value = 'movie'
-        groupByCollection.value = false
-        emit('switch-tab', 'library')
-      },
-    },
-    {
-      id: 'collection',
-      title: '系列合集',
-      sub: 'BOXSETS',
-      count: collections,
-      gradient: 'linear-gradient(135deg, rgba(2, 132, 199, 0.72) 0%, rgba(5, 150, 105, 0.52) 100%)',
-      action: () => {
-        selectedMediaType.value = null
-        groupByCollection.value = true
-        emit('switch-tab', 'library')
-      },
-    },
-    {
-      id: 'favorites',
-      title: '我的收藏',
-      sub: 'FAVORITES',
-      count: favs.length,
-      gradient: 'linear-gradient(135deg, rgba(109, 40, 217, 0.72) 0%, rgba(190, 24, 93, 0.52) 100%)',
-      action: () => emit('switch-tab', 'favorites'),
-    },
-  ]
 })
 
 const baseFilteredItems = computed(() => {

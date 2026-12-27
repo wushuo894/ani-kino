@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { NButton, NIcon, NInput, NSpace, NSwitch, useMessage } from 'naive-ui'
+import { NButton, NIcon, NInput, NSwitch, useMessage } from 'naive-ui'
 import { confirmAction } from '../../composables/useConfirmDialog'
 import {
   CheckmarkCircleOutline,

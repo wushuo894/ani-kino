@@ -66,13 +66,21 @@ func TestRetryAndValidateChunk(t *testing.T) {
 		case 3:
 			io.WriteString(w, "abcde")
 		case 4:
+			w.Header().Set("Content-Range", "bytes 0-4/5")
+			w.WriteHeader(206)
+			io.WriteString(w, "abcde")
+		case 5:
+			w.Header().Set("Content-Range", "bytes 1-4/5")
+			w.WriteHeader(206)
+			io.WriteString(w, "bc")
+		case 6:
+			// 探测已返回 a，后续请求只能拉取 bcde。
+			if r.Header.Get("Range") != "bytes=1-4" {
+				t.Error("重复请求了文件头")
+			}
 			w.Header().Set("Content-Range", "bytes 1-4/5")
 			w.WriteHeader(206)
 			io.WriteString(w, "bcde")
-		case 5:
-			w.Header().Set("Content-Range", "bytes 0-4/5")
-			w.WriteHeader(206)
-			io.WriteString(w, "abc")
 		}
 	}))
 	defer srv.Close()
@@ -88,6 +96,9 @@ func TestRetryAndValidateChunk(t *testing.T) {
 		if _, err := s.fetchChunk(ctx, 0); err == nil {
 			t.Fatal("接受了错误分片")
 		}
+	}
+	if data, err := s.fetchChunk(ctx, 0); err != nil || string(data) != "abcde" {
+		t.Fatalf("首片拼接错误 %q: %v", data, err)
 	}
 }
 

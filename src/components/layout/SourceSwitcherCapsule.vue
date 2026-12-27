@@ -71,11 +71,6 @@ function sourceBadgeMeta(type: string) {
   }
 }
 
-const currentSourceBadge = computed(() => {
-  if (!currentSource.value) return { label: '全', typeName: '全部', color: '#818cf8' }
-  return sourceBadgeMeta(currentSource.value.type)
-})
-
 function handlePickSource(sourceId: string) {
   sourceMenuOpen.value = false
   emit('select-source', sourceId)

@@ -17,9 +17,6 @@ import {
   useMessage,
 } from 'naive-ui'
 import {
-  AddOutline,
-  ArrowDownOutline,
-  ArrowUpOutline,
   ChatbubbleEllipsesOutline,
   CheckmarkCircleOutline,
   CloudDownloadOutline,
@@ -39,11 +36,9 @@ import {
   SettingsOutline,
   LockOpenOutline,
   MoonOutline,
-  OpenOutline,
   PlayCircleOutline,
   ReorderTwoOutline,
   SaveOutline,
-  SparklesOutline,
   SunnyOutline,
   TrashOutline,
 } from '@vicons/ionicons5'
@@ -238,13 +233,6 @@ const DEFAULT_SETTINGS: AppSettings = {
   downloadCleanEmptyDirs: true,
 }
 
-const tmdbLangOptions = [
-  { label: '简体中文 (zh-CN)', value: 'zh-CN' },
-  { label: '繁體中文 (zh-TW)', value: 'zh-TW' },
-  { label: '日本語 (ja-JP)', value: 'ja-JP' },
-  { label: 'English (en-US)', value: 'en-US' },
-]
-
 const anime4kOptions = [
   { id: 'off', label: '关闭' },
   { id: 'fast', label: '轻量' },
@@ -368,7 +356,9 @@ const screenshotFormatOptions = [
 const activeGroup = ref<SettingGroup>('appearance')
 const viewportRef = ref<HTMLElement | null>(null)
 
+// 仅打开字幕设置时检测本机组件，后端按组件版本复用检测结果。
 watch(activeGroup, () => {
+  if (activeGroup.value === 'subtitle') void refreshAISubCapability()
   viewportRef.value?.scrollTo({ top: 0 })
 })
 const settings = ref<AppSettings>({ ...DEFAULT_SETTINGS })
@@ -413,18 +403,6 @@ const themeOptions: { id: ThemeMode; label: string; desc: string; icon: any }[] 
   { id: 'system', label: '跟随系统', desc: '自动随 macOS / Windows 浅深色切换', icon: DesktopOutline },
   { id: 'light', label: '浅色模式', desc: '通透亮白毛玻璃与柔和氛围底图', icon: SunnyOutline },
   { id: 'dark', label: '深色模式', desc: '沉浸式深炭影院视觉，暗光更护眼', icon: MoonOutline },
-]
-
-const shortcuts = [
-  { keys: 'Space', desc: '暂停 / 继续播放' },
-  { keys: 'f', desc: '进入 / 退出全屏播放' },
-  { keys: 'Tab', desc: '片头 / 片尾阶段一键跳过' },
-  { keys: 's', desc: '一键保存当前播放画面截图' },
-  { keys: 'd', desc: '快速开启 / 关闭当前视频弹幕' },
-  { keys: 'i', desc: '呼出实时播放统计浮层（硬解 / 编码 / 分辨率 / 帧率）' },
-  { keys: 'z / x', desc: '字幕时间轴延迟微调（±0.1s）' },
-  { keys: '← / →', desc: '按自定义步长快退 / 快进（长按 → 临时倍速快进）' },
-  { keys: '↑ / ↓ / 滚轮', desc: '调节播放音量大小（m 键一键静音）' },
 ]
 
 interface LangPreset {
@@ -631,16 +609,7 @@ const defaultSortOptions = [
 
 const urlSchemeStatus = ref<URLSchemeStatus>({ scheme: 'anikino', registered: false })
 const registeringScheme = ref(false)
-const testingBangumi = ref(false)
-const bangumiUserLabel = ref('')
 const recordingKeyAction = ref('')
-
-const danmakuAreaOptions = [
-  { id: 25, label: '1/4 屏' },
-  { id: 50, label: '半屏（防挡字幕）' },
-  { id: 75, label: '3/4 屏' },
-  { id: 100, label: '全屏' },
-]
 
 const cacheModeOptions = [
   { id: 'memory', label: '内存缓存' },
@@ -965,14 +934,6 @@ function toggleHomeSectionEnabled(key: HomeSectionKey, val: boolean) {
   if (key === 'continue') settings.value.homeShowContinue = val
   else if (key === 'schedule') settings.value.homeShowSchedule = val
   else if (key === 'mymedia') settings.value.homeShowMyMedia = val
-}
-
-function moveHomeSection(fromIdx: number, toIdx: number) {
-  const keys = orderedHomeSections.value.map((s) => s.key)
-  if (toIdx < 0 || toIdx >= keys.length || fromIdx === toIdx) return
-  const [moved] = keys.splice(fromIdx, 1)
-  keys.splice(toIdx, 0, moved)
-  settings.value.homeSectionOrder = keys
 }
 
 function onSectionDragOver(e: DragEvent, targetKey: HomeSectionKey) {
@@ -1329,17 +1290,8 @@ function handleGuideStatusUpdated(st: PlayerRuntimeStatus) {
   emit('status-updated', st)
 }
 
-async function handleOpenRuntimeDir() {
-  try {
-    await App.openRuntimeDirectory()
-  } catch (err: any) {
-    message.error(err?.message || '打开资源目录失败')
-  }
-}
-
 onMounted(() => {
   void loadAll()
-  void refreshAISubCapability()
 })
 onBeforeUnmount(() => {
   if (pollTimer) clearInterval(pollTimer)

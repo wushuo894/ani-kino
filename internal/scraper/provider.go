@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/wushuo894/ani-kino/internal/model"
 )
@@ -19,6 +20,8 @@ type MetadataProvider interface {
 // Engine 封装多刮削源链式回退与可配置多线程批量调度。
 type Engine struct {
 	providers []MetadataProvider
+	missMu    sync.Mutex
+	misses    map[enrichmentKey]time.Time
 }
 
 // NewEngine 按优先级顺序创建刮削引擎（排在前面的刮削源优先匹配，未命中时自动回退后续源）。
@@ -105,17 +108,32 @@ func (e *Engine) ScrapeOne(ctx context.Context, task ScrapeTask) ScrapeOutcome {
 	}
 
 	// 若主源已完备或没有后续补全源，直接返回
-	if primaryIdx >= len(e.providers)-1 || !needsMetadataEnrichment(primary) {
+	if primaryIdx >= len(e.providers)-1 {
 		return primary
 	}
 
 	// 向后续刮削源无损补全缺失字段（如 ClearLogo / 宽屏剧照 / 缺失单集图与简介）
 	enriched := primary
 	mergedAny := false
+	// 正常匹配仍遍历全部来源。自动补全只为核心缺口发起至多两次请求。
+	const maxExtras = 2
+	attempts := 0
+	missing := missingMetadata(enriched, task.ImagesOnly)
 	for i := primaryIdx + 1; i < len(e.providers); i++ {
-		if ctx.Err() != nil || !needsMetadataEnrichment(enriched) {
+		if ctx.Err() != nil || missing == 0 || attempts >= maxExtras {
 			break
 		}
+		provider := e.providers[i]
+		fields := missing & providerFields(provider.Name())
+		if fields == 0 {
+			continue
+		}
+		key := enrichmentKey{task.Item.ID, provider.Name(), fields, enriched.Item.TMDBID}
+		cacheable := key.item != "" && !task.ForceOverwriteImages && !task.ForceOverwriteNFO && !task.LockResult
+		if cacheable && e.recentMiss(key) {
+			continue
+		}
+		attempts++
 		subTask := task
 		subTask.Item = enriched.Item
 		subTask.Episodes = enriched.Episodes
@@ -129,12 +147,18 @@ func (e *Engine) ScrapeOne(ctx context.Context, task ScrapeTask) ScrapeOutcome {
 		if enriched.Item.TMDBID > 0 {
 			subTask.HintTMDBID = enriched.Item.TMDBID
 		}
-		extra := e.providers[i].ScrapeOne(ctx, subTask)
-		if !extra.Matched || extra.Err != nil {
+		extra := provider.ScrapeOne(ctx, subTask)
+		if extra.Err != nil || ctx.Err() != nil {
 			continue
 		}
-		if mergeEnrichedOutcome(&enriched, extra) {
+		if extra.Matched && mergeEnrichedOutcome(&enriched, extra) {
 			mergedAny = true
+			missing = missingMetadata(enriched, task.ImagesOnly)
+			continue
+		}
+		// 仅缓存没有填补任何目标字段的正常响应，网络错误允许重试。
+		if cacheable {
+			e.rememberMiss(key)
 		}
 	}
 
@@ -163,20 +187,80 @@ func hasOnlyPosterFallbackBackdrop(it model.MediaItem) bool {
 	return false
 }
 
-func needsMetadataEnrichment(out ScrapeOutcome) bool {
+type enrichmentFields uint8
+
+const (
+	needPoster enrichmentFields = 1 << iota
+	needBackdrop
+	needPlot
+	needEpisodeTitle
+	needEpisodeThumb
+)
+
+// missingMetadata 不因缺少导演、评分、Logo 或少量单集图而遍历来源。
+// 图片刷新只考虑图片，普通扫描仅在整季都没有单集图时额外补图。
+func missingMetadata(out ScrapeOutcome, imagesOnly bool) enrichmentFields {
+	var fields enrichmentFields
 	it := out.Item
-	if it.LogoPath == "" || it.PosterPath == "" || hasOnlyPosterFallbackBackdrop(it) {
-		return true
+	if it.PosterPath == "" {
+		fields |= needPoster
 	}
-	if it.Plot == "" || it.Director == "" || len(it.Actors) == 0 || len(it.Genres) == 0 || it.Rating <= 0 {
-		return true
+	if hasOnlyPosterFallbackBackdrop(it) {
+		fields |= needBackdrop
 	}
+	if !imagesOnly && it.Plot == "" {
+		fields |= needPlot
+	}
+	missingThumbs := 0
 	for _, ep := range out.Episodes {
-		if ep.EpisodeTitle == "" || ep.ThumbPath == "" {
-			return true
+		if !imagesOnly && ep.EpisodeTitle == "" {
+			fields |= needEpisodeTitle
+		}
+		if ep.ThumbPath == "" {
+			missingThumbs++
 		}
 	}
-	return false
+	if missingThumbs > 0 && (imagesOnly || missingThumbs == len(out.Episodes)) {
+		fields |= needEpisodeThumb
+	}
+	return fields
+}
+
+// providerFields 仅排除已知不提供目标字段的来源，未知插件保留补全机会。
+func providerFields(name string) enrichmentFields {
+	switch name {
+	case "ani-kino-plugin-fanart":
+		return needPoster | needBackdrop
+	case "ani-kino-plugin-bangumi":
+		return needPoster | needPlot | needEpisodeTitle
+	case "ani-kino-plugin-mal":
+		return needPoster | needBackdrop | needPlot | needEpisodeTitle
+	default:
+		return needPoster | needBackdrop | needPlot | needEpisodeTitle | needEpisodeThumb
+	}
+}
+
+type enrichmentKey struct {
+	item, provider string
+	fields         enrichmentFields
+	tmdbID         int
+}
+
+// recentMiss 同一引擎内短时跳过已尝试过的无效补全。
+func (e *Engine) recentMiss(k enrichmentKey) bool {
+	e.missMu.Lock()
+	defer e.missMu.Unlock()
+	return time.Now().Before(e.misses[k])
+}
+
+// rememberMiss 按批次限制内存，避免大媒体库积累无效记录。
+func (e *Engine) rememberMiss(k enrichmentKey) {
+	e.missMu.Lock()
+	defer e.missMu.Unlock()
+	if e.misses == nil || len(e.misses) >= 512 {
+		e.misses = make(map[enrichmentKey]time.Time)
+	}
+	e.misses[k] = time.Now().Add(5 * time.Minute)
 }
 
 // mergeEnrichedOutcome 将次级刮削源的结果无损合并进主结果：严格只补空缺字段与更优独立剧照/Logo，不覆盖主源已有文字。

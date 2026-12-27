@@ -1608,8 +1608,6 @@ export const App = {
   scanMediaItem: bind<[string, string], string>("App.ScanMediaItem", (sourceID: string, itemID: string) => [sourceID, itemID]),
   /** ScanMediaLibrary 触发指定媒体库扫描：本地源执行本地目录扫描与刮削，Emby / Jellyfin / Plex 通知服务端刷新对应媒体库。 */
   scanMediaLibrary: bind<[string, string], string>("App.ScanMediaLibrary", (sourceID: string, libraryID: string) => [sourceID, libraryID]),
-  /** SearchOnlineSubtitles 在指定字幕源（留空并发聚合全部启用源）中检索在线外挂字幕。 */
-  searchOnlineSubtitles: bind<[string, string, number, number, number, string], OnlineSubtitleItem[]>("App.SearchOnlineSubtitles", (providerID: string, query: string, season: number, episode: number, tmdbID: number, mediaType: string) => [providerID, query, season, episode, tmdbID, mediaType]),
   /** SearchRemoteItems 调用 Emby / Jellyfin / Plex 远端服务端全库搜索接口。 */
   searchRemoteItems: bind<[string, string], MediaItem[]>("App.SearchRemoteItems", (sourceID: string, keyword: string) => [sourceID, keyword]),
   /** SearchRemoteMatchCandidates 为服务端更改匹配搜索 TMDB 候选列表（优先使用本地 TMDB Key，未配置时对 Emby/Jellyfin 自动回退服务端搜索）。 */

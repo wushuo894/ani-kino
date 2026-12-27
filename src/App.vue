@@ -532,11 +532,6 @@ const mainTabTitle = computed(() => {
   return 'AniKino 影院'
 })
 
-const currentTitle = computed(() => {
-  if (activeShelf.value) return activeShelf.value.title
-  return mainTabTitle.value
-})
-
 const detailVisible = computed(() => Boolean(activeDetail.value) && !settingsOpen.value && !searchKeyword.value.trim())
 
 const canGoBack = computed(() => settingsOpen.value || !!activeDetail.value || !!activeShelf.value)

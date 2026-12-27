@@ -89,7 +89,8 @@ test('首批同时发出三个词，乱序返回时立即展示并跳过第二�
   calls[0].resolve([result('a'), result('c')])
   calls[1].resolve([result('b')])
   await run
-  assert.deepEqual(displays, [1, 2, 3])
+  // 同时到达的后两批合并展示，首个结果依然立即可见。
+  assert.deepEqual(displays, [1, 3])
   assert.equal(calls.length, 3)
 })
 

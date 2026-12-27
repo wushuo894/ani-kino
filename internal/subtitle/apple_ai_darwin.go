@@ -150,6 +150,13 @@ func ensureAppleHelper(ctx context.Context, cacheDir, proxyURL, downloadProxy st
 	return binPath, nil
 }
 
+// 仅缓存成功的检测，组件安装或更新后按文件信息重新探测。
+var appleCapabilityCache struct {
+	sync.Mutex
+	info   os.FileInfo
+	result model.AISubtitleCapability
+}
+
 // CheckAISubtitleCapability 检测当前 macOS 端侧翻译状态（不触发网络下载，避免阻塞设置页打开）。
 func CheckAISubtitleCapability(cacheDir string) model.AISubtitleCapability {
 	out := model.AISubtitleCapability{
@@ -162,6 +169,17 @@ func CheckAISubtitleCapability(cacheDir string) model.AISubtitleCapability {
 	bin := findLocalAppleHelper(cacheDir)
 	if bin == "" {
 		return out
+	}
+
+	cache := &appleCapabilityCache
+	cache.Lock()
+	defer cache.Unlock()
+	info, err := os.Stat(bin)
+	if err != nil {
+		return out
+	}
+	if cache.info != nil && os.SameFile(info, cache.info) && info.ModTime().Equal(cache.info.ModTime()) && info.Size() == cache.info.Size() {
+		return cache.result
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
@@ -183,6 +201,7 @@ func CheckAISubtitleCapability(cacheDir string) model.AISubtitleCapability {
 	out.AppleReason = res.Reason
 	out.AppleTranslateSupported = res.TranslateSupported
 	out.AppleTranslateHint = res.TranslateHint
+	cache.info, cache.result = info, out
 	return out
 }
 
