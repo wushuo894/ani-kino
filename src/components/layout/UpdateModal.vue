@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useIntervalFn } from '@vueuse/core'
-import { NButton, NIcon, NProgress, useMessage } from 'naive-ui'
+import { NButton, NIcon, NModal, NProgress, useMessage } from 'naive-ui'
 import {
   ArrowForwardOutline,
   CheckmarkCircleOutline,
@@ -13,6 +13,7 @@ import {
 } from '@vicons/ionicons5'
 import { App as Backend, type AppUpdateStatus } from '../../mygo'
 import { formatFileSize } from '../../utils/externalPlayer'
+import ReleaseNotesMarkdown from './ReleaseNotesMarkdown.vue'
 
 const props = defineProps<{
   show: boolean
@@ -70,125 +71,6 @@ const subline = computed(() => {
   }
 })
 
-type InlineToken =
-  | { kind: 'text'; text: string }
-  | { kind: 'code'; text: string }
-  | { kind: 'bold'; children: InlineToken[] }
-  | { kind: 'italic'; text: string }
-  | { kind: 'link'; text: string; url: string }
-
-type NoteBlock =
-  | { kind: 'h2' | 'h3' | 'li' | 'quote' | 'p'; tokens: InlineToken[] }
-  | { kind: 'hr' }
-
-function isSafeLinkUrl(raw: string): boolean {
-  const s = raw.trim().toLowerCase()
-  return s.startsWith('https://') || s.startsWith('http://') || s.startsWith('anikino://')
-}
-
-// 解析行内 Markdown（支持行内代码、链接、裸 URL、加粗、斜体），纯 Token 渲染无 XSS 风险
-function parseInlineTokens(input: string, allowBold = true): InlineToken[] {
-  const tokens: InlineToken[] = []
-  let rest = input
-  const pushText = (t: string) => {
-    if (!t) return
-    const last = tokens[tokens.length - 1]
-    if (last && last.kind === 'text') last.text += t
-    else tokens.push({ kind: 'text', text: t })
-  }
-
-  const pattern = /`([^`]+)`|\[([^\]]+)\]\(([^)\s]+)\)|\*\*([^*]+)\*\*|(?<!\*)\*([^*]+)\*(?!\*)|(https?:\/\/[^\s<>()]+|anikino:\/\/[^\s<>()]+)/g
-  let lastIndex = 0
-  let m: RegExpExecArray | null
-  while ((m = pattern.exec(rest)) !== null) {
-    if (m.index > lastIndex) {
-      pushText(rest.slice(lastIndex, m.index))
-    }
-    if (m[1] !== undefined) {
-      tokens.push({ kind: 'code', text: m[1] })
-    } else if (m[2] !== undefined && m[3] !== undefined) {
-      const url = m[3].trim()
-      if (isSafeLinkUrl(url)) {
-        tokens.push({ kind: 'link', text: m[2], url })
-      } else {
-        pushText(m[0])
-      }
-    } else if (m[4] !== undefined && allowBold) {
-      tokens.push({ kind: 'bold', children: parseInlineTokens(m[4], false) })
-    } else if (m[5] !== undefined) {
-      tokens.push({ kind: 'italic', text: m[5] })
-    } else if (m[6] !== undefined) {
-      // 剥离裸 URL 末尾可能粘连的中英文标点
-      let url = m[6]
-      let trailing = ''
-      const punct = url.match(/[.,;:!?，。；：！？、）)]+$/)
-      if (punct) {
-        trailing = punct[0]
-        url = url.slice(0, -trailing.length)
-      }
-      if (isSafeLinkUrl(url)) {
-        tokens.push({ kind: 'link', text: url, url })
-      } else {
-        pushText(url)
-      }
-      if (trailing) pushText(trailing)
-    } else {
-      pushText(m[0])
-    }
-    lastIndex = pattern.lastIndex
-  }
-  if (lastIndex < rest.length) {
-    pushText(rest.slice(lastIndex))
-  }
-  return tokens
-}
-
-// 将 Markdown 更新日志解析为结构化块与行内 Token（标题 / 分隔线 / 引用 / 列表 / 链接 / 粗体 / 代码）
-const formattedNotes = computed<NoteBlock[]>(() => {
-  const raw = (props.status.releaseNotes || '').replace(/\r\n/g, '\n').trim()
-  if (!raw) return []
-  const out: NoteBlock[] = []
-  for (const rawLine of raw.split('\n')) {
-    const line = rawLine.trim()
-    if (!line) continue
-    if (/^(-{3,}|\*{3,}|_{3,})$/.test(line)) {
-      out.push({ kind: 'hr' })
-      continue
-    }
-    if (line.startsWith('### ')) {
-      out.push({ kind: 'h3', tokens: parseInlineTokens(line.slice(4)) })
-      continue
-    }
-    if (line.startsWith('## ')) {
-      out.push({ kind: 'h2', tokens: parseInlineTokens(line.slice(3)) })
-      continue
-    }
-    if (line.startsWith('# ')) {
-      out.push({ kind: 'h2', tokens: parseInlineTokens(line.slice(2)) })
-      continue
-    }
-    if (line.startsWith('> ')) {
-      out.push({ kind: 'quote', tokens: parseInlineTokens(line.slice(2)) })
-      continue
-    }
-    if (/^[-*•]\s+/.test(line)) {
-      out.push({ kind: 'li', tokens: parseInlineTokens(line.replace(/^[-*•]\s+/, '')) })
-      continue
-    }
-    if (/^\d+\.\s+/.test(line)) {
-      out.push({ kind: 'li', tokens: parseInlineTokens(line.replace(/^\d+\.\s+/, '')) })
-      continue
-    }
-    out.push({ kind: 'p', tokens: parseInlineTokens(line) })
-  }
-  return out
-})
-
-function handleOpenExternalLink(url: string) {
-  if (!isSafeLinkUrl(url)) return
-  Backend.openExternalURL(url).catch(() => {})
-}
-
 const { resume: startPolling, pause: stopPolling } = useIntervalFn(
   async () => {
     try {
@@ -217,6 +99,7 @@ watch(
   { immediate: true },
 )
 
+// 下载过程中统一阻止关闭按钮、遮罩和 Esc 退出。
 function closeModal() {
   if (props.status.state === 'downloading') return
   emit('update:show', false)
@@ -272,212 +155,124 @@ function handleOpenReleasePage() {
 </script>
 
 <template>
-  <Teleport to="body">
-    <div v-if="show" class="upd-backdrop" @click.self="closeModal">
-      <div class="upd-dialog" role="dialog" aria-modal="true" aria-label="AniKino 软件更新">
-        <button
-          v-if="status.state !== 'downloading'"
-          type="button"
-          class="upd-close-btn"
-          title="关闭"
-          @click="closeModal"
+  <NModal
+    :show="show"
+    :mask-closable="status.state !== 'downloading'"
+    :close-on-esc="status.state !== 'downloading'"
+    :z-index="2600"
+    transform-origin="center"
+    @update:show="closeModal"
+  >
+    <div class="upd-dialog" role="dialog" aria-modal="true" aria-label="AniKino 软件更新" tabindex="-1">
+      <button
+        v-if="status.state !== 'downloading'"
+        type="button"
+        class="upd-close-btn"
+        title="关闭"
+        aria-label="关闭"
+        @click="closeModal"
+      >
+        <NIcon :size="16"><CloseOutline /></NIcon>
+      </button>
+
+      <!-- 顶部品牌图标与状态 -->
+      <div class="upd-hero">
+        <div class="upd-app-icon" :class="{ pulse: isBusy }">
+          <img src="/favicon.svg" alt="AniKino" draggable="false" />
+        </div>
+
+        <div class="upd-title-row">
+          <NIcon v-if="status.state === 'uptodate' || status.state === 'ready'" :size="19" color="#818cf8">
+            <CheckmarkCircleOutline />
+          </NIcon>
+          <NIcon v-else-if="status.state === 'error'" :size="19" color="#f87171">
+            <WarningOutline />
+          </NIcon>
+          <h3>{{ headline }}</h3>
+        </div>
+
+        <p class="upd-sub">{{ subline }}</p>
+
+        <!-- 版本对比胶囊 -->
+        <div
+          v-if="status.latestVersion && status.latestVersion !== status.currentVersion"
+          class="upd-ver-pill"
         >
-          <NIcon :size="16"><CloseOutline /></NIcon>
-        </button>
-
-        <!-- 顶部品牌图标与状态 -->
-        <div class="upd-hero">
-          <div class="upd-app-icon" :class="{ pulse: isBusy }">
-            <img src="/favicon.svg" alt="AniKino" draggable="false" />
-          </div>
-
-          <div class="upd-title-row">
-            <NIcon v-if="status.state === 'uptodate' || status.state === 'ready'" :size="19" color="#818cf8">
-              <CheckmarkCircleOutline />
-            </NIcon>
-            <NIcon v-else-if="status.state === 'error'" :size="19" color="#f87171">
-              <WarningOutline />
-            </NIcon>
-            <h3>{{ headline }}</h3>
-          </div>
-
-          <p class="upd-sub">{{ subline }}</p>
-
-          <!-- 版本对比胶囊 -->
-          <div
-            v-if="status.latestVersion && status.latestVersion !== status.currentVersion"
-            class="upd-ver-pill"
-          >
-            <span>v{{ status.currentVersion }}</span>
-            <NIcon :size="13"><ArrowForwardOutline /></NIcon>
-            <span class="ver-new">v{{ status.latestVersion }}</span>
-          </div>
-        </div>
-
-        <!-- 更新日志区 -->
-        <div v-if="formattedNotes.length > 0 && status.state !== 'checking'" class="upd-notes-box">
-          <div class="upd-notes-head">
-            <span class="upd-notes-label">更新内容</span>
-            <button type="button" class="upd-release-link" @click="handleOpenReleasePage">
-              <span>发布页</span>
-              <NIcon :size="12"><OpenOutline /></NIcon>
-            </button>
-          </div>
-          <div class="upd-notes-scroll selectable-text">
-            <template v-for="(block, idx) in formattedNotes" :key="idx">
-              <hr v-if="block.kind === 'hr'" class="note-hr" />
-              <div v-else-if="block.kind === 'h2'" class="note-h2">
-                <template v-for="(tok, ti) in block.tokens" :key="ti">
-                  <code v-if="tok.kind === 'code'" class="note-code">{{ tok.text }}</code>
-                  <a v-else-if="tok.kind === 'link'" :href="tok.url" class="note-link" @click.prevent="handleOpenExternalLink(tok.url)">{{ tok.text }}</a>
-                  <strong v-else-if="tok.kind === 'bold'" class="note-bold">
-                    <template v-for="(sub, si) in tok.children" :key="si">
-                      <code v-if="sub.kind === 'code'" class="note-code">{{ sub.text }}</code>
-                      <a v-else-if="sub.kind === 'link'" :href="sub.url" class="note-link" @click.prevent="handleOpenExternalLink(sub.url)">{{ sub.text }}</a>
-                      <template v-else>{{ sub.kind === 'text' || sub.kind === 'italic' ? sub.text : '' }}</template>
-                    </template>
-                  </strong>
-                  <em v-else-if="tok.kind === 'italic'">{{ tok.text }}</em>
-                  <template v-else>{{ tok.text }}</template>
-                </template>
-              </div>
-              <div v-else-if="block.kind === 'h3'" class="note-h3">
-                <template v-for="(tok, ti) in block.tokens" :key="ti">
-                  <code v-if="tok.kind === 'code'" class="note-code">{{ tok.text }}</code>
-                  <a v-else-if="tok.kind === 'link'" :href="tok.url" class="note-link" @click.prevent="handleOpenExternalLink(tok.url)">{{ tok.text }}</a>
-                  <strong v-else-if="tok.kind === 'bold'" class="note-bold">
-                    <template v-for="(sub, si) in tok.children" :key="si">
-                      <code v-if="sub.kind === 'code'" class="note-code">{{ sub.text }}</code>
-                      <a v-else-if="sub.kind === 'link'" :href="sub.url" class="note-link" @click.prevent="handleOpenExternalLink(sub.url)">{{ sub.text }}</a>
-                      <template v-else>{{ sub.kind === 'text' || sub.kind === 'italic' ? sub.text : '' }}</template>
-                    </template>
-                  </strong>
-                  <em v-else-if="tok.kind === 'italic'">{{ tok.text }}</em>
-                  <template v-else>{{ tok.text }}</template>
-                </template>
-              </div>
-              <div v-else-if="block.kind === 'quote'" class="note-quote">
-                <template v-for="(tok, ti) in block.tokens" :key="ti">
-                  <code v-if="tok.kind === 'code'" class="note-code">{{ tok.text }}</code>
-                  <a v-else-if="tok.kind === 'link'" :href="tok.url" class="note-link" @click.prevent="handleOpenExternalLink(tok.url)">{{ tok.text }}</a>
-                  <strong v-else-if="tok.kind === 'bold'" class="note-bold">
-                    <template v-for="(sub, si) in tok.children" :key="si">
-                      <code v-if="sub.kind === 'code'" class="note-code">{{ sub.text }}</code>
-                      <a v-else-if="sub.kind === 'link'" :href="sub.url" class="note-link" @click.prevent="handleOpenExternalLink(sub.url)">{{ sub.text }}</a>
-                      <template v-else>{{ sub.kind === 'text' || sub.kind === 'italic' ? sub.text : '' }}</template>
-                    </template>
-                  </strong>
-                  <em v-else-if="tok.kind === 'italic'">{{ tok.text }}</em>
-                  <template v-else>{{ tok.text }}</template>
-                </template>
-              </div>
-              <div v-else-if="block.kind === 'li'" class="note-li">
-                <span class="note-li-dot" aria-hidden="true" />
-                <span class="note-li-body">
-                  <template v-for="(tok, ti) in block.tokens" :key="ti">
-                    <code v-if="tok.kind === 'code'" class="note-code">{{ tok.text }}</code>
-                    <a v-else-if="tok.kind === 'link'" :href="tok.url" class="note-link" @click.prevent="handleOpenExternalLink(tok.url)">{{ tok.text }}</a>
-                    <strong v-else-if="tok.kind === 'bold'" class="note-bold">
-                      <template v-for="(sub, si) in tok.children" :key="si">
-                        <code v-if="sub.kind === 'code'" class="note-code">{{ sub.text }}</code>
-                        <a v-else-if="sub.kind === 'link'" :href="sub.url" class="note-link" @click.prevent="handleOpenExternalLink(sub.url)">{{ sub.text }}</a>
-                        <template v-else>{{ sub.kind === 'text' || sub.kind === 'italic' ? sub.text : '' }}</template>
-                      </template>
-                    </strong>
-                    <em v-else-if="tok.kind === 'italic'">{{ tok.text }}</em>
-                    <template v-else>{{ tok.text }}</template>
-                  </template>
-                </span>
-              </div>
-              <p v-else class="note-p">
-                <template v-for="(tok, ti) in block.tokens" :key="ti">
-                  <code v-if="tok.kind === 'code'" class="note-code">{{ tok.text }}</code>
-                  <a v-else-if="tok.kind === 'link'" :href="tok.url" class="note-link" @click.prevent="handleOpenExternalLink(tok.url)">{{ tok.text }}</a>
-                  <strong v-else-if="tok.kind === 'bold'" class="note-bold">
-                    <template v-for="(sub, si) in tok.children" :key="si">
-                      <code v-if="sub.kind === 'code'" class="note-code">{{ sub.text }}</code>
-                      <a v-else-if="sub.kind === 'link'" :href="sub.url" class="note-link" @click.prevent="handleOpenExternalLink(sub.url)">{{ sub.text }}</a>
-                      <template v-else>{{ sub.kind === 'text' || sub.kind === 'italic' ? sub.text : '' }}</template>
-                    </template>
-                  </strong>
-                  <em v-else-if="tok.kind === 'italic'">{{ tok.text }}</em>
-                  <template v-else>{{ tok.text }}</template>
-                </template>
-              </p>
-            </template>
-          </div>
-        </div>
-
-        <!-- 下载进度条 -->
-        <div v-if="status.state === 'downloading'" class="upd-progress-box">
-          <NProgress
-            type="line"
-            :percentage="status.progressPct"
-            :show-indicator="false"
-            :height="7"
-            border-radius="999px"
-            color="#6366f1"
-          />
-        </div>
-
-        <!-- 底部操作区 -->
-        <div class="upd-footer">
-          <template v-if="status.state === 'available'">
-            <NButton secondary @click="closeModal">稍后再说</NButton>
-            <NButton
-              v-if="status.builtinEnabled"
-              type="primary"
-              :loading="installing"
-              @click="handleInstall"
-            >
-              <template #icon><NIcon><CloudDownloadOutline /></NIcon></template>
-              立即更新
-            </NButton>
-            <NButton v-else type="primary" @click="handleOpenReleasePage">
-              <template #icon><NIcon><OpenOutline /></NIcon></template>
-              前往 GitHub 下载
-            </NButton>
-          </template>
-
-          <template v-else-if="status.state === 'downloading'">
-            <NButton secondary type="error" @click="handleCancelDownload">取消下载</NButton>
-          </template>
-
-          <template v-else-if="status.state === 'ready'">
-            <NButton secondary @click="closeModal">稍后重启</NButton>
-            <NButton type="primary" @click="handleRelaunch">立即重启生效</NButton>
-          </template>
-
-          <template v-else-if="status.state === 'checking'">
-            <NButton secondary disabled>检查中...</NButton>
-          </template>
-
-          <template v-else>
-            <NButton secondary @click="handleRecheck">
-              <template #icon><NIcon><RefreshOutline /></NIcon></template>
-              重新检查
-            </NButton>
-            <NButton type="primary" @click="closeModal">知道了</NButton>
-          </template>
+          <span>v{{ status.currentVersion }}</span>
+          <NIcon :size="13"><ArrowForwardOutline /></NIcon>
+          <span class="ver-new">v{{ status.latestVersion }}</span>
         </div>
       </div>
+
+      <!-- 更新日志区 -->
+      <div v-if="status.releaseNotes?.trim() && status.state !== 'checking'" class="upd-notes-box">
+        <div class="upd-notes-head">
+          <span class="upd-notes-label">更新内容</span>
+          <button type="button" class="upd-release-link" @click="handleOpenReleasePage">
+            <span>发布页</span>
+            <NIcon :size="12"><OpenOutline /></NIcon>
+          </button>
+        </div>
+        <ReleaseNotesMarkdown :source="status.releaseNotes" />
+      </div>
+
+      <!-- 下载进度条 -->
+      <div v-if="status.state === 'downloading'" class="upd-progress-box">
+        <NProgress
+          type="line"
+          :percentage="status.progressPct"
+          :show-indicator="false"
+          :height="7"
+          border-radius="999px"
+          color="#6366f1"
+        />
+      </div>
+
+      <!-- 底部操作区 -->
+      <div class="upd-footer">
+        <template v-if="status.state === 'available'">
+          <NButton secondary @click="closeModal">稍后再说</NButton>
+          <NButton
+            v-if="status.builtinEnabled"
+            type="primary"
+            :loading="installing"
+            @click="handleInstall"
+          >
+            <template #icon><NIcon><CloudDownloadOutline /></NIcon></template>
+            立即更新
+          </NButton>
+          <NButton v-else type="primary" @click="handleOpenReleasePage">
+            <template #icon><NIcon><OpenOutline /></NIcon></template>
+            前往 GitHub 下载
+          </NButton>
+        </template>
+
+        <template v-else-if="status.state === 'downloading'">
+          <NButton secondary type="error" @click="handleCancelDownload">取消下载</NButton>
+        </template>
+
+        <template v-else-if="status.state === 'ready'">
+          <NButton secondary @click="closeModal">稍后重启</NButton>
+          <NButton type="primary" @click="handleRelaunch">立即重启生效</NButton>
+        </template>
+
+        <template v-else-if="status.state === 'checking'">
+          <NButton secondary disabled>检查中...</NButton>
+        </template>
+
+        <template v-else>
+          <NButton secondary @click="handleRecheck">
+            <template #icon><NIcon><RefreshOutline /></NIcon></template>
+            重新检查
+          </NButton>
+          <NButton type="primary" @click="closeModal">知道了</NButton>
+        </template>
+      </div>
     </div>
-  </Teleport>
+  </NModal>
 </template>
 
 <style scoped>
-.upd-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 2600;
-  background: rgba(8, 10, 18, 0.58);
-  backdrop-filter: blur(8px);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 24px;
-}
-
 .upd-dialog {
   position: relative;
   width: min(496px, 92vw);
@@ -615,104 +410,6 @@ function handleOpenReleasePage() {
 
 .upd-release-link:hover {
   background: var(--accent-soft);
-}
-
-.upd-notes-scroll {
-  max-height: 240px;
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  font-size: 12.5px;
-  color: var(--ink-secondary);
-  line-height: 1.62;
-  word-break: break-word;
-}
-
-.note-hr {
-  width: 100%;
-  height: 1px;
-  margin: 4px 0;
-  border: none;
-  background: var(--border-subtle);
-}
-
-.note-h2 {
-  font-size: 13.5px;
-  font-weight: 700;
-  color: var(--ink-primary);
-  margin-top: 4px;
-}
-
-.note-h3 {
-  font-size: 12.5px;
-  font-weight: 700;
-  color: var(--ink-primary);
-  margin-top: 4px;
-}
-
-.note-quote {
-  padding: 6px 10px;
-  border-left: 3px solid var(--accent-border);
-  border-radius: 0 8px 8px 0;
-  background: color-mix(in srgb, var(--accent) 7%, transparent);
-  color: var(--ink-secondary);
-}
-
-.note-li {
-  display: flex;
-  align-items: flex-start;
-  gap: 7px;
-  padding-left: 2px;
-}
-
-.note-li-dot {
-  width: 5px;
-  height: 5px;
-  margin-top: 8px;
-  border-radius: 50%;
-  background: var(--accent);
-  flex-shrink: 0;
-  opacity: 0.85;
-}
-
-.note-li-body {
-  flex: 1;
-  min-width: 0;
-}
-
-.note-p {
-  margin: 0;
-}
-
-.note-bold {
-  font-weight: 650;
-  color: var(--ink-primary);
-}
-
-.note-code {
-  padding: 1px 5px;
-  margin: 0 1px;
-  border-radius: 5px;
-  border: 1px solid var(--border-subtle);
-  background: color-mix(in srgb, var(--ink-primary) 7%, transparent);
-  color: var(--ink-primary);
-  font-size: 11.5px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-}
-
-.note-link {
-  color: var(--accent);
-  text-decoration: underline;
-  text-decoration-color: color-mix(in srgb, var(--accent) 45%, transparent);
-  text-underline-offset: 2px;
-  cursor: pointer;
-  transition: color 0.14s ease, text-decoration-color 0.14s ease;
-}
-
-.note-link:hover {
-  text-decoration-color: var(--accent);
-  filter: brightness(1.08);
 }
 
 .upd-progress-box {

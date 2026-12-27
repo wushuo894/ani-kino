@@ -14,6 +14,7 @@
   "dependencies": {
     "@vicons/ionicons5": "^0.13.0",
     "@vueuse/core": "15.1.0",
+    "markdown-it": "^15.2.1",
     "mygo-runtime": "0.11.1",
     "naive-ui": "^2.41.0",
     "pinyin-pro": "^3.29.5",

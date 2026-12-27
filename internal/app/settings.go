@@ -13,6 +13,7 @@ import (
 	"github.com/wushuo894/ani-kino/internal/sysinfo"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -167,6 +168,28 @@ func (a *App) CheckForUpdates() model.AppUpdateStatus {
 
 	if builtin {
 		up, err := mygo.Updater.Check(ctx)
+		version := curVer
+		var notes, publishedAt, releaseURL string
+		if up != nil {
+			version = strings.TrimPrefix(up.Version, "v")
+			notes = strings.TrimSpace(up.Notes)
+			if !up.Date.IsZero() {
+				publishedAt = up.Date.Format("2006-01-02")
+			}
+		}
+		// 发行说明缺失时按同一版本标签补取正文，下载与校验仍由原更新数据决定。
+		if err == nil && notes == "" && version != "" {
+			notesCtx, cancelNotes := context.WithTimeout(ctx, 3*time.Second)
+			tag := "v" + strings.TrimPrefix(version, "v")
+			releasedVersion, body, date, page, fetchErr := fetchGitHubRelease(notesCtx, "tags/"+url.PathEscape(tag))
+			cancelNotes()
+			if fetchErr == nil && releasedVersion == strings.TrimPrefix(version, "v") {
+				notes, releaseURL = body, page
+				if publishedAt == "" {
+					publishedAt = date
+				}
+			}
+		}
 		a.updMu.Lock()
 		defer a.updMu.Unlock()
 		if err != nil {
@@ -174,23 +197,23 @@ func (a *App) CheckForUpdates() model.AppUpdateStatus {
 			a.updStatus.Error = fmt.Sprintf("检查更新失败：%v", err)
 			return a.updStatus
 		}
+		a.updStatus.LatestVersion = version
+		a.updStatus.ReleaseNotes = notes
+		a.updStatus.PublishedAt = publishedAt
+		if releaseURL != "" {
+			a.updStatus.ReleaseURL = releaseURL
+		}
 		if up == nil {
 			a.updStatus.State = "uptodate"
-			a.updStatus.LatestVersion = curVer
 			return a.updStatus
 		}
 		a.pendingUpd = up
 		a.updStatus.State = "available"
-		a.updStatus.LatestVersion = strings.TrimPrefix(up.Version, "v")
-		a.updStatus.ReleaseNotes = strings.TrimSpace(up.Notes)
-		if !up.Date.IsZero() {
-			a.updStatus.PublishedAt = up.Date.Format("2006-01-02")
-		}
 		return a.updStatus
 	}
 
 	// 开发版 / 未启用签名更新的构建：回退探测 GitHub Releases API，仍可在自定义弹窗中查看版本动态
-	latest, notes, pubDate, htmlURL, err := fetchLatestGitHubRelease(ctx)
+	latest, notes, pubDate, htmlURL, err := fetchGitHubRelease(ctx, "latest")
 	a.updMu.Lock()
 	defer a.updMu.Unlock()
 	if err != nil {
@@ -284,8 +307,9 @@ func (a *App) RelaunchApp() {
 	mygo.App.Relaunch()
 }
 
-func fetchLatestGitHubRelease(ctx context.Context) (version, notes, pubDate, htmlURL string, err error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.github.com/repos/wushuo894/ani-kino/releases/latest", nil)
+// fetchGitHubRelease 读取最新发布或指定标签的版本号与 Markdown 正文。
+func fetchGitHubRelease(ctx context.Context, releasePath string) (version, notes, pubDate, htmlURL string, err error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.github.com/repos/wushuo894/ani-kino/releases/"+releasePath, nil)
 	if err != nil {
 		return "", "", "", "", err
 	}
