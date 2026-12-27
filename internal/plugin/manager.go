@@ -62,9 +62,31 @@ type Manager struct {
 	registry   *source.Registry
 	imageProxy ImageProxyFunc
 
-	mu      sync.RWMutex
-	plugins map[string]*loadedPlugin
-	state   map[string]pluginStateRecord
+	mu             sync.RWMutex
+	plugins        map[string]*loadedPlugin
+	state          map[string]pluginStateRecord
+	configFallback func(pluginID string, cfg map[string]string)
+}
+
+// SetConfigFallback 注册运行态插件配置兜底钩子（如 Bangumi 刮削插件自动复用全局 Bangumi Token）。
+func (m *Manager) SetConfigFallback(fn func(pluginID string, cfg map[string]string)) {
+	m.mu.Lock()
+	m.configFallback = fn
+	m.mu.Unlock()
+}
+
+func (m *Manager) runtimePluginConfig(pluginID string) map[string]string {
+	cfg, _ := m.GetPluginConfig(pluginID)
+	if cfg == nil {
+		cfg = map[string]string{}
+	}
+	m.mu.RLock()
+	fb := m.configFallback
+	m.mu.RUnlock()
+	if fb != nil {
+		fb(pluginID, cfg)
+	}
+	return cfg
 }
 
 // NewManager 创建插件管理器并确保插件目录就绪。
@@ -212,8 +234,7 @@ func (m *Manager) activateLocked(lp *loadedPlugin) {
 		}
 		pid := lp.info.Manifest.ID
 		lp.scraper = NewScraperAdapter(lp.info.Manifest, lp.dir, func() map[string]string {
-			cfg, _ := m.GetPluginConfig(pid)
-			return cfg
+			return m.runtimePluginConfig(pid)
 		})
 		lp.info.Loaded = true
 	case "subtitle":
@@ -233,8 +254,7 @@ func (m *Manager) activateLocked(lp *loadedPlugin) {
 		}
 		pid := lp.info.Manifest.ID
 		lp.subtitle = NewSubtitleAdapter(lp.info.Manifest, lp.dir, func() map[string]string {
-			cfg, _ := m.GetPluginConfig(pid)
-			return cfg
+			return m.runtimePluginConfig(pid)
 		})
 		lp.info.Loaded = true
 	case "theme":

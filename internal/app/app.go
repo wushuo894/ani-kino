@@ -292,6 +292,17 @@ func New(iconPNG []byte) (*App, error) {
 		itemLibCache:  make(map[string]string),
 	}
 	app.plugins = plugin.NewManager(p.PluginsDir, model.AppVersion, app.registry, srv.RemoteImageURL)
+	// 刮削插件留空 accessToken 时，自动复用「设置 → Bangumi 追番同步」已填写的 Token，避免重复配置
+	app.plugins.SetConfigFallback(func(pluginID string, cfg map[string]string) {
+		if pluginID != "ani-kino-plugin-bangumi" || strings.TrimSpace(cfg["accessToken"]) != "" {
+			return
+		}
+		if s, err := app.store.GetSettings(); err == nil {
+			if tok := strings.TrimSpace(s.BangumiToken); tok != "" {
+				cfg["accessToken"] = tok
+			}
+		}
+	})
 	app.plugins.LoadAll()
 	srv.SetImageHeaderProvider(func(src model.MediaSource, targetURL string) map[string]string {
 		if ihp, ok := app.registry.AsImageHeader(src.Type); ok {

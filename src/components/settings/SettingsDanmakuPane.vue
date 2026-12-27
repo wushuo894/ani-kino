@@ -400,7 +400,7 @@ async function handleTestBangumi() {
             Bangumi Personal Access Token
             <span v-if="bangumiUserLabel" class="bgm-user-pill">{{ bangumiUserLabel }}</span>
           </div>
-          <div class="row-sub">在 next.bgm.tv/demo/access-token 生成，用于播完自动点格子与详情页手动同步</div>
+          <div class="row-sub">在 next.bgm.tv/demo/access-token 生成，自动与 Bangumi 刮削插件共享，无需重复填写</div>
         </div>
         <div class="row-control wide">
           <NInput

@@ -625,17 +625,19 @@ func (a *App) playEpisode(seq uint64, sourceID, itemID, episodeID, presetID stri
 					_, _ = a.store.IncrementCompletedEpisodes()
 				}
 			}
-			// 播完（自然结束或进度 >= 85%）且开启 Bangumi 自动点格子时，异步同步进度
-			if completed && cfg.BangumiAutoSync && strings.TrimSpace(cfg.BangumiToken) != "" {
-				go func(tok, t, ot string, epNum float64) {
-					ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
-					defer cancel()
-					if msg, err := a.bangumi.SyncEpisodeWatched(ctx, tok, t, ot, epNum); err == nil {
-						log.Printf("[AniKino] %s", msg)
-					} else {
-						log.Printf("[AniKino] Bangumi 自动点格子失败：%v", err)
-					}
-				}(cfg.BangumiToken, item.Title, item.OriginalTitle, ep.Episode)
+			// 播完（自然结束或进度 >= 85%）且开启 Bangumi 自动点格子时，异步同步进度（支持回退复用 Bangumi 刮削插件 Token）
+			if completed && cfg.BangumiAutoSync {
+				if bgmTok := a.effectiveBangumiToken(cfg); bgmTok != "" {
+					go func(tok, t, ot string, epNum float64) {
+						ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+						defer cancel()
+						if msg, err := a.bangumi.SyncEpisodeWatched(ctx, tok, t, ot, epNum); err == nil {
+							log.Printf("[AniKino] %s", msg)
+						} else {
+							log.Printf("[AniKino] Bangumi 自动点格子失败：%v", err)
+						}
+					}(bgmTok, item.Title, item.OriginalTitle, ep.Episode)
+				}
 			}
 			// 单集正常播完且开启自动连播时，自动衔接下一集（含跨季衔接）
 			if naturalEnd && cfg.AutoPlayNext && nextAutoEp != nil {
@@ -1705,6 +1707,21 @@ func (a *App) TestBangumiToken(token string) (*model.BangumiUser, error) {
 	return a.bangumi.GetMe(ctx, token)
 }
 
+// effectiveBangumiToken 返回生效的 Bangumi Token：优先使用全局设置，留空时自动回退复用 Bangumi 刮削插件配置。
+func (a *App) effectiveBangumiToken(cfg model.AppSettings) string {
+	if tok := strings.TrimSpace(cfg.BangumiToken); tok != "" {
+		return tok
+	}
+	if a.plugins != nil {
+		if pcfg, err := a.plugins.GetPluginConfig("ani-kino-plugin-bangumi"); err == nil {
+			if tok := strings.TrimSpace(pcfg["accessToken"]); tok != "" {
+				return tok
+			}
+		}
+	}
+	return ""
+}
+
 // SyncBangumiEpisode 手动将指定番剧的某一集同步到 Bangumi 标记为「看过」。
 func (a *App) SyncBangumiEpisode(title, originalTitle string, episode float64) (string, error) {
 	cfg, err := a.GetSettings()
@@ -1713,7 +1730,7 @@ func (a *App) SyncBangumiEpisode(title, originalTitle string, episode float64) (
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	return a.bangumi.SyncEpisodeWatched(ctx, cfg.BangumiToken, title, originalTitle, episode)
+	return a.bangumi.SyncEpisodeWatched(ctx, a.effectiveBangumiToken(cfg), title, originalTitle, episode)
 }
 
 // RefreshAniRSSItem 在详情页一键触发 ANI-RSS 刷新指定订阅。
