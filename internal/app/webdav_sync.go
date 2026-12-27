@@ -526,6 +526,11 @@ func (a *App) startAutoWebDAVSync() {
 	}()
 }
 
+// PullCloudUpdatesIfIdle 在用户回到窗口或继续观看时请求检查其他设备的进度。
+func (a *App) PullCloudUpdatesIfIdle() {
+	go a.runAutoWebDAVStartupPull()
+}
+
 // runAutoWebDAVStartupPull 后台静默检查远端是否有更新的同步包并合并到本地。
 func (a *App) runAutoWebDAVStartupPull() {
 	if a.store == nil {
@@ -546,6 +551,16 @@ func (a *App) runAutoWebDAVStartupPull() {
 	if a.player != nil && a.player.GetPlaybackState().Active {
 		return
 	}
+	// 启动、重新聚焦和切换到继续观看共用一次检查，繁忙时不消费节流额度。
+	target := syncTargetKey(cfg)
+	a.webdavAutoMu.Lock()
+	if a.webdavLastPullTarget == target && time.Since(a.webdavLastPullAt) < 30*time.Second {
+		a.webdavAutoMu.Unlock()
+		return
+	}
+	a.webdavLastPullTarget, a.webdavLastPullAt = target, time.Now()
+	a.webdavAutoMu.Unlock()
+
 	client, err := webdavsync.NewBackend(cfg)
 	if err != nil {
 		a.recordWebDAVSyncError(cfg, err)
@@ -596,7 +611,7 @@ func (a *App) runAutoWebDAVStartupPull() {
 	cfg.LastRemoteUpdatedAt = fullEnv.UpdatedAt
 	_ = a.store.SaveWebDAVSyncConfig(cfg)
 
-	log.Printf("[WebDAVSync] 启动自动拉取完成：%s", res.Summary)
+	log.Printf("[WebDAVSync] 自动拉取完成：%s", res.Summary)
 	a.emitWebDAVSynced(res)
 }
 

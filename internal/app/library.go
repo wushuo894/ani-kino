@@ -58,6 +58,24 @@ func (a *App) applyLocalFavorites(items []model.MediaItem) {
 	}
 }
 
+// ListLocalSearchItems 提供全库搜索使用的可见本地索引，不访问远端媒体服务。
+func (a *App) ListLocalSearchItems() ([]model.MediaItem, error) {
+	rawLocalItems, err := a.store.ListLocalItems("")
+	if err != nil {
+		return nil, err
+	}
+	hiddenSet := a.hiddenSourceIDSet()
+	items := make([]model.MediaItem, 0, len(rawLocalItems))
+	for i := range rawLocalItems {
+		if hiddenSet[rawLocalItems[i].SourceID] {
+			continue
+		}
+		a.hydrateItemURLs(&rawLocalItems[i])
+		items = append(items, rawLocalItems[i])
+	}
+	return items, nil
+}
+
 // ListItems 返回指定播放源（为空时聚合全部播放源）的媒体列表。
 func (a *App) ListItems(sourceID string) ([]model.MediaItem, error) {
 	if sourceID != "" {
@@ -93,18 +111,9 @@ func (a *App) ListItems(sourceID string) ([]model.MediaItem, error) {
 	}
 
 	// 全部视图：合并本地播放源与所有已配置的 Emby / Jellyfin / Plex / ANI-RSS 源（跳过隐藏源）
-	hiddenSet := a.hiddenSourceIDSet()
-	rawLocalItems, err := a.store.ListLocalItems("")
+	items, err := a.ListLocalSearchItems()
 	if err != nil {
 		return nil, err
-	}
-	items := make([]model.MediaItem, 0, len(rawLocalItems))
-	for i := range rawLocalItems {
-		if hiddenSet[rawLocalItems[i].SourceID] {
-			continue
-		}
-		a.hydrateItemURLs(&rawLocalItems[i])
-		items = append(items, rawLocalItems[i])
 	}
 	rawSources, _ := a.store.ListSources()
 	sources := a.filterVisibleSources(rawSources)

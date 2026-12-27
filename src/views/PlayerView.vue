@@ -43,6 +43,7 @@ import {
   type MediaSource,
   type PlayerDanmakuPayload,
   type PlayerPlaybackState,
+  type PlaybackFailureNotice,
   type SourceLine,
   type SourceLineProbeResult,
 } from '../mygo'
@@ -61,6 +62,7 @@ const props = defineProps<{
   immersiveWindow: boolean
   windowsImmersive?: boolean
   launching?: boolean
+  failure?: PlaybackFailureNotice | null
   sourceId: string
   itemId: string
   episodeId: string
@@ -73,6 +75,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   close: []
   'switch-episode': [episodeId: string]
+  retry: [local?: boolean, lineId?: string]
 }>()
 
 const message = useMessage()
@@ -752,7 +755,7 @@ async function pollState(force = false) {
     if (revision !== pollRevision) return
     if (!next.active) {
       // 后端尚在建立播放会话/拉流起播期间，保持加载幕布不误退播放页
-      if (props.launching) {
+      if (props.launching || props.failure) {
         inactivePollStreak = 0
         return
       }
@@ -1711,8 +1714,33 @@ onBeforeUnmount(() => {
     }"
     @mousemove="wakeUI"
   >
+    <!-- 播放器中断后保留当前位置及恢复操作。 -->
+    <div v-if="failure" class="player-boot-mask player-recovery-mask" role="alert">
+      <span>{{ failure.message }}</span>
+      <span class="boot-speed-pill">当前位置 {{ formatClock(failure.positionSec) }}</span>
+      <div class="playback-recovery-actions">
+        <button type="button" class="ctrl-pill-btn accent" :disabled="launching" @click="emit('retry')">
+          {{ launching ? '正在重试…' : '重试播放' }}
+        </button>
+        <button v-if="failure.hasLocalCopy" type="button" class="ctrl-pill-btn" :disabled="launching" @click="emit('retry', true)">
+          播放本地副本
+        </button>
+        <button type="button" class="ctrl-pill-btn" @click="handleClose">关闭</button>
+      </div>
+      <div v-if="!state.offlineLocal && availableSourceLines.length > 1" class="playback-recovery-actions">
+        <button
+          v-for="line in availableSourceLines.filter(candidate => candidate.id !== activeSourceLineId)"
+          :key="line.id"
+          type="button"
+          class="ctrl-pill-btn"
+          :disabled="launching"
+          @click="emit('retry', false, line.id)"
+        >切换至 {{ line.name }}</button>
+      </div>
+    </div>
+
     <!-- 视频首帧未就绪前的深色防透底幕布（载入阶段始终显示实时加载速度），出画后瞬间切全透明 -->
-    <div v-if="!isVideoReady" class="player-boot-mask">
+    <div v-else-if="!isVideoReady" class="player-boot-mask">
       <div class="boot-spinner" />
       <span>正在加载视频流与渲染管线...</span>
       <span class="boot-speed-pill">
@@ -2581,6 +2609,13 @@ onBeforeUnmount(() => {
   cursor: none;
 }
 
+.playback-recovery-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+
 .player-boot-mask {
   position: absolute;
   inset: 0;
@@ -2594,6 +2629,12 @@ onBeforeUnmount(() => {
   color: rgba(226, 232, 240, 0.82);
   font-size: 13px;
   pointer-events: none;
+}
+
+/* 恢复面板覆盖原播放控件，并接收重试和切线点击。 */
+.player-recovery-mask {
+  z-index: 20;
+  pointer-events: auto;
 }
 
 .boot-spinner {

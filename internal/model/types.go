@@ -81,6 +81,23 @@ type SourceLineProbeResult struct {
 	Error     string `json:"error,omitempty"`
 }
 
+// RemoteSearchResult 包含成功返回的作品与失败的播放源数量。
+type RemoteSearchResult struct {
+	Items         []MediaItem `json:"items"`
+	FailedSources int         `json:"failedSources"`
+}
+
+// PlaybackFailureNotice 保留中断的媒体标识及最后播放位置，供前端原地重试。
+type PlaybackFailureNotice struct {
+	SourceID     string  `json:"sourceId"`
+	ItemID       string  `json:"itemId"`
+	EpisodeID    string  `json:"episodeId"`
+	PresetID     string  `json:"presetId"`
+	PositionSec  float64 `json:"positionSec"`
+	HasLocalCopy bool    `json:"hasLocalCopy"`
+	Message      string  `json:"message"`
+}
+
 // SourceLineSwitchNotice 在后台自动故障回退切换线路时推送给前端刷新状态与轻提示。
 type SourceLineSwitchNotice struct {
 	SourceID   string `json:"sourceId"`

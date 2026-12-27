@@ -301,13 +301,30 @@ func (a *App) prefetchResolveStreamAsync(sourceID, itemID, episodeID string) {
 	}()
 }
 
+// PlayDownloadedEpisodeAt 在保留作品身份和进度的情况下直接播放本地副本。
+func (a *App) PlayDownloadedEpisodeAt(sourceID, itemID, episodeID, presetID string, startSec float64) error {
+	go a.pauseDownloadsForPlayback()
+	seq := a.player.BeginPlayback()
+	return a.playEpisodeWithRecovery(seq, sourceID, itemID, episodeID, presetID, startSec, true, true)
+}
+
+// emitPlaybackFailure 将适合显示的中断原因发送给当前播放页。
+func (a *App) emitPlaybackFailure(notice model.PlaybackFailureNotice) {
+	a.winMu.RLock()
+	w := a.mainWin
+	a.winMu.RUnlock()
+	if w != nil && !w.IsDestroyed() {
+		_ = playbackFailureEvent.Emit(w, notice)
+	}
+}
+
 // playEpisode 自动连播复用原会话，防止迟到的请求覆盖用户的新选择。
 func (a *App) playEpisode(seq uint64, sourceID, itemID, episodeID, presetID string, overrideStartSec float64) error {
-	return a.playEpisodeWithRecovery(seq, sourceID, itemID, episodeID, presetID, overrideStartSec, true)
+	return a.playEpisodeWithRecovery(seq, sourceID, itemID, episodeID, presetID, overrideStartSec, true, false)
 }
 
 // playEpisodeWithRecovery 允许单次故障续播，避免多个入口反复中断时循环换线。
-func (a *App) playEpisodeWithRecovery(seq uint64, sourceID, itemID, episodeID, presetID string, overrideStartSec float64, allowRecovery bool) (playbackErr error) {
+func (a *App) playEpisodeWithRecovery(seq uint64, sourceID, itemID, episodeID, presetID string, overrideStartSec float64, allowRecovery, downloadedOnly bool) (playbackErr error) {
 	if !a.player.IsCurrent(seq) {
 		return context.Canceled
 	}
@@ -323,15 +340,34 @@ func (a *App) playEpisodeWithRecovery(seq uint64, sourceID, itemID, episodeID, p
 			}
 		}
 	}()
-	detail, err := a.getPlayDetailCached(sourceID, itemID, true)
-	offlineDetail := false
-	if err != nil {
-		var ok bool
-		detail, ok = a.downloadedPlayDetail(sourceID, itemID, episodeID)
-		if !ok {
-			return err
+	// 指定分集命中下载时直接从本地恢复进度，远端详情无须参与起播。
+	var detail model.PlayDetail
+	var offlineDetail bool
+	if downloadedOnly || episodeID != "" && a.downloader != nil &&
+		a.downloader.FindCompletedFile(sourceID, itemID, episodeID) != "" {
+		detail, offlineDetail = a.downloadedPlayDetail(sourceID, itemID, episodeID)
+	}
+	if downloadedOnly && !offlineDetail {
+		return errors.New("本地下载文件不存在或无法访问")
+	}
+	if offlineDetail && !downloadedOnly {
+		// 片源已在本地，已有的完整详情可以提供分集顺序和标记。
+		a.detailCacheMu.Lock()
+		cached, ok := a.detailCache[playDetailCacheKey(sourceID, itemID)]
+		a.detailCacheMu.Unlock()
+		if ok && time.Now().Before(cached.expiresAt) && findEpisodeIndexInSlice(cached.detail.Episodes, episodeID) >= 0 {
+			detail = clonePlayDetail(cached.detail)
 		}
-		offlineDetail = true
+	}
+	if !offlineDetail {
+		var err error
+		detail, err = a.getPlayDetailCached(sourceID, itemID, true)
+		if err != nil {
+			detail, offlineDetail = a.downloadedPlayDetail(sourceID, itemID, episodeID)
+			if !offlineDetail {
+				return err
+			}
+		}
 	}
 	// 若拉取详情期间用户又切到了更新的一集，直接放弃本次过时请求
 	if !a.player.IsCurrent(seq) {
@@ -392,6 +428,9 @@ func (a *App) playEpisodeWithRecovery(seq uint64, sourceID, itemID, episodeID, p
 	offlineFile := ""
 	if item.SourceType != model.SourceLocal && a.downloader != nil {
 		offlineFile = a.downloader.FindCompletedFile(item.SourceID, item.ID, ep.ID)
+	}
+	if offlineDetail && offlineFile == "" {
+		return errors.New("本地下载文件已移除")
 	}
 	if offlineFile != "" {
 		// 命中本地已下载文件时离线优先播放（零缓冲秒开，仍保留弹幕匹配与观看进度同步）
@@ -506,14 +545,20 @@ func (a *App) playEpisodeWithRecovery(seq uint64, sourceID, itemID, episodeID, p
 		}
 	}
 
-	var onStreamFailure func(float64)
-	if allowRecovery && playSrc.AutoFailover && len(playSrc.Lines) > 1 && offlineFile == "" {
-		onStreamFailure = func(position float64) {
-			defer a.player.EndTransition(seq)
-			if !a.player.IsCurrent(seq) {
-				return
-			}
-			// libmpv 也会因解码错误结束，先验证当前入口是否真的无法读取。
+	// 播放器保留最后位置，自动恢复用尽后让用户在原地选择重试方式。
+	onStreamFailure := func(position float64) {
+		defer a.player.EndTransition(seq)
+		if !a.player.IsCurrent(seq) {
+			return
+		}
+		if position <= 0 {
+			position = startSec
+		}
+		message := "播放意外中断，请重试"
+		if offlineFile != "" {
+			message = "本地视频播放中断，请重试"
+		}
+		if allowRecovery && playSrc.AutoFailover && len(playSrc.Lines) > 1 && offlineFile == "" {
 			checkCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			cause := a.verifyPlaybackLine(checkCtx, playSrc, itemID, ep.ID)
 			cancel()
@@ -529,14 +574,23 @@ func (a *App) playEpisodeWithRecovery(seq uint64, sourceID, itemID, episodeID, p
 			log.Printf("[AniKino][Playback] recovery session=%d source=%q switched=%t error=%s",
 				seq, sourceID, ok, netproxy.DiagnosticError(cause))
 			if ok && a.player.IsCurrent(seq) {
-				if position <= 0 {
-					position = startSec
-				}
-				if err := a.playEpisodeWithRecovery(seq, sourceID, itemID, ep.ID, presetID, position, false); err != nil {
+				if err := a.playEpisodeWithRecovery(seq, sourceID, itemID, ep.ID, presetID, position, false, false); err == nil {
+					return
+				} else {
 					log.Printf("[AniKino][Playback] recovery_restart_failed session=%d source=%q error=%s",
 						seq, sourceID, netproxy.DiagnosticError(err))
 				}
 			}
+			if netproxy.IsConnectionFailure(cause) {
+				message = "播放线路连接中断，暂未恢复"
+			}
+		}
+		if a.player.IsCurrent(seq) && a.isSourceVisible(playSrc) {
+			a.emitPlaybackFailure(model.PlaybackFailureNotice{
+				SourceID: sourceID, ItemID: itemID, EpisodeID: ep.ID, PresetID: presetID, PositionSec: position,
+				HasLocalCopy: offlineFile == "" && a.downloader != nil && a.downloader.FindCompletedFile(sourceID, itemID, ep.ID) != "",
+				Message: message,
+			})
 		}
 	}
 	var autoDM danmakuRequest
@@ -623,7 +677,7 @@ func (a *App) playEpisodeWithRecovery(seq uint64, sourceID, itemID, episodeID, p
 			// 单集正常播完且开启自动连播时，自动衔接下一集（含跨季衔接）
 			if naturalEnd && cfg.AutoPlayNext && nextAutoEp != nil {
 				go func(nextID string) {
-					if err := a.playEpisode(seq, item.SourceID, item.ID, nextID, presetID, -1); err != nil && !errors.Is(err, context.Canceled) {
+					if err := a.playEpisodeWithRecovery(seq, item.SourceID, item.ID, nextID, presetID, -1, true, downloadedOnly); err != nil && !errors.Is(err, context.Canceled) {
 						log.Printf("[AniKino][Player] 自动连播下一集失败：%v", err)
 					}
 				}(nextAutoEp.ID)
@@ -634,7 +688,7 @@ func (a *App) playEpisodeWithRecovery(seq uint64, sourceID, itemID, episodeID, p
 	})
 	if playErr == nil {
 		// 若开启下一集静默预热，延迟 8 秒待当前集首帧稳态播放后后台预热下一集首分片与在线弹幕
-		if cfg.PrefetchNextEpisode {
+		if cfg.PrefetchNextEpisode && !downloadedOnly {
 			if nextEp := findNextEpisodeInSlice(allEpisodes, ep.ID); nextEp != nil {
 				nextCopy := *nextEp
 				itemCopy := item
@@ -1693,11 +1747,18 @@ func (a *App) PlayerToggleAlwaysOnTop() bool {
 	return next
 }
 
-// SearchRemoteItems 调用 Emby / Jellyfin / Plex 远端服务端全库搜索接口。
+// SearchRemoteItems 保留只返回作品列表的搜索接口。
 func (a *App) SearchRemoteItems(sourceID, keyword string) ([]model.MediaItem, error) {
+	result, err := a.SearchRemoteItemsWithStatus(sourceID, keyword)
+	return result.Items, err
+}
+
+// SearchRemoteItemsWithStatus 并行搜索可见源，保留成功来源并报告失败数量。
+func (a *App) SearchRemoteItemsWithStatus(sourceID, keyword string) (model.RemoteSearchResult, error) {
+	out := model.RemoteSearchResult{Items: []model.MediaItem{}}
 	keyword = strings.TrimSpace(keyword)
 	if keyword == "" {
-		return []model.MediaItem{}, nil
+		return out, nil
 	}
 	var targets []model.MediaSource
 	if sourceID != "" {
@@ -1705,37 +1766,60 @@ func (a *App) SearchRemoteItems(sourceID, keyword string) ([]model.MediaItem, er
 			targets = append(targets, *src)
 		}
 	} else {
-		targets, _ = a.store.ListSources()
+		var err error
+		targets, err = a.store.ListSources()
+		if err != nil {
+			return out, err
+		}
 	}
-
-	results := make([][]model.MediaItem, len(targets))
+	targets = a.filterVisibleSources(targets)
+	type searchResult struct {
+		items []model.MediaItem
+		err error
+	}
+	results := make([]searchResult, len(targets))
 	var wg sync.WaitGroup
-	for idx, src := range targets {
-		sp, ok := a.registry.AsSearch(src.Type)
+	for i, src := range targets {
+		provider, ok := a.registry.AsSearch(src.Type)
 		if !ok {
 			continue
 		}
-		i, s, provider := idx, src, sp
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 			defer cancel()
-			if found, err := provider.SearchItems(ctx, s, keyword); err == nil {
-				results[i] = found
+			if a.isSourceVisible(src) {
+				results[i].items, results[i].err = provider.SearchItems(ctx, src, keyword)
 			}
 		}()
 	}
 	wg.Wait()
 
-	out := make([]model.MediaItem, 0)
-	seen := map[string]bool{}
-	for _, found := range results {
-		for _, it := range found {
-			k := it.SourceID + ":" + it.ID
-			if !seen[k] {
-				seen[k] = true
-				out = append(out, it)
+	// 搜索期间可能锁定隐私或隐藏播放源，提交结果前重新检查当前可见性。
+	current, err := a.store.ListSources()
+	if err != nil {
+		return out, err
+	}
+	visible := make(map[string]bool)
+	for _, src := range a.filterVisibleSources(current) {
+		visible[src.ID] = true
+	}
+	seen := make(map[[2]string]bool)
+	for i, result := range results {
+		if !visible[targets[i].ID] {
+			continue
+		}
+		if result.err != nil {
+			out.FailedSources++
+			continue
+		}
+		for _, item := range result.items {
+			item.SourceID = targets[i].ID
+			key := [2]string{item.SourceID, item.ID}
+			if !seen[key] {
+				seen[key] = true
+				out.Items = append(out.Items, item)
 			}
 		}
 	}

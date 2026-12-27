@@ -44,6 +44,9 @@ var scanProgressEvent = mygo.NewEvent[model.ScanProgress]("scanProgress")
 // webdavSyncEvent 在后台 WebDAV 自动拉取合并完成后通知前端静默刷新数据。
 var webdavSyncEvent = mygo.NewEvent[model.WebDAVSyncResult]("webdavSync")
 
+// playbackFailureEvent 在正常播放意外中断时通知前端保留播放器。
+var playbackFailureEvent = mygo.NewEvent[model.PlaybackFailureNotice]("playbackFailure")
+
 // playbackProgressSavedEvent 通知前端补传或远端停止上报已完成。
 var playbackProgressSavedEvent = mygo.NewEvent[string]("playbackProgressSaved")
 
@@ -180,6 +183,8 @@ type App struct {
 	dbCleanupRunning  atomic.Bool
 	webdavSyncRunning atomic.Bool
 	webdavAutoMu      sync.Mutex
+	webdavLastPullAt  time.Time
+	webdavLastPullTarget string
 	webdavAutoTimer   *time.Timer
 	webdavAutoClosing bool
 	powerMu              sync.Mutex

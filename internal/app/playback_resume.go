@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"context"
 	"math"
 	"sort"
@@ -79,6 +80,15 @@ func (a *App) resumeDetail(detail model.PlayDetail, sourceID string, offline boo
 		}
 	}
 	return detail
+}
+
+// GetDownloadedPlayDetail 仅使用本地下载和观看进度构建离线选集列表。
+func (a *App) GetDownloadedPlayDetail(sourceID, itemID string) (model.PlayDetail, error) {
+	detail, ok := a.downloadedPlayDetail(sourceID, itemID, "")
+	if !ok {
+		return model.PlayDetail{}, errors.New("没有可播放的本地下载")
+	}
+	return a.resumeDetail(detail, sourceID, true), nil
 }
 
 // downloadedPlayDetail 保证服务器离线时，已经下载的文件仍能从待同步位置续播。

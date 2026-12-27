@@ -798,6 +798,17 @@ export interface PlayDetail {
   isAdmin: boolean;
 }
 
+/** PlaybackFailureNotice 保留中断的媒体标识及最后播放位置，供前端原地重试。 */
+export interface PlaybackFailureNotice {
+  sourceId: string;
+  itemId: string;
+  episodeId: string;
+  presetId: string;
+  positionSec: number;
+  hasLocalCopy: boolean;
+  message: string;
+}
+
 /** PlayerAssetGuide 描述当前平台手动下载与导入播放内核、着色器、字体的指引信息。 */
 export interface PlayerAssetGuide {
   os: string;
@@ -1099,6 +1110,12 @@ export interface RelatedMedia {
 export interface RemoteDirEntry {
   name: string;
   path: string;
+}
+
+/** RemoteSearchResult 包含成功返回的作品与失败的播放源数量。 */
+export interface RemoteSearchResult {
+  items: MediaItem[];
+  failedSources: number;
 }
 
 /** ScanProgress 本地/远程文件系统扫描与刮削进度快照。 */
@@ -1454,6 +1471,8 @@ export const App = {
   getAppVersion: bind<[], string>("App.GetAppVersion", () => []),
   /** GetDefaultDownloadDir 返回当前系统默认下载根目录（~/Downloads/AniKino）。 */
   getDefaultDownloadDir: bind<[], string>("App.GetDefaultDownloadDir", () => []),
+  /** GetDownloadedPlayDetail 仅使用本地下载和观看进度构建离线选集列表。 */
+  getDownloadedPlayDetail: bind<[string, string], PlayDetail>("App.GetDownloadedPlayDetail", (sourceID: string, itemID: string) => [sourceID, itemID]),
   /** GetEmbyEpisodeGroupInfo 检测 Emby 服务端神医助手（StrmAssistant）剧集组外部 ID 并返回可选 TMDB 剧集组列表（仅 Emby 管理员可用）。 */
   getEmbyEpisodeGroupInfo: bind<[string, string], EmbyEpisodeGroupInfo>("App.GetEmbyEpisodeGroupInfo", (sourceID: string, itemID: string) => [sourceID, itemID]),
   /** GetICloudDriveStatus 检测当前设备 iCloud Drive 是否可用及同步目录路径。 */
@@ -1531,6 +1550,8 @@ export const App = {
   listInstalledPlugins: bind<[], InstalledPlugin[]>("App.ListInstalledPlugins", () => []),
   /** ListItems 返回指定播放源（为空时聚合全部播放源）的媒体列表。 */
   listItems: bind<[string], MediaItem[]>("App.ListItems", (sourceID: string) => [sourceID]),
+  /** ListLocalSearchItems 提供全库搜索使用的可见本地索引，不访问远端媒体服务。 */
+  listLocalSearchItems: bind<[], MediaItem[]>("App.ListLocalSearchItems", () => []),
   /** ListOnlineSubtitleProviders 返回内置迅雷字幕与所有已启用的在线字幕插件列表。 */
   listOnlineSubtitleProviders: bind<[], PluginSubtitleMeta[]>("App.ListOnlineSubtitleProviders", () => []),
   /** ListPluginSources 返回所有已启用且加载成功的媒体源插件元信息（供前端添加源弹窗动态渲染）。 */
@@ -1588,6 +1609,8 @@ export const App = {
   pickScreenshotDirectory: bind<[], string>("App.PickScreenshotDirectory", () => []),
   /** PlayDirectURL 直接通过内置 libmpv 播放任意视频流 URL 或本地文件路径（供 anikino://play 协议使用）。 */
   playDirectURL: bind<[string, string, string, number, string], void>("App.PlayDirectURL", (rawURL: string, title: string, subURL: string, startSec: number, presetID: string) => [rawURL, title, subURL, startSec, presetID]),
+  /** PlayDownloadedEpisodeAt 在保留作品身份和进度的情况下直接播放本地副本。 */
+  playDownloadedEpisodeAt: bind<[string, string, string, string, number], void>("App.PlayDownloadedEpisodeAt", (sourceID: string, itemID: string, episodeID: string, presetID: string, startSec: number) => [sourceID, itemID, episodeID, presetID, startSec]),
   /** PlayEpisode 调起独立原生 libmpv 窗口播放指定剧集（兼容本地与 Emby/Jellyfin）。 */
   playEpisode: bind<[string, string, string, string], void>("App.PlayEpisode", (sourceID: string, itemID: string, episodeID: string, presetID: string) => [sourceID, itemID, episodeID, presetID]),
   /** PlayEpisodeAt 从指定起始秒数起播剧集（startSec < 0 表示按默认历史续播点起播；供时间点分享链接使用）。 */
@@ -1671,6 +1694,8 @@ export const App = {
   plexRequestPIN: bind<[], PlexPINInfo>("App.PlexRequestPIN", () => []),
   /** PreviewDownloadPath 根据给定的根目录与 ${} 模板实时渲染示例保存路径，供设置页预览。 */
   previewDownloadPath: bind<[string, string, boolean], string>("App.PreviewDownloadPath", (rootDir: string, tmpl: string, isMovie: boolean) => [rootDir, tmpl, isMovie]),
+  /** PullCloudUpdatesIfIdle 在用户回到窗口或继续观看时请求检查其他设备的进度。 */
+  pullCloudUpdatesIfIdle: bind<[], void>("App.PullCloudUpdatesIfIdle", () => []),
   /** PullWebDAVSync 手动从 WebDAV 拉取远端主同步文件并合并到本地（保留本机本地目录源与硬件/路径专属设置）。 */
   pullWebDAVSync: bind<[], WebDAVSyncResult>("App.PullWebDAVSync", () => []),
   /** PushWebDAVSync 手动将本机非本地播放源、跨设备设置、收藏、观看历史与已看标记打包上传到 WebDAV。 */
@@ -1720,8 +1745,10 @@ export const App = {
   scanMediaItem: bind<[string, string], string>("App.ScanMediaItem", (sourceID: string, itemID: string) => [sourceID, itemID]),
   /** ScanMediaLibrary 触发指定媒体库扫描：本地源执行本地目录扫描与刮削，Emby / Jellyfin / Plex 通知服务端刷新对应媒体库。 */
   scanMediaLibrary: bind<[string, string], string>("App.ScanMediaLibrary", (sourceID: string, libraryID: string) => [sourceID, libraryID]),
-  /** SearchRemoteItems 调用 Emby / Jellyfin / Plex 远端服务端全库搜索接口。 */
+  /** SearchRemoteItems 保留只返回作品列表的搜索接口。 */
   searchRemoteItems: bind<[string, string], MediaItem[]>("App.SearchRemoteItems", (sourceID: string, keyword: string) => [sourceID, keyword]),
+  /** SearchRemoteItemsWithStatus 并行搜索可见源，保留成功来源并报告失败数量。 */
+  searchRemoteItemsWithStatus: bind<[string, string], RemoteSearchResult>("App.SearchRemoteItemsWithStatus", (sourceID: string, keyword: string) => [sourceID, keyword]),
   /** SearchRemoteMatchCandidates 为服务端更改匹配搜索 TMDB 候选列表（优先使用本地 TMDB Key，未配置时对 Emby/Jellyfin 自动回退服务端搜索）。 */
   searchRemoteMatchCandidates: bind<[string, string, string, number], TMDBSearchResult[]>("App.SearchRemoteMatchCandidates", (sourceID: string, query: string, mediaType: string, year: number) => [sourceID, query, mediaType, year]),
   /** SearchScraperCandidates 在指定刮削源（留空按优先级自动选择）中搜索候选作品。 */
@@ -1797,6 +1824,8 @@ export const events = {
   scanProgress: event<ScanProgress>("scanProgress"),
   /** webdavSyncEvent 在后台 WebDAV 自动拉取合并完成后通知前端静默刷新数据。 */
   webdavSync: event<WebDAVSyncResult>("webdavSync"),
+  /** playbackFailureEvent 在正常播放意外中断时通知前端保留播放器。 */
+  playbackFailure: event<PlaybackFailureNotice>("playbackFailure"),
   /** playbackProgressSavedEvent 通知前端补传或远端停止上报已完成。 */
   playbackProgressSaved: event<string>("playbackProgressSaved"),
   /** windowFullscreenEvent 在原生主窗口进入或退出全屏时通知前端同步移除/恢复无边框圆角。 */

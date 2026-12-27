@@ -36,6 +36,8 @@ const props = defineProps<{
   backLabel?: string
   sources: MediaSource[]
   searchKeyword: string
+  searchScope: string
+  canSwitchSearchScope?: boolean
   playerStatus: PlayerRuntimeStatus | null
   refreshing?: boolean
   scanTasks?: ScanProgress[]
@@ -52,6 +54,7 @@ const emit = defineEmits<{
   'add-source': []
   'update:searchKeyword': [val: string]
   'submit-search': []
+  'toggle-search-scope': []
   'back-detail': []
   refresh: []
   'cancel-scan': [sourceId: string]
@@ -237,6 +240,14 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
           @keydown.enter="emit('submit-search')"
           @keydown.esc="closeSearch"
         />
+        <button
+          v-if="canSwitchSearchScope"
+          type="button"
+          class="inline-search-scope"
+          :aria-label="`搜索范围：${searchScope}，点击切换`"
+          @click="emit('toggle-search-scope')"
+        >{{ searchScope }}</button>
+        <span v-else class="inline-search-scope">{{ searchScope }}</span>
         <button type="button" class="inline-clear" title="关闭搜索" @click="closeSearch">
           <NIcon :size="13"><CloseOutline /></NIcon>
         </button>
@@ -649,6 +660,21 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
   color: inherit;
   font-size: 12.5px;
   font-family: inherit;
+}
+
+.inline-search-scope {
+  flex-shrink: 0;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--bg-nav-hover);
+  color: var(--ink-secondary);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+button.inline-search-scope {
+  cursor: pointer;
 }
 
 .inline-search-input::placeholder {

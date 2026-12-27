@@ -72,6 +72,9 @@ const props = defineProps<{
   loadError?: string
   title: string
   keyword: string
+  remoteSearchKeys?: ReadonlySet<string>
+  searchPending?: boolean
+  searchFailedSources?: number
   mode: 'home' | 'library' | 'favorites'
   shelfSubTab?: ShelfSubTab
   shelfSourceId?: string
@@ -1108,7 +1111,7 @@ const baseFilteredItems = computed(() => {
     list = list.filter((it) => (it.rating || 0) >= selectedMinRating.value!)
   }
   if (props.keyword.trim()) {
-    list = list.filter((it) => matchMediaItem(it, props.keyword))
+    list = list.filter((it) => props.remoteSearchKeys?.has(JSON.stringify([it.sourceId, it.id])) || matchMediaItem(it, props.keyword))
   }
   return list
 })
@@ -1516,12 +1519,16 @@ function homeSectionTopClass(key: HomeSectionKey) {
       <NTag type="info" round closable @close="emit('clear-actor')">{{ actorFilter }}</NTag>
     </div>
 
+    <div v-if="keyword.trim() && (searchPending || searchFailedSources)" class="actor-filter-bar" role="status">
+      {{ searchPending ? '正在搜索远端播放源…' : `部分播放源搜索失败（${searchFailedSources}），已显示可用结果` }}
+    </div>
+
     <!-- 空状态：首页模式下只要货架、继续观看或追番表任意非空就不应误落入空态 -->
     <section
       v-if="
-        !loading &&
+        !loading && !searchPending &&
         filteredItems.length === 0 &&
-        (mode !== 'home' || (shelves.length === 0 && continueWatching.length === 0 && schedule.length === 0))
+        (keyword.trim() || mode !== 'home' || (shelves.length === 0 && continueWatching.length === 0 && schedule.length === 0))
       "
       class="empty-stage"
     >
