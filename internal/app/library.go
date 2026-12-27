@@ -1089,11 +1089,6 @@ func (a *App) SetPlayed(sourceID, itemID, episodeID string, played bool) error {
 	return nil
 }
 
-// SaveWatchProgress 保存观看进度。
-func (a *App) SaveWatchProgress(item model.WatchHistoryItem) error {
-	return a.store.UpsertWatchHistory(item)
-}
-
 // ListContinueWatching 返回首页继续观看列表（Emby/Jellyfin/Plex 纯走服务端，本地/ANI-RSS 走本地存储）。
 func (a *App) ListContinueWatching(sourceID string, limit int) ([]model.ContinueWatchingItem, error) {
 	if limit <= 0 {

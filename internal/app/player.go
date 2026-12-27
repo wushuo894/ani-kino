@@ -23,11 +23,6 @@ import (
 	"time"
 )
 
-// GetPlayerPresets 返回内置的 4 档画质/超分预设。
-func (a *App) GetPlayerPresets() []model.PlayerPreset {
-	return player.BuiltinPresets()
-}
-
 // GetSystemUsage 按需采样当前主机的实时 CPU 与 GPU 利用率（供播放器统计浮层按 2 秒周期轮询，关闭面板时零开销）。
 func (a *App) GetSystemUsage() model.SystemUsage {
 	snap := sysinfo.SampleUsage()
@@ -1352,11 +1347,6 @@ func (a *App) PlayerSetSubtitleStyle(opts model.SubtitleStyleOptions) error {
 	return nil
 }
 
-// PlayerScreenshot 对当前播放画面一键截图并按设置目录与格式保存，返回保存路径。
-func (a *App) PlayerScreenshot() (string, error) {
-	return a.PlayerScreenshotWithOverlay("")
-}
-
 // PlayerScreenshotWithOverlay 对当前播放画面一键截图；开启包含字幕与弹幕时会叠加前端弹幕透明图层。
 func (a *App) PlayerScreenshotWithOverlay(overlayBase64 string) (string, error) {
 	cfg, err := a.store.GetSettings()
@@ -1745,12 +1735,6 @@ func (a *App) PlayerToggleAlwaysOnTop() bool {
 	w.SetAlwaysOnTop(next)
 	a.alwaysOnTop.Store(next)
 	return next
-}
-
-// SearchRemoteItems 保留只返回作品列表的搜索接口。
-func (a *App) SearchRemoteItems(sourceID, keyword string) ([]model.MediaItem, error) {
-	result, err := a.SearchRemoteItemsWithStatus(sourceID, keyword)
-	return result.Items, err
 }
 
 // SearchRemoteItemsWithStatus 并行搜索可见源，保留成功来源并报告失败数量。

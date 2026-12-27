@@ -47,7 +47,7 @@ function seasonName(n: number) {
 }
 
 // 生成按优先级排列的检索词。媒体库无产地字段，以原名文字和发行文件命名推断格式。
-export function subtitleQueryBatches(ctx: SubtitleContext): string[][] {
+function subtitleQueryBatches(ctx: SubtitleContext): string[][] {
   const title = ctx.title.trim()
   const original = ctx.originalTitle?.trim() || ''
   const file = videoStem(ctx.fileName)

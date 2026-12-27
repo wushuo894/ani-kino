@@ -104,7 +104,7 @@ export const ACCENT_PRESETS: AccentPreset[] = [
 
 const accentId = ref('indigo')
 
-export function getAccentPreset(id: string): AccentPreset {
+function getAccentPreset(id: string): AccentPreset {
   return ACCENT_PRESETS.find((p) => p.id === id) ?? ACCENT_PRESETS[0]
 }
 

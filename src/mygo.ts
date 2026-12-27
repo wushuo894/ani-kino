@@ -925,16 +925,6 @@ export interface PlayerPlaybackState {
   skipTargetSec: number;
 }
 
-/** PlayerPreset 画质与超分预设描述。 */
-export interface PlayerPreset {
-  id: string;
-  name: string;
-  description: string;
-  shaders: string[];
-  deband: boolean;
-  hdrMode: string;
-}
-
 /** PlayerRuntimeStatus 播放器内核与下载状态快照。 */
 export interface PlayerRuntimeStatus {
   libmpvReady: boolean;
@@ -1290,26 +1280,6 @@ export interface VideoQualityOptions {
   videoGamma: number;
 }
 
-/** WatchHistoryItem 观看历史记录（含轻量化作品与单集快照，支持跨本地与远端源的独立本机历史展示）。 */
-export interface WatchHistoryItem {
-  id: string;
-  sourceId: string;
-  sourceType: string;
-  itemId: string;
-  episodeId: string;
-  mediaType: string;
-  title: string;
-  posterUrl: string;
-  backdropUrl: string;
-  season: number;
-  episode: number;
-  episodeTitle: string;
-  positionSec: number;
-  durationSec: number;
-  completed: boolean;
-  updatedAt: number;
-}
-
 /** WebDAVRemoteInfo 测试连接或探测远端同步文件时返回的状态信息。 */
 export interface WebDAVRemoteInfo {
   connected: boolean;
@@ -1492,8 +1462,6 @@ export const App = {
   getPlaybackState: bind<[], PlayerPlaybackState>("App.GetPlaybackState", () => []),
   /** GetPlayerAssetGuide 返回当前平台手动下载与导入播放内核、着色器与兜底字体的指引信息。 */
   getPlayerAssetGuide: bind<[], PlayerAssetGuide>("App.GetPlayerAssetGuide", () => []),
-  /** GetPlayerPresets 返回内置的 4 档画质/超分预设。 */
-  getPlayerPresets: bind<[], PlayerPreset[]>("App.GetPlayerPresets", () => []),
   /** GetPlayerStatus 返回 libmpv 动态库、着色器、当前播放状态与主机硬件环境信息。 */
   getPlayerStatus: bind<[], PlayerRuntimeStatus>("App.GetPlayerStatus", () => []),
   /** GetPluginConfig 读取指定插件的参数配置（自动补齐 plugin.json 声明的默认值）。 */
@@ -1646,8 +1614,6 @@ export const App = {
   playerLoadLocalSubtitle: bind<[], string>("App.PlayerLoadLocalSubtitle", () => []),
   /** PlayerResetAudioDelay 重置音频延迟为 0。 */
   playerResetAudioDelay: bind<[], void>("App.PlayerResetAudioDelay", () => []),
-  /** PlayerScreenshot 对当前播放画面一键截图并按设置目录与格式保存，返回保存路径。 */
-  playerScreenshot: bind<[], string>("App.PlayerScreenshot", () => []),
   /** PlayerScreenshotWithOverlay 对当前播放画面一键截图；开启包含字幕与弹幕时会叠加前端弹幕透明图层。 */
   playerScreenshotWithOverlay: bind<[string], string>("App.PlayerScreenshotWithOverlay", (overlayBase64: string) => [overlayBase64]),
   /** PlayerSearchDanmaku 聚合所有已启用的在线弹幕源按关键词搜索番剧与分集列表。 */
@@ -1737,8 +1703,6 @@ export const App = {
   saveSettings: bind<[AppSettings], void>("App.SaveSettings", (cfg: AppSettings) => [cfg]),
   /** SaveSource 新增或更新播放源，返回保存后的实体；未填写名称时自动按地址或目录推导默认名称。 */
   saveSource: bind<[MediaSource], MediaSource>("App.SaveSource", (src: MediaSource) => [src]),
-  /** SaveWatchProgress 保存观看进度。 */
-  saveWatchProgress: bind<[WatchHistoryItem], void>("App.SaveWatchProgress", (item: WatchHistoryItem) => [item]),
   /** SaveWebDAVSyncConfig 同步期间禁止切换目标，防止旧任务回写配置或把待上传数据发往其他目录。 */
   saveWebDAVSyncConfig: bind<[WebDAVSyncConfig], void>("App.SaveWebDAVSyncConfig", (cfg: WebDAVSyncConfig) => [cfg]),
   /** SaveWindowBounds 在用户开启「记住窗口大小与位置」且非全屏时持久化主窗口几何信息。 */
@@ -1749,8 +1713,6 @@ export const App = {
   scanMediaItem: bind<[string, string], string>("App.ScanMediaItem", (sourceID: string, itemID: string) => [sourceID, itemID]),
   /** ScanMediaLibrary 触发指定媒体库扫描：本地源执行本地目录扫描与刮削，Emby / Jellyfin / Plex 通知服务端刷新对应媒体库。 */
   scanMediaLibrary: bind<[string, string], string>("App.ScanMediaLibrary", (sourceID: string, libraryID: string) => [sourceID, libraryID]),
-  /** SearchRemoteItems 保留只返回作品列表的搜索接口。 */
-  searchRemoteItems: bind<[string, string], MediaItem[]>("App.SearchRemoteItems", (sourceID: string, keyword: string) => [sourceID, keyword]),
   /** SearchRemoteItemsWithStatus 并行搜索可见源，保留成功来源并报告失败数量。 */
   searchRemoteItemsWithStatus: bind<[string, string], RemoteSearchResult>("App.SearchRemoteItemsWithStatus", (sourceID: string, keyword: string) => [sourceID, keyword]),
   /** SearchRemoteMatchCandidates 为服务端更改匹配搜索 TMDB 候选列表（优先使用本地 TMDB Key，未配置时对 Emby/Jellyfin 自动回退服务端搜索）。 */
