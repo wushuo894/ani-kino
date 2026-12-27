@@ -4,6 +4,14 @@ import { bind, event } from "mygo-runtime";
 
 // ---- Types ----
 
+/** ActiveThemePlugin 描述当前生效的主题插件及其注入 CSS 内容。 */
+export interface ActiveThemePlugin {
+  pluginId: string;
+  name: string;
+  version: string;
+  css: string;
+}
+
 /** Actor 演职员 / 声优信息。 */
 export interface Actor {
   name: string;
@@ -846,6 +854,8 @@ export interface PluginManifest {
   sourceType?: string;
   /** JS 入口文件，默认 index.js */
   entry?: string;
+  /** type=="theme" 时的 CSS 样式入口，默认 theme.css */
+  style?: string;
   /** 可选相对路径图标文件（如 icon.svg） */
   icon?: string;
   /** shelf | search | history | progress | favorite | download | count */
@@ -1239,6 +1249,8 @@ export const App = {
   forceRescrapeLocalItem: bind<[string, string, ForceScrapeOptions], string>("App.ForceRescrapeLocalItem", (sourceID: string, itemID: string, opts: ForceScrapeOptions) => [sourceID, itemID, opts]),
   /** ForceRescrapeLocalSource 按细粒度选项强制重新刮削指定本地媒体库（支持单独勾选元数据、本地 NFO、本地图片）。 */
   forceRescrapeLocalSource: bind<[string, ForceScrapeOptions], void>("App.ForceRescrapeLocalSource", (sourceID: string, opts: ForceScrapeOptions) => [sourceID, opts]),
+  /** GetActivePluginTheme 返回当前生效的主题插件 CSS（未启用任何主题插件时返回 nil）。 */
+  getActivePluginTheme: bind<[], ActiveThemePlugin | null>("App.GetActivePluginTheme", () => []),
   /** GetAppVersion 返回当前应用版本号。 */
   getAppVersion: bind<[], string>("App.GetAppVersion", () => []),
   /** GetDefaultDownloadDir 返回当前系统默认下载根目录（~/Downloads/AniKino）。 */

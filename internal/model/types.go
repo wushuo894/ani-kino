@@ -1084,6 +1084,7 @@ type PluginManifest struct {
 	Type         string       `json:"type"`                   // source | danmaku | scraper | shader | theme
 	SourceType   string       `json:"sourceType,omitempty"`   // type=="source" 时的播放源类型标识（如 fnos）
 	Entry        string       `json:"entry,omitempty"`        // JS 入口文件，默认 index.js
+	Style        string       `json:"style,omitempty"`        // type=="theme" 时的 CSS 样式入口，默认 theme.css
 	Icon         string       `json:"icon,omitempty"`         // 可选相对路径图标文件（如 icon.svg）
 	Capabilities []string     `json:"capabilities,omitempty"` // shelf | search | history | progress | favorite | download | count
 	Permissions  []string     `json:"permissions,omitempty"`  // http
@@ -1149,4 +1150,12 @@ type ResolvedStream struct {
 	URL       string            `json:"url"`
 	Headers   map[string]string `json:"headers,omitempty"`
 	Subtitles []SubtitleTrack   `json:"subtitles,omitempty"`
+}
+
+// ActiveThemePlugin 描述当前生效的主题插件及其注入 CSS 内容。
+type ActiveThemePlugin struct {
+	PluginID string `json:"pluginId"`
+	Name     string `json:"name"`
+	Version  string `json:"version"`
+	CSS      string `json:"css"`
 }

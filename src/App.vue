@@ -5,6 +5,7 @@ import { createDiscreteApi, dateZhCN, NConfigProvider, NDialogProvider, NMessage
 import { isMyGo, runtime } from 'mygo-runtime'
 import TopNavBar, { type NavTab, type ShelfSubTab } from './components/layout/TopNavBar.vue'
 import AppConfirmModal from './components/common/AppConfirmModal.vue'
+import { applyActivePluginTheme } from './composables/usePluginTheme'
 import HomeView from './views/HomeView.vue'
 import type DetailViewType from './views/DetailView.vue'
 import type SettingsViewType from './views/SettingsView.vue'
@@ -1484,6 +1485,7 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
 })
 
 onMounted(async () => {
+  void applyActivePluginTheme()
   if (winImmersive) {
     detectWindows10()
   }

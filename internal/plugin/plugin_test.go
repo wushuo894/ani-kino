@@ -567,3 +567,182 @@ func TestZSpacePluginEndToEndWithMockServer(t *testing.T) {
 		t.Fatalf("unexpected ticks: %d", reportedTicks)
 	}
 }
+
+func TestThemePluginMutualExclusion(t *testing.T) {
+	goldPkg := filepath.Join("..", "..", "ani-kino-plugins", "dist", "ani-kino-plugin-theme-cinema-gold.akpkg")
+	sakuraPkg := filepath.Join("..", "..", "ani-kino-plugins", "dist", "ani-kino-plugin-theme-sakura.akpkg")
+	if _, err := os.Stat(goldPkg); err != nil {
+		t.Skipf("theme packages not present: %v", err)
+	}
+
+	mgr := NewManager(t.TempDir(), "1.0.0", source.NewRegistry(), nil)
+	if _, err := mgr.InstallPackageFile(goldPkg, ""); err != nil {
+		t.Fatalf("install gold theme failed: %v", err)
+	}
+	active := mgr.GetActiveTheme()
+	if active == nil || active.PluginID != "ani-kino-plugin-theme-cinema-gold" || !strings.Contains(active.CSS, "--bg-canvas") {
+		t.Fatalf("unexpected active theme after installing gold: %+v", active)
+	}
+
+	// 安装并启用第二个主题时，应自动互斥停用第一个主题
+	if _, err := mgr.InstallPackageFile(sakuraPkg, ""); err != nil {
+		t.Fatalf("install sakura theme failed: %v", err)
+	}
+	active = mgr.GetActiveTheme()
+	if active == nil || active.PluginID != "ani-kino-plugin-theme-sakura" {
+		t.Fatalf("expected sakura theme active, got %+v", active)
+	}
+	for _, p := range mgr.ListInstalled() {
+		if p.Manifest.ID == "ani-kino-plugin-theme-cinema-gold" && p.Enabled {
+			t.Fatal("expected gold theme auto-disabled when sakura theme enabled")
+		}
+	}
+
+	// 停用当前主题后应返回 nil
+	if _, err := mgr.SetEnabled("ani-kino-plugin-theme-sakura", false); err != nil {
+		t.Fatalf("disable sakura theme failed: %v", err)
+	}
+	if mgr.GetActiveTheme() != nil {
+		t.Fatal("expected nil active theme after disabling all themes")
+	}
+}
+
+func TestIPTVPluginEndToEndWithMockServer(t *testing.T) {
+	iptvPkg := filepath.Join("..", "..", "ani-kino-plugins", "dist", "ani-kino-plugin-iptv.akpkg")
+	if _, err := os.Stat(iptvPkg); err != nil {
+		t.Skipf("iptv package not present: %v", err)
+	}
+
+	m3uBody := `#EXTM3U
+#EXTINF:-1 tvg-name="CCTV-1" tvg-logo="https://img.test/cctv1.png" group-title="央视",CCTV-1 综合
+#EXTVLCOPT:http-referrer=https://ref.test/live
+http://live.test/cctv1_line1.m3u8
+#EXTINF:-1 tvg-name="CCTV-1" group-title="央视",CCTV-1 综合
+http://live.test/cctv1_line2.m3u8
+#EXTINF:-1 group-title="动漫",番剧轮播
+http://live.test/anime.m3u8
+`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(m3uBody))
+	}))
+	defer srv.Close()
+
+	reg := source.NewRegistry()
+	mgr := NewManager(t.TempDir(), "1.0.0", reg, nil)
+	if _, err := mgr.InstallPackageFile(iptvPkg, ""); err != nil {
+		t.Fatalf("install iptv failed: %v", err)
+	}
+
+	src := model.MediaSource{ID: "iptv-1", Name: "IPTV", Type: "iptv", URL: srv.URL}
+	p, err := reg.Get("iptv")
+	if err != nil {
+		t.Fatalf("iptv provider missing: %v", err)
+	}
+	if _, err := p.TestConnection(context.Background(), src); err != nil {
+		t.Fatalf("TestConnection failed: %v", err)
+	}
+	sp, _ := reg.AsShelf("iptv")
+	shelves, err := sp.ListHomeShelves(context.Background(), src)
+	if err != nil || len(shelves) != 2 {
+		t.Fatalf("expected 2 shelves, got %+v, err=%v", shelves, err)
+	}
+
+	detail, err := p.GetPlayDetail(context.Background(), src, shelves[0].Items[0].ID)
+	if err != nil || len(detail.Episodes) != 2 {
+		t.Fatalf("expected 2 merged lines, got %+v, err=%v", detail, err)
+	}
+	mp, _ := reg.AsMediaResolve("iptv")
+	resolved, err := mp.ResolveStream(context.Background(), src, detail.Item.ID, detail.Episodes[0].ID)
+	if err != nil || resolved.URL != "http://live.test/cctv1_line1.m3u8" || resolved.Headers["Referer"] != "https://ref.test/live" {
+		t.Fatalf("unexpected resolved iptv stream: %+v, err=%v", resolved, err)
+	}
+}
+
+func TestQuarkPluginEndToEndWithMockServer(t *testing.T) {
+	quarkPkg := filepath.Join("..", "..", "ani-kino-plugins", "dist", "ani-kino-plugin-quark.akpkg")
+	if _, err := os.Stat(quarkPkg); err != nil {
+		t.Skipf("quark package not present: %v", err)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Cookie") != "__pus=abc; __puus=xyz" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/1/clouddrive/file/sort":
+			pdir := r.URL.Query().Get("pdir_fid")
+			if pdir == "0" {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"code": 0,
+					"data": map[string]any{
+						"list": []map[string]any{
+							{"fid": "dir-anime", "file_name": "番剧收藏", "dir": true},
+						},
+					},
+				})
+			} else if pdir == "dir-anime" {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"code": 0,
+					"data": map[string]any{
+						"list": []map[string]any{
+							{"fid": "dir-frieren", "file_name": "葬送的芙莉莲", "dir": true},
+						},
+					},
+				})
+			} else if pdir == "dir-frieren" {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"code": 0,
+					"data": map[string]any{
+						"list": []map[string]any{
+							{"fid": "vid-1", "file_name": "Frieren.S01E01.1080p.mkv", "dir": false, "size": 123456789},
+							{"fid": "sub-1", "file_name": "Frieren.S01E01.1080p.chs.ass", "dir": false},
+						},
+					},
+				})
+			}
+		case "/1/clouddrive/file/v2/download":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0,
+				"data": []map[string]any{
+					{"fid": "vid-1", "download_url": "https://cdn.quark.test/vid-1.mkv"},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	reg := source.NewRegistry()
+	mgr := NewManager(t.TempDir(), "1.0.0", reg, nil)
+	if _, err := mgr.InstallPackageFile(quarkPkg, ""); err != nil {
+		t.Fatalf("install quark failed: %v", err)
+	}
+
+	src := model.MediaSource{ID: "quark-1", Name: "夸克", Type: "quark", URL: srv.URL, APIKey: "__pus=abc; __puus=xyz"}
+	p, _ := reg.Get("quark")
+	if _, err := p.TestConnection(context.Background(), src); err != nil {
+		t.Fatalf("TestConnection failed: %v", err)
+	}
+	sp, _ := reg.AsShelf("quark")
+	shelves, err := sp.ListHomeShelves(context.Background(), src)
+	if err != nil || len(shelves) != 1 || len(shelves[0].Items) != 1 {
+		t.Fatalf("unexpected quark shelves: %+v, err=%v", shelves, err)
+	}
+
+	detail, err := p.GetPlayDetail(context.Background(), src, "dir:dir-frieren")
+	if err != nil || len(detail.Episodes) != 1 || detail.Episodes[0].Season != 1 || detail.Episodes[0].Episode != 1 {
+		t.Fatalf("unexpected quark detail: %+v, err=%v", detail, err)
+	}
+	if len(detail.Episodes[0].Subtitles) != 1 {
+		t.Fatalf("expected 1 matched subtitle, got %+v", detail.Episodes[0].Subtitles)
+	}
+
+	mp, _ := reg.AsMediaResolve("quark")
+	resolved, err := mp.ResolveStream(context.Background(), src, "dir:dir-frieren", "vid-1")
+	if err != nil || resolved.URL != "https://cdn.quark.test/vid-1.mkv" || resolved.Headers["Referer"] != "https://pan.quark.cn/" {
+		t.Fatalf("unexpected resolved quark stream: %+v, err=%v", resolved, err)
+	}
+}

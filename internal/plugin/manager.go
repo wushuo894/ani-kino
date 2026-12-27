@@ -45,10 +45,11 @@ type pluginStateFile struct {
 }
 
 type loadedPlugin struct {
-	info    model.InstalledPlugin
-	dir     string
-	runtime *Runtime
-	adapter *SourceAdapter
+	info     model.InstalledPlugin
+	dir      string
+	runtime  *Runtime
+	adapter  *SourceAdapter
+	themeCSS string
 }
 
 // Manager 负责本地 .akpkg 插件的发现、生命周期管理、热重载、安全安装以及远端插件商店同步。
@@ -160,25 +161,66 @@ func (m *Manager) activateLocked(lp *loadedPlugin) {
 	lp.info.Error = ""
 	lp.runtime = nil
 	lp.adapter = nil
+	lp.themeCSS = ""
 
-	if !strings.EqualFold(lp.info.Manifest.Type, "source") {
-		// 非 source 类插件预留：标记加载完成
+	switch strings.ToLower(strings.TrimSpace(lp.info.Manifest.Type)) {
+	case "source":
+		rt, err := NewRuntime(lp.info.Manifest, lp.dir, m.imageProxy)
+		if err != nil {
+			lp.info.Error = err.Error()
+			return
+		}
+		adapter := NewSourceAdapter(lp.info.Manifest, rt)
+		lp.runtime = rt
+		lp.adapter = adapter
 		lp.info.Loaded = true
-		return
+		if m.registry != nil {
+			m.registry.Register(adapter)
+		}
+	case "theme":
+		cssText, err := readThemeCSS(lp.dir, lp.info.Manifest.Style)
+		if err != nil {
+			lp.info.Error = err.Error()
+			return
+		}
+		// 主题插件互斥：同一时间仅保留一个生效的主题，自动停用其他已启用的主题插件
+		for id, other := range m.plugins {
+			if id == lp.info.Manifest.ID || other == nil {
+				continue
+			}
+			if strings.EqualFold(other.info.Manifest.Type, "theme") && other.info.Enabled {
+				other.info.Enabled = false
+				other.info.Loaded = false
+				other.themeCSS = ""
+				if rec, ok := m.state[id]; ok {
+					rec.Enabled = false
+					m.state[id] = rec
+				}
+			}
+		}
+		m.saveStateLocked()
+		lp.themeCSS = cssText
+		lp.info.Loaded = true
+	default:
+		lp.info.Loaded = true
 	}
+}
 
-	rt, err := NewRuntime(lp.info.Manifest, lp.dir, m.imageProxy)
-	if err != nil {
-		lp.info.Error = err.Error()
-		return
+// GetActiveTheme 返回当前已启用并成功加载的主题插件 CSS 内容（未启用主题插件时返回 nil）。
+func (m *Manager) GetActiveTheme() *model.ActiveThemePlugin {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, lp := range m.plugins {
+		if lp != nil && strings.EqualFold(lp.info.Manifest.Type, "theme") && lp.info.Enabled && lp.info.Loaded && lp.themeCSS != "" {
+			return &model.ActiveThemePlugin{
+				PluginID: lp.info.Manifest.ID,
+				Name:     lp.info.Manifest.Name,
+				Version:  lp.info.Manifest.Version,
+				CSS:      lp.themeCSS,
+			}
+		}
 	}
-	adapter := NewSourceAdapter(lp.info.Manifest, rt)
-	lp.runtime = rt
-	lp.adapter = adapter
-	lp.info.Loaded = true
-	if m.registry != nil {
-		m.registry.Register(adapter)
-	}
+	return nil
 }
 
 // ListInstalled 返回所有已安装插件列表（按名称排序）。
@@ -266,6 +308,7 @@ func (m *Manager) SetEnabled(pluginID string, enabled bool) (model.InstalledPlug
 		}
 		lp.adapter = nil
 		lp.runtime = nil
+		lp.themeCSS = ""
 		lp.info.Loaded = false
 		lp.info.Error = ""
 	}
@@ -651,4 +694,28 @@ func readIconDataURL(pluginDir, iconRel string) string {
 		}
 	}
 	return fmt.Sprintf("data:%s;base64,%s", mt, base64.StdEncoding.EncodeToString(raw))
+}
+
+func readThemeCSS(pluginDir, styleRel string) (string, error) {
+	styleRel = strings.TrimSpace(styleRel)
+	if styleRel == "" {
+		styleRel = "theme.css"
+	}
+	full := filepath.Join(pluginDir, filepath.Clean(styleRel))
+	rel, err := filepath.Rel(pluginDir, full)
+	if err != nil || strings.HasPrefix(rel, "..") {
+		return "", fmt.Errorf("非法的主题样式路径：%s", styleRel)
+	}
+	info, err := os.Stat(full)
+	if err != nil || info.IsDir() {
+		return "", fmt.Errorf("主题插件缺少样式文件：%s", styleRel)
+	}
+	if info.Size() > 256<<10 {
+		return "", fmt.Errorf("主题样式文件过大（上限 256 KB）")
+	}
+	raw, err := os.ReadFile(full)
+	if err != nil {
+		return "", fmt.Errorf("读取主题样式失败：%w", err)
+	}
+	return string(raw), nil
 }

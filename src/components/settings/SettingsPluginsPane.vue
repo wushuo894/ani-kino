@@ -18,6 +18,7 @@ import {
 } from '@vicons/ionicons5'
 import { confirmAction } from '../../composables/useConfirmDialog'
 import { refreshPluginIcons } from '../../composables/usePluginIcons'
+import { applyActivePluginTheme } from '../../composables/usePluginTheme'
 import {
   App,
   type AppSettings,
@@ -152,11 +153,11 @@ function switchTab(tab: PluginTab) {
 async function handleToggleEnabled(item: InstalledPlugin, enabled: boolean) {
   busyPluginId.value = item.manifest.id
   try {
-    const updated = await App.setPluginEnabled(item.manifest.id, enabled)
-    const idx = installed.value.findIndex((p) => p.manifest.id === item.manifest.id)
-    if (idx >= 0) installed.value[idx] = updated
+    await App.setPluginEnabled(item.manifest.id, enabled)
+    await loadInstalled()
     emit('plugins-changed')
     void refreshPluginIcons()
+    void applyActivePluginTheme()
     message.success(enabled ? `已启用「${item.manifest.name}」` : `已停用「${item.manifest.name}」`)
   } catch (err: any) {
     message.error(err?.message || '切换插件状态失败')
@@ -174,6 +175,7 @@ async function handleReload(item: InstalledPlugin) {
     if (idx >= 0) installed.value[idx] = updated
     emit('plugins-changed')
     void refreshPluginIcons()
+    void applyActivePluginTheme()
     if (updated.error) {
       message.warning(`重新加载失败：${updated.error}`)
     } else {
@@ -201,6 +203,7 @@ async function handleUninstall(item: InstalledPlugin) {
     if (catalog.value) await loadStore(true)
     emit('plugins-changed')
     void refreshPluginIcons()
+    void applyActivePluginTheme()
     message.success(`已卸载「${item.manifest.name}」`)
   } catch (err: any) {
     message.error(err?.message || '卸载插件失败')
@@ -218,6 +221,7 @@ async function handleImportPackage() {
     if (catalog.value) await loadStore(true)
     emit('plugins-changed')
     void refreshPluginIcons()
+    void applyActivePluginTheme()
     message.success(`已安装「${res.manifest.name}」v${res.manifest.version}`)
   } catch (err: any) {
     if (err?.message) message.error(err.message)
@@ -234,6 +238,7 @@ async function handleInstallFromStore(entry: PluginStoreEntry) {
     await loadStore(true)
     emit('plugins-changed')
     void refreshPluginIcons()
+    void applyActivePluginTheme()
     message.success(
       entry.hasUpdate
         ? `已更新「${res.manifest.name}」至 v${res.manifest.version}`

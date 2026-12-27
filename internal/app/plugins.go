@@ -28,6 +28,14 @@ func (a *App) ListPluginSources() []model.PluginSourceMeta {
 	return a.plugins.ListEnabledSourceMetas()
 }
 
+// GetActivePluginTheme 返回当前生效的主题插件 CSS（未启用任何主题插件时返回 nil）。
+func (a *App) GetActivePluginTheme() *model.ActiveThemePlugin {
+	if a.plugins == nil {
+		return nil
+	}
+	return a.plugins.GetActiveTheme()
+}
+
 // FetchPluginStore 从官方插件源拉取插件商店列表，并标注本地已安装与更新状态（强制锁定官方源，不允许修改）。
 func (a *App) FetchPluginStore(_ string) (model.PluginStoreCatalog, error) {
 	if a.plugins == nil {
