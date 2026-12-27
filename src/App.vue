@@ -666,6 +666,22 @@ async function refreshSources() {
   }
 }
 
+// 删除记录后刷新历史、继续观看和当前书架，保留详情页与书架位置。
+async function refreshAfterHistoryDeletion() {
+  clearAllHomeCache()
+  shelfCache.clear()
+  const shelf = activeShelf.value
+  await Promise.all([
+    refreshWatchHistory(),
+    refreshItems(true),
+    shelf && Backend.listShelfItems(shelf.sourceId, shelf.id).then((list) => {
+      if (activeShelf.value !== shelf) return
+      shelfItems.value = list
+      shelfCache.set(`${shelf.sourceId}:${shelf.id}`, list)
+    }).catch(() => {}),
+  ])
+}
+
 async function refreshWatchHistory() {
   const sid = activeSourceId.value
   try {
@@ -1672,6 +1688,7 @@ onBeforeUnmount(() => {
                   @clear-actor="actorFilter = ''"
                   @switch-tab="(tab) => (activeTab = tab)"
                   @refresh="refreshItems()"
+                  @history-deleted="refreshAfterHistoryDeletion"
                 />
               </Transition>
             </div>
@@ -1704,6 +1721,7 @@ onBeforeUnmount(() => {
                 @clear-actor="actorFilter = ''"
                 @switch-tab="(tab) => (activeTab = tab)"
                 @refresh="handleOpenShelf(activeShelf, true)"
+                @history-deleted="refreshAfterHistoryDeletion"
               />
             </div>
 
@@ -1724,6 +1742,7 @@ onBeforeUnmount(() => {
                 :download-tasks="downloadTasks"
                 @back="handleGoBack"
                 @favorite-changed="refreshItems"
+                @history-deleted="refreshAfterHistoryDeletion"
                 @filter-actor="handleFilterActor"
                 @open-detail="handleOpenDetail"
                 @play-started="handlePlayStarted"

@@ -89,6 +89,7 @@ const emit = defineEmits<{
   'clear-actor': []
   'switch-tab': [tab: 'library' | 'favorites']
   refresh: []
+  'history-deleted': []
 }>()
 
 const message = useMessage()
@@ -311,6 +312,11 @@ const ctxMenuItems = computed<ContextMenuItem[]>(() => {
       label: it.played ? '标记为未看' : '标记为已看',
       icon: it.played ? CloseCircleOutline : CheckmarkCircleOutline,
       iconColor: it.played ? undefined : '#818cf8',
+    },
+    {
+      key: 'delete-watch-history',
+      label: '删除播放记录…',
+      icon: TrashOutline,
     },
     {
       key: 'toggle-favorite',
@@ -737,6 +743,27 @@ async function handleShelfMenuSelect(key: string) {
   }
 }
 
+// 继续观看卡片定位到具体单集，普通作品卡片清除整部作品。
+async function handleDeleteCoverHistory(it: MediaItem, episodeId?: string) {
+  const target = episodeId && it.mediaType === 'series' ? episodeId : ''
+  const ok = await confirmAction({
+    title: `删除「${it.title}」${target ? '此集的' : '的'}播放记录？`,
+    content: `将清除${target ? '此集' : '整部作品'}的播放记录、续播进度和已看状态。`,
+    tone: 'warning',
+    confirmText: '删除',
+  })
+  if (!ok) return
+  try {
+    await App.deleteMediaWatchHistory(it.sourceId, it.id, target)
+    message.success('已删除播放记录')
+  } catch (err: any) {
+    message.error(err?.message || '删除播放记录失败')
+  } finally {
+    // 整剧的远端请求可能部分成功，失败时也回读当前记录。
+    emit('history-deleted')
+  }
+}
+
 async function handleCoverMenuSelect(key: string) {
   ctxMenuShow.value = false
   const target = ctxMenuTarget.value
@@ -820,6 +847,8 @@ async function handleCoverMenuSelect(key: string) {
     } catch (err: any) {
       message.error(err?.message || '切换锁定状态失败')
     }
+  } else if (key === 'delete-watch-history') {
+    await handleDeleteCoverHistory(it, target.episodeId)
   } else if (key === 'toggle-played') {
     const next = !it.played
     try {

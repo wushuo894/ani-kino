@@ -64,6 +64,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   back: []
   'favorite-changed': []
+  'history-deleted': []
   'filter-actor': [actorName: string]
   'open-detail': [sourceId: string, itemId: string]
   'open-downloads': []
@@ -557,6 +558,8 @@ function handleMoreActionSelect(key: string) {
     void openEpisodeGroupModal()
   } else if (key === 'toggle-lock') {
     void handleToggleMetadataLock()
+  } else if (key === 'delete-watch-history') {
+    void handleDeleteMediaHistory()
   } else if (key === 'delete-local-meta') {
     showDeleteMetaModal.value = true
   } else if (key === 'tmdb') {
@@ -990,6 +993,29 @@ async function handleToggleEpisodePlayed(ep: EpisodeItem, played: boolean) {
   }
 }
 
+// 从详情页清除整部作品或指定单集，并回读服务端或本地的最新观看状态。
+async function handleDeleteMediaHistory(ep?: EpisodeItem) {
+  const media = item.value
+  if (!media) return
+  const label = ep ? `第 ${ep.season} 季第 ${ep.episode} 集` : media.title
+  const ok = await confirmAction({
+    title: `删除「${label}」的播放记录？`,
+    content: `将清除${ep ? '此集' : '整部作品'}的播放记录、续播进度和已看状态。`,
+    tone: 'warning',
+    confirmText: '删除',
+  })
+  if (!ok) return
+  try {
+    await App.deleteMediaWatchHistory(media.sourceId, media.id, ep?.id || '')
+    message.success('已删除播放记录')
+  } catch (err: any) {
+    message.error(err?.message || '删除播放记录失败')
+  } finally {
+    emit('history-deleted')
+    await loadDetail({ preserveState: true })
+  }
+}
+
 const epMenuItems = computed<ContextMenuItem[]>(() => {
   const ep = epMenuTarget.value
   if (!ep) return []
@@ -1006,6 +1032,7 @@ const epMenuItems = computed<ContextMenuItem[]>(() => {
       icon: ep.played ? CloseCircleOutline : CheckmarkCircleOutline,
       iconColor: ep.played ? undefined : '#818cf8',
     },
+    { key: 'delete-watch-history', label: '删除此集播放记录…', icon: TrashOutline },
   ]
   if (canDownloadEpisode(ep)) {
     items.push({
@@ -1068,6 +1095,7 @@ function handleEpisodeMenuSelect(key: string) {
   if (!ep) return
   if (key === 'play') handlePlayEpisode(ep)
   else if (key === 'toggle-played') handleToggleEpisodePlayed(ep, !ep.played)
+  else if (key === 'delete-watch-history') void handleDeleteMediaHistory(ep)
   else if (key === 'download-ep') {
     if (isEpisodeDownloaded(ep)) emit('open-downloads')
     else void handleDownloadEpisodes([ep])
@@ -1411,6 +1439,15 @@ async function openExternal(playerUrl: string) {
                       <span class="more-menu-label">清除本地元数据...</span>
                     </button>
                   </template>
+
+                  <button
+                    type="button"
+                    class="more-menu-item is-danger"
+                    @click="handleMoreActionSelect('delete-watch-history')"
+                  >
+                    <NIcon :size="15" class="more-menu-icon"><TrashOutline /></NIcon>
+                    <span class="more-menu-label">删除播放记录…</span>
+                  </button>
 
                   <div class="more-menu-divider" />
 

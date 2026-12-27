@@ -1426,6 +1426,8 @@ export const App = {
   deleteLocalItemMetadata: bind<[string, string, boolean, boolean], string>("App.DeleteLocalItemMetadata", (sourceID: string, itemID: string, deleteNFO: boolean, deleteImages: boolean) => [sourceID, itemID, deleteNFO, deleteImages]),
   /** DeleteLocalSourceMetadata 快速删除整个本地播放源所有根目录下的刮削元数据（.nfo 与/或本地刮削图片），绝不删除视频或字幕文件。 */
   deleteLocalSourceMetadata: bind<[string, boolean, boolean], string>("App.DeleteLocalSourceMetadata", (sourceID: string, deleteNFO: boolean, deleteImages: boolean) => [sourceID, deleteNFO, deleteImages]),
+  /** DeleteMediaWatchHistory 清除指定作品或单集的历史、续播进度和已看状态。 */
+  deleteMediaWatchHistory: bind<[string, string, string], void>("App.DeleteMediaWatchHistory", (sourceID: string, itemID: string, episodeID: string) => [sourceID, itemID, episodeID]),
   /** DeleteSource 删除播放源；若该源被设为默认首页则自动回退到全部播放源。 */
   deleteSource: bind<[string], void>("App.DeleteSource", (sourceID: string) => [sourceID]),
   /** DeleteWatchHistory 删除单条观看记录（远端源同步清除服务端记录与续播进度，本地源删除本地记录）。 */

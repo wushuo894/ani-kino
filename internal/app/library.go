@@ -1326,6 +1326,68 @@ func (a *App) DeleteWatchHistory(historyID string) error {
 	return nil
 }
 
+// DeleteMediaWatchHistory 清除指定作品或单集的历史、续播进度和已看状态。
+func (a *App) DeleteMediaWatchHistory(sourceID, itemID, episodeID string) error {
+	if strings.TrimSpace(sourceID) == "" || strings.TrimSpace(itemID) == "" {
+		return errors.New("缺少播放源或作品 ID")
+	}
+	src, err := a.store.GetSource(sourceID)
+	if err != nil || src == nil || !a.isSourceVisible(*src) {
+		return errors.New("未找到可访问的播放源")
+	}
+	defer a.invalidatePlayDetailCache(sourceID, itemID)
+
+	if hp, ok := a.registry.AsHistory(src.Type); ok {
+		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+		defer cancel()
+		targets := []string{episodeID}
+		if episodeID == "" {
+			provider, err := a.registry.Get(src.Type)
+			if err != nil {
+				return err
+			}
+			detail, err := provider.GetPlayDetail(ctx, *src, itemID)
+			if err != nil {
+				return err
+			}
+			if detail == nil {
+				return errors.New("未找到对应的作品")
+			}
+			targets = targets[:0]
+			if detail.Item.MediaType == "series" {
+				// 服务端可能按分集独立保存进度，重置剧集条目不能代替清除这些记录。
+				for _, ep := range detail.Episodes {
+					if ep.Played || ep.PositionSec > 0 {
+						targets = append(targets, ep.ID)
+					}
+				}
+			}
+			targets = append(targets, itemID)
+		}
+
+		seen := map[string]bool{}
+		for _, id := range targets {
+			// Emby/Jellyfin 和 Plex 的多个视频版本共享服务端观看记录。
+			switch src.Type {
+			case model.SourceEmby, model.SourceJellyfin, model.SourcePlex:
+				id, _, _ = strings.Cut(id, "::")
+			}
+			if id == "" || seen[id] {
+				continue
+			}
+			seen[id] = true
+			if err := hp.ClearWatchHistory(ctx, *src, id); err != nil {
+				return fmt.Errorf("未能清除全部选定记录：%w", err)
+			}
+		}
+	}
+	if err := a.store.SetPlayed(sourceID, itemID, episodeID, false); err != nil {
+		return err
+	}
+	a.scheduleAutoWebDAVPushForSource(sourceID, "delete-history")
+	return nil
+}
+
 // ClearWatchHistory 只操作确认框列出的远端源；空列表明确表示仅清理本机。
 func (a *App) ClearWatchHistory(sourceID string, remoteIDs []string) error {
 	// 先取得全部目标，远端不可用时不先删除本机数据。

@@ -2,6 +2,7 @@ package plugin
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"time"
@@ -299,7 +300,7 @@ func (a *SourceAdapter) ClearWatchHistory(ctx context.Context, src model.MediaSo
 		return err
 	}
 	if !rt.HasFunction("clearWatchHistory") {
-		return nil
+		return errors.New("此播放源插件不支持清除服务端观看记录")
 	}
 	return rt.Call(ctx, "clearWatchHistory", nil, src, itemID)
 }

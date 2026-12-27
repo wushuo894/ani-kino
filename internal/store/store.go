@@ -1369,12 +1369,25 @@ func (s *Store) SetPlayed(sourceID, itemID, episodeID string, played bool) error
 
 	epKey := sourceID + ":" + itemID + ":" + episodeID
 	if !played {
-		err := s.q.DeletePlayedByID(ctx, epKey)
-		_ = s.q.DeletePlayedByID(ctx, sourceID+":"+itemID+":")
-		_ = s.q.DeleteWatchHistoryByEpisode(ctx, dbgen.DeleteWatchHistoryByEpisodeParams{
+		// 单集历史、单集已看和整部已看标记一起更新，避免清除失败后状态不一致。
+		tx, err := s.db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		qtx := s.q.WithTx(tx)
+		if err := qtx.DeletePlayedByID(ctx, epKey); err != nil {
+			return err
+		}
+		if err := qtx.DeletePlayedByID(ctx, sourceID+":"+itemID+":"); err != nil {
+			return err
+		}
+		if err := qtx.DeleteWatchHistoryByEpisode(ctx, dbgen.DeleteWatchHistoryByEpisodeParams{
 			SourceID: sourceID, ItemID: itemID, EpisodeID: episodeID,
-		})
-		return err
+		}); err != nil {
+			return err
+		}
+		return tx.Commit()
 	}
 	return s.q.UpsertPlayedItem(ctx, dbgen.UpsertPlayedItemParams{
 		ID: epKey, SourceID: sourceID, ItemID: itemID, EpisodeID: episodeID, UpdatedAt: now,
