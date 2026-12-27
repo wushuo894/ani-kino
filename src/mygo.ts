@@ -906,6 +906,7 @@ export interface PluginStoreEntry {
   filename: string;
   minVersion: string;
   type: string;
+  icon?: string;
   homepage?: string;
   tags: string[];
   installed?: boolean;
@@ -1232,8 +1233,8 @@ export const App = {
   exportConfigBackup: bind<[], string>("App.ExportConfigBackup", () => []),
   /** ExportDiagnosticsZip 打包运行环境信息、脱敏设置摘要与应用日志为诊断 zip 包。 */
   exportDiagnosticsZip: bind<[], string>("App.ExportDiagnosticsZip", () => []),
-  /** FetchPluginStore 从插件源索引 URL 拉取插件商店列表，并标注本地已安装与更新状态。 */
-  fetchPluginStore: bind<[string], PluginStoreCatalog>("App.FetchPluginStore", (sourceURL: string) => [sourceURL]),
+  /** FetchPluginStore 从官方插件源拉取插件商店列表，并标注本地已安装与更新状态（强制锁定官方源，不允许修改）。 */
+  fetchPluginStore: bind<[string], PluginStoreCatalog>("App.FetchPluginStore", (arg0: string) => [arg0]),
   /** ForceRescrapeLocalItem 按细粒度选项强制重新刮削单个本地作品（支持单独勾选元数据、本地 NFO、本地图片）。 */
   forceRescrapeLocalItem: bind<[string, string, ForceScrapeOptions], string>("App.ForceRescrapeLocalItem", (sourceID: string, itemID: string, opts: ForceScrapeOptions) => [sourceID, itemID, opts]),
   /** ForceRescrapeLocalSource 按细粒度选项强制重新刮削指定本地媒体库（支持单独勾选元数据、本地 NFO、本地图片）。 */
@@ -1295,8 +1296,8 @@ export const App = {
   importPlayerShaders: bind<[], number>("App.ImportPlayerShaders", () => []),
   /** InstallAppUpdate 异步下载并安装 mygo.Updater 发现的新版本，实时更新下载进度。 */
   installAppUpdate: bind<[], void>("App.InstallAppUpdate", () => []),
-  /** InstallPluginFromStore 从插件商店一键下载并安装/升级指定插件。 */
-  installPluginFromStore: bind<[string, string], InstalledPlugin>("App.InstallPluginFromStore", (sourceURL: string, pluginID: string) => [sourceURL, pluginID]),
+  /** InstallPluginFromStore 从官方插件商店一键下载并安装/升级指定插件（强制锁定官方源）。 */
+  installPluginFromStore: bind<[string, string], InstalledPlugin>("App.InstallPluginFromStore", (arg0: string, pluginID: string) => [arg0, pluginID]),
   /** InstallPluginPackage 打开系统文件选择框导入本地 .akpkg（或 .zip）插件包。 */
   installPluginPackage: bind<[], InstalledPlugin>("App.InstallPluginPackage", () => []),
   /** ListAnimeSchedule 返回首页「今日更新 / 追番时间表」（聚合 ANI-RSS 在追番剧按周一至周日分组）。 */

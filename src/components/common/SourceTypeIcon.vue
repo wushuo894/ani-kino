@@ -1,15 +1,18 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import { getPluginIcon } from '../../composables/usePluginIcons'
 
 const props = withDefaults(
   defineProps<{
     type: string
     size?: number
     radius?: number
+    iconUrl?: string
   }>(),
   {
     size: 34,
     radius: 0,
+    iconUrl: '',
   },
 )
 
@@ -26,13 +29,27 @@ const COLOR_MAP: Record<string, string> = {
   all: '#818cf8',
 }
 
-const accentColor = computed(() => COLOR_MAP[props.type] || '#38bdf8')
+const accentColor = computed(() => COLOR_MAP[props.type] || '#6366f1')
 const boxRadius = computed(() => (props.radius > 0 ? props.radius : Math.round(props.size * 0.3)))
 const iconPx = computed(() => Math.round(props.size * 0.56))
+// 优先使用外部显式传入的插件图标，其次从全局插件图标缓存读取
+const resolvedPluginIcon = computed(() => props.iconUrl || getPluginIcon(props.type))
 </script>
 
 <template>
+  <img
+    v-if="resolvedPluginIcon"
+    :src="resolvedPluginIcon"
+    :style="{
+      width: `${size}px`,
+      height: `${size}px`,
+      borderRadius: `${boxRadius}px`,
+    }"
+    class="src-type-plugin-img"
+    aria-hidden="true"
+  />
   <span
+    v-else
     class="src-type-icon"
     :style="{
       '--sti-color': accentColor,
@@ -209,6 +226,12 @@ const iconPx = computed(() => Math.round(props.size * 0.56))
 </template>
 
 <style scoped>
+.src-type-plugin-img {
+  object-fit: cover;
+  flex-shrink: 0;
+  display: block;
+}
+
 .src-type-icon {
   flex-shrink: 0;
   display: inline-flex;

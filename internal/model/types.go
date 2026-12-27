@@ -1115,6 +1115,7 @@ type PluginStoreEntry struct {
 	Filename         string   `json:"filename"`
 	MinVersion       string   `json:"minVersion"`
 	Type             string   `json:"type"`
+	Icon             string   `json:"icon,omitempty"`
 	Homepage         string   `json:"homepage,omitempty"`
 	Tags             []string `json:"tags"`
 	Installed        bool     `json:"installed,omitempty"`

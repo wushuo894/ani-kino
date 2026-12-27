@@ -1,16 +1,22 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { NButton, NIcon, NInput, NSwitch, useMessage } from 'naive-ui'
+import { NButton, NIcon, NInput, NSwitch, NTooltip, useMessage } from 'naive-ui'
 import {
+  CheckmarkCircleOutline,
   CloudDownloadOutline,
+  ColorPaletteOutline,
   CubeOutline,
   FolderOpenOutline,
   OpenOutline,
   RefreshOutline,
   SearchOutline,
+  ServerOutline,
+  SparklesOutline,
   TrashOutline,
+  WarningOutline,
 } from '@vicons/ionicons5'
 import { confirmAction } from '../../composables/useConfirmDialog'
+import { refreshPluginIcons } from '../../composables/usePluginIcons'
 import {
   App,
   type AppSettings,
@@ -42,6 +48,7 @@ const selectedTag = ref('')
 const keyword = ref('')
 const busyPluginId = ref('')
 const importingPkg = ref(false)
+const brokenStoreIcons = ref<Record<string, boolean>>({})
 
 const PLUGIN_TYPE_LABELS: Record<string, string> = {
   source: '媒体源',
@@ -53,6 +60,39 @@ const PLUGIN_TYPE_LABELS: Record<string, string> = {
 
 function pluginTypeLabel(t: string): string {
   return PLUGIN_TYPE_LABELS[t?.toLowerCase()] || t || '扩展'
+}
+
+/**
+ * 为未提供图标的插件按类型分配通用兜底色标（不硬编码具体插件 ID）。
+ */
+function pluginAccentClass(type: string): string {
+  switch ((type || '').toLowerCase()) {
+    case 'source':
+      return 'accent-source'
+    case 'danmaku':
+      return 'accent-danmaku'
+    case 'scraper':
+      return 'accent-scraper'
+    case 'theme':
+    case 'shader':
+      return 'accent-theme'
+    default:
+      return 'accent-source'
+  }
+}
+
+function pluginFallbackIcon(type: string) {
+  switch ((type || '').toLowerCase()) {
+    case 'source':
+      return ServerOutline
+    case 'scraper':
+      return SparklesOutline
+    case 'theme':
+    case 'shader':
+      return ColorPaletteOutline
+    default:
+      return CubeOutline
+  }
 }
 
 const filteredStorePlugins = computed<PluginStoreEntry[]>(() => {
@@ -74,6 +114,8 @@ const filteredStorePlugins = computed<PluginStoreEntry[]>(() => {
 
 const updatableCount = computed(() => (catalog.value?.plugins ?? []).filter((p) => p.hasUpdate).length)
 
+const enabledCount = computed(() => installed.value.filter((p) => p.enabled && p.loaded).length)
+
 async function loadInstalled() {
   loadingInstalled.value = true
   try {
@@ -89,9 +131,9 @@ async function loadStore(silent = false) {
   loadingStore.value = true
   storeError.value = ''
   try {
-    catalog.value = await App.fetchPluginStore(props.settings.pluginSourceUrl || '')
+    catalog.value = await App.fetchPluginStore('')
   } catch (err: any) {
-    const msg = err?.message || '拉取插件商店索引失败'
+    const msg = err?.message || '拉取插件商店列表失败'
     storeError.value = msg
     if (!silent) message.error(msg)
   } finally {
@@ -113,6 +155,7 @@ async function handleToggleEnabled(item: InstalledPlugin, enabled: boolean) {
     const idx = installed.value.findIndex((p) => p.manifest.id === item.manifest.id)
     if (idx >= 0) installed.value[idx] = updated
     emit('plugins-changed')
+    void refreshPluginIcons()
     message.success(enabled ? `已启用「${item.manifest.name}」` : `已停用「${item.manifest.name}」`)
   } catch (err: any) {
     message.error(err?.message || '切换插件状态失败')
@@ -129,10 +172,11 @@ async function handleReload(item: InstalledPlugin) {
     const idx = installed.value.findIndex((p) => p.manifest.id === item.manifest.id)
     if (idx >= 0) installed.value[idx] = updated
     emit('plugins-changed')
+    void refreshPluginIcons()
     if (updated.error) {
-      message.warning(`重载完成，但存在异常：${updated.error}`)
+      message.warning(`重新加载失败：${updated.error}`)
     } else {
-      message.success(`已重载「${item.manifest.name}」`)
+      message.success(`已重新加载「${item.manifest.name}」`)
     }
   } catch (err: any) {
     message.error(err?.message || '重载插件失败')
@@ -143,8 +187,8 @@ async function handleReload(item: InstalledPlugin) {
 
 async function handleUninstall(item: InstalledPlugin) {
   const ok = await confirmAction({
-    title: '卸载插件',
-    content: `确定卸载「${item.manifest.name}」？卸载后依赖该插件的播放源将暂时不可用。`,
+    title: `卸载「${item.manifest.name}」`,
+    content: '卸载后，依赖该插件的播放源将暂时无法使用。',
     tone: 'danger',
     confirmText: '卸载',
   })
@@ -155,6 +199,7 @@ async function handleUninstall(item: InstalledPlugin) {
     await loadInstalled()
     if (catalog.value) await loadStore(true)
     emit('plugins-changed')
+    void refreshPluginIcons()
     message.success(`已卸载「${item.manifest.name}」`)
   } catch (err: any) {
     message.error(err?.message || '卸载插件失败')
@@ -171,6 +216,7 @@ async function handleImportPackage() {
     await loadInstalled()
     if (catalog.value) await loadStore(true)
     emit('plugins-changed')
+    void refreshPluginIcons()
     message.success(`已安装「${res.manifest.name}」v${res.manifest.version}`)
   } catch (err: any) {
     if (err?.message) message.error(err.message)
@@ -182,10 +228,11 @@ async function handleImportPackage() {
 async function handleInstallFromStore(entry: PluginStoreEntry) {
   busyPluginId.value = entry.id
   try {
-    const res = await App.installPluginFromStore(props.settings.pluginSourceUrl || '', entry.id)
+    const res = await App.installPluginFromStore('', entry.id)
     await loadInstalled()
     await loadStore(true)
     emit('plugins-changed')
+    void refreshPluginIcons()
     message.success(
       entry.hasUpdate
         ? `已更新「${res.manifest.name}」至 v${res.manifest.version}`
@@ -218,74 +265,115 @@ onMounted(() => {
 
 <template>
   <section class="setting-pane">
-    <header class="pane-head">
-      <h2>插件与商店</h2>
-      <p>安装 .akpkg 扩展包以接入飞牛影视等更多媒体源，支持在线更新与热重载</p>
+    <header class="pane-head pane-head-flex">
+      <div>
+        <h2>插件与商店</h2>
+        <p>安装扩展插件，接入更多媒体库与实用能力</p>
+      </div>
+      <div class="head-actions">
+        <NButton size="small" secondary :loading="importingPkg" @click="handleImportPackage">
+          <template #icon><NIcon><CloudDownloadOutline /></NIcon></template>
+          导入本地插件
+        </NButton>
+        <NTooltip trigger="hover">
+          <template #trigger>
+            <NButton size="small" quaternary circle @click="handleOpenPluginsDir">
+              <template #icon><NIcon><FolderOpenOutline /></NIcon></template>
+            </NButton>
+          </template>
+          打开插件文件夹
+        </NTooltip>
+      </div>
     </header>
 
-    <!-- 顶部分段切换 + 快捷操作 -->
-    <div class="plugin-toolbar">
-      <div class="lang-segment">
+    <!-- 顶部分段栏 -->
+    <div class="plugin-nav-bar">
+      <div class="seg-tabs">
         <button
           type="button"
-          class="lang-btn"
+          class="seg-tab"
           :class="{ active: activeTab === 'installed' }"
           @click="switchTab('installed')"
         >
-          已安装 ({{ installed.length }})
+          <span>已安装</span>
+          <span class="seg-count">{{ installed.length }}</span>
         </button>
         <button
           type="button"
-          class="lang-btn"
+          class="seg-tab"
           :class="{ active: activeTab === 'store' }"
           @click="switchTab('store')"
         >
-          插件商店
-          <span v-if="updatableCount > 0" class="update-dot">{{ updatableCount }}</span>
+          <span>插件商店</span>
+          <span v-if="updatableCount > 0" class="seg-badge-update">{{ updatableCount }}</span>
         </button>
       </div>
 
-      <div class="toolbar-actions">
-        <NButton size="small" :loading="importingPkg" @click="handleImportPackage">
-          <template #icon><NIcon><CloudDownloadOutline /></NIcon></template>
-          导入 .akpkg
-        </NButton>
-        <NButton size="small" quaternary @click="handleOpenPluginsDir">
-          <template #icon><NIcon><FolderOpenOutline /></NIcon></template>
-          插件目录
-        </NButton>
+      <div v-if="activeTab === 'installed'" class="nav-summary">
+        <span class="summary-dot" :class="{ on: enabledCount > 0 }" />
+        <span>{{ enabledCount }} 个运行中</span>
+      </div>
+
+      <div v-else class="store-bar-ops">
+        <NTooltip trigger="hover">
+          <template #trigger>
+            <NButton size="small" quaternary circle :loading="loadingStore" @click="loadStore(false)">
+              <template #icon><NIcon><RefreshOutline /></NIcon></template>
+            </NButton>
+          </template>
+          刷新列表
+        </NTooltip>
       </div>
     </div>
 
     <!-- 一、已安装插件 -->
     <template v-if="activeTab === 'installed'">
-      <div v-if="installed.length === 0 && !loadingInstalled" class="group-box empty-box">
-        <NIcon :size="30" class="empty-icon"><CubeOutline /></NIcon>
-        <div class="empty-title">暂未安装任何插件</div>
-        <div class="empty-sub">前往「插件商店」一键安装，或直接导入本地 .akpkg 插件包</div>
+      <div v-if="installed.length === 0 && !loadingInstalled" class="empty-panel">
+        <div class="empty-badge">
+          <NIcon :size="28"><CubeOutline /></NIcon>
+        </div>
+        <div class="empty-title">暂无已安装插件</div>
+        <div class="empty-sub">前往商店获取飞牛、极空间等媒体源，或导入本地插件包</div>
         <div class="empty-actions">
-          <NButton size="small" type="primary" @click="switchTab('store')">浏览插件商店</NButton>
-          <NButton size="small" @click="handleImportPackage">导入 .akpkg</NButton>
+          <NButton size="small" type="primary" @click="switchTab('store')">前往插件商店</NButton>
+          <NButton size="small" secondary @click="handleImportPackage">导入本地插件</NButton>
         </div>
       </div>
 
       <div v-else class="plugin-grid">
-        <div v-for="item in installed" :key="item.manifest.id" class="plugin-card">
-          <div class="plugin-card-head">
-            <div class="plugin-icon">
+        <article
+          v-for="item in installed"
+          :key="item.manifest.id"
+          class="plugin-card"
+          :class="{ disabled: !item.enabled, 'has-error': Boolean(item.error) }"
+        >
+          <div class="card-top">
+            <div class="card-icon" :class="item.iconDataUrl ? 'has-img' : pluginAccentClass(item.manifest.type)">
               <img v-if="item.iconDataUrl" :src="item.iconDataUrl" :alt="item.manifest.name" />
-              <NIcon v-else :size="20"><CubeOutline /></NIcon>
+              <NIcon v-else :size="21">
+                <component :is="pluginFallbackIcon(item.manifest.type)" />
+              </NIcon>
             </div>
-            <div class="plugin-meta">
-              <div class="plugin-title-row">
-                <span class="plugin-name">{{ item.manifest.name }}</span>
-                <span class="plugin-ver">v{{ item.manifest.version }}</span>
-                <span class="plugin-badge">{{ pluginTypeLabel(item.manifest.type) }}</span>
+
+            <div class="card-title-col">
+              <div class="card-name-row">
+                <span class="card-name" :title="item.manifest.name">{{ item.manifest.name }}</span>
+                <span class="ver-pill">v{{ item.manifest.version }}</span>
               </div>
-              <div class="plugin-sub">
-                {{ item.manifest.author ? `作者 ${item.manifest.author} · ` : '' }}{{ item.manifest.id }}
+              <div class="card-meta-row">
+                <span class="status-pill" :class="item.error ? 'err' : item.enabled && item.loaded ? 'ok' : 'off'">
+                  <span class="status-dot" />
+                  {{ item.error ? '加载异常' : item.enabled && item.loaded ? '运行中' : '已停用' }}
+                </span>
+                <span class="meta-sep">·</span>
+                <span class="type-text">{{ pluginTypeLabel(item.manifest.type) }}</span>
+                <template v-if="item.manifest.author">
+                  <span class="meta-sep">·</span>
+                  <span class="author-text">{{ item.manifest.author }}</span>
+                </template>
               </div>
             </div>
+
             <NSwitch
               :value="item.enabled"
               :loading="busyPluginId === item.manifest.id"
@@ -294,75 +382,64 @@ onMounted(() => {
             />
           </div>
 
-          <div v-if="item.manifest.description" class="plugin-desc">
-            {{ item.manifest.description }}
-          </div>
-          <div v-if="item.error" class="plugin-err">
-            加载异常：{{ item.error }}
+          <p class="card-desc" :title="item.manifest.description || ''">
+            {{ item.manifest.description || '暂无简介' }}
+          </p>
+
+          <div v-if="item.error" class="card-error-banner">
+            <NIcon :size="14"><WarningOutline /></NIcon>
+            <span>{{ item.error }}</span>
           </div>
 
-          <div class="plugin-card-foot">
-            <div class="cap-list">
-              <span v-for="t in item.manifest.tags || []" :key="t" class="cap-chip">{{ t }}</span>
+          <div class="card-bottom">
+            <div class="chip-row">
+              <span v-for="t in (item.manifest.tags || []).slice(0, 3)" :key="t" class="tag-chip">{{ t }}</span>
             </div>
-            <div class="card-ops">
-              <NButton
-                v-if="item.manifest.homepage"
-                size="tiny"
-                quaternary
-                @click="handleOpenHomepage(item.manifest.homepage)"
-              >
-                <template #icon><NIcon><OpenOutline /></NIcon></template>
-                主页
-              </NButton>
-              <NButton
-                size="tiny"
-                quaternary
-                :loading="busyPluginId === item.manifest.id"
-                @click="handleReload(item)"
-              >
-                <template #icon><NIcon><RefreshOutline /></NIcon></template>
-                重载
-              </NButton>
-              <NButton
-                size="tiny"
-                quaternary
-                type="error"
-                :loading="busyPluginId === item.manifest.id"
-                @click="handleUninstall(item)"
-              >
-                <template #icon><NIcon><TrashOutline /></NIcon></template>
+            <div class="icon-ops">
+              <NTooltip v-if="item.manifest.homepage" trigger="hover">
+                <template #trigger>
+                  <button type="button" class="op-icon-btn" @click="handleOpenHomepage(item.manifest.homepage)">
+                    <NIcon :size="15"><OpenOutline /></NIcon>
+                  </button>
+                </template>
+                项目主页
+              </NTooltip>
+              <NTooltip trigger="hover">
+                <template #trigger>
+                  <button
+                    type="button"
+                    class="op-icon-btn"
+                    :disabled="busyPluginId === item.manifest.id"
+                    @click="handleReload(item)"
+                  >
+                    <NIcon :size="15"><RefreshOutline /></NIcon>
+                  </button>
+                </template>
+                重新加载
+              </NTooltip>
+              <NTooltip trigger="hover">
+                <template #trigger>
+                  <button
+                    type="button"
+                    class="op-icon-btn danger"
+                    :disabled="busyPluginId === item.manifest.id"
+                    @click="handleUninstall(item)"
+                  >
+                    <NIcon :size="15"><TrashOutline /></NIcon>
+                  </button>
+                </template>
                 卸载
-              </NButton>
+              </NTooltip>
             </div>
           </div>
-        </div>
+        </article>
       </div>
     </template>
 
     <!-- 二、插件商店 -->
     <template v-else>
-      <div class="group-box">
-        <div class="setting-row compact">
-          <div class="row-text">
-            <div class="row-title">插件源地址</div>
-            <div class="row-sub">指向标准 plugins.json 索引文件，支持自建或第三方源</div>
-          </div>
-          <div class="row-control source-url-ctrl">
-            <NInput
-              v-model:value="props.settings.pluginSourceUrl"
-              size="small"
-              placeholder="https://ani-kino-plugins-sources.wushuo.top/plugins.json"
-            />
-            <NButton size="small" :loading="loadingStore" @click="loadStore(false)">
-              <template #icon><NIcon><RefreshOutline /></NIcon></template>
-              刷新
-            </NButton>
-          </div>
-        </div>
-      </div>
-
-      <div class="store-filter-bar">
+      <!-- 筛选与搜索条 -->
+      <div class="store-controls">
         <div class="tag-pills">
           <button
             type="button"
@@ -383,77 +460,139 @@ onMounted(() => {
             {{ tag }}
           </button>
         </div>
+
         <NInput
           v-model:value="keyword"
           size="small"
           clearable
-          placeholder="搜索插件名称或简介"
+          placeholder="搜索插件"
           class="store-search"
         >
-          <template #prefix><NIcon><SearchOutline /></NIcon></template>
+          <template #prefix><NIcon :size="14"><SearchOutline /></NIcon></template>
         </NInput>
       </div>
 
-      <div v-if="storeError" class="group-box empty-box">
-        <div class="empty-title">无法加载插件商店</div>
-        <div class="empty-sub">{{ storeError }}</div>
-        <NButton size="small" @click="loadStore(false)">重试</NButton>
-      </div>
-
-      <div v-else-if="filteredStorePlugins.length === 0 && !loadingStore" class="group-box empty-box">
-        <div class="empty-title">没有匹配的插件</div>
-        <div class="empty-sub">尝试更换筛选标签或搜索关键词</div>
-      </div>
-
-      <div v-else class="plugin-grid">
-        <div v-for="entry in filteredStorePlugins" :key="entry.id" class="plugin-card">
-          <div class="plugin-card-head">
-            <div class="plugin-icon">
-              <NIcon :size="20"><CubeOutline /></NIcon>
-            </div>
-            <div class="plugin-meta">
-              <div class="plugin-title-row">
-                <span class="plugin-name">{{ entry.name }}</span>
-                <span class="plugin-ver">v{{ entry.version }}</span>
-                <span class="plugin-badge">{{ pluginTypeLabel(entry.type) }}</span>
-              </div>
-              <div class="plugin-sub">
-                作者 {{ entry.author }} · 最低版本 {{ entry.minVersion }}
-              </div>
+      <!-- 骨架屏加载态 -->
+      <div v-if="loadingStore && !catalog" class="plugin-grid">
+        <div v-for="n in 4" :key="n" class="plugin-card skeleton-card">
+          <div class="card-top">
+            <div class="sk-box sk-icon" />
+            <div class="card-title-col">
+              <div class="sk-box sk-title" />
+              <div class="sk-box sk-sub" />
             </div>
           </div>
+          <div class="sk-box sk-line" />
+          <div class="sk-box sk-line short" />
+          <div class="card-bottom">
+            <div class="sk-box sk-chip" />
+            <div class="sk-box sk-btn" />
+          </div>
+        </div>
+      </div>
 
-          <div class="plugin-desc">{{ entry.description }}</div>
+      <!-- 错误态 -->
+      <div v-else-if="storeError" class="empty-panel">
+        <div class="empty-badge warn">
+          <NIcon :size="26"><WarningOutline /></NIcon>
+        </div>
+        <div class="empty-title">无法连接插件商店</div>
+        <div class="empty-sub">{{ storeError }}</div>
+        <div class="empty-actions">
+          <NButton size="small" type="primary" @click="loadStore(false)">重试</NButton>
+        </div>
+      </div>
 
-          <div class="plugin-card-foot">
-            <div class="cap-list">
-              <span v-for="t in entry.tags || []" :key="t" class="cap-chip">{{ t }}</span>
+      <!-- 空搜索结果 -->
+      <div v-else-if="filteredStorePlugins.length === 0" class="empty-panel">
+        <div class="empty-badge">
+          <NIcon :size="26"><SearchOutline /></NIcon>
+        </div>
+        <div class="empty-title">未找到相关插件</div>
+        <div class="empty-sub">换个关键词或切换分类试试</div>
+      </div>
+
+      <!-- 商店卡片网格 -->
+      <div v-else class="plugin-grid">
+        <article
+          v-for="entry in filteredStorePlugins"
+          :key="entry.id"
+          class="plugin-card store-card"
+        >
+          <div class="card-top">
+            <div
+              class="card-icon"
+              :class="entry.icon && !brokenStoreIcons[entry.id] ? 'has-img' : pluginAccentClass(entry.type)"
+            >
+              <img
+                v-if="entry.icon && !brokenStoreIcons[entry.id]"
+                :src="entry.icon"
+                :alt="entry.name"
+                @error="brokenStoreIcons[entry.id] = true"
+              />
+              <NIcon v-else :size="21">
+                <component :is="pluginFallbackIcon(entry.type)" />
+              </NIcon>
             </div>
-            <div class="card-ops">
-              <NButton
-                v-if="entry.homepage"
-                size="tiny"
-                quaternary
-                @click="handleOpenHomepage(entry.homepage)"
-              >
-                <template #icon><NIcon><OpenOutline /></NIcon></template>
-                仓库
+
+            <div class="card-title-col">
+              <div class="card-name-row">
+                <span class="card-name" :title="entry.name">{{ entry.name }}</span>
+                <span class="ver-pill">v{{ entry.version }}</span>
+              </div>
+              <div class="card-meta-row">
+                <span class="type-text">{{ pluginTypeLabel(entry.type) }}</span>
+                <span class="meta-sep">·</span>
+                <span class="author-text">{{ entry.author }}</span>
+                <span class="meta-sep">·</span>
+                <span class="minver-text">v{{ entry.minVersion }}+</span>
+              </div>
+            </div>
+
+            <span v-if="entry.installed && !entry.hasUpdate" class="installed-mark" title="已安装最新版本">
+              <NIcon :size="15"><CheckmarkCircleOutline /></NIcon>
+            </span>
+          </div>
+
+          <p class="card-desc" :title="entry.description">
+            {{ entry.description }}
+          </p>
+
+          <div class="card-bottom">
+            <div class="chip-row">
+              <span v-for="t in (entry.tags || []).slice(0, 3)" :key="t" class="tag-chip">{{ t }}</span>
+            </div>
+
+            <div class="store-ops">
+              <NTooltip v-if="entry.homepage" trigger="hover">
+                <template #trigger>
+                  <button type="button" class="op-icon-btn" @click="handleOpenHomepage(entry.homepage)">
+                    <NIcon :size="15"><OpenOutline /></NIcon>
+                  </button>
+                </template>
+                项目主页
+              </NTooltip>
+
+              <NButton v-if="!entry.compatible" size="tiny" disabled>
+                需升级应用
               </NButton>
               <NButton
-                v-if="!entry.compatible"
+                v-else-if="entry.hasUpdate"
                 size="tiny"
-                disabled
+                type="primary"
+                :loading="busyPluginId === entry.id"
+                @click="handleInstallFromStore(entry)"
               >
-                需 v{{ entry.minVersion }}+
+                更新
               </NButton>
               <NButton
-                v-else-if="entry.installed && !entry.hasUpdate"
+                v-else-if="entry.installed"
                 size="tiny"
                 secondary
                 :loading="busyPluginId === entry.id"
                 @click="handleInstallFromStore(entry)"
               >
-                重装
+                重新安装
               </NButton>
               <NButton
                 v-else
@@ -462,11 +601,11 @@ onMounted(() => {
                 :loading="busyPluginId === entry.id"
                 @click="handleInstallFromStore(entry)"
               >
-                {{ entry.hasUpdate ? `更新至 v${entry.version}` : '安装' }}
+                安装
               </NButton>
             </div>
           </div>
-        </div>
+        </article>
       </div>
     </template>
   </section>
@@ -475,7 +614,23 @@ onMounted(() => {
 <style scoped src="./pane-common.css"></style>
 
 <style scoped>
-.plugin-toolbar {
+.pane-head-flex {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.head-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+/* 顶部分段栏 */
+.plugin-nav-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -483,19 +638,63 @@ onMounted(() => {
   flex-wrap: wrap;
 }
 
-.toolbar-actions {
-  display: flex;
+.seg-tabs {
+  display: inline-flex;
   align-items: center;
-  gap: 8px;
+  padding: 3px;
+  border-radius: 12px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  gap: 2px;
 }
 
-.update-dot {
+.seg-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: none;
+  background: transparent;
+  color: var(--ink-secondary);
+  font-size: 13px;
+  font-weight: 500;
+  padding: 6px 14px;
+  border-radius: 9px;
+  cursor: pointer;
+  transition: background-color 0.16s ease, color 0.16s ease;
+}
+
+.seg-tab:hover {
+  color: var(--ink-primary);
+}
+
+.seg-tab.active {
+  background: var(--accent-soft);
+  color: var(--accent-primary);
+  font-weight: 600;
+}
+
+.seg-count {
+  font-size: 11px;
+  padding: 0 6px;
+  height: 18px;
+  line-height: 18px;
+  border-radius: 999px;
+  background: rgba(128, 128, 128, 0.14);
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.seg-tab.active .seg-count {
+  background: rgba(99, 102, 241, 0.18);
+  color: var(--accent-primary);
+}
+
+.seg-badge-update {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 16px;
-  height: 16px;
-  margin-left: 5px;
+  min-width: 17px;
+  height: 17px;
   padding: 0 5px;
   border-radius: 999px;
   background: var(--accent-primary);
@@ -504,20 +703,112 @@ onMounted(() => {
   font-weight: 600;
 }
 
-.source-url-ctrl {
-  display: flex;
+.nav-summary {
+  display: inline-flex;
   align-items: center;
-  gap: 8px;
-  width: 360px;
-  max-width: 100%;
-  flex-shrink: 0;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--ink-muted);
 }
 
-.store-filter-bar {
+.summary-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ink-muted);
+  opacity: 0.45;
+}
+
+.summary-dot.on {
+  background: #22c55e;
+  opacity: 1;
+}
+
+.store-bar-ops {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.source-chip-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--ink-secondary);
+  font-size: 12px;
+  cursor: pointer;
+  transition: all 0.16s ease;
+}
+
+.source-chip-btn:hover {
+  color: var(--ink-primary);
+  border-color: var(--border-strong);
+}
+
+.source-chip-btn.active {
+  background: var(--accent-soft);
+  border-color: var(--accent-primary);
+  color: var(--accent-primary);
+}
+
+/* 可折叠插件源配置条 */
+.source-config-bar {
+  border-radius: 14px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  backdrop-filter: blur(18px);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.source-config-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 8px;
+}
+
+.source-config-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.reset-link {
+  border: none;
+  background: transparent;
+  color: var(--accent-primary);
+  font-size: 12px;
+  cursor: pointer;
+  padding: 0;
+}
+
+.reset-link:hover {
+  text-decoration: underline;
+}
+
+.source-config-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* 商店筛选与搜索 */
+.store-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
   flex-wrap: wrap;
 }
 
@@ -533,7 +824,7 @@ onMounted(() => {
   background: var(--bg-surface);
   color: var(--ink-secondary);
   font-size: 12px;
-  padding: 4px 11px;
+  padding: 4px 12px;
   border-radius: 999px;
   cursor: pointer;
   transition: all 0.16s ease;
@@ -555,150 +846,223 @@ onMounted(() => {
   width: 210px;
 }
 
-.empty-box {
-  padding: 36px 20px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  text-align: center;
-  gap: 8px;
-}
-
-.empty-icon {
-  color: var(--ink-muted);
-  opacity: 0.7;
-}
-
-.empty-title {
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--ink-primary);
-}
-
-.empty-sub {
-  font-size: 12.5px;
-  color: var(--ink-muted);
-  max-width: 420px;
-}
-
-.empty-actions {
-  margin-top: 8px;
-  display: flex;
-  gap: 8px;
-}
-
+/* 双列插件卡片网格 */
 .plugin-grid {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: 12px;
 }
 
 .plugin-card {
-  border-radius: 14px;
+  border-radius: 16px;
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
   backdrop-filter: blur(18px);
-  padding: 14px 16px;
+  padding: 15px 16px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 11px;
+  transition: border-color 0.18s ease, transform 0.18s ease, opacity 0.18s ease;
 }
 
-.plugin-card-head {
+.plugin-card:hover {
+  border-color: var(--border-strong);
+  transform: translateY(-1px);
+}
+
+.plugin-card.disabled {
+  opacity: 0.72;
+}
+
+.plugin-card.has-error {
+  border-color: rgba(239, 68, 68, 0.35);
+}
+
+.card-top {
   display: flex;
   align-items: center;
   gap: 12px;
 }
 
-.plugin-icon {
-  width: 38px;
-  height: 38px;
-  border-radius: 10px;
-  background: var(--accent-soft);
-  color: var(--accent-primary);
+.card-icon {
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
   display: flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
+  color: #fff;
   overflow: hidden;
 }
 
-.plugin-icon img {
-  width: 24px;
-  height: 24px;
-  object-fit: contain;
+.card-icon.has-img {
+  background: transparent;
 }
 
-.plugin-meta {
+.card-icon img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: 12px;
+  display: block;
+}
+
+.card-icon.accent-source {
+  background: linear-gradient(135deg, #6366f1, #4f46e5);
+}
+
+.card-icon.accent-danmaku {
+  background: linear-gradient(135deg, #ec4899, #db2777);
+}
+
+.card-icon.accent-scraper {
+  background: linear-gradient(135deg, #a855f7, #7c3aed);
+}
+
+.card-icon.accent-theme {
+  background: linear-gradient(135deg, #f59e0b, #d97706);
+}
+
+.card-title-col {
   flex: 1;
   min-width: 0;
 }
 
-.plugin-title-row {
+.card-name-row {
   display: flex;
   align-items: center;
   gap: 6px;
-  flex-wrap: wrap;
 }
 
-.plugin-name {
+.card-name {
   font-size: 14px;
   font-weight: 600;
   color: var(--ink-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-.plugin-ver {
+.ver-pill {
+  font-size: 11px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: var(--ink-muted);
+  background: rgba(128, 128, 128, 0.12);
+  padding: 1px 6px;
+  border-radius: 6px;
+  flex-shrink: 0;
+}
+
+.card-meta-row {
+  margin-top: 3px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
   font-size: 11.5px;
   color: var(--ink-muted);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-.plugin-badge {
-  font-size: 11px;
-  padding: 1px 7px;
-  border-radius: 999px;
-  background: var(--accent-soft);
-  color: var(--accent-primary);
+.meta-sep {
+  opacity: 0.45;
+}
+
+.status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   font-weight: 500;
 }
 
-.plugin-sub {
-  margin-top: 2px;
-  font-size: 12px;
+.status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+
+.status-pill.ok {
+  color: #16a34a;
+}
+
+:global(:root[data-appearance="dark"]) .status-pill.ok {
+  color: #4ade80;
+}
+
+.status-pill.ok .status-dot {
+  background: #22c55e;
+}
+
+.status-pill.off {
   color: var(--ink-muted);
 }
 
-.plugin-desc {
+.status-pill.off .status-dot {
+  background: var(--ink-muted);
+  opacity: 0.5;
+}
+
+.status-pill.err {
+  color: #ef4444;
+}
+
+.status-pill.err .status-dot {
+  background: #ef4444;
+}
+
+.installed-mark {
+  color: #22c55e;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.card-desc {
+  margin: 0;
   font-size: 12.5px;
   line-height: 1.55;
   color: var(--ink-secondary);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  min-height: 38px;
 }
 
-.plugin-err {
-  font-size: 12px;
-  color: #f87171;
+.card-error-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: #ef4444;
   background: rgba(239, 68, 68, 0.08);
   border: 1px solid rgba(239, 68, 68, 0.22);
-  border-radius: 8px;
-  padding: 6px 10px;
+  border-radius: 9px;
+  padding: 6px 9px;
 }
 
-.plugin-card-foot {
+.card-bottom {
+  margin-top: auto;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-subtle);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
+  gap: 8px;
 }
 
-.cap-list {
+.chip-row {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   flex-wrap: wrap;
+  min-width: 0;
 }
 
-.cap-chip {
+.tag-chip {
   font-size: 11px;
   color: var(--ink-muted);
   background: rgba(128, 128, 128, 0.1);
@@ -706,9 +1070,148 @@ onMounted(() => {
   padding: 2px 7px;
 }
 
-.card-ops {
+.icon-ops,
+.store-ops {
   display: flex;
   align-items: center;
   gap: 4px;
+  flex-shrink: 0;
+}
+
+.op-icon-btn {
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  border: none;
+  background: transparent;
+  color: var(--ink-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.op-icon-btn:hover {
+  background: rgba(128, 128, 128, 0.12);
+  color: var(--ink-primary);
+}
+
+.op-icon-btn.danger:hover {
+  background: rgba(239, 68, 68, 0.12);
+  color: #ef4444;
+}
+
+.op-icon-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* 空状态 / 错误状态 */
+.empty-panel {
+  border-radius: 16px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  backdrop-filter: blur(18px);
+  padding: 40px 24px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 8px;
+}
+
+.empty-badge {
+  width: 54px;
+  height: 54px;
+  border-radius: 16px;
+  background: var(--accent-soft);
+  color: var(--accent-primary);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 4px;
+}
+
+.empty-badge.warn {
+  background: rgba(245, 158, 11, 0.14);
+  color: #f59e0b;
+}
+
+.empty-title {
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.empty-sub {
+  font-size: 12.5px;
+  color: var(--ink-muted);
+  max-width: 400px;
+  line-height: 1.5;
+}
+
+.empty-actions {
+  margin-top: 10px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* 骨架屏 */
+.skeleton-card {
+  pointer-events: none;
+}
+
+.sk-box {
+  border-radius: 8px;
+  background: rgba(128, 128, 128, 0.14);
+  animation: sk-pulse 1.4s ease-in-out infinite;
+}
+
+.sk-icon {
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+  flex-shrink: 0;
+}
+
+.sk-title {
+  height: 14px;
+  width: 55%;
+}
+
+.sk-sub {
+  height: 11px;
+  width: 72%;
+  margin-top: 7px;
+}
+
+.sk-line {
+  height: 12px;
+  width: 100%;
+}
+
+.sk-line.short {
+  width: 68%;
+}
+
+.sk-chip {
+  height: 20px;
+  width: 64px;
+}
+
+.sk-btn {
+  height: 22px;
+  width: 56px;
+}
+
+@keyframes sk-pulse {
+  0%, 100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 0.85;
+  }
 }
 </style>

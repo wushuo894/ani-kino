@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -29,43 +28,28 @@ func (a *App) ListPluginSources() []model.PluginSourceMeta {
 	return a.plugins.ListEnabledSourceMetas()
 }
 
-// FetchPluginStore 从插件源索引 URL 拉取插件商店列表，并标注本地已安装与更新状态。
-func (a *App) FetchPluginStore(sourceURL string) (model.PluginStoreCatalog, error) {
+// FetchPluginStore 从官方插件源拉取插件商店列表，并标注本地已安装与更新状态（强制锁定官方源，不允许修改）。
+func (a *App) FetchPluginStore(_ string) (model.PluginStoreCatalog, error) {
 	if a.plugins == nil {
 		return model.PluginStoreCatalog{}, errors.New("插件管理器未初始化")
 	}
-	url := strings.TrimSpace(sourceURL)
-	if url == "" {
-		if cfg, err := a.store.GetSettings(); err == nil && strings.TrimSpace(cfg.PluginSourceURL) != "" {
-			url = strings.TrimSpace(cfg.PluginSourceURL)
-		} else {
-			url = plugin.DefaultStoreURL
-		}
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	return a.plugins.FetchStoreCatalog(ctx, url)
+	return a.plugins.FetchStoreCatalog(ctx, plugin.DefaultStoreURL)
 }
 
-// InstallPluginFromStore 从插件商店一键下载并安装/升级指定插件。
-func (a *App) InstallPluginFromStore(sourceURL, pluginID string) (model.InstalledPlugin, error) {
+// InstallPluginFromStore 从官方插件商店一键下载并安装/升级指定插件（强制锁定官方源）。
+func (a *App) InstallPluginFromStore(_ string, pluginID string) (model.InstalledPlugin, error) {
 	if a.plugins == nil {
 		return model.InstalledPlugin{}, errors.New("插件管理器未初始化")
 	}
-	url := strings.TrimSpace(sourceURL)
 	downloadProxy := ""
 	if cfg, err := a.store.GetSettings(); err == nil {
-		if url == "" {
-			url = strings.TrimSpace(cfg.PluginSourceURL)
-		}
 		downloadProxy = netproxy.EffectiveDownloadProxy(cfg)
-	}
-	if url == "" {
-		url = plugin.DefaultStoreURL
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	info, err := a.plugins.InstallFromStore(ctx, url, pluginID, downloadProxy)
+	info, err := a.plugins.InstallFromStore(ctx, plugin.DefaultStoreURL, pluginID, downloadProxy)
 	if err == nil {
 		a.invalidatePlayDetailCache("", "")
 		a.invalidateSourceAdminCache("")

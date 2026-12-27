@@ -545,13 +545,7 @@ onBeforeUnmount(() => {
                 :disabled="t.disabled"
                 @click="selectSourceType(t.value)"
               >
-                <img
-                  v-if="t.iconDataUrl"
-                  :src="t.iconDataUrl"
-                  :alt="t.label"
-                  class="plugin-type-icon"
-                />
-                <SourceTypeIcon v-else :type="t.value" :size="34" :radius="10" />
+                <SourceTypeIcon :type="t.value" :size="34" :radius="10" :icon-url="t.iconDataUrl" />
                 <div class="type-meta">
                   <span class="type-name">{{ t.label }}</span>
                   <span class="type-desc">{{ t.desc }}</span>
@@ -1523,16 +1517,6 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 8px;
 }
-.plugin-type-icon {
-  width: 34px;
-  height: 34px;
-  border-radius: 10px;
-  object-fit: contain;
-  flex-shrink: 0;
-  background: rgba(99, 102, 241, 0.12);
-  padding: 5px;
-}
-
 .plugin-fields-wrap {
   display: flex;
   flex-direction: column;
