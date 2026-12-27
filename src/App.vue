@@ -459,7 +459,7 @@ const donateWatchedEpisodes = ref(0)
 const updateStatus = ref<AppUpdateStatus>({
   state: 'idle',
   builtinEnabled: false,
-  currentVersion: '0.1.0',
+  currentVersion: '1.0.0',
   latestVersion: '',
   releaseNotes: '',
   publishedAt: '',
