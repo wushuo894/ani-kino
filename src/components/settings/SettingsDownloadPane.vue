@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
-import { NButton, NIcon, NInput, NInputNumber, NPopover, NSelect, NSwitch, useMessage } from 'naive-ui'
+import { NButton, NIcon, NInput, NInputNumber, NSelect, NSwitch, useMessage } from 'naive-ui'
+import AppPopover from '../common/AppPopover.vue'
 import { FolderOpenOutline } from '@vicons/ionicons5'
 import { App, type AppSettings } from '../../mygo'
 
@@ -137,7 +138,7 @@ function resetDownloadTemplates() {
               size="small"
               placeholder="${initial}/${title} (${year})/${filename}"
             />
-            <NPopover trigger="click" placement="bottom-end" :show-arrow="false">
+            <AppPopover trigger="click" placement="bottom-end" :show-arrow="false">
               <template #trigger>
                 <NButton size="small" secondary>插入变量</NButton>
               </template>
@@ -156,7 +157,7 @@ function resetDownloadTemplates() {
                   </button>
                 </div>
               </div>
-            </NPopover>
+            </AppPopover>
           </div>
           <div v-if="moviePathPreview" class="dl-preview-line" :title="moviePathPreview">
             示例：{{ moviePathPreview }}
@@ -176,7 +177,7 @@ function resetDownloadTemplates() {
               size="small"
               placeholder="${initial}/${title} (${year})/Season ${season00}/${filename}"
             />
-            <NPopover trigger="click" placement="bottom-end" :show-arrow="false">
+            <AppPopover trigger="click" placement="bottom-end" :show-arrow="false">
               <template #trigger>
                 <NButton size="small" secondary>插入变量</NButton>
               </template>
@@ -195,7 +196,7 @@ function resetDownloadTemplates() {
                   </button>
                 </div>
               </div>
-            </NPopover>
+            </AppPopover>
           </div>
           <div v-if="seriesPathPreview" class="dl-preview-line" :title="seriesPathPreview">
             示例：{{ seriesPathPreview }}

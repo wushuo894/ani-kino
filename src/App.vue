@@ -42,7 +42,6 @@ import {
   type AppSettings,
   type AppUpdateStatus,
   type ContinueWatchingItem,
-  type DeepLinkAction,
   type DownloadTask,
   type EpisodeItem,
   type MediaItem,

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { NIcon, NPopover } from 'naive-ui'
+import { NIcon } from 'naive-ui'
+import AppPopover from '../common/AppPopover.vue'
 import {
   AddCircleOutline,
   AppsOutline,
@@ -88,7 +89,7 @@ function handleAddSource() {
 </script>
 
 <template>
-  <NPopover
+  <AppPopover
     v-model:show="sourceMenuOpen"
     raw
     trigger="click"
@@ -182,7 +183,7 @@ function handleAddSource() {
         <span>添加播放源</span>
       </button>
     </div>
-  </NPopover>
+  </AppPopover>
 </template>
 
 <style scoped>

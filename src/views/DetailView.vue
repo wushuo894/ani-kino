@@ -2,7 +2,9 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useIntervalFn, useStorage } from '@vueuse/core'
 import { useCopy } from '../composables/useCopy'
-import { NDropdown, NIcon, NModal, NPopover, NSkeleton, NSwitch, useMessage } from 'naive-ui'
+import { NDropdown, NIcon, NModal, NSkeleton, NSwitch, useMessage } from 'naive-ui'
+import AppPopover from '../components/common/AppPopover.vue'
+import ClickAwayBackdrop from '../components/common/ClickAwayBackdrop.vue'
 import {
   CheckmarkCircle,
   CheckmarkCircleOutline,
@@ -80,6 +82,7 @@ const emit = defineEmits<{
 
 const message = useMessage()
 const { copyText } = useCopy()
+const showSeasonDropdown = ref(false)
 const loading = ref(true)
 const detail = ref<PlayDetail | null>(null)
 const detailPageRef = ref<HTMLElement | null>(null)
@@ -1251,7 +1254,7 @@ async function openExternal(playerUrl: string) {
                 <NIcon :size="18" :class="{ 'spin-icon': loading }"><RefreshOutline /></NIcon>
               </button>
 
-              <NPopover
+              <AppPopover
                 v-model:show="showMoreMenu"
                 trigger="click"
                 placement="bottom-end"
@@ -1430,7 +1433,7 @@ async function openExternal(playerUrl: string) {
                     <span class="more-menu-label">前往 Bangumi</span>
                   </button>
                 </div>
-              </NPopover>
+              </AppPopover>
             </div>
 
             <button
@@ -1444,7 +1447,7 @@ async function openExternal(playerUrl: string) {
             </button>
 
             <!-- 多版本快捷切换胶囊（定制毛玻璃浮层） -->
-            <NPopover
+            <AppPopover
               v-if="selectedGroupVersions.length > 1 && selectedEpisode"
               v-model:show="showVersionMenu"
               trigger="click"
@@ -1487,7 +1490,7 @@ async function openExternal(playerUrl: string) {
                   <span v-if="ver.fileSize" class="more-menu-meta">{{ formatFileSize(ver.fileSize) }}</span>
                 </button>
               </div>
-            </NPopover>
+            </AppPopover>
           </div>
 
           <!-- 右下栏：季标/类型 + 「标题」简介（点击弹窗）+ 评分与元信息 -->
@@ -1575,12 +1578,16 @@ async function openExternal(playerUrl: string) {
         <template v-if="item.mediaType !== 'movie'">
           <div class="episodes-head">
             <div class="episodes-head-left">
+              <ClickAwayBackdrop :show="showSeasonDropdown" @close="showSeasonDropdown = false" />
               <NDropdown
                 v-if="seasons.length > 1"
+                :show="showSeasonDropdown"
+                :z-index="2010"
                 trigger="click"
                 placement="bottom-start"
                 :options="seasonDropdownOptions"
-                @select="(key: number) => handleSelectSeason(key)"
+                @update:show="(v: boolean) => (showSeasonDropdown = v)"
+                @select="(key: number) => { showSeasonDropdown = false; handleSelectSeason(key) }"
               >
                 <button type="button" class="season-dropdown-btn">
                   <span>{{ currentSeasonOption?.title }}</span>
@@ -1601,7 +1608,7 @@ async function openExternal(playerUrl: string) {
               </span>
             </div>
             <div class="ep-toolbar-actions">
-              <NPopover trigger="click" placement="bottom-end" :show-arrow="false">
+              <AppPopover trigger="click" placement="bottom-end" :show-arrow="false">
                 <template #trigger>
                   <button
                     type="button"
@@ -1634,7 +1641,7 @@ async function openExternal(playerUrl: string) {
                     <NSwitch v-model:value="epCardFields.showVideoSpecs" size="small" />
                   </label>
                 </div>
-              </NPopover>
+              </AppPopover>
               <button
                 v-if="viewMode === 'grid' && visibleEpisodeGroups.length > 1"
                 type="button"

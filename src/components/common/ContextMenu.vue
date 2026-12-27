@@ -2,6 +2,7 @@
 import { computed, nextTick, ref, watch, type Component } from 'vue'
 import { onKeyStroke, useEventListener } from '@vueuse/core'
 import { NIcon } from 'naive-ui'
+import ClickAwayBackdrop from './ClickAwayBackdrop.vue'
 
 export interface ContextMenuItem {
   key: string
@@ -85,15 +86,8 @@ const menuStyle = computed(() => ({
 </script>
 
 <template>
+  <ClickAwayBackdrop :show="show" :z-index="9998" @close="close" />
   <Teleport to="body">
-    <!-- 全屏透明遮罩：点击菜单外任意区域仅关闭菜单，彻底阻断事件穿透触发底层卡片或按钮 -->
-    <div
-      v-if="show"
-      class="ctx-backdrop"
-      @mousedown.prevent.stop="close"
-      @click.prevent.stop="close"
-      @contextmenu.prevent.stop="close"
-    />
     <Transition name="ctx-pop">
       <div
         v-if="show"
@@ -132,13 +126,6 @@ const menuStyle = computed(() => ({
 </template>
 
 <style scoped>
-.ctx-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 9998;
-  background: transparent;
-}
-
 .ctx-menu {
   position: fixed;
   z-index: 9999;

@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useTimeoutFn } from '@vueuse/core'
-import { NIcon, NPopover } from 'naive-ui'
+import { NIcon } from 'naive-ui'
+import AppPopover from '../common/AppPopover.vue'
 import {
   AlertCircleOutline,
   CheckmarkCircleOutline,
@@ -129,7 +130,7 @@ function handleClearFinished() {
 
 <template>
   <Transition name="scan-pill-fade">
-    <NPopover
+    <AppPopover
       v-if="shouldShowCapsule"
       v-model:show="popoverOpen"
       raw
@@ -235,7 +236,7 @@ function handleClearFinished() {
           </div>
         </div>
       </div>
-    </NPopover>
+    </AppPopover>
   </Transition>
 </template>
 

@@ -67,7 +67,7 @@ const emit = defineEmits<{
 }>()
 
 const message = useMessage()
-const { isDark, themeMode, setThemeMode } = useTheme()
+const { isDark, setThemeMode } = useTheme()
 const { setAccentColor } = useAccent()
 
 const DEFAULT_SETTINGS: AppSettings = {

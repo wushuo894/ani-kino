@@ -10,6 +10,7 @@ import {
   SwapVerticalOutline,
 } from '@vicons/ionicons5'
 import type { EpisodeItem } from '../../mygo'
+import ClickAwayBackdrop from '../common/ClickAwayBackdrop.vue'
 
 const props = defineProps<{
   show: boolean
@@ -110,6 +111,13 @@ function toggleViewMode() {
 </script>
 
 <template>
+  <!-- 抽屉透明遮罩：层级 19 位于选集抽屉（z-index: 20）之下，拦截画面与上下控制栏的点击穿透 -->
+  <ClickAwayBackdrop
+    :show="show"
+    :teleport="false"
+    :z-index="19"
+    @close="emit('update:show', false)"
+  />
   <aside v-if="show" class="episode-drawer">
     <div class="drawer-head">
       <span class="drawer-head-title">

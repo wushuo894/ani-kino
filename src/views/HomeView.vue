@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useIntervalFn, useStorage, useTimeoutFn } from '@vueuse/core'
-import { NButton, NIcon, NPopover, NProgress, NSelect, NTag, useMessage } from 'naive-ui'
+import { NButton, NIcon, NProgress, NSelect, NTag, useMessage } from 'naive-ui'
+import AppPopover from '../components/common/AppPopover.vue'
 import {
   AddOutline,
   ArrowDownOutline,
@@ -1760,7 +1761,7 @@ function homeSectionTopClass(key: HomeSectionKey) {
       <section v-if="mode === 'library' && shelfSubTab !== 'folders' && shelfSubTab !== 'collections'" class="lib-toolbar">
         <div class="lib-toolbar-left">
           <div class="sort-capsule">
-            <NPopover
+            <AppPopover
               v-model:show="sortMenuOpen"
               raw
               trigger="click"
@@ -1799,7 +1800,7 @@ function homeSectionTopClass(key: HomeSectionKey) {
                   </span>
                 </button>
               </div>
-            </NPopover>
+            </AppPopover>
             <button
               v-if="sortBy !== 'random'"
               type="button"
@@ -1826,7 +1827,7 @@ function homeSectionTopClass(key: HomeSectionKey) {
             <NIcon :size="15"><GridOutline /></NIcon>
           </button>
 
-          <NPopover trigger="click" placement="bottom-end">
+          <AppPopover trigger="click" placement="bottom-end">
             <template #trigger>
               <button
                 type="button"
@@ -1895,7 +1896,7 @@ function homeSectionTopClass(key: HomeSectionKey) {
                 重置筛选
               </NButton>
             </div>
-          </NPopover>
+          </AppPopover>
 
           <button
             type="button"

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { defineAsyncComponent, computed, markRaw, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useDebounceFn, useEventListener, useIntervalFn, useStorage, useTimeoutFn } from '@vueuse/core'
-import { NButton, NIcon, NInput, NPopover, NSlider, NSwitch, useMessage } from 'naive-ui'
+import { NButton, NIcon, NInput, NSlider, NSwitch, useMessage } from 'naive-ui'
 import {
   ArrowBackOutline,
   BookmarksOutline,
@@ -47,6 +47,7 @@ import PlayerQualityPanel from '../components/player/PlayerQualityPanel.vue'
 import PlayerSubtitlePanel from '../components/player/PlayerSubtitlePanel.vue'
 import PlayerStatsOverlay from '../components/player/PlayerStatsOverlay.vue'
 import WinControlsCapsule from '../components/layout/WinControlsCapsule.vue'
+import AppPopover from '../components/common/AppPopover.vue'
 import ShareLinkModal from '../components/common/ShareLinkModal.vue'
 import { formatClock } from '../utils/format'
 
@@ -515,24 +516,6 @@ const versionDropdownOptions = computed(() =>
     key: ep.id,
   })),
 )
-
-const anime4kOptions = [
-  { id: 'off', label: '关闭' },
-  { id: 'fast', label: '轻量' },
-  { id: 'hq', label: '高清' },
-]
-
-const hwdecOptions = [
-  { id: 'auto-safe', label: '安全' },
-  { id: 'auto-copy', label: '拷贝' },
-  { id: 'no', label: '软解' },
-]
-
-const aspectOptions = [
-  { id: 'auto', label: '原比例' },
-  { id: 'fill', label: '铺满' },
-  { id: 'stretch', label: '拉伸' },
-]
 
 const qualitySummaryLabel = computed(() => {
   if (state.value.anime4kMode === 'hq') return 'Anime4K 高清'
@@ -1648,7 +1631,7 @@ onBeforeUnmount(() => {
       </div>
 
       <div class="top-right">
-        <NPopover
+        <AppPopover
           v-if="currentVersions.length > 1"
           v-model:show="showVersionPanel"
           trigger="click"
@@ -1678,7 +1661,7 @@ onBeforeUnmount(() => {
               </button>
             </div>
           </div>
-        </NPopover>
+        </AppPopover>
         <button
           type="button"
           class="top-icon-btn hide-compact"
@@ -1938,7 +1921,7 @@ onBeforeUnmount(() => {
         </div>
 
         <div class="controls-right">
-          <NPopover
+          <AppPopover
             v-model:show="showQualityPanel"
             trigger="click"
             placement="top-end"
@@ -1958,9 +1941,9 @@ onBeforeUnmount(() => {
               @apply-patch="applyVideoOptionPatch"
               @toggle-playback-speed="handleTogglePlaybackSpeed"
             />
-          </NPopover>
+          </AppPopover>
 
-          <NPopover
+          <AppPopover
             v-model:show="showSpeedPanel"
             trigger="click"
             placement="top"
@@ -1994,9 +1977,9 @@ onBeforeUnmount(() => {
                 </button>
               </div>
             </div>
-          </NPopover>
+          </AppPopover>
 
-          <NPopover
+          <AppPopover
             v-if="state.chapters.length > 0"
             v-model:show="showChapterPanel"
             trigger="click"
@@ -2032,9 +2015,9 @@ onBeforeUnmount(() => {
                 </button>
               </div>
             </div>
-          </NPopover>
+          </AppPopover>
 
-          <NPopover
+          <AppPopover
             v-model:show="showAudioPanel"
             trigger="click"
             placement="top-end"
@@ -2064,9 +2047,9 @@ onBeforeUnmount(() => {
                 </button>
               </div>
             </div>
-          </NPopover>
+          </AppPopover>
 
-          <NPopover
+          <AppPopover
             v-model:show="showSubPanel"
             trigger="click"
             placement="top-end"
@@ -2096,9 +2079,9 @@ onBeforeUnmount(() => {
               @open-online-search="openOnlineSubSearch"
               @load-local="handleLoadLocalSubtitle"
             />
-          </NPopover>
+          </AppPopover>
 
-          <NPopover
+          <AppPopover
             v-model:show="showDanmakuPanel"
             trigger="click"
             placement="top-end"
@@ -2283,7 +2266,7 @@ onBeforeUnmount(() => {
                 <span>加载本地弹幕（.xml）</span>
               </button>
             </div>
-          </NPopover>
+          </AppPopover>
 
           <button
             type="button"
