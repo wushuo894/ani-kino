@@ -3,14 +3,19 @@ import { onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { NButton, NIcon, useMessage } from 'naive-ui'
 import {
   AddOutline,
+  ArrowBackOutline,
   ArrowForwardOutline,
+  ArrowUpOutline,
+  CheckmarkOutline,
   CreateOutline,
   EyeOffOutline,
   EyeOutline,
   LockClosedOutline,
   LockOpenOutline,
   RefreshOutline,
+  ReorderThreeOutline,
   ServerOutline,
+  SwapVerticalOutline,
   TrashOutline,
 } from '@vicons/ionicons5'
 import { App, events, type MediaSource, type PrivacyStatus, type ScanProgress } from '../mygo'
@@ -65,6 +70,102 @@ const prefillDraft = ref<SourcePrefill | null>(null)
 const scanMap = reactive<Record<string, ScanProgress>>({})
 const failedAvatars = reactive<Record<string, boolean>>({})
 let stopScanProgressListener: (() => void) | null = null
+
+// 播放源排序状态（支持直接拖拽卡片与「调整排序」模式下的精确前移/后移/置顶）
+const orderedSources = ref<MediaSource[]>([...props.sources])
+const sortingMode = ref(false)
+const savingOrder = ref(false)
+const dragSourceId = ref('')
+const dragOverId = ref('')
+
+watch(
+  () => props.sources,
+  (list) => {
+    orderedSources.value = [...list]
+    if (list.length <= 1) {
+      sortingMode.value = false
+    }
+  },
+  { immediate: true },
+)
+
+async function commitSourceOrder(nextList: MediaSource[]) {
+  const prevList = [...orderedSources.value]
+  orderedSources.value = nextList
+  savingOrder.value = true
+  try {
+    await App.reorderSources(nextList.map((s) => s.id))
+    emit('updated')
+  } catch (err: any) {
+    orderedSources.value = prevList
+    message.error(err?.message || '保存播放源排序失败')
+  } finally {
+    savingOrder.value = false
+  }
+}
+
+function moveSource(index: number, delta: number) {
+  if (savingOrder.value) return
+  const target = index + delta
+  if (target < 0 || target >= orderedSources.value.length) return
+  const next = [...orderedSources.value]
+  const [moved] = next.splice(index, 1)
+  next.splice(target, 0, moved)
+  void commitSourceOrder(next)
+}
+
+function pinSourceTop(index: number) {
+  if (savingOrder.value || index <= 0) return
+  const next = [...orderedSources.value]
+  const [moved] = next.splice(index, 1)
+  next.unshift(moved)
+  void commitSourceOrder(next)
+}
+
+function onSourceDragStart(e: DragEvent, id: string) {
+  if (orderedSources.value.length <= 1 || savingOrder.value) return
+  dragSourceId.value = id
+  dragOverId.value = ''
+  if (e.dataTransfer) {
+    e.dataTransfer.effectAllowed = 'move'
+    e.dataTransfer.setData('text/plain', id)
+  }
+}
+
+function onSourceDragOver(e: DragEvent, id: string) {
+  if (!dragSourceId.value || dragSourceId.value === id) return
+  e.preventDefault()
+  if (e.dataTransfer) {
+    e.dataTransfer.dropEffect = 'move'
+  }
+  dragOverId.value = id
+}
+
+function onSourceDragLeave(id: string) {
+  if (dragOverId.value === id) {
+    dragOverId.value = ''
+  }
+}
+
+function onSourceDrop(e: DragEvent, targetId: string) {
+  e.preventDefault()
+  const fromId = dragSourceId.value
+  dragSourceId.value = ''
+  dragOverId.value = ''
+  if (!fromId || fromId === targetId || savingOrder.value) return
+  const list = [...orderedSources.value]
+  const fromIdx = list.findIndex((s) => s.id === fromId)
+  const toIdx = list.findIndex((s) => s.id === targetId)
+  if (fromIdx < 0 || toIdx < 0 || fromIdx === toIdx) return
+  const [moved] = list.splice(fromIdx, 1)
+  list.splice(toIdx, 0, moved)
+  void commitSourceOrder(list)
+}
+
+function onSourceDragEnd() {
+  dragSourceId.value = ''
+  dragOverId.value = ''
+}
 
 watch(
   () => props.sources.map((s) => `${s.id}:${s.avatarUrl || ''}`).join('|'),
@@ -230,6 +331,21 @@ defineExpose({ openCreate })
         </div>
         <div class="header-actions">
           <NButton
+            v-if="orderedSources.length > 1"
+            :type="sortingMode ? 'primary' : 'default'"
+            :secondary="!sortingMode"
+            round
+            @click="sortingMode = !sortingMode"
+          >
+            <template #icon>
+              <NIcon>
+                <CheckmarkOutline v-if="sortingMode" />
+                <SwapVerticalOutline v-else />
+              </NIcon>
+            </template>
+            {{ sortingMode ? '完成排序' : '调整排序' }}
+          </NButton>
+          <NButton
             v-if="privacyStatus?.unlocked"
             secondary
             round
@@ -277,12 +393,60 @@ defineExpose({ openCreate })
       <!-- 播放源卡片列表 -->
       <div v-else class="source-cards">
         <article
-          v-for="src in sources"
+          v-for="(src, idx) in orderedSources"
           :key="src.id"
           class="source-card"
-          :class="{ 'is-hidden-source': src.hidden }"
+          :class="{
+            'is-hidden-source': src.hidden,
+            'is-sorting': sortingMode,
+            'is-dragging': dragSourceId === src.id,
+            'is-drag-over': dragOverId === src.id && dragSourceId !== src.id,
+          }"
           :style="{ '--type-color': getTypeMeta(src.type).color }"
+          :draggable="orderedSources.length > 1 && !savingOrder"
+          @dragstart="onSourceDragStart($event, src.id)"
+          @dragover="onSourceDragOver($event, src.id)"
+          @dragleave="onSourceDragLeave(src.id)"
+          @drop="onSourceDrop($event, src.id)"
+          @dragend="onSourceDragEnd"
         >
+          <div v-if="sortingMode" class="sort-bar">
+            <div class="sort-bar-left">
+              <NIcon :size="15" class="sort-drag-icon"><ReorderThreeOutline /></NIcon>
+              <span class="sort-index-pill">#{{ idx + 1 }}</span>
+              <span class="sort-bar-hint">拖动卡片或使用右侧按钮调整顺序</span>
+            </div>
+            <div class="sort-bar-actions">
+              <button
+                type="button"
+                class="card-icon-btn"
+                title="置顶"
+                :disabled="idx === 0 || savingOrder"
+                @click="pinSourceTop(idx)"
+              >
+                <NIcon :size="14"><ArrowUpOutline /></NIcon>
+              </button>
+              <button
+                type="button"
+                class="card-icon-btn"
+                title="前移一位"
+                :disabled="idx === 0 || savingOrder"
+                @click="moveSource(idx, -1)"
+              >
+                <NIcon :size="14"><ArrowBackOutline /></NIcon>
+              </button>
+              <button
+                type="button"
+                class="card-icon-btn"
+                title="后移一位"
+                :disabled="idx === orderedSources.length - 1 || savingOrder"
+                @click="moveSource(idx, 1)"
+              >
+                <NIcon :size="14"><ArrowForwardOutline /></NIcon>
+              </button>
+            </div>
+          </div>
+
           <div class="card-head">
             <div class="card-identity" @click="emit('open-source', src.id)">
               <div class="card-avatar-wrap">
@@ -633,7 +797,74 @@ defineExpose({ openCreate })
   display: flex;
   flex-direction: column;
   gap: 14px;
-  transition: border-color 0.2s ease, transform 0.2s ease, box-shadow 0.2s ease;
+  transition: border-color 0.2s ease, transform 0.2s ease, box-shadow 0.2s ease, opacity 0.16s ease;
+}
+
+.source-card.is-sorting {
+  cursor: grab;
+}
+
+.source-card.is-dragging {
+  opacity: 0.48;
+  transform: scale(0.985);
+}
+
+.source-card.is-drag-over {
+  border-color: var(--accent) !important;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 34%, transparent) !important;
+}
+
+.sort-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: -4px;
+  padding-bottom: 8px;
+  border-bottom: 1px dashed var(--border-subtle);
+}
+
+.sort-bar-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.sort-drag-icon {
+  color: var(--ink-muted);
+  flex-shrink: 0;
+}
+
+.sort-index-pill {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.sort-bar-hint {
+  font-size: 11.5px;
+  color: var(--ink-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sort-bar-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.card-icon-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
 }
 
 .source-card:hover {

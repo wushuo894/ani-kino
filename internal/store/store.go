@@ -433,6 +433,12 @@ func (s *Store) SaveSource(src model.MediaSource) error {
 	now := time.Now().UnixMilli()
 	if src.CreatedAt == 0 {
 		src.CreatedAt = now
+		// 新建播放源默认排在末尾，避免插队到已手动排序的播放源之前
+		if src.SortOrder == 0 {
+			var maxOrder int64
+			_ = s.readDB.QueryRowContext(context.Background(), `SELECT COALESCE(MAX(sort_order), 0) FROM media_sources`).Scan(&maxOrder)
+			src.SortOrder = int(maxOrder) + 10
+		}
 	}
 	src.UpdatedAt = now
 	if src.LocalPaths == nil {
@@ -493,6 +499,70 @@ func (s *Store) SaveSource(src model.MediaSource) error {
 		s.sourceVersion.Add(1)
 	}
 	return err
+}
+
+// ReorderSources 按指定 ID 顺序批量更新播放源排序权重（未包含的隐藏源按原序顺延在后）。
+func (s *Store) ReorderSources(sourceIDs []string) error {
+	ctx := context.Background()
+	existing, err := s.ListSources()
+	if err != nil {
+		return err
+	}
+	if len(existing) == 0 {
+		return nil
+	}
+
+	known := make(map[string]struct{}, len(existing))
+	for _, src := range existing {
+		known[src.ID] = struct{}{}
+	}
+
+	ordered := make([]string, 0, len(existing))
+	seen := make(map[string]struct{}, len(existing))
+	for _, raw := range sourceIDs {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		if _, ok := known[id]; !ok {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		ordered = append(ordered, id)
+	}
+	// 保留未出现在传入列表中的源（如隐私模式下未解锁的隐藏源）
+	for _, src := range existing {
+		if _, ok := seen[src.ID]; !ok {
+			ordered = append(ordered, src.ID)
+		}
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	now := time.Now().UnixMilli()
+	for idx, id := range ordered {
+		if _, err := tx.ExecContext(
+			ctx,
+			`UPDATE media_sources SET sort_order = ?, updated_at = ? WHERE id = ?`,
+			(idx+1)*10,
+			now,
+			id,
+		); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.sourceVersion.Add(1)
+	return nil
 }
 
 // DeleteSource 在事务内删除播放源及其关联的观看历史、收藏、已看标记与本地媒体索引，避免残留失效记录。

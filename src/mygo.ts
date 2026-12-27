@@ -1643,6 +1643,8 @@ export const App = {
   reloadPlugin: bind<[string], InstalledPlugin>("App.ReloadPlugin", (pluginID: string) => [pluginID]),
   /** RematchRemoteItem 更改 Emby / Jellyfin / Plex 服务端作品的 TMDB 匹配并触发强制刷新（需管理员权限）。 */
   rematchRemoteItem: bind<[string, string, string, number, string, number], void>("App.RematchRemoteItem", (sourceID: string, itemID: string, mediaType: string, tmdbID: number, title: string, year: number) => [sourceID, itemID, mediaType, tmdbID, title, year]),
+  /** ReorderSources 按前端拖拽或微调后的顺序持久化播放源排序权重。 */
+  reorderSources: bind<[string[]], void>("App.ReorderSources", (sourceIDs: string[]) => [sourceIDs]),
   /** ResolveMediaByExternalID 按 TMDB ID 或 Bangumi ID 在所有可见播放源（本地库 + Emby/Jellyfin）中定位作品。 */
   resolveMediaByExternalID: bind<[number, number, string], MediaItem | null>("App.ResolveMediaByExternalID", (tmdbID: number, bangumiID: number, mediaType: string) => [tmdbID, bangumiID, mediaType]),
   /** RestoreWebDAVSnapshot 从指定的远端历史快照恢复数据到本地。 */

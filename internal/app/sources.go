@@ -307,6 +307,18 @@ func (a *App) DeleteSource(sourceID string) error {
 	return nil
 }
 
+// ReorderSources 按前端拖拽或微调后的顺序持久化播放源排序权重。
+func (a *App) ReorderSources(sourceIDs []string) error {
+	if len(sourceIDs) == 0 {
+		return nil
+	}
+	if err := a.store.ReorderSources(sourceIDs); err != nil {
+		return err
+	}
+	a.scheduleAutoWebDAVPush("reorder-sources")
+	return nil
+}
+
 // PickLocalDirectory 打开系统目录选择器。
 func (a *App) PickLocalDirectory() (string, error) {
 	entries, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
