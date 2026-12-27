@@ -237,38 +237,39 @@ type EpisodeMarker struct {
 
 // EpisodeItem 单集（或电影正片）详情。
 type EpisodeItem struct {
-	ID           string          `json:"id"`
-	ItemID       string          `json:"itemId"`
-	Season       int             `json:"season"`
-	SeasonTitle  string          `json:"seasonTitle"`
-	Episode      float64         `json:"episode"`
-	EpisodeTitle string          `json:"episodeTitle"`
-	Overview     string          `json:"overview"`
-	Aired        string          `json:"aired"`
-	Runtime      string          `json:"runtime"`
-	FilePath     string          `json:"filePath"`
-	FileName     string          `json:"fileName"`
-	ExtName      string          `json:"extName"`
-	FileSize     int64           `json:"fileSize"`
-	ThumbPath    string          `json:"thumbPath"`
-	ThumbURL     string          `json:"thumbUrl"`
-	StreamURL       string            `json:"streamUrl"`
-	StreamHeaders   map[string]string `json:"streamHeaders,omitempty"` // 播放或下载远端流时需附带的自定义请求头（如插件源鉴权）
-	VersionLabel    string            `json:"versionLabel"`
-	VideoResolution string          `json:"videoResolution,omitempty"` // 8K / 4K / 2K / 1080P / 720P / SD
-	VideoWidth      int             `json:"videoWidth,omitempty"`      // 视频宽度（像素）
-	VideoHeight     int             `json:"videoHeight,omitempty"`     // 视频高度（像素）
-	VideoCodec      string          `json:"videoCodec,omitempty"`      // HEVC / H.264 / AV1 / VP9 等
-	VideoRange      string          `json:"videoRange,omitempty"`      // DV / HDR10+ / HDR Vivid / HDR10 / HLG / HDR / SDR
-	Bitrate         int64           `json:"bitrate,omitempty"`         // 码率（bps，优先容器总码率）
-	CanDownload     *bool           `json:"canDownload,omitempty"`     // 服务端条目级下载权限（nil 表示跟随播放源权限）
-	DanmakuPath     string          `json:"danmakuPath"`
-	Subtitles    []SubtitleTrack `json:"subtitles"`
-	Markers      []EpisodeMarker `json:"markers,omitempty"`
-	Played       bool            `json:"played"`
-	PositionSec  float64         `json:"positionSec"`
-	DurationSec  float64         `json:"durationSec"`
-	LastModify   int64           `json:"lastModify"`
+	ID                string            `json:"id"`
+	ItemID            string            `json:"itemId"`
+	Season            int               `json:"season"`
+	SeasonTitle       string            `json:"seasonTitle"`
+	Episode           float64           `json:"episode"`
+	EpisodeTitle      string            `json:"episodeTitle"`
+	Overview          string            `json:"overview"`
+	Aired             string            `json:"aired"`
+	Runtime           string            `json:"runtime"`
+	FilePath          string            `json:"filePath"`
+	FileName          string            `json:"fileName"`
+	ExtName           string            `json:"extName"`
+	FileSize          int64             `json:"fileSize"`
+	ThumbPath         string            `json:"thumbPath"`
+	ThumbURL          string            `json:"thumbUrl"`
+	StreamURL         string            `json:"streamUrl"`
+	StreamHeaders     map[string]string `json:"streamHeaders,omitempty"` // 播放或下载远端流时需附带的自定义请求头（如插件源鉴权）
+	VersionLabel      string            `json:"versionLabel"`
+	VideoResolution   string            `json:"videoResolution,omitempty"` // 8K / 4K / 2K / 1080P / 720P / SD
+	VideoWidth        int               `json:"videoWidth,omitempty"`      // 视频宽度（像素）
+	VideoHeight       int               `json:"videoHeight,omitempty"`     // 视频高度（像素）
+	VideoCodec        string            `json:"videoCodec,omitempty"`      // HEVC / H.264 / AV1 / VP9 等
+	VideoRange        string            `json:"videoRange,omitempty"`      // DV / HDR10+ / HDR Vivid / HDR10 / HLG / HDR / SDR
+	Bitrate           int64             `json:"bitrate,omitempty"`         // 码率（bps，优先容器总码率）
+	CanDownload       *bool             `json:"canDownload,omitempty"`     // 服务端条目级下载权限（nil 表示跟随播放源权限）
+	DanmakuPath       string            `json:"danmakuPath"`
+	Subtitles         []SubtitleTrack   `json:"subtitles"`
+	Markers           []EpisodeMarker   `json:"markers,omitempty"`
+	Played            bool              `json:"played"`
+	PositionSec       float64           `json:"positionSec"`
+	DurationSec       float64           `json:"durationSec"`
+	PlaybackUpdatedAt int64             `json:"-"` // 仅供本机判断待传进度是否早于服务器记录。
+	LastModify        int64             `json:"lastModify"`
 }
 
 // PlexPINInfo 表示 Plex 官方网页 PIN 授权会话。
@@ -367,6 +368,13 @@ type WatchHistoryDeletion struct {
 	EpisodeID string `json:"episodeId,omitempty"`
 	HistoryID string `json:"historyId,omitempty"`
 	DeletedAt int64  `json:"deletedAt"`
+}
+
+// PlaybackBookmark 是从媒体服务器读取的单集续播位置、已看状态和更新时间。
+type PlaybackBookmark struct {
+	PositionSec float64 `json:"positionSec"`
+	Played      bool    `json:"played"`
+	UpdatedAt   int64   `json:"updatedAt"`
 }
 
 // DanmakuAPISource 单个在线弹幕 API 源配置（兼容弹弹Play v2 / 自建 danmaku-api）。

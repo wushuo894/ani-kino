@@ -44,6 +44,9 @@ var scanProgressEvent = mygo.NewEvent[model.ScanProgress]("scanProgress")
 // webdavSyncEvent 在后台 WebDAV 自动拉取合并完成后通知前端静默刷新数据。
 var webdavSyncEvent = mygo.NewEvent[model.WebDAVSyncResult]("webdavSync")
 
+// playbackProgressSavedEvent 通知前端补传或远端停止上报已完成。
+var playbackProgressSavedEvent = mygo.NewEvent[string]("playbackProgressSaved")
+
 // windowFullscreenEvent 在原生主窗口进入或退出全屏时通知前端同步移除/恢复无边框圆角。
 var windowFullscreenEvent = mygo.NewEvent[bool]("windowFullscreen")
 
@@ -92,6 +95,16 @@ type App struct {
 	anirss     *anirss.Client
 	bangumi    *bangumi.Client
 	downloader *downloader.Manager
+
+	playbackProgressMu sync.Mutex
+	playbackProgress   *playbackProgress
+	playbackSendMu     sync.Mutex
+	playbackReportCtx  context.Context
+	playbackReportStop context.CancelFunc
+	playbackWorkers    sync.WaitGroup
+	playbackClosing    bool
+	playbackRetryStop  context.CancelFunc
+	playbackRetryDone  chan struct{}
 
 	aiSubMu   sync.RWMutex
 	aiSubProg model.AISubtitleTranslateProgress
@@ -336,6 +349,7 @@ func InitWindowLifecycle(a *App, w *mygo.Window) {
 	a.initMacIsland()
 	a.initPowerManagement()
 	a.startAutoWebDAVSync()
+	a.startPlaybackRetries()
 	if cfg, err := a.GetSettings(); err == nil && cfg.EnableTray {
 		a.syncTray(true)
 	}
@@ -404,6 +418,9 @@ func (a *App) Shutdown() {
 			log.Printf("[AniKino] 停止播放失败：%v", err)
 		}
 	}
+	a.waitForPlaybackProgress()
+	a.stopPlaybackRetries()
+	a.stopPlaybackReports()
 	a.flushPlayerSettingsPatch()
 	a.flushAutoWebDAVSyncOnShutdown()
 	if a.stream != nil {

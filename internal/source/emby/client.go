@@ -477,9 +477,6 @@ func (c *Client) convertContinueItem(src model.MediaSource, token string, it emb
 	}
 
 	updatedAt := parseEmbyTimestamp(it.UserData.LastPlayedDate)
-	if updatedAt == 0 {
-		updatedAt = time.Now().UnixMilli()
-	}
 
 	seasonVal := 0
 	if it.ParentIndexNumber != nil {
@@ -1506,6 +1503,26 @@ func parseEmbyItemAndSourceID(targetItemID string) (itemID, mediaSourceID string
 	return itemID, mediaSourceID
 }
 
+// GetPlaybackBookmark 单独读取正在上报的单集用户数据，避免重新加载整部剧的详情。
+func (c *Client) GetPlaybackBookmark(ctx context.Context, src model.MediaSource, episodeID string) (model.PlaybackBookmark, error) {
+	if err := c.ensureReady(ctx, &src); err != nil {
+		return model.PlaybackBookmark{}, err
+	}
+	itemID, _ := parseEmbyItemAndSourceID(episodeID)
+	var item embyItem
+	path := fmt.Sprintf("/Users/%s/Items/%s?Fields=UserData", url.PathEscape(src.UserID), url.PathEscape(itemID))
+	if err := c.getJSON(ctx, BuildHTTPClient(src), src, path, &item); err != nil {
+		return model.PlaybackBookmark{}, err
+	}
+	if item.ID == "" {
+		return model.PlaybackBookmark{}, errors.New("Emby/Jellyfin 未返回单集用户数据")
+	}
+	return model.PlaybackBookmark{
+		PositionSec: float64(item.UserData.PlaybackPositionTicks) / 10_000_000,
+		Played:      item.UserData.Played, UpdatedAt: parseEmbyTimestamp(item.UserData.LastPlayedDate),
+	}, nil
+}
+
 // ReportPlaybackStart 开播时向 Emby / Jellyfin 注册活动播放会话，使服务端实时显示正在播放并关联后续进度与历史。
 func (c *Client) ReportPlaybackStart(ctx context.Context, src model.MediaSource, targetItemID, playSessionID string, posSec float64) error {
 	if err := c.ensureReady(ctx, &src); err != nil {
@@ -1534,6 +1551,15 @@ func (c *Client) ReportPlaybackStart(ctx context.Context, src model.MediaSource,
 
 // ReportPlaybackProgress 播放过程中定期向 Emby / Jellyfin 上报当前播放进度，避免闪退丢失进度。
 func (c *Client) ReportPlaybackProgress(ctx context.Context, src model.MediaSource, targetItemID, playSessionID string, posSec float64, paused bool) error {
+	event := "timeupdate"
+	if paused {
+		event = "pause"
+	}
+	return c.ReportPlaybackState(ctx, src, targetItemID, playSessionID, posSec, paused, event)
+}
+
+// ReportPlaybackState 上报暂停、恢复或播放位置变化。
+func (c *Client) ReportPlaybackState(ctx context.Context, src model.MediaSource, targetItemID, playSessionID string, posSec float64, paused bool, eventName string) error {
 	if err := c.ensureReady(ctx, &src); err != nil {
 		return err
 	}
@@ -1545,10 +1571,6 @@ func (c *Client) ReportPlaybackProgress(ctx context.Context, src model.MediaSour
 	ticks := int64(posSec * 10_000_000)
 	if ticks < 0 {
 		ticks = 0
-	}
-	eventName := "timeupdate"
-	if paused {
-		eventName = "pause"
 	}
 	return c.postJSON(ctx, httpClient, src, "/Sessions/Playing/Progress", map[string]any{
 		"ItemId":        realID,
@@ -1565,6 +1587,11 @@ func (c *Client) ReportPlaybackProgress(ctx context.Context, src model.MediaSour
 
 // ReportPlaybackStopped 播放结束时向 Emby / Jellyfin 上报最终进度与会话停止，并在播完时标记已看。
 func (c *Client) ReportPlaybackStopped(ctx context.Context, src model.MediaSource, targetItemID, playSessionID string, posSec, durSec float64, completed bool) error {
+	return c.ReportPlaybackEnd(ctx, src, targetItemID, playSessionID, posSec, completed, false)
+}
+
+// ReportPlaybackEnd 结束远端会话并保留停止原因，允许分别诊断停止与标记已看失败。
+func (c *Client) ReportPlaybackEnd(ctx context.Context, src model.MediaSource, targetItemID, playSessionID string, posSec float64, completed, failed bool) error {
 	if err := c.ensureReady(ctx, &src); err != nil {
 		return err
 	}
@@ -1583,12 +1610,10 @@ func (c *Client) ReportPlaybackStopped(ctx context.Context, src model.MediaSourc
 		"PlaySessionId": playSessionID,
 		"PlayMethod":    "DirectPlay",
 		"PositionTicks": ticks,
-		"Failed":        false,
+		"Failed":        failed,
 	})
 	if completed {
-		if err := c.SetPlayed(ctx, src, realID, true); err != nil {
-			return err
-		}
+		return errors.Join(stopErr, c.SetPlayed(ctx, src, realID, true))
 	}
 	return stopErr
 }
@@ -1952,23 +1977,24 @@ func (c *Client) expandEpisodeVersions(src model.MediaSource, itemID string, ep 
 	if len(ep.MediaSources) == 0 {
 		streamURL := fmt.Sprintf("%s/Videos/%s/stream?static=true&api_key=%s", src.URL, url.PathEscape(ep.ID), token)
 		return []model.EpisodeItem{{
-			ID:           ep.ID,
-			ItemID:       itemID,
-			Season:       season,
-			SeasonTitle:  seasonTitle,
-			Episode:      epNum,
-			EpisodeTitle: ep.Name,
-			Overview:     ep.Overview,
-			Aired:        aired,
-			Runtime:      runtimeStr,
-			FilePath:     ep.Path,
-			FileName:     ep.Name,
-			ThumbURL:     thumbURL,
-			StreamURL:    streamURL,
-			Subtitles:    []model.SubtitleTrack{},
-			Played:       ep.UserData.Played,
-			PositionSec:  posSec,
-			DurationSec:  durSec,
+			ID:                ep.ID,
+			ItemID:            itemID,
+			Season:            season,
+			SeasonTitle:       seasonTitle,
+			Episode:           epNum,
+			EpisodeTitle:      ep.Name,
+			Overview:          ep.Overview,
+			Aired:             aired,
+			Runtime:           runtimeStr,
+			FilePath:          ep.Path,
+			FileName:          ep.Name,
+			ThumbURL:          thumbURL,
+			StreamURL:         streamURL,
+			Subtitles:         []model.SubtitleTrack{},
+			Played:            ep.UserData.Played,
+			PositionSec:       posSec,
+			DurationSec:       durSec,
+			PlaybackUpdatedAt: parseEmbyTimestamp(ep.UserData.LastPlayedDate),
 		}}
 	}
 
@@ -2007,33 +2033,34 @@ func (c *Client) expandEpisodeVersions(src model.MediaSource, itemID string, ep 
 		videoRes, videoW, videoH, videoCodec, videoRange, bitrate := detectEmbyVideoSpecs(ms.Name, ms.Path, ms.Bitrate, ms.MediaStreams)
 
 		out = append(out, model.EpisodeItem{
-			ID:              epID,
-			ItemID:          itemID,
-			Season:          season,
-			SeasonTitle:     seasonTitle,
-			Episode:         epNum,
-			EpisodeTitle:    ep.Name,
-			Overview:        ep.Overview,
-			Aired:           aired,
-			Runtime:         runtimeStr,
-			FilePath:        ms.Path,
-			FileName:        ms.Name,
-			ExtName:         strings.ToUpper(ms.Container),
-			FileSize:        ms.Size,
-			ThumbURL:        thumbURL,
-			StreamURL:       streamURL,
-			VersionLabel:    ms.Name,
-			VideoResolution: videoRes,
-			VideoWidth:      videoW,
-			VideoHeight:     videoH,
-			VideoCodec:      videoCodec,
-			VideoRange:      videoRange,
-			Bitrate:         bitrate,
-			CanDownload:     ep.CanDownload,
-			Subtitles:       subs,
-			Played:          ep.UserData.Played,
-			PositionSec:     posSec,
-			DurationSec:     durSec,
+			ID:                epID,
+			ItemID:            itemID,
+			Season:            season,
+			SeasonTitle:       seasonTitle,
+			Episode:           epNum,
+			EpisodeTitle:      ep.Name,
+			Overview:          ep.Overview,
+			Aired:             aired,
+			Runtime:           runtimeStr,
+			FilePath:          ms.Path,
+			FileName:          ms.Name,
+			ExtName:           strings.ToUpper(ms.Container),
+			FileSize:          ms.Size,
+			ThumbURL:          thumbURL,
+			StreamURL:         streamURL,
+			VersionLabel:      ms.Name,
+			VideoResolution:   videoRes,
+			VideoWidth:        videoW,
+			VideoHeight:       videoH,
+			VideoCodec:        videoCodec,
+			VideoRange:        videoRange,
+			Bitrate:           bitrate,
+			CanDownload:       ep.CanDownload,
+			Subtitles:         subs,
+			Played:            ep.UserData.Played,
+			PositionSec:       posSec,
+			DurationSec:       durSec,
+			PlaybackUpdatedAt: parseEmbyTimestamp(ep.UserData.LastPlayedDate),
 		})
 	}
 	return out

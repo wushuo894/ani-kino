@@ -186,6 +186,7 @@ func (s *Store) migrate() error {
 		`CREATE INDEX IF NOT EXISTS idx_watch_history_item_ep ON watch_history(item_id, episode_id);`,
 		`CREATE INDEX IF NOT EXISTS idx_watch_history_updated ON watch_history(updated_at DESC);`,
 		createWatchHistoryDeletionsSQL,
+		createPlaybackOutboxSQL,
 		`CREATE TABLE IF NOT EXISTS favorites (
 			id TEXT PRIMARY KEY,
 			source_id TEXT NOT NULL,
@@ -1600,6 +1601,9 @@ func (s *Store) ClearWatchHistoryBySource(sourceID string) error {
 			return err
 		}
 		if err := s.q.WithTx(tx).ClearWatchHistoryAll(ctx); err != nil {
+			return err
+		}
+		if err := clearPendingPlayback(ctx, tx, "", "", "", time.Now().UnixMilli()); err != nil {
 			return err
 		}
 	} else if err := applyWatchHistoryDeletion(ctx, tx, model.WatchHistoryDeletion{

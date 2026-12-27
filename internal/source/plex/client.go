@@ -885,7 +885,27 @@ func (c *Client) ClearWatchRecord(ctx context.Context, src model.MediaSource, ra
 	return errors.Join(progressErr, c.SetPlayed(ctx, src, realKey, false))
 }
 
-// ReportPlaying 播放过程中只更新进度，不发送停止状态。
+// GetPlaybackBookmark 读单个 Plex 条目的用户进度，用于判断延迟重传是否仍然安全。
+func (c *Client) GetPlaybackBookmark(ctx context.Context, src model.MediaSource, episodeID string) (model.PlaybackBookmark, error) {
+	key, _, _ := strings.Cut(episodeID, "::")
+	var resp struct {
+		MediaContainer struct {
+			Metadata []plexMetadata `json:"Metadata"`
+		} `json:"MediaContainer"`
+	}
+	if err := c.getJSON(ctx, BuildHTTPClient(src), src, "/library/metadata/"+url.PathEscape(key), &resp); err != nil {
+		return model.PlaybackBookmark{}, err
+	}
+	if len(resp.MediaContainer.Metadata) == 0 {
+		return model.PlaybackBookmark{}, errors.New("Plex 未返回单集用户数据")
+	}
+	item := resp.MediaContainer.Metadata[0]
+	return model.PlaybackBookmark{
+		PositionSec: float64(item.ViewOffset) / 1000,
+		Played:      item.ViewCount > 0, UpdatedAt: max(item.LastViewedAt, item.ViewedAt) * 1000,
+	}, nil
+}
+
 // ReportTimeline 向 Plex 服务端上报实时播放时间线（/:/timeline），用于在仪表盘显示/更新/结束「正在播放」会话并同步续播进度。
 func (c *Client) ReportTimeline(ctx context.Context, src model.MediaSource, ratingKey, playSessionID string, posSec, durSec float64, state string) error {
 	realKey := strings.SplitN(strings.TrimSpace(ratingKey), "::", 2)[0]
@@ -939,6 +959,11 @@ func (c *Client) ReportTimeline(ctx context.Context, src model.MediaSource, rati
 
 func (c *Client) ReportPlaying(ctx context.Context, src model.MediaSource, key string, pos float64) error {
 	return c.reportPosition(ctx, src, key, pos, "playing")
+}
+
+// ReportPositionState 在时间线接口不可用时向进度接口发送同一播放状态。
+func (c *Client) ReportPositionState(ctx context.Context, src model.MediaSource, key string, pos float64, state string) error {
+	return c.reportPosition(ctx, src, key, pos, state)
 }
 
 // ReportProgress 结束播放时同时尝试保存进度和已看状态，并返回各自的错误。
@@ -1239,30 +1264,31 @@ func (c *Client) expandMediaVersions(src model.MediaSource, itemID string, m ple
 		videoRes, videoW, videoH, videoCodec, videoRange, bitrate := detectPlexVideoSpecs(media, part)
 
 		out = append(out, model.EpisodeItem{
-			ID:              epID,
-			ItemID:          itemID,
-			Season:          season,
-			SeasonTitle:     seasonTitle,
-			Episode:         epNum,
-			EpisodeTitle:    m.Title,
-			Overview:        m.Summary,
-			FileName:        filepath.Base(part.File),
-			ExtName:         strings.TrimPrefix(strings.ToUpper(part.Container), "."),
-			FileSize:        part.Size,
-			ThumbURL:        thumbURL,
-			StreamURL:       streamURL,
-			VersionLabel:    verLabel,
-			VideoResolution: videoRes,
-			VideoWidth:      videoW,
-			VideoHeight:     videoH,
-			VideoCodec:      videoCodec,
-			VideoRange:      videoRange,
-			Bitrate:         bitrate,
-			Subtitles:       subs,
-			Markers:         markers,
-			Played:          played,
-			PositionSec:     posSec,
-			DurationSec:     durSec,
+			ID:                epID,
+			ItemID:            itemID,
+			Season:            season,
+			SeasonTitle:       seasonTitle,
+			Episode:           epNum,
+			EpisodeTitle:      m.Title,
+			Overview:          m.Summary,
+			FileName:          filepath.Base(part.File),
+			ExtName:           strings.TrimPrefix(strings.ToUpper(part.Container), "."),
+			FileSize:          part.Size,
+			ThumbURL:          thumbURL,
+			StreamURL:         streamURL,
+			VersionLabel:      verLabel,
+			VideoResolution:   videoRes,
+			VideoWidth:        videoW,
+			VideoHeight:       videoH,
+			VideoCodec:        videoCodec,
+			VideoRange:        videoRange,
+			Bitrate:           bitrate,
+			Subtitles:         subs,
+			Markers:           markers,
+			Played:            played,
+			PositionSec:       posSec,
+			DurationSec:       durSec,
+			PlaybackUpdatedAt: max(m.LastViewedAt, m.ViewedAt) * 1000,
 		})
 	}
 	return out

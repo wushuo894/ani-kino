@@ -1795,6 +1795,8 @@ export const events = {
   scanProgress: event<ScanProgress>("scanProgress"),
   /** webdavSyncEvent 在后台 WebDAV 自动拉取合并完成后通知前端静默刷新数据。 */
   webdavSync: event<WebDAVSyncResult>("webdavSync"),
+  /** playbackProgressSavedEvent 通知前端补传或远端停止上报已完成。 */
+  playbackProgressSaved: event<string>("playbackProgressSaved"),
   /** windowFullscreenEvent 在原生主窗口进入或退出全屏时通知前端同步移除/恢复无边框圆角。 */
   windowFullscreen: event<boolean>("windowFullscreen"),
   /** downloadProgressEvent 向前端实时推送媒体下载任务队列的进度、速率与状态变更。 */

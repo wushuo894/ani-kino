@@ -151,3 +151,48 @@ func TestReuseActiveInstanceOnSwitch(t *testing.T) {
 		t.Fatalf("复用后世代或元数据未更新：gen=%d ep=%q", m.activeLoadGen, m.currentEpisodeID)
 	}
 }
+
+// TestPlaybackSampleOnTimeoutAndSeek 验证无事件时仍采样，跳转结束后保留向后跳到零的位置。
+func TestPlaybackSampleOnTimeoutAndSeek(t *testing.T) {
+	properties := map[string][]byte{
+		"time-pos": []byte("18\x00"),
+		"duration": []byte("120\x00"),
+		"pause":    []byte("no\x00"),
+	}
+	var samples []PlaybackSample
+	events := []int{mpvEventFileLoaded, mpvEventPlaybackRestart, mpvEventNone, mpvEventSeek, mpvEventPlaybackRestart, mpvEventShutdown}
+	index := 0
+	api := &libmpvAPI{
+		waitEvent: func(uintptr, float64) *mpvEvent {
+			event := events[index]
+			index++
+			if event == mpvEventPlaybackRestart && index == 5 {
+				properties["time-pos"] = []byte("0\x00")
+				properties["pause"] = []byte("yes\x00")
+			}
+			return &mpvEvent{EventID: int32(event)}
+		},
+		getPropertyString: func(_ uintptr, name string) *byte {
+			if value := properties[name]; len(value) != 0 {
+				return &value[0]
+			}
+			return nil
+		},
+		free:             func(*byte) {},
+		terminateDestroy: func(uintptr) {},
+	}
+	m := &Manager{activeCtx: 1, activeLoadGen: 1}
+	req := PlayRequest{
+		OnPlaybackSample: func(sample PlaybackSample) { samples = append(samples, sample) },
+		OnFinished: func(pos, _ float64, _, _ bool) {
+			if pos != 0 {
+				t.Errorf("停止位置应使用回退后的零秒，实际 %v", pos)
+			}
+		},
+	}
+	m.runEventLoop(api, 1, nil, false, make(chan struct{}), req)
+	if len(samples) != 2 || samples[0].PositionSec != 18 || samples[0].Seeked ||
+		samples[1].PositionSec != 0 || !samples[1].Seeked || !samples[1].Paused {
+		t.Fatalf("采样结果错误：%+v", samples)
+	}
+}

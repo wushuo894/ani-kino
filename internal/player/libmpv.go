@@ -31,6 +31,7 @@ const (
 	mpvEventEndFile         = 7
 	mpvEventFileLoaded      = 8
 	mpvEventVideoReconfig   = 17
+	mpvEventSeek            = 20
 	mpvEventPlaybackRestart = 21
 
 	mpvEndFileReasonError = 4
@@ -93,8 +94,17 @@ type PlayRequest struct {
 	WindowHandle     uintptr // 主窗口原生句柄（macOS NSWindow* / Windows HWND）
 	WillAutoPlayNext bool    // 自然播完后是否即将自动衔接下一集（避免过渡期间轮询误关播放页）
 	OnProgress       func(posSec, durSec float64)
+	OnPlaybackSample func(PlaybackSample)
 	OnFinished       func(posSec, durSec float64, naturalEnd, streamFailed bool)
 	OnStreamFailure  func(posSec float64)
+}
+
+// PlaybackSample 是当前片源的进度及播放状态，Seeked 表示本次跳转已经完成。
+type PlaybackSample struct {
+	PositionSec float64
+	DurationSec float64
+	Paused      bool
+	Seeked      bool
 }
 
 // Manager 封装同进程 libmpv 动态库加载、单窗口原生视频层嵌入与实时播放控制。
@@ -1214,6 +1224,9 @@ func (m *Manager) runEventLoop(api *libmpvAPI, ctx uintptr, surface *embeddedSur
 
 	subsMounted := false
 	recheckedAfterRestart := false
+	seeking := false
+	replacedFile := false
+	var lastSampleAt time.Time
 	var idleDeadline time.Time
 
 	syncActiveGen := func() bool {
@@ -1226,9 +1239,13 @@ func (m *Manager) runEventLoop(api *libmpvAPI, ctx uintptr, surface *embeddedSur
 			curReq = latestReq
 			subsMounted = false
 			recheckedAfterRestart = false
+			replacedFile = true
 			lastPos = 0
 			lastDur = 0
+			lastSampleAt = time.Time{}
+			seeking = false
 			naturalEnd = false
+			streamFailed = false
 			idleDeadline = time.Time{}
 			return true
 		}
@@ -1237,15 +1254,44 @@ func (m *Manager) runEventLoop(api *libmpvAPI, ctx uintptr, surface *embeddedSur
 
 	for {
 		waitSec := 1.0
-		if !idleDeadline.IsZero() {
+		if !idleDeadline.IsZero() || curReq.OnPlaybackSample != nil {
 			waitSec = 0.25
 		}
 		ev := api.waitEvent(ctx, waitSec)
 		// 检查是否已有新一集通过 tryReuseActiveInstance 接管当前实例
 		syncActiveGen()
+		if replacedFile && ev != nil && ev.EventID == mpvEventEndFile && ev.Data != nil &&
+			(*mpvEndFileData)(ev.Data).Reason == 2 {
+			// 热切时旧片源的 STOP 可能在切换世代后的下一轮才送达。
+			replacedFile = false
+			continue
+		}
 		if !idleDeadline.IsZero() && time.Now().After(idleDeadline) {
 			// 自动连播复用等待超时（例如下一集起播失败或被取消），正常销毁退出
 			return
+		}
+		if ev != nil && ev.EventID == mpvEventSeek && recheckedAfterRestart {
+			seeking = true
+		}
+		seeked := seeking && (ev != nil && ev.EventID == mpvEventPlaybackRestart ||
+			(ev == nil || ev.EventID == mpvEventNone) && readStringProp(api, ctx, "seeking") == "no")
+		if seeked {
+			seeking = false
+		}
+		// 无事件超时也采样，普通播放时每 250ms 至多读取一次。
+		if curReq.OnPlaybackSample != nil && idleDeadline.IsZero() && recheckedAfterRestart && !seeking &&
+			(seeked || time.Since(lastSampleAt) >= 250*time.Millisecond) {
+			lastSampleAt = time.Now()
+			if pos, err := strconv.ParseFloat(readStringProp(api, ctx, "time-pos"), 64); err == nil && pos >= 0 {
+				lastPos = pos
+				if dur := readFloatProp(api, ctx, "duration"); dur > 0 {
+					lastDur = dur
+				}
+				curReq.OnPlaybackSample(PlaybackSample{
+					PositionSec: lastPos, DurationSec: lastDur,
+					Paused: readStringProp(api, ctx, "pause") == "yes", Seeked: seeked,
+				})
+			}
 		}
 		if ev == nil || ev.EventID == mpvEventNone {
 			continue
@@ -1264,7 +1310,7 @@ func (m *Manager) runEventLoop(api *libmpvAPI, ctx uintptr, surface *embeddedSur
 			}
 			continue
 		}
-		if idleDeadline.IsZero() {
+		if idleDeadline.IsZero() && curReq.OnPlaybackSample == nil {
 			if pos := readFloatProp(api, ctx, "time-pos"); pos > 0 {
 				lastPos = pos
 			}
@@ -1276,6 +1322,7 @@ func (m *Manager) runEventLoop(api *libmpvAPI, ctx uintptr, surface *embeddedSur
 			}
 		}
 		if ev.EventID == mpvEventFileLoaded && !subsMounted {
+			replacedFile = false
 			subsMounted = true
 			// 外挂字幕改为后台异步挂载，并按首选语言优先级排序，避免远端多条字幕并发下载抢占视频首帧带宽
 			subsCopy := append([]model.SubtitleTrack(nil), curReq.Subtitles...)

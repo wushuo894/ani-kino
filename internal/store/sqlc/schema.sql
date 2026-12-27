@@ -89,6 +89,17 @@ CREATE TABLE watch_history_deletions (
 	PRIMARY KEY (source_id, item_id, episode_id, history_id)
 );
 
+CREATE TABLE playback_outbox (
+	source_id TEXT NOT NULL REFERENCES media_sources(id) ON DELETE CASCADE,
+	episode_key TEXT NOT NULL,
+	item_id TEXT NOT NULL,
+	revision TEXT NOT NULL,
+	saved_at INTEGER NOT NULL,
+	payload TEXT NOT NULL,
+	pending INTEGER NOT NULL DEFAULT 1,
+	PRIMARY KEY (source_id, episode_key)
+);
+
 CREATE TABLE favorites (
 	id TEXT PRIMARY KEY,
 	source_id TEXT NOT NULL,

@@ -833,6 +833,13 @@ func (a *App) invalidatePlayDetailCache(sourceID, itemID string) {
 // 详情页主动加载始终拉取最新数据并刷新短时缓存，同时通过 singleflight 合并同作品并发请求。
 func (a *App) GetPlayDetail(sourceID, itemID string) (model.PlayDetail, error) {
 	detail, err := a.getPlayDetailCached(sourceID, itemID, false)
+	if err != nil {
+		if offline, ok := a.downloadedPlayDetail(sourceID, itemID, ""); ok {
+			return a.resumeDetail(offline, sourceID, true), nil
+		}
+		return detail, err
+	}
+	detail = a.resumeDetail(detail, sourceID, false)
 	if err == nil && sourceID != "" && detail.LastEpisodeID != "" {
 		a.prefetchResolveStreamAsync(sourceID, itemID, detail.LastEpisodeID)
 	}
@@ -933,8 +940,8 @@ func (a *App) fetchPlayDetail(sourceID, itemID string) (model.PlayDetail, error)
 					a.applyLocalFavorites(tmp)
 					res.Item.Favorite = tmp[0].Favorite
 				}
-				// 无服务端观看记录的源合并本地进度；有服务端观看记录的源直接以服务端为准
-				if !a.hasRemoteHistory(src.Type) {
+				// 无远端进度写入的源用本机进度续播，包括只有历史读取能力的插件。
+				if a.playbackReporter(*src) == nil {
 					if hist, err := a.store.GetWatchHistory(src.ID, itemID); err == nil && hist != nil && hist.EpisodeID != "" {
 						for i := range res.Episodes {
 							if res.Episodes[i].ID == hist.EpisodeID {
@@ -1152,17 +1159,23 @@ func (a *App) ListContinueWatching(sourceID string, limit int) ([]model.Continue
 		if len(list) > limit {
 			list = list[:limit]
 		}
-		return list, nil
+		return a.withPendingPlayback(list, sourceID, limit, true), nil
 	}
 
 	src, err := a.store.GetSource(sourceID)
-	if err != nil || !a.isSourceVisible(*src) {
+	if err != nil || src == nil || !a.isSourceVisible(*src) {
 		return list, nil
 	}
 	if hp, ok := a.registry.AsHistory(src.Type); ok {
 		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 		defer cancel()
-		return hp.ListContinueWatching(ctx, *src, limit)
+		remote, remoteErr := hp.ListContinueWatching(ctx, *src, limit)
+		local, _ := a.store.ListContinueWatchingForSource(sourceID, limit)
+		list := a.withPendingPlayback(mergePlaybackLists(remote, local, limit), sourceID, limit, true)
+		if len(list) > 0 {
+			remoteErr = nil
+		}
+		return list, remoteErr
 	}
 	localList, err := a.store.ListContinueWatchingForSource(sourceID, limit)
 	if err != nil {
@@ -1172,7 +1185,7 @@ func (a *App) ListContinueWatching(sourceID string, limit int) ([]model.Continue
 		a.hydrateHistoryItemMedia(&localList[i].Item)
 		list = append(list, localList[i])
 	}
-	return list, nil
+	return a.withPendingPlayback(list, sourceID, limit, true), nil
 }
 
 // ListWatchHistory 返回统一观看记录（Emby/Jellyfin/Plex 纯走服务端历史，本地/ANI-RSS 走本地存储，全部视角按时间聚合）。
@@ -1189,7 +1202,13 @@ func (a *App) ListWatchHistory(sourceID string, limit int) ([]model.ContinueWatc
 			if hp, ok := a.registry.AsHistory(src.Type); ok {
 				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 				defer cancel()
-				return hp.ListWatchHistory(ctx, *src, limit)
+				remote, remoteErr := hp.ListWatchHistory(ctx, *src, limit)
+				local, _ := a.store.ListWatchHistory(sourceID, limit)
+				list := a.withPendingPlayback(mergePlaybackLists(remote, local, limit), sourceID, limit, false)
+				if len(list) > 0 {
+					remoteErr = nil
+				}
+				return list, remoteErr
 			}
 		}
 		list, err := a.store.ListWatchHistory(sourceID, limit)
@@ -1199,7 +1218,7 @@ func (a *App) ListWatchHistory(sourceID string, limit int) ([]model.ContinueWatc
 		for i := range list {
 			a.hydrateHistoryItemMedia(&list[i].Item)
 		}
-		return list, nil
+		return a.withPendingPlayback(list, sourceID, limit, false), nil
 	}
 
 	// 全部播放源视角：聚合本地源 + 各 Emby / Jellyfin / Plex 服务端观看记录（跳过隐藏源）
@@ -1259,11 +1278,14 @@ func (a *App) ListWatchHistory(sourceID string, limit int) ([]model.ContinueWatc
 	if len(out) > limit {
 		out = out[:limit]
 	}
-	return out, nil
+	return a.withPendingPlayback(out, sourceID, limit, false), nil
 }
 
 // DeleteWatchHistory 删除单条观看记录（远端源同步清除服务端记录与续播进度，本地源删除本地记录）。
 func (a *App) DeleteWatchHistory(historyID string) error {
+	if revision, ok := strings.CutPrefix(historyID, "pending:"); ok {
+		return a.store.DeletePendingPlaybackRevision(context.Background(), revision)
+	}
 	if strings.HasPrefix(historyID, "remote:") {
 		parts := strings.SplitN(historyID, ":", 3)
 		if len(parts) == 3 {
@@ -1274,7 +1296,12 @@ func (a *App) DeleteWatchHistory(historyID string) error {
 			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 			defer cancel()
 			if hp, ok := a.registry.AsHistory(src.Type); ok {
-				return hp.ClearWatchHistory(ctx, *src, parts[2])
+				a.playbackSendMu.Lock()
+				defer a.playbackSendMu.Unlock()
+				if err := hp.ClearWatchHistory(ctx, *src, parts[2]); err != nil {
+					return err
+				}
+				return a.store.DeletePlaybackCheckpoint(context.Background(), src.ID, playbackEpisodeKey(src.Type, parts[2]))
 			}
 		}
 	}

@@ -317,6 +317,42 @@ func (a *SourceAdapter) SetPlayed(ctx context.Context, src model.MediaSource, it
 }
 
 func (a *SourceAdapter) ReportProgress(ctx context.Context, src model.MediaSource, epID string, posSec, durSec float64, completed bool) error {
+	return a.ReportPlaybackState(ctx, src, epID, posSec, durSec, completed, "playing")
+}
+
+// CanReportPlaybackProgress 区分播放进度写入与仅能手动标记已看的插件。
+func (a *SourceAdapter) CanReportPlaybackProgress() bool {
+	rt, err := a.ensureRuntime()
+	return err == nil && (rt.HasFunction("reportProgress") || rt.HasFunction("reportStopped"))
+}
+
+// CanReportPlaybackState 区分仅在结束时写进度和支持播放中周期写入的插件。
+func (a *SourceAdapter) CanReportPlaybackState() bool {
+	rt, err := a.ensureRuntime()
+	return err == nil && rt.HasFunction("reportProgress")
+}
+
+// ReadPlaybackBookmark 读取插件明确提供的单集服务器进度，列表排序时间不能作为重传依据。
+func (a *SourceAdapter) ReadPlaybackBookmark(ctx context.Context, src model.MediaSource, itemID, episodeID string) (model.PlaybackBookmark, error) {
+	rt, err := a.ensureRuntime()
+	if err != nil {
+		return model.PlaybackBookmark{}, err
+	}
+	if !rt.HasFunction("getPlaybackBookmark") {
+		return model.PlaybackBookmark{}, errors.New("播放源未提供单集服务端进度")
+	}
+	var bookmark *model.PlaybackBookmark
+	if err := rt.Call(ctx, "getPlaybackBookmark", &bookmark, src, itemID, episodeID); err != nil {
+		return model.PlaybackBookmark{}, err
+	}
+	if bookmark == nil {
+		return model.PlaybackBookmark{}, errors.New("播放源未返回可比对的单集进度")
+	}
+	return *bookmark, nil
+}
+
+// ReportPlaybackState 为插件提供 playing 或 paused，旧插件可以继续忽略末尾的状态参数。
+func (a *SourceAdapter) ReportPlaybackState(ctx context.Context, src model.MediaSource, epID string, posSec, durSec float64, completed bool, state string) error {
 	rt, err := a.ensureRuntime()
 	if err != nil {
 		return err
@@ -324,7 +360,7 @@ func (a *SourceAdapter) ReportProgress(ctx context.Context, src model.MediaSourc
 	if !rt.HasFunction("reportProgress") {
 		return nil
 	}
-	return rt.Call(ctx, "reportProgress", nil, src, epID, posSec, durSec, completed)
+	return rt.Call(ctx, "reportProgress", nil, src, epID, posSec, durSec, completed, state)
 }
 
 func (a *SourceAdapter) ReportStopped(ctx context.Context, src model.MediaSource, epID string, posSec, durSec float64, completed bool) error {

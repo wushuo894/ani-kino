@@ -324,16 +324,22 @@ func (a *App) playEpisodeWithRecovery(seq uint64, sourceID, itemID, episodeID, p
 		}
 	}()
 	detail, err := a.getPlayDetailCached(sourceID, itemID, true)
+	offlineDetail := false
 	if err != nil {
-		return err
+		var ok bool
+		detail, ok = a.downloadedPlayDetail(sourceID, itemID, episodeID)
+		if !ok {
+			return err
+		}
+		offlineDetail = true
 	}
 	// 若拉取详情期间用户又切到了更新的一集，直接放弃本次过时请求
 	if !a.player.IsCurrent(seq) {
 		return context.Canceled
 	}
 	stage = "episode"
-	if episodeID == "" && detail.LastEpisodeID != "" {
-		episodeID = detail.LastEpisodeID
+	if episodeID == "" {
+		episodeID = a.resumeDetail(clonePlayDetail(detail), sourceID, offlineDetail).LastEpisodeID
 	}
 	var ep *model.EpisodeItem
 	for i := range detail.Episodes {
@@ -358,21 +364,28 @@ func (a *App) playEpisodeWithRecovery(seq uint64, sourceID, itemID, episodeID, p
 		presetID = "original"
 	}
 
-	var startSec float64
-	if overrideStartSec >= 0 {
-		startSec = overrideStartSec
-	} else if hist, _ := a.store.GetWatchHistory(item.SourceID, item.ID); hist != nil && hist.EpisodeID == ep.ID && !hist.Completed {
-		startSec = hist.PositionSec
-	} else if !ep.Played && ep.PositionSec > 5 {
-		startSec = ep.PositionSec
-	}
-
-	subs := collectPlayableSubtitles(item.SourceType, detail.Episodes, *ep)
-
 	var playSrc model.MediaSource
 	if loadedSrc, srcErr := a.store.GetSource(item.SourceID); srcErr == nil && loadedSrc != nil {
 		playSrc = *loadedSrc
 	}
+	reporter := a.playbackReporter(playSrc)
+	var startSec float64
+	switch {
+	case overrideStartSec >= 0:
+		startSec = overrideStartSec
+	case reporter != nil:
+		startSec = a.remotePlaybackStart(playSrc, *ep, offlineDetail)
+	default:
+		if hist, _ := a.store.GetWatchHistory(item.SourceID, item.ID); hist != nil && hist.EpisodeID == ep.ID {
+			if !hist.Completed {
+				startSec = hist.PositionSec
+			}
+		} else if !ep.Played && ep.PositionSec > 5 {
+			startSec = ep.PositionSec
+		}
+	}
+	subs := collectPlayableSubtitles(item.SourceType, detail.Episodes, *ep)
+
 	stage = "resolve_target"
 	target := ep.FilePath
 	var mpvHTTPProxy string
@@ -481,58 +494,15 @@ func (a *App) playEpisodeWithRecovery(seq uint64, sourceID, itemID, episodeID, p
 		return context.Canceled
 	}
 
-	// 定期节流保存观看进度（本地源每 10 秒落盘，远端源每 15 秒异步上报），防止闪退或强退丢失进度
-	// 结束上报排在开播与最后一次周期上报之后，避免远端进度倒退或会话未建立导致服务端忽略。
-	playSessionID := fmt.Sprintf("anikino-%d-%d", seq, time.Now().UnixNano())
-	var reports sync.WaitGroup
-	var progressMu sync.Mutex
-	var lastSavedAt time.Time
-	var lastSavedPos float64
-	onProgress := func(posSec, durSec float64) {
-		a.syncNowPlayingState(false)
-		if posSec < 5 {
-			return
+	progress := a.newPlaybackProgress(playSrc, reporter, makeHistorySnapshot(startSec, ep.DurationSec, false))
+	if offlineDetail {
+		pending, _ := a.store.GetPlaybackCheckpoint(context.Background(), sourceID, progress.key)
+		if pending != nil && pending.Account == playbackAccount(playSrc) {
+			progress.base = pending.Base
 		}
-		interval := 10 * time.Second
-		if isRemoteHistorySource(item.SourceType) {
-			interval = 15 * time.Second
-		}
-		progressMu.Lock()
-		if !lastSavedAt.IsZero() && (time.Since(lastSavedAt) < interval || math.Abs(posSec-lastSavedPos) < 5) {
-			progressMu.Unlock()
-			return
-		}
-		lastSavedAt = time.Now()
-		lastSavedPos = posSec
-		progressMu.Unlock()
-
-		if a.hasRemoteHistory(item.SourceType) && playSrc.ID != "" {
-			srcCopy := playSrc
-			epID := ep.ID
-			reports.Add(1)
-			go func(p float64) {
-				defer reports.Done()
-				ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-				defer cancel()
-				if srcCopy.Type == model.SourceEmby || srcCopy.Type == model.SourceJellyfin {
-					if err := a.emby.ReportPlaybackProgress(ctx, srcCopy, epID, playSessionID, p, false); err != nil {
-						log.Printf("[AniKino] Emby/Jellyfin 周期进度上报失败：%v", err)
-					}
-				} else if srcCopy.Type == model.SourcePlex {
-					if err := a.plex.ReportTimeline(ctx, srcCopy, epID, playSessionID, p, durSec, "playing"); err != nil {
-						log.Printf("[AniKino] Plex 周期时间线上报失败：%v", err)
-						if fbErr := a.plex.ReportPlaying(ctx, srcCopy, epID, p); fbErr != nil {
-							log.Printf("[AniKino] Plex 周期进度兜底上报失败：%v", fbErr)
-						}
-					}
-				} else if rp, ok := a.registry.AsReporter(srcCopy.Type); ok {
-					if err := rp.ReportProgress(ctx, srcCopy, epID, p, durSec, false); err != nil {
-						log.Printf("[AniKino] %s 周期进度上报失败：%v", srcCopy.Type, err)
-					}
-				}
-			}(posSec)
-		} else {
-			_ = a.store.UpsertWatchHistory(makeHistorySnapshot(posSec, durSec, false))
+	} else if isRemoteHistorySource(playSrc.Type) {
+		progress.base = &model.PlaybackBookmark{
+			PositionSec: ep.PositionSec, Played: ep.Played, UpdatedAt: ep.PlaybackUpdatedAt,
 		}
 	}
 
@@ -594,33 +564,6 @@ func (a *App) playEpisodeWithRecovery(seq uint64, sourceID, itemID, episodeID, p
 			a.curDmAPIEp = 0
 			a.curDmOffset = 0
 			a.dmMu.Unlock()
-			// 本地/ANI-RSS 源异步记录本机观看记录，避免 SQLite 写盘阻塞起播主链路；远端源异步建立服务端播放会话
-			if !a.hasRemoteHistory(item.SourceType) {
-				snap := makeHistorySnapshot(startSec, ep.DurationSec, false)
-				go func() {
-					_ = a.store.UpsertWatchHistory(snap)
-				}()
-			} else if playSrc.ID != "" {
-				srcCopy := playSrc
-				epID := ep.ID
-				epDur := ep.DurationSec
-				reports.Add(1)
-				go func() {
-					defer reports.Done()
-					ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-					defer cancel()
-					if srcCopy.Type == model.SourceEmby || srcCopy.Type == model.SourceJellyfin {
-						if err := a.emby.ReportPlaybackStart(ctx, srcCopy, epID, playSessionID, startSec); err != nil {
-							log.Printf("[AniKino] Emby/Jellyfin 开播会话上报失败：%v", err)
-						}
-					} else if srcCopy.Type == model.SourcePlex {
-						if err := a.plex.ReportTimeline(ctx, srcCopy, epID, playSessionID, startSec, epDur, "playing"); err != nil {
-							log.Printf("[AniKino] Plex 开播时间线上报失败：%v", err)
-						}
-					}
-				}()
-			}
-
 			// 同步 macOS 系统媒体中心（灵动岛 / 控制中心 / 媒体键）
 			npTitle, npArtist, npAlbum := formatNowPlayingEpisode(item, *ep)
 			artURL := item.PosterURL
@@ -653,46 +596,15 @@ func (a *App) playEpisodeWithRecovery(seq uint64, sourceID, itemID, episodeID, p
 		Settings:         cfg,
 		WindowHandle:     a.mainWindowHandle(),
 		WillAutoPlayNext: cfg.AutoPlayNext && nextAutoEp != nil,
-		OnProgress:       onProgress,
-		OnStreamFailure:  onStreamFailure,
+		OnPlaybackSample: func(sample player.PlaybackSample) {
+			a.syncNowPlayingState(false)
+			progress.sample(sample)
+		},
+		OnStreamFailure: onStreamFailure,
 		OnFinished: func(posSec, durSec float64, naturalEnd, streamFailed bool) {
-			completed := false
-			if posSec > 0 {
-				// 断流前保留续播点，避免失败的线路把接近片尾的分集标为已看。
-				completed = naturalEnd || (!streamFailed && durSec > 0 && posSec/durSec >= 0.85)
-				if a.hasRemoteHistory(item.SourceType) && playSrc.ID != "" {
-					srcCopy := playSrc
-					epID := ep.ID
-					go func() {
-						reports.Wait()
-						ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
-						defer cancel()
-						if srcCopy.Type == model.SourceEmby || srcCopy.Type == model.SourceJellyfin {
-							if err := a.emby.ReportPlaybackStopped(ctx, srcCopy, epID, playSessionID, posSec, durSec, completed); err != nil {
-								log.Printf("[AniKino] Emby/Jellyfin 结束上报失败：%v", err)
-							}
-						} else if srcCopy.Type == model.SourcePlex {
-							if err := a.plex.ReportTimeline(ctx, srcCopy, epID, playSessionID, posSec, durSec, "stopped"); err != nil {
-								log.Printf("[AniKino] Plex 结束时间线上报失败：%v", err)
-							}
-							if err := a.plex.ReportProgress(ctx, srcCopy, epID, posSec, durSec, completed); err != nil {
-								log.Printf("[AniKino] Plex 结束上报失败：%v", err)
-							}
-						} else if rp, ok := a.registry.AsReporter(srcCopy.Type); ok {
-							if err := rp.ReportStopped(ctx, srcCopy, epID, posSec, durSec, completed); err != nil {
-								log.Printf("[AniKino] %s 结束上报失败：%v", srcCopy.Type, err)
-							}
-						}
-					}()
-				} else {
-					_ = a.store.UpsertWatchHistory(makeHistorySnapshot(posSec, durSec, completed))
-					if item.SourceType != model.SourceLocal {
-						a.scheduleAutoWebDAVPush("playback-ended")
-					}
-				}
-				if completed {
-					_, _ = a.store.IncrementCompletedEpisodes()
-				}
+			completed := progress.finish(posSec, durSec, naturalEnd, streamFailed)
+			if completed {
+				_, _ = a.store.IncrementCompletedEpisodes()
 			}
 			// 播完（自然结束或进度 >= 85%）且开启 Bangumi 自动点格子时，异步同步进度（支持回退复用 Bangumi 刮削插件 Token）
 			if completed && cfg.BangumiAutoSync {
@@ -1156,6 +1068,7 @@ func (a *App) StopPlayback() {
 	if err := a.player.Stop(); err != nil {
 		log.Printf("[AniKino] 停止播放失败：%v", err)
 	}
+	a.waitForPlaybackProgress()
 	if a.stream != nil {
 		a.stream.ClearProxySessions()
 	}

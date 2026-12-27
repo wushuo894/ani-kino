@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"math"
 	"strings"
 	"time"
 
@@ -100,7 +101,14 @@ func applyWatchHistoryDeletion(ctx context.Context, tx *sql.Tx, d model.WatchHis
 		_, err = tx.ExecContext(ctx, `DELETE FROM played_items WHERE `+playedDeletionScope+
 			` AND updated_at <= ?`, append(playedArgs, d.DeletedAt)...)
 	}
-	return err
+	if err != nil || d.HistoryID != "" {
+		return err
+	}
+	cutoff := d.DeletedAt
+	if !remote {
+		cutoff = math.MaxInt64
+	}
+	return clearPendingPlayback(ctx, tx, d.SourceID, d.ItemID, d.EpisodeID, cutoff)
 }
 
 // ListWatchHistoryDeletions 导出仍有效的非本地源删除记录。

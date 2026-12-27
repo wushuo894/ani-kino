@@ -682,14 +682,18 @@ async function refreshAfterHistoryDeletion() {
   ])
 }
 
+let watchHistoryRequest = 0
+
+// 只接受最新一次历史请求，避免停止上报之后的新进度被较慢的旧请求覆盖。
 async function refreshWatchHistory() {
   const sid = activeSourceId.value
+  const request = ++watchHistoryRequest
   try {
     const list = await Backend.listWatchHistory(sid, 50)
-    if (sid !== activeSourceId.value) return
+    if (request !== watchHistoryRequest || sid !== activeSourceId.value) return
     watchHistory.value = list
   } catch {
-    if (sid === activeSourceId.value) {
+    if (request === watchHistoryRequest && sid === activeSourceId.value) {
       watchHistory.value = []
     }
   }
@@ -1310,6 +1314,7 @@ const { handleDeepLinkAction } = useDeepLinkHandler({
 let stopDeepLinkListener: (() => void) | null = null
 let stopScanProgressListener: (() => void) | null = null
 let stopWebDAVSyncListener: (() => void) | null = null
+let stopPlaybackProgressListener: (() => void) | null = null
 let stopSourceLineSwitchedListener: (() => void) | null = null
 let stopWindowFullscreenListener: (() => void) | null = null
 const scanTasks = ref<ScanProgress[]>([])
@@ -1493,6 +1498,17 @@ onMounted(async () => {
     shelfCache.clear()
     void refreshSources()
   })
+  // 停止上报或补传晚于播放器关闭时，重新读取服务器进度。
+  stopPlaybackProgressListener = events.playbackProgressSaved.on((sourceId) => {
+    if (activePlayer.value || playerLaunching.value) return
+    if (!activeSourceId.value || activeSourceId.value === sourceId) {
+      void refreshWatchHistory()
+      void refreshItems(true)
+    }
+    if (activeDetail.value?.sourceId === sourceId) {
+      void detailViewRef.value?.reload({ preserveState: true })
+    }
+  })
   stopWebDAVSyncListener = events.webdavSync.on((res) => {
     if (res?.action === 'auto-error' || res?.error) {
       appMessage.warning(`自动云同步失败：${res.error || '请检查云同步配置'}`, { duration: 5000 })
@@ -1545,6 +1561,8 @@ onBeforeUnmount(() => {
     stopWebDAVSyncListener()
     stopWebDAVSyncListener = null
   }
+  stopPlaybackProgressListener?.()
+  stopPlaybackProgressListener = null
   if (stopSourceLineSwitchedListener) {
     stopSourceLineSwitchedListener()
     stopSourceLineSwitchedListener = null
