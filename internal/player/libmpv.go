@@ -124,6 +124,7 @@ type Manager struct {
 	activeSurface          *embeddedSurface
 	activeDone             chan struct{}
 	activeLoadGen          uint64      // 同一 mpv_handle 内每次 loadfile 递增的世代号（用于复用切集防串集）
+	seekSerial             uint64      // 已完成跳转的序号，受 mu 保护。
 	readyLoadGen           uint64      // 已收到起播完成事件的媒体世代
 	activeReq              PlayRequest // 当前世代对应的播放请求
 	activeReqFinished      bool        // 当前世代 OnFinished 是否已执行，防止重复上报
@@ -1277,6 +1278,12 @@ func (m *Manager) runEventLoop(api *libmpvAPI, ctx uintptr, surface *embeddedSur
 			(ev == nil || ev.EventID == mpvEventNone) && readStringProp(api, ctx, "seeking") == "no")
 		if seeked {
 			seeking = false
+			// 区分已完成的跳转和暂停时普通进度采样的迟到。
+			m.mu.Lock()
+			if m.activeCtx == ctx && m.activeLoadGen == curGen && m.session == curReq.Session {
+				m.seekSerial++
+			}
+			m.mu.Unlock()
 		}
 		// 无事件超时也采样，普通播放时每 250ms 至多读取一次。
 		if curReq.OnPlaybackSample != nil && idleDeadline.IsZero() && recheckedAfterRestart && !seeking &&
@@ -1526,6 +1533,7 @@ func (m *Manager) GetPlaybackState() model.PlayerPlaybackState {
 	st := model.PlayerPlaybackState{
 		Active:           playingActive || m.transitioning,
 		PlaybackReady:    playingActive && !m.transitioning && m.readyLoadGen == curLoadGen,
+		SeekSerial:       m.seekSerial,
 		Title:            m.currentTitle,
 		PresetID:         m.currentPreset,
 		Anime4KMode:      m.currentVideoOpts.Anime4KMode,

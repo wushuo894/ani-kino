@@ -84,6 +84,7 @@ const state = ref<PlayerPlaybackState>({
   buffering: false,
   muted: false,
   fullscreen: false,
+  seekSerial: 0,
   positionSec: 0,
   durationSec: 0,
   cacheEndSec: 0,
@@ -764,13 +765,20 @@ let inactivePollStreak = 0
 let lastDanmakuEpID = ''
 let lastDanmakuStatus = ''
 let pollInFlight = false
+let pollRevision = 0
+let playbackCommandInFlight = false
+let pendingFrameStepFrom: number | null = null
+const danmakuSeekRevision = ref(0)
 let lastMediaSessionState: MediaSessionPlaybackState | '' = ''
 
-async function pollState() {
-  if (pollInFlight) return
+async function pollState(force = false) {
+  if (!force && (pollInFlight || playbackCommandInFlight)) return
   pollInFlight = true
+  const revision = ++pollRevision
   try {
     const next = await Backend.getPlaybackState()
+    // 命令发出前的旧快照不能覆盖随后确认的暂停状态或进度。
+    if (revision !== pollRevision) return
     if (!next.active) {
       // 后端尚在建立播放会话/拉流起播期间，保持加载幕布不误退播放页
       if (props.launching) {
@@ -822,6 +830,9 @@ async function pollState() {
       void refreshDanmakuPayload(next.danmakuVersion)
     }
 
+    const frameStepped = pendingFrameStepFrom !== null && next.paused && next.positionSec !== pendingFrameStepFrom
+    if (frameStepped || !next.paused) pendingFrameStepFrom = null
+    if (next.seekSerial !== state.value.seekSerial || frameStepped) danmakuSeekRevision.value++
     state.value = next
     if ('mediaSession' in navigator) {
       const nextSessionState: MediaSessionPlaybackState = next.paused ? 'paused' : 'playing'
@@ -844,7 +855,24 @@ async function pollState() {
   } catch {
     // 忽略单次轮询抖动
   } finally {
-    pollInFlight = false
+    if (revision === pollRevision) pollInFlight = false
+  }
+}
+
+// 暂停和逐帧以 mpv 返回的状态为准，命令期间丢弃旧轮询。
+async function runPlaybackStateCommand(command: () => Promise<void>, afterCommand?: () => void) {
+  if (playbackCommandInFlight) return false
+  playbackCommandInFlight = true
+  pollRevision++
+  try {
+    await command()
+    afterCommand?.()
+    return true
+  } catch {
+    return false
+  } finally {
+    await pollState(true)
+    playbackCommandInFlight = false
   }
 }
 
@@ -876,9 +904,14 @@ async function handleToggleABLoop() {
 }
 
 async function handleFrameStep(forward: boolean) {
-  await Backend.playerFrameStep(forward).catch(() => {})
-  state.value.paused = true
-  showToast(forward ? '下一帧 →' : '← 上一帧', 800)
+  const previousPosition = state.value.positionSec
+  const success = await runPlaybackStateCommand(
+    () => Backend.playerFrameStep(forward),
+    () => {
+      pendingFrameStepFrom = previousPosition
+    },
+  )
+  if (success) showToast(forward ? '下一帧 →' : '← 上一帧', 800)
 }
 
 async function handleToggleMiniMode() {
@@ -956,8 +989,7 @@ function setupMediaSession() {
 
 async function handleTogglePause() {
   wakeUI()
-  await Backend.playerTogglePause().catch(() => {})
-  state.value.paused = !state.value.paused
+  await runPlaybackStateCommand(() => Backend.playerTogglePause())
 }
 
 async function handleSkipOpEd() {
@@ -1450,7 +1482,7 @@ function handleKeydown(e: KeyboardEvent) {
   }
   if (matchKey(e, 'togglePause')) {
     e.preventDefault()
-    handleTogglePause()
+    if (!e.repeat) void handleTogglePause()
   } else if (matchKey(e, 'seekBack')) {
     e.preventDefault()
     wakeUI()
@@ -1752,6 +1784,7 @@ onBeforeUnmount(() => {
       :visible="isVideoReady && state.danmakuLoaded && state.danmakuVisible"
       :paused="state.paused || state.buffering"
       :position-sec="state.positionSec"
+      :seek-revision="danmakuSeekRevision"
       :speed="state.speed"
       :payload="danmakuPayload"
     />

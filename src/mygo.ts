@@ -847,6 +847,8 @@ export interface PlayerPlaybackState {
   fullscreen: boolean;
   /** 当前是否命中本地已下载文件进行离线优先播放 */
   offlineLocal?: boolean;
+  /** 仅在 mpv 完成一次跳转后递增。 */
+  seekSerial: number;
   positionSec: number;
   durationSec: number;
   cacheEndSec: number;

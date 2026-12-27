@@ -7,6 +7,7 @@ const props = defineProps<{
   visible: boolean
   paused: boolean
   positionSec: number
+  seekRevision: number
   speed: number
   payload: PlayerDanmakuPayload | null
 }>()
@@ -48,6 +49,7 @@ let lastRenderedDpr = 0
 let syncPosSec = 0
 let syncWallMs = 0
 let lastClockSec = 0
+let frozenTimeSec: number | null = null
 
 // 弹幕调度状态与离屏 Canvas 对象池（复用画布，避免高能区频繁创建销毁触发 GC）
 let sortedComments: DanmakuComment[] = []
@@ -231,7 +233,7 @@ function seekTo(nowSec: number) {
 
 function getCurrentTimeSec(wallNowMs: number): number {
   if (props.paused) {
-    return syncPosSec
+    return frozenTimeSec ?? props.positionSec
   }
   const elapsedSec = Math.max(0, (wallNowMs - syncWallMs) / 1000) * (props.speed || 1.0)
   return syncPosSec + elapsedSec
@@ -498,50 +500,49 @@ function resizeCanvas() {
   }
 }
 
-// 同步后端播放进度
+// 合并时钟输入，避免暂停与进度同时更新时误把轮询校正当成跳转。
 watch(
-  () => props.positionSec,
-  (nextPos) => {
+  () => [props.positionSec, props.paused, props.speed, props.seekRevision] as const,
+  ([position, paused, , seekRevision], [, wasPaused, prevSpeed, prevSeekRevision]) => {
     const nowMs = performance.now()
-    const estimated = getCurrentTimeSec(nowMs)
-    const drift = Math.abs(nextPos - estimated)
-    syncPosSec = nextPos
-    syncWallMs = nowMs
-    // 若与插值时钟偏差超过 0.45s（拖动进度条/快进快退/切集），立即重新对齐轨道
-    if (drift > 0.45) {
-      seekTo(nextPos)
-      if (props.paused && props.visible && sortedComments.length > 0) {
-        drawFrame(nowMs)
+    const seeked = seekRevision !== prevSeekRevision
+    if (paused) {
+      if (!wasPaused) {
+        frozenTimeSec = lastClockSec
+        stopLoop()
       }
+      // 已暂停的画布保持最后一帧，只有确认跳转或逐帧才移动。
+      if (seeked) {
+        frozenTimeSec = position
+        seekTo(position)
+        syncLoopAndRedraw()
+      }
+      return
     }
-  },
-)
 
-watch(
-  () => props.paused,
-  () => {
-    syncPosSec = props.positionSec
-    syncWallMs = performance.now()
-    syncLoopAndRedraw()
-  },
-)
-
-watch(
-  () => props.speed,
-  () => {
-    syncPosSec = props.positionSec
-    syncWallMs = performance.now()
+    const estimated = syncPosSec + Math.max(0, (nowMs - syncWallMs) / 1000) * (prevSpeed || 1)
+    syncPosSec = wasPaused && !seeked ? (frozenTimeSec ?? position) : position
+    syncWallMs = nowMs
+    frozenTimeSec = null
+    if (seeked || (!wasPaused && Math.abs(position - estimated) > 0.45)) {
+      seekTo(position)
+    }
+    startLoop()
   },
 )
 
 watch(
   () => props.payload,
-  (nextPayload) => {
-    // 直接引用后端已按时间排序的弹幕数组，避免冗余拷贝
+  (nextPayload, previousPayload) => {
+    // 更换弹幕列表时按当前片源定位，同一列表调整样式时保留暂停帧。
     sortedComments = nextPayload?.comments ?? []
+    if (props.paused && nextPayload?.comments !== previousPayload?.comments) {
+      frozenTimeSec = props.positionSec
+    }
+    const nowMs = performance.now()
     syncPosSec = props.positionSec
-    syncWallMs = performance.now()
-    seekTo(props.positionSec)
+    syncWallMs = nowMs
+    seekTo(getCurrentTimeSec(nowMs))
     syncLoopAndRedraw()
   },
   { immediate: true },
@@ -553,7 +554,7 @@ watch(
     syncPosSec = props.positionSec
     syncWallMs = performance.now()
     if (props.visible) {
-      seekTo(props.positionSec)
+      seekTo(getCurrentTimeSec(syncWallMs))
     }
     syncLoopAndRedraw()
   },
