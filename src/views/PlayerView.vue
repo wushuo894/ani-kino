@@ -262,6 +262,9 @@ const autoSkipIntro = ref(false)
 const autoSkipCredits = ref(false)
 let lastAutoSkippedKey = ''
 const convertingSub = ref(false)
+const translatingSubAI = ref(false)
+const aiTranslatePct = ref(0)
+let aiTranslatePollTimer: number | null = null
 const danmakuCanvasRef = ref<InstanceType<typeof DanmakuCanvas> | null>(null)
 const screenshotBusy = ref(false)
 const screenshotCooldown = ref(false)
@@ -731,6 +734,35 @@ async function handleConvertSubToSC() {
     message.warning(err?.message || '繁转简失败')
   } finally {
     convertingSub.value = false
+  }
+}
+
+async function handleTranslateSubAI() {
+  if (translatingSubAI.value) return
+  translatingSubAI.value = true
+  aiTranslatePct.value = 0
+  if (aiTranslatePollTimer) window.clearInterval(aiTranslatePollTimer)
+  aiTranslatePollTimer = window.setInterval(async () => {
+    try {
+      const p = await Backend.playerGetAITranslateProgress()
+      if (p && p.running) {
+        aiTranslatePct.value = p.percent || 0
+      }
+    } catch {}
+  }, 500)
+  try {
+    await Backend.playerTranslateSubtitleAI()
+    aiTranslatePct.value = 100
+    showToast('AI 字幕翻译完成并已加载', 1800)
+    await pollState()
+  } catch (err: any) {
+    message.warning(err?.message || 'AI 字幕翻译失败')
+  } finally {
+    if (aiTranslatePollTimer) {
+      window.clearInterval(aiTranslatePollTimer)
+      aiTranslatePollTimer = null
+    }
+    translatingSubAI.value = false
   }
 }
 
@@ -2216,9 +2248,21 @@ onBeforeUnmount(() => {
               </div>
 
               <div class="qp-divider" />
-              <button type="button" class="qp-action-btn" :disabled="convertingSub" @click="handleConvertSubToSC">
+              <button type="button" class="qp-action-btn" :disabled="convertingSub || translatingSubAI" @click="handleConvertSubToSC">
                 <NIcon :size="14"><LanguageOutline /></NIcon>
                 <span>{{ convertingSub ? '正在繁转简...' : '外挂字幕一键繁 → 简' }}</span>
+              </button>
+              <button type="button" class="qp-action-btn" :disabled="translatingSubAI || convertingSub" @click="handleTranslateSubAI">
+                <NIcon :size="14"><SparklesOutline /></NIcon>
+                <span>
+                  {{
+                    translatingSubAI
+                      ? aiTranslatePct > 0
+                        ? `AI 翻译中 ${aiTranslatePct}%...`
+                        : '正在 AI 翻译字幕...'
+                      : 'AI 翻译当前外挂字幕'
+                  }}
+                </span>
               </button>
               <button type="button" class="qp-action-btn" @click="handleLoadLocalSubtitle">
                 <NIcon :size="14"><FolderOpenOutline /></NIcon>

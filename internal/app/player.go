@@ -1290,6 +1290,123 @@ func (a *App) PlayerConvertSubtitleToSC() (string, error) {
 	return filepath.Base(outPath), nil
 }
 
+// CheckAISubtitleCapability 检测当前设备对 macOS 系统端侧模型（Apple FoundationModels）的可用状态。
+func (a *App) CheckAISubtitleCapability() model.AISubtitleCapability {
+	return subtitle.CheckAISubtitleCapability(a.paths.CacheDir)
+}
+
+// TestAISubtitleConfig 使用指定参数（支持测试尚未保存的表单值）试译一句日语台词，验证 AI 字幕配置是否可用。
+func (a *App) TestAISubtitleConfig(provider, baseURL, apiKey, modelName, targetLang string) (string, error) {
+	cfg, _ := a.store.GetSettings()
+	proxyURL := ""
+	if cfg.ProxyEnabled && strings.TrimSpace(cfg.ProxyURL) != "" {
+		proxyURL = strings.TrimSpace(cfg.ProxyURL)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	return subtitle.TestTranslate(ctx, subtitle.TranslateConfig{
+		Provider:   strings.TrimSpace(provider),
+		BaseURL:    strings.TrimSpace(baseURL),
+		APIKey:     strings.TrimSpace(apiKey),
+		Model:      strings.TrimSpace(modelName),
+		TargetLang: strings.TrimSpace(targetLang),
+		ProxyURL:   proxyURL,
+		CacheDir:   a.paths.CacheDir,
+	})
+}
+
+// PlayerGetAITranslateProgress 查询当前播放器 AI 字幕翻译的实时进度。
+func (a *App) PlayerGetAITranslateProgress() model.AISubtitleTranslateProgress {
+	a.aiSubMu.RLock()
+	defer a.aiSubMu.RUnlock()
+	return a.aiSubProg
+}
+
+// PlayerTranslateSubtitleAI 使用配置的 AI 翻译引擎（OpenAI 兼容 API 或 macOS 端侧模型）翻译当前外挂字幕并热挂载。
+func (a *App) PlayerTranslateSubtitleAI() (string, error) {
+	subPath := a.player.CurrentSubtitleFile()
+	if subPath == "" {
+		return "", errors.New("请先选中一条外挂字幕轨（内封字幕暂不支持直接 AI 翻译）")
+	}
+
+	a.aiSubMu.Lock()
+	if a.aiSubProg.Running {
+		a.aiSubMu.Unlock()
+		return "", errors.New("已有字幕正在 AI 翻译中，请稍候")
+	}
+	a.aiSubProg = model.AISubtitleTranslateProgress{
+		Running: true,
+		Stage:   "正在准备 AI 翻译...",
+	}
+	a.aiSubMu.Unlock()
+
+	defer func() {
+		a.aiSubMu.Lock()
+		a.aiSubProg.Running = false
+		a.aiSubMu.Unlock()
+	}()
+
+	cfg, err := a.store.GetSettings()
+	if err != nil {
+		return "", err
+	}
+	proxyURL := ""
+	if cfg.ProxyEnabled && strings.TrimSpace(cfg.ProxyURL) != "" {
+		proxyURL = strings.TrimSpace(cfg.ProxyURL)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+
+	outPath, err := subtitle.TranslateFile(ctx, subPath, subtitle.TranslateConfig{
+		Provider:   cfg.AISubProvider,
+		BaseURL:    cfg.AISubBaseURL,
+		APIKey:     cfg.AISubAPIKey,
+		Model:      cfg.AISubModel,
+		TargetLang: cfg.AISubTargetLang,
+		Bilingual:  cfg.AISubBilingual,
+		ProxyURL:   proxyURL,
+		CacheDir:   a.paths.CacheDir,
+	}, func(done, total int, stage string) {
+		pct := 0
+		if total > 0 {
+			pct = done * 100 / total
+			if pct > 100 {
+				pct = 100
+			}
+		}
+		a.aiSubMu.Lock()
+		a.aiSubProg = model.AISubtitleTranslateProgress{
+			Running: true,
+			Done:    done,
+			Total:   total,
+			Percent: pct,
+			Stage:   stage,
+		}
+		a.aiSubMu.Unlock()
+	})
+	if err != nil {
+		a.aiSubMu.Lock()
+		a.aiSubProg.Error = err.Error()
+		a.aiSubMu.Unlock()
+		return "", err
+	}
+
+	if err := a.player.LoadExternalSubtitle(outPath); err != nil {
+		return "", err
+	}
+	a.aiSubMu.Lock()
+	a.aiSubProg = model.AISubtitleTranslateProgress{
+		Running: false,
+		Done:    1,
+		Total:   1,
+		Percent: 100,
+		Stage:   "翻译完成并已加载",
+	}
+	a.aiSubMu.Unlock()
+	return filepath.Base(outPath), nil
+}
+
 // PlayerGetSeekThumbURL 返回当前播放视频在指定秒数处的进度条预览缩略图 URL。
 // 对 WebDAV / SMB / NFS 远程文件系统禁用 ffmpeg 远程抽帧，防止滑动进度条产生高频并发 Range 请求触发网盘风控。
 func (a *App) PlayerGetSeekThumbURL(sec int) string {

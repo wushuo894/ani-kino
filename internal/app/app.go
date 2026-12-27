@@ -92,6 +92,9 @@ type App struct {
 	bangumi    *bangumi.Client
 	downloader *downloader.Manager
 
+	aiSubMu   sync.RWMutex
+	aiSubProg model.AISubtitleTranslateProgress
+
 	winMu         sync.RWMutex
 	mainWin       *mygo.Window
 	trayMu        sync.Mutex

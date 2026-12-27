@@ -58,6 +58,7 @@ import SettingsScraperPane from '../components/settings/SettingsScraperPane.vue'
 import WebDAVSyncModal from '../components/settings/WebDAVSyncModal.vue'
 import {
   App,
+  type AISubtitleCapability,
   type AppSettings,
   type ImageCacheStats,
   type MediaShelf,
@@ -156,6 +157,12 @@ const DEFAULT_SETTINGS: AppSettings = {
   subPos: 100,
   subAssOverride: 'no',
   subUseMargins: false,
+  aiSubProvider: 'openai',
+  aiSubBaseUrl: 'https://api.deepseek.com/v1',
+  aiSubApiKey: '',
+  aiSubModel: 'deepseek-chat',
+  aiSubTargetLang: '简体中文',
+  aiSubBilingual: true,
   autoPlayNext: true,
   skipIntroEnabled: true,
   autoSkipIntro: false,
@@ -263,6 +270,54 @@ const subOverrideOptions = [
   { id: 'yes', label: '温和覆盖' },
   { id: 'force', label: '强制统一' },
 ]
+
+const aiSubCap = ref<AISubtitleCapability | null>(null)
+const testingAISub = ref(false)
+
+const aiSubTargetLangOptions = [
+  { label: '简体中文', value: '简体中文' },
+  { label: '繁體中文', value: '繁體中文' },
+  { label: 'English', value: 'English' },
+  { label: '日本語', value: '日本語' },
+]
+
+const aiSubPresets = [
+  { label: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
+  { label: '通义千问', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen-plus' },
+  { label: '本机 Ollama', baseUrl: 'http://127.0.0.1:11434/v1', model: 'qwen2.5:7b' },
+]
+
+function applyAISubPreset(p: { baseUrl: string; model: string }) {
+  settings.value.aiSubProvider = 'openai'
+  settings.value.aiSubBaseUrl = p.baseUrl
+  settings.value.aiSubModel = p.model
+}
+
+async function refreshAISubCapability() {
+  try {
+    aiSubCap.value = await App.checkAISubtitleCapability()
+  } catch {
+    aiSubCap.value = null
+  }
+}
+
+async function handleTestAISubtitle() {
+  testingAISub.value = true
+  try {
+    const sample = await App.testAISubtitleConfig(
+      settings.value.aiSubProvider || 'openai',
+      settings.value.aiSubBaseUrl || '',
+      settings.value.aiSubApiKey || '',
+      settings.value.aiSubModel || '',
+      settings.value.aiSubTargetLang || '简体中文',
+    )
+    message.success(`测试成功：${sample}`, { duration: 4000 })
+  } catch (err: any) {
+    message.error(err?.message || 'AI 字幕测试失败')
+  } finally {
+    testingAISub.value = false
+  }
+}
 
 const screenshotFormatOptions = [
   { id: 'png', label: 'PNG' },
@@ -1240,7 +1295,10 @@ async function handleOpenRuntimeDir() {
   }
 }
 
-onMounted(loadAll)
+onMounted(() => {
+  void loadAll()
+  void refreshAISubCapability()
+})
 onBeforeUnmount(() => {
   if (pollTimer) clearInterval(pollTimer)
   stopRecordKey()
@@ -2177,6 +2235,138 @@ onBeforeUnmount(() => {
                 <div class="row-sub">宽屏电影存在上下黑边时将字幕排布到黑边内，不遮挡正片</div>
               </div>
               <NSwitch v-model:value="settings.subUseMargins" />
+            </div>
+          </div>
+
+          <div class="sub-heading">AI 字幕翻译</div>
+          <div class="group-box">
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">翻译引擎</div>
+                <div class="row-sub">
+                  {{
+                    (settings.aiSubProvider || 'openai') === 'apple'
+                      ? aiSubCap?.appleReason || '使用 macOS 系统端侧 FoundationModels 模型离线翻译，无需 API Key'
+                      : '支持 OpenAI 兼容接口（DeepSeek / 通义千问 / Gemini / 本机 Ollama & MLX）'
+                  }}
+                </div>
+              </div>
+              <div class="lang-segment" role="radiogroup" aria-label="AI 字幕翻译引擎">
+                <button
+                  type="button"
+                  class="lang-seg-btn"
+                  :class="{ active: (settings.aiSubProvider || 'openai') === 'openai' }"
+                  @click="settings.aiSubProvider = 'openai'"
+                >
+                  OpenAI 兼容 API
+                </button>
+                <button
+                  v-if="aiSubCap?.appleSupported"
+                  type="button"
+                  class="lang-seg-btn"
+                  :class="{ active: settings.aiSubProvider === 'apple' }"
+                  @click="settings.aiSubProvider = 'apple'"
+                >
+                  Apple 端侧模型
+                </button>
+              </div>
+            </div>
+
+            <template v-if="(settings.aiSubProvider || 'openai') === 'openai'">
+              <div class="setting-row">
+                <div class="row-text">
+                  <div class="row-title">快捷预设</div>
+                  <div class="row-sub">一键填入常用云端或本机推理服务地址与推荐模型</div>
+                </div>
+                <div class="lang-segment">
+                  <button
+                    v-for="p in aiSubPresets"
+                    :key="p.label"
+                    type="button"
+                    class="lang-seg-btn"
+                    :class="{ active: settings.aiSubBaseUrl === p.baseUrl }"
+                    @click="applyAISubPreset(p)"
+                  >
+                    {{ p.label }}
+                  </button>
+                </div>
+              </div>
+
+              <div class="setting-row">
+                <div class="row-text">
+                  <div class="row-title">API 地址</div>
+                  <div class="row-sub">以 /v1 结尾，访问本机 Ollama / MLX 时自动直连不走代理</div>
+                </div>
+                <div class="row-control wide">
+                  <NInput
+                    v-model:value="settings.aiSubBaseUrl"
+                    size="small"
+                    placeholder="https://api.deepseek.com/v1"
+                  />
+                </div>
+              </div>
+
+              <div class="setting-row">
+                <div class="row-text">
+                  <div class="row-title">API Key</div>
+                  <div class="row-sub">云端服务必填，本机 Ollama / LM Studio 可留空</div>
+                </div>
+                <div class="row-control wide">
+                  <NInput
+                    v-model:value="settings.aiSubApiKey"
+                    type="password"
+                    show-password-on="click"
+                    size="small"
+                    placeholder="sk-..."
+                  />
+                </div>
+              </div>
+
+              <div class="setting-row">
+                <div class="row-text">
+                  <div class="row-title">翻译模型</div>
+                  <div class="row-sub">例如 deepseek-chat、qwen-plus、gpt-4o-mini、qwen2.5:7b</div>
+                </div>
+                <div class="row-control wide">
+                  <NInput
+                    v-model:value="settings.aiSubModel"
+                    size="small"
+                    placeholder="deepseek-chat"
+                  />
+                </div>
+              </div>
+            </template>
+
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">目标语言</div>
+                <div class="row-sub">在播放器字幕菜单点击「AI 翻译当前外挂字幕」时输出的目标语言</div>
+              </div>
+              <div class="row-control" style="width: 170px">
+                <NSelect
+                  v-model:value="settings.aiSubTargetLang"
+                  size="small"
+                  :options="aiSubTargetLangOptions"
+                />
+              </div>
+            </div>
+
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">双语对照字幕</div>
+                <div class="row-sub">译文在上、原文在下并保留原有时间轴与特效定位</div>
+              </div>
+              <NSwitch v-model:value="settings.aiSubBilingual" />
+            </div>
+
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">连通性测试</div>
+                <div class="row-sub">试译一句日语台词，确认当前模型配置或 Apple 端侧模型可正常工作</div>
+              </div>
+              <NButton size="small" secondary :loading="testingAISub" @click="handleTestAISubtitle">
+                测试翻译
+              </NButton>
             </div>
           </div>
 

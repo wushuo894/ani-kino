@@ -370,6 +370,12 @@ type AppSettings struct {
 	SubPos               int     `json:"subPos"`               // 字幕垂直位置（0..100，默认 100 底部）
 	SubASSOverride       string  `json:"subAssOverride"`       // no | yes | force
 	SubUseMargins        bool    `json:"subUseMargins"`        // 字幕优先显示在黑边区域
+	AISubProvider        string  `json:"aiSubProvider"`        // AI 字幕引擎：openai | apple（macOS 端侧 FoundationModels）
+	AISubBaseURL         string  `json:"aiSubBaseUrl"`         // OpenAI 兼容 API 地址（支持 DeepSeek / 通义千问 / 本机 Ollama / MLX）
+	AISubAPIKey          string  `json:"aiSubApiKey"`          // OpenAI 兼容 API Key（本机 Ollama 可留空）
+	AISubModel           string  `json:"aiSubModel"`           // 翻译模型名称（如 deepseek-chat / qwen2.5:7b）
+	AISubTargetLang      string  `json:"aiSubTargetLang"`      // AI 翻译目标语言（默认 简体中文）
+	AISubBilingual       bool    `json:"aiSubBilingual"`       // AI 翻译输出双语对照（译文在上、原文在下，默认开启）
 	AutoPlayNext         bool               `json:"autoPlayNext"`         // 播完自动连播下一集
 	SkipIntroEnabled     bool               `json:"skipIntroEnabled"`     // 自动/提示跳过 OP/ED
 	AutoSkipIntro        bool               `json:"autoSkipIntro"`        // 检测到片头时自动跳过
@@ -489,6 +495,12 @@ func DefaultSettings() AppSettings {
 		SubPos:               100,
 		SubASSOverride:       "no",
 		SubUseMargins:        false,
+		AISubProvider:        "openai",
+		AISubBaseURL:         "https://api.deepseek.com/v1",
+		AISubAPIKey:          "",
+		AISubModel:           "deepseek-chat",
+		AISubTargetLang:      "简体中文",
+		AISubBilingual:       true,
 		AutoPlayNext:         true,
 		SkipIntroEnabled:     true,
 		AutoSkipIntro:        false,
@@ -1172,4 +1184,22 @@ type PluginScraperMeta struct {
 	Configured  bool               `json:"configured"` // 是否已就绪（如 TMDB 已填 Key，或插件已启用加载）
 	IconDataURL string             `json:"iconDataUrl,omitempty"`
 	Fields      []PluginParamField `json:"fields,omitempty"`
+}
+
+// AISubtitleCapability 描述当前设备对端侧 AI 字幕模型的支持状态。
+type AISubtitleCapability struct {
+	Platform       string `json:"platform"`
+	AppleSupported bool   `json:"appleSupported"` // 是否在 macOS 平台上支持检测 Apple 端侧模型
+	AppleAvailable bool   `json:"appleAvailable"` // Apple FoundationModels 当前是否就绪可用
+	AppleReason    string `json:"appleReason,omitempty"`
+}
+
+// AISubtitleTranslateProgress 描述当前播放器 AI 字幕翻译的实时进度。
+type AISubtitleTranslateProgress struct {
+	Running bool   `json:"running"`
+	Done    int    `json:"done"`
+	Total   int    `json:"total"`
+	Percent int    `json:"percent"`
+	Stage   string `json:"stage,omitempty"`
+	Error   string `json:"error,omitempty"`
 }

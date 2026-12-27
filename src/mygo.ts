@@ -4,6 +4,26 @@ import { bind, event } from "mygo-runtime";
 
 // ---- Types ----
 
+/** AISubtitleCapability 描述当前设备对端侧 AI 字幕模型的支持状态。 */
+export interface AISubtitleCapability {
+  platform: string;
+  /** 是否在 macOS 平台上支持检测 Apple 端侧模型 */
+  appleSupported: boolean;
+  /** Apple FoundationModels 当前是否就绪可用 */
+  appleAvailable: boolean;
+  appleReason?: string;
+}
+
+/** AISubtitleTranslateProgress 描述当前播放器 AI 字幕翻译的实时进度。 */
+export interface AISubtitleTranslateProgress {
+  running: boolean;
+  done: number;
+  total: number;
+  percent: number;
+  stage?: string;
+  error?: string;
+}
+
 /** ActiveThemePlugin 描述当前生效的主题插件及其注入 CSS 内容。 */
 export interface ActiveThemePlugin {
   pluginId: string;
@@ -150,6 +170,18 @@ export interface AppSettings {
   subAssOverride: string;
   /** 字幕优先显示在黑边区域 */
   subUseMargins: boolean;
+  /** AI 字幕引擎：openai | apple（macOS 端侧 FoundationModels） */
+  aiSubProvider: string;
+  /** OpenAI 兼容 API 地址（支持 DeepSeek / 通义千问 / 本机 Ollama / MLX） */
+  aiSubBaseUrl: string;
+  /** OpenAI 兼容 API Key（本机 Ollama 可留空） */
+  aiSubApiKey: string;
+  /** 翻译模型名称（如 deepseek-chat / qwen2.5:7b） */
+  aiSubModel: string;
+  /** AI 翻译目标语言（默认 简体中文） */
+  aiSubTargetLang: string;
+  /** AI 翻译输出双语对照（译文在上、原文在下，默认开启） */
+  aiSubBilingual: boolean;
   /** 播完自动连播下一集 */
   autoPlayNext: boolean;
   /** 自动/提示跳过 OP/ED */
@@ -1220,6 +1252,8 @@ export const App = {
   cancelLocalScan: bind<[string], void>("App.CancelLocalScan", (sourceID: string) => [sourceID]),
   /** CancelPlayerDownload 取消下载任务。 */
   cancelPlayerDownload: bind<[], void>("App.CancelPlayerDownload", () => []),
+  /** CheckAISubtitleCapability 检测当前设备对 macOS 系统端侧模型（Apple FoundationModels）的可用状态。 */
+  checkAISubtitleCapability: bind<[], AISubtitleCapability>("App.CheckAISubtitleCapability", () => []),
   /** CheckDonatePrompt 在用户退出播放器回到主界面时调用，满足观影里程碑与防打扰频控时返回展示状态。 */
   checkDonatePrompt: bind<[], DonatePromptStatus>("App.CheckDonatePrompt", () => []),
   /** CheckForUpdates 使用 mygo.Updater 检查新版本；若当前为未签名开发构建，自动回退查询 GitHub Releases。 */
@@ -1415,6 +1449,8 @@ export const App = {
   playerConvertSubtitleToSC: bind<[], string>("App.PlayerConvertSubtitleToSC", () => []),
   /** PlayerFrameStep 逐帧前进或逐帧后退一帧。 */
   playerFrameStep: bind<[boolean], void>("App.PlayerFrameStep", (forward: boolean) => [forward]),
+  /** PlayerGetAITranslateProgress 查询当前播放器 AI 字幕翻译的实时进度。 */
+  playerGetAITranslateProgress: bind<[], AISubtitleTranslateProgress>("App.PlayerGetAITranslateProgress", () => []),
   /** PlayerGetDanmakuPayload 返回当前播放分集经屏蔽规则过滤后的弹幕数据与渲染样式，供前端 Canvas 弹幕层渲染。 */
   playerGetDanmakuPayload: bind<[], PlayerDanmakuPayload>("App.PlayerGetDanmakuPayload", () => []),
   /**
@@ -1468,6 +1504,8 @@ export const App = {
   playerToggleMute: bind<[], void>("App.PlayerToggleMute", () => []),
   /** PlayerTogglePause 切换播放 / 暂停。 */
   playerTogglePause: bind<[], void>("App.PlayerTogglePause", () => []),
+  /** PlayerTranslateSubtitleAI 使用配置的 AI 翻译引擎（OpenAI 兼容 API 或 macOS 端侧模型）翻译当前外挂字幕并热挂载。 */
+  playerTranslateSubtitleAI: bind<[], string>("App.PlayerTranslateSubtitleAI", () => []),
   /** PlexPollPIN 轮询检查 Plex PIN 授权是否完成，完成时返回 authToken。 */
   plexPollPIN: bind<[number, string], string>("App.PlexPollPIN", (pinID: number, code: string) => [pinID, code]),
   /** PlexRequestPIN 申请 Plex 官方网页 PIN 授权码并自动打开浏览器登录页。 */
@@ -1547,6 +1585,8 @@ export const App = {
   stopPlayback: bind<[], void>("App.StopPlayback", () => []),
   /** SyncBangumiEpisode 手动将指定番剧的某一集同步到 Bangumi 标记为「看过」。 */
   syncBangumiEpisode: bind<[string, string, number], string>("App.SyncBangumiEpisode", (title: string, originalTitle: string, episode: number) => [title, originalTitle, episode]),
+  /** TestAISubtitleConfig 使用指定参数（支持测试尚未保存的表单值）试译一句日语台词，验证 AI 字幕配置是否可用。 */
+  testAISubtitleConfig: bind<[string, string, string, string, string], string>("App.TestAISubtitleConfig", (provider: string, baseURL: string, apiKey: string, modelName: string, targetLang: string) => [provider, baseURL, apiKey, modelName, targetLang]),
   /** TestBangumiToken 验证 Bangumi Personal Access Token 并返回用户信息。 */
   testBangumiToken: bind<[string], BangumiUser | null>("App.TestBangumiToken", (token: string) => [token]),
   /** TestDanmakuAPI 检测在线弹幕 API 地址与密钥的连通性。 */
