@@ -18,5 +18,6 @@ build/
 # 独立插件子仓库
 /ani-kino-plugins/
 /ani-kino-plugins-sources/
+/anikino-apple-ai/
 
 ./release.sh

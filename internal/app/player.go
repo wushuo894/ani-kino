@@ -1314,16 +1314,17 @@ func (a *App) TestAISubtitleConfig(provider, baseURL, apiKey, modelName, targetL
 	if cfg.ProxyEnabled && strings.TrimSpace(cfg.ProxyURL) != "" {
 		proxyURL = strings.TrimSpace(cfg.ProxyURL)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 	return subtitle.TestTranslate(ctx, subtitle.TranslateConfig{
-		Provider:   strings.TrimSpace(provider),
-		BaseURL:    strings.TrimSpace(baseURL),
-		APIKey:     strings.TrimSpace(apiKey),
-		Model:      strings.TrimSpace(modelName),
-		TargetLang: strings.TrimSpace(targetLang),
-		ProxyURL:   proxyURL,
-		CacheDir:   a.paths.CacheDir,
+		Provider:      strings.TrimSpace(provider),
+		BaseURL:       strings.TrimSpace(baseURL),
+		APIKey:        strings.TrimSpace(apiKey),
+		Model:         strings.TrimSpace(modelName),
+		TargetLang:    strings.TrimSpace(targetLang),
+		ProxyURL:      proxyURL,
+		DownloadProxy: netproxy.EffectiveDownloadProxy(cfg),
+		CacheDir:      a.paths.CacheDir,
 	})
 }
 
@@ -1371,14 +1372,15 @@ func (a *App) PlayerTranslateSubtitleAI() (string, error) {
 	defer cancel()
 
 	outPath, err := subtitle.TranslateFile(ctx, subPath, subtitle.TranslateConfig{
-		Provider:   cfg.AISubProvider,
-		BaseURL:    cfg.AISubBaseURL,
-		APIKey:     cfg.AISubAPIKey,
-		Model:      cfg.AISubModel,
-		TargetLang: cfg.AISubTargetLang,
-		Bilingual:  cfg.AISubBilingual,
-		ProxyURL:   proxyURL,
-		CacheDir:   a.paths.CacheDir,
+		Provider:      cfg.AISubProvider,
+		BaseURL:       cfg.AISubBaseURL,
+		APIKey:        cfg.AISubAPIKey,
+		Model:         cfg.AISubModel,
+		TargetLang:    cfg.AISubTargetLang,
+		Bilingual:     cfg.AISubBilingual,
+		ProxyURL:      proxyURL,
+		DownloadProxy: netproxy.EffectiveDownloadProxy(cfg),
+		CacheDir:      a.paths.CacheDir,
 	}, func(done, total int, stage string) {
 		pct := 0
 		if total > 0 {

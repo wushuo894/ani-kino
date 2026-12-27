@@ -22,10 +22,10 @@ func CheckAISubtitleCapability(_ string) model.AISubtitleCapability {
 	}
 }
 
-func translateWithAppleAI(_ context.Context, _, _ string, _ []string) ([]string, error) {
+func translateWithAppleAI(_ context.Context, _, _, _, _ string, _ []string) ([]string, error) {
 	return nil, errors.New("Apple 端侧模型仅支持 macOS，请切换为 OpenAI 兼容 API")
 }
 
-func translateWithAppleOffline(_ context.Context, _, _ string, _ []string) ([]string, error) {
+func translateWithAppleOffline(_ context.Context, _, _, _, _ string, _ []string) ([]string, error) {
 	return nil, errors.New("Apple 系统离线翻译仅支持 macOS 15 及以上版本")
 }

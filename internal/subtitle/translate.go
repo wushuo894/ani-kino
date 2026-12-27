@@ -26,14 +26,15 @@ import (
 
 // TranslateConfig 描述 AI 字幕翻译运行参数。
 type TranslateConfig struct {
-	Provider   string // openai | apple
-	BaseURL    string // OpenAI 兼容接口地址（如 https://api.deepseek.com/v1 或 http://127.0.0.1:11434/v1）
-	APIKey     string // 可选（本机 Ollama / MLX 可留空）
-	Model      string // 模型名称
-	TargetLang string // 目标语言（默认 简体中文）
-	Bilingual  bool   // 是否输出双语对照（译文在上、原文在下）
-	ProxyURL   string // 全局代理（对 localhost / 127.0.0.1 自动直连）
-	CacheDir   string // 字幕缓存目录（同时用于缓存 macOS 端侧桥接程序）
+	Provider      string // openai | apple_translate | apple
+	BaseURL       string // OpenAI 兼容接口地址（如 https://api.deepseek.com/v1 或 http://127.0.0.1:11434/v1）
+	APIKey        string // 可选（本机 Ollama / MLX 可留空）
+	Model         string // 模型名称
+	TargetLang    string // 目标语言（默认 简体中文）
+	Bilingual     bool   // 是否输出双语对照（译文在上、原文在下）
+	ProxyURL      string // 全局代理（对 localhost / 127.0.0.1 自动直连）
+	DownloadProxy string // GitHub 下载代理（用于按需拉取 anikino-apple-ai Release）
+	CacheDir      string // 字幕缓存目录（同时用于缓存 macOS 端侧桥接程序）
 }
 
 // BatchTranslator 是所有 AI 字幕翻译后端的统一接口（OpenAI 兼容 API / macOS Apple 端侧模型）。
@@ -58,9 +59,9 @@ func NewBatchTranslator(cfg TranslateConfig) (BatchTranslator, error) {
 	}
 	switch prov {
 	case "apple":
-		return &appleBatchTranslator{cacheDir: cfg.CacheDir}, nil
+		return &appleBatchTranslator{cacheDir: cfg.CacheDir, proxyURL: cfg.ProxyURL, downloadProxy: cfg.DownloadProxy}, nil
 	case "apple_translate":
-		return &appleOfflineTranslator{cacheDir: cfg.CacheDir}, nil
+		return &appleOfflineTranslator{cacheDir: cfg.CacheDir, proxyURL: cfg.ProxyURL, downloadProxy: cfg.DownloadProxy}, nil
 	case "openai":
 		base := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
 		if base == "" {
@@ -697,17 +698,21 @@ func (o *openAIBatchTranslator) TranslateBatch(ctx context.Context, targetLang s
 }
 
 type appleBatchTranslator struct {
-	cacheDir string
+	cacheDir      string
+	proxyURL      string
+	downloadProxy string
 }
 
 func (a *appleBatchTranslator) TranslateBatch(ctx context.Context, targetLang string, lines []string) ([]string, error) {
-	return translateWithAppleAI(ctx, a.cacheDir, targetLang, lines)
+	return translateWithAppleAI(ctx, a.cacheDir, a.proxyURL, a.downloadProxy, targetLang, lines)
 }
 
 type appleOfflineTranslator struct {
-	cacheDir string
+	cacheDir      string
+	proxyURL      string
+	downloadProxy string
 }
 
 func (a *appleOfflineTranslator) TranslateBatch(ctx context.Context, targetLang string, lines []string) ([]string, error) {
-	return translateWithAppleOffline(ctx, a.cacheDir, targetLang, lines)
+	return translateWithAppleOffline(ctx, a.cacheDir, a.proxyURL, a.downloadProxy, targetLang, lines)
 }
