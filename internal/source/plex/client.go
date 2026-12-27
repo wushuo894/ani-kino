@@ -559,34 +559,76 @@ func (c *Client) GetPlayDetail(ctx context.Context, src model.MediaSource, ratin
 	}, nil
 }
 
+// GetUserPolicy 一次查询当前 Plex 账号的管理员权限与下载权限。
+// 仅当服务端明确响应时 err 为 nil（网络超时或 5xx 返回 err 避免污染缓存）；
+// 服务器拥有者（管理员）始终允许下载，普通共享用户严格遵循 allowSync 策略。
+func (c *Client) GetUserPolicy(ctx context.Context, src model.MediaSource) (isAdmin bool, canDownload bool, err error) {
+	httpClient := BuildHTTPClient(src)
+
+	// 1. 探测 /activities 判断是否为服务器拥有者（401/403/404 视为普通用户，网络异常或 5xx 返回错误）
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, src.URL+"/activities", nil)
+	if err != nil {
+		return false, false, err
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", model.UserAgent())
+	req.Header.Set("X-Plex-Token", effectiveToken(src))
+	req.Header.Set("X-Plex-Product", model.AppName)
+	req.Header.Set("X-Plex-Version", model.CurrentAppVersion())
+	req.Header.Set("X-Plex-Client-Identifier", "anikino-desktop")
+
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return false, false, err
+	}
+	resp.Body.Close()
+	switch {
+	case resp.StatusCode >= 200 && resp.StatusCode < 300:
+		isAdmin = true
+	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusNotFound:
+		isAdmin = false
+	default:
+		return false, false, fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+
+	// 拥有者（管理员）在未订阅 Plex Pass 时 allowSync 可能为 0，仍应允许下载
+	if isAdmin {
+		return true, true, nil
+	}
+
+	// 2. 普通共享用户读取根接口 allowSync 标志
+	var root struct {
+		MediaContainer struct {
+			AllowSync any `json:"allowSync"`
+		} `json:"MediaContainer"`
+	}
+	if err := c.getJSON(ctx, httpClient, src, "/", &root); err != nil {
+		return false, false, err
+	}
+	switch v := root.MediaContainer.AllowSync.(type) {
+	case bool:
+		canDownload = v
+	case float64:
+		canDownload = v != 0
+	case string:
+		s := strings.TrimSpace(strings.ToLower(v))
+		canDownload = s == "1" || s == "true"
+	default:
+		canDownload = false
+	}
+	return false, canDownload, nil
+}
+
 // IsAdministrator 判断当前 Plex Token 是否具有服务器管理员权限（仅服务器拥有者可访问 /activities）。
 func (c *Client) IsAdministrator(ctx context.Context, src model.MediaSource) bool {
 	httpClient := BuildHTTPClient(src)
 	return c.doRequest(ctx, httpClient, src, http.MethodGet, "/activities") == nil
 }
 
-// CanDownload 查询当前 Plex 账号在服务端是否开启了允许下载（allowSync）权限。
+// CanDownload 查询当前 Plex 账号在服务端是否开启了允许下载权限。
 func (c *Client) CanDownload(ctx context.Context, src model.MediaSource) bool {
-	httpClient := BuildHTTPClient(src)
-	var resp struct {
-		MediaContainer struct {
-			AllowSync any `json:"allowSync"`
-		} `json:"MediaContainer"`
-	}
-	if err := c.getJSON(ctx, httpClient, src, "/", &resp); err != nil {
-		return false
-	}
-	switch v := resp.MediaContainer.AllowSync.(type) {
-	case bool:
-		return v
-	case float64:
-		return v != 0
-	case string:
-		s := strings.TrimSpace(strings.ToLower(v))
-		return s == "1" || s == "true"
-	default:
-		return false
-	}
+	_, canDownload, err := c.GetUserPolicy(ctx, src)
+	return err == nil && canDownload
 }
 
 // RefreshLibrary 触发 Plex 服务端扫描指定媒体库分区（需管理员权限；sectionKey 为空时扫描全部分区）。
@@ -876,7 +918,7 @@ func (c *Client) ReportTimeline(ctx context.Context, src model.MediaSource, rati
 	req.Header.Set("User-Agent", model.UserAgent())
 	req.Header.Set("X-Plex-Token", effectiveToken(src))
 	req.Header.Set("X-Plex-Product", model.AppName)
-	req.Header.Set("X-Plex-Version", model.AppVersion)
+	req.Header.Set("X-Plex-Version", model.CurrentAppVersion())
 	req.Header.Set("X-Plex-Platform", model.PlatformLabel())
 	req.Header.Set("X-Plex-Device", model.PlatformLabel())
 	req.Header.Set("X-Plex-Client-Identifier", "anikino-desktop")
@@ -1362,7 +1404,7 @@ func (c *Client) getJSON(ctx context.Context, httpClient *http.Client, src model
 	req.Header.Set("User-Agent", model.UserAgent())
 	req.Header.Set("X-Plex-Token", effectiveToken(src))
 	req.Header.Set("X-Plex-Product", model.AppName)
-	req.Header.Set("X-Plex-Version", model.AppVersion)
+	req.Header.Set("X-Plex-Version", model.CurrentAppVersion())
 	req.Header.Set("X-Plex-Platform", model.PlatformLabel())
 	req.Header.Set("X-Plex-Device", model.PlatformLabel())
 	req.Header.Set("X-Plex-Client-Identifier", "anikino-desktop")
@@ -1388,7 +1430,7 @@ func (c *Client) doRequest(ctx context.Context, httpClient *http.Client, src mod
 	req.Header.Set("User-Agent", model.UserAgent())
 	req.Header.Set("X-Plex-Token", effectiveToken(src))
 	req.Header.Set("X-Plex-Product", model.AppName)
-	req.Header.Set("X-Plex-Version", model.AppVersion)
+	req.Header.Set("X-Plex-Version", model.CurrentAppVersion())
 	req.Header.Set("X-Plex-Platform", model.PlatformLabel())
 	req.Header.Set("X-Plex-Device", model.PlatformLabel())
 	req.Header.Set("X-Plex-Client-Identifier", "anikino-desktop")

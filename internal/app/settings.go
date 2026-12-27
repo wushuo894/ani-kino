@@ -601,11 +601,11 @@ func (a *App) WindowClose() {
 
 // GetAppVersion 返回当前应用版本号。
 func (a *App) GetAppVersion() string {
-	v := strings.TrimPrefix(mygo.App.Version(), "v")
-	if v == "" {
-		return "0.1.0-dev"
+	if v := strings.TrimPrefix(strings.TrimSpace(mygo.App.Version()), "v"); v != "" {
+		model.SetAppVersion(v)
+		return v
 	}
-	return v
+	return model.CurrentAppVersion()
 }
 
 // GetStreamBaseURL 返回当前本地回环流媒体与图片缓存服务根地址，供前端持久化缓存重映射图片端口。

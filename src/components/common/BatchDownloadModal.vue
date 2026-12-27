@@ -37,7 +37,7 @@ const loading = ref(false)
 const submitting = ref(false)
 const fetchedEpisodes = ref<EpisodeItem[]>([])
 const fetchedTitle = ref('')
-const canDownloadSource = ref(true)
+const canDownloadSource = ref(false)
 
 const seasonFilter = ref<number | 'all'>('all')
 const viewMode = useStorage<'list' | 'grid'>('anikino:batch-download-view-mode', 'grid')
@@ -175,10 +175,17 @@ watch(
     fetchedTitle.value = ''
     selectedIds.value = []
     lastClickedId.value = ''
+    canDownloadSource.value = false
 
     if (props.episodes && props.episodes.length > 0) {
-      canDownloadSource.value = true
-      initDefaultSelection()
+      loading.value = true
+      try {
+        const allowed = await App.canDownloadSource(sid).catch(() => false)
+        canDownloadSource.value = Boolean(allowed)
+        initDefaultSelection()
+      } finally {
+        loading.value = false
+      }
       return
     }
 

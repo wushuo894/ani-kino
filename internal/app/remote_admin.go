@@ -51,12 +51,16 @@ func (a *App) getSourcePermissions(ctx context.Context, src model.MediaSource) (
 	}
 	a.adminCacheMu.RUnlock()
 
+	var queryErr error
 	switch src.Type {
 	case model.SourceEmby, model.SourceJellyfin:
-		isAdmin, canDownload = a.emby.GetUserPolicy(ctx, src)
+		isAdmin, canDownload, queryErr = a.emby.GetUserPolicy(ctx, src)
 	case model.SourcePlex:
-		isAdmin = a.plex.IsAdministrator(ctx, src)
-		canDownload = a.plex.CanDownload(ctx, src)
+		isAdmin, canDownload, queryErr = a.plex.GetUserPolicy(ctx, src)
+	}
+	// 网络超时或服务端临时异常时不写入缓存，避免错误地将权限锁死 5 分钟
+	if queryErr != nil {
+		return false, false
 	}
 
 	a.adminCacheMu.Lock()

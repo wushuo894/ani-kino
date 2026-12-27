@@ -163,6 +163,15 @@ function ensureSourceAdminChecked(sourceId: string, srcType?: string) {
 const sourceDownloadMap = ref<Record<string, boolean>>({})
 const sourceDownloadPending = new Set<string>()
 
+// 当首页书架数据刷新（如编辑播放源或重新加载）时清空前端权限缓存，避免旧结果长期滞留
+watch(
+  () => props.shelves,
+  () => {
+    sourceAdminMap.value = {}
+    sourceDownloadMap.value = {}
+  },
+)
+
 function ensureSourceDownloadChecked(sourceId: string, srcType?: string) {
   if (!sourceId || srcType === 'local') return
   if (sourceId in sourceDownloadMap.value || sourceDownloadPending.has(sourceId)) return

@@ -42,10 +42,11 @@ type rangeProxySession struct {
 	contentType string
 	size        int64
 	rangeOK     bool
-	conns       int
-	client      *http.Client
-	headers     map[string]string
-	lastAccess  int64
+	conns         int
+	client        *http.Client
+	headers       map[string]string
+	useDownloadUA bool
+	lastAccess    int64
 
 	probeMu  sync.Mutex
 	probed   bool
@@ -64,6 +65,15 @@ func (s *Server) RegisterRangeProxy(rawURL string, conns int, src model.MediaSou
 
 // RegisterRangeProxyWithHeaders 为远端 HTTP(S) 视频流注册本地代理，并透传自定义上游请求头（供插件源鉴权）。
 func (s *Server) RegisterRangeProxyWithHeaders(rawURL string, conns int, src model.MediaSource, headers map[string]string) string {
+	return s.registerRangeProxy(rawURL, conns, src, headers, false)
+}
+
+// RegisterDownloadProxyWithHeaders 为下载通道注册本地代理，向上游透传鉴权头并强制锁定下载专用 User-Agent。
+func (s *Server) RegisterDownloadProxyWithHeaders(rawURL string, conns int, src model.MediaSource, headers map[string]string) string {
+	return s.registerRangeProxy(rawURL, conns, src, headers, true)
+}
+
+func (s *Server) registerRangeProxy(rawURL string, conns int, src model.MediaSource, headers map[string]string, useDownloadUA bool) string {
 	target := strings.TrimSpace(rawURL)
 	if !strings.HasPrefix(target, "http://") && !strings.HasPrefix(target, "https://") {
 		return rawURL
@@ -89,8 +99,11 @@ func (s *Server) RegisterRangeProxyWithHeaders(rawURL string, conns int, src mod
 	}
 
 	hashInput := target
+	if useDownloadUA {
+		hashInput = "dl|" + hashInput
+	}
 	if len(hdrCopy) > 0 {
-		hashInput = fmt.Sprintf("%s|%v", target, hdrCopy)
+		hashInput = fmt.Sprintf("%s|%v", hashInput, hdrCopy)
 	}
 	sum := sha256.Sum256([]byte(hashInput))
 	id := hex.EncodeToString(sum[:8])
@@ -121,15 +134,16 @@ func (s *Server) RegisterRangeProxyWithHeaders(rawURL string, conns int, src mod
 	httpClient := emby.BuildHTTPClient(src)
 	httpClient.Timeout = 30 * time.Second
 	sess := &rangeProxySession{
-		id:         id,
-		rawURL:     target,
-		conns:      conns,
-		client:     httpClient,
-		headers:    hdrCopy,
-		lastAccess: time.Now().UnixNano(),
-		chunks:     make(map[int64]*cachedChunk),
-		inflight:   make(map[int64]*inflightChunk),
-		sem:        make(chan struct{}, conns),
+		id:            id,
+		rawURL:        target,
+		conns:         conns,
+		client:        httpClient,
+		headers:       hdrCopy,
+		useDownloadUA: useDownloadUA,
+		lastAccess:    time.Now().UnixNano(),
+		chunks:        make(map[int64]*cachedChunk),
+		inflight:      make(map[int64]*inflightChunk),
+		sem:           make(chan struct{}, conns),
 	}
 	s.proxySessions[id] = sess
 	s.proxyMu.Unlock()
@@ -144,8 +158,12 @@ func (sess *rangeProxySession) applyHeaders(req *http.Request) {
 		}
 		req.Header.Set(k, v)
 	}
-	// 强制锁定宿主 User-Agent，禁止插件自定义请求头覆盖 UA
-	req.Header.Set("User-Agent", model.UserAgent())
+	// 强制锁定宿主 User-Agent（下载通道使用独立 DownloadUserAgent），禁止插件自定义请求头覆盖 UA
+	if sess.useDownloadUA {
+		req.Header.Set("User-Agent", model.DownloadUserAgent())
+	} else {
+		req.Header.Set("User-Agent", model.UserAgent())
+	}
 }
 
 // ClearProxySessions 释放全部 Range 预读代理会话及其分片内存缓存（用于停止播放后主动归还内存）。

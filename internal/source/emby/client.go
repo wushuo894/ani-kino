@@ -862,16 +862,16 @@ func (c *Client) GetPlayDetail(ctx context.Context, src model.MediaSource, itemI
 	}, nil
 }
 
-// IsAdministrator 判断当前 Emby / Jellyfin 账号是否具备服务端管理员权限。
 // GetUserPolicy 一次查询当前 Emby / Jellyfin 账号的管理员权限与媒体下载权限（Policy.EnableContentDownloading）。
-func (c *Client) GetUserPolicy(ctx context.Context, src model.MediaSource) (isAdmin bool, canDownload bool) {
+// 仅当服务端明确返回用户信息时 err 为 nil；网络异常或超时会返回 err，供调用方避免错误结果污染权限缓存。
+func (c *Client) GetUserPolicy(ctx context.Context, src model.MediaSource) (isAdmin bool, canDownload bool, err error) {
 	if err := c.ensureReady(ctx, &src); err != nil {
-		return false, false
+		return false, false, err
 	}
 	if src.UserID == "" {
 		// 仅配置全局 API Key 且未绑定具体用户时默认视为管理员令牌
 		hasKey := strings.TrimSpace(src.APIKey) != ""
-		return hasKey, hasKey
+		return hasKey, hasKey, nil
 	}
 	httpClient := BuildHTTPClient(src)
 	var user struct {
@@ -881,15 +881,15 @@ func (c *Client) GetUserPolicy(ctx context.Context, src model.MediaSource) (isAd
 		} `json:"Policy"`
 	}
 	if err := c.getJSON(ctx, httpClient, src, "/Users/"+url.PathEscape(src.UserID), &user); err != nil {
-		return false, false
+		return false, false, err
 	}
-	return user.Policy.IsAdministrator, user.Policy.EnableContentDownloading
+	return user.Policy.IsAdministrator, user.Policy.EnableContentDownloading, nil
 }
 
 // IsAdministrator 判断当前 Emby / Jellyfin 账号是否具备管理员权限。
 func (c *Client) IsAdministrator(ctx context.Context, src model.MediaSource) bool {
-	isAdmin, _ := c.GetUserPolicy(ctx, src)
-	return isAdmin
+	isAdmin, _, err := c.GetUserPolicy(ctx, src)
+	return err == nil && isAdmin
 }
 
 // DownloadAuthHeader 构造下载通道专用的 X-Emby-Authorization 请求头（客户端名标识为 AniKino-Download）。
@@ -899,7 +899,7 @@ func DownloadAuthHeader(srcType, token string) string {
 		scheme = "MediaBrowser"
 	}
 	header := fmt.Sprintf(`%s Client="%s", Device="%s", DeviceId="anikino-dl-desktop", Version="%s"`,
-		scheme, model.DownloadClientName, model.PlatformLabel(), model.AppVersion)
+		scheme, model.DownloadClientName, model.PlatformLabel(), model.CurrentAppVersion())
 	if token != "" {
 		header += fmt.Sprintf(`, Token="%s"`, token)
 	}
@@ -2166,7 +2166,7 @@ func authHeader(srcType, token string) string {
 		scheme = "Emby"
 	}
 	base := fmt.Sprintf(`%s Client="%s", Device="%s", DeviceId="anikino-desktop", Version="%s"`,
-		scheme, model.AppName, model.PlatformLabel(), model.AppVersion)
+		scheme, model.AppName, model.PlatformLabel(), model.CurrentAppVersion())
 	if token != "" {
 		base += fmt.Sprintf(`, Token="%s"`, token)
 	}

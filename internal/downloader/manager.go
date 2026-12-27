@@ -934,7 +934,7 @@ func (m *Manager) downloadOne(ctx context.Context, snap model.DownloadTask) erro
 		}
 	} else if target.Source.Type == model.SourcePlex {
 		req.Header.Set("X-Plex-Product", model.DownloadClientName)
-		req.Header.Set("X-Plex-Version", model.AppVersion)
+		req.Header.Set("X-Plex-Version", model.CurrentAppVersion())
 	}
 	if offset > 0 {
 		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", offset))

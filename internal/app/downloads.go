@@ -210,7 +210,7 @@ func (a *App) resolveDownloadTarget(ctx context.Context, task model.DownloadTask
 		}
 	}
 	if len(headers) > 0 && a.stream != nil && (strings.HasPrefix(streamURL, "http://") || strings.HasPrefix(streamURL, "https://")) {
-		streamURL = a.stream.RegisterRangeProxyWithHeaders(streamURL, 2, *src, headers)
+		streamURL = a.stream.RegisterDownloadProxyWithHeaders(streamURL, 2, *src, headers)
 	}
 	return downloader.ResolvedTarget{
 		Source:        *src,
