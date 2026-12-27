@@ -46,7 +46,7 @@ jobs:
         env:
           MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: go tool mygo build -platform linux/amd64,windows/amd64,darwin/arm64 -upload
+        run: go tool mygo build -platform darwin/arm64,linux/amd64,linux/arm64,windows/amd64,windows/arm64 -upload
       # MyGo 将附件上传到草稿，三个平台上传成功后再公开版本。
       - name: Publish GitHub Release
         env:
