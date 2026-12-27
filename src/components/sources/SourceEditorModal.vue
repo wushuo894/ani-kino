@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { onKeyStroke } from '@vueuse/core'
+import { computed, ref, watch } from 'vue'
+import { onKeyStroke, useIntervalFn } from '@vueuse/core'
 import { NButton, NIcon, NInput, NSelect, NSwitch, useMessage } from 'naive-ui'
 import {
   ArrowDownOutline,
@@ -111,7 +111,8 @@ const globalProxyInfo = ref<{ enabled: boolean; url: string }>({ enabled: false,
 const globalTMDBLanguage = ref('zh-CN')
 const plexPinCode = ref('')
 const plexPinPolling = ref(false)
-let plexPinTimer: ReturnType<typeof setInterval> | null = null
+const plexPinInfo = ref<{ id: number; code: string } | null>(null)
+let plexPinAttempts = 0
 
 const activeTypeGroup = ref<SourceTypeGroup>('server')
 const showRemoteBrowser = ref(false)
@@ -495,11 +496,33 @@ function handleAddRemotePath(clean: string) {
   }
 }
 
+const { resume: startPlexPinTimer, pause: pausePlexPinTimer } = useIntervalFn(
+  async () => {
+    plexPinAttempts++
+    const info = plexPinInfo.value
+    if (!info || plexPinAttempts > 45 || !props.show) {
+      stopPlexPinPoll()
+      return
+    }
+    try {
+      const token = await App.plexPollPIN(info.id, info.code)
+      if (token) {
+        form.value.token = token
+        stopPlexPinPoll()
+        message.success('已成功获取 Plex Token')
+      }
+    } catch {
+      // 忽略单次轮询网络抖动
+    }
+  },
+  2500,
+  { immediate: false },
+)
+
 function stopPlexPinPoll() {
-  if (plexPinTimer) {
-    clearInterval(plexPinTimer)
-    plexPinTimer = null
-  }
+  pausePlexPinTimer()
+  plexPinInfo.value = null
+  plexPinAttempts = 0
   plexPinPolling.value = false
   plexPinCode.value = ''
 }
@@ -509,26 +532,11 @@ async function handleStartPlexPin() {
   plexPinPolling.value = true
   try {
     const info = await App.plexRequestPIN()
+    plexPinInfo.value = { id: info.id, code: info.code }
     plexPinCode.value = info.code
+    plexPinAttempts = 0
     message.info(`已在浏览器打开 Plex 授权页（PIN：${info.code}），完成后将自动填入 Token`)
-    let attempts = 0
-    plexPinTimer = setInterval(async () => {
-      attempts++
-      if (attempts > 45 || !props.show) {
-        stopPlexPinPoll()
-        return
-      }
-      try {
-        const token = await App.plexPollPIN(info.id, info.code)
-        if (token) {
-          form.value.token = token
-          stopPlexPinPoll()
-          message.success('已成功获取 Plex Token')
-        }
-      } catch {
-        // 忽略单次轮询网络抖动
-      }
-    }, 2500)
+    startPlexPinTimer()
   } catch (err: any) {
     stopPlexPinPoll()
     message.error(err?.message || '发起 Plex PIN 授权失败')
@@ -562,10 +570,6 @@ async function handleSave() {
     saving.value = false
   }
 }
-
-onBeforeUnmount(() => {
-  stopPlexPinPoll()
-})
 </script>
 
 <template>

@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref } from 'vue'
+import { computed, ref } from 'vue'
+import { useEventListener } from '@vueuse/core'
 import { NButton, NInput, NInputNumber, NSwitch, useMessage } from 'naive-ui'
 import { App, type AppSettings } from '../../mygo'
 
@@ -97,20 +98,20 @@ function formatKeyCode(code: string): string {
     .replace('Equal', '=')
 }
 
-let activeKeyRecorder: ((e: KeyboardEvent) => void) | null = null
-
 function stopRecordKey() {
-  if (activeKeyRecorder) {
-    window.removeEventListener('keydown', activeKeyRecorder, true)
-    activeKeyRecorder = null
-  }
   recordingKeyAction.value = ''
 }
 
 function startRecordKey(action: string) {
-  stopRecordKey()
   recordingKeyAction.value = action
-  const onKey = (e: KeyboardEvent) => {
+}
+
+useEventListener(
+  window,
+  'keydown',
+  (e: KeyboardEvent) => {
+    const action = recordingKeyAction.value
+    if (!action) return
     e.preventDefault()
     e.stopPropagation()
     stopRecordKey()
@@ -120,19 +121,14 @@ function startRecordKey(action: string) {
       }
       props.settings.keybindings[action] = e.code
     }
-  }
-  activeKeyRecorder = onKey
-  window.addEventListener('keydown', onKey, true)
-}
+  },
+  true,
+)
 
 function resetKeybindings() {
   props.settings.keybindings = { ...props.defaultKeybindings }
   message.info('已恢复默认快捷键，点击保存生效')
 }
-
-onBeforeUnmount(() => {
-  stopRecordKey()
-})
 </script>
 
 <template>

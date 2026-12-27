@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { useIntervalFn } from '@vueuse/core'
 import { confirmAction } from '../composables/useConfirmDialog'
 import { NButton, NIcon, useMessage } from 'naive-ui'
 import {
@@ -226,7 +227,23 @@ const appVersion = ref('0.1.0')
 const saving = ref(false)
 const clearingAssets = ref(false)
 const showManualImportModal = ref(false)
-let pollTimer: ReturnType<typeof setInterval> | null = null
+const { resume: startAssetPoll, pause: stopAssetPoll } = useIntervalFn(
+  async () => {
+    const st = await App.getPlayerStatus()
+    status.value = st
+    emit('status-updated', st)
+    if (!st.downloading) {
+      stopAssetPoll()
+      if (st.downloadError) {
+        message.error(st.downloadError)
+      } else {
+        message.success(`播放内核、超分着色器（${st.shaderCount} 个 GLSL）与兜底字体已就绪`)
+      }
+    }
+  },
+  500,
+  { immediate: false },
+)
 
 const navGroups: { id: SettingGroup; label: string; icon: any }[] = [
   { id: 'appearance', label: '外观与首页', icon: ColorPaletteOutline },
@@ -509,23 +526,8 @@ defineExpose({
 async function startDownloadAssets() {
   try {
     await App.downloadPlayerAssets()
-    if (pollTimer) clearInterval(pollTimer)
-    pollTimer = setInterval(async () => {
-      const st = await App.getPlayerStatus()
-      status.value = st
-      emit('status-updated', st)
-      if (!st.downloading) {
-        if (pollTimer) {
-          clearInterval(pollTimer)
-          pollTimer = null
-        }
-        if (st.downloadError) {
-          message.error(st.downloadError)
-        } else {
-          message.success(`播放内核、超分着色器（${st.shaderCount} 个 GLSL）与兜底字体已就绪`)
-        }
-      }
-    }, 500)
+    stopAssetPoll()
+    startAssetPoll()
   } catch (err: any) {
     message.error(err?.message || '启动下载失败')
   }
@@ -569,9 +571,6 @@ function handleGuideStatusUpdated(st: PlayerRuntimeStatus) {
 
 onMounted(() => {
   void loadAll()
-})
-onBeforeUnmount(() => {
-  if (pollTimer) clearInterval(pollTimer)
 })
 </script>
 

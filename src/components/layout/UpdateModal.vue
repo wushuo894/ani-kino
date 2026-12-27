@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
+import { useIntervalFn } from '@vueuse/core'
 import { NButton, NIcon, NProgress, useMessage } from 'naive-ui'
 import {
   ArrowForwardOutline,
@@ -25,7 +26,6 @@ const emit = defineEmits<{
 
 const message = useMessage()
 const installing = ref(false)
-let pollTimer: ReturnType<typeof setInterval> | null = null
 
 const isBusy = computed(() => props.status.state === 'checking' || props.status.state === 'downloading')
 
@@ -87,9 +87,8 @@ const formattedNotes = computed(() => {
     })
 })
 
-function startPolling() {
-  stopPolling()
-  pollTimer = setInterval(async () => {
+const { resume: startPolling, pause: stopPolling } = useIntervalFn(
+  async () => {
     try {
       const st = await Backend.getUpdateStatus()
       emit('status-change', st)
@@ -99,15 +98,10 @@ function startPolling() {
     } catch {
       stopPolling()
     }
-  }, 350)
-}
-
-function stopPolling() {
-  if (pollTimer) {
-    clearInterval(pollTimer)
-    pollTimer = null
-  }
-}
+  },
+  350,
+  { immediate: false },
+)
 
 watch(
   () => [props.show, props.status.state],
@@ -120,8 +114,6 @@ watch(
   },
   { immediate: true },
 )
-
-onBeforeUnmount(stopPolling)
 
 function closeModal() {
   if (props.status.state === 'downloading') return

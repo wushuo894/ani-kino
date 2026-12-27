@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref } from 'vue'
+import { computed, ref } from 'vue'
+import { refAutoReset } from '@vueuse/core'
 import { NButton, NIcon, NModal, NSpace, useMessage } from 'naive-ui'
 import {
   CopyOutline,
@@ -111,15 +112,12 @@ const fallbackPlatformLabel = (() => {
 const platformLabel = computed(() => props.status?.platform || fallbackPlatformLabel)
 
 const easterEggRef = ref<InstanceType<typeof AboutEasterEgg> | null>(null)
-const logoCombo = ref(0)
-const logoBouncing = ref(false)
-let logoResetTimer: number | null = null
-let logoBounceTimer: number | null = null
+const logoCombo = refAutoReset(0, 2400)
+const logoBouncing = refAutoReset(false, 320)
 
 // 版本号连点 3 次解锁「影院实体纪念票根」彩蛋
 const ticketShow = ref(false)
-const versionClicks = ref(0)
-let versionResetTimer: number | null = null
+const versionClicks = refAutoReset(0, 1600)
 
 const ticketEngineSummary = computed(() =>
   props.status?.libmpvReady
@@ -129,10 +127,6 @@ const ticketEngineSummary = computed(() =>
 
 function handleVersionEasterClick() {
   versionClicks.value += 1
-  if (versionResetTimer) window.clearTimeout(versionResetTimer)
-  versionResetTimer = window.setTimeout(() => {
-    versionClicks.value = 0
-  }, 1600)
   if (versionClicks.value >= 3) {
     versionClicks.value = 0
     ticketShow.value = true
@@ -141,19 +135,10 @@ function handleVersionEasterClick() {
 
 function handleLogoEasterClick(e: MouseEvent) {
   logoCombo.value += 1
-  if (logoResetTimer) window.clearTimeout(logoResetTimer)
-  logoResetTimer = window.setTimeout(() => {
-    logoCombo.value = 0
-  }, 2400)
-
   logoBouncing.value = false
   window.requestAnimationFrame(() => {
     logoBouncing.value = true
   })
-  if (logoBounceTimer) window.clearTimeout(logoBounceTimer)
-  logoBounceTimer = window.setTimeout(() => {
-    logoBouncing.value = false
-  }, 320)
 
   const target = e.currentTarget as HTMLElement | null
   const rect = target?.getBoundingClientRect()
@@ -161,12 +146,6 @@ function handleLogoEasterClick(e: MouseEvent) {
   const cy = rect ? rect.top + rect.height / 2 : e.clientY
   easterEggRef.value?.triggerBurst(cx, cy, logoCombo.value)
 }
-
-onBeforeUnmount(() => {
-  if (logoResetTimer) window.clearTimeout(logoResetTimer)
-  if (logoBounceTimer) window.clearTimeout(logoBounceTimer)
-  if (versionResetTimer) window.clearTimeout(versionResetTimer)
-})
 
 async function handleCopyAppInfo() {
   const lines = [

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { useStorage } from '@vueuse/core'
+import { useIntervalFn, useStorage } from '@vueuse/core'
 import { useCopy } from '../composables/useCopy'
 import { NDropdown, NIcon, NModal, NPopover, NSkeleton, NSwitch, useMessage } from 'naive-ui'
 import {
@@ -587,14 +587,16 @@ const backdropList = computed<string[]>(() => {
 const backdropSlots = ref<[string, string]>(['', ''])
 const activeBackdropSlot = ref<0 | 1>(0)
 let backdropIndex = 0
-let backdropTimer: ReturnType<typeof setInterval> | null = null
 let backdropSwitchSeq = 0
 
+const { pause: pauseBackdropTimer, resume: resumeBackdropTimer } = useIntervalFn(
+  advanceBackdrop,
+  15000,
+  { immediate: false },
+)
+
 function stopBackdropCarousel() {
-  if (backdropTimer) {
-    clearInterval(backdropTimer)
-    backdropTimer = null
-  }
+  pauseBackdropTimer()
   backdropSwitchSeq++
 }
 
@@ -631,7 +633,7 @@ function advanceBackdrop() {
 function startBackdropCarousel() {
   stopBackdropCarousel()
   if (props.visible === false || backdropList.value.length <= 1) return
-  backdropTimer = setInterval(advanceBackdrop, 15000)
+  resumeBackdropTimer()
 }
 
 // 详情页被播放页/设置页遮挡隐藏时立即暂停背景轮播，避免看番期间后台持续预加载大图

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { nextTick, ref, watch } from 'vue'
-import { useEventListener } from '@vueuse/core'
+import { useEventListener, useTimeoutFn } from '@vueuse/core'
 import { NIcon } from 'naive-ui'
 import {
   CloseOutline,
@@ -30,19 +30,21 @@ const biometricPending = ref(false)
 const errMsg = ref('')
 const shaking = ref(false)
 const pinRef = ref<InstanceType<typeof PinCodeInput> | null>(null)
-let autoBiometricTimer: number | null = null
-
-function clearAutoBiometricTimer() {
-  if (autoBiometricTimer !== null) {
-    window.clearTimeout(autoBiometricTimer)
-    autoBiometricTimer = null
-  }
-}
+// 待弹窗入场完成后自动唤起 macOS 触控 ID，取消时自动聚焦回 4 位密码格
+const { start: startAutoBiometric, stop: stopAutoBiometric } = useTimeoutFn(
+  () => {
+    if (props.show && props.lockEnabled && props.biometricAvailable) {
+      void handleBiometricUnlock()
+    }
+  },
+  140,
+  { immediate: false },
+)
 
 watch(
   () => props.show,
   async (vis) => {
-    clearAutoBiometricTimer()
+    stopAutoBiometric()
     if (!vis) return
     pin.value = ''
     errMsg.value = ''
@@ -50,13 +52,7 @@ watch(
     await nextTick()
     if (props.lockEnabled) {
       if (props.biometricAvailable) {
-        // 待弹窗入场完成后自动唤起 macOS 触控 ID，取消时自动聚焦回 4 位密码格
-        autoBiometricTimer = window.setTimeout(() => {
-          autoBiometricTimer = null
-          if (props.show && props.lockEnabled && props.biometricAvailable) {
-            void handleBiometricUnlock()
-          }
-        }, 140)
+        startAutoBiometric()
       } else {
         pinRef.value?.focus()
       }

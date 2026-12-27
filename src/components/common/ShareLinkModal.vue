@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { refAutoReset } from '@vueuse/core'
 import { NButton, NIcon, NModal, NSwitch, useMessage } from 'naive-ui'
 import { CheckmarkOutline, CopyOutline, DocumentTextOutline, LinkOutline } from '@vicons/ionicons5'
 import { App, type MediaItem } from '../../mygo'
@@ -35,8 +36,8 @@ const { copyText } = useCopy()
 
 const includeEpisode = ref(true)
 const includePos = ref(true)
-const copiedKind = ref<'' | 'url' | 'text'>('')
-let copiedTimer: number | null = null
+// 复制成功提示 1.8 秒后自动复位
+const copiedKind = refAutoReset<'' | 'url' | 'text'>('', 1800)
 
 const isSeries = computed(() => props.item?.mediaType !== 'movie')
 const hasEpisode = computed(() => isSeries.value && typeof props.episode === 'number' && props.episode > 0)
@@ -86,21 +87,13 @@ const modeBadge = computed(() => {
   return { label: '本机链接', cls: 'badge-local' }
 })
 
-function markCopied(kind: 'url' | 'text') {
-  copiedKind.value = kind
-  if (copiedTimer) window.clearTimeout(copiedTimer)
-  copiedTimer = window.setTimeout(() => {
-    copiedKind.value = ''
-  }, 1800)
-}
-
 async function handleCopyUrl() {
   const ok = await copyText(shareResult.value.url)
   if (!ok) {
     message.error('复制链接失败')
     return
   }
-  markCopied('url')
+  copiedKind.value = 'url'
   message.success('已复制分享链接')
 }
 
@@ -110,7 +103,7 @@ async function handleCopyText() {
     message.error('复制推荐文案失败')
     return
   }
-  markCopied('text')
+  copiedKind.value = 'text'
   message.success('已复制推荐文案，可直接粘贴到聊天或动态')
 }
 

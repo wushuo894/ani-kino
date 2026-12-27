@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { useStorage } from '@vueuse/core'
+import { useIntervalFn, useStorage, useTimeoutFn } from '@vueuse/core'
 import { NButton, NIcon, NPopover, NProgress, NSelect, NTag, useMessage } from 'naive-ui'
 import {
   AddOutline,
@@ -348,7 +348,17 @@ const scanningShelfKey = ref('')
 const activeScans = ref<
   Record<string, LibraryScanProgress & { title: string; startedAt: number; seenRunning: boolean }>
 >({})
-let scanPollTimer: ReturnType<typeof setInterval> | null = null
+const {
+  isActive: isScanPolling,
+  pause: pauseScanPolling,
+  resume: resumeScanPolling,
+} = useIntervalFn(
+  () => {
+    void pollActiveScans()
+  },
+  800,
+  { immediate: false },
+)
 
 function shelfKey(sh: Pick<MediaShelf, 'sourceId' | 'id'>): string {
   return `${sh.sourceId}:${sh.id}`
@@ -373,19 +383,16 @@ function formatShelfScanShort(scan: (LibraryScanProgress & { title: string }) | 
 }
 
 function ensureScanPolling() {
-  if (scanPollTimer) return
+  if (isScanPolling.value) return
   setTimeout(() => {
     void pollActiveScans()
   }, 250)
-  scanPollTimer = setInterval(() => {
-    void pollActiveScans()
-  }, 800)
+  resumeScanPolling()
 }
 
 function stopScanPollingIfIdle() {
-  if (Object.keys(activeScans.value).length === 0 && scanPollTimer) {
-    clearInterval(scanPollTimer)
-    scanPollTimer = null
+  if (Object.keys(activeScans.value).length === 0 && isScanPolling.value) {
+    pauseScanPolling()
   }
 }
 
@@ -1075,8 +1082,26 @@ const activeInitial = ref<string>('')
 const alphaToastLetter = ref<string>('')
 const highlightedInitial = ref<string>('')
 const alphaScrubbing = ref(false)
-let alphaToastTimer: ReturnType<typeof setTimeout> | null = null
-let alphaHighlightTimer: ReturnType<typeof setTimeout> | null = null
+const alphaToastDelay = ref(680)
+const alphaHighlightDelay = ref(1800)
+const { start: startAlphaToastTimer, stop: stopAlphaToastTimer } = useTimeoutFn(
+  () => {
+    if (!alphaScrubbing.value) {
+      alphaToastLetter.value = ''
+    }
+  },
+  alphaToastDelay,
+  { immediate: false },
+)
+const { start: startAlphaHighlightTimer, stop: stopAlphaHighlightTimer } = useTimeoutFn(
+  () => {
+    if (!alphaScrubbing.value) {
+      highlightedInitial.value = ''
+    }
+  },
+  alphaHighlightDelay,
+  { immediate: false },
+)
 let alphaScrollLockUntil = 0
 let alphaRafId = 0
 
@@ -1160,18 +1185,10 @@ function itemAlphaAnchor(item: MediaItem): string | undefined {
 function showAlphaToast(letter: string) {
   alphaToastLetter.value = letter
   highlightedInitial.value = letter
-  if (alphaToastTimer) clearTimeout(alphaToastTimer)
-  if (alphaHighlightTimer) clearTimeout(alphaHighlightTimer)
-  alphaToastTimer = setTimeout(() => {
-    if (!alphaScrubbing.value) {
-      alphaToastLetter.value = ''
-    }
-  }, 680)
-  alphaHighlightTimer = setTimeout(() => {
-    if (!alphaScrubbing.value) {
-      highlightedInitial.value = ''
-    }
-  }, 1800)
+  alphaToastDelay.value = 680
+  alphaHighlightDelay.value = 1800
+  startAlphaToastTimer()
+  startAlphaHighlightTimer()
 }
 
 function isAlphaHighlighted(item: MediaItem): boolean {
@@ -1237,14 +1254,10 @@ function handleAlphaJump(letter: string, instant: boolean) {
 
 function handleAlphaScrubEnd() {
   alphaScrubbing.value = false
-  if (alphaToastTimer) clearTimeout(alphaToastTimer)
-  if (alphaHighlightTimer) clearTimeout(alphaHighlightTimer)
-  alphaToastTimer = setTimeout(() => {
-    alphaToastLetter.value = ''
-  }, 420)
-  alphaHighlightTimer = setTimeout(() => {
-    highlightedInitial.value = ''
-  }, 1600)
+  alphaToastDelay.value = 420
+  alphaHighlightDelay.value = 1600
+  startAlphaToastTimer()
+  startAlphaHighlightTimer()
 }
 
 watch(
@@ -1263,8 +1276,8 @@ watch(
 )
 
 onBeforeUnmount(() => {
-  if (alphaToastTimer) clearTimeout(alphaToastTimer)
-  if (alphaHighlightTimer) clearTimeout(alphaHighlightTimer)
+  stopAlphaToastTimer()
+  stopAlphaHighlightTimer()
   if (alphaRafId) cancelAnimationFrame(alphaRafId)
 })
 
@@ -1280,13 +1293,6 @@ const collectionGroups = computed(() => {
     if (b[0] === '独立作品') return -1
     return b[1].length - a[1].length
   })
-})
-
-onBeforeUnmount(() => {
-  if (scanPollTimer) {
-    clearInterval(scanPollTimer)
-    scanPollTimer = null
-  }
 })
 
 const DEFAULT_HOME_SECTION_ORDER = ['continue', 'schedule', 'mymedia', 'shelves'] as const

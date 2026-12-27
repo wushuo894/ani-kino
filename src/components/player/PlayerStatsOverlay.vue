@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, ref } from 'vue'
+import { useIntervalFn } from '@vueuse/core'
 import { App as Backend } from '../../mygo'
 
 const props = defineProps<{
@@ -22,7 +23,6 @@ const props = defineProps<{
 
 const cpuPercent = ref<number>(-1)
 const gpuPercent = ref<number>(-1)
-let usageTimer: ReturnType<typeof setInterval> | null = null
 let pollingUsage = false
 
 async function pollUsage() {
@@ -41,19 +41,9 @@ async function pollUsage() {
   }
 }
 
-onMounted(() => {
+useIntervalFn(() => {
   void pollUsage()
-  usageTimer = setInterval(() => {
-    void pollUsage()
-  }, 2000)
-})
-
-onBeforeUnmount(() => {
-  if (usageTimer) {
-    clearInterval(usageTimer)
-    usageTimer = null
-  }
-})
+}, 2000, { immediateCallback: true })
 
 function formatBitrate(bps: number): string {
   if (!Number.isFinite(bps) || bps <= 0) return '-'

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { defineAsyncComponent, computed, markRaw, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
-import { useEventListener, useIntervalFn, useStorage, useTimeoutFn } from '@vueuse/core'
+import { useDebounceFn, useEventListener, useIntervalFn, useStorage, useTimeoutFn } from '@vueuse/core'
 import { NButton, NIcon, NInput, NPopover, NSlider, NSwitch, useMessage } from 'naive-ui'
 import {
   ArrowBackOutline,
@@ -272,7 +272,18 @@ const aiTranslatePct = ref(0)
 const OnlineSubtitleModal = defineAsyncComponent(() => import('../components/player/OnlineSubtitleModal.vue'))
 const onlineSubtitleProvider = ref('')
 const showOnlineSubModal = ref(false)
-let aiTranslatePollTimer: number | null = null
+const { resume: startAITranslatePoll, pause: stopAITranslatePoll } = useIntervalFn(
+  async () => {
+    try {
+      const p = await Backend.playerGetAITranslateProgress()
+      if (p && p.running) {
+        aiTranslatePct.value = p.percent || 0
+      }
+    } catch {}
+  },
+  500,
+  { immediate: false },
+)
 
 const currentEpisodeMeta = computed(() => {
   const epId = props.launching ? props.episodeId : state.value.episodeId || props.episodeId
@@ -785,15 +796,8 @@ async function handleTranslateSubAI() {
   if (translatingSubAI.value) return
   translatingSubAI.value = true
   aiTranslatePct.value = 0
-  if (aiTranslatePollTimer) window.clearInterval(aiTranslatePollTimer)
-  aiTranslatePollTimer = window.setInterval(async () => {
-    try {
-      const p = await Backend.playerGetAITranslateProgress()
-      if (p && p.running) {
-        aiTranslatePct.value = p.percent || 0
-      }
-    } catch {}
-  }, 500)
+  stopAITranslatePoll()
+  startAITranslatePoll()
   try {
     await Backend.playerTranslateSubtitleAI()
     aiTranslatePct.value = 100
@@ -802,10 +806,7 @@ async function handleTranslateSubAI() {
   } catch (err: any) {
     message.warning(err?.message || 'AI 字幕翻译失败')
   } finally {
-    if (aiTranslatePollTimer) {
-      window.clearInterval(aiTranslatePollTimer)
-      aiTranslatePollTimer = null
-    }
+    stopAITranslatePoll()
     translatingSubAI.value = false
   }
 }
@@ -1233,8 +1234,18 @@ async function onSeekDragUp(e: MouseEvent) {
   }
 }
 
-let thumbDebounceTimer: ReturnType<typeof setTimeout> | null = null
 let thumbReqSeq = 0
+const fetchSeekThumbDebounced = useDebounceFn((bucket: number, seq: number) => {
+  Backend.playerGetSeekThumbURL(bucket)
+    .then((u) => {
+      if (seq !== thumbReqSeq) return
+      if (u) {
+        hoverThumbFailed.value = false
+        hoverThumbUrl.value = u
+      }
+    })
+    .catch(() => {})
+}, 80)
 
 function onSeekHoverMove(e: MouseEvent) {
   hoverSeek.value = true
@@ -1245,22 +1256,8 @@ function onSeekHoverMove(e: MouseEvent) {
     const bucket = Math.floor(sec / 5) * 5
     if (bucket !== lastThumbBucket) {
       lastThumbBucket = bucket
-      if (thumbDebounceTimer) {
-        clearTimeout(thumbDebounceTimer)
-      }
       const seq = ++thumbReqSeq
-      thumbDebounceTimer = setTimeout(() => {
-        thumbDebounceTimer = null
-        Backend.playerGetSeekThumbURL(bucket)
-          .then((u) => {
-            if (seq !== thumbReqSeq) return
-            if (u) {
-              hoverThumbFailed.value = false
-              hoverThumbUrl.value = u
-            }
-          })
-          .catch(() => {})
-      }, 80)
+      void fetchSeekThumbDebounced(bucket, seq)
     }
   }
 }
@@ -1551,10 +1548,6 @@ onBeforeUnmount(() => {
   if (screenshotCooldownTimer) {
     clearTimeout(screenshotCooldownTimer)
     screenshotCooldownTimer = null
-  }
-  if (thumbDebounceTimer) {
-    clearTimeout(thumbDebounceTimer)
-    thumbDebounceTimer = null
   }
   if (state.value.miniMode) {
     Backend.playerToggleMiniMode().catch(() => {})

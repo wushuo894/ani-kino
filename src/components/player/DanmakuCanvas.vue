@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useResizeObserver } from '@vueuse/core'
 import type { DanmakuComment, PlayerDanmakuPayload } from '../../mygo'
 
 const props = defineProps<{
@@ -34,7 +35,6 @@ const MAX_SEEK_BACKFILL = 64
 const MAX_SEEK_SCAN = 120
 
 let rafId = 0
-let resizeObserver: ResizeObserver | null = null
 let mainCtx: CanvasRenderingContext2D | null = null
 let measureCanvas: HTMLCanvasElement | null = null
 let measureCtx: CanvasRenderingContext2D | null = null
@@ -559,16 +559,16 @@ watch(
   },
 )
 
+useResizeObserver(canvasRef, () => {
+  resizeCanvas()
+})
+
 onMounted(() => {
   const canvas = canvasRef.value
   if (canvas) {
     mainCtx = canvas.getContext('2d', { alpha: true, desynchronized: true }) || canvas.getContext('2d')
   }
   resizeCanvas()
-  if (canvas && typeof ResizeObserver !== 'undefined') {
-    resizeObserver = new ResizeObserver(() => resizeCanvas())
-    resizeObserver.observe(canvas)
-  }
   syncPosSec = props.positionSec
   syncWallMs = performance.now()
   syncLoopAndRedraw()
@@ -585,10 +585,6 @@ onBeforeUnmount(() => {
     measureCtx = null
   }
   mainCtx = null
-  if (resizeObserver) {
-    resizeObserver.disconnect()
-    resizeObserver = null
-  }
 })
 // 导出当前可见弹幕层的透明 PNG DataURL，供截图时与视频帧合成
 function captureOverlayPNG(): string {

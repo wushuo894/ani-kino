@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
+import { useTimeoutFn } from '@vueuse/core'
 import { NIcon, NPopover } from 'naive-ui'
 import {
   AlertCircleOutline,
@@ -21,7 +22,16 @@ const emit = defineEmits<{
 
 const popoverOpen = ref(false)
 const recentlyDoneVisible = ref(false)
-let doneHideTimer: ReturnType<typeof setTimeout> | null = null
+const doneHideDelay = ref(4500)
+const { start: startDoneHide, stop: stopDoneHide } = useTimeoutFn(
+  () => {
+    if (!popoverOpen.value) {
+      recentlyDoneVisible.value = false
+    }
+  },
+  doneHideDelay,
+  { immediate: false },
+)
 
 const runningTasks = computed(() => props.tasks.filter((t) => t.running))
 const errorTasks = computed(() => props.tasks.filter((t) => !t.running && t.stage === 'error'))
@@ -33,36 +43,24 @@ const hasError = computed(() => errorTasks.value.length > 0)
 watch(
   () => [runningTasks.value.length, finishedTasks.value.length, props.tasks.map((t) => `${t.sourceId}:${t.stage}:${t.updatedAt}`).join('|')],
   ([runCount], [prevRunCount]) => {
-    if (doneHideTimer) {
-      clearTimeout(doneHideTimer)
-      doneHideTimer = null
-    }
+    stopDoneHide()
     if ((runCount as number) > 0) {
       recentlyDoneVisible.value = false
       return
     }
     if ((prevRunCount as number) > 0 && finishedTasks.value.length > 0) {
       recentlyDoneVisible.value = true
-      doneHideTimer = setTimeout(() => {
-        if (!popoverOpen.value) {
-          recentlyDoneVisible.value = false
-        }
-      }, 4500)
+      doneHideDelay.value = 4500
+      startDoneHide()
     }
   },
 )
 
 watch(popoverOpen, (open) => {
   if (!open && !hasRunning.value && !hasError.value && recentlyDoneVisible.value) {
-    if (doneHideTimer) clearTimeout(doneHideTimer)
-    doneHideTimer = setTimeout(() => {
-      recentlyDoneVisible.value = false
-    }, 1800)
+    doneHideDelay.value = 1800
+    startDoneHide()
   }
-})
-
-onBeforeUnmount(() => {
-  if (doneHideTimer) clearTimeout(doneHideTimer)
 })
 
 const shouldShowCapsule = computed(

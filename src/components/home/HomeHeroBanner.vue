@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { useIntervalFn, useTimeoutFn } from '@vueuse/core'
 import { NIcon } from 'naive-ui'
 import { ChevronBackOutline, ChevronForwardOutline, PlayOutline, Star } from '@vicons/ionicons5'
 import type { MediaItem } from '../../mygo'
@@ -175,23 +176,10 @@ function handleHeroBackdropLoad(e: Event, slotIdx: 0 | 1) {
 // 后台串行预热本轮其余 7 张 Hero 剧照与 Logo（延迟触发，不与首屏抢带宽，失活或卸载时立即中止）
 const prewarmedUrls = new Set<string>()
 let prewarmToken = 0
-let prewarmTimer: ReturnType<typeof setTimeout> | null = null
-
-function cancelPrewarmHeroImages() {
-  prewarmToken++
-  if (prewarmTimer) {
-    clearTimeout(prewarmTimer)
-    prewarmTimer = null
-  }
-}
-
-function schedulePrewarmHeroImages() {
-  cancelPrewarmHeroImages()
-  if (!props.active || heroCandidates.value.length <= 1) return
-  const token = prewarmToken
-  prewarmTimer = setTimeout(() => {
-    prewarmTimer = null
-    if (token !== prewarmToken || !props.active) return
+const { start: startPrewarmTimer, stop: stopPrewarmTimer } = useTimeoutFn(
+  () => {
+    const token = prewarmToken
+    if (!props.active) return
 
     const list = heroCandidates.value
     const len = list.length
@@ -231,7 +219,20 @@ function schedulePrewarmHeroImages() {
       img.src = url
     }
     next()
-  }, 1200)
+  },
+  1200,
+  { immediate: false },
+)
+
+function cancelPrewarmHeroImages() {
+  prewarmToken++
+  stopPrewarmTimer()
+}
+
+function schedulePrewarmHeroImages() {
+  cancelPrewarmHeroImages()
+  if (!props.active || heroCandidates.value.length <= 1) return
+  startPrewarmTimer()
 }
 
 watch(
@@ -257,32 +258,28 @@ function stepHero(delta: number) {
 
 // Hero 自动轮播（鼠标悬停暂停）
 const heroHovering = ref(false)
-let heroAutoTimer: ReturnType<typeof setInterval> | null = null
-
-function clearHeroAutoTimer() {
-  if (heroAutoTimer) {
-    clearInterval(heroAutoTimer)
-    heroAutoTimer = null
-  }
-}
+const heroAutoMs = computed(() => Math.max(3, props.autoPlaySec || 8) * 1000)
+const { pause: pauseHeroAuto, resume: resumeHeroAuto } = useIntervalFn(
+  () => {
+    stepHero(1)
+  },
+  heroAutoMs,
+  { immediate: false },
+)
 
 watch(
-  () => [props.active, props.autoPlay, props.autoPlaySec, heroCandidates.value.length, heroHovering.value],
+  () => [props.active, props.autoPlay, heroCandidates.value.length, heroHovering.value],
   () => {
-    clearHeroAutoTimer()
     if (!props.active || !props.autoPlay || heroHovering.value || heroCandidates.value.length <= 1) {
+      pauseHeroAuto()
       return
     }
-    const ms = Math.max(3, props.autoPlaySec || 8) * 1000
-    heroAutoTimer = setInterval(() => {
-      stepHero(1)
-    }, ms)
+    resumeHeroAuto()
   },
   { immediate: true },
 )
 
 onBeforeUnmount(() => {
-  clearHeroAutoTimer()
   cancelPrewarmHeroImages()
 })
 </script>
