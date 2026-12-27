@@ -576,6 +576,7 @@ func (a *App) playEpisode(seq uint64, sourceID, itemID, episodeID, presetID stri
 		SourceID:         item.SourceID,
 		ItemID:           item.ID,
 		EpisodeID:        ep.ID,
+		SourceType:       item.SourceType,
 		TargetURL:        target,
 		HTTPProxy:        mpvHTTPProxy,
 		Subtitles:        subs,

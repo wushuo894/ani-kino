@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/wushuo894/ani-kino/internal/model"
 	"github.com/wushuo894/ani-kino/internal/netproxy"
+	"github.com/wushuo894/ani-kino/internal/sysinfo"
 	"io"
 	"log"
 	"net/http"
@@ -34,11 +35,30 @@ func collectEnabledDanmakuSources(cfg model.AppSettings) []model.DanmakuAPISourc
 	return out
 }
 
+// logDiagnosticHardware 复用已缓存的硬件探测，后台执行以免硬件查询拖慢窗口启动。
+func logDiagnosticHardware() {
+	hw := sysinfo.Detect()
+	log.Printf("[AniKino][Hardware] os=%q model=%q cpu=%q gpu=%q memory=%q",
+		hw.Platform, hw.Model, hw.CPU, hw.GPU, hw.Memory)
+}
+
+// logDiagnosticSettings 仅输出排障所需的设置，不打印配置对象、凭据或地址。
+func logDiagnosticSettings(reason string, cfg model.AppSettings) {
+	log.Printf("[AniKino][Config] %s version=%q platform=%s/%s libmpvConfigured=%t hwdec=%q anime4k=%q hdrToneMapping=%t interpolation=%t audioPassthrough=%t",
+		reason, model.CurrentAppVersion(), runtime.GOOS, runtime.GOARCH, cfg.LibmpvPath != "", cfg.HwdecMode,
+		cfg.Anime4KMode, cfg.HDRToneMapping, cfg.Interpolation, cfg.AudioPassthrough)
+	log.Printf("[AniKino][Config] %s cacheMode=%q demuxerCacheMB=%d multiThread=%t streamConns=%d proxyEnabled=%t proxyForMPV=%t seekStepSec=%d autoPlayNext=%t danmaku=%t onlineDanmaku=%t enabledDanmakuSources=%d",
+		reason, cfg.CacheMode, cfg.DemuxerCacheMB, cfg.MultiThreadStream, cfg.MultiThreadConns,
+		cfg.ProxyEnabled, cfg.ProxyForMPV, cfg.SeekStepSec, cfg.AutoPlayNext, cfg.DanmakuEnabled,
+		cfg.DanmakuAPIEnabled, len(collectEnabledDanmakuSources(cfg)))
+}
+
 // SaveSettings 保存全局应用与播放器设置。
 func (a *App) SaveSettings(cfg model.AppSettings) error {
 	if err := a.store.SaveSettings(cfg); err != nil {
 		return err
 	}
+	logDiagnosticSettings("settings-saved", cfg)
 	netproxy.Configure(cfg)
 	if a.stream != nil {
 		a.stream.SetMaxCacheMB(cfg.ImageCacheMaxMB)

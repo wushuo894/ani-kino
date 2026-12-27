@@ -5,6 +5,7 @@ package sysinfo
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
 	"os"
@@ -30,6 +31,7 @@ func IsWindows11OrLater() bool {
 // HardwareInfo 封装当前主机的操作系统版本、CPU、显卡与物理内存信息。
 type HardwareInfo struct {
 	Platform string
+	Model    string
 	CPU      string
 	GPU      string
 	Memory   string
@@ -83,6 +85,10 @@ func Detect() HardwareInfo {
 			if info.Platform == "" {
 				info.Platform = fmt.Sprintf("macOS (%s)", runtime.GOARCH)
 			}
+			// hw.model 是机型标识，同型号设备共享，不是序列号。
+			if out, err := runCommandWithTimeout("sysctl", "-n", "hw.model"); err == nil {
+				info.Model = strings.TrimSpace(string(out))
+			}
 			// 2. CPU 型号与核心数
 			if out, err := runCommandWithTimeout("sysctl", "-n", "machdep.cpu.brand_string"); err == nil {
 				if brand := strings.TrimSpace(string(out)); brand != "" {
@@ -98,17 +104,20 @@ func Detect() HardwareInfo {
 					info.Memory = formatMemoryGB(bytes)
 				}
 			}
-			// 4. 显卡型号
-			if out, err := runCommandWithTimeout("system_profiler", "SPDisplaysDataType"); err == nil {
-				var gpus []string
-				sc := bufio.NewScanner(strings.NewReader(string(out)))
-				for sc.Scan() {
-					line := strings.TrimSpace(sc.Text())
-					if strings.HasPrefix(line, "Chipset Model:") {
-						gpus = appendUniqueStr(gpus, strings.TrimPrefix(line, "Chipset Model:"))
-					}
+			// 读取结构化 GPU 型号，不依赖 system_profiler 的显示语言。
+			if out, err := runCommandWithTimeout("system_profiler", "SPDisplaysDataType", "-json"); err == nil {
+				var displays struct {
+					GPUs []struct {
+						Model string `json:"sppci_model"`
+					} `json:"SPDisplaysDataType"`
 				}
-				info.GPU = strings.Join(gpus, " / ")
+				if json.Unmarshal(out, &displays) == nil {
+					var gpus []string
+					for _, gpu := range displays.GPUs {
+						gpus = appendUniqueStr(gpus, gpu.Model)
+					}
+					info.GPU = strings.Join(gpus, " / ")
+				}
 			}
 
 		case "linux":

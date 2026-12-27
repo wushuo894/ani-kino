@@ -47,6 +47,7 @@ type displayDeviceW struct {
 // HardwareInfo 封装当前主机的操作系统版本、CPU、显卡与物理内存信息。
 type HardwareInfo struct {
 	Platform string
+	Model    string
 	CPU      string
 	GPU      string
 	Memory   string

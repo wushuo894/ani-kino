@@ -266,6 +266,7 @@ func New(iconPNG []byte) (*App, error) {
 	}
 
 	if cfg, err := st.GetSettings(); err == nil {
+		logDiagnosticSettings("startup", cfg)
 		netproxy.Configure(cfg)
 		srv.SetMaxCacheMB(cfg.ImageCacheMaxMB)
 		srv.EnforceCacheLimitAsync()
@@ -315,6 +316,7 @@ func New(iconPNG []byte) (*App, error) {
 		return nil
 	})
 	app.initDownloader()
+	go logDiagnosticHardware()
 	return app, nil
 }
 

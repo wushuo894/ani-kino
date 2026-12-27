@@ -347,7 +347,8 @@ func (a *App) PlayDirectURL(rawURL, title, subURL string, startSec float64, pres
 	target, mpvHTTPProxy := a.resolvePlayTargetAndProxy(target, cfg, model.MediaSource{})
 
 	return a.player.Play(player.PlayRequest{
-		Session: seq,
+		Session:    seq,
+		SourceType: "direct",
 		OnStarted: func() {
 			a.dmMu.Lock()
 			a.dmRequest = danmakuRequest{token: a.player.PlaybackToken()}

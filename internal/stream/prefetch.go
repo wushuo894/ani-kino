@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -317,6 +318,7 @@ func (sess *rangeProxySession) ensureProbed(ctx context.Context) error {
 	if sess.probed {
 		return nil
 	}
+	probeStarted := time.Now()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, sess.rawURL, nil)
 	if err != nil {
 		return err
@@ -359,6 +361,9 @@ func (sess *rangeProxySession) ensureProbed(ctx context.Context) error {
 	}
 	sess.resolvedURL = resp.Request.URL.String()
 	sess.contentType = resp.Header.Get("Content-Type")
+	// 每个已探测的会话记录一次实际并发与回源 Range 能力，不输出 URL 或鉴权头。
+	log.Printf("[AniKino][Stream] Range 探测：status=%d supported=%t connections=%d prefixBytes=%d elapsedMs=%d",
+		resp.StatusCode, sess.rangeOK, sess.conns, len(sess.headData), time.Since(probeStarted).Milliseconds())
 	sess.probed = true
 	return nil
 }

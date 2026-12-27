@@ -20,12 +20,14 @@ import (
 
 	"github.com/ebitengine/purego"
 
+	"github.com/wushuo894/ani-kino/internal/logger"
 	"github.com/wushuo894/ani-kino/internal/model"
 )
 
 const (
 	mpvEventNone            = 0
 	mpvEventShutdown        = 1
+	mpvEventLogMessage      = 2
 	mpvEventEndFile         = 7
 	mpvEventFileLoaded      = 8
 	mpvEventPlaybackRestart = 21
@@ -45,19 +47,27 @@ type mpvEvent struct {
 	Data          unsafe.Pointer
 }
 
+// mpvLogMessage 对应 libmpv 的 mpv_event_log_message，字符串只在本次事件内有效。
+type mpvLogMessage struct {
+	Prefix *byte
+	Level  *byte
+	Text   *byte
+}
+
 type libmpvAPI struct {
-	handle            uintptr
-	libPath           string
-	clientAPIVersion  func() uint64
-	create            func() uintptr
-	initialize        func(ctx uintptr) int32
-	setOptionString   func(ctx uintptr, name, data string) int32
-	setPropertyString func(ctx uintptr, name, data string) int32
-	commandString     func(ctx uintptr, args string) int32
-	getPropertyString func(ctx uintptr, name string) *byte
-	free              func(data *byte)
-	waitEvent         func(ctx uintptr, timeout float64) *mpvEvent
-	terminateDestroy  func(ctx uintptr)
+	handle             uintptr
+	libPath            string
+	clientAPIVersion   func() uint64
+	create             func() uintptr
+	initialize         func(ctx uintptr) int32
+	setOptionString    func(ctx uintptr, name, data string) int32
+	setPropertyString  func(ctx uintptr, name, data string) int32
+	commandString      func(ctx uintptr, args string) int32
+	getPropertyString  func(ctx uintptr, name string) *byte
+	free               func(data *byte)
+	waitEvent          func(ctx uintptr, timeout float64) *mpvEvent
+	requestLogMessages func(ctx uintptr, level string) int32
+	terminateDestroy   func(ctx uintptr)
 }
 
 // PlayRequest 描述一次单窗口同进程内嵌播放请求。
@@ -66,6 +76,7 @@ type PlayRequest struct {
 	OnStarted        func() // 注册成功后、启动事件循环前写入初始记录。
 	Title            string
 	SourceID         string
+	SourceType       string // 用于记录起播来源类型，不包含地址或凭据。
 	ItemID           string
 	EpisodeID        string
 	TargetURL        string                // 本地文件路径或直链 URL
@@ -91,11 +102,11 @@ type Manager struct {
 	cacheDir   string
 	logDir     string
 
-	session          uint64     // 受 mu 保护，与实例注册、停止操作同步。
-	playMu           sync.Mutex // 串行化 Play 生命周期，杜绝并发起播导致渲染层重叠
-	mu               sync.Mutex
-	ctxMu            sync.RWMutex // 保护 activeCtx 并发读写与销毁，杜绝悬空指针崩溃
-	api              *libmpvAPI
+	session                uint64     // 受 mu 保护，与实例注册、停止操作同步。
+	playMu                 sync.Mutex // 串行化 Play 生命周期，杜绝并发起播导致渲染层重叠
+	mu                     sync.Mutex
+	ctxMu                  sync.RWMutex // 保护 activeCtx 并发读写与销毁，杜绝悬空指针崩溃
+	api                    *libmpvAPI
 	activeCtx              uintptr
 	activeSurface          *embeddedSurface
 	activeDone             chan struct{}
@@ -108,29 +119,29 @@ type Manager struct {
 	activeAudioPassthrough bool
 	activeDemuxerCacheMB   int
 	stoppedManually        bool
-	playing          bool
-	currentTitle     string
-	currentPreset    string
-	currentVideoOpts model.VideoQualityOptions
-	currentSubOpts   model.SubtitleStyleOptions
-	currentSourceID  string
-	currentItemID    string
-	currentEpisodeID string
-	danmakuLoaded    bool
-	danmakuVisible   bool
-	danmakuCount     int
-	danmakuStatus    string
-	danmakuVersion   int64
-	danmakuMatch     *model.DanmakuMatchInfo
-	currentMarkers   []model.EpisodeMarker
-	secondarySubID   int
-	seekStepSec      int
-	holdSpeed        float64
-	screenshotDir    string
-	screenshotFmt    string
-	screenshotSub    bool
-	transitioning    bool // 自动连播切集过渡态：保持 GetPlaybackState.Active=true，避免前端误关播放页
-	userPickedSub    atomic.Bool
+	playing                bool
+	currentTitle           string
+	currentPreset          string
+	currentVideoOpts       model.VideoQualityOptions
+	currentSubOpts         model.SubtitleStyleOptions
+	currentSourceID        string
+	currentItemID          string
+	currentEpisodeID       string
+	danmakuLoaded          bool
+	danmakuVisible         bool
+	danmakuCount           int
+	danmakuStatus          string
+	danmakuVersion         int64
+	danmakuMatch           *model.DanmakuMatchInfo
+	currentMarkers         []model.EpisodeMarker
+	secondarySubID         int
+	seekStepSec            int
+	holdSpeed              float64
+	screenshotDir          string
+	screenshotFmt          string
+	screenshotSub          bool
+	transitioning          bool // 自动连播切集过渡态：保持 GetPlaybackState.Active=true，避免前端误关播放页
+	userPickedSub          atomic.Bool
 
 	downloading   bool
 	downloadStage string
@@ -139,24 +150,24 @@ type Manager struct {
 	cancelDL      context.CancelFunc
 
 	// 播放态低频属性缓存（按 session + loadGen 自动随切集/停止失效，减少 500ms 轮询时的 FFI 与 JSON 反序列化开销）
-	stateCacheSession  uint64
-	stateCacheLoadGen  uint64
-	cachedMediaInfoAt  time.Time
-	cachedVideoCodec   string
-	cachedHwdec        string
-	cachedWidth        int
-	cachedHeight       int
-	cachedFPS          float64
-	cachedColorInfo    string
-	cachedAudioInfo    string
-	cachedTracksAt     time.Time
-	cachedTrackCount   int
-	cachedTrackAID     int
-	cachedTrackSID     int
-	cachedTrackSecSID  int
-	cachedTracks       []model.PlayerTrack
-	cachedChaptersAt   time.Time
-	cachedChapters     []model.PlayerChapter
+	stateCacheSession uint64
+	stateCacheLoadGen uint64
+	cachedMediaInfoAt time.Time
+	cachedVideoCodec  string
+	cachedHwdec       string
+	cachedWidth       int
+	cachedHeight      int
+	cachedFPS         float64
+	cachedColorInfo   string
+	cachedAudioInfo   string
+	cachedTracksAt    time.Time
+	cachedTrackCount  int
+	cachedTrackAID    int
+	cachedTrackSID    int
+	cachedTrackSecSID int
+	cachedTracks      []model.PlayerTrack
+	cachedChaptersAt  time.Time
+	cachedChapters    []model.PlayerChapter
 }
 
 // NewManager 创建播放器管理器。
@@ -376,6 +387,26 @@ func (m *Manager) Preload(customPath string) {
 	}
 }
 
+// logPlaybackConfiguration 记录实际交给播放器的选项，仅用类别描述媒体路径和代理。
+func logPlaybackConfiguration(req PlayRequest, presetID string, video model.VideoQualityOptions) {
+	transport := "file-or-device"
+	if strings.HasPrefix(req.TargetURL, "http://") || strings.HasPrefix(req.TargetURL, "https://") {
+		transport = "http-direct"
+		switch {
+		case strings.HasPrefix(req.TargetURL, "http://127.0.0.1:") && strings.Contains(req.TargetURL, "/stream/proxy-range?"):
+			transport = "local-range-proxy"
+		case strings.HasPrefix(req.TargetURL, "http://127.0.0.1:"):
+			transport = "local-http"
+		case req.HTTPProxy != "":
+			transport = "mpv-http-proxy"
+		}
+	}
+	log.Printf("[AniKino][Player] 起播配置：source=%s sourceType=%q transport=%s preset=%q hwdec=%q anime4k=%q hdrToneMapping=%t deband=%t highQualityScale=%t interpolation=%t cacheMode=%q demuxerCacheMB=%d startSec=%.2f subtitles=%d danmakuCount=%d",
+		req.SourceID, req.SourceType, transport, presetID, resolveEffectiveHwdec(video.HwdecMode),
+		video.Anime4KMode, video.HDRToneMapping, video.Deband, video.HighQualityScale, video.Interpolation,
+		req.Settings.CacheMode, req.Settings.DemuxerCacheMB, req.StartSec, len(req.Subtitles), req.DanmakuCount)
+}
+
 // Play 在主窗口底层原生视频视图中启动同进程 libmpv 渲染播放。
 func (m *Manager) Play(req PlayRequest) error {
 	m.playMu.Lock()
@@ -416,6 +447,8 @@ func (m *Manager) Play(req PlayRequest) error {
 		log.Printf("[AniKino][Player] 加载 libmpv 失败：%v", err)
 		return err
 	}
+
+	logPlaybackConfiguration(req, preset.ID, videoOpts)
 
 	// 优先尝试复用当前活跃的 mpv_handle 与原生视频视图（切集/自动连播可省去 300~800ms 销毁重建与黑屏闪烁）
 	if reused, reuseErr := m.tryReuseActiveInstance(api, req, preset, videoOpts, subOpts); reused {
@@ -461,6 +494,13 @@ func (m *Manager) Play(req PlayRequest) error {
 			preSurface.Detach()
 		}
 		return fmt.Errorf("初始化 libmpv 失败（错误码 %d）", code)
+	}
+
+	// 由宿主接收日志事件并限制文件大小；禁用原生 log-file 后切集也不会重开或覆盖文件。
+	if m.logDir != "" {
+		if code := api.requestLogMessages(ctx, "debug"); code < 0 {
+			log.Printf("[AniKino][Player] 订阅 libmpv 日志失败（错误码 %d）", code)
+		}
 	}
 
 	surface := preSurface
@@ -1001,7 +1041,6 @@ func (m *Manager) applyOptions(api *libmpvAPI, ctx uintptr, req PlayRequest, opt
 	}
 	setOpt("cache", "yes")
 	if m.logDir != "" {
-		setOpt("log-file", filepath.Join(m.logDir, "mpv.log"))
 		setOpt("msg-level", "all=warn,cplayer=info,vo=v,vd=info")
 	}
 	setOpt("demuxer-max-bytes", fmt.Sprintf("%dMiB", cacheMB))
@@ -1068,7 +1107,28 @@ func (m *Manager) applyOptions(api *libmpvAPI, ctx uintptr, req PlayRequest, opt
 	}
 }
 
+// logDecoderConfiguration 在媒体起播后记录实际解码器，避免只看到用户配置的硬解偏好。
+func logDecoderConfiguration(api *libmpvAPI, ctx uintptr) {
+	codec := readStringProp(api, ctx, "video-codec")
+	if codec == "" {
+		return
+	}
+	log.Printf("[AniKino][Player] 实际解码：mpv=%q codec=%q hwdec=%q size=%dx%d fps=%.3f format=%q primaries=%q transfer=%q",
+		readStringProp(api, ctx, "mpv-version"), codec, readStringProp(api, ctx, "hwdec-current"),
+		int(readFloatProp(api, ctx, "width")), int(readFloatProp(api, ctx, "height")),
+		readFloatProp(api, ctx, "container-fps"), readStringProp(api, ctx, "video-params/pixelformat"),
+		readStringProp(api, ctx, "video-params/primaries"), readStringProp(api, ctx, "video-params/gamma"))
+}
+
 func (m *Manager) runEventLoop(api *libmpvAPI, ctx uintptr, surface *embeddedSurface, useWID bool, doneCh chan struct{}, req PlayRequest) {
+	var mpvLog *logger.RotatingWriter
+	if m.logDir != "" {
+		var err error
+		mpvLog, err = logger.OpenRotatingWriter(filepath.Join(m.logDir, "mpv.log"))
+		if err != nil {
+			log.Printf("[AniKino][Player] 打开 mpv 日志失败：%v", err)
+		}
+	}
 	var lastPos, lastDur float64
 	naturalEnd := false
 
@@ -1113,6 +1173,9 @@ func (m *Manager) runEventLoop(api *libmpvAPI, ctx uintptr, surface *embeddedSur
 		}
 		if !alreadyFinished && curReq.OnFinished != nil {
 			curReq.OnFinished(lastPos, lastDur, naturalEnd)
+		}
+		if mpvLog != nil {
+			_ = mpvLog.Close()
 		}
 		// 旧集的最终进度落盘后，才允许下一集写入同一作品的记录。
 		m.mu.Lock()
@@ -1161,6 +1224,20 @@ func (m *Manager) runEventLoop(api *libmpvAPI, ctx uintptr, surface *embeddedSur
 		if ev == nil || ev.EventID == mpvEventNone {
 			continue
 		}
+		// 日志事件不触发读取播放进度，避免调试输出放大轮询开销。
+		if ev.EventID == mpvEventLogMessage {
+			if mpvLog != nil && ev.Data != nil {
+				entry := (*mpvLogMessage)(ev.Data)
+				if _, err := fmt.Fprintf(mpvLog, "%s [%s][%s] %s\n", time.Now().Format(time.RFC3339Nano),
+					goStringFromPtr(entry.Level), goStringFromPtr(entry.Prefix),
+					strings.TrimRight(goStringFromPtr(entry.Text), "\r\n")); err != nil {
+					log.Printf("[AniKino][Player] 写入 mpv 日志失败：%v", err)
+					_ = mpvLog.Close()
+					mpvLog = nil
+				}
+			}
+			continue
+		}
 		if idleDeadline.IsZero() {
 			if pos := readFloatProp(api, ctx, "time-pos"); pos > 0 {
 				lastPos = pos
@@ -1184,10 +1261,14 @@ func (m *Manager) runEventLoop(api *libmpvAPI, ctx uintptr, surface *embeddedSur
 			recheckedAfterRestart = true
 			// 时长和分辨率可在黑屏阶段已知，等 mpv 完成起播才开放前端视频叠层。
 			m.mu.Lock()
-			if m.activeCtx == ctx && m.activeLoadGen == curGen {
+			current := m.activeCtx == ctx && m.activeLoadGen == curGen
+			if current {
 				m.readyLoadGen = curGen
 			}
 			m.mu.Unlock()
+			if current {
+				logDecoderConfiguration(api, ctx)
+			}
 			if curReq.Settings.PreferSubtitleLang != "" && !m.userPickedSub.Load() {
 				ensureSubtitleSelected(api, ctx, curReq.Settings.PreferSubtitleLang)
 			}
@@ -2278,6 +2359,7 @@ func (m *Manager) ensureLoaded(customPath string) (*libmpvAPI, error) {
 	purego.RegisterLibFunc(&api.getPropertyString, h, "mpv_get_property_string")
 	purego.RegisterLibFunc(&api.free, h, "mpv_free")
 	purego.RegisterLibFunc(&api.waitEvent, h, "mpv_wait_event")
+	purego.RegisterLibFunc(&api.requestLogMessages, h, "mpv_request_log_messages")
 	purego.RegisterLibFunc(&api.terminateDestroy, h, "mpv_terminate_destroy")
 	m.api = api
 	return api, nil
