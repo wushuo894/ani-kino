@@ -704,12 +704,13 @@ func finalizeDarwinDylibs(libDir string) {
 		for _, e := range entries {
 			if !e.IsDir() && strings.HasSuffix(e.Name(), ".dylib") {
 				p := filepath.Join(libDir, e.Name())
-				_ = exec.Command("install_name_tool", "-add_rpath", "@loader_path", p).Run()
-				_ = exec.Command("codesign", "--force", "--sign", "-", p).Run()
+				// 纯 Go 直接修补 Mach-O LC_RPATH 为 @loader_path，避免在未装 Xcode CLT 的 macOS 上因缺少 install_name_tool 而失败。
+				_, _ = ensureDarwinDylibLoaderRpath(p)
+				_ = exec.Command("/usr/bin/codesign", "--force", "--sign", "-", p).Run()
 			}
 		}
 	}
-	_ = exec.Command("xattr", "-dr", "com.apple.quarantine", libDir).Run()
+	_ = exec.Command("/usr/bin/xattr", "-dr", "com.apple.quarantine", libDir).Run()
 }
 
 // GetAssetGuide 返回当前运行平台的播放内核、着色器与兜底字体手动下载指引。
