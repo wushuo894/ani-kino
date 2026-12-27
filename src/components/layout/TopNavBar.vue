@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { isComposingKey } from '../../utils/keyboard'
 import { computed, nextTick, ref } from 'vue'
 import { onClickOutside, useEventListener } from '@vueuse/core'
 import { NIcon, NTooltip } from 'naive-ui'
@@ -72,6 +73,8 @@ const emit = defineEmits<{
 const searchOpen = ref(false)
 const searchBoxRef = ref<HTMLElement | null>(null)
 const searchInputRef = ref<HTMLInputElement | null>(null)
+const searchButtonRef = ref<HTMLButtonElement | null>(null)
+const searchComposing = ref(false)
 const scopeMenuOpen = ref(false)
 const selectedSearchScope = computed(() => (props.searchAll || !props.localSearchScope ? 'all' : 'local'))
 const searchScopeLabel = computed(() => (selectedSearchScope.value === 'all' ? '全库' : props.localSearchScope))
@@ -133,9 +136,28 @@ function clearSearch() {
 
 // 关闭输入框时同时收起范围菜单和搜索结果。
 function closeSearch() {
+  searchComposing.value = false
   emit('update:searchKeyword', '')
   scopeMenuOpen.value = false
   searchOpen.value = false
+}
+
+// v-model 在输入法确认候选后才写入搜索词。
+const searchText = computed({
+  get: () => props.searchKeyword,
+  set: (value: string) => emit('update:searchKeyword', value),
+})
+
+function handleSearchKey(event: KeyboardEvent) {
+  if (searchComposing.value || isComposingKey(event)) return
+  if (event.key === 'Enter') {
+    event.preventDefault()
+    emit('submit-search')
+  } else if (event.key === 'Escape') {
+    event.stopPropagation()
+    closeSearch()
+    void nextTick(() => searchButtonRef.value?.focus({ preventScroll: true }))
+  }
 }
 
 // 选择明确的范围，重复选择当前项时只关闭菜单。
@@ -152,6 +174,7 @@ onClickOutside(searchBoxRef, () => {
 })
 
 useEventListener(window, 'keydown', (e: KeyboardEvent) => {
+  if (e.defaultPrevented || isComposingKey(e)) return
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
     e.preventDefault()
     openSearch()
@@ -277,14 +300,14 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
         <NIcon :size="14" class="inline-search-icon"><SearchOutline /></NIcon>
         <input
           ref="searchInputRef"
-          :value="searchKeyword"
+          v-model="searchText"
           type="text"
           class="inline-search-input"
           placeholder="搜索作品或声优"
           aria-label="搜索作品或声优"
-          @input="emit('update:searchKeyword', ($event.target as HTMLInputElement).value)"
-          @keydown.enter="emit('submit-search')"
-          @keydown.esc="closeSearch"
+          @compositionstart="searchComposing = true"
+          @compositionend="searchComposing = false"
+          @keydown="handleSearchKey"
         />
         <AppPopover
           v-if="localSearchScope"
@@ -292,6 +315,7 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
           trigger="click"
           placement="bottom-end"
           raw
+          keyboard-menu
           :show-arrow="false"
           :offset="8"
           :style="{ padding: 0, background: 'transparent', boxShadow: 'none' }"
@@ -348,7 +372,7 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
 
       <NTooltip v-else placement="bottom">
         <template #trigger>
-          <button type="button" class="circle-capsule" aria-label="搜索" @click="openSearch">
+          <button ref="searchButtonRef" type="button" class="circle-capsule" aria-label="搜索" @click="openSearch">
             <NIcon :size="15"><SearchOutline /></NIcon>
           </button>
         </template>

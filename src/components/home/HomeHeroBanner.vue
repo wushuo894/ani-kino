@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { useIntervalFn, useTimeoutFn } from '@vueuse/core'
+import { useDocumentVisibility, useIntervalFn, usePreferredReducedMotion, useTimeoutFn } from '@vueuse/core'
 import { NIcon } from 'naive-ui'
 import { ChevronBackOutline, ChevronForwardOutline, PlayOutline, Star } from '@vicons/ionicons5'
 import type { MediaItem } from '../../mygo'
@@ -92,6 +92,10 @@ const heroCandidates = computed(() => {
 })
 
 const currentHero = computed(() => heroCandidates.value[activeSlide.value] ?? null)
+const documentVisibility = useDocumentVisibility()
+const reducedMotion = usePreferredReducedMotion()
+const heroVisible = computed(() => props.active && documentVisibility.value === 'visible')
+const heroEffectsActive = computed(() => heroVisible.value && reducedMotion.value !== 'reduce')
 const heroLowRes = ref(false)
 // 双层交叉淡入淡出背景槽位，切换 Hero 剧照时预加载后平滑过渡（零硬切闪烁）
 const heroBgSlots = ref<[string, string]>(['', ''])
@@ -150,8 +154,13 @@ function setHeroBackdrop(src: string, fallbackLowRes: boolean) {
 }
 
 watch(
-  currentHero,
-  (hero) => {
+  [currentHero, heroVisible],
+  ([hero, visible]) => {
+    // 隐藏时使尚未完成的预加载失效，回来后再同步当前轮播图。
+    if (!visible) {
+      heroBgSwitchSeq++
+      return
+    }
     const src = hero?.backdropUrl || hero?.posterUrl || ''
     const fallbackLowRes = Boolean(hero && !hero.backdropUrl)
     setHeroBackdrop(src, fallbackLowRes)
@@ -179,7 +188,7 @@ let prewarmToken = 0
 const { start: startPrewarmTimer, stop: stopPrewarmTimer } = useTimeoutFn(
   () => {
     const token = prewarmToken
-    if (!props.active) return
+    if (!heroEffectsActive.value) return
 
     const list = heroCandidates.value
     const len = list.length
@@ -201,7 +210,7 @@ const { start: startPrewarmTimer, stop: stopPrewarmTimer } = useTimeoutFn(
 
     let idx = 0
     const next = () => {
-      if (token !== prewarmToken || !props.active || idx >= queue.length) return
+      if (token !== prewarmToken || !heroEffectsActive.value || idx >= queue.length) return
       const url = queue[idx++]
       if (prewarmedUrls.has(url)) {
         next()
@@ -210,7 +219,7 @@ const { start: startPrewarmTimer, stop: stopPrewarmTimer } = useTimeoutFn(
       const img = new Image()
       const done = () => {
         prewarmedUrls.add(url)
-        if (token === prewarmToken && props.active) {
+        if (token === prewarmToken && heroEffectsActive.value) {
           setTimeout(next, 120)
         }
       }
@@ -231,14 +240,14 @@ function cancelPrewarmHeroImages() {
 
 function schedulePrewarmHeroImages() {
   cancelPrewarmHeroImages()
-  if (!props.active || heroCandidates.value.length <= 1) return
+  if (!heroEffectsActive.value || heroCandidates.value.length <= 1) return
   startPrewarmTimer()
 }
 
 watch(
-  () => [props.active, heroCandidates.value.length],
+  () => [heroEffectsActive.value, heroCandidates.value.length],
   () => {
-    if (!props.active) {
+    if (!heroEffectsActive.value) {
       cancelPrewarmHeroImages()
     } else if (heroCandidates.value.length > 1) {
       schedulePrewarmHeroImages()
@@ -268,9 +277,9 @@ const { pause: pauseHeroAuto, resume: resumeHeroAuto } = useIntervalFn(
 )
 
 watch(
-  () => [props.active, props.autoPlay, heroCandidates.value.length, heroHovering.value],
+  () => [heroEffectsActive.value, props.autoPlay, heroCandidates.value.length, heroHovering.value],
   () => {
-    if (!props.active || !props.autoPlay || heroHovering.value || heroCandidates.value.length <= 1) {
+    if (!heroEffectsActive.value || !props.autoPlay || heroHovering.value || heroCandidates.value.length <= 1) {
       pauseHeroAuto()
       return
     }
@@ -377,6 +386,14 @@ onBeforeUnmount(() => {
   overflow: hidden;
   display: flex;
   align-items: flex-end;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hero-stage .hero-backdrop,
+  .hero-stage .hero-content,
+  .hero-stage .hero-dot {
+    transition: none;
+  }
 }
 
 .hero-backdrop {

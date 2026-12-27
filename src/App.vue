@@ -1801,7 +1801,7 @@ onBeforeUnmount(() => {
                 <HomeView
                   v-else
                   :key="homeViewKey"
-                  :visible="!detailVisible && (!activeShelf || globalSearchActive) && !activePlayer"
+                  :visible="!settingsOpen && !detailVisible && (!activeShelf || globalSearchActive) && !activePlayer"
                   :items="baseBrowseItems"
                   :continue-watching="continueWatching"
                   :sources="sources"
@@ -2116,6 +2116,15 @@ onBeforeUnmount(() => {
 .detail-fade-enter-active,
 .detail-fade-leave-active {
   transition: opacity 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .page-fade-enter-active,
+  .page-fade-leave-active,
+  .detail-fade-enter-active,
+  .detail-fade-leave-active {
+    transition: none;
+  }
 }
 
 .detail-fade-enter-from,

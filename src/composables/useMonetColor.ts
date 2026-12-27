@@ -4,6 +4,7 @@ const ambientImageUrl = ref('')
 
 /** 更新整窗底层高斯模糊氛围图 URL */
 export function applyMonetFromUrl(url?: string | null) {
+  if (document.hidden) return
   ambientImageUrl.value = (url || '').trim()
 }
 

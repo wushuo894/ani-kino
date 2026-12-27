@@ -28,6 +28,7 @@ function selectSource(index: number) {
   <AppPopover
     v-model:show="show"
     raw
+    keyboard-menu
     trigger="click"
     placement="bottom-start"
     :disabled="options.length < 2"

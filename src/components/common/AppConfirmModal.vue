@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { nextTick, ref, watch } from 'vue'
 import { useEventListener } from '@vueuse/core'
 import { NIcon } from 'naive-ui'
 import {
@@ -8,13 +9,41 @@ import {
   WarningOutline,
 } from '@vicons/ionicons5'
 import { confirmDialogState, resolveConfirmDialog } from '../../composables/useConfirmDialog'
+import { isComposingKey } from '../../utils/keyboard'
 
+const dialog = ref<HTMLElement | null>(null)
+const cancelButton = ref<HTMLButtonElement | null>(null)
+let previousFocus: HTMLElement | null = null
+
+// 默认聚焦取消按钮，关闭后返回打开弹窗的位置。
+watch(() => confirmDialogState.show, async (show) => {
+  if (show) {
+    previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    await nextTick()
+    if (confirmDialogState.show) cancelButton.value?.focus({ preventScroll: true })
+  } else {
+    if (previousFocus?.isConnected) previousFocus.focus({ preventScroll: true })
+    previousFocus = null
+  }
+})
+
+// 确认弹窗打开时将 Tab 留在弹窗内，Enter 交给当前按钮原生处理。
 useEventListener(window, 'keydown', (e: KeyboardEvent) => {
-  if (!confirmDialogState.show) return
+  if (!confirmDialogState.show || e.defaultPrevented || isComposingKey(e)) return
   if (e.key === 'Escape') {
     e.preventDefault()
     resolveConfirmDialog('cancel')
-  } else if (e.key === 'Enter' && !confirmDialogState.secondaryText) {
+  } else if (e.key === 'Tab') {
+    const controls = dialog.value?.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled)')
+    if (!controls?.length) return
+    const first = controls[0]
+    const last = controls[controls.length - 1]
+    if (!dialog.value?.contains(document.activeElement) || document.activeElement === (e.shiftKey ? first : last)) {
+      e.preventDefault()
+      const next = e.shiftKey ? last : first
+      next.focus()
+    }
+  } else if (e.key === 'Enter' && !dialog.value?.contains(document.activeElement) && !confirmDialogState.secondaryText) {
     e.preventDefault()
     resolveConfirmDialog('confirm')
   }
@@ -30,6 +59,7 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
         @mousedown.self="resolveConfirmDialog('cancel')"
       >
         <div
+          ref="dialog"
           class="ak-confirm-card"
           role="dialog"
           aria-modal="true"
@@ -63,6 +93,7 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
 
           <div class="ak-confirm-actions">
             <button
+              ref="cancelButton"
               type="button"
               class="ak-cbtn ghost"
               @click="resolveConfirmDialog('cancel')"

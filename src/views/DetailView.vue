@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { getEpisodeSeasons, groupEpisodeVersions } from '../utils/episodes'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { useIntervalFn, useStorage } from '@vueuse/core'
+import { useDocumentVisibility, useIntervalFn, usePreferredReducedMotion, useStorage } from '@vueuse/core'
 import { useCopy } from '../composables/useCopy'
 import { NDropdown, NIcon, NModal, NSkeleton, NSwitch, useMessage } from 'naive-ui'
 import AppPopover from '../components/common/AppPopover.vue'
@@ -594,6 +594,10 @@ const backdropList = computed<string[]>(() => {
 // 双层交叉淡入淡出背景槽位（每 15 秒后台预加载下一张后平滑切换，零闪烁）
 const backdropSlots = ref<[string, string]>(['', ''])
 const activeBackdropSlot = ref<0 | 1>(0)
+const documentVisibility = useDocumentVisibility()
+const reducedMotion = usePreferredReducedMotion()
+const backdropVisible = computed(() => props.visible !== false && documentVisibility.value === 'visible')
+const backdropEffectsActive = computed(() => backdropVisible.value && reducedMotion.value !== 'reduce')
 let backdropIndex = 0
 let backdropSwitchSeq = 0
 
@@ -640,21 +644,12 @@ function advanceBackdrop() {
 
 function startBackdropCarousel() {
   stopBackdropCarousel()
-  if (props.visible === false || backdropList.value.length <= 1) return
+  if (!backdropEffectsActive.value || backdropList.value.length <= 1) return
   resumeBackdropTimer()
 }
 
-// 详情页被播放页/设置页遮挡隐藏时立即暂停背景轮播，避免看番期间后台持续预加载大图
-watch(
-  () => props.visible,
-  (vis) => {
-    if (vis === false) {
-      stopBackdropCarousel()
-    } else {
-      startBackdropCarousel()
-    }
-  },
-)
+// 详情隐藏、窗口隐藏或系统要求减少动态效果时停止背景轮播。
+watch(backdropEffectsActive, startBackdropCarousel)
 
 watch(
   backdropList,
@@ -687,10 +682,10 @@ onBeforeUnmount(() => {
 })
 
 watch(
-  item,
-  (val) => {
+  [item, backdropVisible],
+  ([val, visible]) => {
     backdropLowRes.value = Boolean(val && !val.backdropUrl)
-    if (val) applyMonetFromUrl(val.backdropUrl || val.posterUrl)
+    if (val && visible) applyMonetFromUrl(backdropSlots.value[activeBackdropSlot.value] || val.backdropUrl || val.posterUrl)
   },
   { immediate: true },
 )
@@ -2186,6 +2181,12 @@ async function openExternal(playerUrl: string) {
 
 .cinema-backdrop.is-active {
   opacity: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cinema-fixed-bg .cinema-backdrop {
+    transition: none;
+  }
 }
 
 .cinema-backdrop.is-ambient {
