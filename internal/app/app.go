@@ -248,7 +248,11 @@ func New(iconPNG []byte) (*App, error) {
 	if err != nil {
 		return nil, fmt.Errorf("解析应用目录失败：%w", err)
 	}
-	fl, _ := logger.Init(p.LogDir)
+	fl, logErr := logger.Init(p.LogDir)
+	if logErr != nil {
+		// 文件日志不可用时，标准库日志仍会写入 stderr。
+		log.Printf("[AniKino][Logger] 日志初始化失败：%v", logErr)
+	}
 	box, err := secret.Open(p.ConfigDir)
 	if err != nil {
 		_ = fl.Close()

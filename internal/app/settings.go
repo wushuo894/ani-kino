@@ -7,10 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"github.com/egoist/mygo"
+	"github.com/wushuo894/ani-kino/internal/logger"
 	"github.com/wushuo894/ani-kino/internal/model"
 	"github.com/wushuo894/ani-kino/internal/netproxy"
 	"github.com/wushuo894/ani-kino/internal/sysinfo"
-	"io"
 	"log"
 	"net/http"
 	"os"
@@ -526,24 +526,38 @@ func (a *App) ExportDiagnosticsZip() (string, error) {
 	cfg, _ := a.GetSettings()
 	st := a.GetPlayerStatus()
 	sources, _ := a.store.ListSources()
-	// 脱敏处理：移除密码、Token、API Key 与弹幕密钥
+	// 播放源摘要只保留排查配置所需的标识、类型和配置状态。
 	redactedSources := make([]map[string]any, 0, len(sources))
 	for _, s := range sources {
 		redactedSources = append(redactedSources, map[string]any{
 			"id":            s.ID,
-			"name":          s.Name,
 			"type":          s.Type,
-			"url":           s.URL,
+			"hasURL":        s.URL != "",
 			"skipTlsVerify": s.SkipTLSVerify,
 			"hasProxy":      s.ProxyURL != "",
 			"hasAuth":       s.Token != "" || s.APIKey != "" || s.Password != "",
 			"localPathCnt":  len(s.LocalPaths),
 		})
 	}
-	redactedCfg := cfg
-	for i := range redactedCfg.DanmakuAPISources {
-		redactedCfg.DanmakuAPISources[i].APIKey = ""
+	// 清除已知凭据、地址和本机目录，同时保留启用状态及播放器选项。
+	cfg.LibmpvPath = ""
+	cfg.ScreenshotDir = ""
+	cfg.DownloadDir = ""
+	cfg.DownloadMovieTemplate = ""
+	cfg.DownloadSeriesTemplate = ""
+	cfg.ProxyURL = ""
+	cfg.ProxyNoProxy = ""
+	cfg.AISubBaseURL = ""
+	cfg.AISubAPIKey = ""
+	cfg.TMDBAPIKey = ""
+	cfg.BangumiToken = ""
+	for i := range cfg.DanmakuAPISources {
+		cfg.DanmakuAPISources[i].URL = ""
+		cfg.DanmakuAPISources[i].APIKey = ""
 	}
+	st.LibmpvPath = ""
+	st.DownloadError = ""
+	st.CurrentTitle = ""
 
 	writeJSONEntry("system-info.json", map[string]any{
 		"appVersion":    a.GetAppVersion(),
@@ -554,11 +568,11 @@ func (a *App) ExportDiagnosticsZip() (string, error) {
 		"playerStatus":  st,
 		"sourceSummary": redactedSources,
 	})
-	writeJSONEntry("settings-redacted.json", redactedCfg)
+	writeJSONEntry("settings-redacted.json", cfg)
 
 	if entries, err := os.ReadDir(a.paths.LogDir); err == nil {
 		for _, e := range entries {
-			if e.IsDir() {
+			if !e.Type().IsRegular() || !logger.IsDiagnosticLog(e.Name()) {
 				continue
 			}
 			full := filepath.Join(a.paths.LogDir, e.Name())
@@ -567,7 +581,7 @@ func (a *App) ExportDiagnosticsZip() (string, error) {
 				continue
 			}
 			if w, err := zw.Create("logs/" + e.Name()); err == nil {
-				_, _ = io.Copy(w, srcFile)
+				_ = logger.CopyDiagnosticLog(w, srcFile)
 			}
 			_ = srcFile.Close()
 		}

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"github.com/wushuo894/ani-kino/internal/mediafs"
 	"github.com/wushuo894/ani-kino/internal/model"
+	"github.com/wushuo894/ani-kino/internal/netproxy"
 	"github.com/wushuo894/ani-kino/internal/scraper"
 	"github.com/wushuo894/ani-kino/internal/source/local"
 	"github.com/wushuo894/ani-kino/internal/store"
@@ -594,7 +595,9 @@ func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptio
 			UpdatedAt:    time.Now().UnixMilli(),
 		}
 	}
+	started := time.Now()
 	a.publishScanProgress(makeProg("scanning", true, 0, 0, 0, 0, 0, "", initMsg, ""), true)
+	log.Printf("[AniKino][Scanner] scan_started source=%q type=%q roots=%d force=%t", sourceID, src.Type, len(src.LocalPaths), forceOpts != nil)
 
 	go func() {
 		defer func() {
@@ -604,6 +607,15 @@ func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptio
 			a.scanMu.Unlock()
 		}()
 
+		var scrapedMatched, scrapeFailures, indexedItems, indexedEpisodes int
+		preservedIndex := false
+		// 扫描进度继续发往界面，每个终态附带一条文件日志。
+		finish := func(prog model.ScanProgress, stage, errorKind string) {
+			log.Printf("[AniKino][Scanner] scan_finished source=%q type=%q result=%s stage=%s elapsedMs=%d scanned=%d items=%d episodes=%d indexedItems=%d indexedEpisodes=%d scraped=%d scrapeFailures=%d preservedIndex=%t error=%s",
+				sourceID, src.Type, prog.Stage, stage, time.Since(started).Milliseconds(), prog.Scanned, prog.Items, prog.Episodes,
+				indexedItems, indexedEpisodes, scrapedMatched, scrapeFailures, preservedIndex, errorKind)
+			a.publishScanProgress(prog, true)
+		}
 		cfg, _ := a.store.GetSettings()
 		enableScrape := (src.ScrapeEnabled || forceOpts != nil) && a.hasAnyScraperAvailableForSource(cfg, src)
 		onlyRewriteNFO := forceOpts != nil && forceOpts.OverwriteNFO && !forceOpts.OverwriteMetadata && !forceOpts.OverwriteImages
@@ -620,7 +632,8 @@ func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptio
 			existingEpsByID, readErr = a.store.ListLocalEpisodesBySource(sourceID)
 		}
 		if readErr != nil {
-			a.publishScanProgress(makeProg("error", false, 0, 0, 0, 0, 0, "", "无法读取旧索引", readErr.Error()), true)
+			preservedIndex = true
+			finish(makeProg("error", false, 0, 0, 0, 0, 0, "", "无法读取旧索引", readErr.Error()), "read_index", netproxy.DiagnosticError(readErr))
 			return
 		}
 
@@ -727,19 +740,26 @@ func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptio
 		}
 
 		if scanCtx.Err() != nil {
-			a.publishScanProgress(makeProg("canceled", false, 0, 0, 0, 0, 0, "", "已手动停止扫描", ""), true)
+			finish(makeProg("canceled", false, 0, 0, 0, 0, 0, "", "已手动停止扫描", ""), "enumerate", "canceled")
 			return
 		}
 
 		// 部分挂载点掉线时，其他根目录仍可能扫描到有效作品。
+		scanStage := "enumerate"
 		if scanErr == nil && len(res.Items) == 0 && len(prevItems) > 0 {
+			scanStage = "validate_roots"
+			preservedIndex = true
 			scanErr = errors.New("未扫描到作品，已保留原索引，请检查挂载状态和 NFO 文件")
 		}
 		if scanErr == nil && len(src.LocalPaths) > 1 {
 			scanErr = a.checkScannedRoots(sourceID, src.LocalPaths, res.Items)
+			if scanErr != nil {
+				scanStage = "validate_roots"
+				preservedIndex = true
+			}
 		}
 		if scanErr != nil {
-			a.publishScanProgress(makeProg("error", false, 0, 0, 0, 0, 0, "", "扫描失败", scanErr.Error()), true)
+			finish(makeProg("error", false, 0, 0, 0, 0, 0, "", "扫描失败", scanErr.Error()), scanStage, netproxy.DiagnosticError(scanErr))
 			return
 		}
 
@@ -765,10 +785,8 @@ func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptio
 				res.Episodes[it.ID] = mergePreservedEpisodes(existingEpsByID[it.ID], res.Episodes[it.ID])
 			}
 		}
-		scrapeFailures := 0
 		scrapeAuthFailed := false
 		// 若开启在线刮削，对无 NFO 且未命中增量跳过的条目启动多线程 TMDB 刮削
-		scrapedMatched := 0
 		if onlyRewriteNFO && len(res.Items) > 0 {
 			for i := range res.Items {
 				if scanCtx.Err() != nil {
@@ -1019,21 +1037,24 @@ func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptio
 		a.publishScanProgress(makeProg("saving", true, res.Scanned, len(res.Items), epCount, len(res.Items), len(res.Items), "", "正在保存媒体库索引...", ""), true)
 
 		// 取消期间不再用目录扫描快照覆盖已完成的刮削，也不执行过期分集清理。
+		saveStage := "write_index"
 		saveErr := a.store.UpsertLocalItemsBatchContext(scanCtx, sourceID, finalBatch)
 		if saveErr == nil {
+			indexedItems, indexedEpisodes = len(res.Items), epCount
+			saveStage = "prune_index"
 			saveErr = a.store.PruneLocalItemsNotInContext(scanCtx, sourceID, keepIDs)
 		}
 		if scanCtx.Err() != nil {
-			a.publishScanProgress(makeProg("canceled", false, res.Scanned, len(res.Items), epCount, scrapedMatched, len(res.Items), "", "已停止扫描，保留已提交的结果", ""), true)
+			finish(makeProg("canceled", false, res.Scanned, len(res.Items), epCount, scrapedMatched, len(res.Items), "", "已停止扫描，保留已提交的结果", ""), saveStage, "canceled")
 			return
 		}
 		if saveErr != nil {
-			a.publishScanProgress(makeProg("error", false, res.Scanned, len(res.Items), epCount, 0, 0, "", "保存媒体索引失败", saveErr.Error()), true)
+			finish(makeProg("error", false, res.Scanned, len(res.Items), epCount, 0, 0, "", "保存媒体索引失败", saveErr.Error()), saveStage, netproxy.DiagnosticError(saveErr))
 			return
 		}
 		if scrapeAuthFailed {
 			msg := "TMDB API Key 无效或已过期，请前往「设置 → 刮削与媒体」检查"
-			a.publishScanProgress(makeProg("error", false, res.Scanned, len(res.Items), epCount, scrapedMatched, len(res.Items), "", msg, scraper.ErrInvalidAPIKey.Error()), true)
+			finish(makeProg("error", false, res.Scanned, len(res.Items), epCount, scrapedMatched, len(res.Items), "", msg, scraper.ErrInvalidAPIKey.Error()), "scrape", "invalid_api_key")
 			return
 		}
 		msg := fmt.Sprintf("扫描完成，共入库 %d 部作品 / %d 集", len(res.Items), epCount)
@@ -1043,7 +1064,7 @@ func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptio
 		if scrapeFailures > 0 {
 			msg += fmt.Sprintf("，%d 部刮削或写入失败", scrapeFailures)
 		}
-		a.publishScanProgress(makeProg("done", false, res.Scanned, len(res.Items), epCount, len(res.Items), len(res.Items), "", msg, ""), true)
+		finish(makeProg("done", false, res.Scanned, len(res.Items), epCount, len(res.Items), len(res.Items), "", msg, ""), "complete", "none")
 	}()
 	return nil
 }

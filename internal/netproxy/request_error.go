@@ -4,9 +4,11 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"os"
 )
 
 // HTTPStatusError 保留服务端状态码，供下载重试和线路回退区分业务错误。
@@ -16,6 +18,33 @@ type HTTPStatusError struct {
 }
 
 func (e HTTPStatusError) Error() string { return e.Message }
+
+// DiagnosticError 返回适合写入日志的错误类别，避免输出包含地址、路径或凭据的原始消息。
+func DiagnosticError(err error) string {
+	var status HTTPStatusError
+	var networkError net.Error
+	var certError *tls.CertificateVerificationError
+	switch {
+	case err == nil:
+		return "none"
+	case errors.As(err, &status):
+		return fmt.Sprintf("http_%d", status.Code)
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &networkError) && networkError.Timeout():
+		return "timeout"
+	case errors.As(err, &certError):
+		return "tls_certificate"
+	case errors.Is(err, os.ErrPermission):
+		return "permission"
+	case errors.Is(err, os.ErrNotExist):
+		return "not_found"
+	case IsConnectionFailure(err):
+		return "network"
+	default:
+		return "other"
+	}
+}
 
 // IsConnectionFailure 只对网络异常和上游服务故障换线。
 func IsConnectionFailure(err error) bool {

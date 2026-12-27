@@ -403,8 +403,8 @@ func logPlaybackConfiguration(req PlayRequest, presetID string, video model.Vide
 			transport = "mpv-http-proxy"
 		}
 	}
-	log.Printf("[AniKino][Player] 起播配置：source=%s sourceType=%q transport=%s preset=%q hwdec=%q anime4k=%q hdrToneMapping=%t deband=%t highQualityScale=%t interpolation=%t cacheMode=%q demuxerCacheMB=%d startSec=%.2f subtitles=%d danmakuCount=%d",
-		req.SourceID, req.SourceType, transport, presetID, resolveEffectiveHwdec(video.HwdecMode),
+	log.Printf("[AniKino][Player] 起播配置：session=%d source=%s sourceType=%q transport=%s preset=%q hwdec=%q anime4k=%q hdrToneMapping=%t deband=%t highQualityScale=%t interpolation=%t cacheMode=%q demuxerCacheMB=%d startSec=%.2f subtitles=%d danmakuCount=%d",
+		req.Session, req.SourceID, req.SourceType, transport, presetID, resolveEffectiveHwdec(video.HwdecMode),
 		video.Anime4KMode, video.HDRToneMapping, video.Deband, video.HighQualityScale, video.Interpolation,
 		req.Settings.CacheMode, req.Settings.DemuxerCacheMB, req.StartSec, len(req.Subtitles), req.DanmakuCount)
 }
@@ -950,7 +950,7 @@ func (m *Manager) applyOptions(api *libmpvAPI, ctx uintptr, req PlayRequest, opt
 	}
 	if hp := strings.TrimSpace(req.HTTPProxy); hp != "" {
 		setOpt("http-proxy", hp)
-		log.Printf("[AniKino][Player] 已启用 libmpv HTTP 代理：%s", hp)
+		log.Printf("[AniKino][Player] 已启用 libmpv HTTP 代理")
 	}
 
 	// 独立画质开关：HDR 动态色调映射 / 去色带 / 高质量缩放 / 补帧 / ICC / 填充 / 色彩 / Anime4K 超分

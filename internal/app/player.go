@@ -228,9 +228,15 @@ func (a *App) cacheStreamLocked(key streamKey, stream model.ResolvedStream) {
 
 // resolveStreamCached 合并预解析与播放请求，各调用方可独立停止等待。
 func (a *App) resolveStreamCached(ctx context.Context, src model.MediaSource, itemID, episodeID string) (*model.ResolvedStream, error) {
+	resolved, _, err := a.resolveStreamWithCacheStatus(ctx, src, itemID, episodeID)
+	return resolved, err
+}
+
+// resolveStreamWithCacheStatus 报告使用缓存、等待已有请求或发起新解析。
+func (a *App) resolveStreamWithCacheStatus(ctx context.Context, src model.MediaSource, itemID, episodeID string) (*model.ResolvedStream, string, error) {
 	mp, ok := a.registry.AsMediaResolve(src.Type)
 	if !ok {
-		return nil, nil
+		return nil, "unsupported", nil
 	}
 	proxyURL, skipTLS := src.ActiveLineNetworkOptions()
 	key := streamKey{source: src.ID, item: itemID, episode: episodeID,
@@ -238,10 +244,12 @@ func (a *App) resolveStreamCached(ctx context.Context, src model.MediaSource, it
 	a.resolveCacheMu.Lock()
 	if entry, hit := a.resolveCache[key]; hit && time.Now().Before(entry.expiresAt) {
 		a.resolveCacheMu.Unlock()
-		return &entry.stream, nil
+		return &entry.stream, "hit", nil
 	}
 	f := a.resolveFlights[key]
+	cache := "shared"
 	if f == nil {
+		cache = "miss"
 		if a.resolveFlights == nil {
 			a.resolveFlights = make(map[streamKey]*streamFlight)
 		}
@@ -266,13 +274,13 @@ func (a *App) resolveStreamCached(ctx context.Context, src model.MediaSource, it
 	a.resolveCacheMu.Unlock()
 	select {
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return nil, cache, ctx.Err()
 	case <-f.done:
 		if f.stream == nil {
-			return nil, f.err
+			return nil, cache, f.err
 		}
 		result := *f.stream
-		return &result, f.err
+		return &result, cache, f.err
 	}
 }
 
@@ -303,10 +311,16 @@ func (a *App) playEpisodeWithRecovery(seq uint64, sourceID, itemID, episodeID, p
 	if !a.player.IsCurrent(seq) {
 		return context.Canceled
 	}
+	started := time.Now()
+	stage := "detail"
 	// 成功时由播放器注册实例并清除过渡态，避免误清下一次自动连播。
 	defer func() {
 		if playbackErr != nil {
 			a.player.EndTransition(seq)
+			if !errors.Is(playbackErr, context.Canceled) {
+				log.Printf("[AniKino][Playback] startup_failed session=%d source=%q stage=%s elapsedMs=%d error=%s",
+					seq, sourceID, stage, time.Since(started).Milliseconds(), netproxy.DiagnosticError(playbackErr))
+			}
 		}
 	}()
 	detail, err := a.getPlayDetailCached(sourceID, itemID, true)
@@ -317,6 +331,7 @@ func (a *App) playEpisodeWithRecovery(seq uint64, sourceID, itemID, episodeID, p
 	if !a.player.IsCurrent(seq) {
 		return context.Canceled
 	}
+	stage = "episode"
 	if episodeID == "" && detail.LastEpisodeID != "" {
 		episodeID = detail.LastEpisodeID
 	}
@@ -358,6 +373,7 @@ func (a *App) playEpisodeWithRecovery(seq uint64, sourceID, itemID, episodeID, p
 	if loadedSrc, srcErr := a.store.GetSource(item.SourceID); srcErr == nil && loadedSrc != nil {
 		playSrc = *loadedSrc
 	}
+	stage = "resolve_target"
 	target := ep.FilePath
 	var mpvHTTPProxy string
 	offlineFile := ""
@@ -371,7 +387,6 @@ func (a *App) playEpisodeWithRecovery(seq uint64, sourceID, itemID, episodeID, p
 		if localSubs := downloader.FindCompanionSubtitles(offlineFile); len(localSubs) > 0 {
 			subs = append(localSubs, subs...)
 		}
-		log.Printf("[AniKino] 命中本地已下载文件，离线优先播放：%s", offlineFile)
 	} else {
 		a.playingOffline.Store(false)
 		if item.SourceType != model.SourceLocal || target == "" {
@@ -379,9 +394,13 @@ func (a *App) playEpisodeWithRecovery(seq uint64, sourceID, itemID, episodeID, p
 			// 若播放源支持按需动态解析播放直链（如插件源飞牛/极空间/夸克/IPTV），优先命中详情页预热缓存
 			if _, ok := a.registry.AsMediaResolve(item.SourceType); ok && playSrc.ID != "" {
 				rCtx, rCancel := context.WithTimeout(context.Background(), 15*time.Second)
-				resolved, rErr := a.resolveStreamCached(rCtx, playSrc, item.ID, ep.ID)
+				resolveStarted := time.Now()
+				resolved, cache, rErr := a.resolveStreamWithCacheStatus(rCtx, playSrc, item.ID, ep.ID)
 				rCancel()
-				if rErr == nil && resolved != nil && strings.TrimSpace(resolved.URL) != "" {
+				usable := rErr == nil && resolved != nil && strings.TrimSpace(resolved.URL) != ""
+				log.Printf("[AniKino][Playback] resolve session=%d source=%q cache=%s usable=%t fallback=%t elapsedMs=%d error=%s",
+					seq, sourceID, cache, usable, !usable && target != "", time.Since(resolveStarted).Milliseconds(), netproxy.DiagnosticError(rErr))
+				if usable {
 					target = resolved.URL
 					if len(resolved.Headers) > 0 {
 						ep.StreamHeaders = resolved.Headers
@@ -537,17 +556,24 @@ func (a *App) playEpisodeWithRecovery(seq uint64, sourceID, itemID, episodeID, p
 				}
 				return a.verifyPlaybackLine(ctx, candidate, itemID, ep.ID)
 			})
+			log.Printf("[AniKino][Playback] recovery session=%d source=%q switched=%t error=%s",
+				seq, sourceID, ok, netproxy.DiagnosticError(cause))
 			if ok && a.player.IsCurrent(seq) {
 				if position <= 0 {
 					position = startSec
 				}
 				if err := a.playEpisodeWithRecovery(seq, sourceID, itemID, ep.ID, presetID, position, false); err != nil {
-					log.Printf("[AniKino][Player] 切换备用线路后续播失败：%v", err)
+					log.Printf("[AniKino][Playback] recovery_restart_failed session=%d source=%q error=%s",
+						seq, sourceID, netproxy.DiagnosticError(err))
 				}
 			}
 		}
 	}
 	var autoDM danmakuRequest
+	stage = "player"
+	// 传给播放器的地址可能含签名，仅记录传输分类和准备耗时。
+	log.Printf("[AniKino][Playback] target_ready session=%d source=%q type=%q offline=%t elapsedMs=%d",
+		seq, sourceID, item.SourceType, offlineFile != "", time.Since(started).Milliseconds())
 	playErr := a.player.Play(player.PlayRequest{
 		Session: seq,
 		OnStarted: func() {

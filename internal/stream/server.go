@@ -99,6 +99,7 @@ type cachedRemoteClient struct {
 	openlist *mediafs.OpenListFS
 	smb      *mediafs.SMBFS
 	nfs      *mediafs.NFSFS
+	lastVideoErrUnix atomic.Int64
 }
 
 // Start 启动本地回环流媒体与图片缓存 HTTP 服务（优先复用固定回环端口，被占用时回退随机端口）。
@@ -642,7 +643,7 @@ func (s *Server) fetchRemoteImageSingleflight(ctx context.Context, cachePath, sr
 			status = resp.StatusCode
 			_ = resp.Body.Close()
 		}
-		s.logRemoteImageError(targetURL, status, err)
+		s.logRemoteImageError(srcID, status, err)
 		call.status = status
 		if err != nil {
 			call.err = err
@@ -655,7 +656,7 @@ func (s *Server) fetchRemoteImageSingleflight(ctx context.Context, cachePath, sr
 
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 15<<20))
 	if err != nil || len(data) == 0 {
-		s.logRemoteImageError(targetURL, resp.StatusCode, err)
+		s.logRemoteImageError(srcID, resp.StatusCode, err)
 		call.status = resp.StatusCode
 		if err != nil {
 			call.err = err
@@ -836,9 +837,32 @@ func (s *Server) openHTTPRemoteVideo(ctx context.Context, cli *cachedRemoteClien
 	if err != nil {
 		return nil, err
 	}
-	return open(next)
+	retryResp, retryErr := open(next)
+	retryStatus := 0
+	if retryResp != nil {
+		retryStatus = retryResp.StatusCode
+	}
+	// 只有实际换线后才记录备用线路的回源结果。
+	log.Printf("[AniKino][Stream] origin_failover source=%q type=%q status=%d error=%s",
+		cli.source.ID, cli.scheme, retryStatus, netproxy.DiagnosticError(retryErr))
+	return retryResp, retryErr
 }
 
+// logVideoOriginError 按远程客户端限频，跳过切集或拖动进度造成的请求取消。
+func (c *cachedRemoteClient) logVideoOriginError(ctx context.Context, status int, err error) {
+	if errors.Is(ctx.Err(), context.Canceled) || errors.Is(err, context.Canceled) {
+		return
+	}
+	now := time.Now().Unix()
+	prev := c.lastVideoErrUnix.Load()
+	if now-prev < 5 || !c.lastVideoErrUnix.CompareAndSwap(prev, now) {
+		return
+	}
+	log.Printf("[AniKino][Stream] origin_failed source=%q type=%q status=%d error=%s",
+		c.source.ID, c.scheme, status, netproxy.DiagnosticError(err))
+}
+
+// serveRemoteVideo 转发远端媒体并限频记录回源失败。
 func (s *Server) serveRemoteVideo(w http.ResponseWriter, r *http.Request, remotePath string) {
 	scheme, sourceID, _, ok := mediafs.ParseRemotePath(remotePath)
 	if !ok || s.store == nil {
@@ -855,10 +879,14 @@ func (s *Server) serveRemoteVideo(w http.ResponseWriter, r *http.Request, remote
 		resp, err := s.openHTTPRemoteVideo(r.Context(), cli, remotePath, r.Header.Get("Range"),
 			r.UserAgent() != model.DownloadUserAgent())
 		if err != nil {
+			cli.logVideoOriginError(r.Context(), 0, err)
 			http.Error(w, "fetch remote stream failed", http.StatusBadGateway)
 			return
 		}
 		defer resp.Body.Close()
+		if resp.StatusCode >= 400 {
+			cli.logVideoOriginError(r.Context(), resp.StatusCode, nil)
+		}
 
 		for _, hdr := range []string{"Content-Type", "Content-Length", "Content-Range", "Accept-Ranges", "ETag", "Last-Modified"} {
 			if val := resp.Header.Get(hdr); val != "" {
@@ -870,7 +898,9 @@ func (s *Server) serveRemoteVideo(w http.ResponseWriter, r *http.Request, remote
 		}
 		w.WriteHeader(resp.StatusCode)
 		if r.Method != http.MethodHead {
-			_, _ = io.Copy(w, resp.Body)
+			if _, err := io.Copy(w, resp.Body); err != nil {
+				cli.logVideoOriginError(r.Context(), resp.StatusCode, err)
+			}
 		}
 	case model.SourceSMB:
 		rc, name, modTime, err := cli.smb.OpenSeekable(r.Context(), remotePath)
@@ -879,6 +909,7 @@ func (s *Server) serveRemoteVideo(w http.ResponseWriter, r *http.Request, remote
 				http.NotFound(w, r)
 				return
 			}
+			cli.logVideoOriginError(r.Context(), 0, err)
 			http.Error(w, "open smb stream failed", http.StatusBadGateway)
 			return
 		}
@@ -891,6 +922,7 @@ func (s *Server) serveRemoteVideo(w http.ResponseWriter, r *http.Request, remote
 				http.NotFound(w, r)
 				return
 			}
+			cli.logVideoOriginError(r.Context(), 0, err)
 			http.Error(w, "open nfs stream failed", http.StatusBadGateway)
 			return
 		}
@@ -1104,22 +1136,14 @@ func serveLocalFile(w http.ResponseWriter, r *http.Request, filePath string) {
 	http.ServeContent(w, r, info.Name(), info.ModTime(), f)
 }
 
-// logRemoteImageError 节流记录远端图片回源失败原因（剥离 api_key 等查询参数，避免泄露凭据与刷屏）。
-func (s *Server) logRemoteImageError(rawURL string, status int, err error) {
+// logRemoteImageError 限频记录远端图片回源结果，使用源 ID 关联同一播放源的日志。
+func (s *Server) logRemoteImageError(sourceID string, status int, err error) {
 	now := time.Now().Unix()
 	prev := s.lastImgErrUnix.Load()
 	if now-prev < 5 || !s.lastImgErrUnix.CompareAndSwap(prev, now) {
 		return
 	}
-	safeTarget := rawURL
-	if u, pErr := url.Parse(rawURL); pErr == nil {
-		safeTarget = u.Scheme + "://" + u.Host + u.Path
-	}
-	if err != nil {
-		log.Printf("[AniKino][Image] 远端图片回源失败 (%s): %v", safeTarget, err)
-	} else {
-		log.Printf("[AniKino][Image] 远端图片回源失败 (%s): HTTP %d", safeTarget, status)
-	}
+	log.Printf("[AniKino][Image] origin_failed source=%q status=%d error=%s", sourceID, status, netproxy.DiagnosticError(err))
 }
 
 func withCORS(next http.Handler) http.Handler {

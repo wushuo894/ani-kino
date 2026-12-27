@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -69,6 +70,7 @@ type Manager struct {
 	cleanEmptyDirs bool
 	conflictPolicy string // overwrite | skip | rename
 	closed         bool
+	lastPersistError time.Time
 }
 
 // ManagerOptions 汇总下载器的运行期可调参数。
@@ -693,9 +695,13 @@ func (m *Manager) removeOrderLocked(id string) {
 	m.order = out
 }
 
+// persistLocked 保存任务状态，持续写入失败时限频输出诊断日志。
 func (m *Manager) persistLocked(t *model.DownloadTask) {
 	if m.store != nil && t != nil {
-		_ = m.store.UpsertDownloadTask(*t)
+		if err := m.store.UpsertDownloadTask(*t); err != nil && time.Since(m.lastPersistError) >= 5*time.Second {
+			m.lastPersistError = time.Now()
+			log.Printf("[AniKino][Download] persist_failed task=%q status=%s error=%s", t.ID, t.Status, netproxy.DiagnosticError(err))
+		}
 	}
 }
 
@@ -767,6 +773,7 @@ func (m *Manager) schedule() {
 	}
 }
 
+// runTask 执行下载及退避重试，记录尝试和终态。
 func (m *Manager) runTask(ctx context.Context, entry *runningEntry, snap model.DownloadTask) {
 	defer func() {
 		m.mu.Lock()
@@ -775,16 +782,19 @@ func (m *Manager) runTask(ctx context.Context, entry *runningEntry, snap model.D
 		m.schedule()
 	}()
 
+	started := time.Now()
 	var err error
-	for attempt := 0; ; attempt++ {
+	attempts := 0
+	for {
+		attempts++
 		err = m.downloadOne(ctx, snap)
 		m.mu.Lock()
 		maxRetries := m.maxRetries
 		m.mu.Unlock()
-		if err == nil || ctx.Err() != nil || !isRetryableDownloadError(err) || attempt >= maxRetries {
+		if err == nil || ctx.Err() != nil || !isRetryableDownloadError(err) || attempts > maxRetries {
 			break
 		}
-		delayIdx := attempt
+		delayIdx := attempts - 1
 		if delayIdx >= len(retryBackoffDelays) {
 			delayIdx = len(retryBackoffDelays) - 1
 		}
@@ -792,10 +802,12 @@ func (m *Manager) runTask(ctx context.Context, entry *runningEntry, snap model.D
 		m.mu.Lock()
 		if t, ok := m.tasks[snap.ID]; ok {
 			t.SpeedBps = 0
-			t.ErrorMsg = fmt.Sprintf("网络波动，%d 秒后自动重试 (%d/%d)...", max(1, int(wait.Seconds())), attempt+1, maxRetries)
+			t.ErrorMsg = fmt.Sprintf("网络波动，%d 秒后自动重试 (%d/%d)...", max(1, int(wait.Seconds())), attempts, maxRetries)
 			t.UpdatedAt = time.Now().UnixMilli()
 			ev := m.buildSummaryLocked(t)
 			m.mu.Unlock()
+			log.Printf("[AniKino][Download] retry task=%q attempt=%d maxRetries=%d waitMs=%d error=%s",
+				snap.ID, attempts, maxRetries, wait.Milliseconds(), netproxy.DiagnosticError(err))
 			m.emit(ev)
 		} else {
 			m.mu.Unlock()
@@ -857,8 +869,11 @@ func (m *Manager) runTask(ctx context.Context, entry *runningEntry, snap model.D
 	}
 	m.persistLocked(t)
 	ev := m.buildSummaryLocked(t)
+	status, downloaded, total, reason := t.Status, t.DownloadedBytes, t.TotalBytes, entry.reason
 	m.mu.Unlock()
 
+	log.Printf("[AniKino][Download] finished task=%q source=%q status=%s reason=%q attempts=%d elapsedMs=%d bytes=%d totalBytes=%d error=%s",
+		snap.ID, snap.SourceID, status, reason, attempts, time.Since(started).Milliseconds(), downloaded, total, netproxy.DiagnosticError(err))
 	m.emit(ev)
 	if notifyTask != nil && m.onComplete != nil {
 		m.onComplete(*notifyTask)
@@ -877,6 +892,7 @@ func (m *Manager) downloadOne(ctx context.Context, snap model.DownloadTask) erro
 	if err != nil && ctx.Err() == nil && target.Recover != nil && netproxy.IsConnectionFailure(err) {
 		if next, switched := target.Recover(ctx, err); switched {
 			// 新入口可能返回另一份文件，收到有效响应后从头写入，避免拼接不兼容的内容。
+			log.Printf("[AniKino][Download] failover task=%q mode=restart error=%s", snap.ID, netproxy.DiagnosticError(err))
 			return m.downloadTarget(ctx, snap, next, true)
 		}
 	}
@@ -965,6 +981,7 @@ func (m *Manager) downloadTarget(ctx context.Context, snap model.DownloadTask, t
 
 	// 若续传偏移超出服务端文件长度（416），从头重新下载
 	if resp.StatusCode == http.StatusRequestedRangeNotSatisfiable && offset > 0 {
+		log.Printf("[AniKino][Download] range_rejected task=%q offset=%d status=%d", snap.ID, offset, resp.StatusCode)
 		_ = resp.Body.Close()
 		_ = os.Remove(tempPath)
 		offset = 0
@@ -998,12 +1015,15 @@ func (m *Manager) downloadTarget(ctx context.Context, snap model.DownloadTask, t
 		fileFlags  = os.O_CREATE | os.O_WRONLY
 		totalBytes = snap.TotalBytes
 	)
+	// 依据上游实际响应记录续传结果，包含忽略 Range 后从头下载的情况。
 	if resp.StatusCode == http.StatusPartialContent && offset > 0 {
+		log.Printf("[AniKino][Download] transfer task=%q mode=resume offset=%d status=%d", snap.ID, offset, resp.StatusCode)
 		fileFlags |= os.O_APPEND
 		if resp.ContentLength > 0 {
 			totalBytes = offset + resp.ContentLength
 		}
 	} else {
+		log.Printf("[AniKino][Download] transfer task=%q mode=restart requestedOffset=%d status=%d", snap.ID, offset, resp.StatusCode)
 		offset = 0
 		fileFlags |= os.O_TRUNC
 		if resp.ContentLength > 0 {

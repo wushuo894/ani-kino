@@ -6,6 +6,8 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/wushuo894/ani-kino/internal/mediafs"
 	"github.com/wushuo894/ani-kino/internal/model"
+	"github.com/wushuo894/ani-kino/internal/netproxy"
+	"log"
 	"strings"
 	"time"
 )
@@ -282,14 +284,23 @@ func (a *App) BrowseRemoteDirs(src model.MediaSource, dirPath string) ([]model.R
 }
 
 // TestSourceConnection 通过统一媒体源注册表测试播放源连通性与认证凭据。
-func (a *App) TestSourceConnection(src model.MediaSource) (model.MediaSource, error) {
+func (a *App) TestSourceConnection(src model.MediaSource) (result model.MediaSource, testErr error) {
+	started := time.Now()
+	stage := "config"
+	// 记录用户主动发起的测试，使用错误类别避免输出源地址或认证信息。
+	defer func() {
+		log.Printf("[AniKino][Source] connection_test source=%q type=%q stage=%s elapsedMs=%d error=%s",
+			src.ID, src.Type, stage, time.Since(started).Milliseconds(), netproxy.DiagnosticError(testErr))
+	}()
 	if err := prepareSourceLines(&src); err != nil {
 		return src, err
 	}
+	stage = "provider"
 	provider, err := a.registry.Get(src.Type)
 	if err != nil {
 		return src, err
 	}
+	stage = "connect"
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	return provider.TestConnection(ctx, src)
