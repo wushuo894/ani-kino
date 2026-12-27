@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { NButton, NIcon, NInput, NSwitch, NTooltip, useMessage } from 'naive-ui'
 import {
+  ArrowUpOutline,
   CheckmarkCircleOutline,
   CloudDownloadOutline,
   ColorPaletteOutline,
@@ -518,6 +519,7 @@ onMounted(() => {
           v-for="entry in filteredStorePlugins"
           :key="entry.id"
           class="plugin-card store-card"
+          :class="{ 'has-update': entry.hasUpdate }"
         >
           <div class="card-top">
             <div
@@ -549,7 +551,10 @@ onMounted(() => {
               </div>
             </div>
 
-            <span v-if="entry.installed && !entry.hasUpdate" class="installed-mark" title="已安装最新版本">
+            <span v-if="entry.hasUpdate" class="update-ver-pill" :title="`当前已安装 v${entry.installedVersion}`">
+              有新版本
+            </span>
+            <span v-else-if="entry.installed" class="installed-mark" title="已安装最新版本">
               <NIcon :size="15"><CheckmarkCircleOutline /></NIcon>
             </span>
           </div>
@@ -579,10 +584,11 @@ onMounted(() => {
               <NButton
                 v-else-if="entry.hasUpdate"
                 size="tiny"
-                type="primary"
+                class="btn-update-plugin"
                 :loading="busyPluginId === entry.id"
                 @click="handleInstallFromStore(entry)"
               >
+                <template #icon><NIcon :size="13"><ArrowUpOutline /></NIcon></template>
                 更新
               </NButton>
               <NButton
@@ -876,6 +882,49 @@ onMounted(() => {
 
 .plugin-card.has-error {
   border-color: rgba(239, 68, 68, 0.35);
+}
+
+.plugin-card.has-update {
+  border-color: rgba(245, 158, 11, 0.38);
+}
+
+.update-ver-pill {
+  font-size: 11px;
+  font-weight: 600;
+  color: #d97706;
+  background: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(245, 158, 11, 0.28);
+  padding: 1px 7px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+:global(:root[data-appearance="dark"]) .update-ver-pill {
+  color: #fbbf24;
+  background: rgba(245, 158, 11, 0.16);
+  border-color: rgba(251, 191, 36, 0.32);
+}
+
+.btn-update-plugin {
+  --n-color: linear-gradient(135deg, #f59e0b, #d97706) !important;
+  --n-color-hover: linear-gradient(135deg, #fbbf24, #f59e0b) !important;
+  --n-color-pressed: linear-gradient(135deg, #d97706, #b45309) !important;
+  --n-color-focus: linear-gradient(135deg, #fbbf24, #f59e0b) !important;
+  --n-text-color: #ffffff !important;
+  --n-text-color-hover: #ffffff !important;
+  --n-text-color-pressed: #ffffff !important;
+  --n-text-color-focus: #ffffff !important;
+  --n-border: none !important;
+  --n-border-hover: none !important;
+  --n-border-pressed: none !important;
+  --n-border-focus: none !important;
+  background: linear-gradient(135deg, #f59e0b, #d97706) !important;
+  color: #ffffff !important;
+  font-weight: 600;
+}
+
+.btn-update-plugin:hover {
+  background: linear-gradient(135deg, #fbbf24, #f59e0b) !important;
 }
 
 .card-top {
