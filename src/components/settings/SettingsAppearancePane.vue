@@ -349,7 +349,7 @@ function resetHomeSectionOrder() {
       <div class="setting-row">
         <div class="row-text">
           <div class="row-title">跨源合并</div>
-          <div class="row-sub">在继续观看和搜索结果中，把不同播放源的同一作品合成一张卡片。修改即时生效。</div>
+          <div class="row-sub">将继续观看、搜索结果、收藏和观看记录里的同一作品跨源合并。修改即时生效。</div>
         </div>
         <NSwitch v-model:value="groupAcrossSources" aria-label="跨源合并" />
       </div>

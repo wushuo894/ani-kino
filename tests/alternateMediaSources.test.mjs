@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { alternateWorkMatch, groupContinueWatching, groupCrossSourceWorks } from '../src/utils/alternateMediaSources.ts'
+import { alternateWorkMatch, catalogWorkIdentity, groupContinueWatching, groupCrossSourceWorks, groupWatchHistory } from '../src/utils/alternateMediaSources.ts'
 
 const series = { mediaType: 'series', title: '星空 第2季', originalTitle: 'Starfield Season 2', year: 2024 }
 
@@ -47,4 +47,17 @@ test('搜索结果按来源合并，保留排序首项及其他可打开的候�
     [remake],
     [sameSource],
   ])
+})
+
+test('观看记录跨源折叠时保留同源各分集，并按实际观看时间排序', () => {
+  const first = { item: { ...series, sourceId: 'nas', id: '1' }, historyId: 'nas-1', episode: 1, updatedAt: 1700000000000 }
+  const latest = { ...first, historyId: 'nas-2', episode: 2, updatedAt: 1700000004 }
+  const alternate = { item: { ...series, sourceId: 'plex', id: '1', year: 0 }, historyId: 'plex-1', episode: 3, updatedAt: 1700000003000 }
+  const other = { ...first, item: { ...first.item, id: '2', year: 2020 }, historyId: 'nas-3', updatedAt: 1700000002000 }
+  const identity = item => catalogWorkIdentity(item, item.sourceId === 'plex' ? { ...item, year: 2024 } : undefined)
+  assert.deepEqual(groupWatchHistory([first, other, alternate, latest], identity), [
+    [latest, alternate, first],
+    [other],
+  ])
+  assert.deepEqual(groupWatchHistory([first, latest]), [[latest], [first]])
 })

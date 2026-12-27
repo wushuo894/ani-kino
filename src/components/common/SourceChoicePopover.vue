@@ -36,24 +36,26 @@ function selectSource(index: number) {
     <template #trigger><slot name="trigger" /></template>
     <div class="source-choice-surface rounded-popover">
       <div class="source-choice-list">
-        <component
-          :is="option.current ? 'div' : 'button'"
-          v-for="(option, index) in options"
-          :key="option.key"
-          :type="option.current ? undefined : 'button'"
-          :aria-current="option.current ? 'true' : undefined"
-          class="source-choice-row"
-          :class="{ 'is-current': option.current }"
-          @click.stop="!option.current && selectSource(index)"
-        >
-          <SourceTypeIcon :type="option.sourceType" :size="28" :radius="14" />
-          <span class="source-choice-copy">
-            <strong>{{ option.name }}</strong>
-            <small v-if="option.description" :title="option.description">{{ option.description }}</small>
-          </span>
-          <span v-if="option.badge" class="source-choice-badge">{{ option.badge }}</span>
-          <NIcon v-else :size="14" class="source-choice-arrow" aria-hidden="true"><ChevronForwardOutline /></NIcon>
-        </component>
+        <div v-for="(option, index) in options" :key="option.key" class="source-choice-entry">
+          <component
+            :is="option.current ? 'div' : 'button'"
+            :type="option.current ? undefined : 'button'"
+            :aria-current="option.current ? 'true' : undefined"
+            class="source-choice-row"
+            :class="{ 'is-current': option.current }"
+            @click.stop="!option.current && selectSource(index)"
+          >
+            <SourceTypeIcon :type="option.sourceType" :size="28" :radius="14" />
+            <span class="source-choice-copy">
+              <strong>{{ option.name }}</strong>
+              <small v-if="option.description" :title="option.description">{{ option.description }}</small>
+            </span>
+            <span v-if="option.badge" class="source-choice-badge">{{ option.badge }}</span>
+            <NIcon v-else-if="!$slots.action" :size="14" class="source-choice-arrow" aria-hidden="true"><ChevronForwardOutline /></NIcon>
+          </component>
+          <!-- 行内操作独立于选源按钮，避免点击删除时误触播放或详情。 -->
+          <slot name="action" :index="index" :option="option" />
+        </div>
         <slot />
       </div>
     </div>
@@ -79,11 +81,19 @@ function selectSource(index: number) {
   padding: 6px;
 }
 
+.source-choice-entry {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 2px;
+}
+
 .source-choice-row {
   display: flex;
   align-items: center;
   gap: 9px;
-  width: 100%;
+  flex: 1;
+  min-width: 0;
   min-height: 46px;
   padding: 6px 8px;
   border: 0;

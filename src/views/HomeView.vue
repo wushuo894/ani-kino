@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useIntervalFn, useStorage, useTimeoutFn } from '@vueuse/core'
-import { NButton, NIcon, NProgress, NSelect, NTag, useMessage } from 'naive-ui'
+import { NButton, NCheckbox, NCheckboxGroup, NIcon, NModal, NProgress, NSelect, NTag, useMessage } from 'naive-ui'
 import SourceChoicePopover, { type SourceChoice } from '../components/common/SourceChoicePopover.vue'
 import SourceTypeIcon from '../components/common/SourceTypeIcon.vue'
 import AppPopover from '../components/common/AppPopover.vue'
@@ -68,8 +68,8 @@ import { useCopy } from '../composables/useCopy'
 import { useCrossSourceGrouping } from '../composables/useCrossSourceGrouping'
 import { confirmAction } from '../composables/useConfirmDialog'
 import { getTitleInitial, getTitleSortKey, matchMediaItem } from '../utils/search'
-import { alternateWorkMatch, groupContinueWatching, groupCrossSourceWorks, sourceWorkDescription } from '../utils/alternateMediaSources'
-import { formatClock } from '../utils/format'
+import { alternateWorkMatch, catalogWorkIdentity, groupContinueWatching, groupCrossSourceWorks, sourceWorkDescription } from '../utils/alternateMediaSources'
+import { formatClock, formatShelfTitle } from '../utils/format'
 
 const props = defineProps<{
   items: MediaItem[]
@@ -385,7 +385,11 @@ const ctxMenuItems = computed<ContextMenuItem[]>(() => {
     },
     {
       key: 'toggle-favorite',
-      label: it.favorite ? '取消收藏' : '加入收藏',
+      label: it.favorite && isFavoritesView.value
+        ? favoriteMenuSources.value.length > 1
+          ? '取消收藏（多来源）…'
+          : `取消「${sourceNames.value.get(it.sourceId) || it.sourceId}」的收藏…`
+        : it.favorite ? '取消收藏' : '加入收藏',
       icon: it.favorite ? Heart : HeartOutline,
       iconColor: it.favorite ? '#fb7185' : undefined,
     },
@@ -947,14 +951,9 @@ async function handleCoverMenuSelect(key: string) {
       message.error(err?.message || '更新观看状态失败')
     }
   } else if (key === 'toggle-favorite') {
-    try {
-      const fav = await App.toggleFavorite(it.sourceId, it.id)
-      it.favorite = fav
-      message.success(fav ? `已收藏「${it.title}」` : `已取消收藏「${it.title}」`)
-      emit('refresh')
-    } catch (err: any) {
-      message.error(err?.message || '切换收藏失败')
-    }
+    if (favoriteMenuSources.value.length > 1) openFavoriteRemoval(favoriteMenuSources.value)
+    else if (it.favorite && isFavoritesView.value) await removeFavoriteFromSource(it)
+    else await updateFavoriteForItem(it)
   } else if (key === 'copy-title') {
     const ok = await copyText(it.title)
     if (ok) message.success('已复制标题')
@@ -1164,9 +1163,15 @@ const yearOptions = computed(() => {
     .map((y) => ({ label: `${y} 年`, value: y }))
 })
 
+const isFavoritesView = computed(
+  () => props.mode === 'favorites' || (props.mode === 'library' && props.shelfSubTab === 'favorites'),
+)
+// 聚合收藏的每张封面都标记实际来源，关闭合并时也能区分同名作品。
+const showFavoriteSource = computed(() => isFavoritesView.value && props.aggregateSources)
+
 const baseFilteredItems = computed(() => {
   let list = props.items
-  if (props.mode === 'favorites' || (props.mode === 'library' && props.shelfSubTab === 'favorites')) {
+  if (isFavoritesView.value) {
     list = list.filter((it) => it.favorite)
   }
   if (props.mode === 'library' && props.shelfSubTab === 'continue') {
@@ -1494,15 +1499,7 @@ const continueCatalog = computed(() => {
 
 // 仅补全作品身份，播放仍使用续播记录原有的分集和进度。
 function continueIdentity(item: MediaItem) {
-  const catalog = continueCatalog.value.get(JSON.stringify([item.sourceId, item.id]))
-  if (!catalog) return item
-  return {
-    ...item,
-    title: catalog.title || item.title,
-    year: catalog.year || item.year,
-    tmdbId: item.tmdbId || catalog.tmdbId,
-    bangumiId: item.bangumiId || catalog.bangumiId,
-  }
+  return catalogWorkIdentity(item, continueCatalog.value.get(JSON.stringify([item.sourceId, item.id])))
 }
 
 const continueCards = computed(() => {
@@ -1523,7 +1520,7 @@ const sourceNames = computed(() => new Map(props.sources?.map(source => [source.
 // 聚合首页的媒体库展示名称以来源开头，保留原始名称供打开、扫描和刮削使用。
 function homeShelfTitle(shelf: MediaShelf) {
   const sourceName = props.aggregateSources ? sourceNames.value.get(shelf.sourceId) : undefined
-  return sourceName ? `${sourceName} · ${shelf.title}` : shelf.title
+  return formatShelfTitle(shelf.title, sourceName)
 }
 
 // 来源菜单使用分季集号和该来源自己的续播位置。
@@ -1541,8 +1538,8 @@ function continueChoice(entry: ContinueWatchingItem, primary: boolean): SourceCh
   }
 }
 
-// 搜索选源保留各来源自己的作品名称和发布信息。
-function searchChoice(item: MediaItem, primary: boolean): SourceChoice {
+// 海报选源保留各来源自己的作品名称和发布信息。
+function posterSourceChoice(item: MediaItem, primary: boolean): SourceChoice {
   return {
     key: JSON.stringify([item.sourceId, item.id]),
     name: sourceNames.value.get(item.sourceId) || item.sourceId,
@@ -1678,25 +1675,124 @@ function homeSectionTopClass(key: HomeSectionKey) {
 // 全库和当前播放源搜索共用结果区，二级媒体库保留原来的本地筛选界面。
 const showSearchHeader = computed(() => Boolean(props.keyword.trim()) && (props.mode !== 'library' || !props.shelfId))
 const searchBusy = computed(() => showSearchHeader.value && (props.searchPending || (props.loading && filteredItems.value.length === 0)))
-const openSearchSourceMenu = ref('')
-const searchCards = computed(() => {
+const openPosterSourceMenu = ref('')
+const posterCards = computed(() => {
   const items = filteredItems.value
-  const groups = showSearchHeader.value && groupAcrossSources.value
+  const groups = groupAcrossSources.value && (showSearchHeader.value || showFavoriteSource.value)
     ? groupCrossSourceWorks(items, item => item)
     : items.map(item => [item])
   return groups.map(([item, ...alternatives]) => ({ key: JSON.stringify([item.sourceId, item.id]), item, alternatives }))
 })
 
-// 换关键词、退出结果页或关闭合并时收起旧的来源菜单。
-watch([() => props.keyword, () => props.visible, groupAcrossSources], () => {
-  openSearchSourceMenu.value = ''
+// 换关键词、退出页面或关闭合并时收起旧的来源菜单。
+watch([() => props.keyword, () => props.visible, () => props.aggregateSources, isFavoritesView, groupAcrossSources], () => {
+  openPosterSourceMenu.value = ''
   openContinueMenu.value = null
 })
 
-// 打开所选搜索结果的来源，并把当前海报信息用作预览。
-function openSearchSource(item: MediaItem) {
-  openSearchSourceMenu.value = ''
+// 打开选中的来源，并把当前海报信息用作预览。
+function openPosterSource(item: MediaItem) {
+  openPosterSourceMenu.value = ''
   emit('open-detail', item.sourceId, item.id, item)
+}
+
+const favoriteChanges = new Set<string>()
+const favoriteRemovalShow = ref(false)
+const favoriteRemovalTitle = ref('')
+const favoriteRemovalItems = ref<MediaItem[]>([])
+const favoriteRemovalSelected = ref<string[]>([])
+const favoriteRemovalPending = ref(false)
+
+// 同名收藏可以使用相同的服务端作品 ID，选择和操作都按来源区分。
+function favoriteKey(item: MediaItem) {
+  return JSON.stringify([item.sourceId, item.id])
+}
+
+// 独立于海报是否折叠，使用当前可见的收藏候选及同一套跨源匹配规则。
+const favoriteMenuSources = computed(() => {
+  const item = ctxMenuTarget.value?.item
+  if (!showFavoriteSource.value || !item?.favorite) return []
+  const otherFavorites = props.items.filter(candidate =>
+    candidate.favorite && candidate.sourceId !== item.sourceId && alternateWorkMatch(item, candidate) > 0,
+  )
+  return groupCrossSourceWorks([item, ...otherFavorites], candidate => candidate)[0]
+})
+
+// 单条与批量取消共用幂等删除，避免同一来源和作品并发切换。
+async function persistFavoriteChange(item: MediaItem, remove: boolean) {
+  const key = favoriteKey(item)
+  if (favoriteChanges.has(key)) throw new Error('该来源的收藏正在更新')
+  favoriteChanges.add(key)
+  try {
+    let fav = false
+    if (remove) await App.removeFavorite(item.sourceId, item.id)
+    else fav = await App.toggleFavorite(item.sourceId, item.id)
+    item.favorite = fav
+    return fav
+  } finally {
+    favoriteChanges.delete(key)
+  }
+}
+
+// 单条操作沿用原有提示，批量操作由弹窗统一汇总结果。
+async function updateFavoriteForItem(item: MediaItem, remove = false) {
+  try {
+    const fav = await persistFavoriteChange(item, remove)
+    message.success(fav ? `已收藏「${item.title}」` : `已取消收藏「${item.title}」`)
+    emit('refresh')
+  } catch (err: any) {
+    message.error(err?.message || '切换收藏失败')
+  }
+}
+
+// 对话框固定这次右键选中的候选，默认只勾选封面所属来源。
+function openFavoriteRemoval(items: MediaItem[]) {
+  favoriteRemovalTitle.value = items[0].title
+  favoriteRemovalItems.value = items
+  favoriteRemovalSelected.value = [favoriteKey(items[0])]
+  favoriteRemovalShow.value = true
+}
+
+// 并发取消已勾选的来源。部分失败时保留失败项供重试，成功项只刷新一次。
+async function confirmFavoriteRemoval() {
+  if (favoriteRemovalPending.value) return
+  const selected = new Set(favoriteRemovalSelected.value)
+  const targets = favoriteRemovalItems.value.filter(item => selected.has(favoriteKey(item)))
+  if (!targets.length) return
+  favoriteRemovalPending.value = true
+  try {
+    const results = await Promise.allSettled(targets.map(item => persistFavoriteChange(item, true)))
+    const failed = targets.filter((_, index) => results[index].status === 'rejected')
+    const succeededCount = targets.length - failed.length
+    if (succeededCount) emit('refresh')
+    if (failed.length) {
+      const succeeded = new Set(targets.filter((_, index) => results[index].status === 'fulfilled').map(favoriteKey))
+      favoriteRemovalItems.value = favoriteRemovalItems.value.filter(item => !succeeded.has(favoriteKey(item)))
+      favoriteRemovalSelected.value = failed.map(favoriteKey)
+      const sourceList = failed.map(item => sourceNames.value.get(item.sourceId) || item.sourceId).join('、')
+      message.error(succeededCount
+        ? `已取消 ${succeededCount} 个来源的收藏，「${sourceList}」取消失败`
+        : `「${sourceList}」取消收藏失败`)
+    } else {
+      favoriteRemovalShow.value = false
+      message.success(`已取消 ${succeededCount} 个来源的收藏`)
+    }
+  } finally {
+    favoriteRemovalPending.value = false
+  }
+}
+
+// 确认框标明要取消收藏的来源，分组中其他来源的收藏继续保留。
+async function removeFavoriteFromSource(item: MediaItem) {
+  openPosterSourceMenu.value = ''
+  const name = sourceNames.value.get(item.sourceId) || item.sourceId
+  const ok = await confirmAction({
+    title: '取消收藏',
+    content: `从「${name}」取消收藏《${item.title}》？`,
+    tone: 'warning',
+    confirmText: '取消收藏',
+  })
+  if (ok) await updateFavoriteForItem(item, true)
 }
 </script>
 
@@ -2267,7 +2363,7 @@ function openSearchSource(item: MediaItem) {
         <div v-if="showSearchHeader" class="section-head search-results-head">
           <h3>搜索结果</h3>
           <div class="search-results-meta">
-            <span v-if="searchCards.length" class="section-count">{{ searchCards.length }} 部作品</span>
+            <span v-if="posterCards.length" class="section-count">{{ posterCards.length }} 部作品</span>
             <span v-if="searchBusy" class="search-status-chip" role="status">
               <span class="search-spinner" aria-hidden="true" />
               搜索中
@@ -2280,7 +2376,7 @@ function openSearchSource(item: MediaItem) {
         </div>
         <div v-else-if="mode !== 'library'" class="section-head">
           <h3>{{ mode === 'favorites' ? '我的收藏' : '全部作品' }}</h3>
-          <span class="section-count">{{ filteredItems.length }} 项目</span>
+          <span class="section-count">{{ posterCards.length }} 项目</span>
         </div>
 
         <!-- 无结果且仍在搜索时，用与结果同尺寸的一行骨架提示加载。 -->
@@ -2344,7 +2440,7 @@ function openSearchSource(item: MediaItem) {
 
         <div v-else class="poster-grid poster-grid-ready" :class="posterGridDensityClass">
           <PosterCard
-            v-for="{ key, item, alternatives } in searchCards"
+            v-for="{ key, item, alternatives } in posterCards"
             :key="key"
             :item="item"
             variant="grid"
@@ -2357,26 +2453,55 @@ function openSearchSource(item: MediaItem) {
             @select="it => emit('open-detail', it.sourceId, it.id, it)"
             @contextmenu="(e, it) => openCoverMenu(e, it)"
           >
-            <template v-if="alternatives.length" #cover-actions>
+            <template v-if="alternatives.length || showFavoriteSource" #cover-actions>
               <SourceChoicePopover
-                :show="visible !== false && openSearchSourceMenu === key"
-                :options="[item, ...alternatives].map((candidate, index) => searchChoice(candidate, index === 0))"
-                @update:show="show => { openSearchSourceMenu = show ? key : '' }"
-                @select="index => openSearchSource([item, ...alternatives][index])"
+                v-if="alternatives.length"
+                :show="visible !== false && openPosterSourceMenu === key"
+                :options="[item, ...alternatives].map((candidate, index) => posterSourceChoice(candidate, index === 0))"
+                @update:show="show => { openPosterSourceMenu = show ? key : '' }"
+                @select="index => openPosterSource([item, ...alternatives][index])"
               >
                 <template #trigger>
                   <button
                     type="button"
                     class="card-source-badge"
-                    :aria-expanded="openSearchSourceMenu === key"
-                    :aria-label="`选择播放源，共 ${alternatives.length + 1} 个`"
+                    :aria-expanded="openPosterSourceMenu === key"
+                    :aria-label="showFavoriteSource
+                      ? `封面来自 ${sourceNames.get(item.sourceId) || item.sourceId}，共 ${alternatives.length + 1} 个来源`
+                      : `选择播放源，共 ${alternatives.length + 1} 个`"
+                    :title="showFavoriteSource ? sourceNames.get(item.sourceId) || item.sourceId : undefined"
                     @click.stop
                   >
-                    <NIcon :size="13" aria-hidden="true"><LayersOutline /></NIcon>
-                    {{ alternatives.length + 1 }} 源
+                    <template v-if="showFavoriteSource">
+                      <SourceTypeIcon :type="item.sourceType" :size="16" :radius="8" />
+                      <span class="card-source-name">{{ sourceNames.get(item.sourceId) || item.sourceId }}</span>
+                      <span class="card-source-count">+{{ alternatives.length }}</span>
+                      <NIcon :size="11" aria-hidden="true"><ChevronDownOutline /></NIcon>
+                    </template>
+                    <template v-else>
+                      <NIcon :size="13" aria-hidden="true"><LayersOutline /></NIcon>
+                      {{ alternatives.length + 1 }} 源
+                    </template>
                   </button>
                 </template>
+                <template v-if="isFavoritesView" #action="{ index, option }">
+                  <NButton
+                    quaternary
+                    circle
+                    size="tiny"
+                    type="error"
+                    :title="`取消「${option.name}」的收藏`"
+                    :aria-label="`取消「${option.name}」的收藏`"
+                    @click.stop="removeFavoriteFromSource([item, ...alternatives][index])"
+                  >
+                    <template #icon><NIcon><Heart /></NIcon></template>
+                  </NButton>
+                </template>
               </SourceChoicePopover>
+              <span v-else class="card-source-badge" :title="sourceNames.get(item.sourceId) || item.sourceId">
+                <SourceTypeIcon :type="item.sourceType" :size="16" :radius="8" />
+                <span class="card-source-name">{{ sourceNames.get(item.sourceId) || item.sourceId }}</span>
+              </span>
             </template>
           </PosterCard>
         </div>
@@ -2393,6 +2518,50 @@ function openSearchSource(item: MediaItem) {
       :items="ctxMenuItems"
       @select="handleCoverMenuSelect"
     />
+
+    <NModal
+      v-model:show="favoriteRemovalShow"
+      preset="card"
+      class="favorite-removal-modal"
+      title="取消收藏"
+      :closable="!favoriteRemovalPending"
+      :mask-closable="!favoriteRemovalPending"
+      :close-on-esc="!favoriteRemovalPending"
+    >
+      <div class="favorite-removal-head">
+        <p>选择要取消收藏《{{ favoriteRemovalTitle }}》的播放源。</p>
+        <NButton
+          text
+          type="primary"
+          size="small"
+          :disabled="favoriteRemovalPending || favoriteRemovalSelected.length === favoriteRemovalItems.length"
+          @click="favoriteRemovalSelected = favoriteRemovalItems.map(favoriteKey)"
+        >
+          全选
+        </NButton>
+      </div>
+      <NCheckboxGroup v-model:value="favoriteRemovalSelected" :disabled="favoriteRemovalPending" class="favorite-removal-list">
+        <NCheckbox v-for="item in favoriteRemovalItems" :key="favoriteKey(item)" :value="favoriteKey(item)" class="favorite-removal-source">
+          <span class="favorite-removal-source-label">
+            <SourceTypeIcon :type="item.sourceType" :size="20" :radius="10" />
+            {{ sourceNames.get(item.sourceId) || item.sourceId }}
+          </span>
+        </NCheckbox>
+      </NCheckboxGroup>
+      <template #action>
+        <div class="favorite-removal-actions">
+          <NButton :disabled="favoriteRemovalPending" @click="favoriteRemovalShow = false">返回</NButton>
+          <NButton
+            type="error"
+            :disabled="favoriteRemovalSelected.length === 0"
+            :loading="favoriteRemovalPending"
+            @click="confirmFavoriteRemoval"
+          >
+            取消收藏{{ favoriteRemovalSelected.length ? `（${favoriteRemovalSelected.length}）` : '' }}
+          </NButton>
+        </div>
+      </template>
+    </NModal>
 
     <!-- 媒体库毛玻璃右键菜单 -->
     <ContextMenu
@@ -3276,6 +3445,54 @@ button.card-source-badge:focus-visible {
   flex: none;
   color: #d3ddff;
   font-variant-numeric: tabular-nums;
+}
+
+.favorite-removal-modal {
+  width: min(420px, calc(100vw - 32px));
+  border-radius: 16px;
+}
+
+.favorite-removal-head,
+.favorite-removal-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.favorite-removal-head {
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+
+.favorite-removal-head p {
+  margin: 0;
+  color: var(--ink-secondary);
+  overflow-wrap: anywhere;
+}
+
+.favorite-removal-list {
+  display: grid;
+  gap: 6px;
+  max-height: 48vh;
+  overflow-y: auto;
+}
+
+.favorite-removal-source {
+  align-items: center;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--bg-nav-hover);
+}
+
+.favorite-removal-source-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+
+.favorite-removal-actions {
+  justify-content: flex-end;
 }
 
 .lib-toolbar {

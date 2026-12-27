@@ -37,6 +37,7 @@ const SourcesView = defineAsyncComponent(() => import('./views/SourcesView.vue')
 import { useTheme, type ThemeMode } from './composables/useTheme'
 import { useAccent, applyAccentCssVars } from './composables/useAccent'
 import { useMonetColor } from './composables/useMonetColor'
+import { formatShelfTitle } from './utils/format'
 import {
   App as Backend,
   events,
@@ -548,16 +549,24 @@ const mainTabTitle = computed(() => {
 
 const detailVisible = computed(() => Boolean(activeDetail.value) && !settingsOpen.value && !searchKeyword.value.trim())
 
+// 二级媒体库显示其所属来源，查询和跳转仍使用原媒体库对象。
+const activeShelfTitle = computed(() => {
+  const shelf = activeShelf.value
+  if (!shelf) return undefined
+  const sourceName = activeSourceId.value ? undefined : sources.value.find(source => source.id === shelf.sourceId)?.name
+  return formatShelfTitle(shelf.title, sourceName)
+})
+
 const canGoBack = computed(() => settingsOpen.value || !!activeDetail.value || !!activeShelf.value)
 const backLabel = computed(() => {
+  const shelfBackLabel = activeShelfTitle.value ? `返回 ${activeShelfTitle.value}` : '返回'
   if (settingsOpen.value) {
     if (activeDetail.value) return '返回剧集'
-    if (activeShelf.value) return `返回 ${activeShelf.value.title}`
-    return '返回'
+    return shelfBackLabel
   }
-  if (activeShelf.value && globalSearchActive.value) return `返回 ${activeShelf.value.title}`
+  if (activeShelf.value && globalSearchActive.value) return shelfBackLabel
   if (activeDetail.value && searchKeyword.value.trim()) return '返回剧集'
-  if (activeDetail.value) return activeShelf.value ? `返回 ${activeShelf.value.title}` : '返回'
+  if (activeDetail.value) return shelfBackLabel
   if (activeShelf.value) return '返回首页'
   return '返回'
 })
@@ -1730,7 +1739,7 @@ onBeforeUnmount(() => {
             :active-source-id="activeSourceId"
             :in-detail="detailVisible"
             :in-settings="settingsOpen"
-            :shelf-title="globalSearchActive ? undefined : activeShelf?.title"
+            :shelf-title="globalSearchActive ? undefined : activeShelfTitle"
             :shelf-sub-tab="shelfSubTab"
             :can-go-back="canGoBack"
             :back-label="backLabel"
@@ -1770,6 +1779,8 @@ onBeforeUnmount(() => {
                   :records="watchHistory"
                   :active-source-id="activeSourceId"
                   :sources="sources"
+                  :catalog="baseBrowseItems"
+                  :visible="!settingsOpen && !detailVisible && !activePlayer"
                   @open-detail="handleOpenDetail"
                   @quick-play="handleQuickPlay"
                   @updated="refreshWatchHistory"
@@ -1838,7 +1849,7 @@ onBeforeUnmount(() => {
                 :is-dark="isDark"
                 :loading="loadingItems"
                 :has-sources="sources.length > 0"
-                :title="activeShelf.title"
+                :title="activeShelfTitle ?? activeShelf.title"
                 :keyword="searchKeyword"
                 :can-search-all="!searchAll && Boolean(localSearchScope)"
                 mode="library"

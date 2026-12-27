@@ -7,3 +7,8 @@ export function formatClock(sec: number): string {
   const pad = (n: number) => String(n).padStart(2, '0')
   return h > 0 ? `${h}:${pad(m)}:${pad(r)}` : `${pad(m)}:${pad(r)}`
 }
+
+/** 聚合视图将播放源名放在媒体库名前，未提供来源时显示原库名。 */
+export function formatShelfTitle(title: string, sourceName?: string): string {
+  return sourceName ? `${sourceName} · ${title}` : title
+}

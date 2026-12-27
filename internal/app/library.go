@@ -1057,6 +1057,31 @@ func (a *App) ToggleFavorite(sourceID, itemID string) (bool, error) {
 	return fav, err
 }
 
+// RemoveFavorite 取消指定来源的收藏，避免过期的页面状态把已取消的作品重新收藏。
+func (a *App) RemoveFavorite(sourceID, itemID string) error {
+	src, err := a.store.GetSource(sourceID)
+	if err != nil {
+		return err
+	}
+	if src == nil || !a.isSourceVisible(*src) {
+		return errors.New("播放源不可用")
+	}
+	if isRemoteFavoriteSource(src.Type) {
+		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+		defer cancel()
+		if err := a.emby.SetFavorite(ctx, *src, itemID, false); err != nil {
+			return err
+		}
+	} else {
+		if err := a.store.RemoveFavorite(sourceID, itemID); err != nil {
+			return err
+		}
+		a.scheduleAutoWebDAVPushForSource(sourceID, "remove-favorite")
+	}
+	a.invalidatePlayDetailCache(sourceID, itemID)
+	return nil
+}
+
 // SetPlayed 设置剧集/电影或单集为已看 / 未看（episodeID 为空表示操作整部作品，非空表示操作单集）。
 func (a *App) SetPlayed(sourceID, itemID, episodeID string, played bool) error {
 	if sourceID != "" {

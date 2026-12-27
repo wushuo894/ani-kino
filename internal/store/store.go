@@ -1666,8 +1666,7 @@ func (s *Store) ToggleFavorite(sourceID, itemID string) (bool, error) {
 		return false, err
 	}
 	if cnt > 0 {
-		err = s.q.DeleteFavorite(ctx, dbgen.DeleteFavoriteParams{SourceID: sourceID, ItemID: itemID})
-		return false, err
+		return false, s.RemoveFavorite(sourceID, itemID)
 	}
 	err = s.q.InsertFavorite(ctx, dbgen.InsertFavoriteParams{
 		ID:        sourceID + ":" + itemID,
@@ -1676,6 +1675,11 @@ func (s *Store) ToggleFavorite(sourceID, itemID string) (bool, error) {
 		CreatedAt: time.Now().UnixMilli(),
 	})
 	return true, err
+}
+
+// RemoveFavorite 按来源和作品幂等删除单条收藏。
+func (s *Store) RemoveFavorite(sourceID, itemID string) error {
+	return s.q.DeleteFavorite(context.Background(), dbgen.DeleteFavoriteParams{SourceID: sourceID, ItemID: itemID})
 }
 
 // ListFavorites 返回全部本地收藏记录（用于配置备份导出）。

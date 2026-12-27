@@ -2,6 +2,18 @@ import type { ContinueWatchingItem, MediaItem } from '../mygo'
 
 type WorkIdentity = Pick<MediaItem, 'mediaType' | 'title' | 'year' | 'tmdbId' | 'bangumiId'>
 
+// 只补足历史快照的作品身份，播放和删除仍走原记录。
+export function catalogWorkIdentity(item: MediaItem, catalogItem?: MediaItem): WorkIdentity {
+  if (!catalogItem) return item
+  return {
+    mediaType: item.mediaType,
+    title: catalogItem.title || item.title,
+    year: catalogItem.year || item.year,
+    tmdbId: item.tmdbId || catalogItem.tmdbId,
+    bangumiId: item.bangumiId || catalogItem.bangumiId,
+  }
+}
+
 // 搜索和详情共用选源菜单的作品说明，集数使用该来源实际提供的数据。
 export function sourceWorkDescription(item: MediaItem): string {
   const episodeCount = item.episodeCount || item.totalEpisodes
@@ -63,4 +75,30 @@ export function groupContinueWatching(
   identityOf?: (item: MediaItem) => WorkIdentity,
 ): ContinueWatchingItem[][] {
   return groupCrossSourceWorks([...entries].sort((a, b) => b.updatedAt - a.updatedAt), entry => entry.item, identityOf)
+}
+
+// 兼容秒和毫秒时间戳，让多源记录按实际观看时间排序。
+function historyTimestamp(entry: ContinueWatchingItem): number {
+  return entry.updatedAt > 1e12 ? entry.updatedAt : entry.updatedAt * 1000
+}
+
+// 同源同作品先归桶，只有匹配到其他来源时才折叠，保留每条记录供播放或删除。
+export function groupWatchHistory(
+  entries: ContinueWatchingItem[],
+  identityOf?: (item: MediaItem) => WorkIdentity,
+): ContinueWatchingItem[][] {
+  const ordered = [...entries].sort((a, b) => historyTimestamp(b) - historyTimestamp(a))
+  const bySourceWork = new Map<string, ContinueWatchingItem[]>()
+  for (const entry of ordered) {
+    const key = JSON.stringify([entry.item.sourceId, entry.item.id])
+    const bucket = bySourceWork.get(key)
+    if (bucket) bucket.push(entry)
+    else bySourceWork.set(key, [entry])
+  }
+
+  const cards = groupCrossSourceWorks([...bySourceWork.values()], bucket => bucket[0].item, identityOf)
+    .flatMap(buckets => buckets.length > 1
+      ? [buckets.flat().sort((a, b) => historyTimestamp(b) - historyTimestamp(a))]
+      : buckets[0].map(entry => [entry]))
+  return cards.sort((a, b) => historyTimestamp(b[0]) - historyTimestamp(a[0]))
 }

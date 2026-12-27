@@ -1,19 +1,50 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { NButton, NIcon, NProgress, NTag, useMessage } from 'naive-ui'
-import { PlayOutline, TrashOutline } from '@vicons/ionicons5'
-import { App, type ContinueWatchingItem, type MediaSource } from '../mygo'
+import { ChevronDownOutline, PlayOutline, TrashOutline } from '@vicons/ionicons5'
+import SourceChoicePopover, { type SourceChoice } from '../components/common/SourceChoicePopover.vue'
+import SourceTypeIcon from '../components/common/SourceTypeIcon.vue'
+import { App, type ContinueWatchingItem, type MediaItem, type MediaSource } from '../mygo'
 import { confirmAction } from '../composables/useConfirmDialog'
+import { useCrossSourceGrouping } from '../composables/useCrossSourceGrouping'
+import { catalogWorkIdentity, groupWatchHistory } from '../utils/alternateMediaSources'
+import { formatClock } from '../utils/format'
 
 const props = defineProps<{
   records: ContinueWatchingItem[]
   activeSourceId?: string
   sources?: MediaSource[]
+  catalog: MediaItem[]
+  visible?: boolean
 }>()
 
 const currentSource = computed(() =>
   (props.sources || []).find((s) => s.id === props.activeSourceId) ?? null,
 )
+
+const groupAcrossSources = useCrossSourceGrouping()
+const openHistoryMenu = ref('')
+const sourceNames = computed(() => new Map(props.sources?.map(source => [source.id, source.name])))
+const catalogBySourceWork = computed(() => new Map(
+  props.catalog.map(item => [JSON.stringify([item.sourceId, item.id]), item]),
+))
+
+const historyCards = computed(() => {
+  const grouped = groupAcrossSources.value && !props.activeSourceId
+    ? groupWatchHistory(props.records, item => catalogWorkIdentity(item, catalogBySourceWork.value.get(JSON.stringify([item.sourceId, item.id]))))
+    : props.records.map(record => [record])
+  return grouped.map(entries => ({
+    key: JSON.stringify([entries[0].item.sourceId, entries[0].historyId]),
+    primary: entries[0],
+    entries,
+    sourceCount: new Set(entries.map(entry => entry.item.sourceId)).size,
+  }))
+})
+
+// 切换范围、页面或合并开关时关闭旧记录的来源菜单。
+watch([() => props.activeSourceId, () => props.visible, groupAcrossSources], () => {
+  openHistoryMenu.value = ''
+})
 
 function isRemoteSourceType(t?: string): boolean {
   return t === 'emby' || t === 'jellyfin' || t === 'plex'
@@ -33,7 +64,7 @@ const watchStats = computed(() => {
   const list = props.records || []
   let totalSec = 0
   let completedCount = 0
-  const itemSet = new Set<string>()
+  const itemSet = new Set(historyCards.value.map(({ primary }) => JSON.stringify([primary.item.sourceId, primary.item.id])))
   const now = new Date()
   const dayBuckets: { label: string; count: number }[] = []
   for (let i = 6; i >= 0; i--) {
@@ -47,7 +78,6 @@ const watchStats = computed(() => {
   for (const r of list) {
     totalSec += r.completed && r.durationSec > 0 ? r.durationSec : r.positionSec || 0
     if (r.completed) completedCount++
-    itemSet.add(`${r.item.sourceId}:${r.item.id}`)
     if (r.updatedAt > 0) {
       const ts = r.updatedAt > 1e12 ? r.updatedAt : r.updatedAt * 1000
       const diffDays = Math.floor((todayStart - new Date(ts).setHours(0, 0, 0, 0)) / 86400000)
@@ -77,12 +107,25 @@ const emit = defineEmits<{
 
 const message = useMessage()
 
-function formatDuration(sec: number): string {
-  if (!sec || sec <= 0) return '00:00'
-  const total = Math.floor(sec)
-  const m = Math.floor(total / 60)
-  const s = total % 60
-  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
+// 展开的每行使用原始来源的季集和进度，已看完的记录单独标注。
+function historyChoice(rec: ContinueWatchingItem, primary: boolean): SourceChoice {
+  const episode = rec.item.mediaType === 'series' && rec.episode > 0
+    ? [rec.season > 0 ? `第 ${rec.season} 季` : '', `第 ${rec.episode} 集`].filter(Boolean).join(' ')
+    : rec.episodeTitle || '正片'
+  return {
+    key: JSON.stringify([rec.item.sourceId, rec.historyId]),
+    name: sourceNames.value.get(rec.item.sourceId) || rec.item.sourceId,
+    sourceType: rec.item.sourceType,
+    description: `${episode} · ${rec.completed ? '已看完' : formatClock(rec.positionSec)}`,
+    badge: primary ? '最近观看' : undefined,
+  }
+}
+
+// 从合并卡打开所选记录，不复用主卡的作品或分集 ID。
+function playHistoryEntry(rec: ContinueWatchingItem) {
+  const { item, episodeId } = rec
+  if (episodeId) emit('quick-play', item.sourceId, item.id, episodeId)
+  else emit('open-detail', item.sourceId, item.id)
 }
 
 async function doRemove(rec: ContinueWatchingItem) {
@@ -95,11 +138,14 @@ async function doRemove(rec: ContinueWatchingItem) {
   }
 }
 
+// 组内删除只清除指定历史 ID，远端确认框同时显示来源名称。
 async function handleRemove(rec: ContinueWatchingItem) {
+  openHistoryMenu.value = ''
   if (isRemoteSourceType(rec.item.sourceType)) {
+    const source = sourceNames.value.get(rec.item.sourceId) || rec.item.sourceId
     const ok = await confirmAction({
       title: '清除服务端观看记录',
-      content: `确定移除《${rec.item.title}》的观看记录？此操作将同步清除服务端该条目的观看进度与已看状态。`,
+      content: `确定移除「${source}」中《${rec.item.title}》的这条观看记录？此操作将同步清除服务端该条目的观看进度与已看状态。`,
       tone: 'warning',
       confirmText: '确认清除',
     })
@@ -197,7 +243,7 @@ async function handleClearAll(sourceId: string, remoteIds: string[]) {
       </section>
 
       <div class="history-grid">
-      <article v-for="rec in records" :key="rec.historyId" class="history-card">
+      <article v-for="{ key, primary: rec, entries, sourceCount } in historyCards" :key="key" class="history-card">
         <div class="thumb-box" @click="emit('open-detail', rec.item.sourceId, rec.item.id)">
           <img
             v-if="rec.item.backdropUrl || rec.item.posterUrl"
@@ -218,12 +264,51 @@ async function handleClearAll(sourceId: string, remoteIds: string[]) {
               <NIcon :size="20"><PlayOutline /></NIcon>
             </button>
           </div>
+          <SourceChoicePopover
+            v-if="sourceCount > 1"
+            :show="visible !== false && openHistoryMenu === key"
+            :options="entries.map((entry, index) => historyChoice(entry, index === 0))"
+            @update:show="show => { openHistoryMenu = show ? key : '' }"
+            @select="index => playHistoryEntry(entries[index])"
+          >
+            <template #trigger>
+              <button
+                type="button"
+                class="history-source-badge"
+                :aria-expanded="openHistoryMenu === key"
+                :aria-label="`查看《${rec.item.title}》在 ${sourceCount} 个来源的记录`"
+                @click.stop
+              >
+                <SourceTypeIcon :type="rec.item.sourceType" :size="16" :radius="8" />
+                <span class="history-source-name">{{ sourceNames.get(rec.item.sourceId) || rec.item.sourceId }}</span>
+                <span class="history-source-count">+{{ sourceCount - 1 }}</span>
+                <NIcon :size="11" aria-hidden="true"><ChevronDownOutline /></NIcon>
+              </button>
+            </template>
+            <template #action="{ index, option }">
+              <NButton
+                quaternary
+                circle
+                size="tiny"
+                type="error"
+                :title="`删除「${option.name}」的这条记录`"
+                :aria-label="`删除「${option.name}」的这条记录`"
+                @click.stop="handleRemove(entries[index])"
+              >
+                <template #icon><NIcon><TrashOutline /></NIcon></template>
+              </NButton>
+            </template>
+          </SourceChoicePopover>
+          <span v-else-if="!activeSourceId" class="history-source-badge">
+            <SourceTypeIcon :type="rec.item.sourceType" :size="16" :radius="8" />
+            <span class="history-source-name">{{ sourceNames.get(rec.item.sourceId) || rec.item.sourceId }}</span>
+          </span>
         </div>
 
         <div class="card-body">
           <div class="card-head">
             <span class="title" @click="emit('open-detail', rec.item.sourceId, rec.item.id)">{{ rec.item.title }}</span>
-            <NButton size="tiny" quaternary type="error" @click="handleRemove(rec)">
+            <NButton v-if="sourceCount === 1" size="tiny" quaternary type="error" aria-label="删除这条观看记录" @click="handleRemove(rec)">
               <template #icon>
                 <NIcon><TrashOutline /></NIcon>
               </template>
@@ -248,7 +333,7 @@ async function handleClearAll(sourceId: string, remoteIds: string[]) {
               :height="5"
             />
             <div class="time-line">
-              <span>{{ formatDuration(rec.positionSec) }} / {{ formatDuration(rec.durationSec) }}</span>
+              <span>{{ formatClock(rec.positionSec) }} / {{ formatClock(rec.durationSec) }}</span>
               <NTag size="tiny" :bordered="false" :type="rec.completed ? 'success' : 'info'">
                 {{ rec.completed ? '已看完' : `${rec.progressPct}%` }}
               </NTag>
@@ -324,11 +409,48 @@ async function handleClearAll(sourceId: string, remoteIds: string[]) {
   overflow: hidden;
 }
 
-.thumb-box img {
+.thumb-box > img {
   width: 100%;
   height: 100%;
   object-fit: cover;
   display: block;
+}
+
+.history-source-badge {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: calc(100% - 16px);
+  min-height: 24px;
+  padding: 2px 6px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.86);
+  color: #f1f5f9;
+  font-size: 11px;
+}
+
+button.history-source-badge {
+  cursor: pointer;
+}
+
+button.history-source-badge:hover,
+button.history-source-badge[aria-expanded="true"] {
+  background: #0f172a;
+}
+
+.history-source-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.history-source-count {
+  flex: none;
+  color: #cbd5e1;
 }
 
 .thumb-fallback {
