@@ -234,6 +234,11 @@ func (c *Client) ListItems(ctx context.Context, src model.MediaSource) ([]model.
 
 // SearchItems 调用 Emby / Jellyfin 服务端关键字搜索接口。
 func (c *Client) SearchItems(ctx context.Context, src model.MediaSource, query string) ([]model.MediaItem, error) {
+	return c.SearchItemsLimited(ctx, src, query, 30)
+}
+
+// SearchItemsLimited 将跨源查询的候选上限交给媒体服务器。
+func (c *Client) SearchItemsLimited(ctx context.Context, src model.MediaSource, query string, limit int) ([]model.MediaItem, error) {
 	query = strings.TrimSpace(query)
 	if query == "" {
 		return nil, nil
@@ -243,8 +248,8 @@ func (c *Client) SearchItems(ctx context.Context, src model.MediaSource, query s
 	}
 	httpClient := BuildHTTPClient(src)
 	path := fmt.Sprintf(
-		"/Users/%s/Items?SearchTerm=%s&IncludeItemTypes=Series,Movie&Recursive=true&Fields=Overview,Genres,ProductionYear,PremiereDate,RunTimeTicks,CommunityRating,People,OriginalTitle,RecursiveItemCount,UserData,ProviderIds&Limit=30",
-		url.PathEscape(src.UserID), url.QueryEscape(query),
+		"/Users/%s/Items?SearchTerm=%s&IncludeItemTypes=Series,Movie&Recursive=true&Fields=Overview,Genres,ProductionYear,PremiereDate,RunTimeTicks,CommunityRating,People,OriginalTitle,RecursiveItemCount,UserData,ProviderIds&Limit=%d",
+		url.PathEscape(src.UserID), url.QueryEscape(query), limit,
 	)
 	var resp struct {
 		Items []embyItem `json:"Items"`
@@ -648,18 +653,217 @@ func (c *Client) ListShelves(ctx context.Context, src model.MediaSource, perShel
 	return shelves, nil
 }
 
-// ListShelfItems 按媒体库分页读取全部作品，保留服务端顺序。
+// ListShelfItems 按媒体库读取全部作品，保留服务端的最新内容顺序。
 func (c *Client) ListShelfItems(ctx context.Context, src model.MediaSource, parentID string) ([]model.MediaItem, error) {
 	if err := c.ensureReady(ctx, &src); err != nil {
 		return nil, err
 	}
-	httpClient := BuildHTTPClient(src)
-	basePath := fmt.Sprintf(
-		"/Users/%s/Items?ParentId=%s&IncludeItemTypes=Series,Movie&Recursive=true&Fields=Overview,Genres,ProductionYear,PremiereDate,RunTimeTicks,CommunityRating,CriticRating,OfficialRating,DateCreated,DateLastMediaAdded,People,OriginalTitle,RecursiveItemCount,UserData,ProviderIds&SortBy=DateCreated,SortName&SortOrder=Descending",
-		url.PathEscape(src.UserID), url.QueryEscape(parentID),
-	)
-	const pageSize = 500
+	basePath := shelfItemsPath(src, parentID, "DateLastContentAdded,DateCreated,SortName", false)
 	out := make([]model.MediaItem, 0)
+	if err := c.walkShelfItems(ctx, src, basePath, 500, func(item embyItem) {
+		out = append(out, c.convertMediaItem(src, item))
+	}); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// shelfItemsPath 让首屏分页和完整列表使用相同的海报字段与图像限制。
+func shelfItemsPath(src model.MediaSource, parentID, order string, ascending bool) string {
+	direction := "Descending"
+	if ascending {
+		direction = "Ascending"
+	}
+	return fmt.Sprintf(
+		"/Users/%s/Items?ParentId=%s&IncludeItemTypes=Series,Movie&Recursive=true&Fields=SortName,Overview,Genres,ProductionYear,PremiereDate,RunTimeTicks,CommunityRating,CriticRating,OfficialRating,DateCreated,DateLastMediaAdded,People,OriginalTitle,RecursiveItemCount,UserData,ProviderIds&SortBy=%s&SortOrder=%s&EnableImageTypes=Primary,Backdrop,Thumb,Logo,Banner&ImageTypeLimit=1",
+		url.PathEscape(src.UserID), url.QueryEscape(parentID), order, direction,
+	)
+}
+
+// ListShelfItemsPage 先让服务端排序整个库，再只返回当前页，避免按已加载条目局部排序。
+func (c *Client) ListShelfItemsPage(ctx context.Context, src model.MediaSource, parentID, sortKey string, ascending bool, start int) (model.MediaShelfPage, error) {
+	return c.QueryShelfPage(ctx, src, parentID, sortKey, ascending, start, model.ShelfFilter{})
+}
+
+// QueryShelfPage 让服务端先筛选和排序，再返回请求位置附近的一页作品。
+func (c *Client) QueryShelfPage(ctx context.Context, src model.MediaSource, parentID, sortKey string, ascending bool, start int, filter model.ShelfFilter) (model.MediaShelfPage, error) {
+	out := model.MediaShelfPage{Items: []model.MediaItem{}}
+	var order string
+	switch sortKey {
+	case "updated":
+		order = "DateCreated,SortName"
+	case "rating":
+		order = "CommunityRating,SortName"
+	case "year":
+		order = "ProductionYear,SortName"
+	case "premiered":
+		order = "PremiereDate,SortName"
+	case "officialRating":
+		order = "OfficialRating,SortName"
+	case "criticRating":
+		order = "CriticRating,SortName"
+	case "lastPlayed":
+		order = "DatePlayed,SortName"
+	case "runtime":
+		order = "Runtime,SortName"
+	case "title":
+		order = "SortName"
+	case "lastEpisodeAdded":
+		order = "DateLastContentAdded,DateCreated,SortName"
+	case "lastEpisodeReleased":
+		if src.Type != model.SourceEmby {
+			return out, errors.New("当前播放源不支持服务端发布日期排序")
+		}
+		order = "LastContentPremiereDate,SortName"
+	default:
+		return out, errors.New("不支持此媒体库分页排序")
+	}
+	return c.queryShelfItems(ctx, src, parentID, order, ascending, start, 50, filter)
+}
+
+// ListRandomShelfItems 一次返回少量随机作品，供前端连续选片时复用。
+func (c *Client) ListRandomShelfItems(ctx context.Context, src model.MediaSource, parentID string, filter model.ShelfFilter, limit int) ([]model.MediaItem, error) {
+	page, err := c.queryShelfItems(ctx, src, parentID, "Random", true, 0, limit, filter)
+	if err != nil {
+		return nil, err
+	}
+	return page.Items[:min(len(page.Items), limit)], nil
+}
+
+// queryShelfItems 复用媒体库的筛选参数和海报字段，调用方决定排序及返回条数。
+func (c *Client) queryShelfItems(ctx context.Context, src model.MediaSource, parentID, order string, ascending bool, start, limit int, filter model.ShelfFilter) (model.MediaShelfPage, error) {
+	out := model.MediaShelfPage{Items: []model.MediaItem{}}
+	if start < 0 {
+		return out, errors.New("媒体库分页起点不能为负数")
+	}
+	if err := c.ensureReady(ctx, &src); err != nil {
+		return out, err
+	}
+	out.Start = start
+	path := fmt.Sprintf("%s&StartIndex=%d&Limit=%d", shelfItemsPath(src, parentID, order, ascending), start, limit)
+	query := url.Values{}
+	if parentID == "" {
+		// 全源查询不带父目录，收藏首页也使用相同的分页路径。
+		path = strings.Replace(path, "?ParentId=&", "?", 1)
+	}
+	if filter.Genre != "" {
+		query.Set("Genres", filter.Genre)
+	}
+	if filter.Year > 0 {
+		query.Set("Years", strconv.Itoa(filter.Year))
+	}
+	if filter.Keyword != "" {
+		query.Set("SearchTerm", filter.Keyword)
+	}
+	if filter.Actor != "" {
+		query.Set("Person", filter.Actor)
+	}
+	if filter.MinRating > 0 {
+		query.Set("MinCommunityRating", strconv.FormatFloat(filter.MinRating, 'f', -1, 64))
+	}
+	flags := make([]string, 0, 3)
+	if filter.Played == "watched" {
+		flags = append(flags, "IsPlayed")
+	} else if filter.Played == "unwatched" {
+		flags = append(flags, "IsUnplayed")
+	}
+	if filter.Favorite {
+		flags = append(flags, "IsFavorite")
+	}
+	if filter.Resumable {
+		flags = append(flags, "IsResumable")
+	}
+	if len(flags) > 0 {
+		query.Set("Filters", strings.Join(flags, ","))
+	}
+	if len(query) > 0 {
+		path += "&" + query.Encode()
+	}
+	var page struct {
+		Items            []embyItem `json:"Items"`
+		TotalRecordCount int        `json:"TotalRecordCount"`
+	}
+	if err := c.getJSON(ctx, BuildHTTPClient(src), src, path, &page); err != nil {
+		return out, err
+	}
+	out.Total = page.TotalRecordCount
+	for _, item := range page.Items {
+		out.Items = append(out.Items, c.convertMediaItem(src, item))
+	}
+	next := start + len(page.Items)
+	if len(page.Items) > 0 && (next < out.Total || out.Total == 0 && len(page.Items) >= limit) {
+		out.NextStart = next
+	}
+	return out, nil
+}
+
+// ListShelfTitlePrefixes 读取 Emby 对当前媒体库实际存在的标题索引前缀。
+func (c *Client) ListShelfTitlePrefixes(ctx context.Context, src model.MediaSource, shelfID string, ascending bool) ([]string, error) {
+	if err := c.ensureReady(ctx, &src); err != nil {
+		return nil, err
+	}
+	direction := "Descending"
+	if ascending {
+		direction = "Ascending"
+	}
+	path := fmt.Sprintf("/Items/Prefixes?IncludeItemTypes=Series,Movie&Recursive=true&ParentId=%s&UserId=%s&SortOrder=%s",
+		url.QueryEscape(shelfID), url.QueryEscape(src.UserID), direction)
+	var response []struct{ Name string }
+	if err := c.getJSON(ctx, BuildHTTPClient(src), src, path, &response); err != nil {
+		return nil, err
+	}
+	prefixes := make([]string, 0, len(response))
+	for _, entry := range response {
+		prefixes = append(prefixes, entry.Name)
+	}
+	return prefixes, nil
+}
+
+// GetShelfTitleOffset 只统计目标前缀之前的作品数，不读取海报数据。
+func (c *Client) GetShelfTitleOffset(ctx context.Context, src model.MediaSource, shelfID, prefix string, ascending bool) (int, error) {
+	if prefix != "#" && (len(prefix) != 1 || prefix[0] < 'A' || prefix[0] > 'Z') {
+		return 0, errors.New("无效的标题索引")
+	}
+	if ascending && prefix == "#" || !ascending && prefix == "Z" {
+		return 0, nil
+	}
+	if err := c.ensureReady(ctx, &src); err != nil {
+		return 0, err
+	}
+	filter := "NameLessThan=" + prefix
+	if !ascending {
+		next := "A"
+		if prefix != "#" {
+			next = string(prefix[0] + 1)
+		}
+		filter = "NameStartsWithOrGreater=" + next
+	}
+	path := fmt.Sprintf("/Users/%s/Items?IncludeItemTypes=Series,Movie&Recursive=true&ParentId=%s&EnableImages=false&EnableUserData=false&Limit=0&%s",
+		url.PathEscape(src.UserID), url.QueryEscape(shelfID), filter)
+	var count struct{ TotalRecordCount int }
+	if err := c.getJSON(ctx, BuildHTTPClient(src), src, path, &count); err != nil {
+		return 0, err
+	}
+	return count.TotalRecordCount, nil
+}
+
+// ListShelfEpisodeReleaseOrder 使用 Emby 自带的分集发布日期排序，只保留作品 ID。
+func (c *Client) ListShelfEpisodeReleaseOrder(ctx context.Context, src model.MediaSource, shelfID string) ([]string, error) {
+	if err := c.ensureReady(ctx, &src); err != nil {
+		return nil, err
+	}
+	path := fmt.Sprintf("/Users/%s/Items?ParentId=%s&Recursive=true&IncludeItemTypes=Series,Movie&EnableImages=false&EnableUserData=false&SortBy=LastContentPremiereDate,SortName&SortOrder=Descending",
+		url.PathEscape(src.UserID), url.QueryEscape(shelfID))
+	order := make([]string, 0)
+	if err := c.walkShelfItems(ctx, src, path, 1000, func(item embyItem) { order = append(order, item.ID) }); err != nil {
+		return nil, err
+	}
+	return order, nil
+}
+
+// walkShelfItems 逐页读取同一份媒体库查询，供完整列表和服务端排序共用。
+func (c *Client) walkShelfItems(ctx context.Context, src model.MediaSource, basePath string, pageSize int, visit func(embyItem)) error {
+	httpClient := BuildHTTPClient(src)
 	seen := make(map[string]struct{})
 	for start := 0; ; {
 		var page struct {
@@ -668,37 +872,88 @@ func (c *Client) ListShelfItems(ctx context.Context, src model.MediaSource, pare
 		}
 		path := fmt.Sprintf("%s&StartIndex=%d&Limit=%d", basePath, start, pageSize)
 		if err := c.getJSON(ctx, httpClient, src, path, &page); err != nil {
-			return nil, err
+			return err
 		}
 		count := len(page.Items)
 		if count == 0 {
 			if start < page.TotalRecordCount {
-				return nil, errors.New("服务端未返回完整媒体库列表")
+				return errors.New("服务端未返回完整媒体库列表")
 			}
-			return out, nil
+			return nil
 		}
-		before := len(out)
+		before := len(seen)
 		for _, it := range page.Items {
 			if _, duplicate := seen[it.ID]; duplicate {
 				continue
 			}
 			seen[it.ID] = struct{}{}
-			out = append(out, c.convertMediaItem(src, it))
+			visit(it)
 		}
 		// 兼容不支持 StartIndex 的服务端，避免无限重复请求同一页。
-		if len(out) == before {
-			return nil, errors.New("服务端返回重复的媒体库分页")
+		if len(seen) == before {
+			return errors.New("服务端返回重复的媒体库分页")
 		}
 		start += count
 		if (page.TotalRecordCount > 0 && start >= page.TotalRecordCount) ||
 			(page.TotalRecordCount == 0 && count < pageSize) {
-			return out, nil
+			return nil
+		}
+	}
+}
+
+// ListShelfEpisodeReleaseDates 分页读取分集的首播日期，按剧集取最近一个已经发行的日期。
+func (c *Client) ListShelfEpisodeReleaseDates(ctx context.Context, src model.MediaSource, shelfID, today string) (map[string]string, error) {
+	if err := c.ensureReady(ctx, &src); err != nil {
+		return nil, err
+	}
+	base := fmt.Sprintf("/Users/%s/Items?ParentId=%s&Recursive=true&IncludeItemTypes=Episode&Fields=PremiereDate&EnableImages=false&EnableUserData=false&SortBy=PremiereDate,SortName&SortOrder=Descending",
+		url.PathEscape(src.UserID), url.QueryEscape(shelfID))
+	httpClient := BuildHTTPClient(src)
+	const pageSize = 1000
+	dates := make(map[string]string)
+	seenPageStarts := make(map[string]bool)
+	for start := 0; ; {
+		var page struct {
+			Items []struct {
+				ID           string `json:"Id"`
+				SeriesID     string `json:"SeriesId"`
+				PremiereDate string `json:"PremiereDate"`
+			} `json:"Items"`
+			TotalRecordCount int `json:"TotalRecordCount"`
+		}
+		path := fmt.Sprintf("%s&StartIndex=%d&Limit=%d", base, start, pageSize)
+		if err := c.getJSON(ctx, httpClient, src, path, &page); err != nil {
+			return nil, err
+		}
+		if len(page.Items) == 0 {
+			if start < page.TotalRecordCount {
+				return nil, errors.New("服务端未返回完整分集日期")
+			}
+			return dates, nil
+		}
+		firstID := page.Items[0].ID
+		if firstID != "" && seenPageStarts[firstID] {
+			return nil, errors.New("服务端返回重复的分集日期分页")
+		}
+		seenPageStarts[firstID] = true
+		for _, ep := range page.Items {
+			if ep.SeriesID == "" || len(ep.PremiereDate) < 10 {
+				continue
+			}
+			date := ep.PremiereDate[:10]
+			if _, err := time.Parse(time.DateOnly, date); err == nil && date <= today && date > dates[ep.SeriesID] {
+				dates[ep.SeriesID] = date
+			}
+		}
+		start += len(page.Items)
+		if page.TotalRecordCount > 0 && start >= page.TotalRecordCount || page.TotalRecordCount == 0 && len(page.Items) < pageSize {
+			return dates, nil
 		}
 	}
 }
 
 // ListFolderEntries 按 Emby / Jellyfin 真实文件夹层级（Recursive=false）返回指定 ParentId 下的直接子文件夹与作品。
-func (c *Client) ListFolderEntries(ctx context.Context, src model.MediaSource, parentID string) (model.FolderBrowseResult, error) {
+func (c *Client) ListFolderEntries(ctx context.Context, src model.MediaSource, parentID string, start int) (model.FolderBrowseResult, error) {
 	out := model.FolderBrowseResult{
 		FolderID: parentID,
 		Entries:  []model.FolderEntry{},
@@ -708,10 +963,11 @@ func (c *Client) ListFolderEntries(ctx context.Context, src model.MediaSource, p
 	}
 	httpClient := BuildHTTPClient(src)
 	reqPath := fmt.Sprintf(
-		"/Users/%s/Items?ParentId=%s&Recursive=false&Fields=Overview,Genres,ProductionYear,PremiereDate,RunTimeTicks,CommunityRating,CriticRating,OfficialRating,DateCreated,DateLastMediaAdded,OriginalTitle,RecursiveItemCount,ChildCount,UserData,ProviderIds&SortBy=IsFolder,SortName&SortOrder=Ascending&Limit=500",
-		url.PathEscape(src.UserID), url.QueryEscape(parentID),
+		"/Users/%s/Items?ParentId=%s&Recursive=false&Fields=Overview,Genres,ProductionYear,PremiereDate,RunTimeTicks,CommunityRating,CriticRating,OfficialRating,DateCreated,DateLastMediaAdded,OriginalTitle,RecursiveItemCount,ChildCount,UserData,ProviderIds&SortBy=IsFolder,SortName&SortOrder=Ascending&StartIndex=%d&Limit=50",
+		url.PathEscape(src.UserID), url.QueryEscape(parentID), start,
 	)
 	var resp struct {
+		Total int `json:"TotalRecordCount"`
 		Items []struct {
 			embyItem
 			IsFolder   bool `json:"IsFolder"`
@@ -720,6 +976,10 @@ func (c *Client) ListFolderEntries(ctx context.Context, src model.MediaSource, p
 	}
 	if err := c.getJSON(ctx, httpClient, src, reqPath, &resp); err != nil {
 		return out, err
+	}
+
+	if end := start + len(resp.Items); len(resp.Items) > 0 && (end < resp.Total || resp.Total == 0 && len(resp.Items) == 50) {
+		out.NextStart = end
 	}
 
 	token := url.QueryEscape(effectiveToken(src))
@@ -768,23 +1028,28 @@ func (c *Client) ListFolderEntries(ctx context.Context, src model.MediaSource, p
 	return out, nil
 }
 
-// ListCollections 查询 Emby / Jellyfin 服务端真实的合集（BoxSet）列表；
-// 优先按当前媒体库 ParentId 查询，若服务端将合集统一挂载在虚拟 Collections 库导致当前库返回为空，则自动回落查询全服合集。
-func (c *Client) ListCollections(ctx context.Context, src model.MediaSource, parentID string) ([]model.FolderEntry, error) {
+// ListCollections 返回一页 BoxSet，统一合集库只在当前媒体库没有合集时用作后备。
+func (c *Client) ListCollections(ctx context.Context, src model.MediaSource, parentID, keyword string, start int) (model.FolderBrowseResult, error) {
+	result := model.FolderBrowseResult{Entries: []model.FolderEntry{}}
 	if err := c.ensureReady(ctx, &src); err != nil {
-		return nil, err
+		return result, err
 	}
 	httpClient := BuildHTTPClient(src)
-	queryBoxSets := func(pid string) ([]model.FolderEntry, error) {
-		pPart := ""
-		if strings.TrimSpace(pid) != "" {
-			pPart = "ParentId=" + url.QueryEscape(pid) + "&"
+	queryBoxSets := func(pid string) (model.FolderBrowseResult, int, error) {
+		out := model.FolderBrowseResult{Entries: []model.FolderEntry{}}
+		args := url.Values{
+			"IncludeItemTypes": {"BoxSet"}, "Recursive": {"true"}, "Fields": {"ChildCount,RecursiveItemCount"},
+			"SortBy": {"SortName"}, "SortOrder": {"Ascending"}, "Limit": {"50"}, "StartIndex": {strconv.Itoa(start)},
 		}
-		reqPath := fmt.Sprintf(
-			"/Users/%s/Items?%sIncludeItemTypes=BoxSet&Recursive=true&Fields=ChildCount,RecursiveItemCount&SortBy=SortName&SortOrder=Ascending&Limit=500",
-			url.PathEscape(src.UserID), pPart,
-		)
+		if pid != "" {
+			args.Set("ParentId", pid)
+		}
+		if keyword != "" {
+			args.Set("SearchTerm", keyword)
+		}
+		reqPath := fmt.Sprintf("/Users/%s/Items?%s", url.PathEscape(src.UserID), args.Encode())
 		var resp struct {
+			Total int `json:"TotalRecordCount"`
 			Items []struct {
 				ID                 string            `json:"Id"`
 				Name               string            `json:"Name"`
@@ -794,10 +1059,9 @@ func (c *Client) ListCollections(ctx context.Context, src model.MediaSource, par
 			} `json:"Items"`
 		}
 		if err := c.getJSON(ctx, httpClient, src, reqPath, &resp); err != nil {
-			return nil, err
+			return out, 0, err
 		}
 		token := url.QueryEscape(effectiveToken(src))
-		out := make([]model.FolderEntry, 0, len(resp.Items))
 		for _, it := range resp.Items {
 			poster := ""
 			if tag := it.ImageTags["Primary"]; tag != "" {
@@ -808,23 +1072,20 @@ func (c *Client) ListCollections(ctx context.Context, src model.MediaSource, par
 			if cnt <= 0 {
 				cnt = it.RecursiveItemCount
 			}
-			out = append(out, model.FolderEntry{
-				ID:        it.ID,
-				Name:      strings.TrimSpace(it.Name),
-				Kind:      "collection",
-				ItemCount: cnt,
-				PosterURL: poster,
+			out.Entries = append(out.Entries, model.FolderEntry{
+				ID: it.ID, Name: strings.TrimSpace(it.Name), Kind: "collection", ItemCount: cnt, PosterURL: poster,
 			})
 		}
-		return out, nil
-	}
-
-	if strings.TrimSpace(parentID) != "" {
-		if scoped, err := queryBoxSets(parentID); err == nil && len(scoped) > 0 {
-			return scoped, nil
+		if end := start + len(resp.Items); len(resp.Items) > 0 && (end < resp.Total || resp.Total == 0 && len(resp.Items) == 50) {
+			out.NextStart = end
 		}
+		return out, resp.Total, nil
 	}
-	return queryBoxSets("")
+	out, total, err := queryBoxSets(parentID)
+	if err == nil && parentID != "" && keyword == "" && total == 0 && len(out.Entries) == 0 {
+		out, _, err = queryBoxSets("")
+	}
+	return out, err
 }
 
 // GetItemLibraryID 查询指定作品所属的顶层媒体库（CollectionFolder）ID，用于按媒体库控制弹幕等策略。
@@ -856,6 +1117,20 @@ func (c *Client) GetItemLibraryID(ctx context.Context, src model.MediaSource, it
 }
 
 // GetPlayDetail 拉取单个 Emby / Jellyfin 作品的剧场详情与多版本单集列表。
+// GetWorkSummary loads metadata without fetching the series' episodes.
+func (c *Client) GetWorkSummary(ctx context.Context, src model.MediaSource, itemID string) (model.MediaItem, error) {
+	if err := c.ensureReady(ctx, &src); err != nil {
+		return model.MediaItem{}, err
+	}
+	var raw embyItem
+	path := fmt.Sprintf("/Users/%s/Items/%s?Fields=ProviderIds,OriginalTitle,ProductionYear,RecursiveItemCount,UserData",
+		url.PathEscape(src.UserID), url.PathEscape(itemID))
+	if err := c.getJSON(ctx, BuildHTTPClient(src), src, path, &raw); err != nil {
+		return model.MediaItem{}, err
+	}
+	return c.convertMediaItem(src, raw), nil
+}
+
 func (c *Client) GetPlayDetail(ctx context.Context, src model.MediaSource, itemID string) (*model.PlayDetail, error) {
 	if err := c.ensureReady(ctx, &src); err != nil {
 		return nil, err
@@ -1850,6 +2125,18 @@ func (c *Client) convertMediaItem(src model.MediaSource, it embyItem) model.Medi
 		logoURL = c.wrapImage(src, fmt.Sprintf("%s/Items/%s/Images/Logo?maxWidth=520&tag=%s&api_key=%s",
 			src.URL, url.PathEscape(it.ID), url.QueryEscape(tag), token))
 	}
+	// 单独保留横版缩略图，避免缩略图视图误用竖版封面。
+	thumbURL := ""
+	if tag := it.ImageTags["Thumb"]; tag != "" {
+		thumbURL = c.wrapImage(src, fmt.Sprintf("%s/Items/%s/Images/Thumb?maxWidth=640&quality=90&tag=%s&api_key=%s",
+			src.URL, url.PathEscape(it.ID), url.QueryEscape(tag), token))
+	}
+	// 横幅是独立的图片类型，只为服务端标记存在的横幅构建地址。
+	bannerURL := ""
+	if tag := it.ImageTags["Banner"]; tag != "" {
+		bannerURL = c.wrapImage(src, fmt.Sprintf("%s/Items/%s/Images/Banner?maxWidth=960&quality=90&tag=%s&api_key=%s",
+			src.URL, url.PathEscape(it.ID), url.QueryEscape(tag), token))
+	}
 
 	dateAdded := parseEmbyTimestamp(it.DateCreated)
 	lastEpAdded := parseEmbyTimestamp(it.DateLastMediaAdded)
@@ -1869,6 +2156,7 @@ func (c *Client) convertMediaItem(src model.MediaSource, it embyItem) model.Medi
 		SourceType:         src.Type,
 		MediaType:          mediaType,
 		Title:              it.Name,
+		SortName:           it.SortName,
 		OriginalTitle:      it.OriginalTitle,
 		Plot:               it.Overview,
 		Rating:             it.CommunityRating,
@@ -1881,6 +2169,8 @@ func (c *Client) convertMediaItem(src model.MediaSource, it embyItem) model.Medi
 		BackdropURL:        backdropURL,
 		BackdropURLs:       backdropURLs,
 		LogoURL:            logoURL,
+		ThumbURL:           thumbURL,
+		BannerURL:          bannerURL,
 		TotalEpisodes:      it.RecursiveItemCount,
 		EpisodeCount:       it.RecursiveItemCount,
 		Favorite:           it.UserData.IsFavorite,
@@ -1917,6 +2207,48 @@ func extractProviderIDs(pids map[string]string) (tmdbID int, bangumiID int) {
 		}
 	}
 	return tmdbID, bangumiID
+}
+
+// FindMatchingWorksByID 查询真实元数据 ID，只接受结果中能核实的同类型作品。
+func (c *Client) FindMatchingWorksByID(ctx context.Context, src model.MediaSource, work model.WorkIdentity, limit int) ([]model.MediaItem, error) {
+	providerIDs := make([]string, 0, 3)
+	if work.TMDBID > 0 {
+		providerIDs = append(providerIDs, fmt.Sprintf("tmdb.%d", work.TMDBID))
+	}
+	if work.BangumiID > 0 {
+		providerIDs = append(providerIDs, fmt.Sprintf("bangumi.%d", work.BangumiID), fmt.Sprintf("bgm.%d", work.BangumiID))
+	}
+	if len(providerIDs) == 0 {
+		return []model.MediaItem{}, nil
+	}
+	if err := c.ensureReady(ctx, &src); err != nil {
+		return nil, err
+	}
+	itemType := "Series"
+	if work.MediaType == model.MediaMovie {
+		itemType = "Movie"
+	}
+	path := fmt.Sprintf("/Users/%s/Items?IncludeItemTypes=%s&Recursive=true&AnyProviderIdEquals=%s&Fields=ProviderIds,ProductionYear,OriginalTitle,RecursiveItemCount&Limit=%d",
+		url.PathEscape(src.UserID), itemType, url.QueryEscape(strings.Join(providerIDs, ",")), limit)
+	var response struct {
+		Items []embyItem `json:"Items"`
+	}
+	if err := c.getJSON(ctx, BuildHTTPClient(src), src, path, &response); err != nil {
+		return nil, err
+	}
+	// 不使用标题兜底来验证 ID 接口的结果，防止不支持该参数的服务器误返回。
+	work.Title = ""
+	items := make([]model.MediaItem, 0, limit)
+	for _, entry := range response.Items {
+		item := c.convertMediaItem(src, entry)
+		if work.MatchesWork(item.MediaType, item.Title, item.Year, item.TMDBID, item.BangumiID) {
+			items = append(items, item)
+			if len(items) == limit {
+				break
+			}
+		}
+	}
+	return items, nil
 }
 
 // FindByExternalID 利用 Emby/Jellyfin 原生 AnyProviderIdEquals 参数按 TMDB ID 或 Bangumi ID 精准定位作品。
@@ -2294,6 +2626,7 @@ func nonNilStrings(in []string) []string {
 }
 
 type embyItem struct {
+	SortName                string            `json:"SortName"`
 	ID                      string            `json:"Id"`
 	Name                    string            `json:"Name"`
 	OriginalTitle           string            `json:"OriginalTitle"`

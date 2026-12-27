@@ -1223,6 +1223,32 @@ func (s *Store) ListLocalEpisodesBySource(sourceID string) (map[string][]model.E
 	return grouped, rows.Err()
 }
 
+// LatestLocalEpisodeReleaseDates 从本地索引汇总单集已发布日期，不加载文件和字幕数据。
+func (s *Store) LatestLocalEpisodeReleaseDates(sourceID, today string) (map[string]string, error) {
+	rows, err := s.readDB.QueryContext(context.Background(), `
+		SELECT e.item_id, MAX(date(substr(e.aired, 1, 10)))
+		FROM local_episodes e
+		INNER JOIN local_items i ON i.id = e.item_id
+		WHERE i.source_id = ?
+		  AND date(substr(e.aired, 1, 10)) = substr(e.aired, 1, 10)
+		  AND date(substr(e.aired, 1, 10)) <= ?
+		GROUP BY e.item_id
+	`, sourceID, today)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	dates := make(map[string]string)
+	for rows.Next() {
+		var id, date string
+		if err := rows.Scan(&id, &date); err != nil {
+			return nil, err
+		}
+		dates[id] = date
+	}
+	return dates, rows.Err()
+}
+
 // ListLocalEpisodes 查询指定媒体的全部单集列表（附带已看状态与播放进度）。
 func (s *Store) ListLocalEpisodes(itemID string) ([]model.EpisodeItem, error) {
 	rows, err := s.rq.ListLocalEpisodes(context.Background(), itemID)

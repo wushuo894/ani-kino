@@ -26,6 +26,7 @@ import {
   Heart,
   HeartOutline,
   ImageOutline,
+  ImagesOutline,
   InformationCircleOutline,
   LayersOutline,
   LockClosedOutline,
@@ -35,6 +36,7 @@ import {
   ReorderThreeOutline,
   SearchOutline,
   ShuffleOutline,
+  TextOutline,
   TrashOutline,
   WarningOutline,
 } from '@vicons/ionicons5'
@@ -48,7 +50,8 @@ import HomeHeroBanner from '../components/home/HomeHeroBanner.vue'
 import HorizontalShelf from '../components/common/HorizontalShelf.vue'
 import LibraryCoverModal from '../components/home/LibraryCoverModal.vue'
 import MyMediaCoverCard from '../components/home/MyMediaCoverCard.vue'
-import PosterCard from '../components/common/PosterCard.vue'
+import PosterCard, { type ArtworkView } from '../components/common/PosterCard.vue'
+import PosterPlaceholder from '../components/common/PosterPlaceholder.vue'
 import ShelfCollectionsBrowser from '../components/home/ShelfCollectionsBrowser.vue'
 import ShelfFolderBrowser from '../components/home/ShelfFolderBrowser.vue'
 import TmdbRematchModal from '../components/detail/TmdbRematchModal.vue'
@@ -62,6 +65,7 @@ import {
   type MediaShelf,
   type MediaSource,
   type ScheduleDay,
+  type ShelfFilter,
 } from '../mygo'
 import type { UIPreferences } from '../App.vue'
 import { useCopy } from '../composables/useCopy'
@@ -71,6 +75,7 @@ import { usePosterGridWindow } from '../composables/usePosterGridWindow'
 import { getTitleInitial, getTitleSortKey, matchMediaItem } from '../utils/search'
 import { alternateWorkMatch, catalogWorkIdentity, groupContinueWatching, groupCrossSourceWorks, sourceWorkDescription } from '../utils/alternateMediaSources'
 import { formatClock, formatShelfTitle } from '../utils/format'
+import { shelfPageStart, supportsShelfFilters, supportsShelfPaging, supportsShelfSort, type ShelfPageOrder, type ShelfRange } from '../utils/shelfPaging'
 
 const props = defineProps<{
   items: MediaItem[]
@@ -83,17 +88,39 @@ const props = defineProps<{
   isDark: boolean
   loading: boolean
   hasSources?: boolean
+  favoritesHasMore?: boolean
+  favoritesLoading?: boolean
   loadError?: string
   title: string
   keyword: string
   remoteSearchKeys?: ReadonlySet<string>
   searchPending?: boolean
+  indexedSearchHasMore?: boolean
+  indexedSearchLoading?: boolean
   searchFailedSources?: number
   canSearchAll?: boolean
   mode: 'home' | 'library' | 'favorites'
   shelfSubTab?: ShelfSubTab
   shelfSourceId?: string
+  shelfSourceType?: string
   shelfId?: string
+  shelfPageOrder?: ShelfPageOrder
+  shelfRecordMode?: boolean
+  shelfRecordsStart?: number
+  shelfRecordsNext?: number
+  shelfTotal?: number
+  shelfTotalExact?: boolean
+  shelfRandomPending?: boolean
+  shelfEstimatedTotal?: number
+  shelfNativePaging?: boolean
+  shelfNativeFilters?: boolean
+  shelfNativeKeyword?: boolean
+  shelfNativeRandom?: boolean
+  shelfPages?: ReadonlyMap<number, MediaItem[]>
+  shelfTitlePrefixes?: string[]
+  shelfTitleJump?: { index: number }
+  shelfPageFailures?: ReadonlyMap<number, string>
+  shelfPageError?: string
   actorFilter?: string
   visible?: boolean
 }>()
@@ -110,6 +137,15 @@ const emit = defineEmits<{
   'switch-tab': [tab: 'library' | 'favorites']
   refresh: []
   'history-deleted': []
+  'shelf-query': [sourceId: string, shelfId: string, order?: ShelfPageOrder]
+  'load-shelf-range': [range: ShelfRange]
+  'load-more-indexed-search': []
+  'pick-random-shelf-item': []
+  'load-shelf-records': [offset: number]
+  'load-more-favorites': []
+  'retry-shelf-page': [start?: number]
+  'jump-shelf-title': [target: string]
+  'prefetch-shelf-title': [target: string]
 }>()
 
 const message = useMessage()
@@ -118,14 +154,14 @@ const pageScrollRef = ref<HTMLElement | null>(null)
 const showBackToTop = ref(false)
 let savedScrollTop = 0
 
+// 滚动事件只更新网格窗口；分页请求由窗口的绝对作品范围触发。
 function handlePageScroll() {
-  if (props.visible === false) return
-  if (pageScrollRef.value) {
-    savedScrollTop = pageScrollRef.value.scrollTop
-    showBackToTop.value = savedScrollTop > 400
-    schedulePosterGridMeasure()
-    scheduleAlphaScrollSync()
-  }
+  const container = pageScrollRef.value
+  if (props.visible === false || !container) return
+  savedScrollTop = container.scrollTop
+  showBackToTop.value = savedScrollTop > 400
+  schedulePosterGridMeasure()
+  scheduleAlphaScrollSync()
 }
 
 // 返回媒体库自身滚动容器的顶部，并尊重系统减少动态效果设置。
@@ -1034,6 +1070,7 @@ const minRatingOptions = [
 type LibrarySortKey =
   | 'rating'
   | 'lastEpisodeAdded'
+  | 'lastEpisodeReleased'
   | 'updated'
   | 'premiered'
   | 'officialRating'
@@ -1072,8 +1109,7 @@ const sortBy = ref<LibrarySortKey>(storedSort.value?.by ?? prefs.value.defaultSo
 const sortAsc = ref(storedSort.value?.asc ?? false)
 const sortMenuOpen = ref(false)
 const randomSeed = ref(1)
-const denseGrid = ref(prefs.value.posterDensity === 'compact')
-const groupByCollection = ref(false)
+const posterDensity = ref(prefs.value.posterDensity)
 
 watch(
   () => prefs.value.defaultSortBy,
@@ -1088,18 +1124,45 @@ watch(
 watch(
   () => prefs.value.posterDensity,
   (val) => {
-    denseGrid.value = val === 'compact'
+    posterDensity.value = val
   },
 )
 
 const posterGridDensityClass = computed(() => {
-  if (denseGrid.value) return 'dense'
-  if (prefs.value.posterDensity === 'large') return 'density-large'
+  if (posterDensity.value === 'compact') return 'dense'
+  if (posterDensity.value === 'large') return 'density-large'
   return ''
 })
 
-const sortDropdownOptions: { label: string; key: LibrarySortKey; defaultAsc?: boolean }[] = [
+const artworkOptions = [
+  { key: 'poster', label: '海报', icon: GridOutline },
+  { key: 'thumb', label: '缩略图', icon: ImageOutline },
+  { key: 'logo', label: '徽标', icon: TextOutline },
+  { key: 'banner', label: '横幅', icon: ImagesOutline },
+] as const
+const densityOptions = [
+  { key: 'compact', label: '紧凑' },
+  { key: 'normal', label: '标准' },
+  { key: 'large', label: '大图' },
+] as const
+const shelfArtworkViews = useStorage<Record<string, ArtworkView>>('anikino-shelf-artwork-views', {})
+const shelfArtworkKey = computed(() => props.mode === 'library' && props.shelfId && props.shelfSourceId
+  ? JSON.stringify([props.shelfSourceId, props.shelfId]) : '')
+const currentArtworkOption = computed(() => artworkOptions.find(option =>
+  option.key === shelfArtworkViews.value[shelfArtworkKey.value],
+) ?? artworkOptions[0])
+const layoutMenuOpen = ref(false)
+const artworkGridClass = computed(() => `${posterGridDensityClass.value} artwork-${currentArtworkOption.value.key}`)
+
+// 视图按播放源和媒体库保存，避免同名库互相影响。
+function selectArtworkView(view: ArtworkView) {
+  const key = shelfArtworkKey.value
+  if (key) shelfArtworkViews.value = { ...shelfArtworkViews.value, [key]: view }
+}
+
+const sortOptions: { label: string; key: LibrarySortKey; defaultAsc?: boolean }[] = [
   { label: 'IMDb / 社区评分', key: 'rating' },
+  { label: '上次发布集日期', key: 'lastEpisodeReleased' },
   { label: '上次添加集日期', key: 'lastEpisodeAdded' },
   { label: '加入日期', key: 'updated' },
   { label: '发行日期', key: 'premiered' },
@@ -1113,8 +1176,14 @@ const sortDropdownOptions: { label: string; key: LibrarySortKey; defaultAsc?: bo
   { label: '随机', key: 'random' },
 ]
 
+const pagedShelfSource = computed(() => Boolean(props.shelfId) && supportsShelfPaging(props.shelfSourceType, props.shelfNativePaging))
+const serverShelfFilters = computed(() => Boolean(props.shelfId) && (props.shelfNativeFilters || supportsShelfFilters(props.shelfSourceType)))
+const sortDropdownOptions = computed(() => sortOptions.filter(option =>
+  props.shelfId ? supportsShelfSort(props.shelfSourceType || '', option.key) : option.key !== 'lastEpisodeReleased',
+))
+const effectiveSort = computed(() => sortDropdownOptions.value.some(option => option.key === sortBy.value) ? sortBy.value : 'updated')
 const currentSortLabel = computed(
-  () => sortDropdownOptions.find((o) => o.key === sortBy.value)?.label ?? '加入日期',
+  () => sortDropdownOptions.value.find(option => option.key === effectiveSort.value)?.label ?? '加入日期',
 )
 
 function handleSelectSort(opt: { key: LibrarySortKey; defaultAsc?: boolean }) {
@@ -1136,6 +1205,7 @@ function handleSelectSort(opt: { key: LibrarySortKey; defaultAsc?: boolean }) {
 }
 
 function toggleSortAsc() {
+  sortBy.value = effectiveSort.value
   sortAsc.value = !sortAsc.value
   storedSort.value = { by: sortBy.value, asc: sortAsc.value }
 }
@@ -1149,7 +1219,19 @@ function stableHash(str: string, seed: number): number {
   return h >>> 0
 }
 
+// 原生随机查询和本机索引可以直接选片，其余来源需要确切的分页总数。
+const shelfRandomAvailable = computed(() => {
+  if (!props.shelfId) return true
+  const native = props.shelfNativeRandom || supportsShelfFilters(props.shelfSourceType) || props.shelfSourceType === 'plex' || props.shelfSourceType === 'anirss'
+  if (native) return !props.shelfTotalExact || Boolean(props.shelfTotal)
+  return props.shelfTotalExact && Boolean(props.shelfTotal)
+})
+
 function pickRandomItem() {
+  if (props.shelfId) {
+    if (props.shelfPageOrder) emit('pick-random-shelf-item')
+    return
+  }
   const list = filteredItems.value
   if (list.length === 0) return
   const picked = list[Math.floor(Math.random() * list.length)]
@@ -1165,7 +1247,8 @@ const genreOptions = computed(() => {
 })
 
 const yearOptions = computed(() => {
-  const set = new Set<number>()
+  const lastYear = new Date().getFullYear() + 1
+  const set = new Set<number>(Array.from({ length: lastYear - 1899 }, (_, i) => lastYear - i))
   for (const it of props.items) {
     if (it.year > 0) set.add(it.year)
   }
@@ -1182,6 +1265,7 @@ const showFavoriteSource = computed(() => isFavoritesView.value && props.aggrega
 
 const baseFilteredItems = computed(() => {
   let list = props.items
+  if (props.shelfPageOrder || props.shelfRecordMode) return list
   if (isFavoritesView.value) {
     list = list.filter((it) => it.favorite)
   }
@@ -1191,7 +1275,7 @@ const baseFilteredItems = computed(() => {
   }
   if (props.actorFilter) {
     const target = props.actorFilter
-    list = list.filter((it) => (it.actors || []).some((a) => a.name === target))
+    list = list.filter((it) => props.remoteSearchKeys?.has(JSON.stringify([it.sourceId, it.id])) || (it.actors || []).some((a) => a.name === target))
   }
   if (selectedMediaType.value) {
     list = list.filter((it) => it.mediaType === selectedMediaType.value)
@@ -1216,7 +1300,36 @@ const baseFilteredItems = computed(() => {
   return list
 })
 
-const effectiveGroupByCollection = computed(() => groupByCollection.value)
+// 每次筛选都作为查询参数发送，列表只接收当前视口需要的数据页。
+const shelfQuery = computed<ShelfPageOrder | undefined>(() => {
+  if (!pagedShelfSource.value) return
+  const filter: ShelfFilter = {}
+  if (serverShelfFilters.value) {
+    if (selectedGenre.value) filter.genre = selectedGenre.value
+    if (selectedYear.value) filter.year = selectedYear.value
+    if (selectedWatched.value !== 'all') filter.played = selectedWatched.value
+    if (selectedMinRating.value) filter.minRating = selectedMinRating.value
+    if (props.keyword.trim()) filter.keyword = props.keyword.trim()
+    if (isFavoritesView.value) filter.favorite = true
+    if (props.shelfSubTab === 'continue') filter.resumable = true
+  } else if ((props.shelfNativeKeyword || props.shelfSourceType === 'plex' || props.shelfSourceType === 'anirss') && props.keyword.trim() && !isFavoritesView.value && props.shelfSubTab !== 'continue') {
+    filter.keyword = props.keyword.trim()
+  } else if (isFavoritesView.value || props.keyword.trim() || props.shelfSubTab === 'continue') {
+    // 没有服务器筛选能力的播放源只对已有预览提供本地筛选。
+    return
+  }
+  return { by: effectiveSort.value, asc: effectiveSort.value === sortBy.value && sortAsc.value, filter }
+})
+
+watch(
+  [shelfQuery, () => props.shelfSourceId, () => props.shelfId, () => props.visible, () => props.shelfSubTab, () => props.shelfRecordMode],
+  ([order, sourceId, shelfId, visible, subTab, records]) => {
+    if (visible === false || records || props.mode !== 'library' || !sourceId || !shelfId ||
+        subTab === 'folders' || subTab === 'collections') return
+    emit('shelf-query', sourceId, shelfId, order)
+  },
+  { immediate: true },
+)
 
 // 二级媒体库标题排序时的首字母拼音自动滚动定位（# + A-Z）
 const ALPHA_KEYS = ['#', ...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('')]
@@ -1252,16 +1365,25 @@ const showAlphaIndexRail = computed(
     props.mode === 'library' &&
     props.shelfSubTab !== 'folders' &&
     props.shelfSubTab !== 'collections' &&
-    sortBy.value === 'title' &&
-    !effectiveGroupByCollection.value &&
-    baseFilteredItems.value.length > 0,
+    effectiveSort.value === 'title' &&
+    (!props.shelfPageOrder || nativeTitleIndex.value) &&
+    (props.shelfTotal ?? baseFilteredItems.value.length) > 0,
 )
 
 const alphaDisplayKeys = computed(() => (sortAsc.value ? ALPHA_KEYS : [...ALPHA_KEYS].reverse()))
+const nativeTitleIndex = computed(() => props.shelfSourceType === 'emby' && props.shelfPageOrder?.by === 'title' &&
+  !Object.keys(props.shelfPageOrder.filter).length)
+
+// Emby 分页按服务端排序名划分索引，本地全量浏览仍使用拼音。
+function shelfTitleInitial(item: MediaItem) {
+  if (!nativeTitleIndex.value) return getTitleInitial(item)
+  const first = (item.sortName || item.title).trim().charAt(0).toUpperCase()
+  return /^[A-Z]$/.test(first) ? first : '#'
+}
 
 const initialCountMap = computed<Record<string, number>>(() => {
   const counts: Record<string, number> = {}
-  if (!showAlphaIndexRail.value) return counts
+  if (!showAlphaIndexRail.value || nativeTitleIndex.value) return counts
   for (const it of baseFilteredItems.value) {
     const ch = getTitleInitial(it)
     counts[ch] = (counts[ch] || 0) + 1
@@ -1272,8 +1394,15 @@ const initialCountMap = computed<Record<string, number>>(() => {
 const filteredItems = computed(() => {
   const list = baseFilteredItems.value
   const dir = sortAsc.value ? 1 : -1
-  const key = sortBy.value
+  const key = effectiveSort.value
   const seed = randomSeed.value
+  const sourceType = list[0]?.sourceType
+  if (props.shelfPageOrder || props.shelfRecordMode) return list
+  // Emby / Jellyfin 可按最新内容排序，但不一定返回对应日期。二级媒体库保留接口的分页顺序。
+  if (key === 'lastEpisodeAdded' && props.mode === 'library' && props.shelfId &&
+      (sourceType === 'emby' || sourceType === 'jellyfin')) {
+    return sortAsc.value ? [...list].reverse() : list
+  }
   return [...list].sort((a, b) => {
     switch (key) {
       case 'random':
@@ -1308,9 +1437,9 @@ const filteredItems = computed(() => {
 // 按排序数据定位每个首字母的第一张海报，不依赖对应 DOM 已挂载。
 const firstItemIndexByInitial = computed<Record<string, number>>(() => {
   const map: Record<string, number> = {}
-  if (!showAlphaIndexRail.value) return map
+  if (!showAlphaIndexRail.value || nativeTitleIndex.value) return map
   filteredItems.value.forEach((item, index) => {
-    const ch = getTitleInitial(item)
+    const ch = shelfTitleInitial(item)
     if (map[ch] === undefined) map[ch] = index
   })
   return map
@@ -1318,7 +1447,7 @@ const firstItemIndexByInitial = computed<Record<string, number>>(() => {
 
 function itemAlphaAnchor(item: MediaItem): string | undefined {
   if (!showAlphaIndexRail.value) return undefined
-  const ch = getTitleInitial(item)
+  const ch = shelfTitleInitial(item)
   return filteredItems.value[firstItemIndexByInitial.value[ch]] === item ? ch : undefined
 }
 
@@ -1332,7 +1461,7 @@ function showAlphaToast(letter: string) {
 }
 
 function isAlphaHighlighted(item: MediaItem): boolean {
-  return Boolean(showAlphaIndexRail.value && highlightedInitial.value && getTitleInitial(item) === highlightedInitial.value)
+  return Boolean(showAlphaIndexRail.value && highlightedInitial.value && shelfTitleInitial(item) === highlightedInitial.value)
 }
 
 function isAlphaFirstHighlighted(item: MediaItem): boolean {
@@ -1340,6 +1469,14 @@ function isAlphaFirstHighlighted(item: MediaItem): boolean {
 }
 
 function scrollToInitial(letter: string, instant = false) {
+  if (nativeTitleIndex.value) {
+    if (!props.shelfTitlePrefixes?.includes(letter)) return
+    activeInitial.value = letter
+    showAlphaToast(letter)
+    alphaScrollLockUntil = Date.now() + 500
+    emit('jump-shelf-title', letter)
+    return
+  }
   if (!initialCountMap.value[letter]) return
   const container = pageScrollRef.value
   if (!container) return
@@ -1368,6 +1505,11 @@ function syncActiveInitialFromScroll() {
   if (!container) return
   if (useVirtualPosters.value && posterGridRef.value) {
     const end = posterRowEndIndex(container.scrollTop + 136)
+    if (nativeTitleIndex.value) {
+      const item = shelfItemAt(end)
+      if (item) activeInitial.value = shelfTitleInitial(item)
+      return
+    }
     const first = Object.entries(firstItemIndexByInitial.value)
     let current = first[0]?.[0]
     for (const [letter, index] of first) {
@@ -1435,20 +1577,6 @@ onBeforeUnmount(() => {
   stopAlphaToastTimer()
   stopAlphaHighlightTimer()
   if (alphaRafId) cancelAnimationFrame(alphaRafId)
-})
-
-const collectionGroups = computed(() => {
-  const map = new Map<string, MediaItem[]>()
-  for (const it of filteredItems.value) {
-    const key = it.collection || '独立作品'
-    if (!map.has(key)) map.set(key, [])
-    map.get(key)!.push(it)
-  }
-  return Array.from(map.entries()).sort((a, b) => {
-    if (a[0] === '独立作品') return 1
-    if (b[0] === '独立作品') return -1
-    return b[1].length - a[1].length
-  })
 })
 
 const DEFAULT_HOME_SECTION_ORDER = ['continue', 'schedule', 'mymedia', 'shelves'] as const
@@ -1709,9 +1837,16 @@ const posterCards = computed(() => {
   return groups.map(([item, ...alternatives]) => ({ key: JSON.stringify([item.sourceId, item.id]), item, alternatives }))
 })
 
-// 首期仅在大型二级媒体库的标准海报墙启用虚拟化。
-const useVirtualPosters = computed(() => props.mode === 'library' && Boolean(props.shelfId) && posterCards.value.length >= 240)
-const posterCardKeys = computed(() => posterCards.value.map(card => card.key))
+// 服务端分页按绝对索引保留全库高度，本地完整列表沿用原有网格。
+const pagedShelfCount = computed(() => props.shelfPageOrder ? props.shelfTotal : undefined)
+// 全量接口先用首页已知总数撑开网格，拿到实际列表后按真实结果接管。
+const initialShelfCount = computed(() => props.shelfId && props.loading && !props.items.length && props.shelfPageOrder && !Object.keys(props.shelfPageOrder.filter).length
+  ? props.shelfEstimatedTotal || undefined
+  : undefined)
+const indexedShelfCount = computed(() => pagedShelfCount.value ?? initialShelfCount.value)
+const useVirtualPosters = computed(() => props.mode === 'library' && Boolean(props.shelfId) &&
+  (indexedShelfCount.value !== undefined ? indexedShelfCount.value > 0 : posterCards.value.length >= 240))
+const posterCardKeys = computed(() => indexedShelfCount.value === undefined ? posterCards.value.map(card => card.key) : [])
 const {
   grid: posterGridRef,
   style: posterGridStyle,
@@ -1720,12 +1855,67 @@ const {
   restoreScrollAnchor: restorePosterScrollAnchor,
   itemTop: posterItemTop,
   rowEndIndex: posterRowEndIndex,
+  measureNow: measurePosterGrid,
 } = usePosterGridWindow(
   pageScrollRef, useVirtualPosters, computed(() => props.visible !== false), posterCardKeys,
-  posterGridDensityClass, computed(() => prefs.value.showOriginalTitle),
+  artworkGridClass, computed(() => prefs.value.showOriginalTitle),
   top => { savedScrollTop = top },
+  indexedShelfCount,
 )
-const visiblePosterCards = computed(() => posterCards.value.slice(posterRange.value.start, posterRange.value.end))
+
+// 根据绝对位置读取标准分页，缺页时由网格显示封面占位。
+function shelfItemAt(index: number) {
+  const start = shelfPageStart(index)
+  return props.shelfPages?.get(start)?.[index - start]
+}
+
+const visiblePosterCards = computed(() => {
+  const { start, end } = posterRange.value
+  if (indexedShelfCount.value === undefined) return posterCards.value.slice(start, end)
+  return Array.from({ length: Math.max(0, Math.min(end, indexedShelfCount.value) - start) }, (_, offset) => {
+    const index = start + offset
+    const item = shelfItemAt(index)
+    return { key: JSON.stringify([index, item?.id]), item, alternatives: [] }
+  })
+})
+
+// 换服务器排序、筛选或子视图时回到开头，追加页和静默刷新保留位置。
+watch([shelfQuery, () => props.shelfSubTab], () => {
+  if (!props.shelfId || props.visible === false) return
+  const container = pageScrollRef.value
+  if (container) container.scrollTop = 0
+  savedScrollTop = 0
+  showBackToTop.value = false
+  schedulePosterGridMeasure()
+})
+
+// 标题跳转定位到目标的绝对行，滚动条和前后区间随即可以继续使用。
+watch(() => props.shelfTitleJump, (jump) => {
+  const container = pageScrollRef.value
+  if (!jump || !container || !posterGridRef.value || props.visible === false) return
+  measurePosterGrid()
+  alphaScrollLockUntil = Date.now() + 500
+  container.scrollTop = jump.index ? Math.max(0, posterItemTop(jump.index) - 96) : 0
+  handlePageScroll()
+  measurePosterGrid()
+}, { flush: 'post' })
+
+watch([posterRange, pagedShelfCount, posterGridRef, () => props.visible, () => props.loading], ([range, count, grid, visible, loading]) => {
+  if (!count || visible === false || loading || !grid) return
+  emit('load-shelf-range', range)
+  scheduleAlphaScrollSync()
+}, { flush: 'post' })
+
+// 只在失败页的首个可见空位提供重试，普通补页没有进度提示。
+function failedPageForSlot(offset: number) {
+  const index = posterRange.value.start + offset
+  const start = shelfPageStart(index)
+  if ((offset === 0 || index === start) && props.shelfPageFailures?.has(start)) return start
+  return undefined
+}
+
+// 当前行在数据块返回后才具备首字母，普通滚动和补页都更新索引高亮。
+watch(visiblePosterCards, scheduleAlphaScrollSync)
 
 // 海报卸载后收起依附于它的菜单，避免浮层留在滚动视口里。
 watch(visiblePosterCards, (cards) => {
@@ -1848,7 +2038,12 @@ async function removeFavoriteFromSource(item: MediaItem) {
 </script>
 
 <template>
-  <div ref="pageScrollRef" class="home-page" @scroll.passive="handlePageScroll">
+  <div
+    ref="pageScrollRef"
+    class="home-page"
+    @scroll.passive="handlePageScroll"
+    :class="{ 'has-shelf-scrollbar': shelfPageOrder }"
+  >
     <!-- 演职员反查提示条 -->
     <div v-if="actorFilter" class="actor-filter-bar">
       <span>正在筛选演职员 / 声优相关作品：</span>
@@ -2192,15 +2387,15 @@ async function removeFavoriteFromSource(item: MediaItem) {
                   :key="opt.key"
                   type="button"
                   class="sort-pop-item"
-                  :class="{ active: sortBy === opt.key }"
+                  :class="{ active: effectiveSort === opt.key }"
                   @click="handleSelectSort(opt)"
                 >
                   <span class="sort-pop-check">
-                    <NIcon v-if="sortBy === opt.key" :size="14"><CheckmarkOutline /></NIcon>
+                    <NIcon v-if="effectiveSort === opt.key" :size="14"><CheckmarkOutline /></NIcon>
                   </span>
                   <span class="sort-pop-label">{{ opt.label }}</span>
                   <span class="sort-pop-dir">
-                    <template v-if="sortBy === opt.key && opt.key !== 'random'">
+                    <template v-if="effectiveSort === opt.key && opt.key !== 'random'">
                       <NIcon :size="13">
                         <ArrowUpOutline v-if="sortAsc" />
                         <ArrowDownOutline v-else />
@@ -2226,17 +2421,69 @@ async function removeFavoriteFromSource(item: MediaItem) {
         </div>
 
         <div class="lib-toolbar-right">
-          <button
-            type="button"
-            class="lib-icon-btn"
-            :class="{ active: denseGrid }"
-            title="切换海报网格密度"
-            @click="denseGrid = !denseGrid"
+          <AppPopover
+            v-model:show="layoutMenuOpen"
+            raw
+            keyboard-menu
+            trigger="click"
+            placement="bottom-end"
+            :show-arrow="false"
           >
-            <NIcon :size="15"><GridOutline /></NIcon>
-          </button>
+            <template #trigger>
+              <button
+                type="button"
+                class="lib-icon-btn"
+                aria-label="媒体库显示设置"
+                title="媒体库显示设置"
+                :aria-expanded="layoutMenuOpen"
+                aria-haspopup="menu"
+              >
+                <NIcon :size="15" :component="currentArtworkOption.icon" />
+              </button>
+            </template>
+            <div class="sort-popover library-layout-menu rounded-popover" role="menu" aria-label="媒体库显示设置">
+              <div v-if="shelfArtworkKey" class="library-layout-views" role="group" aria-label="视图">
+                <div class="library-layout-heading" aria-hidden="true">视图</div>
+                <button
+                  v-for="option in artworkOptions"
+                  :key="option.key"
+                  class="sort-pop-item"
+                  :class="{ active: currentArtworkOption.key === option.key }"
+                  type="button"
+                  role="menuitemradio"
+                  :aria-checked="currentArtworkOption.key === option.key"
+                  @click="selectArtworkView(option.key)"
+                >
+                  <NIcon :size="14" :component="option.icon" />
+                  <span class="sort-pop-label">{{ option.label }}</span>
+                  <NIcon v-if="currentArtworkOption.key === option.key" :size="14"><CheckmarkOutline /></NIcon>
+                </button>
+              </div>
+              <div role="group" aria-label="密度">
+                <div class="library-layout-heading" aria-hidden="true">密度</div>
+                <div class="library-density-options">
+                  <button
+                    v-for="option in densityOptions"
+                    :key="option.key"
+                    class="library-density-option"
+                    :class="{ active: posterDensity === option.key }"
+                    type="button"
+                    role="menuitemradio"
+                    :aria-checked="posterDensity === option.key"
+                    @click="posterDensity = option.key"
+                  >
+                    {{ option.label }}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </AppPopover>
 
-          <AppPopover trigger="click" placement="bottom-end">
+          <AppPopover
+            v-if="serverShelfFilters"
+            trigger="click"
+            placement="bottom-end"
+          >
             <template #trigger>
               <button
                 type="button"
@@ -2255,6 +2502,8 @@ async function removeFavoriteFromSource(item: MediaItem) {
                   size="small"
                   clearable
                   placeholder="全部类型"
+                  filterable
+                  tag
                   :options="genreOptions"
                   style="width: 150px"
                 />
@@ -2266,6 +2515,7 @@ async function removeFavoriteFromSource(item: MediaItem) {
                   size="small"
                   clearable
                   placeholder="全部年份"
+                  filterable
                   :options="yearOptions"
                   style="width: 150px"
                 />
@@ -2310,6 +2560,8 @@ async function removeFavoriteFromSource(item: MediaItem) {
           <button
             type="button"
             class="lib-icon-btn"
+            v-if="!shelfId || shelfPageOrder"
+            :disabled="loading || shelfRandomPending || !shelfRandomAvailable"
             title="随机一部"
             @click="pickRandomItem"
           >
@@ -2317,19 +2569,12 @@ async function removeFavoriteFromSource(item: MediaItem) {
           </button>
 
           <template v-if="!showSearchHeader">
-            <span v-if="loading" class="lib-loading-badge">
-              <span class="lib-loading-dot" />
-              {{ filteredItems.length > 0 ? '刷新中' : '加载中' }}
+            <span v-if="shelfTotal !== undefined || !loading" class="lib-count-text">
+              {{ shelfId && !shelfPageOrder && !shelfRecordMode ? '预览 · ' : '' }}{{ shelfTotalExact ? shelfTotal : filteredItems.length }} 项目
             </span>
-            <span v-else class="lib-count-text">{{ filteredItems.length }} 项目</span>
           </template>
         </div>
       </section>
-
-      <!-- 二级媒体库顶部极细加载流光条 -->
-      <div v-if="mode === 'library' && loading" class="lib-progress-bar" aria-hidden="true">
-        <div class="lib-progress-runner" />
-      </div>
 
       <!-- 类型子视角：快捷类型胶囊筛选条 -->
       <section v-if="mode === 'library' && shelfSubTab === 'genres'" class="genre-chips-bar">
@@ -2373,6 +2618,7 @@ async function removeFavoriteFromSource(item: MediaItem) {
         v-else-if="mode === 'library' && shelfSubTab === 'collections' && shelfId"
         :source-id="shelfSourceId || ''"
         :shelf-id="shelfId"
+        :source-type="shelfSourceType"
         :keyword="keyword"
         :grid-density-class="posterGridDensityClass"
         :show-poster-badges="prefs.showPosterBadges"
@@ -2381,29 +2627,6 @@ async function removeFavoriteFromSource(item: MediaItem) {
         @open-detail="(sid, iid) => emit('open-detail', sid, iid)"
         @item-contextmenu="(e, it) => openCoverMenu(e, it)"
       />
-
-      <!-- 合集分组视图 -->
-      <template v-else-if="mode === 'library' && effectiveGroupByCollection && !showSearchHeader">
-        <section v-for="[groupName, groupItems] in collectionGroups" :key="groupName" class="library-section">
-          <div class="section-head">
-            <h3>{{ groupName }}</h3>
-            <span class="section-count">{{ groupItems.length }} 项目</span>
-          </div>
-          <div class="poster-grid" :class="posterGridDensityClass">
-            <PosterCard
-              v-for="item in groupItems"
-              :key="item.id"
-              :item="item"
-              variant="grid"
-              :show-poster-badges="prefs.showPosterBadges"
-              :show-rating-badge="prefs.showRatingBadge"
-              :show-original-title="prefs.showOriginalTitle"
-              @select="(it) => emit('open-detail', it.sourceId, it.id)"
-              @contextmenu="(e, it) => openCoverMenu(e, it)"
-            />
-          </div>
-        </section>
-      </template>
 
       <!-- 标准海报墙（二级媒体库 / 收藏 / 搜索结果，或无货架时兜底） -->
       <section
@@ -2432,9 +2655,9 @@ async function removeFavoriteFromSource(item: MediaItem) {
 
         <!-- 无结果且仍在搜索时，用与结果同尺寸的一行骨架提示加载。 -->
         <div
-          v-if="(loading || searchBusy) && filteredItems.length === 0"
+          v-if="indexedShelfCount === undefined && (loading || searchBusy) && filteredItems.length === 0"
           class="poster-grid"
-          :class="showSearchHeader ? [posterGridDensityClass, 'search-loading-grid'] : { dense: mode === 'library' && denseGrid }"
+          :class="showSearchHeader ? [posterGridDensityClass, 'search-loading-grid'] : artworkGridClass"
           aria-hidden="true"
         >
           <div
@@ -2493,74 +2716,108 @@ async function removeFavoriteFromSource(item: MediaItem) {
           v-else
           ref="posterGridRef"
           class="poster-grid poster-grid-ready"
-          :class="[posterGridDensityClass, { 'is-virtual': useVirtualPosters }]"
+          :class="[artworkGridClass, { 'is-virtual': useVirtualPosters }]"
           :style="posterGridStyle"
         >
-          <PosterCard
-            v-for="{ key, item, alternatives } in visiblePosterCards"
-            :key="key"
-            :item="item"
-            variant="grid"
-            :show-poster-badges="prefs.showPosterBadges"
-            :show-rating-badge="prefs.showRatingBadge"
-            :show-original-title="prefs.showOriginalTitle"
-            :alpha-anchor="itemAlphaAnchor(item)"
-            :alpha-highlight="isAlphaHighlighted(item)"
-            :alpha-first-highlight="isAlphaFirstHighlighted(item)"
-            @select="it => emit('open-detail', it.sourceId, it.id, it)"
-            @contextmenu="(e, it) => openCoverMenu(e, it, undefined, false, key)"
-          >
-            <template v-if="alternatives.length || showFavoriteSource" #cover-actions>
-              <SourceChoicePopover
-                v-if="alternatives.length"
-                :show="visible !== false && openPosterSourceMenu === key"
-                :options="[item, ...alternatives].map((candidate, index) => posterSourceChoice(candidate, index === 0))"
-                @update:show="show => { openPosterSourceMenu = show ? key : '' }"
-                @select="index => openPosterSource([item, ...alternatives][index])"
-              >
-                <template #trigger>
-                  <button
-                    type="button"
-                    class="card-source-badge"
-                    :aria-expanded="openPosterSourceMenu === key"
-                    :aria-label="showFavoriteSource
-                      ? `封面来自 ${sourceNames.get(item.sourceId) || item.sourceId}，共 ${alternatives.length + 1} 个来源`
-                      : `选择播放源，共 ${alternatives.length + 1} 个`"
-                    :title="showFavoriteSource ? sourceNames.get(item.sourceId) || item.sourceId : undefined"
-                    @click.stop
-                  >
-                    <template v-if="showFavoriteSource">
-                      <SourceTypeIcon :type="item.sourceType" :size="16" :radius="8" />
-                      <span class="card-source-name">{{ sourceNames.get(item.sourceId) || item.sourceId }}</span>
-                      <span class="card-source-count">+{{ alternatives.length }}</span>
-                      <NIcon :size="11" aria-hidden="true"><ChevronDownOutline /></NIcon>
-                    </template>
-                    <template v-else>
-                      <NIcon :size="13" aria-hidden="true"><LayersOutline /></NIcon>
-                      {{ alternatives.length + 1 }} 源
-                    </template>
-                  </button>
-                </template>
-                <template v-if="isFavoritesView" #action="{ index, option }">
-                  <NButton
-                    quaternary
-                    circle
-                    size="tiny"
-                    type="error"
-                    :title="`取消「${option.name}」的收藏`"
-                    :aria-label="`取消「${option.name}」的收藏`"
-                    @click.stop="removeFavoriteFromSource([item, ...alternatives][index])"
-                  >
-                    <template #icon><NIcon><Heart /></NIcon></template>
-                  </NButton>
-                </template>
-              </SourceChoicePopover>
-              <span v-else class="card-source-badge" :title="sourceNames.get(item.sourceId) || item.sourceId">
-                <SourceTypeIcon :type="item.sourceType" :size="16" :radius="8" />
-                <span class="card-source-name">{{ sourceNames.get(item.sourceId) || item.sourceId }}</span>
-              </span>
-            </template>
-          </PosterCard>
+          <template v-for="({ key, item, alternatives }, offset) in visiblePosterCards" :key="key">
+            <!-- 分页返回前保留当前视图的封面轮廓，补页失败时在同一位置重试。 -->
+            <div v-if="!item">
+              <div class="poster-frame shelf-grid-placeholder">
+                <NButton
+                  v-if="failedPageForSlot(offset) !== undefined"
+                  size="small"
+                  secondary
+                  :title="shelfPageFailures?.get(failedPageForSlot(offset)!)"
+                  @click="emit('retry-shelf-page', failedPageForSlot(offset))"
+                >
+                  重试加载
+                </NButton>
+                <PosterPlaceholder v-else />
+              </div>
+            </div>
+            <PosterCard
+              v-else
+              :data-shelf-card-key="key"
+              :item="item"
+              variant="grid"
+              :artwork-view="currentArtworkOption.key"
+              :show-poster-badges="prefs.showPosterBadges"
+              :show-rating-badge="prefs.showRatingBadge"
+              :show-original-title="prefs.showOriginalTitle"
+              :alpha-anchor="itemAlphaAnchor(item)"
+              :alpha-highlight="isAlphaHighlighted(item)"
+              :alpha-first-highlight="isAlphaFirstHighlighted(item)"
+              @select="it => emit('open-detail', it.sourceId, it.id, it)"
+              @contextmenu="(e, it) => openCoverMenu(e, it, undefined, false, key)"
+            >
+              <template v-if="alternatives.length || showFavoriteSource" #cover-actions>
+                <SourceChoicePopover
+                  v-if="alternatives.length"
+                  :show="visible !== false && openPosterSourceMenu === key"
+                  :options="[item, ...alternatives].map((candidate, index) => posterSourceChoice(candidate, index === 0))"
+                  @update:show="show => { openPosterSourceMenu = show ? key : '' }"
+                  @select="index => openPosterSource([item, ...alternatives][index])"
+                >
+                  <template #trigger>
+                    <button
+                      type="button"
+                      class="card-source-badge"
+                      :aria-expanded="openPosterSourceMenu === key"
+                      :aria-label="showFavoriteSource
+                        ? `封面来自 ${sourceNames.get(item.sourceId) || item.sourceId}，共 ${alternatives.length + 1} 个来源`
+                        : `选择播放源，共 ${alternatives.length + 1} 个`"
+                      :title="showFavoriteSource ? sourceNames.get(item.sourceId) || item.sourceId : undefined"
+                      @click.stop
+                    >
+                      <template v-if="showFavoriteSource">
+                        <SourceTypeIcon :type="item.sourceType" :size="16" :radius="8" />
+                        <span class="card-source-name">{{ sourceNames.get(item.sourceId) || item.sourceId }}</span>
+                        <span class="card-source-count">+{{ alternatives.length }}</span>
+                        <NIcon :size="11" aria-hidden="true"><ChevronDownOutline /></NIcon>
+                      </template>
+                      <template v-else>
+                        <NIcon :size="13" aria-hidden="true"><LayersOutline /></NIcon>
+                        {{ alternatives.length + 1 }} 源
+                      </template>
+                    </button>
+                  </template>
+                  <template v-if="isFavoritesView" #action="{ index, option }">
+                    <NButton
+                      quaternary
+                      circle
+                      size="tiny"
+                      type="error"
+                      :title="`取消「${option.name}」的收藏`"
+                      :aria-label="`取消「${option.name}」的收藏`"
+                      @click.stop="removeFavoriteFromSource([item, ...alternatives][index])"
+                    >
+                      <template #icon><NIcon><Heart /></NIcon></template>
+                    </NButton>
+                  </template>
+                </SourceChoicePopover>
+                <span v-else class="card-source-badge" :title="sourceNames.get(item.sourceId) || item.sourceId">
+                  <SourceTypeIcon :type="item.sourceType" :size="16" :radius="8" />
+                  <span class="card-source-name">{{ sourceNames.get(item.sourceId) || item.sourceId }}</span>
+                </span>
+              </template>
+            </PosterCard>
+          </template>
+        </div>
+        <div v-if="shelfRecordMode && (shelfRecordsStart || shelfRecordsNext)" class="shelf-pagination">
+          <NButton size="small" secondary :disabled="loading || !shelfRecordsStart"
+            @click="emit('load-shelf-records', Math.max(0, (shelfRecordsStart ?? 0) - 50))">上一页</NButton>
+          <NButton size="small" secondary :disabled="loading || !shelfRecordsNext"
+            @click="emit('load-shelf-records', shelfRecordsNext ?? 0)">下一页</NButton>
+        </div>
+        <div v-if="indexedSearchHasMore" class="shelf-pagination">
+          <NButton size="small" secondary :loading="indexedSearchLoading" @click="emit('load-more-indexed-search')">加载更多搜索结果</NButton>
+        </div>
+        <div v-if="mode === 'favorites' && favoritesHasMore" class="shelf-pagination">
+          <NButton size="small" secondary :loading="favoritesLoading" @click="emit('load-more-favorites')">加载更多收藏</NButton>
+        </div>
+        <div v-if="shelfPageError && pagedShelfCount === undefined" class="shelf-pagination" role="status">
+          <span>{{ shelfPageError }}</span>
+          <NButton size="small" secondary @click="emit('retry-shelf-page')">重试</NButton>
         </div>
       </section>
     </template>
@@ -2661,9 +2918,11 @@ async function removeFavoriteFromSource(item: MediaItem) {
       v-if="showAlphaIndexRail"
       :keys="alphaDisplayKeys"
       :counts="initialCountMap"
+      :available="nativeTitleIndex ? shelfTitlePrefixes ?? [] : undefined"
       :active-key="activeInitial"
       :toast-letter="alphaToastLetter"
       @jump="handleAlphaJump"
+      @prefetch="letter => emit('prefetch-shelf-title', letter)"
       @scrub-end="handleAlphaScrubEnd"
     />
 
@@ -2720,6 +2979,32 @@ async function removeFavoriteFromSource(item: MediaItem) {
   display: none;
   width: 0;
   height: 0;
+}
+
+.home-page.has-shelf-scrollbar {
+  scrollbar-width: thin;
+  scrollbar-color: var(--ink-secondary) transparent;
+}
+
+.home-page.has-shelf-scrollbar::-webkit-scrollbar {
+  display: block;
+  width: 8px;
+}
+
+.home-page.has-shelf-scrollbar::-webkit-scrollbar-thumb {
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--ink-secondary) 55%, transparent);
+}
+
+.shelf-pagination {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 12px;
+  min-height: 48px;
+  margin-top: 16px;
+  color: var(--ink-secondary);
+  font-size: 12px;
 }
 
 .library-back-to-top {
@@ -3671,42 +3956,6 @@ button.card-source-badge:focus-visible {
   color: var(--ink-muted);
 }
 
-.lib-loading-badge {
-  margin-left: 6px;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--accent);
-}
-
-.lib-loading-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 999px;
-  background: var(--accent);
-  animation: pulse-dot 1.1s ease-in-out infinite;
-}
-
-.lib-progress-bar {
-  position: relative;
-  height: 2px;
-  margin: 0 32px 6px;
-  border-radius: 999px;
-  overflow: hidden;
-  background: var(--border-subtle);
-}
-
-.lib-progress-runner {
-  position: absolute;
-  inset: 0;
-  width: 36%;
-  border-radius: 999px;
-  background: linear-gradient(90deg, transparent, var(--accent), transparent);
-  animation: progress-slide 1.25s cubic-bezier(0.4, 0, 0.2, 1) infinite;
-}
-
 .poster-sk-card {
   pointer-events: none;
   animation: sk-fade-in 0.24s ease both;
@@ -3932,27 +4181,6 @@ button.card-source-badge:focus-visible {
   }
 }
 
-@keyframes pulse-dot {
-  0%,
-  100% {
-    opacity: 0.35;
-    transform: scale(0.85);
-  }
-  50% {
-    opacity: 1;
-    transform: scale(1.15);
-  }
-}
-
-@keyframes progress-slide {
-  0% {
-    transform: translateX(-120%);
-  }
-  100% {
-    transform: translateX(320%);
-  }
-}
-
 .filter-popover {
   display: flex;
   flex-direction: column;
@@ -4059,6 +4287,8 @@ button.card-source-badge:focus-visible {
 
 .poster-grid {
   --poster-column-min: 154px;
+  --poster-image-height-ratio: 1.5;
+  --poster-info-height: 63px;
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(var(--poster-column-min), 1fr));
   gap: 20px 16px;
@@ -4097,6 +4327,13 @@ button.card-source-badge:focus-visible {
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
   box-shadow: 0 10px 26px rgba(0, 0, 0, 0.16);
+}
+
+.shelf-grid-placeholder {
+  display: grid;
+  place-items: center;
+  aspect-ratio: 1 / var(--poster-image-height-ratio);
+  box-shadow: none;
 }
 
 .poster-frame img {
@@ -4185,6 +4422,84 @@ button.card-source-badge:focus-visible {
 .poster-grid.density-large {
   --poster-column-min: 196px;
   gap: 24px 20px;
+}
+
+.poster-grid:is(.artwork-thumb, .artwork-logo) {
+  --poster-column-min: 224px;
+  --poster-image-height-ratio: 0.5625;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--poster-column-min)), 1fr));
+}
+
+.poster-grid:is(.artwork-thumb, .artwork-logo).dense {
+  --poster-column-min: 184px;
+}
+
+.poster-grid:is(.artwork-thumb, .artwork-logo).density-large {
+  --poster-column-min: 280px;
+}
+
+.poster-grid.artwork-logo {
+  --poster-info-height: 28px;
+}
+
+.poster-grid.artwork-banner {
+  --poster-column-min: 296px;
+  --poster-image-height-ratio: 0.2;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--poster-column-min)), 1fr));
+}
+
+.poster-grid.artwork-banner.dense {
+  --poster-column-min: 248px;
+}
+
+.poster-grid.artwork-banner.density-large {
+  --poster-column-min: 360px;
+}
+
+.sort-popover.library-layout-menu {
+  width: 188px;
+}
+
+.library-layout-heading {
+  padding: 5px 8px;
+  color: var(--ink-muted);
+  font-size: 11px;
+}
+
+.library-layout-views {
+  display: grid;
+  gap: 2px;
+  padding-bottom: 6px;
+  margin-bottom: 3px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.library-density-options {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 3px;
+  padding: 3px;
+  border-radius: 9px;
+  background: var(--bg-nav-hover);
+}
+
+.library-density-option {
+  border: 0;
+  border-radius: 6px;
+  padding: 5px 4px;
+  background: transparent;
+  color: var(--ink-secondary);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.library-density-option:hover {
+  color: var(--ink-primary);
+}
+
+.library-density-option.active {
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 
 .poster-grid.is-virtual {

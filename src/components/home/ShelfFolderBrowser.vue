@@ -36,32 +36,26 @@ const stack = ref<CrumbNode[]>([{ id: '', name: props.shelfTitle || '根目录' 
 const entries = ref<FolderEntry[]>([])
 const loading = ref(false)
 const loadErr = ref('')
-const folderCache = new Map<string, FolderEntry[]>()
+const folderStart = ref(0)
+const folderNext = ref(0)
 let fetchSeq = 0
 
 const currentCrumb = computed(() => stack.value[stack.value.length - 1] || { id: '', name: '根目录' })
 const canGoUp = computed(() => stack.value.length > 1)
 
-function cacheKey(folderId: string): string {
-  return `${props.sourceId}::${props.shelfId}::${folderId}`
-}
-
-async function loadFolder(folderId: string, forceRefresh = false) {
-  const key = cacheKey(folderId)
-  if (!forceRefresh && folderCache.has(key)) {
-    entries.value = folderCache.get(key) || []
-    loadErr.value = ''
-    return
-  }
+// 进入文件夹或翻页时只请求当前层的 50 条。
+async function loadFolder(folderId: string, start = 0) {
+  folderStart.value = start
+  folderNext.value = 0
+  entries.value = []
   const seq = ++fetchSeq
   loading.value = true
   loadErr.value = ''
   try {
-    const res = await App.browseShelfFolder(props.sourceId, props.shelfId, folderId)
+    const res = await App.browseShelfFolder(props.sourceId, props.shelfId, folderId, start)
     if (seq !== fetchSeq) return
-    const list = res?.entries || []
-    folderCache.set(key, list)
-    entries.value = list
+    entries.value = res.entries ?? []
+    folderNext.value = res.nextStart ?? 0
   } catch (err: any) {
     if (seq !== fetchSeq) return
     loadErr.value = err?.message || '读取文件夹内容失败'
@@ -76,9 +70,8 @@ async function loadFolder(folderId: string, forceRefresh = false) {
 watch(
   () => [props.sourceId, props.shelfId, props.shelfTitle] as const,
   ([, , title]) => {
-    folderCache.clear()
     stack.value = [{ id: '', name: title || '根目录' }]
-    void loadFolder('', false)
+    void loadFolder('')
   },
   { immediate: true },
 )
@@ -86,14 +79,14 @@ watch(
 function enterFolder(entry: FolderEntry) {
   if (entry.kind !== 'folder') return
   stack.value = [...stack.value, { id: entry.id, name: entry.name }]
-  void loadFolder(entry.id, false)
+  void loadFolder(entry.id)
 }
 
 function jumpToCrumb(idx: number) {
   if (idx < 0 || idx >= stack.value.length) return
   if (idx === stack.value.length - 1) return
   stack.value = stack.value.slice(0, idx + 1)
-  void loadFolder(stack.value[idx].id, false)
+  void loadFolder(stack.value[idx].id)
 }
 
 function goUp() {
@@ -102,7 +95,7 @@ function goUp() {
 }
 
 function refreshCurrent() {
-  void loadFolder(currentCrumb.value.id, true)
+  void loadFolder(currentCrumb.value.id, folderStart.value)
 }
 
 const filteredEntries = computed(() => {
@@ -233,10 +226,23 @@ const itemList = computed(() =>
         </div>
       </div>
     </template>
+    <div v-if="folderStart || folderNext" class="fb-pages">
+      <button type="button" class="fb-up-btn" :disabled="!folderStart || loading"
+        @click="loadFolder(currentCrumb.id, Math.max(0, folderStart - 50))">上一页</button>
+      <button type="button" class="fb-up-btn" :disabled="!folderNext || loading"
+        @click="loadFolder(currentCrumb.id, folderNext)">下一页</button>
+    </div>
   </section>
 </template>
 
 <style scoped>
+.fb-pages {
+  display: flex;
+  justify-content: center;
+  gap: 12px;
+  margin-top: 20px;
+}
+
 .folder-browser {
   padding: 80px 36px 56px;
   display: flex;

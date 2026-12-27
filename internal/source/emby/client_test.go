@@ -19,7 +19,9 @@ func TestListShelfItemsReadsPastFirst500(t *testing.T) {
 	const total = 502
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		query := r.URL.Query()
-		if query.Get("ParentId") != "library" || query.Get("Limit") != "500" {
+		if query.Get("ParentId") != "library" || query.Get("Limit") != "500" ||
+			query.Get("SortBy") != "DateLastContentAdded,DateCreated,SortName" || query.Get("SortOrder") != "Descending" ||
+			query.Get("EnableImageTypes") != "Primary,Backdrop,Thumb,Logo,Banner" || query.Get("ImageTypeLimit") != "1" {
 			http.Error(w, "unexpected library request", http.StatusBadRequest)
 			return
 		}
@@ -31,7 +33,10 @@ func TestListShelfItemsReadsPastFirst500(t *testing.T) {
 		// 每次只返回当前页，确认第二页使用正确的 StartIndex。
 		items := make([]embyItem, 0)
 		for i := start; i < min(start+500, total); i++ {
-			items = append(items, embyItem{ID: fmt.Sprint(i), Name: fmt.Sprintf("作品 %d", i), Type: "Movie"})
+			items = append(items, embyItem{
+				ID: fmt.Sprint(i), Name: fmt.Sprintf("作品 %d", i), Type: "Movie",
+				ImageTags: map[string]string{"Thumb": "thumb-tag", "Banner": "banner-tag"},
+			})
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"Items": items, "TotalRecordCount": total})
 	}))
@@ -41,6 +46,121 @@ func TestListShelfItemsReadsPastFirst500(t *testing.T) {
 	items, err := NewClient(nil).ListShelfItems(context.Background(), src, "library")
 	if err != nil || len(items) != total || items[500].ID != "500" || items[501].ID != "501" {
 		t.Fatalf("未完整读取媒体库：条数=%d，错误=%v", len(items), err)
+	}
+	if !strings.Contains(items[501].ThumbURL, "/Items/501/Images/Thumb?") || !strings.Contains(items[501].ThumbURL, "tag=thumb-tag") {
+		t.Fatalf("未保留 Emby 横版缩略图：%q", items[501].ThumbURL)
+	}
+	if !strings.Contains(items[501].BannerURL, "/Items/501/Images/Banner?") || !strings.Contains(items[501].BannerURL, "tag=banner-tag") {
+		t.Fatalf("未保留 Emby 横幅图：%q", items[501].BannerURL)
+	}
+}
+
+func TestListShelfItemsPageSortsBeforePaging(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		query := r.URL.Query()
+		if query.Get("ParentId") != "library" || query.Get("Limit") != "50" ||
+			query.Get("SortOrder") != "Ascending" || query.Get("SortBy") != "LastContentPremiereDate,SortName" {
+			http.Error(w, "unexpected library page request", http.StatusBadRequest)
+			return
+		}
+		switch query.Get("StartIndex") {
+		case "0":
+			items := make([]embyItem, 50)
+			for i := range items {
+				items[i] = embyItem{ID: fmt.Sprint(i), Type: "Series"}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"Items": items, "TotalRecordCount": 51})
+		case "50":
+			_, _ = io.WriteString(w, `{"TotalRecordCount":51,"Items":[{"Id":"50","Type":"Series"}]}`)
+		default:
+			http.Error(w, "unexpected page", http.StatusBadRequest)
+		}
+	}))
+	defer srv.Close()
+
+	src := model.MediaSource{URL: srv.URL, Type: model.SourceEmby, UserID: "u", Token: "token"}
+	c := NewClient(nil)
+	first, err := c.ListShelfItemsPage(context.Background(), src, "library", "lastEpisodeReleased", true, 0)
+	if err != nil || len(first.Items) != 50 || first.Total != 51 || first.NextStart != 50 {
+		t.Fatalf("首屏分页不正确：%d, %d, %d, %v", len(first.Items), first.Total, first.NextStart, err)
+	}
+	last, err := c.ListShelfItemsPage(context.Background(), src, "library", "lastEpisodeReleased", true, first.NextStart)
+	if err != nil || len(last.Items) != 1 || last.Items[0].ID != "50" || last.NextStart != 0 {
+		t.Fatalf("最后一页不正确：%+v, %v", last, err)
+	}
+}
+
+func TestShelfTitlePrefixesAndJump(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if q.Get("ParentId") != "library" || q.Get("IncludeItemTypes") != "Series,Movie" {
+			http.Error(w, "unexpected library scope", http.StatusBadRequest)
+			return
+		}
+		switch {
+		case r.URL.Path == "/Items/Prefixes":
+			_, _ = io.WriteString(w, `[{"Name":"#"},{"Name":"A"},{"Name":"M"}]`)
+		case q.Get("Limit") == "0" && q.Get("NameLessThan") == "M":
+			_, _ = io.WriteString(w, `{"TotalRecordCount":120,"Items":[]}`)
+		default:
+			http.Error(w, "unexpected title jump query", http.StatusBadRequest)
+		}
+	}))
+	defer srv.Close()
+
+	src := model.MediaSource{URL: srv.URL, Type: model.SourceEmby, UserID: "u", Token: "token"}
+	c := NewClient(nil)
+	prefixes, err := c.ListShelfTitlePrefixes(context.Background(), src, "library", true)
+	if err != nil || len(prefixes) != 3 || prefixes[2] != "M" {
+		t.Fatalf("标题索引错误：%v, %v", prefixes, err)
+	}
+	offset, err := c.GetShelfTitleOffset(context.Background(), src, "library", "M", true)
+	if err != nil || offset != 120 {
+		t.Fatalf("标题跳转位置不正确：%d, %v", offset, err)
+	}
+}
+
+func TestListShelfEpisodeReleaseDatesKeepsLatestPublishedDate(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		query := r.URL.Query()
+		if query.Get("IncludeItemTypes") != "Episode" || query.Get("SortBy") != "PremiereDate,SortName" {
+			http.Error(w, "unexpected episode request", http.StatusBadRequest)
+			return
+		}
+		switch query.Get("StartIndex") {
+		case "0":
+			_, _ = io.WriteString(w, `{"TotalRecordCount":4,"Items":[{"Id":"future","SeriesId":"a","PremiereDate":"2027-01-03T00:00:00Z"},{"Id":"latest","SeriesId":"a","PremiereDate":"2026-12-20T00:00:00Z"}]}`)
+		case "2":
+			_, _ = io.WriteString(w, `{"TotalRecordCount":4,"Items":[{"Id":"earlier","SeriesId":"a","PremiereDate":"2026-12-13"},{"Id":"other","SeriesId":"b","PremiereDate":"2026-12-08"}]}`)
+		default:
+			http.Error(w, "unexpected page", http.StatusBadRequest)
+		}
+	}))
+	defer srv.Close()
+
+	src := model.MediaSource{URL: srv.URL, Type: model.SourceEmby, UserID: "u", Token: "token"}
+	dates, err := NewClient(nil).ListShelfEpisodeReleaseDates(context.Background(), src, "library", "2026-12-28")
+	if err != nil || len(dates) != 2 || dates["a"] != "2026-12-20" || dates["b"] != "2026-12-08" {
+		t.Fatalf("分集发布日期汇总错误：%v, %v", dates, err)
+	}
+}
+
+func TestListShelfEpisodeReleaseOrderUsesEmbySort(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		query := r.URL.Query()
+		if query.Get("IncludeItemTypes") != "Series,Movie" || query.Get("SortBy") != "LastContentPremiereDate,SortName" ||
+			query.Get("EnableImages") != "false" || query.Get("SortOrder") != "Descending" {
+			http.Error(w, "unexpected release order request", http.StatusBadRequest)
+			return
+		}
+		_, _ = io.WriteString(w, `{"TotalRecordCount":2,"Items":[{"Id":"newer"},{"Id":"older"}]}`)
+	}))
+	defer srv.Close()
+
+	src := model.MediaSource{URL: srv.URL, Type: model.SourceEmby, UserID: "u", Token: "token"}
+	order, err := NewClient(nil).ListShelfEpisodeReleaseOrder(context.Background(), src, "library")
+	if err != nil || len(order) != 2 || order[0] != "newer" || order[1] != "older" {
+		t.Fatalf("未保留 Emby 发布排序：%v, %v", order, err)
 	}
 }
 
@@ -491,5 +611,49 @@ func TestDetectEmbyVideoSpecs(t *testing.T) {
 				t.Fatalf("got (%q,%q,%q,%d), want (%q,%q,%q,%d)", res, codec, vr, br, tc.wantRes, tc.wantCodec, tc.wantRange, tc.wantBitrate)
 			}
 		})
+	}
+}
+
+func TestListRandomShelfItemsUsesBatchLimitAndCurrentFilters(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if q.Get("SortBy") != "Random" || q.Get("Limit") != "20" || q.Get("StartIndex") != "0" ||
+			q.Get("ParentId") != "library" || q.Get("Genres") != "动画" || q.Get("Years") != "2026" ||
+			q.Get("Filters") != "IsUnplayed" {
+			http.Error(w, "unexpected random query", http.StatusBadRequest)
+			return
+		}
+		_, _ = io.WriteString(w, `{"Items":[{"Id":"first","Type":"Series"},{"Id":"second","Type":"Movie"}]}`)
+	}))
+	defer srv.Close()
+	src := model.MediaSource{URL: srv.URL, Type: model.SourceEmby, UserID: "u", Token: "token"}
+	items, err := NewClient(nil).ListRandomShelfItems(context.Background(), src, "library", model.ShelfFilter{
+		Genre: "动画", Year: 2026, Played: "unwatched",
+	}, 20)
+	if err != nil || len(items) != 2 || items[0].ID != "first" || items[1].ID != "second" {
+		t.Fatalf("unexpected random result: %+v, %v", items, err)
+	}
+}
+
+func TestFindMatchingWorksByIDRejectsConflictingAndMissingIDs(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if q.Get("AnyProviderIdEquals") != "tmdb.10,bangumi.20,bgm.20" || q.Get("Limit") != "12" || q.Get("IncludeItemTypes") != "Series" {
+			http.Error(w, "unexpected external ID query", http.StatusBadRequest)
+			return
+		}
+		_, _ = io.WriteString(w, `{"Items":[
+			{"Id":"other-title","Name":"Different title","Type":"Series","ProviderIds":{"Tmdb":"10","Bangumi":"20"}},
+			{"Id":"conflict","Name":"Title","Type":"Series","ProviderIds":{"Tmdb":"10","Bangumi":"21"}},
+			{"Id":"no-id","Name":"Title","Type":"Series","ProductionYear":2026}
+		]}`)
+	}))
+	defer srv.Close()
+	src := model.MediaSource{Type: model.SourceEmby, URL: srv.URL, UserID: "u", Token: "token"}
+	items, err := NewClient(nil).FindMatchingWorksByID(context.Background(), src, model.WorkIdentity{
+		MediaType: model.MediaSeries, Title: "Title", Year: 2026, TMDBID: 10, BangumiID: 20,
+	}, 12)
+	if err != nil || len(items) != 1 || items[0].ID != "other-title" {
+		t.Fatalf("unexpected external ID matches: %+v, %v", items, err)
 	}
 }

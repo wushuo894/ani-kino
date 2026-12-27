@@ -210,8 +210,103 @@ func (c *Client) ListShelfItems(ctx context.Context, src model.MediaSource, sect
 	return out, nil
 }
 
+// ListShelfItemsPage 根据 Plex 原生容器偏移量读取加入日期排序的一页。
+func (c *Client) ListShelfItemsPage(ctx context.Context, src model.MediaSource, sectionKey string, ascending bool, start int) (model.MediaShelfPage, error) {
+	return c.QueryShelfPage(ctx, src, sectionKey, ascending, start, "")
+}
+
+// QueryShelfPage applies a Plex library title filter before fetching the requested page.
+func (c *Client) QueryShelfPage(ctx context.Context, src model.MediaSource, sectionKey string, ascending bool, start int, keyword string) (model.MediaShelfPage, error) {
+	const limit = 50
+	direction := "desc"
+	if ascending {
+		direction = "asc"
+	}
+	path := fmt.Sprintf("/library/sections/%s/all?includeGuids=1&sort=addedAt:%s&X-Plex-Container-Start=%d&X-Plex-Container-Size=%d",
+		url.PathEscape(sectionKey), direction, start, limit)
+	if keyword != "" {
+		path += "&title=" + url.QueryEscape(keyword)
+	}
+	return c.readShelfPage(ctx, src, path, start)
+}
+
+// ListSimilar 读取 Plex 针对当前作品返回的相似推荐。
+func (c *Client) ListSimilar(ctx context.Context, src model.MediaSource, itemID string, limit int) ([]model.MediaItem, error) {
+	path := fmt.Sprintf("/library/metadata/%s/similar?count=%d", url.PathEscape(itemID), limit)
+	page, err := c.readShelfPage(ctx, src, path, 0)
+	return page.Items[:min(len(page.Items), limit)], err
+}
+
+// ListRandomShelfItems 使用 Plex 的随机排序，限制返回一小批作品。
+func (c *Client) ListRandomShelfItems(ctx context.Context, src model.MediaSource, sectionKey string, limit int) ([]model.MediaItem, error) {
+	path := fmt.Sprintf("/library/sections/%s/all?includeGuids=1&sort=random:desc&X-Plex-Container-Start=0&X-Plex-Container-Size=%d",
+		url.PathEscape(sectionKey), limit)
+	page, err := c.readShelfPage(ctx, src, path, 0)
+	if err != nil {
+		return nil, err
+	}
+	return page.Items[:min(len(page.Items), limit)], nil
+}
+
+// ListCollectionPage 只读取 Plex 合集的一个容器分页。
+func (c *Client) ListCollectionPage(ctx context.Context, src model.MediaSource, collectionKey string, start int) (model.MediaShelfPage, error) {
+	path := fmt.Sprintf("/library/collections/%s/children?X-Plex-Container-Start=%d&X-Plex-Container-Size=50", url.PathEscape(collectionKey), start)
+	return c.readShelfPage(ctx, src, path, start)
+}
+
+// SearchCollectionPage checks at most three container pages per call and resumes at the next unchecked page.
+func (c *Client) SearchCollectionPage(ctx context.Context, src model.MediaSource, collectionKey, keyword string, start int) (model.MediaShelfPage, error) {
+	keyword = strings.ToLower(strings.TrimSpace(keyword))
+	if keyword == "" {
+		return c.ListCollectionPage(ctx, src, collectionKey, start)
+	}
+	out := model.MediaShelfPage{Start: start, Items: []model.MediaItem{}}
+	offset := start
+	for scanned := 0; scanned < 3; scanned++ {
+		page, err := c.ListCollectionPage(ctx, src, collectionKey, offset)
+		if err != nil {
+			return out, err
+		}
+		for _, item := range page.Items {
+			if strings.Contains(strings.ToLower(item.Title), keyword) ||
+				strings.Contains(strings.ToLower(item.OriginalTitle), keyword) {
+				out.Items = append(out.Items, item)
+			}
+		}
+		out.NextStart = page.NextStart
+		if len(out.Items) > 0 || out.NextStart <= offset {
+			return out, nil
+		}
+		offset = out.NextStart
+	}
+	return out, nil
+}
+
+// readShelfPage 转换 Plex 的容器总数和当前页元数据。
+func (c *Client) readShelfPage(ctx context.Context, src model.MediaSource, path string, start int) (model.MediaShelfPage, error) {
+	const limit = 50
+	page := model.MediaShelfPage{Start: start, Items: []model.MediaItem{}}
+	var resp struct {
+		MediaContainer struct {
+			TotalSize int            `json:"totalSize"`
+			Metadata  []plexMetadata `json:"Metadata"`
+		} `json:"MediaContainer"`
+	}
+	if err := c.getJSON(ctx, BuildHTTPClient(src), src, path, &resp); err != nil {
+		return page, err
+	}
+	page.Total = resp.MediaContainer.TotalSize
+	for _, entry := range resp.MediaContainer.Metadata {
+		page.Items = append(page.Items, c.convertMediaItem(src, entry))
+	}
+	if end := start + len(page.Items); len(page.Items) > 0 && (end < page.Total || page.Total == 0 && len(page.Items) == limit) {
+		page.NextStart = end
+	}
+	return page, nil
+}
+
 // ListFolderEntries 按 Plex 原生 /library/sections/{sectionKey}/folder 接口逐层返回子目录与影片。
-func (c *Client) ListFolderEntries(ctx context.Context, src model.MediaSource, sectionKey, folderKey string) (model.FolderBrowseResult, error) {
+func (c *Client) ListFolderEntries(ctx context.Context, src model.MediaSource, sectionKey, folderKey string, start int) (model.FolderBrowseResult, error) {
 	out := model.FolderBrowseResult{
 		FolderID: folderKey,
 		Entries:  []model.FolderEntry{},
@@ -224,8 +319,15 @@ func (c *Client) ListFolderEntries(ctx context.Context, src model.MediaSource, s
 		reqPath = fmt.Sprintf("/library/sections/%s/folder?parent=%s", url.PathEscape(sectionKey), url.QueryEscape(reqPath))
 	}
 
+	separator := "?"
+	if strings.Contains(reqPath, "?") {
+		separator = "&"
+	}
+	reqPath += fmt.Sprintf("%sX-Plex-Container-Start=%d&X-Plex-Container-Size=50", separator, start)
+
 	var resp struct {
 		MediaContainer struct {
+			Total    int            `json:"totalSize"`
 			Title1   string         `json:"title1"`
 			Title2   string         `json:"title2"`
 			Metadata []plexMetadata `json:"Metadata"`
@@ -234,6 +336,10 @@ func (c *Client) ListFolderEntries(ctx context.Context, src model.MediaSource, s
 	if err := c.getJSON(ctx, httpClient, src, reqPath, &resp); err != nil {
 		return out, err
 	}
+	if size := len(resp.MediaContainer.Metadata); size > 0 && (start+size < resp.MediaContainer.Total || resp.MediaContainer.Total == 0 && size == 50) {
+		out.NextStart = start + size
+	}
+
 	if resp.MediaContainer.Title2 != "" {
 		out.Title = resp.MediaContainer.Title2
 	} else {
@@ -272,10 +378,12 @@ func (c *Client) ListFolderEntries(ctx context.Context, src model.MediaSource, s
 }
 
 // ListCollections 返回 Plex 指定媒体库（sectionKey）下的真实合集列表。
-func (c *Client) ListCollections(ctx context.Context, src model.MediaSource, sectionKey string) ([]model.FolderEntry, error) {
+func (c *Client) ListCollections(ctx context.Context, src model.MediaSource, sectionKey string, start int) (model.FolderBrowseResult, error) {
+	out := model.FolderBrowseResult{Entries: []model.FolderEntry{}}
 	httpClient := BuildHTTPClient(src)
 	var resp struct {
 		MediaContainer struct {
+			Total    int `json:"totalSize"`
 			Metadata []struct {
 				RatingKey  string `json:"ratingKey"`
 				Title      string `json:"title"`
@@ -284,16 +392,15 @@ func (c *Client) ListCollections(ctx context.Context, src model.MediaSource, sec
 			} `json:"Metadata"`
 		} `json:"MediaContainer"`
 	}
-	path := fmt.Sprintf("/library/sections/%s/collections", url.PathEscape(sectionKey))
+	path := fmt.Sprintf("/library/sections/%s/collections?X-Plex-Container-Start=%d&X-Plex-Container-Size=50", url.PathEscape(sectionKey), start)
 	if err := c.getJSON(ctx, httpClient, src, path, &resp); err != nil {
-		return nil, err
+		return out, err
 	}
-	out := make([]model.FolderEntry, 0, len(resp.MediaContainer.Metadata))
 	for _, m := range resp.MediaContainer.Metadata {
 		if strings.TrimSpace(m.RatingKey) == "" {
 			continue
 		}
-		out = append(out, model.FolderEntry{
+		out.Entries = append(out.Entries, model.FolderEntry{
 			ID:        m.RatingKey,
 			Name:      strings.TrimSpace(m.Title),
 			Kind:      "collection",
@@ -301,24 +408,8 @@ func (c *Client) ListCollections(ctx context.Context, src model.MediaSource, sec
 			PosterURL: c.buildImageURL(src, m.Thumb, 420),
 		})
 	}
-	return out, nil
-}
-
-// ListCollectionItems 返回 Plex 指定合集（collectionKey）内的全部作品。
-func (c *Client) ListCollectionItems(ctx context.Context, src model.MediaSource, collectionKey string) ([]model.MediaItem, error) {
-	httpClient := BuildHTTPClient(src)
-	var resp struct {
-		MediaContainer struct {
-			Metadata []plexMetadata `json:"Metadata"`
-		} `json:"MediaContainer"`
-	}
-	path := fmt.Sprintf("/library/collections/%s/children", url.PathEscape(collectionKey))
-	if err := c.getJSON(ctx, httpClient, src, path, &resp); err != nil {
-		return nil, err
-	}
-	out := make([]model.MediaItem, 0, len(resp.MediaContainer.Metadata))
-	for _, m := range resp.MediaContainer.Metadata {
-		out = append(out, c.convertMediaItem(src, m))
+	if size := len(resp.MediaContainer.Metadata); size > 0 && (start+size < resp.MediaContainer.Total || resp.MediaContainer.Total == 0 && size == 50) {
+		out.NextStart = start + size
 	}
 	return out, nil
 }
@@ -380,6 +471,36 @@ func (c *Client) ListResume(ctx context.Context, src model.MediaSource, limit in
 			continue
 		}
 		out = append(out, cw)
+	}
+	return out, nil
+}
+
+// ListShelfResumePage reads the section's On Deck container without browsing its catalogue.
+func (c *Client) ListShelfResumePage(ctx context.Context, src model.MediaSource, shelfID string, start int) (model.MediaShelfPage, error) {
+	const limit = 50
+	out := model.MediaShelfPage{Start: start, Items: []model.MediaItem{}}
+	path := fmt.Sprintf("/library/sections/%s/onDeck?includeGuids=1&X-Plex-Container-Start=%d&X-Plex-Container-Size=%d",
+		url.PathEscape(shelfID), start, limit)
+	var response struct {
+		MediaContainer struct {
+			Total    int            `json:"totalSize"`
+			Metadata []plexMetadata `json:"Metadata"`
+		} `json:"MediaContainer"`
+	}
+	if err := c.getJSON(ctx, BuildHTTPClient(src), src, path, &response); err != nil {
+		return out, err
+	}
+	seen := map[string]bool{}
+	for _, metadata := range response.MediaContainer.Metadata {
+		if entry, ok := c.convertContinueItem(src, metadata, seen); ok {
+			entry.Item.LibraryID = shelfID
+			out.Items = append(out.Items, entry.Item)
+		}
+	}
+	out.Total = response.MediaContainer.Total
+	count := len(response.MediaContainer.Metadata)
+	if count > 0 && (start+count < out.Total || out.Total == 0 && count == limit) {
+		out.NextStart = start + count
 	}
 	return out, nil
 }
@@ -495,20 +616,44 @@ func (c *Client) convertContinueItem(src model.MediaSource, m plexMetadata, seen
 }
 
 // GetPlayDetail 拉取 Plex 作品详情、单集、多版本、外挂字幕与演职员。
-func (c *Client) GetPlayDetail(ctx context.Context, src model.MediaSource, ratingKey string) (*model.PlayDetail, error) {
+// GetWorkSummary reads a single Plex metadata record without loading leaves.
+func (c *Client) GetWorkSummary(ctx context.Context, src model.MediaSource, itemID string) (model.MediaItem, error) {
+	raw, err := c.getWorkMetadata(ctx, src, itemID)
+	if err != nil {
+		return model.MediaItem{}, err
+	}
+	return c.convertMediaItem(src, raw), nil
+}
+
+// getWorkMetadata normalizes the enclosing library ID for shelf-scoped actions.
+func (c *Client) getWorkMetadata(ctx context.Context, src model.MediaSource, ratingKey string) (plexMetadata, error) {
 	httpClient := BuildHTTPClient(src)
 	var metaResp struct {
 		MediaContainer struct {
-			Metadata []plexMetadata `json:"Metadata"`
+			LibraryID json.Number    `json:"librarySectionID"`
+			Metadata  []plexMetadata `json:"Metadata"`
 		} `json:"MediaContainer"`
 	}
 	if err := c.getJSON(ctx, httpClient, src, fmt.Sprintf("/library/metadata/%s?includeGuids=1", url.PathEscape(ratingKey)), &metaResp); err != nil {
-		return nil, err
+		return plexMetadata{}, err
 	}
 	if len(metaResp.MediaContainer.Metadata) == 0 {
-		return nil, errors.New("未找到指定的 Plex 媒体项")
+		return plexMetadata{}, errors.New("未找到指定的 Plex 媒体项")
 	}
 	raw := metaResp.MediaContainer.Metadata[0]
+	if raw.LibrarySectionID == "" {
+		raw.LibrarySectionID = metaResp.MediaContainer.LibraryID
+	}
+	return raw, nil
+
+}
+
+func (c *Client) GetPlayDetail(ctx context.Context, src model.MediaSource, ratingKey string) (*model.PlayDetail, error) {
+	httpClient := BuildHTTPClient(src)
+	raw, err := c.getWorkMetadata(ctx, src, ratingKey)
+	if err != nil {
+		return nil, err
+	}
 	item := c.convertMediaItem(src, raw)
 
 	episodes := make([]model.EpisodeItem, 0)
@@ -1035,8 +1180,8 @@ func (c *Client) listSections(ctx context.Context, src model.MediaSource) ([]ple
 }
 
 type plexMetadata struct {
-	GUID                 string       `json:"guid"`
-	GUIDs                []struct {
+	GUID  string `json:"guid"`
+	GUIDs []struct {
 		ID string `json:"id"`
 	} `json:"Guid"`
 	RatingKey            string       `json:"ratingKey"`
@@ -1529,8 +1674,51 @@ func (c *Client) doRequest(ctx context.Context, httpClient *http.Client, src mod
 	return nil
 }
 
+// FindMatchingWorksByID attempts a server GUID filter and verifies the returned external IDs.
+func (c *Client) FindMatchingWorksByID(ctx context.Context, src model.MediaSource, work model.WorkIdentity, limit int) ([]model.MediaItem, error) {
+	out := make([]model.MediaItem, 0)
+	if work.TMDBID <= 0 {
+		return out, nil
+	}
+	sections, err := c.listSections(ctx, src)
+	if err != nil {
+		return nil, err
+	}
+	sectionType := "show"
+	if work.MediaType == model.MediaMovie {
+		sectionType = "movie"
+	}
+	work.Title = ""
+	guid := url.QueryEscape(fmt.Sprintf("tmdb://%d", work.TMDBID))
+	for _, section := range sections {
+		if section.Type != sectionType {
+			continue
+		}
+		path := fmt.Sprintf("/library/sections/%s/all?guid=%s&includeGuids=1&X-Plex-Container-Start=0&X-Plex-Container-Size=%d",
+			url.PathEscape(section.Key), guid, limit)
+		page, err := c.readShelfPage(ctx, src, path, 0)
+		if err != nil {
+			continue
+		}
+		for _, item := range page.Items {
+			if work.MatchesWork(item.MediaType, item.Title, item.Year, item.TMDBID, item.BangumiID) {
+				out = append(out, item)
+				if len(out) == limit {
+					return out, nil
+				}
+			}
+		}
+	}
+	return out, ctx.Err()
+}
+
 // SearchItems 调用 Plex 全库搜索接口（/hubs/search）。
 func (c *Client) SearchItems(ctx context.Context, src model.MediaSource, query string) ([]model.MediaItem, error) {
+	return c.SearchItemsLimited(ctx, src, query, 25)
+}
+
+// SearchItemsLimited 将跨源查询的候选上限交给 Plex。
+func (c *Client) SearchItemsLimited(ctx context.Context, src model.MediaSource, query string, limit int) ([]model.MediaItem, error) {
 	query = strings.TrimSpace(query)
 	if query == "" {
 		return nil, nil
@@ -1544,7 +1732,7 @@ func (c *Client) SearchItems(ctx context.Context, src model.MediaSource, query s
 			} `json:"Hub"`
 		} `json:"MediaContainer"`
 	}
-	reqPath := fmt.Sprintf("/hubs/search?query=%s&limit=25&includeGuids=1", url.QueryEscape(query))
+	reqPath := fmt.Sprintf("/hubs/search?query=%s&limit=%d&includeGuids=1", url.QueryEscape(query), limit)
 	if err := c.getJSON(ctx, httpClient, src, reqPath, &resp); err != nil {
 		return nil, err
 	}

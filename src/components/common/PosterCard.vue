@@ -1,12 +1,17 @@
 <script setup lang="ts">
+import { computed, ref, watch } from 'vue'
 import { NIcon } from 'naive-ui'
 import { CheckmarkOutline, Star } from '@vicons/ionicons5'
+import PosterPlaceholder from './PosterPlaceholder.vue'
 import type { MediaItem } from '../../mygo'
 
-withDefaults(
+export type ArtworkView = 'poster' | 'thumb' | 'logo' | 'banner'
+
+const props = withDefaults(
   defineProps<{
     item: MediaItem
     variant?: 'grid' | 'shelf'
+    artworkView?: ArtworkView
     showPosterBadges?: boolean
     showRatingBadge?: boolean
     showOriginalTitle?: boolean
@@ -16,6 +21,7 @@ withDefaults(
   }>(),
   {
     variant: 'grid',
+    artworkView: 'poster',
     showPosterBadges: true,
     showRatingBadge: true,
     showOriginalTitle: false,
@@ -24,6 +30,35 @@ withDefaults(
     alphaFirstHighlight: false,
   },
 )
+
+const mode = computed(() => props.variant === 'grid' ? props.artworkView : 'poster')
+const failedArtwork = ref<string[]>([])
+const imageChoices = computed(() => {
+  const { posterUrl, backdropUrl, thumbUrl, bannerUrl } = props.item
+  const urls = mode.value === 'thumb' ? [thumbUrl, backdropUrl, posterUrl]
+    : mode.value === 'logo' ? [backdropUrl, thumbUrl]
+      : mode.value === 'banner' ? [bannerUrl, backdropUrl, thumbUrl, posterUrl]
+        : [posterUrl || backdropUrl]
+  return [...new Set(urls.filter((url): url is string => Boolean(url)))]
+})
+const remainingArtwork = computed(() => imageChoices.value.filter(url => !failedArtwork.value.includes(url)))
+const coverUrl = computed(() => remainingArtwork.value[0])
+const settledCover = ref<string>()
+watch(coverUrl, () => { settledCover.value = undefined })
+
+// 图片下载或解码期间显示同款占位，失败时仍沿用原有换图和全局兜底。
+function settleCover(event: Event) {
+  const img = event.currentTarget as HTMLImageElement
+  if (img.getAttribute('src') === coverUrl.value) settledCover.value = coverUrl.value
+}
+
+watch([() => props.item.id, () => props.item.sourceId, mode], () => { failedArtwork.value = [] })
+
+// 横版视图优先换另一张可用图片，最后一张失败时交给全局占位。
+function handleArtworkError(event: Event) {
+  settleCover(event)
+  if (coverUrl.value && remainingArtwork.value.length > 1) failedArtwork.value.push(coverUrl.value)
+}
 
 const emit = defineEmits<{
   select: [item: MediaItem]
@@ -38,6 +73,9 @@ const emit = defineEmits<{
       {
         'alpha-match-highlight': alphaHighlight,
         'alpha-first-highlight': alphaFirstHighlight,
+        'poster-card-wide': mode !== 'poster',
+        'poster-card-banner': mode === 'banner',
+        'poster-card-logo': mode === 'logo',
       },
     ]"
     :data-alpha-anchor="alphaAnchor"
@@ -46,13 +84,23 @@ const emit = defineEmits<{
   >
     <div :class="variant === 'shelf' ? 'shelf-poster-frame' : 'poster-frame'">
       <img
-        v-if="item.posterUrl || item.backdropUrl"
-        :src="item.posterUrl || item.backdropUrl"
-        :alt="item.title"
+        v-if="coverUrl"
+        :key="coverUrl"
+        :src="coverUrl"
+        :alt="mode === 'logo' ? '' : item.title"
         loading="lazy"
         decoding="async"
+        @load="settleCover"
+        @error="handleArtworkError"
       />
-      <div v-else class="poster-fallback">{{ item.title.slice(0, 2) }}</div>
+      <div v-else-if="mode !== 'logo'" class="poster-fallback">{{ item.title.slice(0, 2) }}</div>
+
+      <PosterPlaceholder v-if="variant === 'grid' && coverUrl && coverUrl !== settledCover" />
+
+      <div v-if="mode === 'logo'" class="poster-logo-label">
+        <img v-if="item.logoUrl" :key="item.logoUrl" :src="item.logoUrl" :alt="item.title" loading="lazy" decoding="async" class="poster-logo-image" />
+        <span class="poster-logo-title" :title="item.title">{{ item.title }}</span>
+      </div>
 
       <span v-if="showPosterBadges && item.played" class="poster-played-badge" title="已看">
         <NIcon :size="11"><CheckmarkOutline /></NIcon>
@@ -71,7 +119,7 @@ const emit = defineEmits<{
     </div>
 
     <div :class="variant === 'shelf' ? 'shelf-poster-info' : 'poster-info'">
-      <div :class="variant === 'shelf' ? 'shelf-poster-title' : 'poster-title-2line'" :title="item.title">
+      <div v-if="mode !== 'logo'" :class="variant === 'shelf' ? 'shelf-poster-title' : 'poster-title-2line'" :title="item.title">
         {{ item.title }}
       </div>
       <div
@@ -169,6 +217,51 @@ const emit = defineEmits<{
   height: 100%;
   object-fit: cover;
   display: block;
+}
+
+.poster-card-wide .poster-frame {
+  aspect-ratio: 16 / 9;
+}
+
+.poster-card-banner .poster-frame {
+  aspect-ratio: 5 / 1;
+}
+
+.poster-card-logo .poster-frame {
+  background: linear-gradient(145deg, var(--bg-surface-strong), var(--bg-canvas));
+}
+
+.poster-logo-label {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 18px 24px;
+  background: linear-gradient(180deg, rgba(10, 14, 23, 0.18), rgba(10, 14, 23, 0.66));
+  color: #f8fafc;
+}
+
+.poster-logo-image {
+  width: 82%;
+  height: 74%;
+  min-height: 0;
+  object-fit: contain;
+  filter: drop-shadow(0 3px 8px rgba(0, 0, 0, 0.4));
+}
+
+.poster-logo-image[data-image-failed],
+.poster-logo-image:not([data-image-failed]) + .poster-logo-title {
+  display: none;
+}
+
+.poster-logo-title {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  text-align: center;
+  font-size: 15px;
+  font-weight: 700;
 }
 
 .poster-fallback {

@@ -1674,7 +1674,7 @@ func (a *App) GetRelatedItems(sourceID, itemID string) (model.RelatedMedia, erro
 	}
 
 	src, sErr := a.store.GetSource(sourceID)
-	if sErr != nil || src == nil {
+	if sErr != nil || src == nil || !a.isSourceVisible(*src) {
 		return out, nil
 	}
 
@@ -1698,32 +1698,31 @@ func (a *App) GetRelatedItems(sourceID, itemID string) (model.RelatedMedia, erro
 	out.CollectionName = strings.TrimSpace(cur.Collection)
 
 	seenInCollection := map[string]bool{cur.ID: true}
-	var (
-		allItems       []model.MediaItem
-		allItemsLoaded bool
-	)
-	loadAllItems := func() []model.MediaItem {
-		if allItemsLoaded {
-			return allItems
-		}
-		allItemsLoaded = true
-		if isLocal {
-			// 本地源先直接从 SQLite 读取裸记录用于打分，仅对最终选出的少量结果调用 hydrateItemURLs（避免全库 os.Stat）
-			if raw, err := a.store.ListLocalItems(sourceID); err == nil {
-				for i := range raw {
-					raw[i].SourceType = src.Type
+	// 按来源读取有界的推荐候选。ANI-RSS 的订阅接口是唯一允许整批读取的来源。
+	var fallbackItems []model.MediaItem
+	switch {
+	case isLocal:
+		if out.CollectionName != "" {
+			page, err := a.store.QueryLocalShelf(*src, "", "year", true, 0, 25, model.ShelfFilter{Collection: out.CollectionName})
+			if err == nil {
+				for _, item := range page.Items {
+					if item.ID != cur.ID {
+						out.CollectionItems = append(out.CollectionItems, item)
+						seenInCollection[item.ID] = true
+						if len(out.CollectionItems) == 24 {
+							break
+						}
+					}
 				}
-				allItems = raw
 			}
-		} else {
-			allItems, _ = a.ListItems(sourceID)
 		}
-		return allItems
+		out.SimilarItems, _ = a.store.ListIndexedSimilarItems(*src, cur, 12)
+	case src.Type == model.SourceAniRSS:
+		fallbackItems, _, _ = requestWithSourceLine(a, *src, 8*time.Second, a.anirss.ListItems)
 	}
-
 	// 1. 仅当当前作品存在合集名时，组装同系列作品列表
-	if out.CollectionName != "" {
-		for _, it := range loadAllItems() {
+	if out.CollectionName != "" && len(fallbackItems) > 0 {
+		for _, it := range fallbackItems {
 			if it.ID == cur.ID {
 				continue
 			}
@@ -1742,9 +1741,9 @@ func (a *App) GetRelatedItems(sourceID, itemID string) (model.RelatedMedia, erro
 
 	// 2. Emby / Jellyfin 优先调用服务端原生相似推荐接口（若无合集名且命中，彻底省去全库 ListItems 请求）
 	if src.Type == model.SourceEmby || src.Type == model.SourceJellyfin {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		sim, simErr := a.emby.ListSimilar(ctx, *src, itemID, 14)
-		cancel()
+		sim, _, simErr := requestWithSourceLine(a, *src, 10*time.Second, func(ctx context.Context, candidate model.MediaSource) ([]model.MediaItem, error) {
+			return a.emby.ListSimilar(ctx, candidate, itemID, 14)
+		})
 		if simErr == nil && len(sim) > 0 {
 			for _, it := range sim {
 				if seenInCollection[it.ID] {
@@ -1758,9 +1757,30 @@ func (a *App) GetRelatedItems(sourceID, itemID string) (model.RelatedMedia, erro
 		}
 	}
 
+	if src.Type == model.SourcePlex {
+		sim, _, _ := requestWithSourceLine(a, *src, 10*time.Second, func(ctx context.Context, candidate model.MediaSource) ([]model.MediaItem, error) {
+			return a.plex.ListSimilar(ctx, candidate, itemID, 12)
+		})
+		out.SimilarItems = append(out.SimilarItems, sim...)
+	}
+
+	if len(out.SimilarItems) == 0 && !isLocal && a.registry != nil {
+		if provider, err := a.registry.Get(src.Type); err == nil {
+			if adapter, ok := provider.(interface {
+				HasCapability(string) bool
+				ListSimilar(context.Context, model.MediaSource, string, int) ([]model.MediaItem, error)
+			}); ok && adapter.HasCapability("similarItems") {
+				items, _, _ := requestWithSourceLine(a, *src, 10*time.Second, func(ctx context.Context, candidate model.MediaSource) ([]model.MediaItem, error) {
+					return adapter.ListSimilar(ctx, candidate, itemID, 12)
+				})
+				out.SimilarItems = append(out.SimilarItems, items...)
+			}
+		}
+	}
+
 	// 3. 若服务端未返回或非 Emby/Jellyfin 源，基于类型重合度 + 同导演/演职员 + 评分计算库内相关推荐
-	if len(out.SimilarItems) == 0 {
-		items := loadAllItems()
+	if len(out.SimilarItems) == 0 && len(fallbackItems) > 0 {
+		items := fallbackItems
 		if len(items) > 1 {
 			curGenres := map[string]bool{}
 			for _, g := range cur.Genres {

@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/wushuo894/ani-kino/internal/model"
@@ -180,5 +181,44 @@ func TestRefreshLibrary(t *testing.T) {
 	}
 	if gotMethod != http.MethodPut || gotPath != "/library/metadata/42/refresh" {
 		t.Fatalf("unexpected plex item refresh: method=%q path=%q", gotMethod, gotPath)
+	}
+}
+
+func TestListRandomShelfItemsRequestsBoundedRandomBatch(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if r.URL.Path != "/library/sections/section/all" || q.Get("sort") != "random:desc" ||
+			q.Get("X-Plex-Container-Start") != "0" || q.Get("X-Plex-Container-Size") != "20" {
+			http.Error(w, "unexpected random batch query", http.StatusBadRequest)
+			return
+		}
+		_, _ = w.Write([]byte(`{"MediaContainer":{"totalSize":300,"Metadata":[{"ratingKey":"movie","title":"Movie","type":"movie"}]}}`))
+	}))
+	defer srv.Close()
+	src := model.MediaSource{Type: model.SourcePlex, URL: srv.URL, Token: "test"}
+	items, err := NewClient(nil).ListRandomShelfItems(context.Background(), src, "section", 20)
+	if err != nil || len(items) != 1 || items[0].ID != "movie" {
+		t.Fatalf("unexpected random batch: %+v, %v", items, err)
+	}
+}
+
+func TestSearchCollectionPageStopsAtFirstMatch(t *testing.T) {
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		switch r.URL.Query().Get("X-Plex-Container-Start") {
+		case "0":
+			_, _ = w.Write([]byte(`{"MediaContainer":{"totalSize":3,"Metadata":[{"ratingKey":"1","title":"Other","type":"movie"}]}}`))
+		case "1":
+			_, _ = w.Write([]byte(`{"MediaContainer":{"totalSize":3,"Metadata":[{"ratingKey":"2","title":"Needle","type":"movie"}]}}`))
+		default:
+			http.Error(w, "unexpected collection page", http.StatusBadRequest)
+		}
+	}))
+	defer srv.Close()
+	src := model.MediaSource{Type: model.SourcePlex, URL: srv.URL, Token: "test"}
+	page, err := NewClient(nil).SearchCollectionPage(context.Background(), src, "collection", "needle", 0)
+	if err != nil || len(page.Items) != 1 || page.Items[0].ID != "2" || page.NextStart != 2 || requests.Load() != 2 {
+		t.Fatalf("unexpected collection search: %+v, %v, requests=%d", page, err, requests.Load())
 	}
 }

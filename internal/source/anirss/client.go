@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"net/url"
 	"path/filepath"
@@ -34,9 +35,17 @@ type cachedArtwork struct {
 	ExpiresAt   time.Time
 }
 
+type cachedSubscriptions struct {
+	list    *listAniResp
+	expires time.Time
+}
+
 // Client 是 ANI-RSS 原生播放源客户端，直连 ANI-RSS 的订阅列表、本地刮削详情与 HTTP Range 视频流接口。
 type Client struct {
 	buildImageURL ImageURLBuilder
+
+	browseMu    sync.Mutex
+	browseCache map[string]cachedSubscriptions
 
 	artMu    sync.RWMutex
 	artCache map[string]cachedArtwork
@@ -47,6 +56,7 @@ func NewClient(imageURLBuilder ImageURLBuilder) *Client {
 	return &Client{
 		buildImageURL: imageURLBuilder,
 		artCache:      make(map[string]cachedArtwork),
+		browseCache:   make(map[string]cachedSubscriptions),
 	}
 }
 
@@ -324,6 +334,68 @@ func (c *Client) ListShelfItems(ctx context.Context, src model.MediaSource, shel
 	return out, nil
 }
 
+// QueryShelfPage pages the subscription snapshot locally. ANI-RSS listAni is unpaged.
+func (c *Client) QueryShelfPage(ctx context.Context, src model.MediaSource, shelfID, keyword string, ascending bool, start, limit int, random bool) (model.MediaShelfPage, error) {
+	out := model.MediaShelfPage{Start: start, Items: []model.MediaItem{}}
+	key := strings.Join([]string{src.ID, src.URL, src.APIKey}, "\x00")
+	now := time.Now()
+	c.browseMu.Lock()
+	cached := c.browseCache[key]
+	c.browseMu.Unlock()
+	if cached.list == nil || !now.Before(cached.expires) {
+		list, err := c.fetchListAni(ctx, src)
+		if err != nil {
+			return out, err
+		}
+		cached = cachedSubscriptions{list: list, expires: time.Now().Add(time.Minute)}
+		c.browseMu.Lock()
+		for cacheKey, entry := range c.browseCache {
+			if !now.Before(entry.expires) {
+				delete(c.browseCache, cacheKey)
+			}
+		}
+		c.browseCache[key] = cached
+		c.browseMu.Unlock()
+	}
+	keyword = strings.ToLower(strings.TrimSpace(keyword))
+	matches := make([]aniItem, 0)
+	for _, ani := range flattenAniList(cached.list) {
+		if shelfID == "recent" && ani.LastDownloadTime <= 0 ||
+			shelfID == "watching" && (ani.Ova || !ani.Enable) || shelfID == "ova" && !ani.Ova {
+			continue
+		}
+		if keyword != "" && !strings.Contains(strings.ToLower(strings.Join([]string{ani.Title, ani.JpTitle, ani.Pinyin, ani.PinyinInitials, ani.Subgroup}, " ")), keyword) {
+			continue
+		}
+		matches = append(matches, ani)
+	}
+	out.Total = len(matches)
+	if start >= out.Total {
+		return out, nil
+	}
+	if random {
+		rand.Shuffle(len(matches), func(i, j int) { matches[i], matches[j] = matches[j], matches[i] })
+	} else {
+		sort.SliceStable(matches, func(i, j int) bool {
+			if matches[i].LastDownloadTime == matches[j].LastDownloadTime {
+				return matches[i].Title < matches[j].Title
+			}
+			if ascending {
+				return matches[i].LastDownloadTime < matches[j].LastDownloadTime
+			}
+			return matches[i].LastDownloadTime > matches[j].LastDownloadTime
+		})
+	}
+	end := start + min(limit, out.Total-start)
+	for _, ani := range matches[start:end] {
+		out.Items = append(out.Items, c.convertAniItem(src, ani))
+	}
+	if end < out.Total {
+		out.NextStart = end
+	}
+	return out, nil
+}
+
 // RefreshAni 触发 ANI-RSS 后端立即刷新指定订阅的 RSS。
 func (c *Client) RefreshAni(ctx context.Context, src model.MediaSource, aniID string) error {
 	if strings.TrimSpace(aniID) == "" {
@@ -471,6 +543,44 @@ func weekdayFromDate(dateStr string) int {
 		return int(t.Weekday())
 	}
 	return -1
+}
+
+// FindMatchingWorks 在一次订阅响应中查找匹配项，仅转换命中的作品。
+func (c *Client) FindMatchingWorks(ctx context.Context, src model.MediaSource, work model.WorkIdentity, originalTitle string, limit int) ([]model.MediaItem, error) {
+	result, err := c.fetchListAni(ctx, src)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]model.MediaItem, 0, limit)
+	candidates := make([]aniItem, 0, limit)
+	title := strings.ToLower(strings.TrimSpace(work.Title))
+	originalTitle = strings.ToLower(strings.TrimSpace(originalTitle))
+	for _, ani := range flattenAniList(result) {
+		mediaType := model.MediaSeries
+		if ani.Ova {
+			mediaType = model.MediaMovie
+		}
+		year := ani.Year
+		if year == 0 {
+			year = parseYear(ani.ReleaseDate)
+		}
+		if work.MatchesWork(mediaType, strings.TrimSpace(ani.Title), year, ani.tmdbID(), ani.bangumiID()) {
+			out = append(out, c.convertAniItem(src, ani))
+			if len(out) == limit {
+				return out, nil
+			}
+		} else if mediaType == work.MediaType && len(candidates) < limit {
+			// 部分旧版订阅列表没有 ID，保留少量标题候选供详情进一步确认。
+			haystack := strings.ToLower(strings.Join([]string{ani.Title, ani.JpTitle, ani.ThemoviedbName}, " "))
+			if title != "" && strings.Contains(haystack, title) || originalTitle != "" && strings.Contains(haystack, originalTitle) {
+				candidates = append(candidates, ani)
+			}
+		}
+	}
+	for _, ani := range candidates[:min(len(candidates), limit-len(out))] {
+		out = append(out, c.convertAniItem(src, ani))
+	}
+	return out, nil
 }
 
 // SearchItems 在 ANI-RSS 订阅中按标题、日语原名、拼音与字幕组关键词搜索。
@@ -653,14 +763,14 @@ type listAniResp struct {
 }
 
 type aniItem struct {
-	ID                   string  `json:"id"`
-	Title                string  `json:"title"`
-	JpTitle              string  `json:"jpTitle"`
-	ThemoviedbName       string  `json:"themoviedbName"`
-	ReleaseDate          string  `json:"releaseDate"`
-	Year                 int     `json:"year"`
-	BgmURL               string  `json:"bgmUrl"`
-	TMDB                 struct {
+	ID             string `json:"id"`
+	Title          string `json:"title"`
+	JpTitle        string `json:"jpTitle"`
+	ThemoviedbName string `json:"themoviedbName"`
+	ReleaseDate    string `json:"releaseDate"`
+	Year           int    `json:"year"`
+	BgmURL         string `json:"bgmUrl"`
+	TMDB           struct {
 		ID json.RawMessage `json:"id"`
 	} `json:"tmdb"`
 	WeekLabel            string  `json:"weekLabel"`

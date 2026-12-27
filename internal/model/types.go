@@ -162,6 +162,49 @@ type Actor struct {
 	Type  string `json:"type"`
 }
 
+// WorkIdentity 是跨播放源匹配所需的最小作品信息。
+type WorkIdentity struct {
+	MediaType string `json:"mediaType"`
+	Title     string `json:"title"`
+	Year      int    `json:"year"`
+	TMDBID    int    `json:"tmdbId,omitempty"`
+	BangumiID int    `json:"bangumiId,omitempty"`
+}
+
+// MatchesWork 先比较双方都有的 ID，没有共同 ID 时使用完全相等的片名和年份。
+func (w WorkIdentity) MatchesWork(mediaType, title string, year, tmdbID, bangumiID int) bool {
+	if mediaType != w.MediaType {
+		return false
+	}
+	tmdbShared := w.TMDBID > 0 && tmdbID > 0
+	bangumiShared := w.BangumiID > 0 && bangumiID > 0
+	if tmdbShared && w.TMDBID != tmdbID || bangumiShared && w.BangumiID != bangumiID {
+		return false
+	}
+	return tmdbShared || bangumiShared || w.Title != "" && title == w.Title && w.Year > 0 && year == w.Year
+}
+
+// ShelfFilter 描述由播放源或扫描索引执行的二级媒体库筛选。
+type ShelfFilter struct {
+	Genre      string  `json:"genre,omitempty"`
+	Year       int     `json:"year,omitempty"`
+	Played     string  `json:"played,omitempty"`
+	MinRating  float64 `json:"minRating,omitempty"`
+	Favorite   bool    `json:"favorite,omitempty"`
+	Keyword    string  `json:"keyword,omitempty"`
+	Collection string  `json:"collection,omitempty"`
+	Resumable  bool    `json:"resumable,omitempty"`
+	Actor      string  `json:"actor,omitempty"`
+}
+
+// MediaShelfPage 是一个媒体库分页，NextStart 为零时表示没有下一页。
+type MediaShelfPage struct {
+	Items     []MediaItem `json:"items"`
+	Total     int         `json:"total"`
+	Start     int         `json:"start"`
+	NextStart int         `json:"nextStart"`
+}
+
 // MediaItem 媒体库主条目（番剧或电影）。
 type MediaItem struct {
 	ID            string   `json:"id"`
@@ -170,6 +213,7 @@ type MediaItem struct {
 	LibraryID     string   `json:"libraryId,omitempty"`
 	MediaType     string   `json:"mediaType"`
 	Title         string   `json:"title"`
+	SortName           string   `json:"sortName,omitempty"`
 	OriginalTitle string   `json:"originalTitle"`
 	Plot          string   `json:"plot"`
 	Rating        float64  `json:"rating"`
@@ -188,6 +232,8 @@ type MediaItem struct {
 	BackdropURL   string   `json:"backdropUrl"`
 	BackdropURLs  []string `json:"backdropUrls,omitempty"`
 	LogoURL       string   `json:"logoUrl"`
+	ThumbURL           string   `json:"thumbUrl,omitempty"`
+	BannerURL          string   `json:"bannerUrl,omitempty"`
 	TotalEpisodes int      `json:"totalEpisodes"`
 	EpisodeCount  int      `json:"episodeCount"`
 	Favorite           bool     `json:"favorite"`
@@ -360,6 +406,7 @@ type FolderBrowseResult struct {
 	FolderID string        `json:"folderId"`
 	Title    string        `json:"title"`
 	Entries  []FolderEntry `json:"entries"`
+	NextStart int           `json:"nextStart,omitempty"`
 }
 
 // WatchHistoryItem 观看历史记录（含轻量化作品与单集快照，支持跨本地与远端源的独立本机历史展示）。
@@ -874,6 +921,10 @@ type MediaShelf struct {
 	Collection string      `json:"collection"`
 	CanScan    bool        `json:"canScan"`
 	TotalCount int         `json:"totalCount,omitempty"`
+	NativePaging bool        `json:"nativePaging,omitempty"` // 播放源插件支持按加入日期分页。
+	NativeRandom bool        `json:"nativeRandom,omitempty"` // 播放源插件支持原生随机选片。
+	NativeFilters bool       `json:"nativeFilters,omitempty"` // 播放源插件支持先筛选再分页。
+	NativeKeyword bool       `json:"nativeKeyword,omitempty"` // 仅支持在媒体库内按关键词分页搜索。
 	Items      []MediaItem `json:"items"`
 }
 

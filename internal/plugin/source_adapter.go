@@ -26,8 +26,10 @@ type SourceAdapter struct {
 	sourceType string
 	caps       map[string]bool
 
-	rtMu    sync.Mutex
-	runtime *Runtime
+	playlistMu      sync.Mutex
+	playlistRefresh map[string]time.Time
+	rtMu            sync.Mutex
+	runtime         *Runtime
 
 	hdrMu    sync.RWMutex
 	hdrCache map[string]cachedImageHeader
@@ -84,6 +86,9 @@ func (a *SourceAdapter) Types() []string {
 // HasCapability 按 plugin.json 的 capabilities 声明校验能力；若 VM 已加载则进一步校验对应导出函数。
 func (a *SourceAdapter) HasCapability(cap string) bool {
 	k := strings.ToLower(strings.TrimSpace(cap))
+	if a.usesIPTVIndex() && (k == "shelfpaging" || k == "shelfkeyword" || k == "shelfrandom" || k == "worksummary") {
+		return true
+	}
 	if !a.caps[k] {
 		return false
 	}
@@ -95,6 +100,20 @@ func (a *SourceAdapter) HasCapability(cap string) bool {
 	switch k {
 	case "shelf":
 		return rt.HasFunction("listHomeShelves")
+	case "shelfpaging":
+		return rt.HasFunction("listShelfItemsPage")
+	case "shelffolders":
+		return rt.HasFunction("browseShelfFolder")
+	case "shelffilters", "shelfkeyword":
+		return rt.HasFunction("queryShelfPage")
+	case "shelfrandom":
+		return rt.HasFunction("listRandomShelfItems")
+	case "workidentity":
+		return rt.HasFunction("findWorksByID")
+	case "worksummary":
+		return rt.HasFunction("getWorkSummary")
+	case "similaritems":
+		return rt.HasFunction("listSimilarItems")
 	case "search":
 		return rt.HasFunction("searchItems")
 	case "favorite":
@@ -120,6 +139,9 @@ func (a *SourceAdapter) HasCapability(cap string) bool {
 
 // IsOnline 快速判断播放源是否已具备可用凭据；若 VM 尚未启动则走纯 Go 快路径，避免列表页唤醒所有插件 VM。
 func (a *SourceAdapter) IsOnline(src model.MediaSource) bool {
+	if a.usesIPTVIndex() {
+		return strings.TrimSpace(src.URL) != ""
+	}
 	if rt := a.loadedRuntime(); rt != nil && rt.HasFunction("isOnline") {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
@@ -132,6 +154,15 @@ func (a *SourceAdapter) IsOnline(src model.MediaSource) bool {
 }
 
 func (a *SourceAdapter) TestConnection(ctx context.Context, src model.MediaSource) (model.MediaSource, error) {
+	if a.usesIPTVIndex() {
+		db, _, err := a.openIPTVIndex(ctx, src, false)
+		if err != nil {
+			return src, err
+		}
+		db.Close()
+		src.Online = true
+		return src, nil
+	}
 	rt, err := a.ensureRuntime()
 	if err != nil {
 		return src, err
@@ -173,6 +204,10 @@ func (a *SourceAdapter) TestConnection(ctx context.Context, src model.MediaSourc
 }
 
 func (a *SourceAdapter) ListItems(ctx context.Context, src model.MediaSource) ([]model.MediaItem, error) {
+	if a.usesIPTVIndex() {
+		page, err := a.queryIPTVItems(ctx, src, "", "", 0, iptvPageSize, true, false)
+		return page.Items, err
+	}
 	rt, err := a.ensureRuntime()
 	if err != nil {
 		return nil, err
@@ -188,6 +223,9 @@ func (a *SourceAdapter) ListItems(ctx context.Context, src model.MediaSource) ([
 }
 
 func (a *SourceAdapter) GetPlayDetail(ctx context.Context, src model.MediaSource, itemID string) (*model.PlayDetail, error) {
+	if a.usesIPTVIndex() {
+		return a.getIPTVPlayDetail(ctx, src, itemID)
+	}
 	rt, err := a.ensureRuntime()
 	if err != nil {
 		return nil, err
@@ -206,6 +244,9 @@ func (a *SourceAdapter) GetPlayDetail(ctx context.Context, src model.MediaSource
 }
 
 func (a *SourceAdapter) ListHomeShelves(ctx context.Context, src model.MediaSource) ([]model.MediaShelf, error) {
+	if a.usesIPTVIndex() {
+		return a.listIPTVShelves(ctx, src)
+	}
 	rt, err := a.ensureRuntime()
 	if err != nil {
 		return nil, err
@@ -215,6 +256,10 @@ func (a *SourceAdapter) ListHomeShelves(ctx context.Context, src model.MediaSour
 		return nil, err
 	}
 	for i := range shelves {
+		shelves[i].NativePaging = a.HasCapability("shelfPaging")
+		shelves[i].NativeRandom = a.HasCapability("shelfRandom")
+		shelves[i].NativeFilters = a.HasCapability("shelfFilters")
+		shelves[i].NativeKeyword = a.HasCapability("shelfKeyword")
 		if shelves[i].SourceID == "" {
 			shelves[i].SourceID = src.ID
 		}
@@ -225,7 +270,89 @@ func (a *SourceAdapter) ListHomeShelves(ctx context.Context, src model.MediaSour
 	return shelves, nil
 }
 
+// ListShelfItemsPage 将插件返回的加入日期分页接入应用的媒体库网格。
+func (a *SourceAdapter) ListShelfItemsPage(ctx context.Context, src model.MediaSource, shelfID string, ascending bool, start int) (model.MediaShelfPage, error) {
+	if a.usesIPTVIndex() {
+		return a.queryIPTVItems(ctx, src, shelfID, "", start, iptvPageSize, ascending, false)
+	}
+	var page model.MediaShelfPage
+	rt, err := a.ensureRuntime()
+	if err != nil {
+		return page, err
+	}
+	if err := rt.Call(ctx, "listShelfItemsPage", &page, src, shelfID, ascending, start); err != nil {
+		return page, err
+	}
+	for i := range page.Items {
+		a.normalizeItem(src, &page.Items[i])
+	}
+	return page, nil
+}
+
+// BrowseShelfFolder reads one page of child entries from plugins with directory paging.
+func (a *SourceAdapter) BrowseShelfFolder(ctx context.Context, src model.MediaSource, shelfID, folderID string, start int) (model.FolderBrowseResult, error) {
+	out := model.FolderBrowseResult{Entries: []model.FolderEntry{}}
+	rt, err := a.ensureRuntime()
+	if err != nil {
+		return out, err
+	}
+	if err := rt.Call(ctx, "browseShelfFolder", &out, src, shelfID, folderID, start); err != nil {
+		return out, err
+	}
+	for i := range out.Entries {
+		if item := out.Entries[i].Item; item != nil {
+			a.normalizeItem(src, item)
+			out.Entries[i].PosterURL = item.PosterURL
+		}
+	}
+	return out, nil
+}
+
+// QueryShelfPage sends shelf filters to plugins that can apply them before pagination.
+func (a *SourceAdapter) QueryShelfPage(ctx context.Context, src model.MediaSource, shelfID string, ascending bool, start int, filter model.ShelfFilter) (model.MediaShelfPage, error) {
+	if a.usesIPTVIndex() {
+		return a.queryIPTVItems(ctx, src, shelfID, filter.Keyword, start, iptvPageSize, ascending, false)
+	}
+	var page model.MediaShelfPage
+	rt, err := a.ensureRuntime()
+	if err != nil {
+		return page, err
+	}
+	if err := rt.Call(ctx, "queryShelfPage", &page, src, shelfID, ascending, start, filter); err != nil {
+		return page, err
+	}
+	for i := range page.Items {
+		a.normalizeItem(src, &page.Items[i])
+	}
+	return page, nil
+}
+
+// ListRandomShelfItems 调用插件的原生随机选片方法，并限制桥接返回条数。
+func (a *SourceAdapter) ListRandomShelfItems(ctx context.Context, src model.MediaSource, shelfID string, limit int) ([]model.MediaItem, error) {
+	if a.usesIPTVIndex() {
+		page, err := a.queryIPTVItems(ctx, src, shelfID, "", 0, limit, true, true)
+		return page.Items, err
+	}
+	rt, err := a.ensureRuntime()
+	if err != nil {
+		return nil, err
+	}
+	var items []model.MediaItem
+	if err := rt.Call(ctx, "listRandomShelfItems", &items, src, shelfID, limit); err != nil {
+		return nil, err
+	}
+	items = items[:min(len(items), limit)]
+	for i := range items {
+		a.normalizeItem(src, &items[i])
+	}
+	return items, nil
+}
+
 func (a *SourceAdapter) ListShelfItems(ctx context.Context, src model.MediaSource, shelfID string) ([]model.MediaItem, error) {
+	if a.usesIPTVIndex() {
+		page, err := a.queryIPTVItems(ctx, src, shelfID, "", 0, iptvPageSize, true, false)
+		return page.Items, err
+	}
 	rt, err := a.ensureRuntime()
 	if err != nil {
 		return nil, err
@@ -241,13 +368,96 @@ func (a *SourceAdapter) ListShelfItems(ctx context.Context, src model.MediaSourc
 }
 
 func (a *SourceAdapter) SearchItems(ctx context.Context, src model.MediaSource, keyword string) ([]model.MediaItem, error) {
+	return a.searchItems(ctx, src, keyword, 0)
+}
+
+// ListSimilar loads bounded recommendations when the plugin provides a dedicated endpoint.
+func (a *SourceAdapter) ListSimilar(ctx context.Context, src model.MediaSource, itemID string, limit int) ([]model.MediaItem, error) {
 	rt, err := a.ensureRuntime()
 	if err != nil {
 		return nil, err
 	}
 	var items []model.MediaItem
-	if err := rt.Call(ctx, "searchItems", &items, src, keyword); err != nil {
+	if err := rt.Call(ctx, "listSimilarItems", &items, src, itemID, limit); err != nil {
 		return nil, err
+	}
+	items = items[:min(len(items), limit)]
+	for i := range items {
+		a.normalizeItem(src, &items[i])
+	}
+	return items, nil
+}
+
+// GetWorkSummary reads one metadata record without fetching playback lines or episodes.
+func (a *SourceAdapter) GetWorkSummary(ctx context.Context, src model.MediaSource, itemID string) (model.MediaItem, error) {
+	if a.usesIPTVIndex() {
+		db, key, err := a.openIPTVIndex(ctx, src, false)
+		if err != nil {
+			return model.MediaItem{}, err
+		}
+		defer db.Close()
+		item, err := scanIPTVItem(src, db.QueryRowContext(ctx, "SELECT id, name, category, logo, line_count FROM iptv_channels WHERE playlist = ? AND id = ?", key, itemID))
+		if err == nil {
+			a.normalizeItem(src, &item)
+		}
+		return item, err
+	}
+	rt, err := a.ensureRuntime()
+	var item model.MediaItem
+	if err != nil {
+		return item, err
+	}
+	if err := rt.Call(ctx, "getWorkSummary", &item, src, itemID); err != nil {
+		return item, err
+	}
+	a.normalizeItem(src, &item)
+	return item, nil
+}
+
+// FindWorksByID invokes an optional plugin query without loading its catalog.
+func (a *SourceAdapter) FindWorksByID(ctx context.Context, src model.MediaSource, work model.WorkIdentity, limit int) ([]model.MediaItem, error) {
+	rt, err := a.ensureRuntime()
+	if err != nil {
+		return nil, err
+	}
+	var items []model.MediaItem
+	if err := rt.Call(ctx, "findWorksByID", &items, src, work, limit); err != nil {
+		return nil, err
+	}
+	items = items[:min(len(items), limit)]
+	for i := range items {
+		a.normalizeItem(src, &items[i])
+	}
+	return items, nil
+}
+
+// SearchItemsLimited 支持插件将候选数下推，并在旧插件忽略参数时限制桥接结果。
+func (a *SourceAdapter) SearchItemsLimited(ctx context.Context, src model.MediaSource, keyword string, limit int) ([]model.MediaItem, error) {
+	return a.searchItems(ctx, src, keyword, limit)
+}
+
+func (a *SourceAdapter) searchItems(ctx context.Context, src model.MediaSource, keyword string, limit int) ([]model.MediaItem, error) {
+	if a.usesIPTVIndex() {
+		if limit <= 0 {
+			limit = iptvPageSize
+		}
+		page, err := a.queryIPTVItems(ctx, src, "", keyword, 0, limit, true, false)
+		return page.Items, err
+	}
+	rt, err := a.ensureRuntime()
+	if err != nil {
+		return nil, err
+	}
+	var items []model.MediaItem
+	args := []any{src, keyword}
+	if limit > 0 {
+		args = append(args, limit)
+	}
+	if err := rt.Call(ctx, "searchItems", &items, args...); err != nil {
+		return nil, err
+	}
+	if limit > 0 && len(items) > limit {
+		items = items[:limit]
 	}
 	for i := range items {
 		a.normalizeItem(src, &items[i])
@@ -391,6 +601,10 @@ func (a *SourceAdapter) ReportStopped(ctx context.Context, src model.MediaSource
 }
 
 func (a *SourceAdapter) CountItems(ctx context.Context, src model.MediaSource) (int, error) {
+	if a.usesIPTVIndex() {
+		page, err := a.queryIPTVItems(ctx, src, "", "", 0, 0, true, false)
+		return page.Total, err
+	}
 	rt, err := a.ensureRuntime()
 	if err != nil {
 		return 0, err
@@ -403,6 +617,9 @@ func (a *SourceAdapter) CountItems(ctx context.Context, src model.MediaSource) (
 }
 
 func (a *SourceAdapter) ResolveStream(ctx context.Context, src model.MediaSource, itemID, episodeID string) (*model.ResolvedStream, error) {
+	if a.usesIPTVIndex() {
+		return a.resolveIPTVStream(ctx, src, itemID, episodeID)
+	}
 	rt, err := a.ensureRuntime()
 	if err != nil {
 		return nil, err

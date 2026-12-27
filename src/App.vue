@@ -39,10 +39,12 @@ import { useTheme, type ThemeMode } from './composables/useTheme'
 import { useAccent, applyAccentCssVars } from './composables/useAccent'
 import { useMonetColor } from './composables/useMonetColor'
 import { formatShelfTitle } from './utils/format'
+import { SHELF_PAGE_SIZE, shelfPageStart, supportsShelfFilters, supportsShelfPaging, type ShelfPageOrder, type ShelfRange } from './utils/shelfPaging'
 import {
   App as Backend,
   events,
   type AppSettings,
+  type MediaShelfPage,
   type AppUpdateStatus,
   type ContinueWatchingItem,
   type DownloadTask,
@@ -269,7 +271,39 @@ watch(
 const activeShelf = ref<MediaShelf | null>(null)
 const shelfSubTab = ref<ShelfSubTab>('all')
 const shelfItems = ref<MediaItem[]>([])
-const shelfCache = new Map<string, MediaItem[]>()
+const shelfLoading = ref(false)
+const activeShelfOrder = ref<ShelfPageOrder>()
+const shelfTotal = ref<number>()
+const shelfTotalExact = ref(false)
+const shelfPages = ref(new Map<number, MediaItem[]>())
+const shelfTitlePrefixes = ref<string[]>([])
+const randomShelfCacheTTL = 60 * 1000
+const randomShelfBatches = new Map<string, { items: MediaItem[]; next: number; expiresAt: number }>()
+const randomShelfPendingRevision = ref<number>()
+const shelfTitleJump = ref<{ index: number }>()
+let shelfTitleOffsets = new Map<string, number>()
+let pendingShelfTitleOffsets = new Map<string, Promise<number>>()
+const shelfPageError = ref('')
+const shelfPageFailures = ref(new Map<number, string>())
+// 按媒体库请求代次隔离并发任务，滚动时只保留最新窗口的待取页。
+let shelfRange: ShelfRange = { start: 0, end: 0 }
+let shelfPendingPages = new Set<number>()
+let shelfJumpRevision = 0
+const loadedShelfItems = computed(() => [...shelfPages.value.values()].flat())
+let shelfRevision = 0
+let shelfQueryReady = false
+const activeShelfSourceType = computed(() => {
+  const shelf = activeShelf.value
+  return sources.value.find(source => source.id === shelf?.sourceId)?.type || shelf?.sourceType
+})
+const shelfRecordsStart = ref(0)
+const shelfRecordsNext = ref(0)
+const shelfRecordMode = computed(() => {
+  const subTab = shelfSubTab.value
+  if (!activeShelf.value || (subTab !== 'favorites' && subTab !== 'continue') ||
+      activeShelf.value.nativeFilters || supportsShelfFilters(activeShelfSourceType.value)) return ''
+  return subTab
+})
 const actorFilter = ref('')
 const searchKeyword = ref('')
 const searchAll = ref(false)
@@ -515,7 +549,7 @@ async function handleSaveAndLeave() {
   }
 }
 
-const isRefreshing = computed(() => loadingItems.value || detailRefreshing.value)
+const isRefreshing = computed(() => detailRefreshing.value || (activeShelf.value ? shelfLoading.value : loadingItems.value))
 
 async function handleTopRefresh() {
   if (activeDetail.value && detailViewRef.value) {
@@ -625,6 +659,13 @@ async function applyPrivacyVisibilityChange(status: PrivacyStatus) {
   if (!status.unlocked) {
     // 即刻清理搜索与浏览快照，避免等待网络期间继续显示刚锁定的内容。
     const hiddenIds = new Set(sources.value.filter(source => source.hidden).map(source => source.id))
+    if (activeShelf.value && hiddenIds.has(activeShelf.value.sourceId)) {
+      shelfRevision++
+      activeShelf.value = null
+    }
+    browseFavoritesRevision++
+    randomShelfBatches.clear()
+    browseFavorites.value = browseFavorites.value.filter(item => !hiddenIds.has(item.sourceId))
     items.value = items.value.filter(item => !hiddenIds.has(item.sourceId))
     shelfItems.value = shelfItems.value.filter(item => !hiddenIds.has(item.sourceId))
     homeShelves.value = homeShelves.value.filter(shelf => !hiddenIds.has(shelf.sourceId))
@@ -692,16 +733,11 @@ async function refreshSources() {
 // 删除记录后刷新历史、继续观看和当前书架，保留详情页与书架位置。
 async function refreshAfterHistoryDeletion() {
   clearAllHomeCache()
-  shelfCache.clear()
   const shelf = activeShelf.value
   await Promise.all([
     refreshWatchHistory(),
     refreshItems(true),
-    shelf && Backend.listShelfItems(shelf.sourceId, shelf.id).then((list) => {
-      if (activeShelf.value !== shelf) return
-      shelfItems.value = list
-      shelfCache.set(`${shelf.sourceId}:${shelf.id}`, list)
-    }).catch(() => {}),
+    shelf && reloadShelf(shelf, true),
   ])
 }
 
@@ -729,6 +765,49 @@ function formatLoadError(err: unknown): string {
   return cleaned.length > 180 ? cleaned.slice(0, 180) + '…' : cleaned
 }
 
+// 首页直接使用各媒体库预览，比对同源同作品时保持预览顺序。
+function shelfPreviewItems(shelves: MediaShelf[]) {
+  const preview = new Map<string, MediaItem>()
+  for (const shelf of shelves) {
+    for (const item of shelf.items || []) preview.set(mediaKey(item), item)
+  }
+  return [...preview.values()]
+}
+
+const browseFavorites = ref<MediaItem[]>([])
+const browseFavoriteNext = ref(0)
+const browseFavoritesLoading = ref(false)
+const favoriteBrowseScope = computed(() => JSON.stringify([activeSourceId.value, searchKeyword.value.trim()]))
+const favoriteResultScope = ref('')
+let browseFavoritesRevision = 0
+
+// 收藏页单独分页，首页不再为收藏页预先拉取整源目录。
+async function loadBrowseFavorites(start = 0) {
+  const revision = ++browseFavoritesRevision
+  const scope = favoriteBrowseScope.value
+  if (!start) {
+    browseFavorites.value = []
+    browseFavoriteNext.value = 0
+  }
+  browseFavoritesLoading.value = true
+  try {
+    const page = await Backend.listBrowseFavoritesPage(activeSourceId.value, start, searchKeyword.value.trim())
+    if (revision !== browseFavoritesRevision || scope !== favoriteBrowseScope.value) return
+    favoriteResultScope.value = scope
+    const list = [...browseFavorites.value, ...page.items]
+    browseFavorites.value = [...new Map(list.map(item => [mediaKey(item), item])).values()]
+    browseFavoriteNext.value = page.nextStart
+  } catch (error) {
+    if (revision === browseFavoritesRevision) notifyAppError(formatLoadError(error))
+  } finally {
+    if (revision === browseFavoritesRevision) browseFavoritesLoading.value = false
+  }
+}
+
+watchDebounced([activeTab, activeSourceId, searchKeyword], ([tab]) => {
+  if (tab === 'favorites') void loadBrowseFavorites()
+}, { debounce: 250 })
+
 let homeRefreshRevision = 0
 
 // 各首页分区独立提交，失败只影响对应区域；快照仍按同一次刷新保存。
@@ -737,7 +816,6 @@ async function refreshItems(silent = false) {
   const revision = ++homeRefreshRevision
   if (!silent && !activeShelf.value) loadingItems.value = true
   const isCurrent = () => revision === homeRefreshRevision && sid === activeSourceId.value
-  let listError: unknown = null
   let shelfError: unknown = null
   let anySuccess = false
 
@@ -747,11 +825,6 @@ async function refreshItems(silent = false) {
   }
 
   await Promise.all([
-    Backend.listItems(sid).then(list => {
-      if (!isCurrent()) return
-      items.value = list ?? []
-      showReadySection(items.value.length > 0)
-    }).catch(error => { listError = error }),
     Backend.listContinueWatching(sid, 24).then(list => {
       if (!isCurrent()) return
       continueWatching.value = list ?? []
@@ -769,17 +842,11 @@ async function refreshItems(silent = false) {
     }).catch(() => {}),
   ])
   if (!isCurrent()) return
-  if (items.value.length === 0 && homeShelves.value.length > 0) {
-    const byId = new Map<string, MediaItem>()
-    for (const shelf of homeShelves.value) {
-      for (const item of shelf.items || []) byId.set(mediaKey(item), item)
-    }
-    items.value = [...byId.values()]
-  }
-  const browseError = listError || shelfError
-  loadError.value = browseError && items.value.length === 0 && homeShelves.value.length === 0
-    ? formatLoadError(browseError)
+  if (!shelfError) items.value = shelfPreviewItems(homeShelves.value)
+  loadError.value = shelfError && items.value.length === 0 && homeShelves.value.length === 0
+    ? formatLoadError(shelfError)
     : ''
+  if (activeTab.value === 'favorites') void loadBrowseFavorites()
   if (anySuccess) writeHomeCache(sid, items.value, continueWatching.value, homeShelves.value, animeSchedule.value)
   if (!activeShelf.value) loadingItems.value = false
 }
@@ -892,7 +959,6 @@ function handleSelectSource(sourceId: string) {
     activeDetail.value = null
     activeShelf.value = null
     shelfItems.value = []
-    shelfCache.clear()
     shelfSubTab.value = 'all'
     activeSourceId.value = sourceId
     actorFilter.value = ''
@@ -921,7 +987,7 @@ function mediaKey(item: Pick<MediaItem, 'sourceId' | 'id'>) {
 
 function findPreviewItem(sourceId: string, itemId: string): MediaItem | undefined {
   const matches = (item: MediaItem) => item.sourceId === sourceId && item.id === itemId
-  for (const list of [remoteSearchItems.value, allLocalSearchItems.value, shelfItems.value, items.value]) {
+  for (const list of [remoteSearchItems.value, allLocalSearchItems.value, loadedShelfItems.value, shelfItems.value, items.value]) {
     const found = list.find(matches)
     if (found) return found
   }
@@ -953,38 +1019,298 @@ function handleOpenBatchDownload(sourceId: string, itemId: string) {
   }
 }
 
-async function handleOpenShelf(shelf: MediaShelf, forceRefresh = false, silent = false) {
-  activeDetail.value = null
-  actorFilter.value = ''
-  activeShelf.value = shelf
-  shelfSubTab.value = 'all'
+// 书架和请求序号同时匹配才写入结果，防止切库或切换排序时迟到的请求覆盖新页面。
+function isCurrentShelf(shelf: MediaShelf, revision: number) {
+  return revision === shelfRevision && activeShelf.value?.sourceId === shelf.sourceId && activeShelf.value.id === shelf.id
+}
 
-  const cacheKey = `${shelf.sourceId}:${shelf.id}`
-  if (!forceRefresh && shelfCache.has(cacheKey)) {
-    shelfItems.value = shelfCache.get(cacheKey)!
-    loadingItems.value = false
+// 为一次查询重置请求和索引状态；静默刷新保留视口，直到当前页返回。
+function resetShelfPaging(silent = false) {
+  shelfPendingPages = new Set()
+  shelfJumpRevision++
+  shelfTitleOffsets = new Map()
+  pendingShelfTitleOffsets = new Map()
+  shelfPageFailures.value = new Map()
+  shelfPageError.value = ''
+  if (silent) return
+  shelfRange = { start: 0, end: 0 }
+  shelfPages.value = new Map()
+  shelfTitleJump.value = undefined
+  shelfTotal.value = undefined
+  shelfTotalExact.value = false
+  shelfTitlePrefixes.value = []
+}
+
+// 有总数时直接使用服务端的绝对范围，缺少总数时只向后预留一页。
+function updateShelfTotal(page: MediaShelfPage) {
+  const end = page.start + page.items.length
+  if (page.total > 0) {
+    shelfTotal.value = page.total
+    shelfTotalExact.value = true
+  } else if (page.nextStart > 0) {
+    if (!shelfTotalExact.value) shelfTotal.value = Math.max(shelfTotal.value ?? 0, end + SHELF_PAGE_SIZE)
+  } else if (page.items.length || !page.start) {
+    shelfTotal.value = end
+    shelfTotalExact.value = true
+  } else if (!shelfTotalExact.value) {
+    shelfTotal.value = Math.min(shelfTotal.value ?? page.start, page.start)
+  }
+}
+
+// 以 50 条为一块缓存。服务端如果限制单次返回条数，补齐当前块再发布。
+async function fetchShelfPage(shelf: MediaShelf, order: ShelfPageOrder, start: number, revision: number) {
+  const first = await Backend.queryShelfPage(shelf.sourceId, shelf.id, order.by, order.asc, start, order.filter)
+  const items = [...(first.items ?? [])]
+  let next = first.nextStart
+  while (next > 0 && items.length < SHELF_PAGE_SIZE && isCurrentShelf(shelf, revision)) {
+    if (next !== start + items.length || !items.length) throw new Error('服务端返回了无效的媒体库分页')
+    const page = await Backend.queryShelfPage(shelf.sourceId, shelf.id, order.by, order.asc, next, order.filter)
+    if (!page.items?.length || page.nextStart === next) throw new Error('服务端未返回完整的媒体库分页')
+    items.push(...page.items.slice(0, SHELF_PAGE_SIZE - items.length))
+    next = page.nextStart
+  }
+  if (first.total && items.length < Math.max(0, Math.min(SHELF_PAGE_SIZE, first.total - start))) {
+    throw new Error('服务端未返回完整的媒体库分页')
+  }
+  return { ...first, items, nextStart: next }
+}
+
+// 上游无法在普通媒体页筛选记录时，单独读取有界的收藏或续播页。
+async function loadShelfRecords(start = 0) {
+  const shelf = activeShelf.value
+  const mode = shelfRecordMode.value
+  if (!shelf || !mode) return
+  const revision = ++shelfRevision
+  activeShelfOrder.value = undefined
+  shelfQueryReady = false
+  resetShelfPaging()
+  shelfItems.value = []
+  shelfRecordsStart.value = start
+  shelfRecordsNext.value = 0
+  shelfLoading.value = true
+  try {
+    const page = await Backend.listShelfPlaybackPage(shelf.sourceId, shelf.id, mode, searchKeyword.value.trim(), start)
+    if (!isCurrentShelf(shelf, revision)) return
+    shelfItems.value = page.items ?? []
+    shelfRecordsNext.value = page.nextStart
+  } catch (error) {
+    if (isCurrentShelf(shelf, revision)) shelfPageError.value = formatLoadError(error)
+  } finally {
+    if (isCurrentShelf(shelf, revision)) shelfLoading.value = false
+  }
+}
+
+watch(shelfRecordMode, mode => {
+  if (mode) void loadShelfRecords()
+})
+watchDebounced(searchKeyword, () => {
+  if (shelfRecordMode.value && !globalSearchActive.value) void loadShelfRecords()
+}, { debounce: 320 })
+
+// 首屏只读取一个数据块，完整列表模式继续使用原有缓存。
+async function reloadShelf(shelf: MediaShelf, silent = false) {
+  if (shelfRecordMode.value) return loadShelfRecords(silent ? shelfRecordsStart.value : 0)
+  const revision = ++shelfRevision
+  const order = activeShelfOrder.value
+  const preservePosition = Boolean(silent && order && shelfTotal.value !== undefined)
+  const start = preservePosition ? shelfPageStart(shelfRange.start) : 0
+  resetShelfPaging(preservePosition)
+  if (!preservePosition && !silent) shelfItems.value = []
+  // 缺少分页接口时使用首页已有的预览，不启动整库请求。
+  if (!order) {
+    shelfItems.value = shelf.items ?? []
+    shelfLoading.value = false
     return
   }
 
-  // 首次进入该媒体库时直接展示骨架屏；静默刷新时原地无闪烁更新，不清空现有已展示作品
-  if (!silent) {
-    shelfItems.value = []
-    loadingItems.value = true
-  }
+  shelfLoading.value = true
   try {
-    const full = await Backend.listShelfItems(shelf.sourceId, shelf.id)
-    shelfCache.set(cacheKey, full)
-    if (activeShelf.value?.id === shelf.id && activeShelf.value.sourceId === shelf.sourceId) {
-      shelfItems.value = full
+    if (order.by === 'title' && activeShelfSourceType.value === 'emby' && !Object.keys(order.filter).length) {
+      // 字母索引独立读取，不挡住首批海报。
+      void Backend.listShelfTitlePrefixes(shelf.sourceId, shelf.id, order.asc).then(prefixes => {
+        if (isCurrentShelf(shelf, revision)) shelfTitlePrefixes.value = prefixes ?? []
+      }).catch(() => {})
     }
-  } catch {
-    if (!silent && activeShelf.value?.id === shelf.id && activeShelf.value.sourceId === shelf.sourceId) {
-      shelfItems.value = shelf.items || []
+    const page = await fetchShelfPage(shelf, order, start, revision)
+    if (!isCurrentShelf(shelf, revision)) return
+    shelfPages.value = new Map([[start, page.items]])
+    shelfTitleJump.value = undefined
+    updateShelfTotal(page)
+  } catch (error) {
+    if (isCurrentShelf(shelf, revision)) {
+      if (!silent) shelfItems.value = shelf.items || []
+      shelfPageError.value = formatLoadError(error)
     }
   } finally {
-    if (!silent && activeShelf.value?.id === shelf.id && activeShelf.value.sourceId === shelf.sourceId) {
-      loadingItems.value = false
+    if (isCurrentShelf(shelf, revision)) {
+      shelfLoading.value = false
+      loadShelfRange(shelfRange)
     }
+  }
+}
+
+// 鼠标悬停和点击共用定位请求，成功的绝对位置可在同一排序下直接复用。
+function requestShelfTitleOffset(target: string) {
+  const shelf = activeShelf.value
+  const order = activeShelfOrder.value
+  if (!shelf || order?.by !== 'title' || Object.keys(order.filter).length) return
+  const cached = shelfTitleOffsets.get(target)
+  if (cached !== undefined) return cached
+  const pending = pendingShelfTitleOffsets
+  const existing = pending.get(target)
+  if (existing) return existing
+  const revision = shelfRevision
+  const request = Backend.getShelfTitleOffset(shelf.sourceId, shelf.id, target, order.asc).then(index => {
+    if (isCurrentShelf(shelf, revision)) shelfTitleOffsets.set(target, index)
+    return index
+  }).finally(() => pending.delete(target))
+  pending.set(target, request)
+  return request
+}
+
+// 悬停只预取位置，海报仍只按当前滚动窗口加载。
+function prefetchShelfTitle(target: string) {
+  const result = requestShelfTitleOffset(target)
+  if (typeof result === 'object') void result.catch(() => {})
+}
+
+// 一拿到绝对位置就滚动，目标行的海报由正常分页补齐。
+async function jumpShelfTitle(target: string) {
+  const revision = shelfRevision
+  const jump = ++shelfJumpRevision
+  try {
+    const result = requestShelfTitleOffset(target)
+    if (result === undefined) return
+    const index = typeof result === 'number' ? result : await result
+    if (revision !== shelfRevision || jump !== shelfJumpRevision) return
+    shelfTitleJump.value = { index }
+  } catch (error) {
+    if (revision === shelfRevision && jump === shelfJumpRevision) notifyAppError(formatLoadError(error))
+  }
+}
+
+// 保留最近的分页。远距离拖动无需让已浏览过的整库数据一直占用内存。
+function cacheShelfPage(start: number, items: MediaItem[]) {
+  const pages = shelfPages.value
+  pages.set(start, items)
+  if (pages.size <= 16) return
+  const center = (shelfRange.start + shelfRange.end) / 2
+  let farthest = start
+  for (const offset of pages.keys()) {
+    if (Math.abs(offset - center) > Math.abs(farthest - center)) farthest = offset
+  }
+  pages.delete(farthest)
+}
+
+// 直接请求渲染窗口覆盖的块。快速拖动时，完成中的请求继续复用，待取块随窗口更新。
+function loadShelfRange(range: ShelfRange) {
+  shelfRange = range
+  const shelf = activeShelf.value
+  const order = activeShelfOrder.value
+  const total = shelfTotal.value
+  if (!shelf || !order || !total || shelfLoading.value || range.end <= range.start) return
+  const revision = shelfRevision
+  const pending = shelfPendingPages
+  const starts: number[] = []
+  const end = Math.min(total, range.end)
+  for (let start = shelfPageStart(range.start); start < end; start += SHELF_PAGE_SIZE) starts.push(start)
+  const center = shelfPageStart((range.start + end - 1) / 2)
+  starts.sort((a, b) => Math.abs(a - center) - Math.abs(b - center))
+  for (const start of starts) {
+    if (pending.size >= 3) break
+    if (pending.has(start) || shelfPages.value.has(start) || shelfPageFailures.value.has(start)) continue
+    pending.add(start)
+    void fetchShelfPage(shelf, order, start, revision).then(page => {
+      if (!isCurrentShelf(shelf, revision)) return
+      updateShelfTotal(page)
+      cacheShelfPage(start, page.items)
+    }).catch(error => {
+      if (isCurrentShelf(shelf, revision)) shelfPageFailures.value.set(start, formatLoadError(error))
+    }).finally(() => {
+      pending.delete(start)
+      if (isCurrentShelf(shelf, revision)) loadShelfRange(shelfRange)
+    })
+  }
+}
+
+// 重试视口内失败的块，也支持在首屏读取失败后重新载入媒体库。
+function retryShelfPage(start?: number) {
+  if (start !== undefined) {
+    shelfPageFailures.value.delete(start)
+    loadShelfRange(shelfRange)
+  } else if (activeShelf.value) {
+    void reloadShelf(activeShelf.value)
+  }
+}
+
+// 同一媒体库和筛选复用随机批次，先走完整批次，再循环使用这批结果。
+async function pickFromRandomShelfBatch(shelf: MediaShelf, order: ShelfPageOrder, revision: number) {
+  const key = JSON.stringify([shelf.sourceId, shelf.id, order.filter])
+  let batch = randomShelfBatches.get(key)
+  if (!batch || batch.expiresAt <= Date.now()) {
+    const items = await Backend.listRandomShelfItems(shelf.sourceId, shelf.id, order.by, order.asc, order.filter, shelfTotalExact.value ? (shelfTotal.value ?? 0) : 0)
+    if (!isCurrentShelf(shelf, revision)) return
+    const unique = [...new Map((items ?? []).map(item => [item.id, item])).values()]
+    const now = Date.now()
+    for (const [cachedKey, cached] of randomShelfBatches) {
+      if (cached.expiresAt <= now) randomShelfBatches.delete(cachedKey)
+    }
+    batch = { items: unique, next: 0, expiresAt: now + randomShelfCacheTTL }
+    randomShelfBatches.set(key, batch)
+  }
+  if (!batch.items.length) return
+  const item = batch.items[batch.next]
+  batch.next = (batch.next + 1) % batch.items.length
+  return item
+}
+
+// 同一视图内连续点击只发起一次选片，切换视图后丢弃迟到的结果。
+async function pickRandomShelfItem() {
+  const shelf = activeShelf.value
+  const order = activeShelfOrder.value
+  if (!shelf || !order || shelfLoading.value) return
+  const revision = shelfRevision
+  if (randomShelfPendingRevision.value === revision) return
+  randomShelfPendingRevision.value = revision
+  const detail = activeDetail.value
+  try {
+    const item = await pickFromRandomShelfBatch(shelf, order, revision)
+    if (item && activeDetail.value === detail && isCurrentShelf(shelf, revision)) handleOpenDetail(item.sourceId, item.id, item)
+  } catch (error) {
+    if (isCurrentShelf(shelf, revision)) notifyAppError(formatLoadError(error))
+  } finally {
+    if (randomShelfPendingRevision.value === revision) randomShelfPendingRevision.value = undefined
+  }
+}
+
+// 子页面按当前排序和筛选决定使用服务端分页还是完整列表。
+function handleShelfQuery(sourceId: string, shelfId: string, order?: ShelfPageOrder) {
+  const shelf = activeShelf.value
+  if (!shelf || shelf.sourceId !== sourceId || shelf.id !== shelfId) return
+  if (shelfQueryReady && JSON.stringify(order) === JSON.stringify(activeShelfOrder.value)) return
+  shelfQueryReady = true
+  activeShelfOrder.value = order
+  void reloadShelf(shelf)
+}
+
+async function handleOpenShelf(shelf: MediaShelf, forceRefresh = false, silent = false) {
+  const sameShelf = isCurrentShelf(shelf, shelfRevision)
+  if (!silent) activeDetail.value = null
+  if (sameShelf) {
+    if (forceRefresh) await reloadShelf(shelf, silent)
+    return
+  }
+  actorFilter.value = ''
+  activeShelf.value = shelf
+  shelfSubTab.value = 'all'
+  shelfRevision++
+  shelfQueryReady = false
+  activeShelfOrder.value = undefined
+  shelfItems.value = []
+  resetShelfPaging()
+  shelfLoading.value = true
+  if (!supportsShelfPaging(activeShelfSourceType.value, shelf.nativePaging)) {
+    await reloadShelf(shelf, silent)
   }
 }
 
@@ -1312,7 +1638,17 @@ const baseBrowseItems = computed<MediaItem[]>(() => {
   }
   return [...byId.values()]
 })
-const remoteSearchKeys = computed(() => new Set(remoteSearchItems.value.map(mediaKey)))
+// 其他播放源仍可展示预览中已有的收藏，避免为补全收藏而下载整个媒体库。
+const favoriteBrowseItems = computed(() => {
+  const scoped = favoriteResultScope.value === favoriteBrowseScope.value ? browseFavorites.value : []
+  const combined = new Map(scoped.map(item => [mediaKey(item), item]))
+  for (const item of baseBrowseItems.value) {
+    if (item.favorite && !combined.has(mediaKey(item))) combined.set(mediaKey(item), item)
+  }
+  return [...combined.values()]
+})
+
+const remoteSearchKeys = computed(() => new Set([...remoteSearchItems.value, ...allLocalSearchItems.value].map(mediaKey)))
 const visibleSearchSources = computed(() => JSON.stringify(sources.value.map(source => source.id).sort()))
 const searchContext = () => [
   searchKeyword.value,
@@ -1323,34 +1659,57 @@ const searchContext = () => [
   visibleSearchSources.value,
 ] as const
 
-// 输入、范围和隐私状态变化都会使旧响应失效。
+const indexedSearchNext = ref(0)
+const indexedSearchLoading = ref(false)
+const indexedSearchFailed = ref(false)
 let searchGeneration = 0
-watch(searchContext, ([value, , shelfKey]) => {
+
+// 关键词、演职员、来源或隐私状态变化都会使旧响应失效。
+const indexedSearchContext = () => [...searchContext(), actorFilter.value] as const
+watch(indexedSearchContext, ([value, , shelfKey, , , , actor]) => {
   searchGeneration++
   remoteSearchItems.value = []
   allLocalSearchItems.value = []
+  indexedSearchNext.value = 0
+  indexedSearchLoading.value = false
+  indexedSearchFailed.value = false
   searchFailedSources.value = 0
-  searchPending.value = Boolean(value.trim() && !shelfKey)
+  searchPending.value = Boolean((value.trim() || actor) && !shelfKey)
   if (!value.trim()) searchAll.value = false
 }, { flush: 'sync' })
 
-watchDebounced(searchContext, async ([value, sourceId, shelfKey, all]) => {
-  const keyword = value.trim()
-  if (!keyword || shelfKey) return
+// 本地索引和演职员查询独立续页，普通远端关键词结果不会重复请求。
+async function loadIndexedSearchPage(start = 0) {
+  const [value, sourceId, shelfKey, all, , , actor] = indexedSearchContext()
+  if ((!value.trim() && !actor) || shelfKey || indexedSearchLoading.value) return
   const generation = searchGeneration
-  const updateRemote = Backend.searchRemoteItemsWithStatus(all ? '' : sourceId, keyword).then(result => {
+  indexedSearchLoading.value = true
+  indexedSearchFailed.value = false
+  try {
+    const page = await Backend.searchIndexedPage(all ? '' : sourceId, value.trim(), actor, start)
+    if (generation !== searchGeneration) return
+    const entries = [...allLocalSearchItems.value, ...(page.items ?? [])]
+    allLocalSearchItems.value = [...new Map(entries.map(item => [mediaKey(item), item])).values()]
+    indexedSearchNext.value = page.nextStart
+  } catch {
+    if (generation === searchGeneration) indexedSearchFailed.value = true
+  } finally {
+    if (generation === searchGeneration) indexedSearchLoading.value = false
+  }
+}
+
+watchDebounced(indexedSearchContext, async ([value, sourceId, shelfKey, all, , , actor]) => {
+  const keyword = value.trim()
+  if ((!keyword && !actor) || shelfKey) return
+  const generation = searchGeneration
+  const updateRemote = keyword && !actor ? Backend.searchRemoteItemsWithStatus(all ? '' : sourceId, keyword).then(result => {
     if (generation !== searchGeneration) return
     remoteSearchItems.value = result.items
     searchFailedSources.value += result.failedSources
   }).catch(() => {
     if (generation === searchGeneration) searchFailedSources.value++
-  })
-  const updateLocal = all ? Backend.listLocalSearchItems().then(list => {
-    if (generation === searchGeneration) allLocalSearchItems.value = list ?? []
-  }).catch(() => {
-    if (generation === searchGeneration) searchFailedSources.value++
   }) : Promise.resolve()
-  await Promise.all([updateRemote, updateLocal])
+  await Promise.all([updateRemote, loadIndexedSearchPage()])
   if (generation === searchGeneration) searchPending.value = false
 }, { debounce: 320 })
 
@@ -1440,11 +1799,9 @@ async function refreshAfterScanProgress(sourceId: string, isFinal = false) {
     }
     // 刮削途中的静默增量刷新：只刷新 items 与 homeShelves，不重拉继续观看和追番时间表，避免页面抖动
     const sid = activeSourceId.value
-    const [list, shelves] = await Promise.all([
-      Backend.listItems(sid),
-      Backend.listHomeShelves(sid).catch(() => homeShelves.value),
-    ])
+    const shelves = await Backend.listHomeShelves(sid)
     if (sid !== activeSourceId.value) return
+    const list = shelfPreviewItems(shelves)
     items.value = list
     homeShelves.value = shelves
     writeHomeCache(sid, list, continueWatching.value, shelves, animeSchedule.value)
@@ -1583,7 +1940,6 @@ onMounted(async () => {
       )
     }
     clearAllHomeCache()
-    shelfCache.clear()
     void refreshSources()
   })
   // 当前作品中断时保留播放器，允许在原进度恢复。
@@ -1802,7 +2158,10 @@ onBeforeUnmount(() => {
                   v-else
                   :key="homeViewKey"
                   :visible="!settingsOpen && !detailVisible && (!activeShelf || globalSearchActive) && !activePlayer"
-                  :items="baseBrowseItems"
+                  :items="!globalSearchActive && activeTab === 'favorites' ? favoriteBrowseItems : baseBrowseItems"
+                  :favorites-has-more="favoriteResultScope === favoriteBrowseScope && Boolean(browseFavoriteNext)"
+                  :favorites-loading="browseFavoritesLoading"
+                  @load-more-favorites="loadBrowseFavorites(browseFavoriteNext)"
                   :continue-watching="continueWatching"
                   :sources="sources"
                   :aggregate-sources="!activeSourceId"
@@ -1817,7 +2176,10 @@ onBeforeUnmount(() => {
                   :keyword="searchKeyword"
                   :remote-search-keys="remoteSearchKeys"
                   :search-pending="searchPending"
-                  :search-failed-sources="searchFailedSources"
+                  :search-failed-sources="searchFailedSources + Number(indexedSearchFailed)"
+                  :indexed-search-has-more="indexedSearchNext > 0"
+                  :indexed-search-loading="indexedSearchLoading"
+                  @load-more-indexed-search="loadIndexedSearchPage(indexedSearchNext)"
                   :can-search-all="!searchAll && Boolean(localSearchScope)"
                   :mode="!globalSearchActive && activeTab === 'favorites' ? 'favorites' : activeTab === 'library' ? 'library' : 'home'"
                   shelf-sub-tab="all"
@@ -1840,15 +2202,15 @@ onBeforeUnmount(() => {
             <!-- 独立二级媒体库覆盖层：进入媒体库时不销毁首页，进入详情页或设置页时不销毁二级媒体库 -->
             <div v-if="activeShelf" v-show="!settingsOpen && !detailVisible && !globalSearchActive" class="shelf-overlay-layer">
               <HomeView
-                :key="'shelf:' + activeShelf.id"
+                :key="JSON.stringify([activeShelf.sourceId, activeShelf.id])"
                 :visible="!settingsOpen && !detailVisible && !activePlayer && !globalSearchActive"
-                :items="shelfItems"
+                :items="shelfTotal === undefined ? shelfItems : loadedShelfItems"
                 :continue-watching="continueWatching"
                 :shelves="homeShelves"
                 :schedule="animeSchedule"
                 :ui-prefs="uiPrefs"
                 :is-dark="isDark"
-                :loading="loadingItems"
+                :loading="shelfLoading"
                 :has-sources="sources.length > 0"
                 :title="activeShelfTitle ?? activeShelf.title"
                 :keyword="searchKeyword"
@@ -1856,7 +2218,27 @@ onBeforeUnmount(() => {
                 mode="library"
                 :shelf-sub-tab="shelfSubTab"
                 :shelf-source-id="activeShelf.sourceId"
+                :shelf-source-type="activeShelfSourceType"
+                :sources="sources"
                 :shelf-id="activeShelf.id"
+                :shelf-page-order="activeShelfOrder"
+                :shelf-record-mode="Boolean(shelfRecordMode)"
+                :shelf-records-start="shelfRecordsStart"
+                :shelf-records-next="shelfRecordsNext"
+                @load-shelf-records="loadShelfRecords"
+                :shelf-total="shelfTotal"
+                :shelf-total-exact="shelfTotalExact"
+                :shelf-random-pending="randomShelfPendingRevision === shelfRevision"
+                :shelf-estimated-total="activeShelf.totalCount"
+                :shelf-native-paging="activeShelf.nativePaging"
+                :shelf-native-random="activeShelf.nativeRandom"
+                :shelf-native-filters="activeShelf.nativeFilters"
+                :shelf-native-keyword="activeShelf.nativeKeyword"
+                :shelf-pages="shelfPages"
+                :shelf-title-prefixes="shelfTitlePrefixes"
+                :shelf-title-jump="shelfTitleJump"
+                :shelf-page-failures="shelfPageFailures"
+                :shelf-page-error="shelfPageError"
                 actor-filter=""
                 @open-detail="handleOpenDetail"
                 @open-batch-download="handleOpenBatchDownload"
@@ -1869,6 +2251,12 @@ onBeforeUnmount(() => {
                 @switch-tab="(tab) => (activeTab = tab)"
                 @refresh="handleOpenShelf(activeShelf, true)"
                 @history-deleted="refreshAfterHistoryDeletion"
+                @shelf-query="handleShelfQuery"
+                @load-shelf-range="loadShelfRange"
+                @pick-random-shelf-item="pickRandomShelfItem"
+                @retry-shelf-page="retryShelfPage"
+                @jump-shelf-title="jumpShelfTitle"
+                @prefetch-shelf-title="prefetchShelfTitle"
               />
             </div>
 

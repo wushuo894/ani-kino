@@ -50,55 +50,57 @@ async function searchOtherSources() {
   const current = props.item
   const titles = new Set([current.title, current.originalTitle].map(title => title?.trim()).filter(Boolean))
   const targets = otherSources.value
-  const searches: (() => Promise<{ items: MediaItem[]; failedSources: number }>)[] = []
-  if (targets.some(source => isIndexedSourceType(source.type))) {
-    searches.push(async () => ({ items: await App.listLocalSearchItems(), failedSources: 0 }))
-  }
   const checkedItems = new Set<string>()
-  // 分开请求每个远端源，让快源的结果无需等待慢源，也跳过当前源。
-  async function searchRemote(sourceId: string, title: string) {
-    const result = await App.searchRemoteItemsWithStatus(sourceId, title)
-    if (id !== requestId) return result
-    // 搜索结果可能缺少详情才提供的 ID，补查候选后再按统一标准匹配。
-    const candidates = result.items.filter(item => {
-      if (!sourcesWithDetailMetadata.has(item.sourceType) || item.sourceId === current.sourceId || alternateWorkMatch(current, item)) return false
-      if (item.sourceType !== 'anirss' && !((current.tmdbId && !item.tmdbId) || (current.bangumiId && !item.bangumiId))) return false
-      if (!otherSources.value.some(source => source.id === item.sourceId)) return false
+  const detailsPerSource = new Map<string, number>()
+
+  // 先提交列表中已有的确切结果，再用少量详情请求补足缺失的作品 ID。
+  async function addCandidates(source: MediaSource, items: MediaItem[]) {
+    if (id !== requestId) return
+    results.value = [...results.value, ...items]
+    if (isIndexedSourceType(source.type) || !sourcesWithDetailMetadata.has(source.type)) return
+    const details = []
+    for (const item of items) {
+      if ((detailsPerSource.get(source.id) ?? 0) >= 4) break
+      if (item.mediaType !== current.mediaType || alternateWorkMatch(current, item)) continue
+      if (item.tmdbId && current.tmdbId && item.tmdbId !== current.tmdbId ||
+          item.bangumiId && current.bangumiId && item.bangumiId !== current.bangumiId) continue
+      if (item.sourceType !== 'anirss' && !((current.tmdbId && !item.tmdbId) || (current.bangumiId && !item.bangumiId))) continue
       const key = JSON.stringify([item.sourceId, item.id])
-      if (checkedItems.has(key)) return false
+      if (checkedItems.has(key)) continue
       checkedItems.add(key)
-      return true
-    })
-    if (candidates.length) {
-      results.value = [...results.value, ...result.items]
-      for (let offset = 0; offset < candidates.length && id === requestId; offset += 4) {
-        const details = await Promise.allSettled(candidates.slice(offset, offset + 4)
-          .map(item => App.getPlayDetail(item.sourceId, item.id)))
-        if (id !== requestId) return result
-        for (const detail of details) {
-          if (detail.status === 'fulfilled') results.value = [...results.value, detail.value.item]
-          else partialFailure.value = true
+      detailsPerSource.set(source.id, (detailsPerSource.get(source.id) ?? 0) + 1)
+      details.push(App.getWorkSummary(item.sourceId, item.id))
+    }
+    const settled = await Promise.allSettled(details)
+    if (id !== requestId) return
+    for (const result of settled) {
+      if (result.status === 'fulfilled') results.value = [...results.value, result.value]
+      else partialFailure.value = true
+    }
+  }
+
+  // 各来源并发。支持 ID 查询的服务器先精确查找，只有未命中才用片名兜底。
+  await Promise.all(targets.map(async source => {
+    try {
+      const indexed = isIndexedSourceType(source.type) || source.type === 'anirss'
+      if (indexed || current.tmdbId || current.bangumiId) {
+        try {
+          const exact = await App.findAlternateSourceWorks(source.id, current, current.originalTitle ?? '')
+          if (id !== requestId) return
+          if (indexed || exact?.some(item => alternateWorkMatch(current, item))) {
+            await addCandidates(source, exact ?? [])
+            return
+          }
+        } catch (error) {
+          if (indexed) throw error
+          // 旧服务端可能不识别 ID 查询参数，继续使用有上限的片名查询。
         }
       }
-    }
-    return result
-  }
-  for (const source of targets) {
-    if (isIndexedSourceType(source.type)) continue
-    for (const title of titles) searches.push(() => searchRemote(source.id, title))
-  }
-  // 有作品 ID 时直接检查 ANI-RSS 订阅，覆盖片名完全不同且搜不到的情况。
-  if (current.tmdbId || current.bangumiId) {
-    for (const source of otherSources.value.filter(source => source.type === 'anirss')) {
-      searches.push(async () => ({ items: await App.listItems(source.id), failedSources: 0 }))
-    }
-  }
-  await Promise.all(searches.map(async search => {
-    try {
-      const result = await search()
       if (id !== requestId) return
-      results.value = [...results.value, ...(result.items || [])]
-      if (result.failedSources > 0) partialFailure.value = true
+      const results = await Promise.allSettled([...titles].map(title =>
+        App.searchAlternateSourceCandidates(source.id, title).then(items => addCandidates(source, items ?? [])),
+      ))
+      if (id === requestId && results.some(result => result.status === 'rejected')) partialFailure.value = true
     } catch {
       if (id === requestId) partialFailure.value = true
     }

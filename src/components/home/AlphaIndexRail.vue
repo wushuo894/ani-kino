@@ -4,6 +4,7 @@ import { ref } from 'vue'
 const props = defineProps<{
   keys: string[]
   counts: Record<string, number>
+  available?: string[]
   activeKey: string
   toastLetter: string
 }>()
@@ -11,18 +12,29 @@ const props = defineProps<{
 const emit = defineEmits<{
   jump: [letter: string, instant: boolean]
   'scrub-end': []
+  prefetch: [letter: string]
 }>()
 
 const scrubbing = ref(false)
+
+// 原生索引只返回存在的字母，本地索引仍可显示作品数量。
+function hasLetter(letter: string) {
+  return props.available?.includes(letter) ?? Boolean(props.counts[letter])
+}
 
 function pickLetterFromPoint(clientX: number, clientY: number): string {
   const el = document.elementFromPoint(clientX, clientY) as HTMLElement | null
   return el?.dataset?.alphaKey || ''
 }
 
+// 鼠标经过或键盘聚焦时提前取得服务端位置，拖动中由实际跳转接管。
+function prefetchLetter(letter: string) {
+  if (props.available && !scrubbing.value && hasLetter(letter)) emit('prefetch', letter)
+}
+
 function handlePointerDown(e: PointerEvent) {
   const letter = pickLetterFromPoint(e.clientX, e.clientY)
-  if (!letter || !props.counts[letter]) return
+  if (!letter || !hasLetter(letter)) return
   scrubbing.value = true
   ;(e.currentTarget as HTMLElement | null)?.setPointerCapture?.(e.pointerId)
   emit('jump', letter, false)
@@ -31,7 +43,7 @@ function handlePointerDown(e: PointerEvent) {
 function handlePointerMove(e: PointerEvent) {
   if (!scrubbing.value) return
   const letter = pickLetterFromPoint(e.clientX, e.clientY)
-  if (letter && letter !== props.activeKey && props.counts[letter]) {
+  if (letter && letter !== props.activeKey && hasLetter(letter)) {
     emit('jump', letter, true)
   }
 }
@@ -46,7 +58,7 @@ function handlePointerEnd() {
 <template>
   <nav
     class="alpha-index-rail"
-    aria-label="按标题首字母拼音快速定位"
+    aria-label="按标题首字母快速定位"
     @pointerdown.prevent="handlePointerDown"
     @pointermove="handlePointerMove"
     @pointerup="handlePointerEnd"
@@ -59,10 +71,13 @@ function handlePointerEnd() {
       class="alpha-rail-btn"
       :data-alpha-key="ch"
       :class="{
-        empty: !counts[ch],
+        empty: !hasLetter(ch),
       }"
-      :disabled="!counts[ch]"
-      :title="counts[ch] ? `${ch}（${counts[ch]} 部）` : `${ch}（无作品）`"
+      :disabled="!hasLetter(ch)"
+      @pointerenter="event => { if (event.pointerType === 'mouse') prefetchLetter(ch) }"
+      @focus="prefetchLetter(ch)"
+      @click="event => { if (event.detail === 0) emit('jump', ch, false) }"
+      :title="available ? ch : counts[ch] ? `${ch}（${counts[ch]} 部）` : `${ch}（无作品）`"
     >
       {{ ch }}
     </button>

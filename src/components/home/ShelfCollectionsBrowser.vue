@@ -12,6 +12,7 @@ import PosterCard from '../common/PosterCard.vue'
 const props = defineProps<{
   sourceId: string
   shelfId: string
+  sourceType?: string
   keyword?: string
   gridDensityClass?: Record<string, boolean> | string
   showPosterBadges?: boolean
@@ -29,20 +30,27 @@ const activeCollection = ref<FolderEntry | null>(null)
 const collectionItems = ref<MediaItem[]>([])
 const loading = ref(false)
 const loadErr = ref('')
-const itemsCache = new Map<string, MediaItem[]>()
+const collectionStart = ref(0)
+const collectionNext = ref(0)
+const collectionPrevious = ref<number[]>([])
+const collectionTotal = ref(0)
+const directoryStart = ref(0)
+const directoryNext = ref(0)
 let fetchSeq = 0
 
-async function loadCollections(forceRefresh = false) {
+// 请求合集目录的一页，看片页保持独立的分页位置。
+async function loadCollections(start = 0) {
+  directoryStart.value = start
+  directoryNext.value = 0
+  collections.value = []
   const seq = ++fetchSeq
   loading.value = true
   loadErr.value = ''
-  if (forceRefresh) {
-    itemsCache.clear()
-  }
   try {
-    const res = await App.listShelfCollections(props.sourceId, props.shelfId)
+    const res = await App.listShelfCollections(props.sourceId, props.shelfId, start, props.keyword?.trim() || '')
     if (seq !== fetchSeq) return
-    collections.value = res || []
+    collections.value = res.entries ?? []
+    directoryNext.value = res.nextStart ?? 0
   } catch (err: any) {
     if (seq !== fetchSeq) return
     loadErr.value = err?.message || '读取合集列表失败'
@@ -54,43 +62,57 @@ async function loadCollections(forceRefresh = false) {
   }
 }
 
-async function openCollection(col: FolderEntry, forceRefresh = false) {
+// 切换合集或翻页时保留同一个请求序号，迟到的结果不会覆盖当前页面。
+async function openCollection(col: FolderEntry, start = 0) {
+  if (activeCollection.value?.id !== col.id) collectionPrevious.value = []
   activeCollection.value = col
-  if (!forceRefresh && itemsCache.has(col.id)) {
-    collectionItems.value = itemsCache.get(col.id) || []
-    loadErr.value = ''
-    return
-  }
+  collectionStart.value = start
+  collectionNext.value = 0
+  collectionItems.value = []
   const seq = ++fetchSeq
   loading.value = true
   loadErr.value = ''
   try {
-    const res = await App.listCollectionItems(props.sourceId, props.shelfId, col.id)
+    const page = await App.listCollectionPage(props.sourceId, props.shelfId, col.id, start, props.keyword?.trim() || '')
     if (seq !== fetchSeq) return
-    const list = res || []
-    itemsCache.set(col.id, list)
-    collectionItems.value = list
-  } catch (err: any) {
-    if (seq !== fetchSeq) return
-    loadErr.value = err?.message || '读取合集内容失败'
-    collectionItems.value = []
+    collectionItems.value = page.items ?? []
+    collectionTotal.value = page.total
+    collectionNext.value = page.nextStart
+  } catch (error) {
+    if (seq === fetchSeq) loadErr.value = error instanceof Error ? error.message : '读取合集内容失败'
   } finally {
-    if (seq === fetchSeq) {
-      loading.value = false
-    }
+    if (seq === fetchSeq) loading.value = false
   }
 }
 
+// Plex can skip unmatched groups of results. Keep their real offsets for back navigation.
+function advanceCollection() {
+  const selected = activeCollection.value
+  if (!selected || !collectionNext.value) return
+  const next = collectionNext.value
+  collectionPrevious.value.push(collectionStart.value)
+  void openCollection(selected, next)
+}
+
+function rewindCollection() {
+  const selected = activeCollection.value
+  const previous = collectionPrevious.value.pop()
+  if (selected && previous !== undefined) void openCollection(selected, previous)
+}
+
 function backToCollections() {
+  fetchSeq++
+  loading.value = false
   activeCollection.value = null
   loadErr.value = ''
+  if (!collections.value.length) void loadCollections(directoryStart.value)
 }
 
 function handleRefresh() {
   if (activeCollection.value) {
-    void openCollection(activeCollection.value, true)
+    void openCollection(activeCollection.value, collectionStart.value)
   } else {
-    void loadCollections(true)
+    void loadCollections(directoryStart.value)
   }
 }
 
@@ -99,11 +121,19 @@ watch(
   () => {
     activeCollection.value = null
     collectionItems.value = []
-    itemsCache.clear()
-    void loadCollections(false)
+    void loadCollections()
   },
   { immediate: true },
 )
+
+watch(() => props.keyword, () => {
+  if (activeCollection.value) {
+    collectionPrevious.value = []
+    void openCollection(activeCollection.value)
+  } else if (props.sourceType !== 'plex') {
+    void loadCollections()
+  }
+})
 
 const filteredCollections = computed(() => {
   const kw = (props.keyword || '').trim().toLowerCase()
@@ -143,8 +173,9 @@ const filteredItems = computed(() => {
       </div>
 
       <div class="cb-right">
+        <span v-if="sourceType === 'plex' && !activeCollection && keyword?.trim()" class="cb-count">筛选当前页</span>
         <span class="cb-count">
-          <template v-if="activeCollection">{{ filteredItems.length }} 部作品</template>
+          <template v-if="activeCollection">{{ collectionTotal || filteredItems.length }} 部作品</template>
           <template v-else>{{ filteredCollections.length }} 个合集</template>
         </span>
         <button
@@ -189,12 +220,18 @@ const filteredItems = computed(() => {
           </div>
         </button>
       </div>
+      <div v-if="directoryStart || directoryNext" class="cb-pages">
+        <button type="button" class="cb-back-btn" :disabled="!directoryStart || loading"
+          @click="loadCollections(Math.max(0, directoryStart - 50))">上一页</button>
+        <button type="button" class="cb-back-btn" :disabled="!directoryNext || loading"
+          @click="loadCollections(directoryNext)">下一页</button>
+      </div>
     </template>
 
     <!-- 单个合集内部作品网格 -->
     <template v-else>
       <div v-if="filteredItems.length === 0" class="cb-state">
-        该合集下暂无作品
+        {{ keyword?.trim() && collectionNext ? '这批没有匹配作品，可继续搜索' : '该合集下暂无作品' }}
       </div>
       <div v-else class="poster-grid" :class="gridDensityClass">
         <PosterCard
@@ -209,11 +246,24 @@ const filteredItems = computed(() => {
           @contextmenu="(e, it) => emit('item-contextmenu', e, it)"
         />
       </div>
+      <div v-if="collectionPrevious.length || collectionNext" class="cb-pages">
+        <button type="button" class="cb-back-btn" :disabled="!collectionPrevious.length || loading"
+          @click="rewindCollection">上一页</button>
+        <button type="button" class="cb-back-btn" :disabled="!collectionNext || loading"
+          @click="advanceCollection">{{ keyword?.trim() ? '继续搜索' : '下一页' }}</button>
+      </div>
     </template>
   </section>
 </template>
 
 <style scoped>
+.cb-pages {
+  display: flex;
+  justify-content: center;
+  gap: 12px;
+  margin-top: 20px;
+}
+
 .col-browser {
   padding: 80px 36px 56px;
   display: flex;
