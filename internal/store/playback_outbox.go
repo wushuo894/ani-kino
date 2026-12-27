@@ -116,6 +116,12 @@ func (s *Store) DeletePlaybackCheckpoint(ctx context.Context, sourceID, episodeK
 	return err
 }
 
+// DeletePlaybackCheckpointsByItem 清除指定作品在本地队列中的所有待上报与离线续播断点。
+func (s *Store) DeletePlaybackCheckpointsByItem(ctx context.Context, sourceID, itemID string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM playback_outbox WHERE source_id = ? AND item_id = ?`, sourceID, itemID)
+	return err
+}
+
 // ListPendingPlayback 返回尚未确认的播放记录，供后台重传和本机列表读取。
 func (s *Store) ListPendingPlayback(ctx context.Context, sourceID string) ([]PendingPlayback, error) {
 	return s.listPlaybackCheckpoints(ctx, sourceID, true)

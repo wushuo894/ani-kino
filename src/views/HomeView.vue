@@ -60,7 +60,7 @@ import {
 } from '../mygo'
 import type { UIPreferences } from '../App.vue'
 import { useCopy } from '../composables/useCopy'
-import { confirmAction } from '../composables/useConfirmDialog'
+import { confirmAction, confirmWithCheckbox } from '../composables/useConfirmDialog'
 import { getTitleInitial, getTitleSortKey, matchMediaItem } from '../utils/search'
 
 const props = defineProps<{
@@ -752,19 +752,32 @@ async function handleShelfMenuSelect(key: string) {
   }
 }
 
-// 继续观看卡片定位到具体单集，普通作品卡片清除整部作品。
+// 继续观看中的剧集卡片支持勾选「删除整部剧集」或仅清当前集；其余卡片直接清除整部作品。
 async function handleDeleteCoverHistory(it: MediaItem, episodeId?: string) {
-  const target = episodeId && it.mediaType === 'series' ? episodeId : ''
-  const ok = await confirmAction({
-    title: `删除「${it.title}」${target ? '此集的' : '的'}播放记录？`,
-    content: `将清除${target ? '此集' : '整部作品'}的播放记录、续播进度和已看状态。`,
-    tone: 'warning',
-    confirmText: '删除',
-  })
-  if (!ok) return
+  let targetEpisodeId = ''
+  if (episodeId && it.mediaType === 'series') {
+    const { confirmed, checked } = await confirmWithCheckbox({
+      title: `删除「${it.title}」的播放记录？`,
+      content: '仅清除当前集时，若前面仍有已看分集，剧集可能会继续显示在「继续观看」中。',
+      tone: 'warning',
+      confirmText: '删除',
+      checkboxLabel: '删除整部剧集的所有播放记录（从继续观看彻底移除）',
+      checkboxDefaultChecked: false,
+    })
+    if (!confirmed) return
+    targetEpisodeId = checked ? '' : episodeId
+  } else {
+    const ok = await confirmAction({
+      title: `删除「${it.title}」的播放记录？`,
+      content: '将清除整部作品的播放记录、续播进度和已看状态，并从继续观看列表移除。',
+      tone: 'warning',
+      confirmText: '删除',
+    })
+    if (!ok) return
+  }
   try {
-    await App.deleteMediaWatchHistory(it.sourceId, it.id, target)
-    message.success('已删除播放记录')
+    await App.deleteMediaWatchHistory(it.sourceId, it.id, targetEpisodeId)
+    message.success(targetEpisodeId ? '已清除当前集播放记录' : '已删除整部作品播放记录')
   } catch (err: any) {
     message.error(err?.message || '删除播放记录失败')
   } finally {

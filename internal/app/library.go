@@ -1326,6 +1326,8 @@ func (a *App) DeleteMediaWatchHistory(sourceID, itemID, episodeID string) error 
 	defer a.invalidatePlayDetailCache(sourceID, itemID)
 
 	if hp, ok := a.registry.AsHistory(src.Type); ok {
+		a.playbackSendMu.Lock()
+		defer a.playbackSendMu.Unlock()
 		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 		defer cancel()
 		targets := []string{episodeID}
@@ -1367,6 +1369,10 @@ func (a *App) DeleteMediaWatchHistory(sourceID, itemID, episodeID string) error 
 			if err := hp.ClearWatchHistory(ctx, *src, id); err != nil {
 				return fmt.Errorf("未能清除全部选定记录：%w", err)
 			}
+			_ = a.store.DeletePlaybackCheckpoint(context.Background(), src.ID, playbackEpisodeKey(src.Type, id))
+		}
+		if episodeID == "" {
+			_ = a.store.DeletePlaybackCheckpointsByItem(context.Background(), src.ID, itemID)
 		}
 	}
 	if err := a.store.SetPlayed(sourceID, itemID, episodeID, false); err != nil {
