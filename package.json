@@ -16,16 +16,16 @@
     "@vueuse/core": "15.1.0",
     "markdown-it": "^15.2.1",
     "mygo-runtime": "0.11.1",
-    "naive-ui": "^2.41.0",
+    "naive-ui": "^2.45.3",
     "pinyin-pro": "^3.29.5",
     "sortablejs": "^1.15.7",
-    "vue": "^3.5.46"
+    "vue": "^3.5.48"
   },
   "devDependencies": {
     "@types/sortablejs": "^1.15.9",
-    "@vitejs/plugin-vue": "^6.0.11",
+    "@vitejs/plugin-vue": "^6.1.2",
     "typescript": "~6.0.3",
     "vite": "8.4.6",
-    "vue-tsc": "^3.3.14"
+    "vue-tsc": "^3.4.5"
   }
 }
