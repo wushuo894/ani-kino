@@ -1,0 +1,654 @@
+package plugin
+
+import (
+	"archive/zip"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"mime"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/wushuo894/ani-kino/internal/model"
+	"github.com/wushuo894/ani-kino/internal/netproxy"
+	"github.com/wushuo894/ani-kino/internal/source"
+)
+
+const (
+	// PackageExt 是 AniKino 官方插件/扩展包后缀名（标准 ZIP 容器）。
+	PackageExt = ".akpkg"
+	// DefaultStoreURL 是官方插件源索引默认地址。
+	DefaultStoreURL = "https://ani-kino-plugins-sources.wushuo.top/plugins.json"
+
+	maxPackageBytes    = 50 << 20 // 单个 .akpkg 包上限 50 MiB
+	maxExtractFileSize = 20 << 20 // 包内单文件上限 20 MiB
+)
+
+type pluginStateRecord struct {
+	Enabled     bool   `json:"enabled"`
+	InstalledAt int64  `json:"installedAt"`
+	UpdatedAt   int64  `json:"updatedAt"`
+	SourceRepo  string `json:"sourceRepo,omitempty"`
+}
+
+type pluginStateFile struct {
+	Plugins map[string]pluginStateRecord `json:"plugins"`
+}
+
+type loadedPlugin struct {
+	info    model.InstalledPlugin
+	dir     string
+	runtime *Runtime
+	adapter *SourceAdapter
+}
+
+// Manager 负责本地 .akpkg 插件的发现、生命周期管理、热重载、安全安装以及远端插件商店同步。
+type Manager struct {
+	dir        string
+	statePath  string
+	appVersion string
+	registry   *source.Registry
+	imageProxy ImageProxyFunc
+
+	mu      sync.RWMutex
+	plugins map[string]*loadedPlugin
+	state   map[string]pluginStateRecord
+}
+
+// NewManager 创建插件管理器并确保插件目录就绪。
+func NewManager(pluginsDir, appVersion string, registry *source.Registry, imageProxy ImageProxyFunc) *Manager {
+	_ = os.MkdirAll(pluginsDir, 0o700)
+	m := &Manager{
+		dir:        pluginsDir,
+		statePath:  filepath.Join(pluginsDir, "state.json"),
+		appVersion: strings.TrimSpace(appVersion),
+		registry:   registry,
+		imageProxy: imageProxy,
+		plugins:    make(map[string]*loadedPlugin),
+		state:      make(map[string]pluginStateRecord),
+	}
+	m.loadState()
+	return m
+}
+
+// LoadAll 扫描插件目录并加载所有已安装插件（启用的媒体源插件会自动注册到 Registry）。
+func (m *Manager) LoadAll() {
+	entries, err := os.ReadDir(m.dir)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() || strings.HasPrefix(entry.Name(), ".") || strings.HasPrefix(entry.Name(), "_tmp_") {
+			continue
+		}
+		pluginDir := filepath.Join(m.dir, entry.Name())
+		manifestPath := filepath.Join(pluginDir, "plugin.json")
+		if _, statErr := os.Stat(manifestPath); statErr != nil {
+			continue
+		}
+		if err := m.loadOne(pluginDir, ""); err != nil {
+			log.Printf("[AniKino][Plugin] 加载插件目录 %s 失败：%v", entry.Name(), err)
+		}
+	}
+}
+
+func (m *Manager) loadOne(pluginDir, sourceRepo string) error {
+	manifest, err := readManifestFile(filepath.Join(pluginDir, "plugin.json"))
+	if err != nil {
+		return err
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	// 若之前加载过同 ID 插件，先注销其旧适配器
+	if old, ok := m.plugins[manifest.ID]; ok && old.adapter != nil && m.registry != nil {
+		m.registry.Unregister(old.adapter.sourceType)
+	}
+
+	now := time.Now().UnixMilli()
+	rec, exists := m.state[manifest.ID]
+	if !exists {
+		rec = pluginStateRecord{
+			Enabled:     true,
+			InstalledAt: now,
+			UpdatedAt:   now,
+			SourceRepo:  sourceRepo,
+		}
+	} else if sourceRepo != "" {
+		rec.SourceRepo = sourceRepo
+	}
+	m.state[manifest.ID] = rec
+	m.saveStateLocked()
+
+	lp := &loadedPlugin{
+		dir: pluginDir,
+		info: model.InstalledPlugin{
+			Manifest:    manifest,
+			Enabled:     rec.Enabled,
+			IconDataURL: readIconDataURL(pluginDir, manifest.Icon),
+			InstalledAt: rec.InstalledAt,
+			UpdatedAt:   rec.UpdatedAt,
+			SourceRepo:  rec.SourceRepo,
+		},
+	}
+
+	if !IsCompatible(m.appVersion, manifest.MinVersion) {
+		lp.info.Error = fmt.Sprintf("需要 AniKino %s 或更高版本（当前 %s）", manifest.MinVersion, m.appVersion)
+		m.plugins[manifest.ID] = lp
+		return nil
+	}
+
+	if rec.Enabled {
+		m.activateLocked(lp)
+	}
+	m.plugins[manifest.ID] = lp
+	return nil
+}
+
+func (m *Manager) activateLocked(lp *loadedPlugin) {
+	lp.info.Loaded = false
+	lp.info.Error = ""
+	lp.runtime = nil
+	lp.adapter = nil
+
+	if !strings.EqualFold(lp.info.Manifest.Type, "source") {
+		// 非 source 类插件预留：标记加载完成
+		lp.info.Loaded = true
+		return
+	}
+
+	rt, err := NewRuntime(lp.info.Manifest, lp.dir, m.imageProxy)
+	if err != nil {
+		lp.info.Error = err.Error()
+		return
+	}
+	adapter := NewSourceAdapter(lp.info.Manifest, rt)
+	lp.runtime = rt
+	lp.adapter = adapter
+	lp.info.Loaded = true
+	if m.registry != nil {
+		m.registry.Register(adapter)
+	}
+}
+
+// ListInstalled 返回所有已安装插件列表（按名称排序）。
+func (m *Manager) ListInstalled() []model.InstalledPlugin {
+	m.mu.RLock()
+	out := make([]model.InstalledPlugin, 0, len(m.plugins))
+	for _, lp := range m.plugins {
+		out = append(out, lp.info)
+	}
+	m.mu.RUnlock()
+	sort.Slice(out, func(i, j int) bool {
+		return strings.ToLower(out[i].Manifest.Name) < strings.ToLower(out[j].Manifest.Name)
+	})
+	return out
+}
+
+// ListEnabledSourceMetas 返回所有已启用且成功加载的媒体源插件元信息，供前端动态渲染「添加播放源」表单。
+func (m *Manager) ListEnabledSourceMetas() []model.PluginSourceMeta {
+	m.mu.RLock()
+	out := make([]model.PluginSourceMeta, 0)
+	for _, lp := range m.plugins {
+		if !lp.info.Enabled || !lp.info.Loaded || lp.adapter == nil {
+			continue
+		}
+		mf := lp.info.Manifest
+		out = append(out, model.PluginSourceMeta{
+			PluginID:     mf.ID,
+			SourceType:   lp.adapter.sourceType,
+			Name:         mf.Name,
+			Description:  mf.Description,
+			Version:      mf.Version,
+			IconDataURL:  lp.info.IconDataURL,
+			Capabilities: mf.Capabilities,
+			Fields:       mf.Params.Fields,
+		})
+	}
+	m.mu.RUnlock()
+	sort.Slice(out, func(i, j int) bool {
+		return strings.ToLower(out[i].Name) < strings.ToLower(out[j].Name)
+	})
+	return out
+}
+
+// SupportsDownload 判断指定播放源类型是否来自已启用且声明 download 能力的插件。
+func (m *Manager) SupportsDownload(sourceType string) bool {
+	key := strings.ToLower(strings.TrimSpace(sourceType))
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, lp := range m.plugins {
+		if lp.adapter != nil && lp.adapter.sourceType == key && lp.info.Enabled && lp.info.Loaded {
+			return lp.adapter.HasCapability("download")
+		}
+	}
+	return false
+}
+
+// SetEnabled 启用或禁用指定插件，并立即同步注册/注销对应媒体源适配器。
+func (m *Manager) SetEnabled(pluginID string, enabled bool) (model.InstalledPlugin, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	lp, ok := m.plugins[pluginID]
+	if !ok {
+		return model.InstalledPlugin{}, fmt.Errorf("未找到插件：%s", pluginID)
+	}
+	rec := m.state[pluginID]
+	rec.Enabled = enabled
+	rec.UpdatedAt = time.Now().UnixMilli()
+	m.state[pluginID] = rec
+	m.saveStateLocked()
+
+	lp.info.Enabled = enabled
+	lp.info.UpdatedAt = rec.UpdatedAt
+
+	if enabled {
+		if !IsCompatible(m.appVersion, lp.info.Manifest.MinVersion) {
+			lp.info.Loaded = false
+			lp.info.Error = fmt.Sprintf("需要 AniKino %s 或更高版本", lp.info.Manifest.MinVersion)
+			return lp.info, errors.New(lp.info.Error)
+		}
+		m.activateLocked(lp)
+	} else {
+		if lp.adapter != nil && m.registry != nil {
+			m.registry.Unregister(lp.adapter.sourceType)
+		}
+		lp.adapter = nil
+		lp.runtime = nil
+		lp.info.Loaded = false
+		lp.info.Error = ""
+	}
+	return lp.info, nil
+}
+
+// Reload 热重载指定插件（重新读取磁盘上的 plugin.json 与入口脚本）。
+func (m *Manager) Reload(pluginID string) (model.InstalledPlugin, error) {
+	m.mu.RLock()
+	lp, ok := m.plugins[pluginID]
+	if !ok {
+		m.mu.RUnlock()
+		return model.InstalledPlugin{}, fmt.Errorf("未找到插件：%s", pluginID)
+	}
+	dir := lp.dir
+	repo := lp.info.SourceRepo
+	m.mu.RUnlock()
+
+	if err := m.loadOne(dir, repo); err != nil {
+		return model.InstalledPlugin{}, err
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.plugins[pluginID].info, nil
+}
+
+// Uninstall 卸载插件：注销适配器、移除插件目录并清理状态记录。
+func (m *Manager) Uninstall(pluginID string) error {
+	m.mu.Lock()
+	lp, ok := m.plugins[pluginID]
+	if !ok {
+		m.mu.Unlock()
+		return fmt.Errorf("未找到插件：%s", pluginID)
+	}
+	if lp.adapter != nil && m.registry != nil {
+		m.registry.Unregister(lp.adapter.sourceType)
+	}
+	dir := lp.dir
+	delete(m.plugins, pluginID)
+	delete(m.state, pluginID)
+	m.saveStateLocked()
+	m.mu.Unlock()
+
+	return os.RemoveAll(dir)
+}
+
+// InstallPackageFile 从本地 .akpkg（或 .zip）文件安全解压并安装/更新插件。
+func (m *Manager) InstallPackageFile(pkgPath, sourceRepo string) (model.InstalledPlugin, error) {
+	zr, err := zip.OpenReader(pkgPath)
+	if err != nil {
+		return model.InstalledPlugin{}, fmt.Errorf("无法打开插件包：%w", err)
+	}
+	defer zr.Close()
+
+	// 先读取并校验根目录 plugin.json
+	var manifestBytes []byte
+	for _, f := range zr.File {
+		name := filepath.ToSlash(strings.TrimPrefix(filepath.Clean(f.Name), "./"))
+		if name == "plugin.json" {
+			rc, oErr := f.Open()
+			if oErr != nil {
+				return model.InstalledPlugin{}, oErr
+			}
+			manifestBytes, err = io.ReadAll(io.LimitReader(rc, 1<<20))
+			_ = rc.Close()
+			if err != nil {
+				return model.InstalledPlugin{}, err
+			}
+			break
+		}
+	}
+	if len(manifestBytes) == 0 {
+		return model.InstalledPlugin{}, errors.New("插件包根目录缺少 plugin.json")
+	}
+
+	manifest, err := parseManifestBytes(manifestBytes)
+	if err != nil {
+		return model.InstalledPlugin{}, err
+	}
+	if !IsCompatible(m.appVersion, manifest.MinVersion) {
+		return model.InstalledPlugin{}, fmt.Errorf("插件 %s 需要 AniKino %s 或更高版本（当前 %s）", manifest.Name, manifest.MinVersion, m.appVersion)
+	}
+
+	// 解压到临时目录，确保原子替换，并保留原有 .kv.json 缓存
+	tmpDir := filepath.Join(m.dir, fmt.Sprintf("_tmp_%s_%d", manifest.ID, time.Now().UnixNano()))
+	if err := os.MkdirAll(tmpDir, 0o700); err != nil {
+		return model.InstalledPlugin{}, err
+	}
+	cleanupTmp := true
+	defer func() {
+		if cleanupTmp {
+			_ = os.RemoveAll(tmpDir)
+		}
+	}()
+
+	for _, f := range zr.File {
+		relName := filepath.Clean(f.Name)
+		if relName == "." || strings.HasPrefix(relName, "..") || filepath.IsAbs(relName) {
+			return model.InstalledPlugin{}, fmt.Errorf("插件包包含非法路径：%s", f.Name)
+		}
+		targetPath := filepath.Join(tmpDir, relName)
+		relCheck, rErr := filepath.Rel(tmpDir, targetPath)
+		if rErr != nil || strings.HasPrefix(relCheck, "..") {
+			return model.InstalledPlugin{}, fmt.Errorf("插件包路径越界：%s", f.Name)
+		}
+		if f.FileInfo().IsDir() {
+			if err := os.MkdirAll(targetPath, 0o700); err != nil {
+				return model.InstalledPlugin{}, err
+			}
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(targetPath), 0o700); err != nil {
+			return model.InstalledPlugin{}, err
+		}
+		rc, oErr := f.Open()
+		if oErr != nil {
+			return model.InstalledPlugin{}, oErr
+		}
+		outFile, cErr := os.OpenFile(targetPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+		if cErr != nil {
+			_ = rc.Close()
+			return model.InstalledPlugin{}, cErr
+		}
+		_, copyErr := io.Copy(outFile, io.LimitReader(rc, maxExtractFileSize))
+		_ = outFile.Close()
+		_ = rc.Close()
+		if copyErr != nil {
+			return model.InstalledPlugin{}, copyErr
+		}
+	}
+
+	finalDir := filepath.Join(m.dir, manifest.ID)
+	// 若是升级覆盖，保留旧插件的 .kv.json
+	if oldKV, kvErr := os.ReadFile(filepath.Join(finalDir, ".kv.json")); kvErr == nil {
+		_ = os.WriteFile(filepath.Join(tmpDir, ".kv.json"), oldKV, 0o600)
+	}
+
+	// 先注销旧版本适配器，再替换目录
+	m.mu.Lock()
+	if old, ok := m.plugins[manifest.ID]; ok && old.adapter != nil && m.registry != nil {
+		m.registry.Unregister(old.adapter.sourceType)
+	}
+	m.mu.Unlock()
+
+	_ = os.RemoveAll(finalDir)
+	if err := os.Rename(tmpDir, finalDir); err != nil {
+		return model.InstalledPlugin{}, fmt.Errorf("替换插件目录失败：%w", err)
+	}
+	cleanupTmp = false
+
+	// 更新安装时间戳
+	now := time.Now().UnixMilli()
+	m.mu.Lock()
+	rec, exists := m.state[manifest.ID]
+	if !exists {
+		rec = pluginStateRecord{
+			Enabled:     true,
+			InstalledAt: now,
+			UpdatedAt:   now,
+			SourceRepo:  sourceRepo,
+		}
+	} else {
+		rec.UpdatedAt = now
+		if sourceRepo != "" {
+			rec.SourceRepo = sourceRepo
+		}
+	}
+	m.state[manifest.ID] = rec
+	m.saveStateLocked()
+	m.mu.Unlock()
+
+	if err := m.loadOne(finalDir, sourceRepo); err != nil {
+		return model.InstalledPlugin{}, err
+	}
+
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	lp := m.plugins[manifest.ID]
+	if lp == nil {
+		return model.InstalledPlugin{}, errors.New("插件安装后加载失败")
+	}
+	return lp.info, nil
+}
+
+// FetchStoreCatalog 从指定插件源 URL 拉取 plugins.json，并合并本地已安装状态与版本更新标记。
+func (m *Manager) FetchStoreCatalog(ctx context.Context, sourceURL string) (model.PluginStoreCatalog, error) {
+	targetURL := strings.TrimSpace(sourceURL)
+	if targetURL == "" {
+		targetURL = DefaultStoreURL
+	}
+	client := netproxy.SharedHTTPClient("", false, 20*time.Second)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
+	if err != nil {
+		return model.PluginStoreCatalog{}, err
+	}
+	req.Header.Set("User-Agent", model.UserAgent())
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return model.PluginStoreCatalog{}, fmt.Errorf("拉取插件源失败：%w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		return model.PluginStoreCatalog{}, fmt.Errorf("插件源返回异常状态码：HTTP %d", resp.StatusCode)
+	}
+
+	var raw struct {
+		Tags    []string                 `json:"tags"`
+		Plugins []model.PluginStoreEntry `json:"plugins"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&raw); err != nil {
+		return model.PluginStoreCatalog{}, fmt.Errorf("解析插件源索引失败：%w", err)
+	}
+
+	m.mu.RLock()
+	installedMap := make(map[string]string, len(m.plugins))
+	for id, lp := range m.plugins {
+		installedMap[id] = lp.info.Manifest.Version
+	}
+	m.mu.RUnlock()
+
+	for i := range raw.Plugins {
+		p := &raw.Plugins[i]
+		p.Compatible = IsCompatible(m.appVersion, p.MinVersion)
+		if instVer, ok := installedMap[p.ID]; ok {
+			p.Installed = true
+			p.InstalledVersion = instVer
+			p.HasUpdate = CompareVersion(p.Version, instVer) > 0
+		}
+	}
+
+	return model.PluginStoreCatalog{
+		SourceURL:  targetURL,
+		AppVersion: m.appVersion,
+		Tags:       raw.Tags,
+		Plugins:    raw.Plugins,
+	}, nil
+}
+
+// InstallFromStore 从插件源查找指定插件并从 GitHub Release 下载 .akpkg 安装或升级。
+func (m *Manager) InstallFromStore(ctx context.Context, sourceURL, pluginID, downloadProxy string) (model.InstalledPlugin, error) {
+	catalog, err := m.FetchStoreCatalog(ctx, sourceURL)
+	if err != nil {
+		return model.InstalledPlugin{}, err
+	}
+	var entry *model.PluginStoreEntry
+	for i := range catalog.Plugins {
+		if catalog.Plugins[i].ID == pluginID {
+			entry = &catalog.Plugins[i]
+			break
+		}
+	}
+	if entry == nil {
+		return model.InstalledPlugin{}, fmt.Errorf("插件商店中未找到插件：%s", pluginID)
+	}
+	if !entry.Compatible {
+		return model.InstalledPlugin{}, fmt.Errorf("该插件需要 AniKino %s 或更高版本（当前 %s）", entry.MinVersion, m.appVersion)
+	}
+
+	dlURL := fmt.Sprintf("https://github.com/%s/%s/releases/latest/download/%s",
+		strings.TrimSpace(entry.Owner),
+		strings.TrimSpace(entry.Repo),
+		strings.TrimSpace(entry.Filename),
+	)
+	if pfx := strings.TrimSpace(downloadProxy); pfx != "" && (strings.HasPrefix(pfx, "http://") || strings.HasPrefix(pfx, "https://")) {
+		dlURL = strings.TrimRight(pfx, "/") + "/" + dlURL
+	}
+
+	client := netproxy.SharedHTTPClient("", false, 90*time.Second)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, dlURL, nil)
+	if err != nil {
+		return model.InstalledPlugin{}, err
+	}
+	req.Header.Set("User-Agent", model.UserAgent())
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return model.InstalledPlugin{}, fmt.Errorf("下载插件包失败：%w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		return model.InstalledPlugin{}, fmt.Errorf("下载插件包失败：HTTP %d（%s）", resp.StatusCode, dlURL)
+	}
+
+	tmpFile, err := os.CreateTemp(m.dir, "_dl_*.akpkg")
+	if err != nil {
+		return model.InstalledPlugin{}, err
+	}
+	tmpPath := tmpFile.Name()
+	defer os.Remove(tmpPath)
+
+	if _, err := io.Copy(tmpFile, io.LimitReader(resp.Body, maxPackageBytes)); err != nil {
+		_ = tmpFile.Close()
+		return model.InstalledPlugin{}, fmt.Errorf("保存插件包失败：%w", err)
+	}
+	if err := tmpFile.Close(); err != nil {
+		return model.InstalledPlugin{}, err
+	}
+
+	repoKey := fmt.Sprintf("%s/%s", entry.Owner, entry.Repo)
+	return m.InstallPackageFile(tmpPath, repoKey)
+}
+
+func (m *Manager) loadState() {
+	raw, err := os.ReadFile(m.statePath)
+	if err != nil {
+		return
+	}
+	var sf pluginStateFile
+	if json.Unmarshal(raw, &sf) == nil && sf.Plugins != nil {
+		m.state = sf.Plugins
+	}
+}
+
+func (m *Manager) saveStateLocked() {
+	b, err := json.MarshalIndent(pluginStateFile{Plugins: m.state}, "", "  ")
+	if err != nil {
+		return
+	}
+	_ = os.WriteFile(m.statePath, b, 0o600)
+}
+
+func readManifestFile(path string) (model.PluginManifest, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return model.PluginManifest{}, err
+	}
+	return parseManifestBytes(raw)
+}
+
+func parseManifestBytes(raw []byte) (model.PluginManifest, error) {
+	var mf model.PluginManifest
+	if err := json.Unmarshal(raw, &mf); err != nil {
+		return model.PluginManifest{}, fmt.Errorf("解析 plugin.json 失败：%w", err)
+	}
+	mf.ID = strings.TrimSpace(mf.ID)
+	mf.Name = strings.TrimSpace(mf.Name)
+	mf.Version = strings.TrimSpace(mf.Version)
+	mf.Type = strings.ToLower(strings.TrimSpace(mf.Type))
+	if mf.ID == "" || strings.ContainsAny(mf.ID, `/\ `) || strings.Contains(mf.ID, "..") {
+		return model.PluginManifest{}, fmt.Errorf("非法的插件 ID：%q", mf.ID)
+	}
+	if mf.Name == "" {
+		return model.PluginManifest{}, errors.New("plugin.json 缺少 name 字段")
+	}
+	if mf.Version == "" {
+		return model.PluginManifest{}, errors.New("plugin.json 缺少 version 字段")
+	}
+	if mf.Type == "" {
+		return model.PluginManifest{}, errors.New("plugin.json 缺少 type 字段")
+	}
+	return mf, nil
+}
+
+func readIconDataURL(pluginDir, iconRel string) string {
+	iconRel = strings.TrimSpace(iconRel)
+	if iconRel == "" {
+		for _, candidate := range []string{"icon.svg", "icon.png"} {
+			if _, err := os.Stat(filepath.Join(pluginDir, candidate)); err == nil {
+				iconRel = candidate
+				break
+			}
+		}
+	}
+	if iconRel == "" {
+		return ""
+	}
+	full := filepath.Join(pluginDir, filepath.Clean(iconRel))
+	rel, err := filepath.Rel(pluginDir, full)
+	if err != nil || strings.HasPrefix(rel, "..") {
+		return ""
+	}
+	raw, err := os.ReadFile(full)
+	if err != nil || len(raw) == 0 || len(raw) > 256<<10 {
+		return ""
+	}
+	mt := mime.TypeByExtension(strings.ToLower(filepath.Ext(full)))
+	if mt == "" {
+		if strings.HasSuffix(strings.ToLower(full), ".svg") {
+			mt = "image/svg+xml"
+		} else {
+			mt = "image/png"
+		}
+	}
+	return fmt.Sprintf("data:%s;base64,%s", mt, base64.StdEncoding.EncodeToString(raw))
+}

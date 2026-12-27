@@ -12,7 +12,7 @@ import {
   PersonOutline,
   WifiOutline,
 } from '@vicons/ionicons5'
-import { App, type MediaSource } from '../../mygo'
+import { App, type MediaSource, type PluginParamField, type PluginSourceMeta } from '../../mygo'
 import RemoteDirBrowserModal from './RemoteDirBrowserModal.vue'
 import SourceTypeIcon from '../common/SourceTypeIcon.vue'
 
@@ -45,6 +45,7 @@ const sourceTypeCards: {
   desc: string
   group: SourceTypeGroup
   disabled?: boolean
+  iconDataUrl?: string
 }[] = [
   { value: 'emby', label: 'Emby', badge: 'EM', color: '#52b54b', desc: '媒体服务器', group: 'server' },
   { value: 'jellyfin', label: 'Jellyfin', badge: 'JF', color: '#aa5cc3', desc: '开源媒体库', group: 'server' },
@@ -111,7 +112,74 @@ let plexPinTimer: ReturnType<typeof setInterval> | null = null
 const activeTypeGroup = ref<SourceTypeGroup>('server')
 const showRemoteBrowser = ref(false)
 
-const visibleTypeCards = computed(() => sourceTypeCards.filter((t) => t.group === activeTypeGroup.value))
+const pluginSources = ref<PluginSourceMeta[]>([])
+
+const allTypeCards = computed(() => {
+  const dynamicCards = pluginSources.value.map((p) => ({
+    value: p.sourceType,
+    label: p.name,
+    badge: p.name.slice(0, 2).toUpperCase(),
+    color: '#6366f1',
+    desc: `插件 v${p.version}`,
+    group: 'server' as SourceTypeGroup,
+    iconDataUrl: p.iconDataUrl || '',
+    isPlugin: true,
+    disabled: false,
+  }))
+  return [...sourceTypeCards, ...dynamicCards]
+})
+
+const visibleTypeCards = computed(() => allTypeCards.value.filter((t) => t.group === activeTypeGroup.value))
+
+const activePluginMeta = computed<PluginSourceMeta | null>(
+  () => pluginSources.value.find((p) => p.sourceType === form.value.type) ?? null,
+)
+
+const activePluginExtraFields = computed<PluginParamField[]>(() => {
+  if (!activePluginMeta.value?.fields) return []
+  return activePluginMeta.value.fields.filter((f) => f.key !== 'url')
+})
+
+const activePluginUrlPlaceholder = computed(() => {
+  const urlField = activePluginMeta.value?.fields?.find((f) => f.key === 'url')
+  return urlField?.placeholder || 'http://192.168.1.10:5666'
+})
+
+function getPluginFieldValue(key: string): string {
+  if (key === 'username') return form.value.username || ''
+  if (key === 'password') return form.value.password || ''
+  if (key === 'apiKey') return form.value.apiKey || ''
+  if (key === 'token') return form.value.token || ''
+  return form.value.extra?.[key] ?? ''
+}
+
+function setPluginFieldValue(key: string, val: string) {
+  if (key === 'username') {
+    form.value.username = val
+    return
+  }
+  if (key === 'password') {
+    form.value.password = val
+    return
+  }
+  if (key === 'apiKey') {
+    form.value.apiKey = val
+    return
+  }
+  if (key === 'token') {
+    form.value.token = val
+    return
+  }
+  form.value.extra = { ...(form.value.extra || {}), [key]: val }
+}
+
+async function refreshPluginSources() {
+  try {
+    pluginSources.value = (await App.listPluginSources()) || []
+  } catch {
+    pluginSources.value = []
+  }
+}
 
 const sourceScrapeLangOptions = computed(() => [
   { label: `跟随全局（${TMDB_LANG_LABELS[globalTMDBLanguage.value] || globalTMDBLanguage.value}）`, value: '' },
@@ -130,7 +198,7 @@ function isIndexedSourceType(t: string): boolean {
 }
 
 function getTypeMeta(type: string) {
-  return sourceTypeCards.find((t) => t.value === type) ?? sourceTypeCards[sourceTypeCards.length - 1]
+  return allTypeCards.value.find((t) => t.value === type) ?? sourceTypeCards[sourceTypeCards.length - 1]
 }
 
 function supportsHTTPAdvancedOptions(type: string): boolean {
@@ -140,7 +208,8 @@ function supportsHTTPAdvancedOptions(type: string): boolean {
     type === 'plex' ||
     type === 'anirss' ||
     type === 'webdav' ||
-    type === 'openlist'
+    type === 'openlist' ||
+    pluginSources.value.some((p) => p.sourceType === type)
   )
 }
 
@@ -167,6 +236,7 @@ function emptyForm(): MediaSource {
     scrapeWriteNfo: false,
     scrapeDownloadImages: false,
     scrapeMaxBackdrops: 0,
+    extra: {},
     sortOrder: props.defaultSortOrder,
     online: true,
     scanning: false,
@@ -244,6 +314,7 @@ watch(
         scrapeWriteNfo: Boolean(src.scrapeWriteNfo),
         scrapeDownloadImages: Boolean(src.scrapeDownloadImages),
         scrapeMaxBackdrops: src.scrapeMaxBackdrops ?? 0,
+        extra: { ...(src.extra || {}) },
       }
       activeTypeGroup.value = getTypeMeta(src.type).group
       authMode.value = src.apiKey && !src.username ? 'apikey' : 'password'
@@ -257,6 +328,7 @@ watch(
       showAdvanced.value = false
     }
     void refreshGlobalProxyInfo()
+    void refreshPluginSources()
   },
 )
 
@@ -473,7 +545,13 @@ onBeforeUnmount(() => {
                 :disabled="t.disabled"
                 @click="selectSourceType(t.value)"
               >
-                <SourceTypeIcon :type="t.value" :size="34" :radius="10" />
+                <img
+                  v-if="t.iconDataUrl"
+                  :src="t.iconDataUrl"
+                  :alt="t.label"
+                  class="plugin-type-icon"
+                />
+                <SourceTypeIcon v-else :type="t.value" :size="34" :radius="10" />
                 <div class="type-meta">
                   <span class="type-name">{{ t.label }}</span>
                   <span class="type-desc">{{ t.desc }}</span>
@@ -510,7 +588,9 @@ onBeforeUnmount(() => {
                           ? 'smb://192.168.1.2:445'
                           : form.type === 'nfs'
                             ? '192.168.1.2:/volume1/video'
-                            : 'http://192.168.1.2:8096'
+                            : activePluginMeta
+                              ? activePluginUrlPlaceholder
+                              : 'http://192.168.1.2:8096'
                 "
               >
                 <template #prefix>
@@ -657,6 +737,36 @@ onBeforeUnmount(() => {
               show-password-on="click"
               placeholder="在 ANI-RSS「设置 → 登录设置」中生成的 API Key"
             />
+          </div>
+
+          <!-- 3D-2. 插件媒体源动态参数表单 -->
+          <div v-else-if="activePluginMeta" class="plugin-fields-wrap">
+            <div v-for="field in activePluginExtraFields" :key="field.key" class="field-group">
+              <label class="field-label">
+                {{ field.label }}<span v-if="!field.required" style="opacity: 0.6">（可选）</span>
+              </label>
+              <NSelect
+                v-if="field.type === 'select'"
+                :value="getPluginFieldValue(field.key) || field.default || ''"
+                :options="(field.options || []).map((o) => ({ label: o, value: o }))"
+                :placeholder="field.placeholder || `请选择${field.label}`"
+                @update:value="(v) => setPluginFieldValue(field.key, String(v ?? ''))"
+              />
+              <NSwitch
+                v-else-if="field.type === 'switch'"
+                :value="getPluginFieldValue(field.key) === 'true'"
+                size="small"
+                @update:value="(v) => setPluginFieldValue(field.key, v ? 'true' : 'false')"
+              />
+              <NInput
+                v-else
+                :value="getPluginFieldValue(field.key)"
+                :type="field.type === 'password' ? 'password' : 'text'"
+                show-password-on="click"
+                :placeholder="field.placeholder || field.description || `请输入${field.label}`"
+                @update:value="(v) => setPluginFieldValue(field.key, v)"
+              />
+            </div>
           </div>
 
           <!-- 3E. Emby / Jellyfin 认证方式切换 -->
@@ -1412,5 +1522,20 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+.plugin-type-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  object-fit: contain;
+  flex-shrink: 0;
+  background: rgba(99, 102, 241, 0.12);
+  padding: 5px;
+}
+
+.plugin-fields-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
 }
 </style>

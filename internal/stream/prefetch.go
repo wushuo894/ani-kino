@@ -43,6 +43,7 @@ type rangeProxySession struct {
 	rangeOK     bool
 	conns       int
 	client      *http.Client
+	headers     map[string]string
 	lastAccess  int64
 
 	probeMu sync.Mutex
@@ -56,6 +57,11 @@ type rangeProxySession struct {
 
 // RegisterRangeProxy 为远端 HTTP(S) 视频流注册本地多线程分片预读代理，返回回环访问 URL。
 func (s *Server) RegisterRangeProxy(rawURL string, conns int, src model.MediaSource) string {
+	return s.RegisterRangeProxyWithHeaders(rawURL, conns, src, nil)
+}
+
+// RegisterRangeProxyWithHeaders 为远端 HTTP(S) 视频流注册本地代理，并透传自定义上游请求头（供插件源鉴权）。
+func (s *Server) RegisterRangeProxyWithHeaders(rawURL string, conns int, src model.MediaSource, headers map[string]string) string {
 	target := strings.TrimSpace(rawURL)
 	if !strings.HasPrefix(target, "http://") && !strings.HasPrefix(target, "https://") {
 		return rawURL
@@ -70,7 +76,21 @@ func (s *Server) RegisterRangeProxy(rawURL string, conns int, src model.MediaSou
 		conns = 8
 	}
 
-	sum := sha256.Sum256([]byte(target))
+	var hdrCopy map[string]string
+	if len(headers) > 0 {
+		hdrCopy = make(map[string]string, len(headers))
+		for k, v := range headers {
+			if strings.TrimSpace(k) != "" && v != "" {
+				hdrCopy[k] = v
+			}
+		}
+	}
+
+	hashInput := target
+	if len(hdrCopy) > 0 {
+		hashInput = fmt.Sprintf("%s|%v", target, hdrCopy)
+	}
+	sum := sha256.Sum256([]byte(hashInput))
 	id := hex.EncodeToString(sum[:8])
 
 	s.proxyMu.Lock()
@@ -103,6 +123,7 @@ func (s *Server) RegisterRangeProxy(rawURL string, conns int, src model.MediaSou
 		rawURL:     target,
 		conns:      conns,
 		client:     httpClient,
+		headers:    hdrCopy,
 		lastAccess: time.Now().UnixNano(),
 		chunks:     make(map[int64]*cachedChunk),
 		inflight:   make(map[int64]*inflightChunk),
@@ -112,6 +133,17 @@ func (s *Server) RegisterRangeProxy(rawURL string, conns int, src model.MediaSou
 	s.proxyMu.Unlock()
 
 	return fmt.Sprintf("%s/stream/proxy-range?id=%s", s.baseURL, url.QueryEscape(id))
+}
+
+func (sess *rangeProxySession) applyHeaders(req *http.Request) {
+	for k, v := range sess.headers {
+		if strings.EqualFold(strings.TrimSpace(k), "User-Agent") {
+			continue
+		}
+		req.Header.Set(k, v)
+	}
+	// 强制锁定宿主 User-Agent，禁止插件自定义请求头覆盖 UA
+	req.Header.Set("User-Agent", model.UserAgent())
 }
 
 // ClearProxySessions 释放全部 Range 预读代理会话及其分片内存缓存（用于停止播放后主动归还内存）。
@@ -253,7 +285,7 @@ func (sess *rangeProxySession) ensureProbed(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	req.Header.Set("User-Agent", model.UserAgent())
+	sess.applyHeaders(req)
 	req.Header.Set("Range", "bytes=0-0")
 	resp, err := sess.client.Do(req)
 	if err != nil {
@@ -366,7 +398,7 @@ func (sess *rangeProxySession) fetchChunk(ctx context.Context, idx int64) ([]byt
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", model.UserAgent())
+	sess.applyHeaders(req)
 	req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", start, end))
 
 	resp, err := sess.client.Do(req)
@@ -412,7 +444,7 @@ func (sess *rangeProxySession) passthrough(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "bad url", http.StatusBadGateway)
 		return
 	}
-	req.Header.Set("User-Agent", model.UserAgent())
+	sess.applyHeaders(req)
 	if rng := r.Header.Get("Range"); rng != "" {
 		req.Header.Set("Range", rng)
 	}

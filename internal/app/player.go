@@ -244,6 +244,24 @@ func (a *App) playEpisode(seq uint64, sourceID, itemID, episodeID, presetID stri
 		a.playingOffline.Store(false)
 		if item.SourceType != model.SourceLocal || target == "" {
 			target = ep.StreamURL
+			// 若播放源支持按需动态解析播放直链（如插件源飞牛影视），在起播前拉取实时直链、鉴权头与外挂字幕
+			if mp, ok := a.registry.AsMediaResolve(item.SourceType); ok && playSrc.ID != "" {
+				rCtx, rCancel := context.WithTimeout(context.Background(), 15*time.Second)
+				resolved, rErr := mp.ResolveStream(rCtx, playSrc, item.ID, ep.ID)
+				rCancel()
+				if rErr == nil && resolved != nil && strings.TrimSpace(resolved.URL) != "" {
+					target = resolved.URL
+					if len(resolved.Headers) > 0 {
+						ep.StreamHeaders = resolved.Headers
+					}
+					if len(resolved.Subtitles) > 0 {
+						ep.Subtitles = resolved.Subtitles
+						subs = append([]model.SubtitleTrack(nil), ep.Subtitles...)
+					}
+				} else if rErr != nil && target == "" {
+					return rErr
+				}
+			}
 		} else if strings.EqualFold(filepath.Ext(target), ".strm") {
 			resolved, resolveErr := local.ResolveSTRMTarget(target)
 			if resolveErr != nil {
@@ -254,7 +272,16 @@ func (a *App) playEpisode(seq uint64, sourceID, itemID, episodeID, presetID stri
 			// 本地蓝光 ISO 经由本机 UDF 2.50 / MPLS 拼接流提供给 libmpv
 			target = a.stream.BlurayISOURL(target)
 		}
-		target, mpvHTTPProxy = a.resolvePlayTargetAndProxy(target, cfg, playSrc)
+		if len(ep.StreamHeaders) > 0 && a.stream != nil && (strings.HasPrefix(target, "http://") || strings.HasPrefix(target, "https://")) {
+			conns := cfg.MultiThreadConns
+			if !cfg.MultiThreadStream || conns <= 0 {
+				conns = 2
+			}
+			target = a.stream.RegisterRangeProxyWithHeaders(target, conns, playSrc, ep.StreamHeaders)
+			mpvHTTPProxy = ""
+		} else {
+			target, mpvHTTPProxy = a.resolvePlayTargetAndProxy(target, cfg, playSrc)
+		}
 	}
 	if offlineFile != "" && strings.EqualFold(filepath.Ext(target), ".iso") && a.stream != nil {
 		target = a.stream.BlurayISOURL(target)
@@ -324,7 +351,7 @@ func (a *App) playEpisode(seq uint64, sourceID, itemID, episodeID, presetID stri
 		lastSavedPos = posSec
 		progressMu.Unlock()
 
-		if isRemoteHistorySource(item.SourceType) && playSrc.ID != "" {
+		if a.hasRemoteHistory(item.SourceType) && playSrc.ID != "" {
 			srcCopy := playSrc
 			epID := ep.ID
 			reports.Add(1)
@@ -342,6 +369,10 @@ func (a *App) playEpisode(seq uint64, sourceID, itemID, episodeID, presetID stri
 						if fbErr := a.plex.ReportPlaying(ctx, srcCopy, epID, p); fbErr != nil {
 							log.Printf("[AniKino] Plex 周期进度兜底上报失败：%v", fbErr)
 						}
+					}
+				} else if rp, ok := a.registry.AsReporter(srcCopy.Type); ok {
+					if err := rp.ReportProgress(ctx, srcCopy, epID, p, durSec, false); err != nil {
+						log.Printf("[AniKino] %s 周期进度上报失败：%v", srcCopy.Type, err)
 					}
 				}
 			}(posSec)
@@ -372,7 +403,7 @@ func (a *App) playEpisode(seq uint64, sourceID, itemID, episodeID, presetID stri
 			a.curDmOffset = 0
 			a.dmMu.Unlock()
 			// 本地/ANI-RSS 源开播即记录一条本机观看记录；Emby/Jellyfin/Plex 立即上报建立服务端实时播放会话
-			if !isRemoteHistorySource(item.SourceType) {
+			if !a.hasRemoteHistory(item.SourceType) {
 				_ = a.store.UpsertWatchHistory(makeHistorySnapshot(startSec, ep.DurationSec, false))
 			} else if playSrc.ID != "" {
 				srcCopy := playSrc
@@ -431,7 +462,7 @@ func (a *App) playEpisode(seq uint64, sourceID, itemID, episodeID, presetID stri
 			completed := false
 			if posSec > 0 {
 				completed = naturalEnd || (durSec > 0 && posSec/durSec >= 0.85)
-				if isRemoteHistorySource(item.SourceType) && playSrc.ID != "" {
+				if a.hasRemoteHistory(item.SourceType) && playSrc.ID != "" {
 					srcCopy := playSrc
 					epID := ep.ID
 					go func() {
@@ -448,6 +479,10 @@ func (a *App) playEpisode(seq uint64, sourceID, itemID, episodeID, presetID stri
 							}
 							if err := a.plex.ReportProgress(ctx, srcCopy, epID, posSec, durSec, completed); err != nil {
 								log.Printf("[AniKino] Plex 结束上报失败：%v", err)
+							}
+						} else if rp, ok := a.registry.AsReporter(srcCopy.Type); ok {
+							if err := rp.ReportStopped(ctx, srcCopy, epID, posSec, durSec, completed); err != nil {
+								log.Printf("[AniKino] %s 结束上报失败：%v", srcCopy.Type, err)
 							}
 						}
 					}()

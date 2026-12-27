@@ -37,6 +37,9 @@ func (a *App) getSourcePermissions(ctx context.Context, src model.MediaSource) (
 		return false, true
 	}
 	if src.Type != model.SourceEmby && src.Type != model.SourceJellyfin && src.Type != model.SourcePlex {
+		if a.plugins != nil && a.plugins.SupportsDownload(src.Type) {
+			return false, true
+		}
 		return false, false
 	}
 

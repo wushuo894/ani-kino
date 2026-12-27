@@ -263,6 +263,7 @@ type sourceAuthPayload struct {
 	ScrapeMaxBackdrops   int               `json:"scrapeMaxBackdrops,omitempty"`
 	LocalPathTypes       map[string]string `json:"localPathTypes,omitempty"`
 	Hidden               bool              `json:"hidden,omitempty"`
+	Extra                map[string]string `json:"extra,omitempty"`
 }
 
 func normalizeLocalPathTypes(paths []string, raw map[string]string) map[string]string {
@@ -321,6 +322,13 @@ func (s *Store) decodeSourceExtras(src *model.MediaSource, authCipher, pathsJSON
 				src.ScrapeDownloadImages = auth.ScrapeDownloadImages
 				src.ScrapeMaxBackdrops = auth.ScrapeMaxBackdrops
 				src.Hidden = auth.Hidden
+				if len(auth.Extra) > 0 {
+					extraCopy := make(map[string]string, len(auth.Extra))
+					for k, v := range auth.Extra {
+						extraCopy[k] = v
+					}
+					src.Extra = extraCopy
+				}
 				if len(auth.LocalPathTypes) > 0 {
 					cleaned := make(map[string]string, len(auth.LocalPathTypes))
 					for k, v := range auth.LocalPathTypes {
@@ -424,6 +432,7 @@ func (s *Store) SaveSource(src model.MediaSource) error {
 		ScrapeMaxBackdrops:   src.ScrapeMaxBackdrops,
 		LocalPathTypes:       normalizeLocalPathTypes(src.LocalPaths, src.LocalPathTypes),
 		Hidden:               src.Hidden,
+		Extra:                src.Extra,
 	})
 	if err != nil {
 		return err

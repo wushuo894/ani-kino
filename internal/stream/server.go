@@ -73,6 +73,9 @@ type Server struct {
 	imgFlightMu sync.Mutex
 	imgFlights  map[string]*imageFlightCall
 
+	imgHeaderMu       sync.RWMutex
+	imgHeaderProvider func(src model.MediaSource, targetURL string) map[string]string
+
 	maxCacheBytes  atomic.Int64 // 0 表示不限制
 	writtenSince   atomic.Int64
 	lastPruneUnix  atomic.Int64
@@ -134,6 +137,13 @@ func Start(st *store.Store, cacheDir string) (*Server, error) {
 // BaseURL 返回服务根地址（如 http://127.0.0.1:54321）。
 func (s *Server) BaseURL() string {
 	return s.baseURL
+}
+
+// SetImageHeaderProvider 注册远端图片回源的自定义请求头回调（供插件源附带鉴权头）。
+func (s *Server) SetImageHeaderProvider(fn func(src model.MediaSource, targetURL string) map[string]string) {
+	s.imgHeaderMu.Lock()
+	s.imgHeaderProvider = fn
+	s.imgHeaderMu.Unlock()
 }
 
 // Close 关闭 HTTP 流服务并释放所有已缓存的远程文件系统长连接会话。
@@ -609,6 +619,18 @@ func (s *Server) fetchRemoteImageSingleflight(ctx context.Context, cachePath, sr
 	if src.Type == model.SourceAniRSS {
 		if key := strings.TrimSpace(src.APIKey); key != "" {
 			req.Header.Set("x-api-key", key)
+		}
+	}
+	s.imgHeaderMu.RLock()
+	hdrFn := s.imgHeaderProvider
+	s.imgHeaderMu.RUnlock()
+	if hdrFn != nil && src.ID != "" {
+		for k, v := range hdrFn(src, targetURL) {
+			key := strings.TrimSpace(k)
+			if key == "" || v == "" || strings.EqualFold(key, "User-Agent") {
+				continue
+			}
+			req.Header.Set(key, v)
 		}
 	}
 	resp, err := httpClient.Do(req)

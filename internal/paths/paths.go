@@ -16,6 +16,7 @@ type AppPaths struct {
 	RuntimeDir string // 自动下载的 libmpv 与着色器存放目录
 	ShaderDir  string // GLSL 超分与画质增强着色器目录
 	FontDir    string // 字幕兜底字体目录
+	PluginsDir string // 已安装插件存放目录
 }
 
 // Resolve 解析并创建应用所需的全部标准目录。
@@ -39,9 +40,10 @@ func Resolve() (*AppPaths, error) {
 		RuntimeDir: filepath.Join(cfgDir, "runtime"),
 		ShaderDir:  filepath.Join(cfgDir, "runtime", "shaders"),
 		FontDir:    filepath.Join(cfgDir, "runtime", "fonts"),
+		PluginsDir: filepath.Join(cfgDir, "plugins"),
 	}
 
-	for _, dir := range []string{p.ConfigDir, p.CacheDir, p.LogDir, p.RuntimeDir, p.ShaderDir, p.FontDir} {
+	for _, dir := range []string{p.ConfigDir, p.CacheDir, p.LogDir, p.RuntimeDir, p.ShaderDir, p.FontDir, p.PluginsDir} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return nil, err
 		}

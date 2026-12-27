@@ -192,10 +192,30 @@ func (a *App) resolveDownloadTarget(ctx context.Context, task model.DownloadTask
 	if cfg, err := a.store.GetSettings(); err == nil {
 		withSubs = cfg.DownloadWithSubtitles
 	}
+	streamURL := matched.StreamURL
+	subs := matched.Subtitles
+	headers := matched.StreamHeaders
+	if mp, ok := a.registry.AsMediaResolve(src.Type); ok {
+		rCtx, rCancel := context.WithTimeout(ctx, 15*time.Second)
+		resolved, rErr := mp.ResolveStream(rCtx, *src, task.ItemID, matched.ID)
+		rCancel()
+		if rErr == nil && resolved != nil && strings.TrimSpace(resolved.URL) != "" {
+			streamURL = resolved.URL
+			if len(resolved.Headers) > 0 {
+				headers = resolved.Headers
+			}
+			if len(resolved.Subtitles) > 0 {
+				subs = resolved.Subtitles
+			}
+		}
+	}
+	if len(headers) > 0 && a.stream != nil && (strings.HasPrefix(streamURL, "http://") || strings.HasPrefix(streamURL, "https://")) {
+		streamURL = a.stream.RegisterRangeProxyWithHeaders(streamURL, 2, *src, headers)
+	}
 	return downloader.ResolvedTarget{
 		Source:        *src,
-		StreamURL:     matched.StreamURL,
-		Subtitles:     matched.Subtitles,
+		StreamURL:     streamURL,
+		Subtitles:     subs,
 		CanDownload:   true,
 		WithSubtitles: withSubs,
 	}, nil

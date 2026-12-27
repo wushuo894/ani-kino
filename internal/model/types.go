@@ -50,8 +50,9 @@ type MediaSource struct {
 	ScrapeWriteNFO       bool     `json:"scrapeWriteNfo,omitempty"`       // 刮削后写入本地 .nfo（仅本地目录有效）
 	ScrapeDownloadImages bool     `json:"scrapeDownloadImages,omitempty"` // 预先下载海报、剧照与分集封面到本地目录（仅本地目录有效）
 	ScrapeMaxBackdrops   int      `json:"scrapeMaxBackdrops,omitempty"`   // 最多刮削背景图数量（1~10，0=默认 3）
-	Hidden        bool     `json:"hidden,omitempty"` // 是否隐藏该播放源（未解锁隐私锁时全局不可见）
-	SortOrder     int      `json:"sortOrder"`
+	Hidden        bool              `json:"hidden,omitempty"` // 是否隐藏该播放源（未解锁隐私锁时全局不可见）
+	Extra         map[string]string `json:"extra,omitempty"`  // 插件播放源扩展配置键值
+	SortOrder     int               `json:"sortOrder"`
 	Online        bool     `json:"online"`
 	Scanning      bool     `json:"scanning"`
 	ItemCount     int      `json:"itemCount"`
@@ -184,8 +185,9 @@ type EpisodeItem struct {
 	FileSize     int64           `json:"fileSize"`
 	ThumbPath    string          `json:"thumbPath"`
 	ThumbURL     string          `json:"thumbUrl"`
-	StreamURL       string          `json:"streamUrl"`
-	VersionLabel    string          `json:"versionLabel"`
+	StreamURL       string            `json:"streamUrl"`
+	StreamHeaders   map[string]string `json:"streamHeaders,omitempty"` // 播放或下载远端流时需附带的自定义请求头（如插件源鉴权）
+	VersionLabel    string            `json:"versionLabel"`
 	VideoResolution string          `json:"videoResolution,omitempty"` // 8K / 4K / 2K / 1080P / 720P / SD
 	VideoWidth      int             `json:"videoWidth,omitempty"`      // 视频宽度（像素）
 	VideoHeight     int             `json:"videoHeight,omitempty"`     // 视频高度（像素）
@@ -415,6 +417,7 @@ type AppSettings struct {
 	DownloadConflictPolicy string `json:"downloadConflictPolicy"` // 同名文件冲突策略：auto（大小一致跳过否则覆盖）| skip（跳过）| overwrite（覆盖）
 	DownloadMaxRetries     int    `json:"downloadMaxRetries"`     // 网络波动自动重试次数（0..5，默认 3）
 	DownloadCleanEmptyDirs bool   `json:"downloadCleanEmptyDirs"` // 删除本地文件时自动向上清理空文件夹（默认开启）
+	PluginSourceURL        string `json:"pluginSourceUrl"`        // 插件商店索引源 URL（默认官方源）
 }
 
 // DefaultSettings 返回默认应用设置。
@@ -529,6 +532,7 @@ func DefaultSettings() AppSettings {
 		DownloadConflictPolicy: "auto",
 		DownloadMaxRetries:     3,
 		DownloadCleanEmptyDirs: true,
+		PluginSourceURL:        "https://ani-kino-plugins-sources.wushuo.top/plugins.json",
 	}
 }
 
@@ -1049,4 +1053,99 @@ type WebDAVSyncResult struct {
 	Stats           SyncPayloadStats `json:"stats"`
 	SkippedLocalSrc int              `json:"skippedLocalSources"`
 	Warnings        []string         `json:"warnings,omitempty"`
+}
+
+// PluginParamField 描述插件在前端动态表单中声明的单个配置字段（对齐 ani-rss params.fields 规范）。
+type PluginParamField struct {
+	Key         string   `json:"key"`
+	Label       string   `json:"label"`
+	Type        string   `json:"type"`                  // text | password | url | number | switch | select
+	Required    bool     `json:"required,omitempty"`
+	Placeholder string   `json:"placeholder,omitempty"`
+	Default     string   `json:"default,omitempty"`
+	Description string   `json:"description,omitempty"`
+	Options     []string `json:"options,omitempty"`
+}
+
+// PluginParams 描述插件的声明式参数配置。
+type PluginParams struct {
+	Fields []PluginParamField `json:"fields,omitempty"`
+}
+
+// PluginManifest 是 .akpkg 插件包根目录 plugin.json 的标准清单结构。
+type PluginManifest struct {
+	ID           string       `json:"id"`
+	Name         string       `json:"name"`
+	Version      string       `json:"version"`
+	MinVersion   string       `json:"minVersion"`
+	Author       string       `json:"author,omitempty"`
+	Description  string       `json:"description,omitempty"`
+	Homepage     string       `json:"homepage,omitempty"`
+	Type         string       `json:"type"`                   // source | danmaku | scraper | shader | theme
+	SourceType   string       `json:"sourceType,omitempty"`   // type=="source" 时的播放源类型标识（如 fnos）
+	Entry        string       `json:"entry,omitempty"`        // JS 入口文件，默认 index.js
+	Icon         string       `json:"icon,omitempty"`         // 可选相对路径图标文件（如 icon.svg）
+	Capabilities []string     `json:"capabilities,omitempty"` // shelf | search | history | progress | favorite | download | count
+	Permissions  []string     `json:"permissions,omitempty"`  // http
+	Tags         []string     `json:"tags,omitempty"`
+	Params       PluginParams `json:"params,omitempty"`
+}
+
+// InstalledPlugin 描述本地已安装插件的完整运行时状态。
+type InstalledPlugin struct {
+	Manifest    PluginManifest `json:"manifest"`
+	Enabled     bool           `json:"enabled"`
+	Loaded      bool           `json:"loaded"`
+	Error       string         `json:"error,omitempty"`
+	IconDataURL string         `json:"iconDataUrl,omitempty"`
+	InstalledAt int64          `json:"installedAt"`
+	UpdatedAt   int64          `json:"updatedAt"`
+	SourceRepo  string         `json:"sourceRepo,omitempty"` // owner/repo，来自商店安装时记录
+}
+
+// PluginStoreEntry 对应插件源仓库 plugins.json 中的单条插件索引（对齐 ani-rss-plugins-sources）。
+type PluginStoreEntry struct {
+	ID               string   `json:"id"`
+	Name             string   `json:"name"`
+	Author           string   `json:"author"`
+	Description      string   `json:"description"`
+	Owner            string   `json:"owner"`
+	Repo             string   `json:"repo"`
+	Version          string   `json:"version"`
+	Filename         string   `json:"filename"`
+	MinVersion       string   `json:"minVersion"`
+	Type             string   `json:"type"`
+	Homepage         string   `json:"homepage,omitempty"`
+	Tags             []string `json:"tags"`
+	Installed        bool     `json:"installed,omitempty"`
+	InstalledVersion string   `json:"installedVersion,omitempty"`
+	HasUpdate        bool     `json:"hasUpdate,omitempty"`
+	Compatible       bool     `json:"compatible"`
+}
+
+// PluginStoreCatalog 是拉取并标注本地安装状态后的插件商店完整目录。
+type PluginStoreCatalog struct {
+	SourceURL  string             `json:"sourceUrl"`
+	AppVersion string             `json:"appVersion"`
+	Tags       []string           `json:"tags"`
+	Plugins    []PluginStoreEntry `json:"plugins"`
+}
+
+// PluginSourceMeta 描述已启用且可被添加的插件媒体源元信息，供前端动态渲染添加源表单。
+type PluginSourceMeta struct {
+	PluginID     string             `json:"pluginId"`
+	SourceType   string             `json:"sourceType"`
+	Name         string             `json:"name"`
+	Description  string             `json:"description"`
+	Version      string             `json:"version"`
+	IconDataURL  string             `json:"iconDataUrl,omitempty"`
+	Capabilities []string           `json:"capabilities,omitempty"`
+	Fields       []PluginParamField `json:"fields,omitempty"`
+}
+
+// ResolvedStream 描述动态解析出的可播放或可下载直链及附加信息。
+type ResolvedStream struct {
+	URL       string            `json:"url"`
+	Headers   map[string]string `json:"headers,omitempty"`
+	Subtitles []SubtitleTrack   `json:"subtitles,omitempty"`
 }

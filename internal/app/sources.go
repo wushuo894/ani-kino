@@ -35,27 +35,31 @@ func (a *App) ListSources() ([]model.MediaSource, error) {
 	now := time.Now()
 	var toRefresh []model.MediaSource
 	for i := range list {
-		if list[i].Type == model.SourceEmby || list[i].Type == model.SourceJellyfin || list[i].Type == model.SourcePlex || list[i].Type == model.SourceAniRSS {
-			if list[i].Type == model.SourceAniRSS {
+		if !isLocalIndexedSource(list[i].Type) {
+			if checker, ok := a.registry.AsOnlineChecker(list[i].Type); ok {
+				list[i].Online = checker.IsOnline(list[i])
+			} else if list[i].Type == model.SourceAniRSS {
 				list[i].Online = strings.TrimSpace(list[i].APIKey) != ""
 			} else {
-				list[i].Online = list[i].Token != "" || list[i].APIKey != ""
+				list[i].Online = list[i].Token != "" || list[i].APIKey != "" || strings.TrimSpace(list[i].URL) != ""
 			}
 			if list[i].Type == model.SourceEmby || list[i].Type == model.SourceJellyfin {
 				list[i].AvatarURL = a.emby.BuildAvatarURL(list[i])
 			}
 
-			a.countMu.Lock()
-			entry, ok := a.remoteCounts[list[i].ID]
-			cnt := entry.count
-			if list[i].Online && (!ok || now.After(entry.expiresAt)) && !entry.fetching {
-				entry.fetching = true
-				a.remoteCounts[list[i].ID] = entry
-				toRefresh = append(toRefresh, list[i])
-			}
-			a.countMu.Unlock()
+			if _, hasCount := a.registry.AsCount(list[i].Type); hasCount {
+				a.countMu.Lock()
+				entry, ok := a.remoteCounts[list[i].ID]
+				cnt := entry.count
+				if list[i].Online && (!ok || now.After(entry.expiresAt)) && !entry.fetching {
+					entry.fetching = true
+					a.remoteCounts[list[i].ID] = entry
+					toRefresh = append(toRefresh, list[i])
+				}
+				a.countMu.Unlock()
 
-			list[i].ItemCount = cnt
+				list[i].ItemCount = cnt
+			}
 		}
 	}
 
@@ -76,13 +80,10 @@ func (a *App) refreshRemoteSourceCount(src model.MediaSource) {
 		fetched  int
 		fetchErr error
 	)
-	switch src.Type {
-	case model.SourcePlex:
-		fetched, fetchErr = a.plex.CountItems(ctx, src)
-	case model.SourceAniRSS:
-		fetched, fetchErr = a.anirss.CountItems(ctx, src)
-	default:
-		fetched, fetchErr = a.emby.CountItems(ctx, src)
+	if cp, ok := a.registry.AsCount(src.Type); ok {
+		fetched, fetchErr = cp.CountItems(ctx, src)
+	} else {
+		return
 	}
 
 	now := time.Now()
@@ -114,24 +115,16 @@ func (a *App) SaveSource(src model.MediaSource) (model.MediaSource, error) {
 	if src.Name == "" {
 		src.Name = deriveDefaultSourceName(src)
 	}
-	// Emby / Jellyfin / Plex 保存前自动完成一次认证以持久化 Token 与标识
-	if src.Type == model.SourceEmby || src.Type == model.SourceJellyfin {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		if err := a.emby.Authenticate(ctx, &src); err != nil {
-			return src, err
-		}
-	} else if src.Type == model.SourcePlex {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		if err := a.plex.Authenticate(ctx, &src); err != nil {
-			return src, err
-		}
-	} else if src.Type == model.SourceAniRSS {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		if err := a.anirss.Authenticate(ctx, &src); err != nil {
-			return src, err
+	// 远端播放源（含 Emby / Jellyfin / Plex / ANI-RSS 及插件源）保存前自动完成一次认证以持久化 Token 与标识
+	if !isLocalIndexedSource(src.Type) {
+		if provider, pErr := a.registry.Get(src.Type); pErr == nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			tested, tErr := provider.TestConnection(ctx, src)
+			if tErr != nil {
+				return src, tErr
+			}
+			src = tested
 		}
 	}
 	if isLocalIndexedSource(src.Type) {
@@ -184,7 +177,9 @@ func (a *App) SaveSource(src model.MediaSource) (model.MediaSource, error) {
 	if err != nil {
 		return src, err
 	}
-	if saved.Type == model.SourceEmby || saved.Type == model.SourceJellyfin || saved.Type == model.SourcePlex {
+	if checker, ok := a.registry.AsOnlineChecker(saved.Type); ok {
+		saved.Online = checker.IsOnline(*saved)
+	} else if saved.Type == model.SourceEmby || saved.Type == model.SourceJellyfin || saved.Type == model.SourcePlex {
 		saved.Online = saved.Token != "" || saved.APIKey != ""
 	} else if saved.Type == model.SourceAniRSS {
 		saved.Online = strings.TrimSpace(saved.APIKey) != ""
@@ -192,6 +187,8 @@ func (a *App) SaveSource(src model.MediaSource) (model.MediaSource, error) {
 		saved.Online = strings.TrimSpace(saved.URL) != "" && strings.TrimSpace(saved.APIKey) != ""
 	} else if isRemoteFSSource(saved.Type) {
 		saved.Online = strings.TrimSpace(saved.URL) != ""
+	} else if !isLocalIndexedSource(saved.Type) {
+		saved.Online = saved.Token != "" || saved.APIKey != "" || strings.TrimSpace(saved.URL) != ""
 	}
 	if saved.Type != model.SourceLocal {
 		a.scheduleAutoWebDAVPush("save-source")

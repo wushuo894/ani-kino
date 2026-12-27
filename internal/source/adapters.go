@@ -92,6 +92,10 @@ func (a *EmbyAdapter) ReportStopped(ctx context.Context, src model.MediaSource, 
 	return a.cli.ReportPlaybackStopped(ctx, src, epID, "", posSec, durSec, completed)
 }
 
+func (a *EmbyAdapter) CountItems(ctx context.Context, src model.MediaSource) (int, error) {
+	return a.cli.CountItems(ctx, src)
+}
+
 // PlexAdapter 适配 Plex 服务端（支持书架、搜索、观看记录与进度上报；收藏走本地存储）。
 type PlexAdapter struct {
 	cli *plex.Client
@@ -155,6 +159,10 @@ func (a *PlexAdapter) ReportStopped(ctx context.Context, src model.MediaSource, 
 	return a.cli.ReportProgress(ctx, src, epID, posSec, durSec, completed)
 }
 
+func (a *PlexAdapter) CountItems(ctx context.Context, src model.MediaSource) (int, error) {
+	return a.cli.CountItems(ctx, src)
+}
+
 // AniRSSAdapter 适配 ANI-RSS 订阅源（支持书架与搜索）。
 type AniRSSAdapter struct {
 	cli *anirss.Client
@@ -188,6 +196,10 @@ func (a *AniRSSAdapter) ListShelfItems(ctx context.Context, src model.MediaSourc
 
 func (a *AniRSSAdapter) SearchItems(ctx context.Context, src model.MediaSource, keyword string) ([]model.MediaItem, error) {
 	return a.cli.SearchItems(ctx, src, keyword)
+}
+
+func (a *AniRSSAdapter) CountItems(ctx context.Context, src model.MediaSource) (int, error) {
+	return a.cli.CountItems(ctx, src)
 }
 
 // LocalAdapter 适配本地目录媒体库。

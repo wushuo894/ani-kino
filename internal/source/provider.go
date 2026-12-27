@@ -51,6 +51,38 @@ type PlaybackReporter interface {
 	ReportStopped(ctx context.Context, src model.MediaSource, epID string, posSec, durSec float64, completed bool) error
 }
 
+// CountProvider 可选能力：支持快速查询远端播放源的作品总数。
+type CountProvider interface {
+	CountItems(ctx context.Context, src model.MediaSource) (int, error)
+}
+
+// MediaResolveProvider 可选能力：支持在播放或下载前按需解析实时直链、自定义请求头与外挂字幕。
+type MediaResolveProvider interface {
+	ResolveStream(ctx context.Context, src model.MediaSource, itemID, episodeID string) (*model.ResolvedStream, error)
+}
+
+// ImageHeaderProvider 可选能力：为远端海报/剧照图片代理提供鉴权请求头。
+type ImageHeaderProvider interface {
+	ImageHeaders(src model.MediaSource, imageURL string) map[string]string
+}
+
+// OnlineChecker 可选能力：自定义判断远端播放源是否已具备可用登录凭据。
+type OnlineChecker interface {
+	IsOnline(src model.MediaSource) bool
+}
+
+// CapabilityChecker 可选能力：供动态适配器（如插件源）按声明动态开启或关闭某项可选能力。
+type CapabilityChecker interface {
+	HasCapability(cap string) bool
+}
+
+func allowsCapability(p Provider, cap string) bool {
+	if cc, ok := p.(CapabilityChecker); ok {
+		return cc.HasCapability(cap)
+	}
+	return true
+}
+
 // Registry 统一管理所有已注册的媒体源适配器，屏蔽上层对具体源类型的硬编码 switch。
 type Registry struct {
 	mu        sync.RWMutex
@@ -81,6 +113,35 @@ func (r *Registry) Register(p Provider) {
 	}
 }
 
+// Unregister 注销指定播放源类型对应的适配器（用于插件禁用或热重载）。
+func (r *Registry) Unregister(sourceType string) {
+	key := strings.ToLower(strings.TrimSpace(sourceType))
+	if key == "" {
+		return
+	}
+	r.mu.Lock()
+	delete(r.providers, key)
+	r.mu.Unlock()
+}
+
+// Has 判断指定播放源类型是否已注册。
+func (r *Registry) Has(sourceType string) bool {
+	r.mu.RLock()
+	_, ok := r.providers[strings.ToLower(strings.TrimSpace(sourceType))]
+	r.mu.RUnlock()
+	return ok
+}
+
+// IsLocalBacked 判断该播放源是否依赖本地 SQLite 索引（本地目录及 WebDAV/OpenList/SMB/NFS）。
+func IsLocalBacked(sourceType string) bool {
+	switch strings.ToLower(strings.TrimSpace(sourceType)) {
+	case model.SourceLocal, model.SourceWebDAV, model.SourceOpenList, model.SourceSMB, model.SourceNFS:
+		return true
+	default:
+		return false
+	}
+}
+
 // Get 按播放源类型获取对应的适配器。
 func (r *Registry) Get(sourceType string) (Provider, error) {
 	r.mu.RLock()
@@ -95,7 +156,7 @@ func (r *Registry) Get(sourceType string) (Provider, error) {
 // AsShelf 返回支持书架/二级媒体库能力的适配器。
 func (r *Registry) AsShelf(sourceType string) (ShelfProvider, bool) {
 	p, err := r.Get(sourceType)
-	if err != nil {
+	if err != nil || !allowsCapability(p, "shelf") {
 		return nil, false
 	}
 	sp, ok := p.(ShelfProvider)
@@ -105,7 +166,7 @@ func (r *Registry) AsShelf(sourceType string) (ShelfProvider, bool) {
 // AsSearch 返回支持服务端搜索能力的适配器。
 func (r *Registry) AsSearch(sourceType string) (SearchProvider, bool) {
 	p, err := r.Get(sourceType)
-	if err != nil {
+	if err != nil || !allowsCapability(p, "search") {
 		return nil, false
 	}
 	sp, ok := p.(SearchProvider)
@@ -115,7 +176,7 @@ func (r *Registry) AsSearch(sourceType string) (SearchProvider, bool) {
 // AsFavorite 返回支持服务端原生收藏能力的适配器。
 func (r *Registry) AsFavorite(sourceType string) (FavoriteProvider, bool) {
 	p, err := r.Get(sourceType)
-	if err != nil {
+	if err != nil || !allowsCapability(p, "favorite") {
 		return nil, false
 	}
 	fp, ok := p.(FavoriteProvider)
@@ -125,7 +186,7 @@ func (r *Registry) AsFavorite(sourceType string) (FavoriteProvider, bool) {
 // AsHistory 返回支持服务端观看记录能力的适配器。
 func (r *Registry) AsHistory(sourceType string) (HistoryProvider, bool) {
 	p, err := r.Get(sourceType)
-	if err != nil {
+	if err != nil || !allowsCapability(p, "history") {
 		return nil, false
 	}
 	hp, ok := p.(HistoryProvider)
@@ -135,9 +196,49 @@ func (r *Registry) AsHistory(sourceType string) (HistoryProvider, bool) {
 // AsReporter 返回支持播放进度与已看状态上报的适配器。
 func (r *Registry) AsReporter(sourceType string) (PlaybackReporter, bool) {
 	p, err := r.Get(sourceType)
-	if err != nil {
+	if err != nil || !allowsCapability(p, "progress") {
 		return nil, false
 	}
 	rp, ok := p.(PlaybackReporter)
 	return rp, ok
+}
+
+// AsCount 返回支持远端作品总数查询的适配器。
+func (r *Registry) AsCount(sourceType string) (CountProvider, bool) {
+	p, err := r.Get(sourceType)
+	if err != nil || !allowsCapability(p, "count") {
+		return nil, false
+	}
+	cp, ok := p.(CountProvider)
+	return cp, ok
+}
+
+// AsMediaResolve 返回支持按需解析实时播放/下载直链的适配器。
+func (r *Registry) AsMediaResolve(sourceType string) (MediaResolveProvider, bool) {
+	p, err := r.Get(sourceType)
+	if err != nil || !allowsCapability(p, "resolve") {
+		return nil, false
+	}
+	mp, ok := p.(MediaResolveProvider)
+	return mp, ok
+}
+
+// AsImageHeader 返回支持自定义图片回源请求头的适配器。
+func (r *Registry) AsImageHeader(sourceType string) (ImageHeaderProvider, bool) {
+	p, err := r.Get(sourceType)
+	if err != nil || !allowsCapability(p, "imageHeaders") {
+		return nil, false
+	}
+	ihp, ok := p.(ImageHeaderProvider)
+	return ihp, ok
+}
+
+// AsOnlineChecker 返回支持自定义在线凭据校验的适配器。
+func (r *Registry) AsOnlineChecker(sourceType string) (OnlineChecker, bool) {
+	p, err := r.Get(sourceType)
+	if err != nil {
+		return nil, false
+	}
+	oc, ok := p.(OnlineChecker)
+	return oc, ok
 }

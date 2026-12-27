@@ -15,6 +15,7 @@ import (
 	"github.com/wushuo894/ani-kino/internal/netproxy"
 	"github.com/wushuo894/ani-kino/internal/paths"
 	"github.com/wushuo894/ani-kino/internal/player"
+	"github.com/wushuo894/ani-kino/internal/plugin"
 	"github.com/wushuo894/ani-kino/internal/source"
 	"github.com/wushuo894/ani-kino/internal/source/anirss"
 	"github.com/wushuo894/ani-kino/internal/source/emby"
@@ -78,8 +79,9 @@ type App struct {
 	store    *store.Store
 	stream   *stream.Server
 	player   *player.Manager
-	registry *source.Registry
-	emby     *emby.Client
+	registry   *source.Registry
+	plugins    *plugin.Manager
+	emby       *emby.Client
 	plex     *plex.Client
 	anirss     *anirss.Client
 	bangumi    *bangumi.Client
@@ -276,6 +278,14 @@ func New(iconPNG []byte) (*App, error) {
 		adminCache:    make(map[string]adminCacheEntry),
 		itemLibCache:  make(map[string]string),
 	}
+	app.plugins = plugin.NewManager(p.PluginsDir, model.AppVersion, app.registry, srv.RemoteImageURL)
+	app.plugins.LoadAll()
+	srv.SetImageHeaderProvider(func(src model.MediaSource, targetURL string) map[string]string {
+		if ihp, ok := app.registry.AsImageHeader(src.Type); ok {
+			return ihp.ImageHeaders(src, targetURL)
+		}
+		return nil
+	})
 	app.initDownloader()
 	return app, nil
 }

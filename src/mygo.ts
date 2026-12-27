@@ -242,6 +242,8 @@ export interface AppSettings {
   downloadMaxRetries: number;
   /** 删除本地文件时自动向上清理空文件夹（默认开启） */
   downloadCleanEmptyDirs: boolean;
+  /** 插件商店索引源 URL（默认官方源） */
+  pluginSourceUrl: string;
 }
 
 /** AppUpdateStatus 描述自定义应用更新弹窗的实时状态快照。 */
@@ -436,6 +438,8 @@ export interface EpisodeItem {
   thumbPath: string;
   thumbUrl: string;
   streamUrl: string;
+  /** 播放或下载远端流时需附带的自定义请求头（如插件源鉴权） */
+  streamHeaders?: Record<string, string>;
   versionLabel: string;
   /** 8K / 4K / 2K / 1080P / 720P / SD */
   videoResolution?: string;
@@ -520,6 +524,19 @@ export interface ImageCacheStats {
 export interface ImportResult {
   summary: string;
   partial: boolean;
+}
+
+/** InstalledPlugin 描述本地已安装插件的完整运行时状态。 */
+export interface InstalledPlugin {
+  manifest: PluginManifest;
+  enabled: boolean;
+  loaded: boolean;
+  error?: string;
+  iconDataUrl?: string;
+  installedAt: number;
+  updatedAt: number;
+  /** owner/repo，来自商店安装时记录 */
+  sourceRepo?: string;
 }
 
 /** LibraryScanProgress 统一媒体库扫描进度快照（兼容本地源、Emby、Jellyfin 与 Plex）。 */
@@ -633,6 +650,8 @@ export interface MediaSource {
   scrapeMaxBackdrops?: number;
   /** 是否隐藏该播放源（未解锁隐私锁时全局不可见） */
   hidden?: boolean;
+  /** 插件播放源扩展配置键值 */
+  extra?: Record<string, string>;
   sortOrder: number;
   online: boolean;
   scanning: boolean;
@@ -810,6 +829,89 @@ export interface PlexPINInfo {
   code: string;
   authUrl: string;
   token?: string;
+}
+
+/** PluginManifest 是 .akpkg 插件包根目录 plugin.json 的标准清单结构。 */
+export interface PluginManifest {
+  id: string;
+  name: string;
+  version: string;
+  minVersion: string;
+  author?: string;
+  description?: string;
+  homepage?: string;
+  /** source | danmaku | scraper | shader | theme */
+  type: string;
+  /** type=="source" 时的播放源类型标识（如 fnos） */
+  sourceType?: string;
+  /** JS 入口文件，默认 index.js */
+  entry?: string;
+  /** 可选相对路径图标文件（如 icon.svg） */
+  icon?: string;
+  /** shelf | search | history | progress | favorite | download | count */
+  capabilities?: string[];
+  /** http */
+  permissions?: string[];
+  tags?: string[];
+  params?: PluginParams;
+}
+
+/** PluginParamField 描述插件在前端动态表单中声明的单个配置字段（对齐 ani-rss params.fields 规范）。 */
+export interface PluginParamField {
+  key: string;
+  label: string;
+  /** text | password | url | number | switch | select */
+  type: string;
+  required?: boolean;
+  placeholder?: string;
+  default?: string;
+  description?: string;
+  options?: string[];
+}
+
+/** PluginParams 描述插件的声明式参数配置。 */
+export interface PluginParams {
+  fields?: PluginParamField[];
+}
+
+/** PluginSourceMeta 描述已启用且可被添加的插件媒体源元信息，供前端动态渲染添加源表单。 */
+export interface PluginSourceMeta {
+  pluginId: string;
+  sourceType: string;
+  name: string;
+  description: string;
+  version: string;
+  iconDataUrl?: string;
+  capabilities?: string[];
+  fields?: PluginParamField[];
+}
+
+/** PluginStoreCatalog 是拉取并标注本地安装状态后的插件商店完整目录。 */
+export interface PluginStoreCatalog {
+  sourceUrl: string;
+  appVersion: string;
+  tags: string[];
+  plugins: PluginStoreEntry[];
+}
+
+/** PluginStoreEntry 对应插件源仓库 plugins.json 中的单条插件索引（对齐 ani-rss-plugins-sources）。 */
+export interface PluginStoreEntry {
+  id: string;
+  name: string;
+  author: string;
+  description: string;
+  owner: string;
+  repo: string;
+  version: string;
+  filename: string;
+  minVersion: string;
+  type: string;
+  homepage?: string;
+  tags: string[];
+  installed?: boolean;
+  installedVersion?: string;
+  hasUpdate?: boolean;
+  compatible: boolean;
 }
 
 /** PrivacyStatus 描述当前隐藏播放源与隐私锁的运行时状态。 */
@@ -1130,6 +1232,8 @@ export const App = {
   exportConfigBackup: bind<[], string>("App.ExportConfigBackup", () => []),
   /** ExportDiagnosticsZip 打包运行环境信息、脱敏设置摘要与应用日志为诊断 zip 包。 */
   exportDiagnosticsZip: bind<[], string>("App.ExportDiagnosticsZip", () => []),
+  /** FetchPluginStore 从插件源索引 URL 拉取插件商店列表，并标注本地已安装与更新状态。 */
+  fetchPluginStore: bind<[string], PluginStoreCatalog>("App.FetchPluginStore", (sourceURL: string) => [sourceURL]),
   /** ForceRescrapeLocalItem 按细粒度选项强制重新刮削单个本地作品（支持单独勾选元数据、本地 NFO、本地图片）。 */
   forceRescrapeLocalItem: bind<[string, string, ForceScrapeOptions], string>("App.ForceRescrapeLocalItem", (sourceID: string, itemID: string, opts: ForceScrapeOptions) => [sourceID, itemID, opts]),
   /** ForceRescrapeLocalSource 按细粒度选项强制重新刮削指定本地媒体库（支持单独勾选元数据、本地 NFO、本地图片）。 */
@@ -1191,6 +1295,10 @@ export const App = {
   importPlayerShaders: bind<[], number>("App.ImportPlayerShaders", () => []),
   /** InstallAppUpdate 异步下载并安装 mygo.Updater 发现的新版本，实时更新下载进度。 */
   installAppUpdate: bind<[], void>("App.InstallAppUpdate", () => []),
+  /** InstallPluginFromStore 从插件商店一键下载并安装/升级指定插件。 */
+  installPluginFromStore: bind<[string, string], InstalledPlugin>("App.InstallPluginFromStore", (sourceURL: string, pluginID: string) => [sourceURL, pluginID]),
+  /** InstallPluginPackage 打开系统文件选择框导入本地 .akpkg（或 .zip）插件包。 */
+  installPluginPackage: bind<[], InstalledPlugin>("App.InstallPluginPackage", () => []),
   /** ListAnimeSchedule 返回首页「今日更新 / 追番时间表」（聚合 ANI-RSS 在追番剧按周一至周日分组）。 */
   listAnimeSchedule: bind<[string], ScheduleDay[]>("App.ListAnimeSchedule", (sourceID: string) => [sourceID]),
   /** ListCollectionItems 返回指定合集内的全部作品列表。 */
@@ -1201,8 +1309,12 @@ export const App = {
   listDownloadTasks: bind<[], DownloadTask[]>("App.ListDownloadTasks", () => []),
   /** ListHomeShelves 返回首页按媒体库分排展示的横向海报货架（Emby/Jellyfin/Plex 真实媒体库 + 本地源按添加的目录拆分媒体库）。 */
   listHomeShelves: bind<[string], MediaShelf[]>("App.ListHomeShelves", (sourceID: string) => [sourceID]),
+  /** ListInstalledPlugins 返回所有已安装的插件列表与运行状态。 */
+  listInstalledPlugins: bind<[], InstalledPlugin[]>("App.ListInstalledPlugins", () => []),
   /** ListItems 返回指定播放源（为空时聚合全部播放源）的媒体列表。 */
   listItems: bind<[string], MediaItem[]>("App.ListItems", (sourceID: string) => [sourceID]),
+  /** ListPluginSources 返回所有已启用且加载成功的媒体源插件元信息（供前端添加源弹窗动态渲染）。 */
+  listPluginSources: bind<[], PluginSourceMeta[]>("App.ListPluginSources", () => []),
   /** ListScanProgresses 返回所有正在进行或最近结束的扫描/刮削进度快照（按更新时间倒序）。 */
   listScanProgresses: bind<[], ScanProgress[]>("App.ListScanProgresses", () => []),
   /** ListShelfCollections 返回指定二级媒体库下的真实合集列表（Emby/Jellyfin BoxSet、Plex Collections、本地按 TMDB 合集聚合）。 */
@@ -1229,6 +1341,8 @@ export const App = {
   openExternalURL: bind<[string], void>("App.OpenExternalURL", (targetURL: string) => [targetURL]),
   /** OpenLogDirectory 打开日志目录。 */
   openLogDirectory: bind<[], void>("App.OpenLogDirectory", () => []),
+  /** OpenPluginsDirectory 在系统文件管理器中打开插件安装目录。 */
+  openPluginsDirectory: bind<[], void>("App.OpenPluginsDirectory", () => []),
   /** OpenRuntimeDirectory 打开内置播放引擎、着色器与字体资源所在目录。 */
   openRuntimeDirectory: bind<[], void>("App.OpenRuntimeDirectory", () => []),
   /** PauseAllDownloads 暂停全部进行中或排队中的下载任务。 */
@@ -1333,6 +1447,8 @@ export const App = {
   registerURLScheme: bind<[], void>("App.RegisterURLScheme", () => []),
   /** RelaunchApp 安装更新完成后立即重启应用。 */
   relaunchApp: bind<[], void>("App.RelaunchApp", () => []),
+  /** ReloadPlugin 热重载指定插件（重新读取脚本与配置）。 */
+  reloadPlugin: bind<[string], InstalledPlugin>("App.ReloadPlugin", (pluginID: string) => [pluginID]),
   /** RematchRemoteItem 更改 Emby / Jellyfin / Plex 服务端作品的 TMDB 匹配并触发强制刷新（需管理员权限）。 */
   rematchRemoteItem: bind<[string, string, string, number, string, number], void>("App.RematchRemoteItem", (sourceID: string, itemID: string, mediaType: string, tmdbID: number, title: string, year: number) => [sourceID, itemID, mediaType, tmdbID, title, year]),
   /** RestoreWebDAVSnapshot 从指定的远端历史快照恢复数据到本地。 */
@@ -1371,6 +1487,8 @@ export const App = {
   setMainWindow: bind<[Window | null], void>("App.SetMainWindow", (w: Window | null) => [w]),
   /** SetPlayed 设置剧集/电影或单集为已看 / 未看（episodeID 为空表示操作整部作品，非空表示操作单集）。 */
   setPlayed: bind<[string, string, string, boolean], void>("App.SetPlayed", (sourceID: string, itemID: string, episodeID: string, played: boolean) => [sourceID, itemID, episodeID, played]),
+  /** SetPluginEnabled 启用或禁用指定插件，媒体源插件立即热生效。 */
+  setPluginEnabled: bind<[string, boolean], InstalledPlugin>("App.SetPluginEnabled", (pluginID: string, enabled: boolean) => [pluginID, enabled]),
   /** SetPrivacyPin 设置、修改或关闭隐私锁 PIN 码（newPin 为空表示关闭隐私锁）。 */
   setPrivacyPin: bind<[string, string], PrivacyStatus>("App.SetPrivacyPin", (oldPin: string, newPin: string) => [oldPin, newPin]),
   /** SetSourceHidden 切换单个播放源的隐藏状态；取消隐藏时若开启了隐私锁需处于已解锁状态。 */
@@ -1393,6 +1511,8 @@ export const App = {
   testWebDAVSync: bind<[WebDAVSyncConfig], WebDAVRemoteInfo>("App.TestWebDAVSync", (cfg: WebDAVSyncConfig) => [cfg]),
   /** ToggleFavorite 切换作品收藏状态：Emby / Jellyfin 纯走服务端接口，其余源走本地存储。 */
   toggleFavorite: bind<[string, string], boolean>("App.ToggleFavorite", (sourceID: string, itemID: string) => [sourceID, itemID]),
+  /** UninstallPlugin 卸载指定插件并清理目录。 */
+  uninstallPlugin: bind<[string], void>("App.UninstallPlugin", (pluginID: string) => [pluginID]),
   /** UnlockPrivacy 校验隐私锁 PIN 码并解锁当前会话（未设置密码时直接解锁显示隐藏播放源）。 */
   unlockPrivacy: bind<[string], PrivacyStatus>("App.UnlockPrivacy", (pin: string) => [pin]),
   /** UnlockPrivacyWithBiometric 使用系统生物识别（macOS 触控 ID）解锁当前会话的隐私播放源。 */

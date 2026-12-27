@@ -27,6 +27,28 @@ func isRemoteFavoriteSource(t string) bool {
 	return t == model.SourceEmby || t == model.SourceJellyfin
 }
 
+func (a *App) hasRemoteHistory(t string) bool {
+	if isRemoteHistorySource(t) {
+		return true
+	}
+	if a.registry != nil {
+		_, ok := a.registry.AsHistory(t)
+		return ok
+	}
+	return false
+}
+
+func (a *App) hasRemoteFavorite(t string) bool {
+	if isRemoteFavoriteSource(t) {
+		return true
+	}
+	if a.registry != nil {
+		_, ok := a.registry.AsFavorite(t)
+		return ok
+	}
+	return false
+}
+
 // applyLocalFavorites 为使用本地收藏存储的播放源（Plex / ANI-RSS 等）回填收藏标记。
 func (a *App) applyLocalFavorites(items []model.MediaItem) {
 	if len(items) == 0 {
@@ -57,34 +79,18 @@ func (a *App) ListItems(sourceID string) ([]model.MediaItem, error) {
 		if !a.isSourceVisible(*src) {
 			return []model.MediaItem{}, nil
 		}
-		if src.Type == model.SourceEmby || src.Type == model.SourceJellyfin {
+		if !isLocalIndexedSource(src.Type) {
+			provider, pErr := a.registry.Get(src.Type)
+			if pErr != nil {
+				return nil, pErr
+			}
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
-			list, err := a.emby.ListItems(ctx, *src)
+			list, err := provider.ListItems(ctx, *src)
 			if err != nil {
 				log.Printf("[AniKino][Library] ListItems(%s/%s) 失败：%v", src.Type, src.Name, err)
-			}
-			return list, err
-		}
-		if src.Type == model.SourcePlex {
-			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-			defer cancel()
-			list, err := a.plex.ListItems(ctx, *src)
-			if err == nil {
+			} else if !a.hasRemoteFavorite(src.Type) {
 				a.applyLocalFavorites(list)
-			} else {
-				log.Printf("[AniKino][Library] ListItems(%s/%s) 失败：%v", src.Type, src.Name, err)
-			}
-			return list, err
-		}
-		if src.Type == model.SourceAniRSS {
-			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-			defer cancel()
-			list, err := a.anirss.ListItems(ctx, *src)
-			if err == nil {
-				a.applyLocalFavorites(list)
-			} else {
-				log.Printf("[AniKino][Library] ListItems(%s/%s) 失败：%v", src.Type, src.Name, err)
 			}
 			return list, err
 		}
@@ -119,37 +125,29 @@ func (a *App) ListItems(sourceID string) ([]model.MediaItem, error) {
 		results := make([][]model.MediaItem, len(sources))
 		var wg sync.WaitGroup
 		for idx, src := range sources {
-			if src.Type != model.SourceEmby && src.Type != model.SourceJellyfin && src.Type != model.SourcePlex && src.Type != model.SourceAniRSS {
+			if isLocalIndexedSource(src.Type) {
+				continue
+			}
+			provider, pErr := a.registry.Get(src.Type)
+			if pErr != nil {
 				continue
 			}
 			wg.Add(1)
-			go func(i int, s model.MediaSource) {
+			go func(i int, s model.MediaSource, p interface {
+				ListItems(context.Context, model.MediaSource) ([]model.MediaItem, error)
+			}) {
 				defer wg.Done()
 				ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 				defer cancel()
-				switch s.Type {
-				case model.SourceEmby, model.SourceJellyfin:
-					if remoteItems, err := a.emby.ListItems(ctx, s); err == nil {
-						results[i] = remoteItems
-					} else {
-						log.Printf("[AniKino][Library] ListItems(%s/%s) 失败：%v", s.Type, s.Name, err)
-					}
-				case model.SourcePlex:
-					if remoteItems, err := a.plex.ListItems(ctx, s); err == nil {
+				if remoteItems, err := p.ListItems(ctx, s); err == nil {
+					if !a.hasRemoteFavorite(s.Type) {
 						a.applyLocalFavorites(remoteItems)
-						results[i] = remoteItems
-					} else {
-						log.Printf("[AniKino][Library] ListItems(%s/%s) 失败：%v", s.Type, s.Name, err)
 					}
-				case model.SourceAniRSS:
-					if remoteItems, err := a.anirss.ListItems(ctx, s); err == nil {
-						a.applyLocalFavorites(remoteItems)
-						results[i] = remoteItems
-					} else {
-						log.Printf("[AniKino][Library] ListItems(%s/%s) 失败：%v", s.Type, s.Name, err)
-					}
+					results[i] = remoteItems
+				} else {
+					log.Printf("[AniKino][Library] ListItems(%s/%s) 失败：%v", s.Type, s.Name, err)
 				}
-			}(idx, src)
+			}(idx, src, provider)
 		}
 		wg.Wait()
 		for _, batch := range results {
@@ -925,14 +923,14 @@ func (a *App) fetchPlayDetail(sourceID, itemID string) (model.PlayDetail, error)
 				if err != nil {
 					return detail, err
 				}
-				// 非 Emby/Jellyfin 源回填本地收藏状态
-				if !isRemoteFavoriteSource(src.Type) {
+				// 非服务端收藏源回填本地收藏状态
+				if !a.hasRemoteFavorite(src.Type) {
 					tmp := []model.MediaItem{res.Item}
 					a.applyLocalFavorites(tmp)
 					res.Item.Favorite = tmp[0].Favorite
 				}
-				// 仅 ANI-RSS 等无服务端观看记录的源合并本地进度；Emby/Jellyfin/Plex 直接以服务端为准
-				if !isRemoteHistorySource(src.Type) {
+				// 无服务端观看记录的源合并本地进度；有服务端观看记录的源直接以服务端为准
+				if !a.hasRemoteHistory(src.Type) {
 					if hist, err := a.store.GetWatchHistory(src.ID, itemID); err == nil && hist != nil && hist.EpisodeID != "" {
 						for i := range res.Episodes {
 							if res.Episodes[i].ID == hist.EpisodeID {
@@ -1052,30 +1050,15 @@ func (a *App) ToggleFavorite(sourceID, itemID string) (bool, error) {
 func (a *App) SetPlayed(sourceID, itemID, episodeID string, played bool) error {
 	if sourceID != "" {
 		if src, err := a.store.GetSource(sourceID); err == nil && src != nil {
-			if src.Type == model.SourceEmby || src.Type == model.SourceJellyfin {
-				targetID := itemID
-				if episodeID != "" {
-					targetID = episodeID
-				}
-				ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
-				defer cancel()
-				if err := a.emby.SetPlayed(ctx, *src, targetID, played); err != nil {
-					return err
-				}
-				// 同步更新本地状态缓存
-				_ = a.store.SetPlayed(sourceID, itemID, episodeID, played)
-				a.invalidatePlayDetailCache(sourceID, itemID)
-				return nil
-			}
-			if src.Type == model.SourcePlex {
-				targetID := itemID
-				if episodeID != "" {
+			if rp, ok := a.registry.AsReporter(src.Type); ok {
+				targetEp := episodeID
+				if src.Type == model.SourcePlex && targetEp != "" {
 					// 剥离多版本后缀 ::mediaID 还原 ratingKey
-					targetID = strings.Split(episodeID, "::")[0]
+					targetEp = strings.Split(targetEp, "::")[0]
 				}
 				ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 				defer cancel()
-				if err := a.plex.SetPlayed(ctx, *src, targetID, played); err != nil {
+				if err := rp.SetPlayed(ctx, *src, itemID, targetEp, played); err != nil {
 					return err
 				}
 				_ = a.store.SetPlayed(sourceID, itemID, episodeID, played)
@@ -1127,24 +1110,21 @@ func (a *App) ListContinueWatching(sourceID string, limit int) ([]model.Continue
 			results := make([][]model.ContinueWatchingItem, len(sources))
 			var wg sync.WaitGroup
 			for idx, src := range sources {
-				if src.Type != model.SourceEmby && src.Type != model.SourceJellyfin && src.Type != model.SourcePlex {
+				hp, ok := a.registry.AsHistory(src.Type)
+				if !ok {
 					continue
 				}
 				wg.Add(1)
-				go func(i int, s model.MediaSource) {
+				go func(i int, s model.MediaSource, p interface {
+					ListContinueWatching(context.Context, model.MediaSource, int) ([]model.ContinueWatchingItem, error)
+				}) {
 					defer wg.Done()
 					ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 					defer cancel()
-					if s.Type == model.SourceEmby || s.Type == model.SourceJellyfin {
-						if remote, err := a.emby.ListResume(ctx, s, limit); err == nil {
-							results[i] = remote
-						}
-					} else if s.Type == model.SourcePlex {
-						if remote, err := a.plex.ListResume(ctx, s, limit); err == nil {
-							results[i] = remote
-						}
+					if remote, err := p.ListContinueWatching(ctx, s, limit); err == nil {
+						results[i] = remote
 					}
-				}(idx, src)
+				}(idx, src, hp)
 			}
 			wg.Wait()
 			for _, remote := range results {
@@ -1170,15 +1150,10 @@ func (a *App) ListContinueWatching(sourceID string, limit int) ([]model.Continue
 	if err != nil || !a.isSourceVisible(*src) {
 		return list, nil
 	}
-	if src.Type == model.SourceEmby || src.Type == model.SourceJellyfin {
+	if hp, ok := a.registry.AsHistory(src.Type); ok {
 		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 		defer cancel()
-		return a.emby.ListResume(ctx, *src, limit)
-	}
-	if src.Type == model.SourcePlex {
-		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
-		defer cancel()
-		return a.plex.ListResume(ctx, *src, limit)
+		return hp.ListContinueWatching(ctx, *src, limit)
 	}
 	localList, err := a.store.ListContinueWatchingForSource(sourceID, limit)
 	if err != nil {
@@ -1202,15 +1177,10 @@ func (a *App) ListWatchHistory(sourceID string, limit int) ([]model.ContinueWatc
 			if !a.isSourceVisible(*src) {
 				return []model.ContinueWatchingItem{}, nil
 			}
-			if src.Type == model.SourceEmby || src.Type == model.SourceJellyfin {
+			if hp, ok := a.registry.AsHistory(src.Type); ok {
 				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 				defer cancel()
-				return a.emby.ListHistory(ctx, *src, limit)
-			}
-			if src.Type == model.SourcePlex {
-				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-				defer cancel()
-				return a.plex.ListHistory(ctx, *src, limit)
+				return hp.ListWatchHistory(ctx, *src, limit)
 			}
 		}
 		list, err := a.store.ListWatchHistory(sourceID, limit)
@@ -1247,24 +1217,21 @@ func (a *App) ListWatchHistory(sourceID string, limit int) ([]model.ContinueWatc
 		results := make([][]model.ContinueWatchingItem, len(sources))
 		var wg sync.WaitGroup
 		for idx, src := range sources {
-			if src.Type != model.SourceEmby && src.Type != model.SourceJellyfin && src.Type != model.SourcePlex {
+			hp, ok := a.registry.AsHistory(src.Type)
+			if !ok {
 				continue
 			}
 			wg.Add(1)
-			go func(i int, s model.MediaSource) {
+			go func(i int, s model.MediaSource, p interface {
+				ListWatchHistory(context.Context, model.MediaSource, int) ([]model.ContinueWatchingItem, error)
+			}) {
 				defer wg.Done()
 				ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 				defer cancel()
-				if s.Type == model.SourceEmby || s.Type == model.SourceJellyfin {
-					if remote, err := a.emby.ListHistory(ctx, s, limit); err == nil {
-						results[i] = remote
-					}
-				} else if s.Type == model.SourcePlex {
-					if remote, err := a.plex.ListHistory(ctx, s, limit); err == nil {
-						results[i] = remote
-					}
+				if remote, err := p.ListWatchHistory(ctx, s, limit); err == nil {
+					results[i] = remote
 				}
-			}(idx, src)
+			}(idx, src, hp)
 		}
 		wg.Wait()
 		for _, remote := range results {
@@ -1297,11 +1264,8 @@ func (a *App) DeleteWatchHistory(historyID string) error {
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 			defer cancel()
-			if src.Type == model.SourceEmby || src.Type == model.SourceJellyfin {
-				return a.emby.ClearWatchRecord(ctx, *src, parts[2])
-			}
-			if src.Type == model.SourcePlex {
-				return a.plex.ClearWatchRecord(ctx, *src, parts[2])
+			if hp, ok := a.registry.AsHistory(src.Type); ok {
+				return hp.ClearWatchHistory(ctx, *src, parts[2])
 			}
 		}
 	}

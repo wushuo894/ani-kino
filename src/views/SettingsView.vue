@@ -26,6 +26,7 @@ import {
   CloudUploadOutline,
   ColorPaletteOutline,
   CopyOutline,
+  CubeOutline,
   DesktopOutline,
   FolderOpenOutline,
   GlobeOutline,
@@ -52,6 +53,7 @@ import MyMediaCoverCard from '../components/home/MyMediaCoverCard.vue'
 import PlayerAssetGuideModal from '../components/settings/PlayerAssetGuideModal.vue'
 import SettingsAboutPane from '../components/settings/SettingsAboutPane.vue'
 import SettingsDanmakuPane from '../components/settings/SettingsDanmakuPane.vue'
+import SettingsPluginsPane from '../components/settings/SettingsPluginsPane.vue'
 import SettingsScraperPane from '../components/settings/SettingsScraperPane.vue'
 import WebDAVSyncModal from '../components/settings/WebDAVSyncModal.vue'
 import {
@@ -66,7 +68,7 @@ import {
   type URLSchemeStatus,
 } from '../mygo'
 
-type SettingGroup = 'appearance' | 'engine' | 'playback' | 'danmaku' | 'scraper' | 'download' | 'system' | 'about'
+type SettingGroup = 'appearance' | 'engine' | 'playback' | 'danmaku' | 'scraper' | 'download' | 'plugins' | 'system' | 'about'
 
 const props = defineProps<{
   presets: PlayerPreset[]
@@ -218,6 +220,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   downloadSpeedLimitMb: 0,
   downloadWithSubtitles: true,
   downloadPauseOnPlay: true,
+  pluginSourceUrl: 'https://ani-kino-plugins-sources.wushuo.top/plugins.json',
   downloadNotifyMode: 'batch',
   downloadAutoResume: true,
   downloadPreventSleep: true,
@@ -304,6 +307,7 @@ const navGroups: { id: SettingGroup; label: string; icon: any }[] = [
   { id: 'danmaku', label: '弹幕与追番', icon: ChatbubbleEllipsesOutline },
   { id: 'scraper', label: '刮削与媒体', icon: LibraryOutline },
   { id: 'download', label: '媒体下载', icon: CloudDownloadOutline },
+  { id: 'plugins', label: '插件与商店', icon: CubeOutline },
   { id: 'system', label: '网络与系统', icon: GlobeOutline },
   { id: 'about', label: '关于', icon: InformationCircleOutline },
 ]
@@ -2511,6 +2515,13 @@ onBeforeUnmount(() => {
             </div>
           </div>
         </section>
+
+        <!-- 6.5 插件与商店 -->
+        <SettingsPluginsPane
+          v-else-if="activeGroup === 'plugins'"
+          :settings="settings"
+          @plugins-changed="emit('sources-changed')"
+        />
 
         <!-- 7. 网络与系统 -->
         <section v-else-if="activeGroup === 'system'" class="setting-pane">
