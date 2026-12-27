@@ -1483,10 +1483,14 @@ onMounted(async () => {
   })
   stopSourceLineSwitchedListener = events.sourceLineSwitched.on((ev) => {
     if (!ev) return
-    appMessage.info(
-      `「${ev.sourceName}」主线路不可达，已自动切换至「${ev.lineName}」（${ev.latencyMs}ms）`,
-      { duration: 4500 },
-    )
+    if (ev.auto) {
+      appMessage.info(
+        `「${ev.sourceName}」已自动切换至「${ev.lineName}」（${ev.latencyMs} ms）`,
+        { duration: 4500 },
+      )
+    }
+    clearAllHomeCache()
+    shelfCache.clear()
     void refreshSources()
   })
   stopWebDAVSyncListener = events.webdavSync.on((res) => {

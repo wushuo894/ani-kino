@@ -24,6 +24,8 @@ type ResolvedTarget struct {
 	Subtitles     []model.SubtitleTrack
 	CanDownload   bool
 	WithSubtitles bool
+	// Recover 仅在传输故障时尝试备用线路，并验证对应媒体可读。
+	Recover func(context.Context, error) (ResolvedTarget, bool)
 }
 
 // TaskStore 定义下载任务持久化接口（由 internal/store.Store 实现）。
@@ -871,6 +873,18 @@ func (m *Manager) downloadOne(ctx context.Context, snap model.DownloadTask) erro
 	if err != nil {
 		return err
 	}
+	err = m.downloadTarget(ctx, snap, target, false)
+	if err != nil && ctx.Err() == nil && target.Recover != nil && netproxy.IsConnectionFailure(err) {
+		if next, switched := target.Recover(ctx, err); switched {
+			// 新入口可能返回另一份文件，收到有效响应后从头写入，避免拼接不兼容的内容。
+			return m.downloadTarget(ctx, snap, next, true)
+		}
+	}
+	return err
+}
+
+// downloadTarget 下载已解析的媒体，保留原线路的断点续传行为。
+func (m *Manager) downloadTarget(ctx context.Context, snap model.DownloadTask, target ResolvedTarget, restart bool) error {
 	if !target.CanDownload {
 		return errors.New("服务端未开启允许下载权限")
 	}
@@ -906,7 +920,7 @@ func (m *Manager) downloadOne(ctx context.Context, snap model.DownloadTask) erro
 	}
 
 	var offset int64
-	if st, err := os.Stat(tempPath); err == nil && !st.IsDir() {
+	if st, err := os.Stat(tempPath); !restart && err == nil && !st.IsDir() {
 		offset = st.Size()
 		// 续传且已有数据大于 64 KB 时向前安全回退截断 64 KB，避免断电末尾半写脏块导致视频损坏
 		if offset > resumeSafeBackoffBytes {
@@ -941,7 +955,8 @@ func (m *Manager) downloadOne(ctx context.Context, snap model.DownloadTask) erro
 	}
 
 	// 下载属于长连接流传输，Timeout 设为 0，由 ctx 控制取消与暂停
-	httpClient := netproxy.SharedHTTPClient(target.Source.ProxyURL, target.Source.SkipTLSVerify, 0)
+	proxyURL, skipTLS := target.Source.ActiveLineNetworkOptions()
+	httpClient := netproxy.SharedHTTPClient(proxyURL, skipTLS, 0)
 	resp, err := httpClient.Do(req)
 	if err != nil {
 		return fmt.Errorf("下载连接失败：%w", err)
@@ -967,7 +982,7 @@ func (m *Manager) downloadOne(ctx context.Context, snap model.DownloadTask) erro
 	}
 
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
-		return fmt.Errorf("下载失败（HTTP %d）", resp.StatusCode)
+		return netproxy.HTTPStatusError{Code: resp.StatusCode, Message: fmt.Sprintf("下载失败（HTTP %d）", resp.StatusCode)}
 	}
 
 	// 若入队前未知文件大小，在收到响应 ContentLength 后再执行一次 auto 同大小跳过判定

@@ -63,7 +63,8 @@ func NewWebDAV(src model.MediaSource) (*WebDAVFS, error) {
 		basePath = strings.TrimRight(basePath, "/")
 	}
 
-	tr := netproxy.SharedTransport(src.ProxyURL, src.SkipTLSVerify)
+	proxyURL, skipTLS := src.ActiveLineNetworkOptions()
+	tr := netproxy.SharedTransport(proxyURL, skipTLS)
 
 	originHost := strings.ToLower(u.Host)
 	client := &http.Client{
@@ -253,7 +254,7 @@ func (w *WebDAVFS) ReadFile(ctx context.Context, p string) ([]byte, error) {
 		return nil, osErrNotExist(p)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("WebDAV 读取失败（HTTP %d）", resp.StatusCode)
+		return nil, netproxy.HTTPStatusError{Code: resp.StatusCode, Message: fmt.Sprintf("WebDAV 读取失败（HTTP %d）", resp.StatusCode)}
 	}
 	return io.ReadAll(io.LimitReader(resp.Body, 32*1024*1024))
 }
@@ -274,10 +275,10 @@ func (w *WebDAVFS) WriteFile(ctx context.Context, p string, data []byte) error {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusMethodNotAllowed {
-		return fmt.Errorf("WebDAV 目录无写入权限（HTTP %d）", resp.StatusCode)
+		return netproxy.HTTPStatusError{Code: resp.StatusCode, Message: fmt.Sprintf("WebDAV 目录无写入权限（HTTP %d）", resp.StatusCode)}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("WebDAV 写入失败（HTTP %d）", resp.StatusCode)
+		return netproxy.HTTPStatusError{Code: resp.StatusCode, Message: fmt.Sprintf("WebDAV 写入失败（HTTP %d）", resp.StatusCode)}
 	}
 	return nil
 }
@@ -300,7 +301,7 @@ func (w *WebDAVFS) Remove(ctx context.Context, p string) error {
 		return nil
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("WebDAV 删除失败（HTTP %d）", resp.StatusCode)
+		return netproxy.HTTPStatusError{Code: resp.StatusCode, Message: fmt.Sprintf("WebDAV 删除失败（HTTP %d）", resp.StatusCode)}
 	}
 	return nil
 }
@@ -390,13 +391,13 @@ func (w *WebDAVFS) propfind(ctx context.Context, target, depth string) ([]Entry,
 	defer resp.Body.Close()
 
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return nil, fmt.Errorf("WebDAV 认证失败或无访问权限（HTTP %d）", resp.StatusCode)
+		return nil, netproxy.HTTPStatusError{Code: resp.StatusCode, Message: fmt.Sprintf("WebDAV 认证失败或无访问权限（HTTP %d）", resp.StatusCode)}
 	}
 	if resp.StatusCode == http.StatusNotFound {
 		return nil, osErrNotExist(target)
 	}
 	if resp.StatusCode != http.StatusMultiStatus && (resp.StatusCode < 200 || resp.StatusCode >= 300) {
-		return nil, fmt.Errorf("WebDAV PROPFIND 失败（HTTP %d）", resp.StatusCode)
+		return nil, netproxy.HTTPStatusError{Code: resp.StatusCode, Message: fmt.Sprintf("WebDAV PROPFIND 失败（HTTP %d）", resp.StatusCode)}
 	}
 
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 16*1024*1024))

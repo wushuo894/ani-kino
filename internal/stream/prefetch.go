@@ -82,7 +82,7 @@ func (s *Server) registerRangeProxy(rawURL string, conns int, src model.MediaSou
 	if strings.HasPrefix(target, s.baseURL) {
 		return rawURL
 	}
-	if conns < 2 {
+	if conns < 1 {
 		conns = 2
 	}
 	if conns > 8 {
@@ -99,7 +99,9 @@ func (s *Server) registerRangeProxy(rawURL string, conns int, src model.MediaSou
 		}
 	}
 
-	hashInput := target
+	// 相同直链可能通过不同线路使用不同代理或证书策略。
+	proxyURL, skipTLS := src.ActiveLineNetworkOptions()
+	hashInput := fmt.Sprintf("%q|%q|%t|%d", target, proxyURL, skipTLS, conns)
 	if useDownloadUA {
 		hashInput = "dl|" + hashInput
 	}

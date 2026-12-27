@@ -162,15 +162,50 @@ func (a *App) resolveDownloadTarget(ctx context.Context, task model.DownloadTask
 	if !a.isSourceVisible(*src) {
 		return downloader.ResolvedTarget{}, errors.New("该播放源已隐藏")
 	}
-	if !a.canDownloadFromSource(ctx, *src) {
-		return downloader.ResolvedTarget{Source: *src, CanDownload: false}, nil
-	}
-
-	detail, err := a.getPlayDetailCached(task.SourceID, task.ItemID, false)
+	target, err := a.downloadTargetOnLine(ctx, task, *src)
 	if err != nil {
-		if nextSrc, switched := a.tryAutoFailoverSource(*src); switched {
-			*src = nextSrc
-			detail, err = a.getPlayDetailCached(task.SourceID, task.ItemID, false)
+		var recovered downloader.ResolvedTarget
+		if a.recoverSourceLine(ctx, *src, err, func(ctx context.Context, candidate model.MediaSource) error {
+			resolved, retryErr := a.downloadTargetOnLine(ctx, task, candidate)
+			if retryErr == nil && !resolved.CanDownload {
+				return errors.New("备用线路未授予下载权限")
+			}
+			if retryErr == nil {
+				recovered = resolved
+			}
+			return retryErr
+		}) {
+			return recovered, nil
+		}
+	}
+	return target, err
+}
+
+// downloadTargetOnLine 使用同一条线路查询权限、详情和下载地址。
+func (a *App) downloadTargetOnLine(ctx context.Context, task model.DownloadTask, src model.MediaSource) (downloader.ResolvedTarget, error) {
+	_, permitted, err := a.querySourcePermissions(ctx, src)
+	if err != nil {
+		return downloader.ResolvedTarget{}, err
+	}
+	if !permitted {
+		return downloader.ResolvedTarget{Source: src}, nil
+	}
+	var detail model.PlayDetail
+	if isLocalIndexedSource(src.Type) {
+		detail, err = a.fetchPlayDetail(task.SourceID, task.ItemID)
+	} else {
+		var providerErr error
+		provider, providerErr := a.registry.Get(src.Type)
+		if providerErr != nil {
+			return downloader.ResolvedTarget{}, providerErr
+		}
+		var remote *model.PlayDetail
+		remote, err = provider.GetPlayDetail(ctx, src, task.ItemID)
+		if err == nil && remote == nil {
+			err = errors.New("未找到对应的媒体")
+		}
+		if err == nil {
+			detail = *remote
 		}
 	}
 	if err != nil {
@@ -191,7 +226,7 @@ func (a *App) resolveDownloadTarget(ctx context.Context, task model.DownloadTask
 		return downloader.ResolvedTarget{}, errors.New("未找到对应的下载分集或版本")
 	}
 	if matched.CanDownload != nil && !*matched.CanDownload {
-		return downloader.ResolvedTarget{Source: *src, CanDownload: false}, nil
+		return downloader.ResolvedTarget{Source: src, CanDownload: false}, nil
 	}
 
 	withSubs := true
@@ -203,7 +238,7 @@ func (a *App) resolveDownloadTarget(ctx context.Context, task model.DownloadTask
 	headers := matched.StreamHeaders
 	if mp, ok := a.registry.AsMediaResolve(src.Type); ok {
 		rCtx, rCancel := context.WithTimeout(ctx, 15*time.Second)
-		resolved, rErr := mp.ResolveStream(rCtx, *src, task.ItemID, matched.ID)
+		resolved, rErr := mp.ResolveStream(rCtx, src, task.ItemID, matched.ID)
 		rCancel()
 		if rErr == nil && resolved != nil && strings.TrimSpace(resolved.URL) != "" {
 			streamURL = resolved.URL
@@ -215,15 +250,33 @@ func (a *App) resolveDownloadTarget(ctx context.Context, task model.DownloadTask
 			}
 		}
 	}
+	if strings.TrimSpace(streamURL) == "" {
+		return downloader.ResolvedTarget{}, errors.New("无法解析下载地址")
+	}
 	if len(headers) > 0 && a.stream != nil && (strings.HasPrefix(streamURL, "http://") || strings.HasPrefix(streamURL, "https://")) {
-		streamURL = a.stream.RegisterDownloadProxyWithHeaders(streamURL, 2, *src, headers)
+		streamURL = a.stream.RegisterDownloadProxyWithHeaders(streamURL, 2, src, headers)
 	}
 	return downloader.ResolvedTarget{
-		Source:        *src,
+		Source:        src,
 		StreamURL:     streamURL,
 		Subtitles:     subs,
 		CanDownload:   true,
 		WithSubtitles: withSubs,
+		Recover: func(ctx context.Context, cause error) (downloader.ResolvedTarget, bool) {
+			var next downloader.ResolvedTarget
+			ok := a.recoverSourceLine(ctx, src, cause, func(ctx context.Context, candidate model.MediaSource) error {
+				var err error
+				next, err = a.downloadTargetOnLine(ctx, task, candidate)
+				if err != nil {
+					return err
+				}
+				if !next.CanDownload {
+					return errors.New("备用线路未授予下载权限")
+				}
+				return a.verifyLineMedia(ctx, candidate, task.ItemID, matched.ID, next.StreamURL, nil)
+			})
+			return next, ok
+		},
 	}, nil
 }
 
@@ -239,7 +292,8 @@ func (a *App) CanDownloadSource(sourceID string) bool {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	return a.canDownloadFromSource(ctx, *src)
+	allowed, _ := a.checkDownloadPermission(ctx, *src)
+	return allowed
 }
 
 // GetDefaultDownloadDir 返回当前系统默认下载根目录（~/Downloads/AniKino）。
@@ -343,7 +397,11 @@ func (a *App) EnqueueDownloads(reqs []model.DownloadEnqueueItem) ([]model.Downlo
 
 		allowed, ok := permCache[sid]
 		if !ok {
-			allowed = a.canDownloadFromSource(ctx, *src)
+			var err error
+			allowed, err = a.checkDownloadPermission(ctx, *src)
+			if err != nil {
+				return created, fmt.Errorf("查询播放源下载权限失败：%w", err)
+			}
 			permCache[sid] = allowed
 		}
 		if !allowed {

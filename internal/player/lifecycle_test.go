@@ -52,7 +52,7 @@ func TestFinishBeforeNextPlayback(t *testing.T) {
 		getPropertyString: func(uintptr, string) *byte { return nil },
 		terminateDestroy:  func(uintptr) {},
 	}
-	m.runEventLoop(api, 1, nil, false, done, PlayRequest{OnFinished: func(float64, float64, bool) {
+	m.runEventLoop(api, 1, nil, false, done, PlayRequest{OnFinished: func(float64, float64, bool, bool) {
 		if m.activeDone != done {
 			t.Error("结束回调完成前丢失了等待信号")
 		}
@@ -102,7 +102,7 @@ func TestReuseActiveInstanceOnSwitch(t *testing.T) {
 		activeDemuxerCacheMB:   cfg.DemuxerCacheMB,
 		activeReq: PlayRequest{
 			EpisodeID: "ep-1",
-			OnFinished: func(pos, dur float64, natural bool) {
+			OnFinished: func(pos, dur float64, natural, _ bool) {
 				if natural {
 					t.Error("手动切集不应标记为自然播完")
 				}

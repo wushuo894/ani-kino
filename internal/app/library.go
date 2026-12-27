@@ -84,17 +84,7 @@ func (a *App) ListItems(sourceID string) ([]model.MediaItem, error) {
 			if pErr != nil {
 				return nil, pErr
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-			defer cancel()
-			list, err := provider.ListItems(ctx, *src)
-			if err != nil {
-				if nextSrc, switched := a.tryAutoFailoverSource(*src); switched {
-					*src = nextSrc
-					retryCtx, retryCancel := context.WithTimeout(context.Background(), 20*time.Second)
-					list, err = provider.ListItems(retryCtx, *src)
-					retryCancel()
-				}
-			}
+			list, _, err := requestWithSourceLine(a, *src, 20*time.Second, provider.ListItems)
 			if err != nil {
 				log.Printf("[AniKino][Library] ListItems(%s/%s) 失败：%v", src.Type, src.Name, err)
 			} else if !a.hasRemoteFavorite(src.Type) {
@@ -145,17 +135,7 @@ func (a *App) ListItems(sourceID string) ([]model.MediaItem, error) {
 				ListItems(context.Context, model.MediaSource) ([]model.MediaItem, error)
 			}) {
 				defer wg.Done()
-				ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
-				defer cancel()
-				remoteItems, err := p.ListItems(ctx, s)
-				if err != nil {
-					if nextSrc, switched := a.tryAutoFailoverSource(s); switched {
-						s = nextSrc
-						retryCtx, retryCancel := context.WithTimeout(context.Background(), 12*time.Second)
-						remoteItems, err = p.ListItems(retryCtx, s)
-						retryCancel()
-					}
-				}
+				remoteItems, _, err := requestWithSourceLine(a, s, 12*time.Second, p.ListItems)
 				if err == nil {
 					if !a.hasRemoteFavorite(s.Type) {
 						a.applyLocalFavorites(remoteItems)
@@ -305,17 +285,7 @@ func (a *App) ListHomeShelves(sourceID string) ([]model.MediaShelf, error) {
 			return shelves, nil
 		}
 		if sp, ok := a.registry.AsShelf(src.Type); ok {
-			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-			defer cancel()
-			out, err := sp.ListHomeShelves(ctx, *src)
-			if err != nil {
-				if nextSrc, switched := a.tryAutoFailoverSource(*src); switched {
-					*src = nextSrc
-					retryCtx, retryCancel := context.WithTimeout(context.Background(), 20*time.Second)
-					out, err = sp.ListHomeShelves(retryCtx, *src)
-					retryCancel()
-				}
-			}
+			out, _, err := requestWithSourceLine(a, *src, 20*time.Second, sp.ListHomeShelves)
 			if err != nil {
 				log.Printf("[AniKino][Library] ListHomeShelves(%s/%s) 失败：%v", src.Type, src.Name, err)
 			}
@@ -336,17 +306,7 @@ func (a *App) ListHomeShelves(sourceID string) ([]model.MediaShelf, error) {
 					ListHomeShelves(context.Context, model.MediaSource) ([]model.MediaShelf, error)
 				}) {
 					defer wg.Done()
-					ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-					defer cancel()
-					remoteShelves, err := provider.ListHomeShelves(ctx, s)
-					if err != nil {
-						if nextSrc, switched := a.tryAutoFailoverSource(s); switched {
-							s = nextSrc
-							retryCtx, retryCancel := context.WithTimeout(context.Background(), 15*time.Second)
-							remoteShelves, err = provider.ListHomeShelves(retryCtx, s)
-							retryCancel()
-						}
-					}
+					remoteShelves, _, err := requestWithSourceLine(a, s, 15*time.Second, provider.ListHomeShelves)
 					if err == nil {
 						results[i] = remoteShelves
 					} else {
@@ -510,9 +470,10 @@ func (a *App) ListShelfItems(sourceID, shelfID string) ([]model.MediaItem, error
 			return []model.MediaItem{}, nil
 		}
 		if sp, ok := a.registry.AsShelf(src.Type); ok {
-			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-			defer cancel()
-			return sp.ListShelfItems(ctx, *src, shelfID)
+			items, _, err := requestWithSourceLine(a, *src, 20*time.Second, func(ctx context.Context, candidate model.MediaSource) ([]model.MediaItem, error) {
+				return sp.ListShelfItems(ctx, candidate, shelfID)
+			})
+			return items, err
 		}
 	}
 	return a.ListItems(sourceID)
@@ -848,21 +809,22 @@ func clonePlayDetail(src model.PlayDetail) model.PlayDetail {
 func (a *App) invalidatePlayDetailCache(sourceID, itemID string) {
 	a.detailCacheMu.Lock()
 	defer a.detailCacheMu.Unlock()
-	if len(a.detailCache) == 0 {
-		return
-	}
+	// 清除旧请求的注册项，已等待的调用仍可收尾，但旧结果不能写回。
 	if itemID != "" {
-		delete(a.detailCache, playDetailCacheKey(sourceID, itemID))
-		return
-	}
-	if sourceID == "" {
-		clear(a.detailCache)
+		key := playDetailCacheKey(sourceID, itemID)
+		delete(a.detailCache, key)
+		delete(a.detailFlights, key)
 		return
 	}
 	prefix := sourceID + "\x00"
-	for k := range a.detailCache {
-		if strings.HasPrefix(k, prefix) {
-			delete(a.detailCache, k)
+	for key := range a.detailCache {
+		if sourceID == "" || strings.HasPrefix(key, prefix) {
+			delete(a.detailCache, key)
+		}
+	}
+	for key := range a.detailFlights {
+		if sourceID == "" || strings.HasPrefix(key, prefix) {
+			delete(a.detailFlights, key)
 		}
 	}
 }
@@ -911,8 +873,11 @@ func (a *App) getPlayDetailCached(sourceID, itemID string, allowCache bool) (mod
 	a.detailCacheMu.Lock()
 	flight.detail = detail
 	flight.err = err
-	delete(a.detailFlights, key)
-	if err == nil {
+	stillCurrent := a.detailFlights[key] == flight
+	if stillCurrent {
+		delete(a.detailFlights, key)
+	}
+	if stillCurrent && err == nil {
 		if a.detailCache == nil {
 			a.detailCache = make(map[string]playDetailCacheEntry)
 		}
@@ -955,17 +920,10 @@ func (a *App) fetchPlayDetail(sourceID, itemID string) (model.PlayDetail, error)
 				if pErr != nil {
 					return detail, pErr
 				}
-				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-				defer cancel()
-				res, err := provider.GetPlayDetail(ctx, *src, itemID)
-				if err != nil {
-					if nextSrc, switched := a.tryAutoFailoverSource(*src); switched {
-						*src = nextSrc
-						retryCtx, retryCancel := context.WithTimeout(context.Background(), 20*time.Second)
-						res, err = provider.GetPlayDetail(retryCtx, *src, itemID)
-						retryCancel()
-					}
-				}
+				res, selected, err := requestWithSourceLine(a, *src, 20*time.Second, func(ctx context.Context, candidate model.MediaSource) (*model.PlayDetail, error) {
+					return provider.GetPlayDetail(ctx, candidate, itemID)
+				})
+				src = &selected
 				if err != nil {
 					return detail, err
 				}
@@ -999,7 +957,9 @@ func (a *App) fetchPlayDetail(sourceID, itemID string) (model.PlayDetail, error)
 						}
 					}
 				}
-				res.IsAdmin = a.isSourceAdmin(ctx, *src)
+				permissionCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				res.IsAdmin = a.isSourceAdmin(permissionCtx, *src)
+				cancel()
 				return *res, nil
 			}
 		}

@@ -685,25 +685,18 @@ func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptio
 			OnItemDiscovered: onDiscovered,
 		}
 		switch src.Type {
-		case model.SourceWebDAV:
-			dav, davErr := mediafs.NewWebDAV(*src)
-			if davErr != nil {
-				scanErr = davErr
+		case model.SourceWebDAV, model.SourceOpenList:
+			fsys, fsErr := mediafs.NewHTTPFS(*src)
+			roots := src.LocalPaths
+			if fsErr != nil {
+				scanErr = fsErr
+			} else if src.Type == model.SourceOpenList && len(roots) == 0 {
+				scanErr = errors.New("请先在播放源配置中添加至少一个 OpenList 媒体目录")
 			} else {
-				roots := src.LocalPaths
 				if len(roots) == 0 {
 					roots = []string{"/"}
 				}
-				res, scanErr = local.ScanFSWithOptions(scanCtx, dav, sourceID, model.SourceWebDAV, roots, scanOpts, progressCb)
-			}
-		case model.SourceOpenList:
-			ol, olErr := mediafs.NewOpenListFS(*src)
-			if olErr != nil {
-				scanErr = olErr
-			} else if len(src.LocalPaths) == 0 {
-				scanErr = errors.New("请先在播放源配置中添加至少一个 OpenList 媒体目录")
-			} else {
-				res, scanErr = local.ScanFSWithOptions(scanCtx, ol, sourceID, model.SourceOpenList, src.LocalPaths, scanOpts, progressCb)
+				res, scanErr = local.ScanFSWithOptions(scanCtx, &lineScanFS{FS: fsys, app: a, src: *src}, sourceID, src.Type, roots, scanOpts, progressCb)
 			}
 		case model.SourceSMB:
 			smbFS, smbErr := mediafs.NewSMB(*src)

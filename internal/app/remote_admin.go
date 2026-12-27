@@ -22,32 +22,36 @@ func (a *App) invalidateSourceAdminCache(sourceID string) {
 		clear(a.adminCache)
 		return
 	}
-	delete(a.adminCache, sourceID)
+	for key := range a.adminCache {
+		if strings.HasPrefix(key, sourceID+"\x00") {
+			delete(a.adminCache, key)
+		}
+	}
 }
 
-// getSourcePermissions 一次性查询并缓存（5 分钟）指定播放源的管理员权限与服务端媒体下载权限。
-func (a *App) getSourcePermissions(ctx context.Context, src model.MediaSource) (isAdmin bool, canDownload bool) {
+// querySourcePermissions 一次性查询并缓存（5 分钟）指定播放源的管理员权限与服务端媒体下载权限。
+func (a *App) querySourcePermissions(ctx context.Context, src model.MediaSource) (isAdmin bool, canDownload bool, err error) {
 	if src.Type == model.SourceLocal {
-		return true, false
+		return true, false, nil
 	}
 	if isRemoteFSSource(src.Type) {
-		return true, true
+		return true, true, nil
 	}
 	if src.Type == model.SourceAniRSS {
-		return false, true
+		return false, true, nil
 	}
 	if src.Type != model.SourceEmby && src.Type != model.SourceJellyfin && src.Type != model.SourcePlex {
 		if a.plugins != nil && a.plugins.SupportsDownload(src.Type) {
-			return false, true
+			return false, true, nil
 		}
-		return false, false
+		return false, false, nil
 	}
 
 	now := time.Now()
 	a.adminCacheMu.RLock()
-	if entry, ok := a.adminCache[src.ID]; ok && now.Before(entry.expiresAt) {
+	if entry, ok := a.adminCache[permissionCacheKey(src)]; ok && now.Before(entry.expiresAt) {
 		a.adminCacheMu.RUnlock()
-		return entry.isAdmin, entry.canDownload
+		return entry.isAdmin, entry.canDownload, nil
 	}
 	a.adminCacheMu.RUnlock()
 
@@ -60,20 +64,31 @@ func (a *App) getSourcePermissions(ctx context.Context, src model.MediaSource) (
 	}
 	// 网络超时或服务端临时异常时不写入缓存，避免错误地将权限锁死 5 分钟
 	if queryErr != nil {
-		return false, false
+		return false, false, queryErr
 	}
 
 	a.adminCacheMu.Lock()
 	if a.adminCache == nil {
 		a.adminCache = make(map[string]adminCacheEntry)
 	}
-	a.adminCache[src.ID] = adminCacheEntry{
+	a.adminCache[permissionCacheKey(src)] = adminCacheEntry{
 		isAdmin:     isAdmin,
 		canDownload: canDownload,
 		expiresAt:   time.Now().Add(sourceAdminCacheTTL),
 	}
 	a.adminCacheMu.Unlock()
-	return isAdmin, canDownload
+	return isAdmin, canDownload, nil
+}
+
+// permissionCacheKey 隔离同一播放源的不同入口。
+func permissionCacheKey(src model.MediaSource) string {
+	return fmt.Sprintf("%s\x00%s\x00%s\x00%d", src.ID, src.ActiveLineID, src.URL, src.UpdatedAt)
+}
+
+// getSourcePermissions 供只需要权限布尔值的界面复用。
+func (a *App) getSourcePermissions(ctx context.Context, src model.MediaSource) (bool, bool) {
+	admin, download, _ := a.querySourcePermissions(ctx, src)
+	return admin, download
 }
 
 // isSourceAdmin 判断指定播放源当前账号是否具备管理权限（带 5 分钟内存缓存）。
@@ -82,10 +97,24 @@ func (a *App) isSourceAdmin(ctx context.Context, src model.MediaSource) bool {
 	return isAdmin
 }
 
-// canDownloadFromSource 判断指定播放源当前账号是否具备服务端允许下载权限（Emby/Jellyfin/Plex 遵循服务端策略，本地目录禁止）。
-func (a *App) canDownloadFromSource(ctx context.Context, src model.MediaSource) bool {
-	_, canDownload := a.getSourcePermissions(ctx, src)
-	return canDownload
+// checkDownloadPermission 保留网络错误，并允许只读权限查询在备用线路上重试。
+func (a *App) checkDownloadPermission(ctx context.Context, src model.MediaSource) (bool, error) {
+	_, canDownload, err := a.querySourcePermissions(ctx, src)
+	if err == nil {
+		return canDownload, nil
+	}
+	var permitted bool
+	if a.recoverSourceLine(ctx, src, err, func(ctx context.Context, candidate model.MediaSource) error {
+		var retryErr error
+		_, permitted, retryErr = a.querySourcePermissions(ctx, candidate)
+		if retryErr == nil && !permitted {
+			return errors.New("备用线路未授予下载权限")
+		}
+		return retryErr
+	}) {
+		return permitted, nil
+	}
+	return false, err
 }
 
 // CheckSourceAdmin 供前端查询指定播放源当前账号是否具备管理员权限。

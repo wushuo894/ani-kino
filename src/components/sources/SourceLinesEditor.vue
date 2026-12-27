@@ -40,10 +40,12 @@ function lineProxyMode(line: SourceLine): string {
 }
 
 function normalizeLineURL(raw?: string): string {
-  return (raw || '').trim().replace(/\/+$/, '').toLowerCase()
+  const address = (raw || '').trim().replace(/\/+$/, '')
+  // 协议和主机忽略大小写，反代路径按原样比较。
+  return address.replace(/^https?:\/\/[^/]+/i, (origin) => origin.toLowerCase())
 }
 
-// 标记重复的线路 URL（忽略末尾斜杠与大小写），保存时后端也会自动去重
+// 标记重复的线路 URL（忽略末尾斜杠以及协议和主机大小写），保存时后端也会自动去重
 const duplicateLineIds = computed(() => {
   const seen = new Set<string>()
   const dups = new Set<string>()

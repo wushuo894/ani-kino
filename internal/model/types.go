@@ -1,5 +1,7 @@
 package model
 
+import "strings"
+
 // SourceType 播放源类型。
 const (
 	SourceLocal    = "local"
@@ -33,6 +35,35 @@ type SourceLine struct {
 	URL           string `json:"url"`
 	ProxyURL      string `json:"proxyUrl,omitempty"`      // 线路独立代理（空=跟随源默认设置，"direct"=强制直连）
 	SkipTLSVerify bool   `json:"skipTlsVerify,omitempty"` // 线路独立忽略 TLS 证书校验
+}
+
+// SupportsSourceLines 指定共享账号与媒体库的 HTTP 播放源类型。
+func SupportsSourceLines(srcType string) bool {
+	switch srcType {
+	case SourceEmby, SourceJellyfin, SourcePlex, SourceWebDAV, SourceOpenList, SourceAniRSS:
+		return true
+	default:
+		return false
+	}
+}
+
+// LineNetworkOptions 根据指定线路解析网络策略，保留播放源保存的默认值。
+func (src MediaSource) LineNetworkOptions(line SourceLine) (proxyURL string, skipTLS bool) {
+	proxyURL = strings.TrimSpace(line.ProxyURL)
+	if proxyURL == "" {
+		proxyURL = strings.TrimSpace(src.ProxyURL)
+	}
+	return proxyURL, src.SkipTLSVerify || line.SkipTLSVerify
+}
+
+// ActiveLineNetworkOptions 供实际网络请求使用，单线路直接使用播放源配置。
+func (src MediaSource) ActiveLineNetworkOptions() (proxyURL string, skipTLS bool) {
+	for _, line := range src.Lines {
+		if line.ID == src.ActiveLineID {
+			return src.LineNetworkOptions(line)
+		}
+	}
+	return src.LineNetworkOptions(SourceLine{})
 }
 
 // SourceLineProbeResult 描述单条播放源线路的连通性与延迟测速结果。

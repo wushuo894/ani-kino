@@ -1372,7 +1372,7 @@ export interface Window {}
 
 /** App 是通过 MyGo 绑定暴露给 Vue 前端的本机服务。 */
 export const App = {
-  /** AutoSelectFastestSourceLine 并发测速指定播放源全部线路并自动切换至延迟最低的可用线路。 */
+  /** AutoSelectFastestSourceLine 测速后激活响应最快的可用线路。 */
   autoSelectFastestSourceLine: bind<[string], SourceLineProbeResult>("App.AutoSelectFastestSourceLine", (sourceID: string) => [sourceID]),
   /** BeginSubtitleSearch 创建有时限的搜索会话，页面异常退出也能自动释放。 */
   beginSubtitleSearch: bind<[], string>("App.BeginSubtitleSearch", () => []),
@@ -1645,7 +1645,7 @@ export const App = {
   playerSetVideoOptions: bind<[VideoQualityOptions], void>("App.PlayerSetVideoOptions", (opts: VideoQualityOptions) => [opts]),
   /** PlayerSetVolume 设置音量（0 ~ 150），若开启记忆音量则自动防抖保存。 */
   playerSetVolume: bind<[number], void>("App.PlayerSetVolume", (vol: number) => [vol]),
-  /** PlayerSwitchSourceLine 在播放过程中不断播热切当前播放源的线路，保留当前播放进度无缝续播。 */
+  /** PlayerSwitchSourceLine 验证目标线路后按当前进度续播，起播失败时恢复原线路。 */
   playerSwitchSourceLine: bind<[string], SourceLine>("App.PlayerSwitchSourceLine", (lineID: string) => [lineID]),
   /** PlayerToggleABLoop 依次循环切换 A 点 -> B 点 -> 清除 A-B 循环。 */
   playerToggleABLoop: bind<[], void>("App.PlayerToggleABLoop", () => []),
@@ -1746,7 +1746,7 @@ export const App = {
   shutdown: bind<[], void>("App.Shutdown", () => []),
   /** StopPlayback 停止当前播放并卸载主窗口底层视频层，同时释放预读分片内存缓存。 */
   stopPlayback: bind<[], void>("App.StopPlayback", () => []),
-  /** SwitchSourceLine 切换指定播放源的当前激活线路，同步生效地址并清理该源旧线路缓存与代理会话。 */
+  /** SwitchSourceLine 保存手动选择的线路，并清理依赖旧入口的缓存。 */
   switchSourceLine: bind<[string, string], MediaSource>("App.SwitchSourceLine", (sourceID: string, lineID: string) => [sourceID, lineID]),
   /** SyncBangumiEpisode 手动将指定番剧的某一集同步到 Bangumi 标记为「看过」。 */
   syncBangumiEpisode: bind<[string, string, number], string>("App.SyncBangumiEpisode", (title: string, originalTitle: string, episode: number) => [title, originalTitle, episode]),
@@ -1760,7 +1760,7 @@ export const App = {
   testProxy: bind<[string], number>("App.TestProxy", (proxyURL: string) => [proxyURL]),
   /** TestSourceConnection 通过统一媒体源注册表测试播放源连通性与认证凭据。 */
   testSourceConnection: bind<[MediaSource], MediaSource>("App.TestSourceConnection", (src: MediaSource) => [src]),
-  /** TestSourceLines 并发测速指定播放源（或编辑器草稿）的全部线路，返回每条线路的连通性与延迟。 */
+  /** TestSourceLines 并发测速指定播放源或编辑草稿中的线路。 */
   testSourceLines: bind<[MediaSource], SourceLineProbeResult[]>("App.TestSourceLines", (src: MediaSource) => [src]),
   /** TestWebDAVSync 测试当前云同步后端（WebDAV 或 iCloud Drive）连通性、目录读写权限，并探测远端同步包摘要。 */
   testWebDAVSync: bind<[WebDAVSyncConfig], WebDAVRemoteInfo>("App.TestWebDAVSync", (cfg: WebDAVSyncConfig) => [cfg]),

@@ -390,10 +390,26 @@ func (a *App) applySyncPayload(payload webdavsync.SyncPayload, env webdavsync.En
 		if src.ID == "" {
 			src.ID = newID()
 		}
-		if err := a.store.SaveSource(src); err != nil {
+		// 线路配置随云同步更新，已配置设备保留本机选择的可用入口。
+		a.lineFailoverMu.Lock()
+		if current, err := a.store.GetSource(src.ID); err == nil && current != nil {
+			for _, line := range src.Lines {
+				if line.ID == current.ActiveLineID {
+					src = sourceOnLine(src, line)
+					break
+				}
+			}
+		}
+		err := a.store.SaveSource(src)
+		delete(a.lineFailovers, src.ID)
+		a.lineFailoverMu.Unlock()
+		if err != nil {
 			warnings = append(warnings, fmt.Sprintf("播放源 %q 写入失败：%v", src.Name, err))
 			continue
 		}
+		a.invalidatePlayDetailCache(src.ID, "")
+		a.invalidateStreams(src.ID)
+		a.invalidateSourceAdminCache(src.ID)
 		importedSources++
 	}
 

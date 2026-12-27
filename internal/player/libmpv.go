@@ -32,7 +32,8 @@ const (
 	mpvEventFileLoaded      = 8
 	mpvEventPlaybackRestart = 21
 
-	mpvEndFileReasonEOF = 0 // 仅正常到达文件末尾 EOF 才判定为自然播完
+	mpvEndFileReasonError = 4
+	mpvEndFileReasonEOF   = 0 // 仅正常到达文件末尾 EOF 才判定为自然播完
 )
 
 type mpvEndFileData struct {
@@ -91,7 +92,8 @@ type PlayRequest struct {
 	WindowHandle     uintptr // 主窗口原生句柄（macOS NSWindow* / Windows HWND）
 	WillAutoPlayNext bool    // 自然播完后是否即将自动衔接下一集（避免过渡期间轮询误关播放页）
 	OnProgress       func(posSec, durSec float64)
-	OnFinished       func(posSec, durSec float64, naturalEnd bool)
+	OnFinished       func(posSec, durSec float64, naturalEnd, streamFailed bool)
+	OnStreamFailure  func(posSec float64)
 }
 
 // Manager 封装同进程 libmpv 动态库加载、单窗口原生视频层嵌入与实时播放控制。
@@ -626,7 +628,7 @@ func (m *Manager) tryReuseActiveInstance(
 	}
 
 	// 若上一集尚未回调 OnFinished（手动切集场景），先在当前 ctx 上读取最终进度并标记接管，释放锁后同步回调
-	var prevFinish func(float64, float64, bool)
+	var prevFinish func(float64, float64, bool, bool)
 	var prevPos, prevDur float64
 	if !m.activeReqFinished && m.playing {
 		m.activeReqFinished = true
@@ -641,7 +643,7 @@ func (m *Manager) tryReuseActiveInstance(
 	}
 
 	if prevFinish != nil {
-		prevFinish(prevPos, prevDur, false)
+		prevFinish(prevPos, prevDur, false, false)
 	}
 	if !m.IsCurrent(req.Session) {
 		return true, context.Canceled
@@ -814,6 +816,25 @@ func (m *Manager) BeginPlayback() uint64 {
 	m.session++
 	m.transitioning = m.playing || m.transitioning
 	return m.session
+}
+
+// CurrentSession 返回当前请求编号，供异步线路验证确认目标视频仍在播放。
+func (m *Manager) CurrentSession() uint64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.session
+}
+
+// BeginPlaybackIfCurrent 仅在异步验证期间没有新的播放请求时接管播放器。
+func (m *Manager) BeginPlaybackIfCurrent(expected uint64) (uint64, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.session != expected || !m.playing {
+		return 0, false
+	}
+	m.session++
+	m.transitioning = true
+	return m.session, true
 }
 
 // IsCurrent 检查异步请求是否仍属于用户当前选择。
@@ -1137,6 +1158,7 @@ func (m *Manager) runEventLoop(api *libmpvAPI, ctx uintptr, surface *embeddedSur
 	curReq := req
 	m.mu.Unlock()
 
+	streamFailed := false
 	defer func() {
 		// 1. 先摘除活动状态并独占 ctxMu，确保所有正在执行的 GetPlaybackState / Command 已全部退出
 		m.ctxMu.Lock()
@@ -1148,8 +1170,8 @@ func (m *Manager) runEventLoop(api *libmpvAPI, ctx uintptr, surface *embeddedSur
 			m.activeCtx = 0
 			m.activeSurface = nil
 			m.playing = false
-			// 若即将自然播完自动连播下一集，在释放锁前直接置为过渡态，彻底消灭与前端轮询的竞态窗口
-			if !manual && naturalEnd && curReq.WillAutoPlayNext && m.session == curReq.Session {
+			// 自动连播或故障重连期间保持过渡态，避免前端轮询提前关闭播放页。
+			if !manual && m.session == curReq.Session && ((naturalEnd && curReq.WillAutoPlayNext) || (streamFailed && curReq.OnStreamFailure != nil)) {
 				m.transitioning = true
 			} else {
 				m.transitioning = false
@@ -1172,7 +1194,7 @@ func (m *Manager) runEventLoop(api *libmpvAPI, ctx uintptr, surface *embeddedSur
 			naturalEnd = false
 		}
 		if !alreadyFinished && curReq.OnFinished != nil {
-			curReq.OnFinished(lastPos, lastDur, naturalEnd)
+			curReq.OnFinished(lastPos, lastDur, naturalEnd, streamFailed)
 		}
 		if mpvLog != nil {
 			_ = mpvLog.Close()
@@ -1184,6 +1206,9 @@ func (m *Manager) runEventLoop(api *libmpvAPI, ctx uintptr, surface *embeddedSur
 		}
 		close(doneCh)
 		m.mu.Unlock()
+		if !manual && streamFailed && curReq.OnStreamFailure != nil && m.IsCurrent(curReq.Session) {
+			go curReq.OnStreamFailure(lastPos)
+		}
 	}()
 
 	subsMounted := false
@@ -1281,6 +1306,7 @@ func (m *Manager) runEventLoop(api *libmpvAPI, ctx uintptr, surface *embeddedSur
 			// 通过 mpv_event_end_file.reason 精确判断是否为正常 EOF 结束，避免网络断线/异常中断误触发自动连播
 			if ev.Data != nil {
 				ef := (*mpvEndFileData)(ev.Data)
+				streamFailed = ef.Reason == mpvEndFileReasonError
 				if ef.Reason == mpvEndFileReasonEOF {
 					naturalEnd = true
 				} else if ef.Reason != 2 && ef.Reason != 3 {
@@ -1302,7 +1328,7 @@ func (m *Manager) runEventLoop(api *libmpvAPI, ctx uintptr, surface *embeddedSur
 
 			if canHoldForAutoNext {
 				if !alreadyFinished && curReq.OnFinished != nil {
-					curReq.OnFinished(lastPos, lastDur, true)
+					curReq.OnFinished(lastPos, lastDur, true, false)
 				}
 				idleDeadline = time.Now().Add(8 * time.Second)
 				continue

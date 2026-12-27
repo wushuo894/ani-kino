@@ -176,7 +176,11 @@ func (a *App) PlayEpisodeAt(sourceID, itemID, episodeID, presetID string, startS
 const resolveStreamCacheTTL = 30 * time.Second
 
 // streamKey 按源、作品和剧集隔离缓存，避免标识中含分隔符时发生冲突。
-type streamKey struct{ source, item, episode string }
+type streamKey struct {
+	source, item, episode string
+	line, endpoint, proxy string
+	skipTLS bool
+}
 
 type streamFlight struct {
 	done   chan struct{}
@@ -228,7 +232,9 @@ func (a *App) resolveStreamCached(ctx context.Context, src model.MediaSource, it
 	if !ok {
 		return nil, nil
 	}
-	key := streamKey{src.ID, itemID, episodeID}
+	proxyURL, skipTLS := src.ActiveLineNetworkOptions()
+	key := streamKey{source: src.ID, item: itemID, episode: episodeID,
+		line: src.ActiveLineID, endpoint: src.URL, proxy: proxyURL, skipTLS: skipTLS}
 	a.resolveCacheMu.Lock()
 	if entry, hit := a.resolveCache[key]; hit && time.Now().Before(entry.expiresAt) {
 		a.resolveCacheMu.Unlock()
@@ -288,7 +294,12 @@ func (a *App) prefetchResolveStreamAsync(sourceID, itemID, episodeID string) {
 }
 
 // playEpisode 自动连播复用原会话，防止迟到的请求覆盖用户的新选择。
-func (a *App) playEpisode(seq uint64, sourceID, itemID, episodeID, presetID string, overrideStartSec float64) (playbackErr error) {
+func (a *App) playEpisode(seq uint64, sourceID, itemID, episodeID, presetID string, overrideStartSec float64) error {
+	return a.playEpisodeWithRecovery(seq, sourceID, itemID, episodeID, presetID, overrideStartSec, true)
+}
+
+// playEpisodeWithRecovery 允许单次故障续播，避免多个入口反复中断时循环换线。
+func (a *App) playEpisodeWithRecovery(seq uint64, sourceID, itemID, episodeID, presetID string, overrideStartSec float64, allowRecovery bool) (playbackErr error) {
 	if !a.player.IsCurrent(seq) {
 		return context.Canceled
 	}
@@ -506,6 +517,36 @@ func (a *App) playEpisode(seq uint64, sourceID, itemID, episodeID, presetID stri
 		}
 	}
 
+	var onStreamFailure func(float64)
+	if allowRecovery && playSrc.AutoFailover && len(playSrc.Lines) > 1 && offlineFile == "" {
+		onStreamFailure = func(position float64) {
+			defer a.player.EndTransition(seq)
+			if !a.player.IsCurrent(seq) {
+				return
+			}
+			// libmpv 也会因解码错误结束，先验证当前入口是否真的无法读取。
+			checkCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			cause := a.verifyPlaybackLine(checkCtx, playSrc, itemID, ep.ID)
+			cancel()
+			if !a.player.IsCurrent(seq) {
+				return
+			}
+			ok := a.recoverSourceLine(context.Background(), playSrc, cause, func(ctx context.Context, candidate model.MediaSource) error {
+				if !a.player.IsCurrent(seq) {
+					return context.Canceled
+				}
+				return a.verifyPlaybackLine(ctx, candidate, itemID, ep.ID)
+			})
+			if ok && a.player.IsCurrent(seq) {
+				if position <= 0 {
+					position = startSec
+				}
+				if err := a.playEpisodeWithRecovery(seq, sourceID, itemID, ep.ID, presetID, position, false); err != nil {
+					log.Printf("[AniKino][Player] 切换备用线路后续播失败：%v", err)
+				}
+			}
+		}
+	}
 	var autoDM danmakuRequest
 	playErr := a.player.Play(player.PlayRequest{
 		Session: seq,
@@ -587,10 +628,12 @@ func (a *App) playEpisode(seq uint64, sourceID, itemID, episodeID, presetID stri
 		WindowHandle:     a.mainWindowHandle(),
 		WillAutoPlayNext: cfg.AutoPlayNext && nextAutoEp != nil,
 		OnProgress:       onProgress,
-		OnFinished: func(posSec, durSec float64, naturalEnd bool) {
+		OnStreamFailure:  onStreamFailure,
+		OnFinished: func(posSec, durSec float64, naturalEnd, streamFailed bool) {
 			completed := false
 			if posSec > 0 {
-				completed = naturalEnd || (durSec > 0 && posSec/durSec >= 0.85)
+				// 断流前保留续播点，避免失败的线路把接近片尾的分集标为已看。
+				completed = naturalEnd || (!streamFailed && durSec > 0 && posSec/durSec >= 0.85)
 				if a.hasRemoteHistory(item.SourceType) && playSrc.ID != "" {
 					srcCopy := playSrc
 					epID := ep.ID

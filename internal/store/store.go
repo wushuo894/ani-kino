@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -275,7 +276,8 @@ type sourceAuthPayload struct {
 	Extra                map[string]string `json:"extra,omitempty"`
 }
 
-func normalizeSourceLines(raw []model.SourceLine, activeID string) ([]model.SourceLine, string) {
+// NormalizeSourceLines 清理线路配置并保留有效的激活线路。
+func NormalizeSourceLines(raw []model.SourceLine, activeID string) ([]model.SourceLine, string) {
 	if len(raw) == 0 {
 		return nil, ""
 	}
@@ -288,7 +290,12 @@ func normalizeSourceLines(raw []model.SourceLine, activeID string) ([]model.Sour
 		if u == "" {
 			continue
 		}
-		urlKey := strings.ToLower(u)
+		urlKey := u
+		if parsed, err := url.Parse(u); err == nil && parsed.Host != "" {
+			parsed.Scheme = strings.ToLower(parsed.Scheme)
+			parsed.Host = strings.ToLower(parsed.Host)
+			urlKey = parsed.String()
+		}
 		if keptID, dupURL := seenURL[urlKey]; dupURL {
 			// 若被去重的重复项恰好是当前激活线路，则把激活态迁移到保留的那条线路
 			if strings.TrimSpace(l.ID) == act && act != "" {
@@ -300,8 +307,11 @@ func normalizeSourceLines(raw []model.SourceLine, activeID string) ([]model.Sour
 		if id == "" {
 			id = fmt.Sprintf("line-%d", i+1)
 		}
-		if _, dup := seenID[id]; dup {
-			id = fmt.Sprintf("%s-%d", id, i+1)
+		for suffix := i + 1; ; suffix++ {
+			if _, dup := seenID[id]; !dup {
+				break
+			}
+			id = fmt.Sprintf("%s-%d", id, suffix)
 		}
 		seenID[id] = struct{}{}
 		seenURL[urlKey] = id
@@ -415,10 +425,10 @@ func (s *Store) decodeSourceExtras(src *model.MediaSource, authCipher, pathsJSON
 				src.ScrapeDownloadImages = auth.ScrapeDownloadImages
 				src.ScrapeMaxBackdrops = auth.ScrapeMaxBackdrops
 				src.Hidden = auth.Hidden
-				if len(auth.Lines) > 0 {
-					src.Lines, src.ActiveLineID = normalizeSourceLines(auth.Lines, auth.ActiveLineID)
+				if model.SupportsSourceLines(src.Type) {
+					src.Lines, src.ActiveLineID = NormalizeSourceLines(auth.Lines, auth.ActiveLineID)
+					src.AutoFailover = auth.AutoFailover && len(src.Lines) > 1
 				}
-				src.AutoFailover = auth.AutoFailover
 				if len(auth.Extra) > 0 {
 					extraCopy := make(map[string]string, len(auth.Extra))
 					for k, v := range auth.Extra {
@@ -509,7 +519,12 @@ func (s *Store) SaveSource(src model.MediaSource) error {
 	if src.LocalPaths == nil {
 		src.LocalPaths = []string{}
 	}
-	src.Lines, src.ActiveLineID = normalizeSourceLines(src.Lines, src.ActiveLineID)
+	if model.SupportsSourceLines(src.Type) {
+		src.Lines, src.ActiveLineID = NormalizeSourceLines(src.Lines, src.ActiveLineID)
+	} else {
+		src.Lines, src.ActiveLineID = nil, ""
+	}
+	src.AutoFailover = src.AutoFailover && len(src.Lines) > 1
 	if len(src.Lines) > 0 {
 		for _, l := range src.Lines {
 			if l.ID == src.ActiveLineID {

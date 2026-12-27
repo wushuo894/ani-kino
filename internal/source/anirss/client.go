@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/wushuo894/ani-kino/internal/model"
+	"github.com/wushuo894/ani-kino/internal/netproxy"
 	"github.com/wushuo894/ani-kino/internal/source/emby"
 )
 
@@ -749,7 +750,7 @@ func decodeResponse(resp *http.Response, out any) error {
 		return errors.New("ANI-RSS 鉴权失败，请检查 API Key 是否正确")
 	}
 	if resp.StatusCode >= 400 {
-		return fmt.Errorf("ANI-RSS 请求失败（HTTP %d）", resp.StatusCode)
+		return netproxy.HTTPStatusError{Code: resp.StatusCode, Message: fmt.Sprintf("ANI-RSS 请求失败（HTTP %d）", resp.StatusCode)}
 	}
 	bodyBytes, err := io.ReadAll(io.LimitReader(resp.Body, 20<<20))
 	if err != nil {

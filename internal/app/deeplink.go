@@ -378,7 +378,7 @@ func (a *App) PlayDirectURL(rawURL, title, subURL string, startSec float64, pres
 		OnProgress: func(_, _ float64) {
 			a.syncNowPlayingState(false)
 		},
-		OnFinished: func(_, _ float64, _ bool) {
+		OnFinished: func(_, _ float64, _, _ bool) {
 			if a.player.IsCurrent(seq) {
 				a.clearNowPlaying()
 			}

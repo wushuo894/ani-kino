@@ -34,6 +34,7 @@ import {
 } from '@vicons/ionicons5'
 import {
   App as Backend,
+  events,
   type DanmakuSearchEpisode,
   type EpisodeItem,
   type MediaItem,
@@ -155,6 +156,7 @@ const currentSourceObj = ref<MediaSource | null>(null)
 const lineProbeMap = ref<Record<string, SourceLineProbeResult>>({})
 const lineProbing = ref(false)
 const lineSwitching = ref(false)
+let stopLineSwitchListener: (() => void) | undefined
 
 const availableSourceLines = computed<SourceLine[]>(() => currentSourceObj.value?.lines || [])
 const activeSourceLineId = computed(() => currentSourceObj.value?.activeLineId || '')
@@ -171,9 +173,13 @@ async function refreshCurrentSourceLines() {
   }
   try {
     const list = (await Backend.listSources()) || []
-    currentSourceObj.value = list.find((s) => s.id === sid) || null
+    if ((state.value.sourceId || props.sourceId || '').trim() === sid) {
+      currentSourceObj.value = list.find((s) => s.id === sid) || null
+    }
   } catch {
-    currentSourceObj.value = null
+    if ((state.value.sourceId || props.sourceId || '').trim() === sid) {
+      currentSourceObj.value = null
+    }
   }
 }
 
@@ -207,6 +213,7 @@ async function handleSwitchPlayerLine(line: SourceLine) {
     showToast(`已切换至线路「${switched.name || line.name}」`, 1800)
   } catch (err: any) {
     message.error(err?.message || '切换线路失败')
+    void refreshCurrentSourceLines()
   } finally {
     lineSwitching.value = false
   }
@@ -221,9 +228,11 @@ watch(
   { immediate: true },
 )
 
-watch(showLinePanel, (open) => {
+watch(showLinePanel, async (open) => {
   if (open) {
-    void handleProbePlayerLines()
+    // 播放源管理和后台回退都可能在面板关闭时改变线路。
+    await refreshCurrentSourceLines()
+    if (showLinePanel.value) void handleProbePlayerLines()
   }
 })
 const showSubPanel = ref(false)
@@ -1649,6 +1658,11 @@ useEventListener(window, 'keyup', handleKeyup)
 useIntervalFn(pollState, 500)
 
 onMounted(() => {
+  stopLineSwitchListener = events.sourceLineSwitched.on((event) => {
+    if (event.sourceId === (state.value.sourceId || props.sourceId)) {
+      void refreshCurrentSourceLines()
+    }
+  })
   wakeUI()
   setupMediaSession()
   Backend.getSettings()
@@ -1672,6 +1686,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  stopLineSwitchListener?.()
   if (screenshotCooldownTimer) {
     clearTimeout(screenshotCooldownTimer)
     screenshotCooldownTimer = null

@@ -11,6 +11,7 @@ import (
 	"github.com/wushuo894/ani-kino/internal/danmaku"
 	"github.com/wushuo894/ani-kino/internal/downloader"
 	"github.com/wushuo894/ani-kino/internal/logger"
+	"github.com/wushuo894/ani-kino/internal/mediafs"
 	"github.com/wushuo894/ani-kino/internal/model"
 	"github.com/wushuo894/ani-kino/internal/netproxy"
 	"github.com/wushuo894/ani-kino/internal/paths"
@@ -149,16 +150,16 @@ type App struct {
 	countMu      sync.RWMutex
 	remoteCounts map[string]remoteCountEntry
 
-	detailCacheMu sync.Mutex
-	detailCache   map[string]playDetailCacheEntry
-	detailFlights map[string]*playDetailFlight
-	adminCacheMu    sync.RWMutex
-	adminCache      map[string]adminCacheEntry
-	lineFailoverMu  sync.Mutex
-	lineFailoverAt  map[string]time.Time
-	resolveCacheMu  sync.Mutex
-	resolveCache    map[streamKey]resolvedStreamCacheEntry
-	resolveFlights  map[streamKey]*streamFlight
+	detailCacheMu  sync.Mutex
+	detailCache    map[string]playDetailCacheEntry
+	detailFlights  map[string]*playDetailFlight
+	adminCacheMu   sync.RWMutex
+	adminCache     map[string]adminCacheEntry
+	lineFailoverMu sync.Mutex
+	lineFailovers  map[string]*lineFailoverAttempt
+	resolveCacheMu sync.Mutex
+	resolveCache   map[streamKey]resolvedStreamCacheEntry
+	resolveFlights map[streamKey]*streamFlight
 
 	npMu              sync.Mutex
 	npMeta            nowPlayingMeta
@@ -314,6 +315,11 @@ func New(iconPNG []byte) (*App, error) {
 			return ihp.ImageHeaders(src, targetURL)
 		}
 		return nil
+	})
+	srv.SetRemoteFailover(func(ctx context.Context, src model.MediaSource, path string, cause error) bool {
+		return app.recoverSourceLine(ctx, src, cause, func(ctx context.Context, candidate model.MediaSource) error {
+			return mediafs.VerifyHTTPFile(ctx, candidate, path)
+		})
 	})
 	app.initDownloader()
 	go logDiagnosticHardware()

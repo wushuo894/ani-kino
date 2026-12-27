@@ -51,7 +51,7 @@ func TestStore_ReorderSources(t *testing.T) {
 }
 
 func TestNormalizeSourceLines_DedupsURLAndPreservesActive(t *testing.T) {
-	lines, active := normalizeSourceLines([]model.SourceLine{
+	lines, active := NormalizeSourceLines([]model.SourceLine{
 		{ID: "l1", Name: "主线路", URL: "https://Emby.Example.com:8096/"},
 		{ID: "l2", Name: "重复线路", URL: "https://emby.example.com:8096"},
 		{ID: "l3", Name: "备用线路", URL: "https://hk.example.com:8096/"},

@@ -80,8 +80,8 @@ func TestManagerDownloadResumeAndUA(t *testing.T) {
 				Type:  model.SourceEmby,
 				Token: "tok-123",
 			},
-			StreamURL:   srv.URL + "/video.mkv",
-			CanDownload: true,
+			StreamURL:     srv.URL + "/video.mkv",
+			CanDownload:   true,
 			WithSubtitles: true,
 			Subtitles: []model.SubtitleTrack{
 				{Language: "zh", Format: "srt", URL: srv.URL + "/sub.srt"},
@@ -384,5 +384,43 @@ func TestConflictPolicyAutoAndSkip(t *testing.T) {
 	}
 	if got, _ := os.ReadFile(diffPath); !bytes.Equal(got, payload) {
 		t.Fatalf("auto 大小不同时应覆盖为最新下载文件")
+	}
+}
+
+// TestDownloadFailoverRestartsPartial 确认换线后不会把旧线路的临时文件与新响应拼接。
+func TestDownloadFailoverRestartsPartial(t *testing.T) {
+	old := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer old.Close()
+	newBody := "video bytes from validated line"
+	backup := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Range") != "" {
+			t.Errorf("换线后仍使用了旧入口的断点：%s", r.Header.Get("Range"))
+		}
+		_, _ = w.Write([]byte(newBody))
+	}))
+	defer backup.Close()
+
+	dir := t.TempDir()
+	task := model.DownloadTask{ID: "test", SavePath: filepath.Join(dir, "video.mkv")}
+	task.TempPath = task.SavePath + ".part"
+	if err := os.WriteFile(task.TempPath, []byte("old partial"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := NewManager(nil, func(context.Context, model.DownloadTask) (ResolvedTarget, error) {
+		return ResolvedTarget{
+			StreamURL: old.URL, CanDownload: true,
+			Recover: func(context.Context, error) (ResolvedTarget, bool) {
+				return ResolvedTarget{StreamURL: backup.URL, CanDownload: true}, true
+			},
+		}, nil
+	}, nil, nil)
+	if err := m.downloadOne(context.Background(), task); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(task.SavePath)
+	if err != nil || string(got) != newBody {
+		t.Fatalf("成品内容不正确：%q，%v", got, err)
 	}
 }

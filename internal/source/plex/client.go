@@ -34,7 +34,8 @@ func NewClient(rewriter ImageURLRewriter) *Client {
 
 // BuildHTTPClient 构造复用共享连接池、支持自签名证书放行与全局/单源代理的 HTTP 客户端。
 func BuildHTTPClient(src model.MediaSource) *http.Client {
-	return netproxy.SharedHTTPClient(src.ProxyURL, src.SkipTLSVerify, 20*time.Second)
+	proxyURL, skipTLS := src.ActiveLineNetworkOptions()
+	return netproxy.SharedHTTPClient(proxyURL, skipTLS, 20*time.Second)
 }
 
 func effectiveToken(src model.MediaSource) string {
@@ -588,7 +589,7 @@ func (c *Client) GetUserPolicy(ctx context.Context, src model.MediaSource) (isAd
 	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusNotFound:
 		isAdmin = false
 	default:
-		return false, false, fmt.Errorf("HTTP %d", resp.StatusCode)
+		return false, false, netproxy.HTTPStatusError{Code: resp.StatusCode, Message: fmt.Sprintf("HTTP %d", resp.StatusCode)}
 	}
 
 	// 拥有者（管理员）在未订阅 Plex Pass 时 allowSync 可能为 0，仍应允许下载
@@ -931,7 +932,7 @@ func (c *Client) ReportTimeline(ctx context.Context, src model.MediaSource, rati
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 {
-		return fmt.Errorf("HTTP %d", resp.StatusCode)
+		return netproxy.HTTPStatusError{Code: resp.StatusCode, Message: fmt.Sprintf("HTTP %d", resp.StatusCode)}
 	}
 	return nil
 }
@@ -1416,7 +1417,7 @@ func (c *Client) getJSON(ctx context.Context, httpClient *http.Client, src model
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		return netproxy.HTTPStatusError{Code: resp.StatusCode, Message: fmt.Sprintf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))}
 	}
 	return json.NewDecoder(resp.Body).Decode(out)
 }
@@ -1441,7 +1442,7 @@ func (c *Client) doRequest(ctx context.Context, httpClient *http.Client, src mod
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 {
-		return fmt.Errorf("HTTP %d", resp.StatusCode)
+		return netproxy.HTTPStatusError{Code: resp.StatusCode, Message: fmt.Sprintf("HTTP %d", resp.StatusCode)}
 	}
 	return nil
 }

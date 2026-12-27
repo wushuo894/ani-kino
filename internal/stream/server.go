@@ -63,9 +63,10 @@ type Server struct {
 	ffmpegPath string
 	thumbSem   chan struct{}
 
-	remoteMu      sync.RWMutex
-	remoteVer     uint64
-	remoteClients map[string]*cachedRemoteClient
+	remoteMu       sync.RWMutex
+	remoteVer      uint64
+	remoteClients  map[string]*cachedRemoteClient
+	remoteFailover func(context.Context, model.MediaSource, string, error) bool
 
 	isoMu      sync.Mutex
 	isoStreams map[string]*bluray.Stream
@@ -92,6 +93,7 @@ type imageFlightCall struct {
 }
 
 type cachedRemoteClient struct {
+	source   model.MediaSource
 	scheme   string
 	webdav   *mediafs.WebDAVFS
 	openlist *mediafs.OpenListFS
@@ -735,7 +737,7 @@ func (s *Server) getRemoteClient(scheme, sourceID string) (*cachedRemoteClient, 
 	if err != nil || src == nil || src.Type != scheme {
 		return nil, errors.New("source not found")
 	}
-	entry := &cachedRemoteClient{scheme: scheme}
+	entry := &cachedRemoteClient{source: *src, scheme: scheme}
 	switch scheme {
 	case model.SourceWebDAV:
 		dav, cErr := mediafs.NewWebDAV(*src)
@@ -798,6 +800,45 @@ func (s *Server) getRemoteClient(scheme, sourceID string) (*cachedRemoteClient, 
 	return entry, nil
 }
 
+// SetRemoteFailover 注册远程视频请求的线路回退处理器。
+func (s *Server) SetRemoteFailover(fn func(context.Context, model.MediaSource, string, error) bool) {
+	s.remoteMu.Lock()
+	s.remoteFailover = fn
+	s.remoteMu.Unlock()
+}
+
+// openHTTPRemoteVideo 在写出响应头之前尝试切线，并保留原始 Range。
+func (s *Server) openHTTPRemoteVideo(ctx context.Context, cli *cachedRemoteClient, remotePath, byteRange string, allowFailover bool) (*http.Response, error) {
+	open := func(c *cachedRemoteClient) (*http.Response, error) {
+		if c.webdav != nil {
+			return c.webdav.DoRangeRequest(ctx, remotePath, byteRange)
+		}
+		return c.openlist.OpenStream(ctx, remotePath, byteRange)
+	}
+	resp, err := open(cli)
+	cause := err
+	if resp != nil && cause == nil {
+		cause = netproxy.HTTPStatusError{Code: resp.StatusCode, Message: resp.Status}
+	}
+	if !allowFailover || !netproxy.IsConnectionFailure(cause) {
+		return resp, err
+	}
+	s.remoteMu.RLock()
+	failover := s.remoteFailover
+	s.remoteMu.RUnlock()
+	if failover == nil || !failover(ctx, cli.source, remotePath, cause) {
+		return resp, err
+	}
+	if resp != nil {
+		_ = resp.Body.Close()
+	}
+	next, err := s.getRemoteClient(cli.scheme, cli.source.ID)
+	if err != nil {
+		return nil, err
+	}
+	return open(next)
+}
+
 func (s *Server) serveRemoteVideo(w http.ResponseWriter, r *http.Request, remotePath string) {
 	scheme, sourceID, _, ok := mediafs.ParseRemotePath(remotePath)
 	if !ok || s.store == nil {
@@ -810,30 +851,11 @@ func (s *Server) serveRemoteVideo(w http.ResponseWriter, r *http.Request, remote
 		return
 	}
 	switch scheme {
-	case model.SourceWebDAV:
-		resp, err := cli.webdav.DoRangeRequest(r.Context(), remotePath, r.Header.Get("Range"))
+	case model.SourceWebDAV, model.SourceOpenList:
+		resp, err := s.openHTTPRemoteVideo(r.Context(), cli, remotePath, r.Header.Get("Range"),
+			r.UserAgent() != model.DownloadUserAgent())
 		if err != nil {
-			http.Error(w, "fetch webdav stream failed", http.StatusBadGateway)
-			return
-		}
-		defer resp.Body.Close()
-
-		for _, hdr := range []string{"Content-Type", "Content-Length", "Content-Range", "Accept-Ranges", "ETag", "Last-Modified"} {
-			if val := resp.Header.Get(hdr); val != "" {
-				w.Header().Set(hdr, val)
-			}
-		}
-		if w.Header().Get("Accept-Ranges") == "" {
-			w.Header().Set("Accept-Ranges", "bytes")
-		}
-		w.WriteHeader(resp.StatusCode)
-		if r.Method != http.MethodHead {
-			_, _ = io.Copy(w, resp.Body)
-		}
-	case model.SourceOpenList:
-		resp, err := cli.openlist.OpenStream(r.Context(), remotePath, r.Header.Get("Range"))
-		if err != nil {
-			http.Error(w, "fetch openlist stream failed", http.StatusBadGateway)
+			http.Error(w, "fetch remote stream failed", http.StatusBadGateway)
 			return
 		}
 		defer resp.Body.Close()

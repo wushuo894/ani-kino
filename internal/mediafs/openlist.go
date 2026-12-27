@@ -63,7 +63,8 @@ func NewOpenListFS(src model.MediaSource) (*OpenListFS, error) {
 	}
 	u.Path = strings.TrimRight(u.Path, "/")
 
-	tr := netproxy.SharedTransport(src.ProxyURL, src.SkipTLSVerify)
+	proxyURL, skipTLS := src.ActiveLineNetworkOptions()
+	tr := netproxy.SharedTransport(proxyURL, skipTLS)
 	client := &http.Client{
 		Transport: tr,
 		Timeout:   45 * time.Second,
@@ -109,7 +110,7 @@ func (o *OpenListFS) postAPI(ctx context.Context, endpoint string, reqBody any, 
 		if msg == "" {
 			msg = fmt.Sprintf("错误码 %d", code)
 		}
-		return fmt.Errorf("OpenList 接口 %s 失败（%d）：%s", endpoint, code, msg)
+		return netproxy.HTTPStatusError{Code: code, Message: fmt.Sprintf("OpenList 接口 %s 失败（%d）：%s", endpoint, code, msg)}
 	}
 	return nil
 }
@@ -342,7 +343,7 @@ func (o *OpenListFS) ReadFile(ctx context.Context, p string) ([]byte, error) {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("OpenList 读取文件失败（HTTP %d）", resp.StatusCode)
+		return nil, netproxy.HTTPStatusError{Code: resp.StatusCode, Message: fmt.Sprintf("OpenList 读取文件失败（HTTP %d）", resp.StatusCode)}
 	}
 	return io.ReadAll(io.LimitReader(resp.Body, 32<<20))
 }

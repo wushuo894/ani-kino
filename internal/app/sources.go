@@ -105,8 +105,8 @@ func (a *App) SaveSource(src model.MediaSource) (model.MediaSource, error) {
 	if src.Type == "" {
 		src.Type = model.SourceLocal
 	}
-	if supportsMultiLineSource(src.Type) && len(src.Lines) > 0 {
-		syncActiveLineToSource(&src)
+	if err := prepareSourceLines(&src); err != nil {
+		return src, err
 	}
 	if src.Type == model.SourceLocal && len(src.LocalPaths) == 0 {
 		return src, errors.New("请至少选择一个本地刮削目录")
@@ -160,6 +160,7 @@ func (a *App) SaveSource(src model.MediaSource) (model.MediaSource, error) {
 			src.ScrapeDownloadImages = false
 		}
 	}
+	a.lineFailoverMu.Lock()
 	if src.ID == "" {
 		src.ID = newID()
 	} else if !src.Hidden {
@@ -168,7 +169,10 @@ func (a *App) SaveSource(src model.MediaSource) (model.MediaSource, error) {
 			src.Hidden = true
 		}
 	}
-	if err := a.store.SaveSource(src); err != nil {
+	err := a.store.SaveSource(src)
+	delete(a.lineFailovers, src.ID)
+	a.lineFailoverMu.Unlock()
+	if err != nil {
 		return src, err
 	}
 	a.countMu.Lock()
@@ -212,6 +216,9 @@ func isRemoteFSSource(srcType string) bool {
 
 // BrowseRemoteDirs 统一浏览 WebDAV / OpenList / SMB / NFS 在指定远程路径下的子目录列表（供前端远程目录浏览器使用）。
 func (a *App) BrowseRemoteDirs(src model.MediaSource, dirPath string) ([]model.RemoteDirEntry, error) {
+	if err := prepareSourceLines(&src); err != nil {
+		return nil, err
+	}
 	if strings.TrimSpace(src.URL) == "" {
 		return nil, errors.New("请先填写服务器地址")
 	}
@@ -276,6 +283,9 @@ func (a *App) BrowseRemoteDirs(src model.MediaSource, dirPath string) ([]model.R
 
 // TestSourceConnection 通过统一媒体源注册表测试播放源连通性与认证凭据。
 func (a *App) TestSourceConnection(src model.MediaSource) (model.MediaSource, error) {
+	if err := prepareSourceLines(&src); err != nil {
+		return src, err
+	}
 	provider, err := a.registry.Get(src.Type)
 	if err != nil {
 		return src, err
@@ -287,11 +297,15 @@ func (a *App) TestSourceConnection(src model.MediaSource) (model.MediaSource, er
 
 // DeleteSource 删除播放源；若该源被设为默认首页则自动回退到全部播放源。
 func (a *App) DeleteSource(sourceID string) error {
+	a.lineFailoverMu.Lock()
 	var deletedType string
 	if src, err := a.store.GetSource(sourceID); err == nil && src != nil {
 		deletedType = src.Type
 	}
-	if err := a.store.DeleteSource(sourceID); err != nil {
+	err := a.store.DeleteSource(sourceID)
+	delete(a.lineFailovers, sourceID)
+	a.lineFailoverMu.Unlock()
+	if err != nil {
 		return err
 	}
 	a.countMu.Lock()
@@ -315,7 +329,10 @@ func (a *App) ReorderSources(sourceIDs []string) error {
 	if len(sourceIDs) == 0 {
 		return nil
 	}
-	if err := a.store.ReorderSources(sourceIDs); err != nil {
+	a.lineFailoverMu.Lock()
+	err := a.store.ReorderSources(sourceIDs)
+	a.lineFailoverMu.Unlock()
+	if err != nil {
 		return err
 	}
 	a.scheduleAutoWebDAVPush("reorder-sources")

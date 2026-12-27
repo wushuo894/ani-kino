@@ -35,7 +35,8 @@ func NewClient(rewriteImg ImageURLRewriter) *Client {
 
 // BuildHTTPClient 构造复用共享连接池、支持自签名 HTTPS 放行与全局/单源代理的客户端。
 func BuildHTTPClient(src model.MediaSource) *http.Client {
-	return netproxy.SharedHTTPClient(src.ProxyURL, src.SkipTLSVerify, 20*time.Second)
+	proxyURL, skipTLS := src.ActiveLineNetworkOptions()
+	return netproxy.SharedHTTPClient(proxyURL, skipTLS, 20*time.Second)
 }
 
 // Authenticate 执行登录或校验 API Key，补齐 Token 与 UserID。
@@ -69,7 +70,7 @@ func (c *Client) Authenticate(ctx context.Context, src *model.MediaSource) error
 		defer resp.Body.Close()
 		if resp.StatusCode >= 400 {
 			msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-			return fmt.Errorf("登录失败（HTTP %d）：%s", resp.StatusCode, strings.TrimSpace(string(msg)))
+			return netproxy.HTTPStatusError{Code: resp.StatusCode, Message: fmt.Sprintf("登录失败（HTTP %d）：%s", resp.StatusCode, strings.TrimSpace(string(msg)))}
 		}
 		var authResp struct {
 			AccessToken string `json:"AccessToken"`
@@ -133,6 +134,20 @@ func (c *Client) Authenticate(ctx context.Context, src *model.MediaSource) error
 	}
 	var sysInfo map[string]any
 	return c.getJSON(ctx, httpClient, *src, "/System/Info/Public", &sysInfo)
+}
+
+// VerifyLineUser 确认备用入口接受原账号的令牌并返回同一个用户，避免公开接口误判。
+func (c *Client) VerifyLineUser(ctx context.Context, src model.MediaSource) error {
+	var user struct {
+		ID string `json:"Id"`
+	}
+	if err := c.getJSON(ctx, BuildHTTPClient(src), src, "/Users/"+url.PathEscape(src.UserID), &user); err != nil {
+		return err
+	}
+	if user.ID != src.UserID {
+		return errors.New("线路未返回当前账号的用户信息")
+	}
+	return nil
 }
 
 // BuildAvatarURL 构造经本地磁盘缓存代理的 Emby / Jellyfin 用户头像 URL。
@@ -1207,7 +1222,7 @@ func (c *Client) postJSONDecode(ctx context.Context, httpClient *http.Client, sr
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(msg)))
+		return netproxy.HTTPStatusError{Code: resp.StatusCode, Message: fmt.Sprintf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(msg)))}
 	}
 	if out != nil && resp.StatusCode != http.StatusNoContent {
 		return json.NewDecoder(resp.Body).Decode(out)
@@ -1265,7 +1280,7 @@ func (c *Client) UploadLibraryPrimaryImage(ctx context.Context, src model.MediaS
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 {
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return fmt.Errorf("服务端拒绝更换封面（HTTP %d）：%s", resp.StatusCode, strings.TrimSpace(string(raw)))
+		return netproxy.HTTPStatusError{Code: resp.StatusCode, Message: fmt.Sprintf("服务端拒绝更换封面（HTTP %d）：%s", resp.StatusCode, strings.TrimSpace(string(raw)))}
 	}
 	return nil
 }
@@ -1604,7 +1619,7 @@ func (c *Client) postJSON(ctx context.Context, httpClient *http.Client, src mode
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 {
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 256))
-		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+		return netproxy.HTTPStatusError{Code: resp.StatusCode, Message: fmt.Sprintf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))}
 	}
 	return nil
 }
@@ -1663,7 +1678,7 @@ func (c *Client) getJSON(ctx context.Context, httpClient *http.Client, src model
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return fmt.Errorf("请求失败（HTTP %d）：%s", resp.StatusCode, strings.TrimSpace(string(msg)))
+		return netproxy.HTTPStatusError{Code: resp.StatusCode, Message: fmt.Sprintf("请求失败（HTTP %d）：%s", resp.StatusCode, strings.TrimSpace(string(msg)))}
 	}
 	return json.NewDecoder(resp.Body).Decode(out)
 }
@@ -1686,7 +1701,7 @@ func (c *Client) doRequest(ctx context.Context, httpClient *http.Client, src mod
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return fmt.Errorf("操作失败（HTTP %d）：%s", resp.StatusCode, strings.TrimSpace(string(msg)))
+		return netproxy.HTTPStatusError{Code: resp.StatusCode, Message: fmt.Sprintf("操作失败（HTTP %d）：%s", resp.StatusCode, strings.TrimSpace(string(msg)))}
 	}
 	return nil
 }

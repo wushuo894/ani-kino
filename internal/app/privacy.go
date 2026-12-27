@@ -178,15 +178,23 @@ func (a *App) SetSourceHidden(sourceID string, hidden bool) (model.PrivacyStatus
 			return model.PrivacyStatus{}, errors.New("请先解锁隐私锁后再取消隐藏")
 		}
 	}
+	a.lineFailoverMu.Lock()
 	src, err := a.store.GetSource(sid)
 	if err != nil || src == nil {
+		a.lineFailoverMu.Unlock()
 		return model.PrivacyStatus{}, errors.New("未找到指定播放源")
 	}
-	if src.Hidden != hidden {
+	changed := src.Hidden != hidden
+	if changed {
 		src.Hidden = hidden
-		if err := a.store.SaveSource(*src); err != nil {
-			return model.PrivacyStatus{}, err
-		}
+		err = a.store.SaveSource(*src)
+		delete(a.lineFailovers, sid)
+	}
+	a.lineFailoverMu.Unlock()
+	if err != nil {
+		return model.PrivacyStatus{}, err
+	}
+	if changed {
 		a.scheduleAutoWebDAVPush("toggle-source-hidden")
 	}
 	return a.GetPrivacyStatus()

@@ -96,12 +96,10 @@ func (a *App) resolvePlayTargetAndProxy(target string, cfg model.AppSettings, sr
 	if cfg.MultiThreadStream {
 		return a.stream.RegisterRangeProxy(target, cfg.MultiThreadConns, src), ""
 	}
-	proxyURL, isSocks := netproxy.ResolveForStream(target, src.ProxyURL)
-	if proxyURL == "" {
-		return target, ""
-	}
-	if isSocks {
-		// libmpv 原生 http-proxy 不支持 SOCKS5，经由内置 Go 本地代理单路透传
+	lineProxy, skipTLS := src.ActiveLineNetworkOptions()
+	proxyURL, isSocks := netproxy.ResolveForStream(target, lineProxy)
+	if isSocks || skipTLS || netproxy.IsDirectProxy(lineProxy) {
+		// Go 本地代理执行 SOCKS5、线路 TLS 和强制直连策略。
 		return a.stream.RegisterRangeProxy(target, 1, src), ""
 	}
 	return target, proxyURL
