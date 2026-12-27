@@ -24,9 +24,9 @@ func TestPlexClient_AuthShelvesAndDetail(t *testing.T) {
 		case "/library/sections":
 			_, _ = w.Write([]byte(`{"MediaContainer":{"Directory":[{"key":"1","type":"show","title":"番剧"}]}}`))
 		case "/library/sections/1/all":
-			_, _ = w.Write([]byte(`{"MediaContainer":{"totalSize":1,"Metadata":[{"ratingKey":"100","type":"show","title":"葬送的芙莉莲","year":2023,"thumb":"/library/metadata/100/thumb","art":"/library/metadata/100/art","leafCount":28}]}}`))
+			_, _ = w.Write([]byte(`{"MediaContainer":{"totalSize":1,"Metadata":[{"ratingKey":"100","type":"show","title":"葬送的芙莉莲","year":2023,"thumb":"/library/metadata/100/thumb","art":"/library/metadata/100/art","leafCount":28,"Guid":[{"id":"tmdb://209867"}]}]}}`))
 		case "/library/metadata/100":
-			_, _ = w.Write([]byte(`{"MediaContainer":{"Metadata":[{"ratingKey":"100","type":"show","title":"葬送的芙莉莲","summary":"魔法之旅","year":2023,"Role":[{"tag":"种崎敦美","role":"芙莉莲"}]}]}}`))
+			_, _ = w.Write([]byte(`{"MediaContainer":{"Metadata":[{"ratingKey":"100","type":"show","title":"葬送的芙莉莲","summary":"魔法之旅","year":2023,"guid":"com.plexapp.agents.themoviedb://209867?lang=ja","Role":[{"tag":"种崎敦美","role":"芙莉莲"}]}]}}`))
 		case "/library/metadata/100/allLeaves":
 			_, _ = w.Write([]byte(`{"MediaContainer":{"Metadata":[{"ratingKey":"101","type":"episode","title":"冒险的终点","parentIndex":1,"index":1,"duration":1440000,"Media":[{"id":1,"videoResolution":"1080","videoCodec":"hevc","container":"mkv","Part":[{"id":11,"key":"/library/parts/11/file.mkv","file":"/anime/ep01.mkv","size":500000000,"container":"mkv","Stream":[{"id":31,"streamType":3,"languageCode":"chi","displayTitle":"简体中文","codec":"ass","key":"/library/streams/31"}]}]}]}]}}`))
 		case "/:/scrobble":
@@ -57,10 +57,17 @@ func TestPlexClient_AuthShelvesAndDetail(t *testing.T) {
 	if err != nil || len(shelves) != 1 || len(shelves[0].Items) != 1 {
 		t.Fatalf("ListShelves failed: err=%v shelves=%+v", err, shelves)
 	}
+	// 新版 Guid 列表与旧版代理的 guid 字段应得出同一个 TMDB ID。
+	if shelves[0].Items[0].TMDBID != 209867 {
+		t.Fatalf("unexpected shelf TMDB ID: %d", shelves[0].Items[0].TMDBID)
+	}
 
 	detail, err := cli.GetPlayDetail(context.Background(), src, "100")
 	if err != nil {
 		t.Fatalf("GetPlayDetail failed: %v", err)
+	}
+	if detail.Item.TMDBID != 209867 {
+		t.Fatalf("unexpected detail TMDB ID: %d", detail.Item.TMDBID)
 	}
 	if len(detail.Episodes) != 1 || !strings.Contains(detail.Episodes[0].StreamURL, "/library/parts/11/file.mkv") {
 		t.Fatalf("unexpected episodes: %+v", detail.Episodes)

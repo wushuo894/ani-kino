@@ -1462,7 +1462,8 @@ func (s *Store) listWatchHistory(sourceID string, limit int, aggregate bool) ([]
 			}
 		}
 
-		if localItem != nil {
+		// 其他播放源可能复用同一个作品 ID，只有所属源匹配时才使用本地索引补全。
+		if localItem != nil && localItem.SourceID == r.SourceID {
 			media = *localItem
 		} else {
 			if strings.TrimSpace(r.Title) == "" {

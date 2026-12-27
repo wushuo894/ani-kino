@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import { LayersOutline } from '@vicons/ionicons5'
 import { getPluginIcon } from '../../composables/usePluginIcons'
 
 const props = withDefaults(
@@ -26,31 +27,32 @@ const COLOR_MAP: Record<string, string> = {
   smb: '#14b8a6',
   nfs: '#f97316',
   local: '#38bdf8',
-  all: '#818cf8',
 }
 
 const accentColor = computed(() => COLOR_MAP[props.type] || '#6366f1')
 const boxRadius = computed(() => (props.radius > 0 ? props.radius : Math.round(props.size * 0.3)))
 const iconPx = computed(() => Math.round(props.size * 0.56))
-// 优先使用外部显式传入的插件图标，其次从全局插件图标缓存读取
-const resolvedPluginIcon = computed(() => props.iconUrl || getPluginIcon(props.type))
+// 普通播放源优先使用显式图标，其次读取插件图标。
+const resolvedIcon = computed(() => props.type === 'all' ? '' : props.iconUrl || getPluginIcon(props.type))
 </script>
 
 <template>
   <img
-    v-if="resolvedPluginIcon"
-    :src="resolvedPluginIcon"
+    v-if="resolvedIcon"
+    :src="resolvedIcon"
     :style="{
       width: `${size}px`,
       height: `${size}px`,
       borderRadius: `${boxRadius}px`,
     }"
     class="src-type-plugin-img"
+    alt=""
     aria-hidden="true"
   />
   <span
     v-else
     class="src-type-icon"
+    :class="{ 'src-type-icon-all': type === 'all' }"
     :style="{
       '--sti-color': accentColor,
       width: `${size}px`,
@@ -59,8 +61,10 @@ const resolvedPluginIcon = computed(() => props.iconUrl || getPluginIcon(props.t
     }"
     aria-hidden="true"
   >
+    <!-- 全部播放源与详情页的切换来源入口共用叠层图标。 -->
+    <LayersOutline v-if="type === 'all'" :style="{ width: `${iconPx}px`, height: `${iconPx}px` }" />
     <!-- Emby：经典绿色菱形播放标志 -->
-    <svg v-if="type === 'emby'" :width="iconPx" :height="iconPx" viewBox="0 0 24 24" fill="none">
+    <svg v-else-if="type === 'emby'" :width="iconPx" :height="iconPx" viewBox="0 0 24 24" fill="none">
       <path
         d="M11.15 2.35a1.2 1.2 0 0 1 1.7 0l8.8 8.8a1.2 1.2 0 0 1 0 1.7l-8.8 8.8a1.2 1.2 0 0 1-1.7 0l-8.8-8.8a1.2 1.2 0 0 1 0-1.7l8.8-8.8Z"
         fill="currentColor"
@@ -203,14 +207,6 @@ const resolvedPluginIcon = computed(() => props.iconUrl || getPluginIcon(props.t
       <path d="M11.5 7.6h5.5M11.5 16.4h5.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
     </svg>
 
-    <!-- 全部播放源：四宫格 -->
-    <svg v-else-if="type === 'all'" :width="iconPx" :height="iconPx" viewBox="0 0 24 24" fill="none">
-      <rect x="4" y="4" width="6.8" height="6.8" rx="1.8" fill="currentColor" />
-      <rect x="13.2" y="4" width="6.8" height="6.8" rx="1.8" fill="currentColor" fill-opacity="0.65" />
-      <rect x="4" y="13.2" width="6.8" height="6.8" rx="1.8" fill="currentColor" fill-opacity="0.65" />
-      <rect x="13.2" y="13.2" width="6.8" height="6.8" rx="1.8" fill="currentColor" />
-    </svg>
-
     <!-- 本地目录：文件夹 -->
     <svg v-else :width="iconPx" :height="iconPx" viewBox="0 0 24 24" fill="none">
       <path
@@ -243,5 +239,10 @@ const resolvedPluginIcon = computed(() => props.iconUrl || getPluginIcon(props.t
     color-mix(in srgb, var(--sti-color) 24%, transparent),
     color-mix(in srgb, var(--sti-color) 10%, transparent)
   );
+}
+
+.src-type-icon-all {
+  color: var(--accent);
+  background: var(--accent-soft);
 }
 </style>

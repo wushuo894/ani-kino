@@ -35,7 +35,9 @@ func TestAniRSSClient_ListAndPlayDetail(t *testing.T) {
 									"id":                   "ani-001",
 									"title":                "葬送的芙莉莲",
 									"jpTitle":              "葬送のフリーレン",
-									"releaseDate":          "2023-09-29",
+									"year":                 2023,
+									"bgmUrl":               "https://bgm.tv/subject/400602",
+									"tmdb":                 map[string]any{"id": "209867"},
 									"season":               1,
 									"cover":                "cover/frieren.jpg",
 									"subgroup":             "LoliHouse",
@@ -72,6 +74,8 @@ func TestAniRSSClient_ListAndPlayDetail(t *testing.T) {
 						"id":                 "ani-001",
 						"title":              "葬送的芙莉莲",
 						"jpTitle":            "葬送のフリーレン",
+						"bgmUrl":             "https://bgm.tv/subject/400602",
+						"tmdb":               map[string]any{"id": 209867},
 						"season":             1,
 						"totalEpisodeNumber": 28,
 					},
@@ -132,6 +136,11 @@ func TestAniRSSClient_ListAndPlayDetail(t *testing.T) {
 	if items[0].Title != "葬送的芙莉莲" || items[0].Year != 2023 {
 		t.Fatalf("unexpected first item: %+v", items[0])
 	}
+	// 搜索结果与详情必须分别保留同一组 ID，两个切换方向才能得到一致的身份。
+	matches, err := client.SearchItems(context.Background(), src, "葬送のフリーレン")
+	if err != nil || len(matches) != 1 || matches[0].Year != 2023 || matches[0].TMDBID != 209867 || matches[0].BangumiID != 400602 {
+		t.Fatalf("search result lost cross-source metadata: %+v, %v", matches, err)
+	}
 
 	// 2. 测试货架分组
 	shelves, err := client.ListShelves(context.Background(), src, 12)
@@ -159,6 +168,9 @@ func TestAniRSSClient_ListAndPlayDetail(t *testing.T) {
 	detail, err := client.GetPlayDetail(context.Background(), src, "ani-001")
 	if err != nil {
 		t.Fatalf("GetPlayDetail failed: %v", err)
+	}
+	if detail.Item.TMDBID != 209867 || detail.Item.BangumiID != 400602 {
+		t.Fatalf("play detail lost cross-source metadata: %+v", detail.Item)
 	}
 	if len(detail.Episodes) != 1 {
 		t.Fatalf("expected 1 episode, got %d", len(detail.Episodes))

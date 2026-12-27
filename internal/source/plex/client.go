@@ -142,7 +142,7 @@ func (c *Client) ListShelves(ctx context.Context, src model.MediaSource, perShel
 				} `json:"MediaContainer"`
 			}
 			path := fmt.Sprintf(
-				"/library/sections/%s/all?sort=addedAt:desc&X-Plex-Container-Start=0&X-Plex-Container-Size=%d",
+				"/library/sections/%s/all?includeGuids=1&sort=addedAt:desc&X-Plex-Container-Start=0&X-Plex-Container-Size=%d",
 				url.PathEscape(secKey), perShelfLimit,
 			)
 			if err := c.getJSON(ctx, httpClient, src, path, &resp); err != nil {
@@ -199,7 +199,7 @@ func (c *Client) ListShelfItems(ctx context.Context, src model.MediaSource, sect
 			Metadata []plexMetadata `json:"Metadata"`
 		} `json:"MediaContainer"`
 	}
-	path := fmt.Sprintf("/library/sections/%s/all?sort=addedAt:desc", url.PathEscape(sectionKey))
+	path := fmt.Sprintf("/library/sections/%s/all?includeGuids=1&sort=addedAt:desc", url.PathEscape(sectionKey))
 	if err := c.getJSON(ctx, httpClient, src, path, &resp); err != nil {
 		return nil, err
 	}
@@ -367,7 +367,7 @@ func (c *Client) ListResume(ctx context.Context, src model.MediaSource, limit in
 			Metadata []plexMetadata `json:"Metadata"`
 		} `json:"MediaContainer"`
 	}
-	path := fmt.Sprintf("/library/onDeck?X-Plex-Container-Start=0&X-Plex-Container-Size=%d", limit)
+	path := fmt.Sprintf("/library/onDeck?includeGuids=1&X-Plex-Container-Start=0&X-Plex-Container-Size=%d", limit)
 	if err := c.getJSON(ctx, httpClient, src, path, &resp); err != nil {
 		return nil, err
 	}
@@ -395,7 +395,7 @@ func (c *Client) ListHistory(ctx context.Context, src model.MediaSource, limit i
 			Metadata []plexMetadata `json:"Metadata"`
 		} `json:"MediaContainer"`
 	}
-	_ = c.getJSON(ctx, httpClient, src, fmt.Sprintf("/library/onDeck?X-Plex-Container-Start=0&X-Plex-Container-Size=%d", limit), &onDeckResp)
+	_ = c.getJSON(ctx, httpClient, src, fmt.Sprintf("/library/onDeck?includeGuids=1&X-Plex-Container-Start=0&X-Plex-Container-Size=%d", limit), &onDeckResp)
 
 	var histResp struct {
 		MediaContainer struct {
@@ -463,6 +463,12 @@ func (c *Client) convertContinueItem(src model.MediaSource, m plexMetadata, seen
 		ts = m.ViewedAt
 	}
 
+	// 单集的 GUID 属于单集，剧集作品 ID 由媒体库条目补全。
+	var tmdbID, bangumiID int
+	if strings.EqualFold(m.Type, "movie") {
+		tmdbID, bangumiID = plexProviderIDs(m)
+	}
+
 	return model.ContinueWatchingItem{
 		HistoryID: "remote:" + src.ID + ":" + m.RatingKey,
 		Item: model.MediaItem{
@@ -470,6 +476,8 @@ func (c *Client) convertContinueItem(src model.MediaSource, m plexMetadata, seen
 			SourceID:    src.ID,
 			SourceType:  model.SourcePlex,
 			MediaType:   mediaType,
+			TMDBID:      tmdbID,
+			BangumiID:   bangumiID,
 			Title:       title,
 			BackdropURL: thumb,
 			PosterURL:   thumb,
@@ -494,7 +502,7 @@ func (c *Client) GetPlayDetail(ctx context.Context, src model.MediaSource, ratin
 			Metadata []plexMetadata `json:"Metadata"`
 		} `json:"MediaContainer"`
 	}
-	if err := c.getJSON(ctx, httpClient, src, fmt.Sprintf("/library/metadata/%s", url.PathEscape(ratingKey)), &metaResp); err != nil {
+	if err := c.getJSON(ctx, httpClient, src, fmt.Sprintf("/library/metadata/%s?includeGuids=1", url.PathEscape(ratingKey)), &metaResp); err != nil {
 		return nil, err
 	}
 	if len(metaResp.MediaContainer.Metadata) == 0 {
@@ -1027,6 +1035,10 @@ func (c *Client) listSections(ctx context.Context, src model.MediaSource) ([]ple
 }
 
 type plexMetadata struct {
+	GUID                 string       `json:"guid"`
+	GUIDs                []struct {
+		ID string `json:"id"`
+	} `json:"Guid"`
 	RatingKey            string       `json:"ratingKey"`
 	Key                  string       `json:"key"`
 	LibrarySectionID     json.Number  `json:"librarySectionID"`
@@ -1119,6 +1131,36 @@ type plexStream struct {
 	Selected             bool   `json:"selected"`
 }
 
+// plexProviderIDs 读取新旧 Plex 代理的外部 GUID，忽略 Plex 自己的条目标识。
+func plexProviderIDs(m plexMetadata) (tmdbID, bangumiID int) {
+	guids := make([]string, 0, len(m.GUIDs)+1)
+	for _, guid := range m.GUIDs {
+		guids = append(guids, guid.ID)
+	}
+	guids = append(guids, m.GUID)
+	for _, raw := range guids {
+		u, err := url.Parse(raw)
+		if err != nil || strings.Trim(u.Path, "/") != "" {
+			continue
+		}
+		id, err := strconv.Atoi(u.Host)
+		if err != nil || id <= 0 {
+			continue
+		}
+		switch strings.ToLower(u.Scheme) {
+		case "tmdb", "com.plexapp.agents.themoviedb":
+			if tmdbID == 0 {
+				tmdbID = id
+			}
+		case "bangumi", "bgm", "bgmtv":
+			if bangumiID == 0 {
+				bangumiID = id
+			}
+		}
+	}
+	return
+}
+
 func (c *Client) convertMediaItem(src model.MediaSource, m plexMetadata) model.MediaItem {
 	mediaType := model.MediaSeries
 	if strings.EqualFold(m.Type, "movie") {
@@ -1160,6 +1202,7 @@ func (c *Client) convertMediaItem(src model.MediaSource, m plexMetadata) model.M
 		lastEpAdded = dateAdded
 	}
 
+	tmdbID, bangumiID := plexProviderIDs(m)
 	return model.MediaItem{
 		ID:                 m.RatingKey,
 		SourceID:           src.ID,
@@ -1168,6 +1211,8 @@ func (c *Client) convertMediaItem(src model.MediaSource, m plexMetadata) model.M
 		Title:              m.Title,
 		OriginalTitle:      m.OriginalTitle,
 		Plot:               m.Summary,
+		TMDBID:             tmdbID,
+		BangumiID:          bangumiID,
 		Year:               m.Year,
 		Premiered:          m.OriginallyAvailable,
 		Rating:             score,
@@ -1499,7 +1544,7 @@ func (c *Client) SearchItems(ctx context.Context, src model.MediaSource, query s
 			} `json:"Hub"`
 		} `json:"MediaContainer"`
 	}
-	reqPath := fmt.Sprintf("/hubs/search?query=%s&limit=25", url.QueryEscape(query))
+	reqPath := fmt.Sprintf("/hubs/search?query=%s&limit=25&includeGuids=1", url.QueryEscape(query))
 	if err := c.getJSON(ctx, httpClient, src, reqPath, &resp); err != nil {
 		return nil, err
 	}

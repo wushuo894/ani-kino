@@ -9,9 +9,50 @@ import (
 
 	"github.com/wushuo894/ani-kino/internal/model"
 	"github.com/wushuo894/ani-kino/internal/paths"
+	"github.com/wushuo894/ani-kino/internal/source"
 	"github.com/wushuo894/ani-kino/internal/store"
 	"github.com/wushuo894/ani-kino/internal/stream"
 )
+
+// TestContinueWatchingKeepsSourceIdentity 验证同 ID 的作品仍按源保留各自的播放进度。
+func TestContinueWatchingKeepsSourceIdentity(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "test.db"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	app := &App{store: st, registry: source.NewRegistry()}
+	for _, src := range []model.MediaSource{
+		{ID: "disk", Type: model.SourceLocal},
+		{ID: "rss", Type: model.SourceAniRSS},
+	} {
+		if err := st.SaveSource(src); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.UpsertLocalItemWithEpisodes("disk", model.MediaItem{ID: "shared", Title: "同一作品"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range []model.WatchHistoryItem{
+		{SourceID: "disk", SourceType: model.SourceLocal, ItemID: "shared", EpisodeID: "disk-ep", Title: "同一作品", PositionSec: 60},
+		{SourceID: "rss", SourceType: model.SourceAniRSS, ItemID: "shared", EpisodeID: "rss-ep", Title: "同一作品", PositionSec: 120},
+	} {
+		if err := st.UpsertWatchHistory(entry); err != nil {
+			t.Fatal(err)
+		}
+	}
+	items, err := app.ListContinueWatching("", 24)
+	if err != nil || len(items) != 2 {
+		t.Fatalf("应返回两个来源的续播记录：%+v, %v", items, err)
+	}
+	positions := make(map[string]float64)
+	for _, item := range items {
+		positions[item.Item.SourceID] = item.PositionSec
+	}
+	if positions["disk"] != 60 || positions["rss"] != 120 {
+		t.Fatalf("续播进度归属有误：%v", positions)
+	}
+}
 
 func TestRemapStreamURLAndHydrateHistoryItemMedia(t *testing.T) {
 	tmpDir := t.TempDir()

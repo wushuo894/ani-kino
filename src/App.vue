@@ -923,8 +923,9 @@ function findPreviewItem(sourceId: string, itemId: string): MediaItem | undefine
     watchHistory.value.find(entry => matches(entry.item))?.item
 }
 
-function handleOpenDetail(sourceId: string, itemId: string) {
-  const preview = findPreviewItem(sourceId, itemId)
+// 从其他源切入时直接复用搜索结果，让目标详情加载前也有作品预览。
+function handleOpenDetail(sourceId: string, itemId: string, candidate?: MediaItem) {
+  const preview = candidate ?? findPreviewItem(sourceId, itemId)
   if (searchKeyword.value.trim()) {
     searchKeyword.value = ''
   }
@@ -1287,7 +1288,17 @@ const baseBrowseItems = computed<MediaItem[]>(() => {
   const byId = new Map<string, MediaItem>()
   for (const item of [...items.value, ...allLocalSearchItems.value, ...remoteSearchItems.value]) {
     const key = mediaKey(item)
-    if (!byId.has(key)) byId.set(key, item)
+    const existing = byId.get(key)
+    if (!existing) byId.set(key, item)
+    else if ((!existing.tmdbId && item.tmdbId) || (!existing.bangumiId && item.bangumiId) || (!existing.year && item.year)) {
+      // 聚合结果补全同源海报已有的元数据，供跨源匹配使用。
+      byId.set(key, {
+        ...existing,
+        tmdbId: existing.tmdbId || item.tmdbId,
+        bangumiId: existing.bangumiId || item.bangumiId,
+        year: existing.year || item.year,
+      })
+    }
   }
   return [...byId.values()]
 })
@@ -1781,6 +1792,8 @@ onBeforeUnmount(() => {
                   :visible="!detailVisible && (!activeShelf || globalSearchActive) && !activePlayer"
                   :items="baseBrowseItems"
                   :continue-watching="continueWatching"
+                  :sources="sources"
+                  :aggregate-sources="!activeSourceId"
                   :shelves="homeShelves"
                   :schedule="animeSchedule"
                   :ui-prefs="uiPrefs"
@@ -1858,6 +1871,7 @@ onBeforeUnmount(() => {
                 :source-id="activeDetail.sourceId"
                 :item-id="activeDetail.itemId"
                 :preview-item="activeDetail.preview"
+                :sources="sources"
                 :default-preset-id="defaultPresetId"
                 :show-original-title="uiPrefs.showOriginalTitle"
                 :download-tasks="downloadTasks"

@@ -11,6 +11,7 @@ import {
 } from '@vicons/ionicons5'
 import { useTheme, type ThemeMode } from '../../composables/useTheme'
 import { useAccent, ACCENT_PRESETS } from '../../composables/useAccent'
+import { useCrossSourceGrouping } from '../../composables/useCrossSourceGrouping'
 import MyMediaCoverCard from '../home/MyMediaCoverCard.vue'
 import type { AppSettings, MediaShelf } from '../../mygo'
 
@@ -26,6 +27,7 @@ const emit = defineEmits<{
 
 const { themeMode, isDark, setThemeMode } = useTheme()
 const { setAccentColor } = useAccent()
+const groupAcrossSources = useCrossSourceGrouping()
 
 const themeOptions: { id: ThemeMode; label: string; desc: string; icon: any }[] = [
   { id: 'system', label: '跟随系统', desc: '自动匹配 macOS / Windows 系统浅色与深色模式', icon: DesktopOutline },
@@ -342,6 +344,14 @@ function resetHomeSectionOrder() {
             管理媒体库
           </NButton>
         </div>
+      </div>
+
+      <div class="setting-row">
+        <div class="row-text">
+          <div class="row-title">跨源合并</div>
+          <div class="row-sub">在继续观看和搜索结果中，把不同播放源的同一作品合成一张卡片。修改即时生效。</div>
+        </div>
+        <NSwitch v-model:value="groupAcrossSources" aria-label="跨源合并" />
       </div>
 
       <div class="setting-row">

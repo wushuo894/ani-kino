@@ -38,6 +38,7 @@ import {
   TrashOutline,
 } from '@vicons/ionicons5'
 import BatchDownloadModal from '../components/common/BatchDownloadModal.vue'
+import AlternateSourceMenu from '../components/detail/AlternateSourceMenu.vue'
 import ContextMenu, { type ContextMenuItem } from '../components/common/ContextMenu.vue'
 import DeleteMetadataModal from '../components/common/DeleteMetadataModal.vue'
 import DetailRelatedSection from '../components/detail/DetailRelatedSection.vue'
@@ -45,7 +46,7 @@ import EpisodeGroupModal from '../components/detail/EpisodeGroupModal.vue'
 import HorizontalShelf from '../components/common/HorizontalShelf.vue'
 import ShareLinkModal from '../components/common/ShareLinkModal.vue'
 import TmdbRematchModal from '../components/detail/TmdbRematchModal.vue'
-import { App, type DownloadTask, type EpisodeItem, type MediaItem, type PlayDetail, type RelatedMedia } from '../mygo'
+import { App, type DownloadTask, type EpisodeItem, type MediaItem, type MediaSource, type PlayDetail, type RelatedMedia } from '../mygo'
 import { applyMonetFromUrl } from '../composables/useMonetColor'
 import { confirmAction } from '../composables/useConfirmDialog'
 import { EXTERNAL_PLAYERS, formatDateCN, formatFileSize } from '../utils/externalPlayer'
@@ -59,6 +60,7 @@ const props = defineProps<{
   defaultPresetId: string
   showOriginalTitle?: boolean
   downloadTasks?: DownloadTask[]
+  sources: MediaSource[]
 }>()
 
 const emit = defineEmits<{
@@ -66,7 +68,7 @@ const emit = defineEmits<{
   'favorite-changed': []
   'history-deleted': []
   'filter-actor': [actorName: string]
-  'open-detail': [sourceId: string, itemId: string]
+  'open-detail': [sourceId: string, itemId: string, preview?: MediaItem]
   'open-downloads': []
   'play-started': [
     payload: {
@@ -1252,7 +1254,7 @@ async function openExternal(playerUrl: string) {
                     <NIcon :size="18"><EllipsisHorizontal /></NIcon>
                   </button>
                 </template>
-                <div class="detail-more-menu" role="menu">
+                <div class="detail-more-menu rounded-popover" role="menu">
                   <button
                     type="button"
                     class="more-menu-item"
@@ -1436,51 +1438,59 @@ async function openExternal(playerUrl: string) {
               <span>{{ playButtonLabel }}</span>
             </button>
 
-            <!-- 多版本快捷切换胶囊（定制毛玻璃浮层） -->
-            <AppPopover
-              v-if="selectedGroupVersions.length > 1 && selectedEpisode"
-              v-model:show="showVersionMenu"
-              trigger="click"
-              placement="bottom"
-              raw
-              :show-arrow="false"
-            >
-              <template #trigger>
-                <button
-                  type="button"
-                  class="hero-version-pill"
-                  :class="{ open: showVersionMenu }"
-                >
-                  <span class="hero-version-text">
-                    版本：{{ selectedEpisode.versionLabel || selectedEpisode.extName || '默认版本' }}
-                  </span>
-                  <NIcon :size="13" class="hero-version-chevron"><ChevronDownOutline /></NIcon>
-                </button>
-              </template>
-              <div class="detail-more-menu version-glass-menu" role="menu">
-                <div class="version-menu-head">切换视频版本（{{ selectedGroupVersions.length }}）</div>
-                <button
-                  v-for="ver in selectedGroupVersions"
-                  :key="ver.id"
-                  type="button"
-                  class="more-menu-item"
-                  :class="{ 'is-selected': ver.id === selectedEpisode.id }"
-                  @click="selectedEpisodeId = ver.id; showVersionMenu = false"
-                >
-                  <NIcon
-                    :size="14"
-                    class="more-menu-icon"
-                    :color="ver.id === selectedEpisode.id ? '#818cf8' : 'transparent'"
+            <div class="hero-playback-options">
+              <AlternateSourceMenu
+                :item="item"
+                :sources="sources"
+                :visible="visible !== false && Boolean(detail)"
+                @select="candidate => emit('open-detail', candidate.sourceId, candidate.id, candidate)"
+              />
+              <!-- 多版本快捷切换胶囊（定制毛玻璃浮层） -->
+              <AppPopover
+                v-if="selectedGroupVersions.length > 1 && selectedEpisode"
+                v-model:show="showVersionMenu"
+                trigger="click"
+                placement="bottom"
+                raw
+                :show-arrow="false"
+              >
+                <template #trigger>
+                  <button
+                    type="button"
+                    class="hero-version-pill"
+                    :class="{ open: showVersionMenu }"
                   >
-                    <CheckmarkOutline />
-                  </NIcon>
-                  <span class="more-menu-label" :title="ver.fileName || ver.versionLabel">
-                    {{ ver.versionLabel || ver.extName || '默认版本' }}
-                  </span>
-                  <span v-if="ver.fileSize" class="more-menu-meta">{{ formatFileSize(ver.fileSize) }}</span>
-                </button>
-              </div>
-            </AppPopover>
+                    <span class="hero-version-text">
+                      版本：{{ selectedEpisode.versionLabel || selectedEpisode.extName || '默认版本' }}
+                    </span>
+                    <NIcon :size="13" class="hero-version-chevron"><ChevronDownOutline /></NIcon>
+                  </button>
+                </template>
+                <div class="detail-more-menu rounded-popover version-glass-menu" role="menu">
+                  <div class="version-menu-head">切换视频版本（{{ selectedGroupVersions.length }}）</div>
+                  <button
+                    v-for="ver in selectedGroupVersions"
+                    :key="ver.id"
+                    type="button"
+                    class="more-menu-item"
+                    :class="{ 'is-selected': ver.id === selectedEpisode.id }"
+                    @click="selectedEpisodeId = ver.id; showVersionMenu = false"
+                  >
+                    <NIcon
+                      :size="14"
+                      class="more-menu-icon"
+                      :color="ver.id === selectedEpisode.id ? '#818cf8' : 'transparent'"
+                    >
+                      <CheckmarkOutline />
+                    </NIcon>
+                    <span class="more-menu-label" :title="ver.fileName || ver.versionLabel">
+                      {{ ver.versionLabel || ver.extName || '默认版本' }}
+                    </span>
+                    <span v-if="ver.fileSize" class="more-menu-meta">{{ formatFileSize(ver.fileSize) }}</span>
+                  </button>
+                </div>
+              </AppPopover>
+            </div>
           </div>
 
           <!-- 右下栏：季标/类型 + 「标题」简介（点击弹窗）+ 评分与元信息 -->
@@ -2328,28 +2338,42 @@ async function openExternal(playerUrl: string) {
   color: rgba(226, 232, 240, 0.78);
 }
 
-.hero-version-pill {
-  width: 100%;
-  height: 34px;
-  padding: 0 12px;
-  border-radius: 10px;
-  border: 1px solid rgba(255, 255, 255, 0.2);
-  background: rgba(15, 20, 30, 0.46);
-  backdrop-filter: blur(12px);
+/* 次级入口按内容宽度居中，无可切换的来源或版本时收起整行。 */
+.hero-playback-options {
+  display: flex;
+  justify-content: center;
+  gap: 6px;
+  max-width: 100%;
+}
+
+.hero-playback-options:empty {
+  display: none;
+}
+
+.hero-version-pill,
+.hero-playback-options :deep(.alternate-source-trigger) {
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(15, 20, 30, 0.52);
   color: #f1f5f9;
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 500;
   display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  gap: 5px;
   cursor: pointer;
   transition: background 0.16s ease, border-color 0.16s ease;
 }
 
-.hero-version-pill:hover {
-  background: rgba(15, 20, 30, 0.68);
-  border-color: rgba(255, 255, 255, 0.34);
+.hero-version-pill:hover,
+.hero-version-pill.open,
+.hero-playback-options :deep(.alternate-source-trigger:hover),
+.hero-playback-options :deep(.alternate-source-trigger.open) {
+  background: rgba(15, 20, 30, 0.82);
+  border-color: rgba(255, 255, 255, 0.26);
 }
 
 .hero-version-text {
@@ -2399,13 +2423,13 @@ async function openExternal(playerUrl: string) {
 }
 
 .detail-more-menu {
+  --popover-radius: 14px;
+  position: relative;
   min-width: 212px;
   padding: 6px;
-  border-radius: 14px;
-  background: var(--bg-floating-dark-menu, rgba(15, 20, 32, 0.78));
-  backdrop-filter: blur(26px) saturate(150%);
-  -webkit-backdrop-filter: blur(26px) saturate(150%);
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  --popover-background: var(--bg-floating-dark-menu, rgba(15, 20, 32, 0.78));
+  --popover-backdrop-filter: blur(26px) saturate(150%);
+  --popover-border: 1px solid rgba(255, 255, 255, 0.14);
   box-shadow: 0 18px 44px rgba(0, 0, 0, 0.52);
   display: flex;
   flex-direction: column;

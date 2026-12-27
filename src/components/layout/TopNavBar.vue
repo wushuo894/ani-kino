@@ -316,7 +316,7 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
             </button>
           </template>
 
-          <div class="search-scope-popover" :class="isDark ? 'is-dark' : 'is-light'" role="menu" aria-label="搜索范围">
+          <div class="search-scope-popover rounded-popover" :class="isDark ? 'is-dark' : 'is-light'" role="menu" aria-label="搜索范围">
             <div class="scope-pop-head">搜索范围</div>
             <button
               v-for="opt in searchScopeOptions"
@@ -793,30 +793,17 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
 }
 
 .search-scope-popover {
+  --popover-border: 1px solid var(--border-subtle);
+  --popover-background: var(--bg-floating-popover);
+  --popover-backdrop-filter: blur(24px) saturate(160%);
+  --popover-radius: 15px;
   position: relative;
-  isolation: isolate;
   width: 224px;
   padding: 6px;
-  border-radius: 15px;
   box-shadow: 0 14px 36px rgba(8, 13, 24, 0.28);
   display: flex;
   flex-direction: column;
   gap: 3px;
-}
-
-/* 将毛玻璃与背景隔离在独立伪层并用 clip-path 精确裁圆角，根治 macOS WKWebView 四角直角模糊溢出 */
-.search-scope-popover::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  border-radius: 15px;
-  clip-path: inset(0 round 15px);
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-floating-popover);
-  backdrop-filter: blur(24px) saturate(160%);
-  -webkit-backdrop-filter: blur(24px) saturate(160%);
-  pointer-events: none;
 }
 
 .search-scope-popover.is-light {

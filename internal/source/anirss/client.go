@@ -534,6 +534,9 @@ func (c *Client) GetPlayDetail(ctx context.Context, src model.MediaSource, itemI
 		year = parseYear(d.Premiered)
 	}
 	if year == 0 {
+		year = ani.Year
+	}
+	if year == 0 {
 		year = parseYear(ani.ReleaseDate)
 	}
 	rating := d.Rating
@@ -623,6 +626,8 @@ func (c *Client) GetPlayDetail(ctx context.Context, src model.MediaSource, itemI
 		TotalEpisodes: ani.TotalEpisodeNumber,
 		EpisodeCount:  len(episodes),
 		UpdatedAt:     ani.LastDownloadTime,
+		TMDBID:        ani.tmdbID(),
+		BangumiID:     ani.bangumiID(),
 	}
 
 	return &model.PlayDetail{
@@ -653,6 +658,11 @@ type aniItem struct {
 	JpTitle              string  `json:"jpTitle"`
 	ThemoviedbName       string  `json:"themoviedbName"`
 	ReleaseDate          string  `json:"releaseDate"`
+	Year                 int     `json:"year"`
+	BgmURL               string  `json:"bgmUrl"`
+	TMDB                 struct {
+		ID json.RawMessage `json:"id"`
+	} `json:"tmdb"`
 	WeekLabel            string  `json:"weekLabel"`
 	Season               int     `json:"season"`
 	Cover                string  `json:"cover"`
@@ -666,6 +676,29 @@ type aniItem struct {
 	TotalEpisodeNumber   int     `json:"totalEpisodeNumber"`
 	Score                float64 `json:"score"`
 	LastDownloadTime     int64   `json:"lastDownloadTime"`
+}
+
+// tmdbID 兼容 ANI-RSS 返回的字符串和数字 ID。
+func (ani aniItem) tmdbID() int {
+	id, _ := strconv.Atoi(strings.Trim(string(ani.TMDB.ID), "\""))
+	return max(0, id)
+}
+
+// bangumiID 从番组计划条目链接读取 ID，避免把订阅链接中的蜜柑 ID 当成 Bangumi ID。
+func (ani aniItem) bangumiID() int {
+	u, err := url.Parse(strings.TrimSpace(ani.BgmURL))
+	if err != nil {
+		return 0
+	}
+	switch strings.ToLower(u.Hostname()) {
+	case "bgm.tv", "bangumi.tv", "chii.in":
+		value, ok := strings.CutPrefix(strings.TrimSuffix(u.Path, "/"), "/subject/")
+		if ok {
+			id, _ := strconv.Atoi(value)
+			return max(0, id)
+		}
+	}
+	return 0
 }
 
 type aniPlayDetail struct {
@@ -784,6 +817,10 @@ func (c *Client) convertAniItem(src model.MediaSource, ani aniItem) model.MediaI
 	} else if collection == "" {
 		collection = strings.TrimSpace(ani.Subgroup)
 	}
+	year := ani.Year
+	if year == 0 {
+		year = parseYear(ani.ReleaseDate)
+	}
 	return model.MediaItem{
 		ID:            ani.ID,
 		SourceID:      src.ID,
@@ -792,13 +829,15 @@ func (c *Client) convertAniItem(src model.MediaSource, ani aniItem) model.MediaI
 		Title:         strings.TrimSpace(ani.Title),
 		OriginalTitle: strings.TrimSpace(ani.JpTitle),
 		Rating:        ani.Score,
-		Year:          parseYear(ani.ReleaseDate),
+		Year:          year,
 		Premiered:     strings.TrimSpace(ani.ReleaseDate),
 		Collection:    collection,
 		PosterURL:     posterURL,
 		TotalEpisodes: ani.TotalEpisodeNumber,
 		EpisodeCount:  ani.CurrentEpisodeNumber,
 		UpdatedAt:     ani.LastDownloadTime,
+		TMDBID:        ani.tmdbID(),
+		BangumiID:     ani.bangumiID(),
 	}
 }
 

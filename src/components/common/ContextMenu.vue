@@ -92,7 +92,7 @@ const menuStyle = computed(() => ({
       <div
         v-if="show"
         ref="menuRef"
-        class="ctx-menu"
+        class="ctx-menu rounded-popover"
         :style="menuStyle"
         @contextmenu.prevent
       >
@@ -127,16 +127,15 @@ const menuStyle = computed(() => ({
 
 <style scoped>
 .ctx-menu {
+  --popover-radius: 14px;
   position: fixed;
   z-index: 9999;
   min-width: 196px;
   max-width: 248px;
   padding: 6px;
-  border-radius: 14px;
-  background: var(--bg-floating-menu, color-mix(in srgb, var(--bg-surface-strong) 84%, transparent));
-  backdrop-filter: blur(26px) saturate(180%);
-  -webkit-backdrop-filter: blur(26px) saturate(180%);
-  border: 1px solid var(--border-strong);
+  --popover-background: var(--bg-floating-menu, color-mix(in srgb, var(--bg-surface-strong) 84%, transparent));
+  --popover-backdrop-filter: blur(26px) saturate(180%);
+  --popover-border: 1px solid var(--border-strong);
   box-shadow:
     0 18px 42px rgba(0, 0, 0, 0.28),
     0 4px 14px rgba(0, 0, 0, 0.12);

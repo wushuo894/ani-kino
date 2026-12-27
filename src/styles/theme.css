@@ -109,12 +109,37 @@
   --bg-search-capsule: rgba(18, 23, 35, 0.9);
 }
 
-/* Windows 下禁止 isolation: isolate 阻断 ::before 伪层的 backdrop-filter 采样，恢复真实毛玻璃模糊 */
+/* 外层裁切背景层，阴影绘制在圆角外。 */
+.rounded-popover {
+  border-radius: var(--popover-radius, 16px);
+  isolation: isolate;
+  overflow: hidden;
+}
+
+.rounded-popover::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  clip-path: inset(0 round var(--popover-radius, 16px));
+  background: var(--popover-background, var(--bg-floating-popover));
+  border: var(--popover-border, 1px solid var(--border-strong));
+  backdrop-filter: var(--popover-backdrop-filter, blur(24px));
+  -webkit-backdrop-filter: var(--popover-backdrop-filter, blur(24px));
+  pointer-events: none;
+}
+
+/* 保留 WebView2 对播放源和排序菜单的外层采样，伪层只绘制底色和边框。 */
 :root[data-platform="win32"] .source-popover,
 :root[data-platform="win32"] .sort-popover {
-  isolation: auto !important;
   backdrop-filter: blur(26px) saturate(165%);
   -webkit-backdrop-filter: blur(26px) saturate(165%);
+}
+
+:root[data-platform="win32"] :is(.source-popover, .sort-popover)::before {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 /* Linux WebKitGTK 透明窗口下对 fixed 浮层/胶囊施加 backdrop-filter 会触发 DMA-BUF 合成器左上角透明缺口与花屏，
@@ -124,21 +149,12 @@
 :root[data-platform="linux"] .source-capsule,
 :root[data-platform="linux"] .scan-capsule,
 :root[data-platform="linux"] .win-ctrl-capsule,
-:root[data-platform="linux"] .ctx-menu,
-:root[data-platform="linux"] .source-popover,
-:root[data-platform="linux"] .source-popover::before,
-:root[data-platform="linux"] .sort-popover,
-:root[data-platform="linux"] .sort-popover::before,
-:root[data-platform="linux"] .scan-popover,
-:root[data-platform="linux"] .detail-more-menu,
+:root[data-platform="linux"] .rounded-popover::before,
+:root[data-platform="linux"] .card-source-badge,
 :root[data-platform="linux"] .back-pill,
 :root[data-platform="linux"] .alpha-index-rail,
 :root[data-platform="linux"] .alpha-toast-bubble,
 :root[data-platform="linux"] .search-capsule,
-:root[data-platform="linux"] .search-scope-popover,
-:root[data-platform="linux"] .search-scope-popover::before,
-:root[data-platform="linux"] .player-line-popover,
-:root[data-platform="linux"] .player-line-popover::before,
 :root[data-platform="linux"] .group-box {
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;

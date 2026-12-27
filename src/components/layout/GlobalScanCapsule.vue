@@ -180,7 +180,7 @@ function handleClearFinished() {
         </button>
       </template>
 
-      <div class="scan-popover" :class="isDark ? 'is-dark' : 'is-light'">
+      <div class="scan-popover rounded-popover" :class="isDark ? 'is-dark' : 'is-light'">
         <div class="sp-head">
           <div class="sp-head-left">
             <span class="sp-title">扫描与刮削状态</span>
@@ -335,27 +335,26 @@ function handleClearFinished() {
 
 /* 定制毛玻璃任务浮层 */
 .scan-popover {
+  position: relative;
   width: 340px;
   max-width: 90vw;
-  border-radius: 16px;
   padding: 12px 14px;
-  backdrop-filter: blur(28px) saturate(170%);
-  -webkit-backdrop-filter: blur(28px) saturate(170%);
+  --popover-backdrop-filter: blur(28px) saturate(170%);
   display: flex;
   flex-direction: column;
   gap: 10px;
 }
 
 .scan-popover.is-dark {
-  background: var(--bg-floating-popover, rgba(16, 21, 33, 0.88));
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  --popover-background: var(--bg-floating-popover, rgba(16, 21, 33, 0.88));
+  --popover-border: 1px solid rgba(255, 255, 255, 0.12);
   box-shadow: 0 20px 50px rgba(0, 0, 0, 0.48);
   color: #f1f5f9;
 }
 
 .scan-popover.is-light {
-  background: var(--bg-floating-popover, rgba(255, 255, 255, 0.9));
-  border: 1px solid rgba(15, 23, 42, 0.1);
+  --popover-background: var(--bg-floating-popover, rgba(255, 255, 255, 0.9));
+  --popover-border: 1px solid rgba(15, 23, 42, 0.1);
   box-shadow: 0 18px 44px rgba(15, 23, 42, 0.16);
   color: #0f172a;
 }

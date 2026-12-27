@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { NPopover } from 'naive-ui'
+import { NPopover, type GlobalThemeOverrides } from 'naive-ui'
 import ClickAwayBackdrop from './ClickAwayBackdrop.vue'
 
 defineOptions({
@@ -15,6 +15,8 @@ const props = withDefaults(
     backdrop?: boolean
     /** 遮罩层级（Popover 自身层级自动为 backdropZIndex + 5） */
     backdropZIndex?: number
+    raw?: boolean
+    themeOverrides?: GlobalThemeOverrides['Popover']
   }>(),
   {
     show: undefined,
@@ -30,6 +32,11 @@ const emit = defineEmits<{
 const innerShow = ref(false)
 
 const isOpen = computed(() => (props.show !== undefined ? props.show : innerShow.value))
+
+// Naive UI 的 raw 模式仍会绘制方形阴影，自定义面板自行绘制圆角阴影。
+const popoverThemeOverrides = computed(() =>
+  props.raw ? { boxShadow: 'none', ...props.themeOverrides } : props.themeOverrides,
+)
 
 function handleUpdateShow(val: boolean) {
   if (props.show === undefined) {
@@ -52,6 +59,8 @@ function closePopover() {
   />
   <NPopover
     v-bind="$attrs"
+    :raw="raw"
+    :theme-overrides="popoverThemeOverrides"
     :show="isOpen"
     :z-index="backdrop ? backdropZIndex + 5 : undefined"
     @update:show="handleUpdateShow"

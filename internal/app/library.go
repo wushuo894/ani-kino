@@ -1095,7 +1095,7 @@ func (a *App) ListContinueWatching(sourceID string, limit int) ([]model.Continue
 		limit = 24
 	}
 	list := make([]model.ContinueWatchingItem, 0)
-	seen := map[string]bool{}
+	seen := map[[2]string]bool{}
 
 	if sourceID == "" {
 		hiddenSet := a.hiddenSourceIDSet()
@@ -1109,7 +1109,7 @@ func (a *App) ListContinueWatching(sourceID string, limit int) ([]model.Continue
 					continue
 				}
 				a.hydrateHistoryItemMedia(&localList[i].Item)
-				seen[localList[i].Item.SourceID+":"+localList[i].Item.ID] = true
+				seen[[2]string{localList[i].Item.SourceID, localList[i].Item.ID}] = true
 				list = append(list, localList[i])
 			}
 		}
@@ -1136,9 +1136,11 @@ func (a *App) ListContinueWatching(sourceID string, limit int) ([]model.Continue
 				}(idx, src, hp)
 			}
 			wg.Wait()
-			for _, remote := range results {
+			for i, remote := range results {
 				for _, r := range remote {
-					k := r.Item.SourceID + ":" + r.Item.ID
+					// 查询用的播放源是续播记录的归属，服务端作品 ID 只在该源内唯一。
+					r.Item.SourceID = sources[i].ID
+					k := [2]string{r.Item.SourceID, r.Item.ID}
 					if !seen[k] {
 						seen[k] = true
 						list = append(list, r)

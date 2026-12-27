@@ -2,6 +2,8 @@
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useIntervalFn, useStorage, useTimeoutFn } from '@vueuse/core'
 import { NButton, NIcon, NProgress, NSelect, NTag, useMessage } from 'naive-ui'
+import SourceChoicePopover, { type SourceChoice } from '../components/common/SourceChoicePopover.vue'
+import SourceTypeIcon from '../components/common/SourceTypeIcon.vue'
 import AppPopover from '../components/common/AppPopover.vue'
 import {
   AddOutline,
@@ -10,6 +12,7 @@ import {
   ChatbubbleEllipsesOutline,
   CheckmarkCircleOutline,
   CheckmarkOutline,
+  ChevronDownOutline,
   ChevronForwardOutline,
   CloseCircleOutline,
   CloseOutline,
@@ -57,16 +60,22 @@ import {
   type LibraryScanProgress,
   type MediaItem,
   type MediaShelf,
+  type MediaSource,
   type ScheduleDay,
 } from '../mygo'
 import type { UIPreferences } from '../App.vue'
 import { useCopy } from '../composables/useCopy'
+import { useCrossSourceGrouping } from '../composables/useCrossSourceGrouping'
 import { confirmAction } from '../composables/useConfirmDialog'
 import { getTitleInitial, getTitleSortKey, matchMediaItem } from '../utils/search'
+import { alternateWorkMatch, groupContinueWatching, groupCrossSourceWorks, sourceWorkDescription } from '../utils/alternateMediaSources'
+import { formatClock } from '../utils/format'
 
 const props = defineProps<{
   items: MediaItem[]
   continueWatching: ContinueWatchingItem[]
+  sources?: MediaSource[]
+  aggregateSources?: boolean
   shelves: MediaShelf[]
   schedule: ScheduleDay[]
   uiPrefs?: UIPreferences
@@ -89,7 +98,7 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
-  'open-detail': [sourceId: string, itemId: string]
+  'open-detail': [sourceId: string, itemId: string, preview?: MediaItem]
   'open-batch-download': [sourceId: string, itemId: string]
   'open-shelf': [shelf: MediaShelf]
   'quick-play': [sourceId: string, itemId: string, episodeId: string]
@@ -1469,6 +1478,87 @@ const showHeroBlock = computed(
 const showContinueBlock = computed(
   () => props.mode === 'home' && prefs.value.homeShowContinue && props.continueWatching.length > 0 && !props.keyword && !props.actorFilter,
 )
+
+const groupAcrossSources = useCrossSourceGrouping()
+const openContinueMenu = ref<ContinueWatchingItem | null>(null)
+
+// 续播快照可能没有年份和元数据 ID，优先使用页面已加载的同源作品补全。
+const continueCatalog = computed(() => {
+  const entries = new Map<string, MediaItem>()
+  for (const item of [...props.items, ...props.shelves.flatMap(shelf => shelf.items || [])]) {
+    const key = JSON.stringify([item.sourceId, item.id])
+    if (!entries.has(key)) entries.set(key, item)
+  }
+  return entries
+})
+
+// 仅补全作品身份，播放仍使用续播记录原有的分集和进度。
+function continueIdentity(item: MediaItem) {
+  const catalog = continueCatalog.value.get(JSON.stringify([item.sourceId, item.id]))
+  if (!catalog) return item
+  return {
+    ...item,
+    title: catalog.title || item.title,
+    year: catalog.year || item.year,
+    tmdbId: item.tmdbId || catalog.tmdbId,
+    bangumiId: item.bangumiId || catalog.bangumiId,
+  }
+}
+
+const continueCards = computed(() => {
+  const groups = groupAcrossSources.value
+    ? groupContinueWatching(props.continueWatching, continueIdentity)
+    : props.continueWatching.map(entry => [entry])
+  return groups.map(([primary, ...alternatives]) => ({ primary, alternatives }))
+})
+const continueMultiSourceItems = computed(() => new Set(
+  props.continueWatching.map(entry => entry.item).filter(item =>
+    props.continueWatching.some(({ item: other }) =>
+      other.sourceId !== item.sourceId && alternateWorkMatch(continueIdentity(item), continueIdentity(other)) > 0,
+    ),
+  ),
+))
+const sourceNames = computed(() => new Map(props.sources?.map(source => [source.id, source.name])))
+
+// 聚合首页的媒体库展示名称以来源开头，保留原始名称供打开、扫描和刮削使用。
+function homeShelfTitle(shelf: MediaShelf) {
+  const sourceName = props.aggregateSources ? sourceNames.value.get(shelf.sourceId) : undefined
+  return sourceName ? `${sourceName} · ${shelf.title}` : shelf.title
+}
+
+// 来源菜单使用分季集号和该来源自己的续播位置。
+function continueChoice(entry: ContinueWatchingItem, primary: boolean): SourceChoice {
+  const { item, season, episode, episodeTitle, positionSec, historyId } = entry
+  const episodeLabel = season > 0 && episode > 0
+    ? `S${String(season).padStart(2, '0')}E${String(episode).padStart(2, '0')}`
+    : episodeTitle || item.title
+  return {
+    key: JSON.stringify([item.sourceId, historyId]),
+    name: sourceNames.value.get(item.sourceId) || item.sourceId,
+    sourceType: item.sourceType,
+    description: `${episodeLabel} · ${formatClock(positionSec)}`,
+    badge: primary ? '最近观看' : undefined,
+  }
+}
+
+// 搜索选源保留各来源自己的作品名称和发布信息。
+function searchChoice(item: MediaItem, primary: boolean): SourceChoice {
+  return {
+    key: JSON.stringify([item.sourceId, item.id]),
+    name: sourceNames.value.get(item.sourceId) || item.sourceId,
+    sourceType: item.sourceType,
+    description: sourceWorkDescription(item),
+    badge: primary ? '主卡' : undefined,
+  }
+}
+
+// 在来源菜单里直接续播该来源的分集，缺少分集时打开该来源的详情。
+function playContinueEntry(entry: ContinueWatchingItem) {
+  openContinueMenu.value = null
+  const { item, episodeId } = entry
+  if (episodeId) emit('quick-play', item.sourceId, item.id, episodeId)
+  else emit('open-detail', item.sourceId, item.id)
+}
 const showScheduleBlock = computed(
   () => props.mode === 'home' && prefs.value.homeShowSchedule && props.schedule.length > 0 && !props.keyword && !props.actorFilter,
 )
@@ -1588,6 +1678,26 @@ function homeSectionTopClass(key: HomeSectionKey) {
 // 全库和当前播放源搜索共用结果区，二级媒体库保留原来的本地筛选界面。
 const showSearchHeader = computed(() => Boolean(props.keyword.trim()) && (props.mode !== 'library' || !props.shelfId))
 const searchBusy = computed(() => showSearchHeader.value && (props.searchPending || (props.loading && filteredItems.value.length === 0)))
+const openSearchSourceMenu = ref('')
+const searchCards = computed(() => {
+  const items = filteredItems.value
+  const groups = showSearchHeader.value && groupAcrossSources.value
+    ? groupCrossSourceWorks(items, item => item)
+    : items.map(item => [item])
+  return groups.map(([item, ...alternatives]) => ({ key: JSON.stringify([item.sourceId, item.id]), item, alternatives }))
+})
+
+// 换关键词、退出结果页或关闭合并时收起旧的来源菜单。
+watch([() => props.keyword, () => props.visible, groupAcrossSources], () => {
+  openSearchSourceMenu.value = ''
+  openContinueMenu.value = null
+})
+
+// 打开所选搜索结果的来源，并把当前海报信息用作预览。
+function openSearchSource(item: MediaItem) {
+  openSearchSourceMenu.value = ''
+  emit('open-detail', item.sourceId, item.id, item)
+}
 </script>
 
 <template>
@@ -1731,10 +1841,10 @@ const searchBusy = computed(() => showSearchHeader.value && (props.searchPending
         <div class="section-head">
           <h3>继续观看</h3>
         </div>
-        <HorizontalShelf :item-count="continueWatching.length">
+        <HorizontalShelf :item-count="continueCards.length">
           <article
-            v-for="cw in continueWatching"
-            :key="cw.historyId"
+            v-for="{ primary: cw, alternatives } in continueCards"
+            :key="JSON.stringify([cw.item.sourceId, cw.historyId])"
             class="continue-card"
             @click="emit('open-detail', cw.item.sourceId, cw.item.id)"
             @contextmenu.prevent="openCoverMenu($event, cw.item, cw.episodeId, true)"
@@ -1747,6 +1857,37 @@ const searchBusy = computed(() => showSearchHeader.value && (props.searchPending
                 loading="lazy"
                 decoding="async"
               />
+              <!-- 浮层入口定位在封面内，保持卡片标题与网格高度一致。 -->
+              <SourceChoicePopover
+                v-if="alternatives.length"
+                :show="visible !== false && openContinueMenu === cw"
+                :options="[cw, ...alternatives].map((entry, index) => continueChoice(entry, index === 0))"
+                @update:show="show => { openContinueMenu = show ? cw : null }"
+                @select="index => playContinueEntry([cw, ...alternatives][index])"
+              >
+                <template #trigger>
+                  <button
+                    type="button"
+                    class="card-source-badge"
+                    :aria-expanded="openContinueMenu === cw"
+                    :aria-label="`选择续播来源，共 ${alternatives.length + 1} 个`"
+                    @click.stop
+                  >
+                    <SourceTypeIcon :type="cw.item.sourceType" :size="16" :radius="8" />
+                    <span class="card-source-name">{{ sourceNames.get(cw.item.sourceId) || cw.item.sourceId }}</span>
+                    <span class="card-source-count">+{{ alternatives.length }}</span>
+                    <NIcon :size="11" aria-hidden="true"><ChevronDownOutline /></NIcon>
+                  </button>
+                </template>
+              </SourceChoicePopover>
+              <span
+                v-else-if="continueMultiSourceItems.has(cw.item) || (groupAcrossSources && aggregateSources && (sources?.length ?? 0) > 1)"
+                class="card-source-badge"
+                :title="sourceNames.get(cw.item.sourceId)"
+              >
+                <SourceTypeIcon :type="cw.item.sourceType" :size="16" :radius="8" />
+                <span class="card-source-name">{{ sourceNames.get(cw.item.sourceId) || cw.item.sourceId }}</span>
+              </span>
               <span v-if="cw.completed" class="cw-done-badge" title="已看完">
                 <NIcon :size="11"><CheckmarkOutline /></NIcon>
               </span>
@@ -1765,6 +1906,7 @@ const searchBusy = computed(() => showSearchHeader.value && (props.searchPending
             </div>
             <div class="continue-info">
               <div class="cw-title" :title="cw.item.title">{{ cw.item.title }}</div>
+
             </div>
           </article>
         </HorizontalShelf>
@@ -1795,7 +1937,7 @@ const searchBusy = computed(() => showSearchHeader.value && (props.searchPending
         <HorizontalShelf :item-count="visibleShelves.length">
           <article
             v-for="sh in visibleShelves"
-            :key="sh.id"
+            :key="shelfKey(sh)"
             class="view-cover-card"
             @click="emit('open-shelf', sh)"
             @contextmenu.prevent="openShelfMenu($event, sh)"
@@ -1825,7 +1967,7 @@ const searchBusy = computed(() => showSearchHeader.value && (props.searchPending
                 </div>
               </template>
             </div>
-            <div class="view-cover-title">{{ sh.title }}</div>
+            <div class="view-cover-title" :title="homeShelfTitle(sh)">{{ homeShelfTitle(sh) }}</div>
           </article>
         </HorizontalShelf>
       </section>
@@ -1838,7 +1980,7 @@ const searchBusy = computed(() => showSearchHeader.value && (props.searchPending
       >
         <section
           v-for="(sh, shIdx) in visibleShelves"
-          :key="'row-' + sh.id"
+          :key="shelfKey(sh)"
           class="shelf-section poster-shelf-section"
           :class="shIdx === 0 ? homeSectionTopClass('shelves') : undefined"
         >
@@ -1848,7 +1990,7 @@ const searchBusy = computed(() => showSearchHeader.value && (props.searchPending
             @contextmenu.prevent="openShelfMenu($event, sh)"
           >
             <h3>
-              {{ sh.title }}
+              {{ homeShelfTitle(sh) }}
               <NIcon :size="14" class="head-chevron"><ChevronForwardOutline /></NIcon>
               <span
                 v-if="getShelfScan(sh)"
@@ -1896,7 +2038,7 @@ const searchBusy = computed(() => showSearchHeader.value && (props.searchPending
                   <span>{{ currentSortLabel }}</span>
                 </button>
               </template>
-              <div class="sort-popover">
+              <div class="sort-popover rounded-popover">
                 <div class="sort-pop-title">排序：</div>
                 <button
                   v-for="opt in sortDropdownOptions"
@@ -2124,13 +2266,13 @@ const searchBusy = computed(() => showSearchHeader.value && (props.searchPending
       >
         <div v-if="showSearchHeader" class="section-head search-results-head">
           <h3>搜索结果</h3>
-          <div class="search-results-meta" role="status">
-            <span v-if="filteredItems.length" class="section-count">{{ filteredItems.length }} 部作品</span>
-            <span v-if="searchBusy" class="search-status-chip">
+          <div class="search-results-meta">
+            <span v-if="searchCards.length" class="section-count">{{ searchCards.length }} 部作品</span>
+            <span v-if="searchBusy" class="search-status-chip" role="status">
               <span class="search-spinner" aria-hidden="true" />
               搜索中
             </span>
-            <span v-else-if="searchFailedSources && filteredItems.length" class="search-status-chip search-status-warning">
+            <span v-else-if="searchFailedSources && filteredItems.length" class="search-status-chip search-status-warning" role="status">
               <NIcon :size="14" aria-hidden="true"><WarningOutline /></NIcon>
               {{ searchFailedSources }} 个来源搜索失败
             </span>
@@ -2202,8 +2344,8 @@ const searchBusy = computed(() => showSearchHeader.value && (props.searchPending
 
         <div v-else class="poster-grid poster-grid-ready" :class="posterGridDensityClass">
           <PosterCard
-            v-for="item in filteredItems"
-            :key="`${item.sourceId}:${item.id}`"
+            v-for="{ key, item, alternatives } in searchCards"
+            :key="key"
             :item="item"
             variant="grid"
             :show-poster-badges="prefs.showPosterBadges"
@@ -2212,9 +2354,31 @@ const searchBusy = computed(() => showSearchHeader.value && (props.searchPending
             :alpha-anchor="itemAlphaAnchor(item)"
             :alpha-highlight="isAlphaHighlighted(item)"
             :alpha-first-highlight="isAlphaFirstHighlighted(item)"
-            @select="(it) => emit('open-detail', it.sourceId, it.id)"
+            @select="it => emit('open-detail', it.sourceId, it.id, it)"
             @contextmenu="(e, it) => openCoverMenu(e, it)"
-          />
+          >
+            <template v-if="alternatives.length" #cover-actions>
+              <SourceChoicePopover
+                :show="visible !== false && openSearchSourceMenu === key"
+                :options="[item, ...alternatives].map((candidate, index) => searchChoice(candidate, index === 0))"
+                @update:show="show => { openSearchSourceMenu = show ? key : '' }"
+                @select="index => openSearchSource([item, ...alternatives][index])"
+              >
+                <template #trigger>
+                  <button
+                    type="button"
+                    class="card-source-badge"
+                    :aria-expanded="openSearchSourceMenu === key"
+                    :aria-label="`选择播放源，共 ${alternatives.length + 1} 个`"
+                    @click.stop
+                  >
+                    <NIcon :size="13" aria-hidden="true"><LayersOutline /></NIcon>
+                    {{ alternatives.length + 1 }} 源
+                  </button>
+                </template>
+              </SourceChoicePopover>
+            </template>
+          </PosterCard>
         </div>
       </section>
     </template>
@@ -2997,7 +3161,7 @@ const searchBusy = computed(() => showSearchHeader.value && (props.searchPending
   box-shadow: 0 8px 22px rgba(0, 0, 0, 0.22);
 }
 
-.continue-thumb img {
+.continue-thumb > img {
   width: 100%;
   height: 100%;
   object-fit: cover;
@@ -3005,7 +3169,7 @@ const searchBusy = computed(() => showSearchHeader.value && (props.searchPending
   transition: transform 0.28s ease;
 }
 
-.continue-card:hover .continue-thumb img {
+.continue-card:hover .continue-thumb > img {
   transform: scale(1.04);
 }
 
@@ -3065,6 +3229,53 @@ const searchBusy = computed(() => showSearchHeader.value && (props.searchPending
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.card-source-badge {
+  position: absolute;
+  top: 7px;
+  left: 7px;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: calc(100% - 42px);
+  min-height: 23px;
+  padding: 2px 6px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.73);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  color: #f1f5f9;
+  font-size: 11px;
+  line-height: 1;
+}
+
+button.card-source-badge {
+  cursor: pointer;
+}
+
+button.card-source-badge:hover,
+button.card-source-badge[aria-expanded="true"] {
+  background: rgba(15, 23, 42, 0.92);
+}
+
+button.card-source-badge:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 1px;
+}
+
+.card-source-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.card-source-count {
+  flex: none;
+  color: #d3ddff;
+  font-variant-numeric: tabular-nums;
 }
 
 .lib-toolbar {
@@ -3437,31 +3648,18 @@ const searchBusy = computed(() => showSearchHeader.value && (props.searchPending
 }
 
 .sort-popover {
+  --popover-background: var(--bg-floating-menu, color-mix(in srgb, var(--bg-surface-strong) 84%, transparent));
+  --popover-border: 1px solid var(--border-strong);
+  --popover-backdrop-filter: blur(26px) saturate(160%);
   position: relative;
   width: 224px;
   padding: 8px;
-  border-radius: 16px;
-  isolation: isolate;
   display: flex;
   flex-direction: column;
   gap: 2px;
   user-select: none;
   box-shadow: 0 18px 42px rgba(0, 0, 0, 0.34);
   color: var(--ink-primary);
-}
-
-.sort-popover::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  border-radius: 16px;
-  clip-path: inset(0 round 16px);
-  background: var(--bg-floating-menu, color-mix(in srgb, var(--bg-surface-strong) 84%, transparent));
-  border: 1px solid var(--border-strong);
-  backdrop-filter: blur(26px) saturate(160%);
-  -webkit-backdrop-filter: blur(26px) saturate(160%);
-  pointer-events: none;
 }
 
 .sort-pop-title {

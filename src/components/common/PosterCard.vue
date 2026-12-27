@@ -67,6 +67,7 @@ const emit = defineEmits<{
         <NIcon :size="10"><Star /></NIcon>
         {{ item.rating.toFixed(1) }}
       </span>
+      <slot name="cover-actions" />
     </div>
 
     <div :class="variant === 'shelf' ? 'shelf-poster-info' : 'poster-info'">
@@ -163,7 +164,7 @@ const emit = defineEmits<{
   box-shadow: 0 10px 26px rgba(0, 0, 0, 0.16);
 }
 
-.poster-frame img {
+.poster-frame > img {
   width: 100%;
   height: 100%;
   object-fit: cover;

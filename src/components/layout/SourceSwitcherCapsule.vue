@@ -4,9 +4,9 @@ import { NIcon, useMessage } from 'naive-ui'
 import AppPopover from '../common/AppPopover.vue'
 import {
   AddCircleOutline,
-  AppsOutline,
   CheckmarkOutline,
   ChevronDownOutline,
+  Layers,
   ServerOutline,
 } from '@vicons/ionicons5'
 import { App, type MediaSource, type SourceLine } from '../../mygo'
@@ -153,11 +153,15 @@ function handleAddSource() {
           class="src-avatar"
           @error="avatarFailed = true"
         />
+        <!-- 顶栏叠在彩色背景上，给「全部播放源」图标单独提供高对比底色。 -->
+        <span v-else-if="!currentSource" class="src-all-badge" aria-hidden="true">
+          <NIcon :size="15"><Layers /></NIcon>
+        </span>
         <SourceTypeIcon
           v-else
-          :type="currentSource ? currentSource.type : 'all'"
+          :type="currentSource.type"
           :size="22"
-          :radius="7"
+          :radius="11"
         />
         <span class="src-label">
           {{ currentSource ? currentSource.name : 'AniKino' }}
@@ -168,7 +172,7 @@ function handleAddSource() {
       </button>
     </template>
 
-    <div class="source-popover" :class="isDark ? 'is-dark' : 'is-light'">
+    <div class="source-popover rounded-popover" :class="isDark ? 'is-dark' : 'is-light'">
       <div class="pop-section-label">播放源</div>
 
       <button
@@ -177,9 +181,7 @@ function handleAddSource() {
         :class="{ active: !activeSourceId }"
         @click="handlePickSource('')"
       >
-        <span class="pop-icon-box all">
-          <NIcon :size="14"><AppsOutline /></NIcon>
-        </span>
+        <SourceTypeIcon type="all" :size="28" :radius="14" />
         <div class="pop-item-info">
           <span class="pop-item-name">全部播放源</span>
           <span class="pop-item-sub">聚合全部已连接媒体</span>
@@ -209,7 +211,7 @@ function handleAddSource() {
             class="pop-avatar"
             @error="listAvatarFailed[src.id] = true"
           />
-          <SourceTypeIcon v-else :type="src.type" :size="30" :radius="9" />
+          <SourceTypeIcon v-else :type="src.type" :size="28" :radius="14" />
           <div class="pop-item-info">
             <span class="pop-item-name">{{ src.name }}</span>
             <span class="pop-item-sub">
@@ -338,6 +340,24 @@ function handleAddSource() {
   border: 1px solid rgba(255, 255, 255, 0.35);
 }
 
+/* 用不透明徽章隔开毛玻璃背景，实心叠层在小尺寸下也容易辨认。 */
+.src-all-badge {
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  color: #273969;
+  background: #e8edff;
+}
+
+.source-capsule.is-dark .src-all-badge {
+  color: #fff;
+  background: #3b4e83;
+}
+
 .src-dot-badge {
   width: 22px;
   height: 22px;
@@ -369,48 +389,28 @@ function handleAddSource() {
 }
 
 .source-popover {
+  --popover-backdrop-filter: blur(28px) saturate(165%);
   position: relative;
   width: 236px;
   padding: 8px;
-  border-radius: 16px;
-  isolation: isolate;
   display: flex;
   flex-direction: column;
   gap: 2px;
   user-select: none;
 }
 
-/* 将毛玻璃与背景隔离在独立伪层并用 clip-path 精确裁圆角，根治 macOS WKWebView 四角直角模糊溢出 */
-.source-popover::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  border-radius: 16px;
-  clip-path: inset(0 round 16px);
-  backdrop-filter: blur(28px) saturate(165%);
-  -webkit-backdrop-filter: blur(28px) saturate(165%);
-  pointer-events: none;
-}
-
 .source-popover.is-dark {
   box-shadow: 0 18px 42px rgba(0, 0, 0, 0.45);
   color: #f1f5f9;
-}
-
-.source-popover.is-dark::before {
-  background: var(--bg-floating-popover, rgba(18, 23, 34, 0.8));
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  --popover-background: var(--bg-floating-popover, rgba(18, 23, 34, 0.8));
+  --popover-border: 1px solid rgba(255, 255, 255, 0.12);
 }
 
 .source-popover.is-light {
   box-shadow: 0 16px 38px rgba(15, 23, 42, 0.12);
   color: #1e293b;
-}
-
-.source-popover.is-light::before {
-  background: var(--bg-floating-popover, rgba(255, 255, 255, 0.86));
-  border: 1px solid rgba(15, 23, 42, 0.08);
+  --popover-background: var(--bg-floating-popover, rgba(255, 255, 255, 0.86));
+  --popover-border: 1px solid rgba(15, 23, 42, 0.08);
 }
 
 .pop-section-label {
@@ -457,25 +457,6 @@ function handleAddSource() {
   border-radius: 999px;
   object-fit: cover;
   flex-shrink: 0;
-}
-
-.pop-icon-box {
-  width: 28px;
-  height: 28px;
-  border-radius: 999px;
-  flex-shrink: 0;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 11px;
-  font-weight: 700;
-  color: #fff;
-  background: var(--badge-color, #6366f1);
-}
-
-.pop-icon-box.all {
-  background: var(--accent-soft);
-  color: var(--accent);
 }
 
 .pop-item-info {

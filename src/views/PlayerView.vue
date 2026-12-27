@@ -1871,7 +1871,7 @@ onBeforeUnmount(() => {
               <span class="btn-label">{{ activeSourceLineName }}</span>
             </button>
           </template>
-          <div class="player-line-popover">
+          <div class="player-line-popover rounded-popover">
             <div class="plp-head">
               <div class="plp-title-wrap">
                 <span class="plp-title">切换线路</span>
@@ -3474,31 +3474,17 @@ onBeforeUnmount(() => {
 }
 
 .player-line-popover {
+  --popover-border: 1px solid rgba(255, 255, 255, 0.13);
+  --popover-background: rgba(15, 20, 30, 0.9);
+  --popover-backdrop-filter: blur(26px) saturate(160%);
   position: relative;
-  isolation: isolate;
   width: 288px;
   padding: 12px;
-  border-radius: 16px;
   box-shadow: 0 20px 48px rgba(0, 0, 0, 0.5);
   color: #f1f5f9;
   display: flex;
   flex-direction: column;
   gap: 10px;
-}
-
-/* 独立伪层 + clip-path 精确裁圆角，根治 macOS WKWebView 四角直角模糊溢出 */
-.player-line-popover::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  border-radius: 16px;
-  clip-path: inset(0 round 16px);
-  border: 1px solid rgba(255, 255, 255, 0.13);
-  background: rgba(15, 20, 30, 0.9);
-  backdrop-filter: blur(26px) saturate(160%);
-  -webkit-backdrop-filter: blur(26px) saturate(160%);
-  pointer-events: none;
 }
 
 .plp-head {

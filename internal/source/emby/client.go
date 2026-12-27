@@ -214,7 +214,7 @@ func (c *Client) ListItems(ctx context.Context, src model.MediaSource) ([]model.
 	}
 	httpClient := BuildHTTPClient(src)
 	path := fmt.Sprintf(
-		"/Users/%s/Items?IncludeItemTypes=Series,Movie&Recursive=true&Fields=Overview,Genres,ProductionYear,PremiereDate,RunTimeTicks,CommunityRating,CriticRating,OfficialRating,DateCreated,DateLastMediaAdded,People,OriginalTitle,RecursiveItemCount,UserData&SortBy=DateLastContentAdded,DateCreated,SortName&SortOrder=Descending&Limit=200",
+		"/Users/%s/Items?IncludeItemTypes=Series,Movie&Recursive=true&Fields=Overview,Genres,ProductionYear,PremiereDate,RunTimeTicks,CommunityRating,CriticRating,OfficialRating,DateCreated,DateLastMediaAdded,People,OriginalTitle,RecursiveItemCount,UserData,ProviderIds&SortBy=DateLastContentAdded,DateCreated,SortName&SortOrder=Descending&Limit=200",
 		url.PathEscape(src.UserID),
 	)
 
@@ -243,7 +243,7 @@ func (c *Client) SearchItems(ctx context.Context, src model.MediaSource, query s
 	}
 	httpClient := BuildHTTPClient(src)
 	path := fmt.Sprintf(
-		"/Users/%s/Items?SearchTerm=%s&IncludeItemTypes=Series,Movie&Recursive=true&Fields=Overview,Genres,ProductionYear,PremiereDate,RunTimeTicks,CommunityRating,People,OriginalTitle,RecursiveItemCount,UserData&Limit=30",
+		"/Users/%s/Items?SearchTerm=%s&IncludeItemTypes=Series,Movie&Recursive=true&Fields=Overview,Genres,ProductionYear,PremiereDate,RunTimeTicks,CommunityRating,People,OriginalTitle,RecursiveItemCount,UserData,ProviderIds&Limit=30",
 		url.PathEscape(src.UserID), url.QueryEscape(query),
 	)
 	var resp struct {
@@ -354,7 +354,7 @@ func (c *Client) ListResume(ctx context.Context, src model.MediaSource, limit in
 		Items []embyItem `json:"Items"`
 	}
 	resumePath := fmt.Sprintf(
-		"/Users/%s/Items/Resume?Recursive=true&Fields=Overview,ProductionYear,RunTimeTicks,UserData,ImageTags,BackdropImageTags&MediaTypes=Video&Limit=%d",
+		"/Users/%s/Items/Resume?Recursive=true&Fields=Overview,ProductionYear,RunTimeTicks,UserData,ImageTags,BackdropImageTags,ProviderIds&MediaTypes=Video&Limit=%d",
 		url.PathEscape(src.UserID), limit,
 	)
 	_ = c.getJSON(ctx, httpClient, src, resumePath, &resumeResp)
@@ -363,7 +363,7 @@ func (c *Client) ListResume(ctx context.Context, src model.MediaSource, limit in
 		Items []embyItem `json:"Items"`
 	}
 	nextUpPath := fmt.Sprintf(
-		"/Shows/NextUp?UserId=%s&Fields=Overview,ProductionYear,RunTimeTicks,UserData,ImageTags,BackdropImageTags&Limit=%d",
+		"/Shows/NextUp?UserId=%s&Fields=Overview,ProductionYear,RunTimeTicks,UserData,ImageTags,BackdropImageTags,ProviderIds&Limit=%d",
 		url.PathEscape(src.UserID), limit,
 	)
 	_ = c.getJSON(ctx, httpClient, src, nextUpPath, &nextUpResp)
@@ -400,7 +400,7 @@ func (c *Client) ListHistory(ctx context.Context, src model.MediaSource, limit i
 		Items []embyItem `json:"Items"`
 	}
 	resumePath := fmt.Sprintf(
-		"/Users/%s/Items/Resume?Recursive=true&Fields=Overview,ProductionYear,RunTimeTicks,UserData,ImageTags,BackdropImageTags&MediaTypes=Video&Limit=%d",
+		"/Users/%s/Items/Resume?Recursive=true&Fields=Overview,ProductionYear,RunTimeTicks,UserData,ImageTags,BackdropImageTags,ProviderIds&MediaTypes=Video&Limit=%d",
 		url.PathEscape(src.UserID), limit,
 	)
 	_ = c.getJSON(ctx, httpClient, src, resumePath, &resumeResp)
@@ -409,7 +409,7 @@ func (c *Client) ListHistory(ctx context.Context, src model.MediaSource, limit i
 		Items []embyItem `json:"Items"`
 	}
 	playedPath := fmt.Sprintf(
-		"/Users/%s/Items?Recursive=true&Filters=IsPlayed&IncludeItemTypes=Episode,Movie&SortBy=DatePlayed&SortOrder=Descending&Fields=Overview,ProductionYear,RunTimeTicks,UserData,ImageTags,BackdropImageTags&Limit=%d",
+		"/Users/%s/Items?Recursive=true&Filters=IsPlayed&IncludeItemTypes=Episode,Movie&SortBy=DatePlayed&SortOrder=Descending&Fields=Overview,ProductionYear,RunTimeTicks,UserData,ImageTags,BackdropImageTags,ProviderIds&Limit=%d",
 		url.PathEscape(src.UserID), limit,
 	)
 	_ = c.getJSON(ctx, httpClient, src, playedPath, &playedResp)
@@ -483,6 +483,12 @@ func (c *Client) convertContinueItem(src model.MediaSource, token string, it emb
 		seasonVal = *it.ParentIndexNumber
 	}
 
+	// 剧集的续播快照来自单集，使用首页作品索引补全剧集 ID。
+	var tmdbID, bangumiID int
+	if strings.EqualFold(it.Type, "Movie") {
+		tmdbID, bangumiID = extractProviderIDs(it.ProviderIds)
+	}
+
 	return model.ContinueWatchingItem{
 		HistoryID: "remote:" + src.ID + ":" + it.ID,
 		Item: model.MediaItem{
@@ -490,6 +496,8 @@ func (c *Client) convertContinueItem(src model.MediaSource, token string, it emb
 			SourceID:    src.ID,
 			SourceType:  src.Type,
 			MediaType:   mediaType,
+			TMDBID:      tmdbID,
+			BangumiID:   bangumiID,
 			Title:       title,
 			BackdropURL: thumbURL,
 			PosterURL:   thumbURL,
@@ -591,7 +599,7 @@ func (c *Client) ListShelves(ctx context.Context, src model.MediaSource, perShel
 			var latestItems []embyItem
 			if err := c.getJSON(ctx, httpClient, src, latestPath, &latestItems); err != nil || len(latestItems) == 0 {
 				fallbackPath := fmt.Sprintf(
-					"/Users/%s/Items?ParentId=%s&IncludeItemTypes=Series,Movie&Recursive=true&Fields=Overview,Genres,ProductionYear,PremiereDate,RunTimeTicks,CommunityRating,CriticRating,OfficialRating,DateCreated,DateLastMediaAdded,People,OriginalTitle,RecursiveItemCount,UserData&SortBy=DateLastContentAdded,DateCreated,SortName&SortOrder=Descending&Limit=%d",
+					"/Users/%s/Items?ParentId=%s&IncludeItemTypes=Series,Movie&Recursive=true&Fields=Overview,Genres,ProductionYear,PremiereDate,RunTimeTicks,CommunityRating,CriticRating,OfficialRating,DateCreated,DateLastMediaAdded,People,OriginalTitle,RecursiveItemCount,UserData,ProviderIds&SortBy=DateLastContentAdded,DateCreated,SortName&SortOrder=Descending&Limit=%d",
 					url.PathEscape(src.UserID), url.PathEscape(viewID), perShelfLimit,
 				)
 				var itemsResp struct {
@@ -647,7 +655,7 @@ func (c *Client) ListShelfItems(ctx context.Context, src model.MediaSource, pare
 	}
 	httpClient := BuildHTTPClient(src)
 	reqPath := fmt.Sprintf(
-		"/Users/%s/Items?ParentId=%s&IncludeItemTypes=Series,Movie&Recursive=true&Fields=Overview,Genres,ProductionYear,PremiereDate,RunTimeTicks,CommunityRating,CriticRating,OfficialRating,DateCreated,DateLastMediaAdded,People,OriginalTitle,RecursiveItemCount,UserData&SortBy=DateCreated,SortName&SortOrder=Descending&Limit=500",
+		"/Users/%s/Items?ParentId=%s&IncludeItemTypes=Series,Movie&Recursive=true&Fields=Overview,Genres,ProductionYear,PremiereDate,RunTimeTicks,CommunityRating,CriticRating,OfficialRating,DateCreated,DateLastMediaAdded,People,OriginalTitle,RecursiveItemCount,UserData,ProviderIds&SortBy=DateCreated,SortName&SortOrder=Descending&Limit=500",
 		url.PathEscape(src.UserID), url.QueryEscape(parentID),
 	)
 	var resp struct {
@@ -674,7 +682,7 @@ func (c *Client) ListFolderEntries(ctx context.Context, src model.MediaSource, p
 	}
 	httpClient := BuildHTTPClient(src)
 	reqPath := fmt.Sprintf(
-		"/Users/%s/Items?ParentId=%s&Recursive=false&Fields=Overview,Genres,ProductionYear,PremiereDate,RunTimeTicks,CommunityRating,CriticRating,OfficialRating,DateCreated,DateLastMediaAdded,OriginalTitle,RecursiveItemCount,ChildCount,UserData&SortBy=IsFolder,SortName&SortOrder=Ascending&Limit=500",
+		"/Users/%s/Items?ParentId=%s&Recursive=false&Fields=Overview,Genres,ProductionYear,PremiereDate,RunTimeTicks,CommunityRating,CriticRating,OfficialRating,DateCreated,DateLastMediaAdded,OriginalTitle,RecursiveItemCount,ChildCount,UserData,ProviderIds&SortBy=IsFolder,SortName&SortOrder=Ascending&Limit=500",
 		url.PathEscape(src.UserID), url.QueryEscape(parentID),
 	)
 	var resp struct {
