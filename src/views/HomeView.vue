@@ -12,10 +12,12 @@ import {
   CheckmarkOutline,
   ChevronForwardOutline,
   CloseCircleOutline,
+  CloseOutline,
   CloudDownloadOutline,
   CopyOutline,
   FolderOpenOutline,
   FunnelOutline,
+  GlobeOutline,
   GridOutline,
   Heart,
   HeartOutline,
@@ -76,6 +78,7 @@ const props = defineProps<{
   remoteSearchKeys?: ReadonlySet<string>
   searchPending?: boolean
   searchFailedSources?: number
+  canSearchAll?: boolean
   mode: 'home' | 'library' | 'favorites'
   shelfSubTab?: ShelfSubTab
   shelfSourceId?: string
@@ -91,6 +94,8 @@ const emit = defineEmits<{
   'quick-play': [sourceId: string, itemId: string, episodeId: string]
   'add-source': []
   'clear-actor': []
+  'clear-search': []
+  'search-all': []
   'switch-tab': [tab: 'library' | 'favorites']
   refresh: []
   'history-deleted': []
@@ -2089,18 +2094,41 @@ const searchBusy = computed(() => showSearchHeader.value && (props.searchPending
         </div>
 
         <div v-else-if="showSearchHeader && filteredItems.length === 0" class="search-empty" role="status">
-          <span class="search-empty-icon" aria-hidden="true">
-            <NIcon :size="24">
-              <WarningOutline v-if="searchFailedSources" />
-              <SearchOutline v-else />
-            </NIcon>
-          </span>
-          <h4>{{ searchFailedSources ? '暂无可显示的结果' : '没有找到匹配的作品' }}</h4>
-          <p>
-            {{ searchFailedSources
-              ? `${searchFailedSources} 个来源搜索失败，请检查连接后再试。`
-              : '试试更短的片名，或用作品原名搜索。' }}
-          </p>
+          <div class="search-empty-card">
+            <span class="search-empty-icon" :class="{ 'is-warning': Boolean(searchFailedSources) }" aria-hidden="true">
+              <NIcon :size="24">
+                <WarningOutline v-if="searchFailedSources" />
+                <SearchOutline v-else />
+              </NIcon>
+            </span>
+            <h4>{{ searchFailedSources ? '暂无可显示的结果' : `没有找到「${keyword.trim()}」` }}</h4>
+            <p>
+              {{ searchFailedSources
+                ? `${searchFailedSources} 个来源搜索失败，请检查网络连接后再试。`
+                : canSearchAll
+                  ? '当前范围内未匹配到作品，可以尝试切换到全库搜索。'
+                  : '试试更短的片名、英文/日文原名，或检查拼写。' }}
+            </p>
+            <div class="search-empty-actions">
+              <button
+                v-if="canSearchAll"
+                type="button"
+                class="search-empty-btn primary"
+                @click="emit('search-all')"
+              >
+                <NIcon :size="14"><GlobeOutline /></NIcon>
+                <span>在全库中搜索</span>
+              </button>
+              <button
+                type="button"
+                class="search-empty-btn secondary"
+                @click="emit('clear-search')"
+              >
+                <NIcon :size="14"><CloseOutline /></NIcon>
+                <span>清除搜索</span>
+              </button>
+            </div>
+          </div>
         </div>
 
         <div v-else class="poster-grid poster-grid-ready" :class="posterGridDensityClass">
@@ -2524,8 +2552,9 @@ const searchBusy = computed(() => showSearchHeader.value && (props.searchPending
 }
 
 .search-status-warning {
-  background: var(--bg-surface);
-  color: var(--ink-secondary);
+  border-color: rgba(245, 158, 11, 0.28);
+  background: rgba(245, 158, 11, 0.12);
+  color: #f59e0b;
 }
 
 .search-spinner {
@@ -2559,22 +2588,38 @@ const searchBusy = computed(() => showSearchHeader.value && (props.searchPending
 }
 
 .search-empty {
+  display: flex;
+  justify-content: center;
+  padding: clamp(36px, 9vh, 88px) 16px;
+}
+
+.search-empty-card {
+  width: min(400px, 100%);
+  padding: 28px 24px 24px;
+  border-radius: 18px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
   display: grid;
   justify-items: center;
   gap: 10px;
-  padding: clamp(44px, 11vh, 108px) 16px;
   text-align: center;
 }
 
 .search-empty-icon {
   display: grid;
-  width: 46px;
-  height: 46px;
+  width: 48px;
+  height: 48px;
   place-items: center;
-  border: 1px solid var(--border-subtle);
+  border: 1px solid var(--accent-border);
   border-radius: 14px;
   background: var(--accent-soft);
   color: var(--accent);
+}
+
+.search-empty-icon.is-warning {
+  border-color: rgba(245, 158, 11, 0.3);
+  background: rgba(245, 158, 11, 0.13);
+  color: #f59e0b;
 }
 
 .search-empty h4,
@@ -2584,11 +2629,57 @@ const searchBusy = computed(() => showSearchHeader.value && (props.searchPending
 
 .search-empty h4 {
   font-size: 16px;
+  font-weight: 650;
+  color: var(--ink-primary);
+  word-break: break-word;
 }
 
 .search-empty p {
   color: var(--ink-secondary);
   font-size: 13px;
+  line-height: 1.55;
+}
+
+.search-empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.search-empty-btn {
+  height: 32px;
+  padding: 0 14px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  font-size: 12.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.search-empty-btn.primary {
+  border-color: var(--accent-border);
+  background: var(--accent);
+  color: #fff;
+}
+
+.search-empty-btn.primary:hover {
+  filter: brightness(1.06);
+}
+
+.search-empty-btn.secondary {
+  background: var(--bg-nav-hover);
+  color: var(--ink-secondary);
+}
+
+.search-empty-btn.secondary:hover {
+  border-color: var(--border-strong);
+  color: var(--ink-primary);
 }
 
 @media (prefers-reduced-motion: reduce) {

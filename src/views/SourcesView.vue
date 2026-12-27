@@ -133,20 +133,36 @@ function pinSourceTop(index: number) {
   void commitSourceOrder(next)
 }
 
-const switchingLineSourceId = ref('')
+const switchingLineKey = ref('')
 const autoPickingSourceId = ref('')
+const optimisticActiveLineMap = ref<Record<string, string>>({})
+
+watch(
+  () => props.sources,
+  () => {
+    optimisticActiveLineMap.value = {}
+  },
+)
+
+function effectiveActiveLineId(src: MediaSource): string {
+  return optimisticActiveLineMap.value[src.id] || src.activeLineId || ''
+}
 
 async function handleQuickSwitchLine(src: MediaSource, line: SourceLine) {
-  if (switchingLineSourceId.value || src.activeLineId === line.id) return
-  switchingLineSourceId.value = src.id
+  if (switchingLineKey.value || effectiveActiveLineId(src) === line.id) return
+  switchingLineKey.value = `${src.id}:${line.id}`
+  optimisticActiveLineMap.value = { ...optimisticActiveLineMap.value, [src.id]: line.id }
   try {
     await App.switchSourceLine(src.id, line.id)
     message.success(`「${src.name}」已切换至线路「${line.name}」`)
     emit('updated')
   } catch (err: any) {
+    const next = { ...optimisticActiveLineMap.value }
+    delete next[src.id]
+    optimisticActiveLineMap.value = next
     message.error(err?.message || '切换线路失败')
   } finally {
-    switchingLineSourceId.value = ''
+    switchingLineKey.value = ''
   }
 }
 
@@ -403,36 +419,36 @@ defineExpose({ openCreate })
           <div v-if="sortingMode" class="sort-bar">
             <div class="sort-bar-left">
               <NIcon :size="15" class="sort-drag-icon"><ReorderThreeOutline /></NIcon>
-              <span class="sort-index-pill">#{{ idx + 1 }}</span>
-              <span class="sort-bar-hint">拖动卡片或使用右侧按钮调整顺序</span>
+              <span class="sort-index-pill">{{ idx + 1 }}</span>
+              <span class="sort-bar-hint">拖动卡片调整展示顺序</span>
             </div>
-            <div class="sort-bar-actions">
+            <div class="sort-stepper">
               <button
                 type="button"
-                class="card-icon-btn"
+                class="sort-step-btn"
                 title="置顶"
                 :disabled="idx === 0 || savingOrder"
                 @click="pinSourceTop(idx)"
               >
-                <NIcon :size="14"><ArrowUpOutline /></NIcon>
+                <NIcon :size="13"><ArrowUpOutline /></NIcon>
               </button>
               <button
                 type="button"
-                class="card-icon-btn"
+                class="sort-step-btn"
                 title="前移一位"
                 :disabled="idx === 0 || savingOrder"
                 @click="moveSource(idx, -1)"
               >
-                <NIcon :size="14"><ArrowBackOutline /></NIcon>
+                <NIcon :size="13"><ArrowBackOutline /></NIcon>
               </button>
               <button
                 type="button"
-                class="card-icon-btn"
+                class="sort-step-btn"
                 title="后移一位"
                 :disabled="idx === orderedSources.length - 1 || savingOrder"
                 @click="moveSource(idx, 1)"
               >
-                <NIcon :size="14"><ArrowForwardOutline /></NIcon>
+                <NIcon :size="13"><ArrowForwardOutline /></NIcon>
               </button>
             </div>
           </div>
@@ -518,28 +534,36 @@ defineExpose({ openCreate })
               <span class="path-text">{{ src.url }}</span>
             </div>
             <!-- 多线路快捷切换与测速选最快 -->
-            <div v-if="src.lines && src.lines.length > 1" class="card-lines-row">
-              <button
-                v-for="line in src.lines"
-                :key="line.id"
-                type="button"
-                class="card-line-pill"
-                :class="{ active: src.activeLineId === line.id }"
-                :disabled="switchingLineSourceId === src.id || autoPickingSourceId === src.id"
-                :title="line.url"
-                @click="handleQuickSwitchLine(src, line)"
-              >
-                {{ line.name }}
-              </button>
+            <div v-if="src.lines && src.lines.length > 1" class="card-lines-bar">
+              <div class="card-lines-list">
+                <button
+                  v-for="line in src.lines"
+                  :key="line.id"
+                  type="button"
+                  class="card-line-pill"
+                  :class="{
+                    active: effectiveActiveLineId(src) === line.id,
+                    'is-switching': switchingLineKey === `${src.id}:${line.id}`,
+                  }"
+                  :disabled="Boolean(switchingLineKey) || autoPickingSourceId === src.id"
+                  :title="line.url"
+                  @click="handleQuickSwitchLine(src, line)"
+                >
+                  <span class="card-line-dot" />
+                  <span class="card-line-name">{{ line.name }}</span>
+                </button>
+              </div>
               <button
                 type="button"
                 class="card-line-auto-btn"
-                :disabled="autoPickingSourceId === src.id || switchingLineSourceId === src.id"
+                :disabled="autoPickingSourceId === src.id || Boolean(switchingLineKey)"
                 title="并发测速并自动切换到延迟最低的线路"
                 @click="handleAutoPickFastestLine(src)"
               >
-                <NIcon :size="12"><SpeedometerOutline /></NIcon>
-                <span>{{ autoPickingSourceId === src.id ? '测速中...' : '选最快' }}</span>
+                <NIcon :size="12" :class="{ 'spin-icon': autoPickingSourceId === src.id }">
+                  <SpeedometerOutline />
+                </NIcon>
+                <span>{{ autoPickingSourceId === src.id ? '测速中' : '选最快' }}</span>
               </button>
             </div>
           </div>
@@ -830,9 +854,10 @@ defineExpose({ openCreate })
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  margin-bottom: -4px;
-  padding-bottom: 8px;
-  border-bottom: 1px dashed var(--border-subtle);
+  padding: 6px 8px 6px 10px;
+  border-radius: 11px;
+  border: 1px solid var(--accent-border);
+  background: color-mix(in srgb, var(--accent) 8%, var(--bg-nav-hover));
 }
 
 .sort-bar-left {
@@ -843,34 +868,69 @@ defineExpose({ openCreate })
 }
 
 .sort-drag-icon {
-  color: var(--ink-muted);
+  color: var(--accent);
   flex-shrink: 0;
 }
 
 .sort-index-pill {
-  padding: 1px 7px;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
   border-radius: 999px;
-  background: var(--accent-soft);
-  color: var(--accent);
+  background: var(--accent);
+  color: #fff;
   font-size: 11px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   flex-shrink: 0;
 }
 
 .sort-bar-hint {
   font-size: 11.5px;
-  color: var(--ink-muted);
+  color: var(--ink-secondary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.sort-bar-actions {
+.sort-stepper {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  overflow: hidden;
   flex-shrink: 0;
+}
+
+.sort-step-btn {
+  width: 26px;
+  height: 24px;
+  border: none;
+  background: transparent;
+  color: var(--ink-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.sort-step-btn + .sort-step-btn {
+  border-left: 1px solid var(--border-subtle);
+}
+
+.sort-step-btn:hover:not(:disabled) {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.sort-step-btn:disabled {
+  opacity: 0.32;
+  cursor: not-allowed;
 }
 
 .card-icon-btn:disabled {
@@ -878,63 +938,112 @@ defineExpose({ openCreate })
   cursor: not-allowed;
 }
 
-.card-lines-row {
+.card-lines-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 2px;
+  padding: 6px 8px;
+  border-radius: 11px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-nav-hover);
+}
+
+.card-lines-list {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 5px;
-  margin-top: 6px;
+  min-width: 0;
+  flex: 1;
 }
 
 .card-line-pill {
-  height: 22px;
+  height: 24px;
+  max-width: 140px;
   padding: 0 9px;
-  border-radius: 999px;
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-nav-hover);
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
   color: var(--ink-secondary);
-  font-size: 11px;
+  font-size: 11.5px;
   font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   cursor: pointer;
   transition: all 0.14s ease;
 }
 
+.card-line-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.4;
+  flex-shrink: 0;
+}
+
+.card-line-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .card-line-pill:hover:not(:disabled) {
-  border-color: var(--accent);
+  background: color-mix(in srgb, var(--ink-primary) 6%, transparent);
   color: var(--ink-primary);
 }
 
 .card-line-pill.active {
-  border-color: var(--accent);
+  border-color: var(--accent-border);
   background: var(--accent-soft);
   color: var(--accent);
   font-weight: 600;
 }
 
+.card-line-pill.active .card-line-dot {
+  background: #10b981;
+  opacity: 1;
+}
+
+.card-line-pill.is-switching .card-line-dot {
+  animation: line-pulse 0.8s ease-in-out infinite;
+}
+
 .card-line-auto-btn {
-  height: 22px;
-  padding: 0 8px;
+  height: 24px;
+  padding: 0 9px;
   border-radius: 999px;
-  border: 1px dashed var(--border-strong);
-  background: transparent;
-  color: var(--ink-muted);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--ink-secondary);
   font-size: 11px;
+  font-weight: 600;
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  flex-shrink: 0;
   cursor: pointer;
   transition: all 0.14s ease;
 }
 
 .card-line-auto-btn:hover:not(:disabled) {
-  border-color: var(--accent);
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
   color: var(--accent);
 }
 
 .card-line-pill:disabled,
 .card-line-auto-btn:disabled {
-  opacity: 0.5;
+  opacity: 0.52;
   cursor: not-allowed;
+}
+
+@keyframes line-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.35; transform: scale(0.75); }
 }
 
 .source-card:hover {

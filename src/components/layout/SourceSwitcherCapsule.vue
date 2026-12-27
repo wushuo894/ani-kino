@@ -228,13 +228,16 @@ function handleAddSource() {
             :key="line.id"
             type="button"
             class="pop-line-chip"
-            :class="{ active: effectiveActiveLineId(src) === line.id }"
+            :class="{
+              active: effectiveActiveLineId(src) === line.id,
+              'is-switching': switchingLineKey === `${src.id}:${line.id}`,
+            }"
             :disabled="Boolean(switchingLineKey)"
             :title="line.url"
             @click.stop="handleSwitchLine(src, line)"
           >
             <span class="pop-line-dot" />
-            <span>{{ line.name }}</span>
+            <span class="pop-line-label">{{ line.name }}</span>
           </button>
         </div>
       </div>
@@ -525,22 +528,23 @@ function handleAddSource() {
 }
 
 .pop-line-bar {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 5px;
-  margin: 0 10px 8px;
+  margin: 0 8px 8px;
   padding-top: 7px;
   border-top: 1px solid rgba(148, 163, 184, 0.14);
 }
 
 .pop-line-chip {
-  height: 22px;
-  padding: 0 9px;
+  height: 24px;
+  min-width: 0;
+  padding: 0 8px;
   border-radius: 7px;
-  border: 1px solid rgba(148, 163, 184, 0.2);
-  background: rgba(148, 163, 184, 0.08);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  background: rgba(148, 163, 184, 0.07);
   color: inherit;
-  opacity: 0.78;
+  opacity: 0.8;
   font-size: 11px;
   font-weight: 500;
   display: inline-flex;
@@ -548,6 +552,13 @@ function handleAddSource() {
   gap: 5px;
   cursor: pointer;
   transition: all 0.14s ease;
+}
+
+.pop-line-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .pop-line-dot {
@@ -561,13 +572,14 @@ function handleAddSource() {
 
 .pop-line-chip:hover:not(:disabled) {
   opacity: 1;
-  border-color: color-mix(in srgb, var(--accent, #6366f1) 55%, transparent);
+  border-color: color-mix(in srgb, var(--accent, #6366f1) 50%, transparent);
+  background: color-mix(in srgb, var(--accent, #6366f1) 12%, transparent);
 }
 
 .pop-line-chip.active {
   opacity: 1;
-  border-color: color-mix(in srgb, var(--accent, #6366f1) 65%, transparent);
-  background: color-mix(in srgb, var(--accent, #6366f1) 22%, transparent);
+  border-color: color-mix(in srgb, var(--accent, #6366f1) 60%, transparent);
+  background: color-mix(in srgb, var(--accent, #6366f1) 20%, transparent);
   color: var(--accent, #818cf8);
   font-weight: 600;
 }
@@ -575,6 +587,15 @@ function handleAddSource() {
 .pop-line-chip.active .pop-line-dot {
   background: #34d399;
   opacity: 1;
+}
+
+.pop-line-chip.is-switching .pop-line-dot {
+  animation: pop-line-pulse 0.8s ease-in-out infinite;
+}
+
+@keyframes pop-line-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.3; transform: scale(0.72); }
 }
 
 .pop-action-item {

@@ -1,8 +1,14 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { refAutoReset } from '@vueuse/core'
-import { NButton, NIcon, NModal, NSwitch, useMessage } from 'naive-ui'
-import { CheckmarkOutline, CopyOutline, DocumentTextOutline, LinkOutline } from '@vicons/ionicons5'
+import { NIcon, NModal, NSwitch, useMessage } from 'naive-ui'
+import {
+  CheckmarkOutline,
+  CloseOutline,
+  CopyOutline,
+  DocumentTextOutline,
+  LinkOutline,
+} from '@vicons/ionicons5'
 import { App, type MediaItem } from '../../mygo'
 import { useCopy } from '../../composables/useCopy'
 import {
@@ -141,13 +147,21 @@ const socialChannels: { id: SocialSharePlatform; label: string; color: string }[
 <template>
   <NModal
     :show="show"
-    preset="card"
-    title="分享作品"
-    style="width: 480px; max-width: 92vw; border-radius: 16px"
     :z-index="2600"
+    :mask-closable="true"
     @update:show="(v) => emit('update:show', v)"
   >
-    <div class="share-modal-body">
+    <div class="share-sheet" role="dialog" aria-modal="true" aria-labelledby="share-sheet-title">
+      <header class="share-head">
+        <div class="share-head-text">
+          <h3 id="share-sheet-title">分享作品</h3>
+          <p>生成 AniKino 直达链接，好友点击即可打开</p>
+        </div>
+        <button type="button" class="share-close-btn" aria-label="关闭" @click="emit('update:show', false)">
+          <NIcon :size="16"><CloseOutline /></NIcon>
+        </button>
+      </header>
+
       <!-- 作品摘要卡 -->
       <div class="share-hero">
         <img v-if="displayPoster" class="share-poster" :src="displayPoster" :alt="displayTitle" />
@@ -156,13 +170,13 @@ const socialChannels: { id: SocialSharePlatform; label: string; color: string }[
         </div>
         <div class="share-meta">
           <div class="share-title-row">
-            <span class="share-title">{{ displayTitle }}</span>
+            <span class="share-title" :title="displayTitle">{{ displayTitle }}</span>
             <span class="share-mode-badge" :class="modeBadge.cls">{{ modeBadge.label }}</span>
           </div>
           <div class="share-sub">
             <template v-if="hasEpisode && includeEpisode">
               <span>{{ episodeTag }}</span>
-              <span v-if="episodeTitle">· {{ episodeTitle }}</span>
+              <span v-if="episodeTitle" class="share-ep-title">· {{ episodeTitle }}</span>
             </template>
             <template v-else>
               <span>整部作品直达链接</span>
@@ -172,16 +186,16 @@ const socialChannels: { id: SocialSharePlatform; label: string; color: string }[
         </div>
       </div>
 
-      <!-- 分享粒度选项（单集 / 时间点） -->
-      <div v-if="hasEpisode || hasPos" class="share-toggles">
-        <div v-if="hasEpisode" class="share-toggle-row" @click="includeEpisode = !includeEpisode">
+      <!-- 分享粒度选项：合并为单一圆角分组列表，去多层套娃 -->
+      <div v-if="hasEpisode || hasPos" class="share-group">
+        <div v-if="hasEpisode" class="share-group-row" @click="includeEpisode = !includeEpisode">
           <div class="share-toggle-text">
             <span class="share-toggle-label">附带季与集号定位</span>
             <span class="share-toggle-desc">对方点击后直接定位到 {{ episodeTag }}</span>
           </div>
           <NSwitch v-model:value="includeEpisode" size="small" @click.stop />
         </div>
-        <div v-if="hasPos" class="share-toggle-row" @click="includePos = !includePos">
+        <div v-if="hasPos" class="share-group-row" @click="includePos = !includePos">
           <div class="share-toggle-text">
             <span class="share-toggle-label">附带当前时间点</span>
             <span class="share-toggle-desc">对方点击后直接从 {{ posLabel }} 起播</span>
@@ -191,77 +205,85 @@ const socialChannels: { id: SocialSharePlatform; label: string; color: string }[
       </div>
 
       <!-- 链接预览与快捷复制 -->
-      <div class="share-link-section">
-        <div class="share-section-label">AniKino 直达链接</div>
-        <div class="share-link-box" :title="shareResult.url">
-          <span class="share-link-code">{{ shareResult.url }}</span>
+      <div class="share-section">
+        <div class="share-section-head">
+          <span class="share-section-label">直达链接</span>
+          <button
+            type="button"
+            class="share-text-copy-link"
+            :class="{ 'is-done': copiedKind === 'text' }"
+            @click="handleCopyText"
+          >
+            <NIcon :size="13">
+              <CheckmarkOutline v-if="copiedKind === 'text'" />
+              <DocumentTextOutline v-else />
+            </NIcon>
+            <span>{{ copiedKind === 'text' ? '已复制推荐文案' : '复制推荐文案' }}</span>
+          </button>
         </div>
-        <div class="share-copy-actions">
-          <NButton type="primary" size="small" class="share-copy-btn" @click="handleCopyUrl">
-            <template #icon>
-              <NIcon :size="15">
-                <CheckmarkOutline v-if="copiedKind === 'url'" />
-                <CopyOutline v-else />
-              </NIcon>
-            </template>
-            {{ copiedKind === 'url' ? '已复制链接' : '复制链接' }}
-          </NButton>
-          <NButton size="small" secondary class="share-copy-btn" @click="handleCopyText">
-            <template #icon>
-              <NIcon :size="15">
-                <CheckmarkOutline v-if="copiedKind === 'text'" />
-                <DocumentTextOutline v-else />
-              </NIcon>
-            </template>
-            {{ copiedKind === 'text' ? '已复制文案' : '复制推荐文案' }}
-          </NButton>
+
+        <div class="share-link-bar">
+          <span class="share-link-code" :title="shareResult.url">{{ shareResult.url }}</span>
+          <button
+            type="button"
+            class="share-copy-pill"
+            :class="{ 'is-done': copiedKind === 'url' }"
+            @click="handleCopyUrl"
+          >
+            <NIcon :size="14">
+              <CheckmarkOutline v-if="copiedKind === 'url'" />
+              <CopyOutline v-else />
+            </NIcon>
+            <span>{{ copiedKind === 'url' ? '已复制' : '复制链接' }}</span>
+          </button>
         </div>
       </div>
 
       <!-- 社交媒体一键分享 -->
-      <div class="share-social-section">
-        <div class="share-section-label">分享到社交平台</div>
+      <div class="share-section">
+        <span class="share-section-label">分享到</span>
         <div class="share-social-grid">
           <button
             v-for="ch in socialChannels"
             :key="ch.id"
             type="button"
             class="social-btn"
+            :style="{ '--brand': ch.color }"
             @click="handleShareTo(ch.id)"
           >
-            <span class="social-icon" :style="{ '--brand': ch.color }">
+            <span class="social-icon">
               <!-- Telegram -->
-              <svg v-if="ch.id === 'telegram'" viewBox="0 0 24 24" width="18" height="18" fill="currentColor">
+              <svg v-if="ch.id === 'telegram'" viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
                 <path
                   d="M20.665 3.717l-17.73 6.837c-1.21.486-1.203 1.161-.222 1.462l4.552 1.42 10.532-6.645c.498-.303.953-.14.579.192l-8.533 7.701h-.002l.002.001-.314 4.692c.46 0 .663-.211.921-.46l2.211-2.15 4.599 3.397c.848.467 1.457.227 1.668-.785l3.019-14.228c.309-1.239-.473-1.8-1.282-1.434z"
                 />
               </svg>
               <!-- X / Twitter -->
-              <svg v-else-if="ch.id === 'x'" viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
+              <svg v-else-if="ch.id === 'x'" viewBox="0 0 24 24" width="14" height="14" fill="currentColor">
                 <path
                   d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z"
                 />
               </svg>
               <!-- 微博 -->
-              <svg v-else-if="ch.id === 'weibo'" viewBox="0 0 24 24" width="18" height="18" fill="currentColor">
+              <svg v-else-if="ch.id === 'weibo'" viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
                 <path
                   d="M9.8 18.8c-4.3 0-7.8-2.2-7.8-5 0-1.6 1.2-3.5 3.1-5.3 2.3-2.2 4.8-3.2 5.6-2.3.4.4.4 1.2.1 2.1-.1.3.2.4.4.3 1.7-.7 3.3-.6 3.9.2.4.5.3 1.3-.1 2.1-.1.2 0 .4.2.4 1.9.5 3.2 1.6 3.2 3 0 2.5-3.9 4.5-8.6 4.5zm-.4-6.9c-2.3.2-4.1 1.5-4 3 .1 1.5 2 2.5 4.3 2.3 2.3-.2 4.1-1.5 4-3-.1-1.5-2-2.5-4.3-2.3zm-.7 3.8c-.7.1-1.3-.2-1.4-.7-.1-.5.4-1 1.1-1.1.7-.1 1.3.2 1.4.7.1.5-.4 1-1.1 1.1zm7.9-9.9c2.2.5 3.8 2.4 3.7 4.7 0 .5-.4.8-.9.8s-.8-.4-.8-.9c.1-1.4-.9-2.7-2.3-3-.5-.1-.8-.6-.7-1 .1-.5.6-.7 1-.6zm1-2.6c3.7.8 6.4 4.1 6.2 7.9 0 .5-.4.8-.9.8s-.8-.4-.8-.9c.2-3-1.9-5.6-4.9-6.2-.5-.1-.8-.5-.7-1 .1-.5.6-.7 1.1-.6z"
                 />
               </svg>
               <!-- QQ -->
-              <svg v-else-if="ch.id === 'qq'" viewBox="0 0 24 24" width="17" height="17" fill="currentColor">
+              <svg v-else-if="ch.id === 'qq'" viewBox="0 0 24 24" width="15" height="15" fill="currentColor">
                 <path
                   d="M12 2c-3.9 0-6.2 2.9-6.2 6.8 0 .6.1 1.2.2 1.8-.9 1.1-1.7 2.8-1.9 4.3-.1.9.3 1.2.9.8.6-.4 1.2-1.1 1.6-1.8.4 1.3 1.2 2.4 2.2 3.1-.8.4-1.7.9-1.7 1.7 0 .9 1.3 1.3 3.2 1.3 1.1 0 1.7-.3 1.7-.3s.6.3 1.7.3c1.9 0 3.2-.4 3.2-1.3 0-.8-.9-1.3-1.7-1.7 1-.7 1.8-1.8 2.2-3.1.4.7 1 1.4 1.6 1.8.6.4 1 .1.9-.8-.2-1.5-1-3.2-1.9-4.3.1-.6.2-1.2.2-1.8C18.2 4.9 15.9 2 12 2z"
                 />
               </svg>
               <!-- Reddit -->
-              <svg v-else-if="ch.id === 'reddit'" viewBox="0 0 24 24" width="18" height="18" fill="currentColor">
+              <svg v-else-if="ch.id === 'reddit'" viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
                 <path
                   d="M12 22c5.523 0 10-4.477 10-10S17.523 2 12 2 2 6.477 2 12s4.477 10 10 10zm5.7-10.6c.4.3.7.8.7 1.3 0 1-.8 1.8-1.7 1.8-.2 0-.5-.1-.7-.2-.8 1.5-2.6 2.5-4.7 2.5s-3.9-1-4.7-2.5c-.2.1-.5.2-.7.2-1 0-1.7-.8-1.7-1.8 0-.5.3-1 .7-1.3-.1-.3-.1-.6-.1-.9 0-2.1 2.2-3.8 5-4l1-3.1c.1-.3.4-.5.7-.4l2.3.5c.3-.5.8-.8 1.4-.8.9 0 1.6.7 1.6 1.6s-.7 1.6-1.6 1.6c-.8 0-1.5-.6-1.6-1.4l-1.9-.4-.8 2.5c2.7.2 4.9 1.9 4.9 4 0 .3 0 .6-.1.9zM9.8 11.8c-.6 0-1.1.5-1.1 1.1s.5 1.1 1.1 1.1 1.1-.5 1.1-1.1-.5-1.1-1.1-1.1zm4.4 0c-.6 0-1.1.5-1.1 1.1s.5 1.1 1.1 1.1 1.1-.5 1.1-1.1-.5-1.1-1.1-1.1zm-4.5 3.6c.7.6 1.5.9 2.3.9s1.6-.3 2.3-.9c.2-.2.5-.2.7 0 .2.2.2.5 0 .7-.9.8-1.9 1.1-3 1.1s-2.1-.4-3-1.1c-.2-.2-.2-.5 0-.7.2-.2.5-.2.7 0z"
                 />
               </svg>
               <!-- 邮件 -->
-              <svg v-else viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <svg v-else viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <rect x="3" y="5" width="18" height="14" rx="2" />
                 <path d="M3 7l9 6 9-6" />
               </svg>
@@ -275,10 +297,60 @@ const socialChannels: { id: SocialSharePlatform; label: string; color: string }[
 </template>
 
 <style scoped>
-.share-modal-body {
+.share-sheet {
+  width: min(464px, calc(100vw - 32px));
+  padding: 20px;
+  border-radius: 18px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface-strong, var(--bg-surface));
+  backdrop-filter: blur(26px) saturate(150%);
+  -webkit-backdrop-filter: blur(26px) saturate(150%);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.34);
+  color: var(--ink-primary);
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 16px;
+}
+
+.share-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.share-head-text h3 {
+  margin: 0;
+  font-size: 16.5px;
+  font-weight: 700;
+  line-height: 1.25;
+  color: var(--ink-primary);
+}
+
+.share-head-text p {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.share-close-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 999px;
+  border: none;
+  background: var(--bg-nav-hover);
+  color: var(--ink-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.share-close-btn:hover {
+  background: color-mix(in srgb, var(--ink-primary) 12%, transparent);
+  color: var(--ink-primary);
 }
 
 .share-hero {
@@ -286,18 +358,20 @@ const socialChannels: { id: SocialSharePlatform; label: string; color: string }[
   align-items: center;
   gap: 12px;
   padding: 10px 12px;
-  border-radius: 12px;
-  background: var(--bg-nav-hover);
+  border-radius: 13px;
+  background:
+    radial-gradient(200px 90px at 0% 0%, color-mix(in srgb, var(--accent) 10%, transparent), transparent 72%),
+    var(--bg-nav-hover);
   border: 1px solid var(--border-subtle);
 }
 
 .share-poster {
-  width: 44px;
-  height: 62px;
+  width: 42px;
+  height: 58px;
   border-radius: 8px;
   object-fit: cover;
   flex-shrink: 0;
-  background: rgba(148, 163, 184, 0.14);
+  background: color-mix(in srgb, var(--ink-primary) 8%, transparent);
 }
 
 .share-poster-fallback {
@@ -324,7 +398,7 @@ const socialChannels: { id: SocialSharePlatform; label: string; color: string }[
 
 .share-title {
   font-size: 14px;
-  font-weight: 600;
+  font-weight: 650;
   color: var(--ink-primary);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -351,50 +425,59 @@ const socialChannels: { id: SocialSharePlatform; label: string; color: string }[
 
 .badge-local {
   color: var(--ink-muted);
-  background: rgba(148, 163, 184, 0.16);
+  background: color-mix(in srgb, var(--ink-primary) 8%, transparent);
 }
 
 .share-sub {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 5px;
   font-size: 12px;
-  color: var(--ink-muted);
+  color: var(--ink-secondary);
+}
+
+.share-ep-title {
+  max-width: 210px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .share-pos-pill {
   font-variant-numeric: tabular-nums;
   font-size: 11px;
   font-weight: 600;
-  padding: 1px 6px;
-  border-radius: 6px;
-  color: #818cf8;
-  background: rgba(129, 140, 248, 0.16);
+  padding: 1px 7px;
+  border-radius: 999px;
+  color: var(--accent);
+  background: var(--accent-soft);
 }
 
-.share-toggles {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+.share-group {
+  border-radius: 13px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-nav-hover);
+  overflow: hidden;
 }
 
-.share-toggle-row {
+.share-group-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 9px 12px;
-  border-radius: 10px;
-  background: var(--bg-nav-hover);
-  border: 1px solid var(--border-subtle);
+  padding: 10px 13px;
   cursor: pointer;
   user-select: none;
-  transition: border-color 0.16s ease;
+  transition: background-color 0.14s ease;
 }
 
-.share-toggle-row:hover {
-  border-color: var(--border-strong);
+.share-group-row + .share-group-row {
+  border-top: 1px solid var(--border-subtle);
+}
+
+.share-group-row:hover {
+  background: color-mix(in srgb, var(--ink-primary) 4%, transparent);
 }
 
 .share-toggle-text {
@@ -415,11 +498,17 @@ const socialChannels: { id: SocialSharePlatform; label: string; color: string }[
   color: var(--ink-muted);
 }
 
-.share-link-section,
-.share-social-section {
+.share-section {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.share-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
 }
 
 .share-section-label {
@@ -428,16 +517,42 @@ const socialChannels: { id: SocialSharePlatform; label: string; color: string }[
   color: var(--ink-muted);
 }
 
-.share-link-box {
-  padding: 9px 11px;
-  border-radius: 10px;
-  background: var(--bg-nav-hover);
+.share-text-copy-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.share-text-copy-link:hover {
+  background: var(--accent-soft);
+}
+
+.share-text-copy-link.is-done {
+  color: #10b981;
+}
+
+.share-link-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 5px 5px 12px;
+  border-radius: 12px;
   border: 1px solid var(--border-subtle);
-  overflow: hidden;
+  background: var(--bg-nav-hover);
 }
 
 .share-link-code {
-  display: block;
+  flex: 1;
+  min-width: 0;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: 12px;
   color: var(--ink-primary);
@@ -447,15 +562,29 @@ const socialChannels: { id: SocialSharePlatform; label: string; color: string }[
   user-select: all;
 }
 
-.share-copy-actions {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px;
+.share-copy-pill {
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 9px;
+  border: none;
+  background: var(--accent);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: filter 0.14s ease, background-color 0.14s ease;
 }
 
-.share-copy-btn {
-  width: 100%;
-  border-radius: 9px;
+.share-copy-pill:hover {
+  filter: brightness(1.06);
+}
+
+.share-copy-pill.is-done {
+  background: #10b981;
 }
 
 .share-social-grid {
@@ -467,21 +596,21 @@ const socialChannels: { id: SocialSharePlatform; label: string; color: string }[
 .social-btn {
   display: flex;
   align-items: center;
-  justify-content: center;
-  gap: 7px;
-  padding: 9px 10px;
-  border-radius: 10px;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 11px;
   border: 1px solid var(--border-subtle);
   background: var(--bg-nav-hover);
   color: var(--ink-primary);
   font-size: 12.5px;
   font-weight: 500;
   cursor: pointer;
-  transition: border-color 0.16s ease, background 0.16s ease, transform 0.14s ease;
+  transition: border-color 0.15s ease, background-color 0.15s ease, transform 0.14s ease;
 }
 
 .social-btn:hover {
-  border-color: var(--border-strong);
+  border-color: color-mix(in srgb, var(--brand) 42%, var(--border-strong));
+  background: color-mix(in srgb, var(--brand) 10%, var(--bg-nav-hover));
   transform: translateY(-1px);
 }
 
@@ -490,14 +619,20 @@ const socialChannels: { id: SocialSharePlatform; label: string; color: string }[
 }
 
 .social-icon {
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   color: var(--brand);
+  background: color-mix(in srgb, var(--brand) 14%, transparent);
   flex-shrink: 0;
 }
 
 .social-label {
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 </style>

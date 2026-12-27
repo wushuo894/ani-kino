@@ -10,6 +10,7 @@ import {
   CameraOutline,
   ChatbubbleEllipses,
   ChatbubbleEllipsesOutline,
+  CheckmarkOutline,
   ChevronDownOutline,
   ContractOutline,
   ExpandOutline,
@@ -229,6 +230,32 @@ async function handleSwitchPlayerLine(line: SourceLine) {
   }
 }
 
+function shortLineHost(raw?: string): string {
+  const s = (raw || '').trim()
+  if (!s) return ''
+  return s.replace(/^https?:\/\//i, '').replace(/\/+$/, '')
+}
+
+async function handleAutoPickPlayerFastestLine() {
+  if (lineSwitching.value || lineProbing.value || availableSourceLines.value.length <= 1) return
+  if (Object.keys(lineProbeMap.value).length === 0) {
+    await handleProbePlayerLines()
+  }
+  const best = availableSourceLines.value
+    .filter((line) => lineProbeMap.value[line.id]?.ok)
+    .sort((a, b) => (lineProbeMap.value[a.id]?.latencyMs ?? 999999) - (lineProbeMap.value[b.id]?.latencyMs ?? 999999))[0]
+  if (!best) {
+    message.warning('暂无可用线路')
+    return
+  }
+  if (best.id === activeSourceLineId.value) {
+    showLinePanel.value = false
+    showToast(`当前线路「${best.name}」已是最快（${lineProbeMap.value[best.id].latencyMs}ms）`, 1800)
+    return
+  }
+  await handleSwitchPlayerLine(best)
+}
+
 watch(
   () => props.sourceId,
   () => {
@@ -236,6 +263,17 @@ watch(
     void refreshCurrentSourceLines()
   },
   { immediate: true },
+)
+
+watch(
+  () => props.failure,
+  async (next) => {
+    if (!next) return
+    await refreshCurrentSourceLines()
+    if (props.failure && recoveryBackupLines.value.length > 0) {
+      void handleProbePlayerLines()
+    }
+  },
 )
 
 watch(showLinePanel, async (open) => {
@@ -1724,8 +1762,11 @@ onBeforeUnmount(() => {
       v-if="failure"
       :failure="failure"
       :backup-lines="recoveryBackupLines"
+      :probe-map="lineProbeMap"
+      :probing="lineProbing"
       :retrying="launching"
       @retry="(local, lineId) => emit('retry', local, lineId)"
+      @probe="handleProbePlayerLines"
       @close="handleClose"
     />
 
@@ -1824,30 +1865,52 @@ onBeforeUnmount(() => {
               <span class="btn-label">{{ activeSourceLineName }}</span>
             </button>
           </template>
-          <div class="quality-popover player-list-popover">
-            <div class="qp-row" style="padding-bottom: 6px; border-bottom: 1px solid rgba(255, 255, 255, 0.08)">
-              <span class="qp-head" style="border: none; padding: 0">切换线路</span>
-              <button
-                type="button"
-                class="qp-mini-btn"
-                :disabled="lineProbing"
-                @click="handleProbePlayerLines"
-              >
-                {{ lineProbing ? '测速中...' : '测速' }}
-              </button>
+          <div class="player-line-popover">
+            <div class="plp-head">
+              <div class="plp-title-wrap">
+                <span class="plp-title">切换线路</span>
+                <span class="plp-count">{{ availableSourceLines.length }} 条</span>
+              </div>
+              <div class="plp-head-actions">
+                <button
+                  type="button"
+                  class="plp-pill-btn"
+                  :disabled="lineProbing || lineSwitching"
+                  @click="handleProbePlayerLines"
+                >
+                  <NIcon :size="12"><SpeedometerOutline /></NIcon>
+                  <span>{{ lineProbing ? '测速中' : '测速' }}</span>
+                </button>
+                <button
+                  type="button"
+                  class="plp-pill-btn accent"
+                  :disabled="lineProbing || lineSwitching"
+                  title="自动切换到延迟最低的可用线路"
+                  @click="handleAutoPickPlayerFastestLine"
+                >
+                  <span>选最快</span>
+                </button>
+              </div>
             </div>
-            <div class="player-list-items">
+            <div class="plp-sheet">
               <button
                 v-for="line in availableSourceLines"
                 :key="line.id"
                 type="button"
-                class="player-list-item"
+                class="plp-row"
                 :class="{ active: line.id === activeSourceLineId }"
                 :disabled="lineSwitching"
                 :title="line.url"
                 @click="handleSwitchPlayerLine(line)"
               >
-                <span class="player-list-label">{{ line.name }}</span>
+                <span class="plp-row-main">
+                  <span class="plp-row-top">
+                    <span class="plp-row-name">{{ line.name }}</span>
+                    <span v-if="line.id === activeSourceLineId" class="plp-badge is-active">使用中</span>
+                    <span v-if="line.proxyUrl === 'direct'" class="plp-badge is-direct">直连</span>
+                  </span>
+                  <span v-if="line.url" class="plp-row-url">{{ shortLineHost(line.url) }}</span>
+                </span>
                 <span
                   v-if="lineProbeMap[line.id]"
                   class="player-line-ping"
@@ -1863,7 +1926,9 @@ onBeforeUnmount(() => {
                 >
                   {{ lineProbeMap[line.id].ok ? `${lineProbeMap[line.id].latencyMs}ms` : '不可达' }}
                 </span>
-                <span v-if="line.id === activeSourceLineId" class="player-list-check">✓</span>
+                <NIcon v-if="line.id === activeSourceLineId" :size="14" class="plp-check">
+                  <CheckmarkOutline />
+                </NIcon>
               </button>
             </div>
           </div>
@@ -3402,8 +3467,215 @@ onBeforeUnmount(() => {
   font-weight: 700;
 }
 
-.player-line-ping {
+.player-line-popover {
+  position: relative;
+  isolation: isolate;
+  width: 288px;
+  padding: 12px;
+  border-radius: 16px;
+  box-shadow: 0 20px 48px rgba(0, 0, 0, 0.5);
+  color: #f1f5f9;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* 独立伪层 + clip-path 精确裁圆角，根治 macOS WKWebView 四角直角模糊溢出 */
+.player-line-popover::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: 16px;
+  clip-path: inset(0 round 16px);
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  background: rgba(15, 20, 30, 0.9);
+  backdrop-filter: blur(26px) saturate(160%);
+  -webkit-backdrop-filter: blur(26px) saturate(160%);
+  pointer-events: none;
+}
+
+.plp-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 2px;
+}
+
+.plp-title-wrap {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.plp-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #f8fafc;
+}
+
+.plp-count {
   font-size: 11px;
+  color: rgba(148, 163, 184, 0.85);
+  font-variant-numeric: tabular-nums;
+}
+
+.plp-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.plp-pill-btn {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.06);
+  color: rgba(226, 232, 240, 0.9);
+  font-size: 11px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.plp-pill-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.12);
+  color: #ffffff;
+}
+
+.plp-pill-btn.accent {
+  border-color: color-mix(in srgb, var(--accent, #818cf8) 45%, transparent);
+  background: color-mix(in srgb, var(--accent, #818cf8) 18%, transparent);
+  color: #c7d2fe;
+}
+
+.plp-pill-btn.accent:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent, #818cf8) 30%, transparent);
+  color: #ffffff;
+}
+
+.plp-pill-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.plp-sheet {
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  background: rgba(255, 255, 255, 0.035);
+  overflow: hidden;
+  max-height: 260px;
+  overflow-y: auto;
+}
+
+.plp-row {
+  position: relative;
+  width: 100%;
+  padding: 9px 11px 9px 13px;
+  border: none;
+  background: transparent;
+  color: #e2e8f0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.14s ease;
+}
+
+.plp-row + .plp-row {
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.plp-row:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.07);
+}
+
+.plp-row.active {
+  background: linear-gradient(90deg, color-mix(in srgb, var(--accent, #818cf8) 20%, transparent), transparent 85%);
+}
+
+.plp-row.active::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 7px;
+  bottom: 7px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--accent, #818cf8);
+}
+
+.plp-row:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.plp-row-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.plp-row-top {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.plp-row-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #f8fafc;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.plp-badge {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.plp-badge.is-active {
+  color: #c7d2fe;
+  background: color-mix(in srgb, var(--accent, #818cf8) 26%, transparent);
+}
+
+.plp-badge.is-direct {
+  color: #34d399;
+  background: rgba(16, 185, 129, 0.16);
+}
+
+.plp-row-url {
+  font-size: 11px;
+  color: rgba(148, 163, 184, 0.8);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.plp-check {
+  flex-shrink: 0;
+  color: var(--accent, #a5b4fc);
+}
+
+.player-line-ping {
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   flex-shrink: 0;
@@ -3411,15 +3683,18 @@ onBeforeUnmount(() => {
 
 .player-line-ping.is-fast {
   color: #34d399;
+  background: rgba(16, 185, 129, 0.16);
 }
 
 .player-line-ping.is-mid {
   color: #facc15;
+  background: rgba(250, 204, 21, 0.14);
 }
 
 .player-line-ping.is-slow,
 .player-line-ping.is-err {
   color: #f87171;
+  background: rgba(248, 113, 113, 0.14);
 }
 
 .qp-head {
