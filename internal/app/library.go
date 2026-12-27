@@ -468,7 +468,12 @@ func (a *App) ListShelfItems(sourceID, shelfID string) ([]model.MediaItem, error
 			return []model.MediaItem{}, nil
 		}
 		if sp, ok := a.registry.AsShelf(src.Type); ok {
-			items, _, err := requestWithSourceLine(a, *src, 20*time.Second, func(ctx context.Context, candidate model.MediaSource) ([]model.MediaItem, error) {
+			// Emby 和 Jellyfin 的二级媒体库可能需要多次分页请求。
+			timeout := 20 * time.Second
+			if src.Type == model.SourceEmby || src.Type == model.SourceJellyfin {
+				timeout = time.Minute
+			}
+			items, _, err := requestWithSourceLine(a, *src, timeout, func(ctx context.Context, candidate model.MediaSource) ([]model.MediaItem, error) {
 				return sp.ListShelfItems(ctx, candidate, shelfID)
 			})
 			return items, err

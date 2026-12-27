@@ -67,6 +67,7 @@ import type { UIPreferences } from '../App.vue'
 import { useCopy } from '../composables/useCopy'
 import { useCrossSourceGrouping } from '../composables/useCrossSourceGrouping'
 import { confirmAction } from '../composables/useConfirmDialog'
+import { usePosterGridWindow } from '../composables/usePosterGridWindow'
 import { getTitleInitial, getTitleSortKey, matchMediaItem } from '../utils/search'
 import { alternateWorkMatch, catalogWorkIdentity, groupContinueWatching, groupCrossSourceWorks, sourceWorkDescription } from '../utils/alternateMediaSources'
 import { formatClock, formatShelfTitle } from '../utils/format'
@@ -114,14 +115,23 @@ const emit = defineEmits<{
 const message = useMessage()
 const { copyText } = useCopy()
 const pageScrollRef = ref<HTMLElement | null>(null)
+const showBackToTop = ref(false)
 let savedScrollTop = 0
 
 function handlePageScroll() {
   if (props.visible === false) return
   if (pageScrollRef.value) {
     savedScrollTop = pageScrollRef.value.scrollTop
+    showBackToTop.value = savedScrollTop > 400
+    schedulePosterGridMeasure()
     scheduleAlphaScrollSync()
   }
+}
+
+// 返回媒体库自身滚动容器的顶部，并尊重系统减少动态效果设置。
+function scrollLibraryToTop() {
+  const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  pageScrollRef.value?.scrollTo({ top: 0, behavior: reduceMotion ? 'instant' : 'smooth' })
 }
 
 watch(
@@ -132,6 +142,7 @@ watch(
       if (pageScrollRef.value) {
         pageScrollRef.value.scrollTop = savedScrollTop
       }
+      restorePosterScrollAnchor()
       requestAnimationFrame(() => {
         if (pageScrollRef.value) {
           pageScrollRef.value.scrollTop = savedScrollTop
@@ -145,7 +156,7 @@ watch(
 const ctxMenuShow = ref(false)
 const ctxMenuX = ref(0)
 const ctxMenuY = ref(0)
-const ctxMenuTarget = ref<{ item: MediaItem; episodeId?: string; fromContinueWatching?: boolean } | null>(null)
+const ctxMenuTarget = ref<{ item: MediaItem; episodeId?: string; fromContinueWatching?: boolean; posterGridKey?: string } | null>(null)
 const scanningItemKey = ref('')
 const sourceAdminMap = ref<Record<string, boolean>>({})
 const sourceAdminPending = new Set<string>()
@@ -410,7 +421,7 @@ const ctxMenuSubtitle = computed(() => {
   return parts.join(' · ')
 })
 
-function openCoverMenu(e: MouseEvent, item: MediaItem, episodeId?: string, fromContinueWatching = false) {
+function openCoverMenu(e: MouseEvent, item: MediaItem, episodeId?: string, fromContinueWatching = false, posterGridKey?: string) {
   shelfMenuShow.value = false
   ctxMenuShow.value = false
   ensureSourceAdminChecked(item.sourceId, item.sourceType)
@@ -418,7 +429,7 @@ function openCoverMenu(e: MouseEvent, item: MediaItem, episodeId?: string, fromC
   if (fromContinueWatching) {
     ensureSourceHideResumeChecked(item.sourceId)
   }
-  ctxMenuTarget.value = { item, episodeId, fromContinueWatching }
+  ctxMenuTarget.value = { item, episodeId, fromContinueWatching, posterGridKey }
   nextTick(() => {
     ctxMenuX.value = e.clientX
     ctxMenuY.value = e.clientY
@@ -1294,23 +1305,21 @@ const filteredItems = computed(() => {
   })
 })
 
-// 记录每个首字母在当前排序列表中首次出现的作品 ID，用于精准定位滚动锚点
-const firstItemIdByInitial = computed<Record<string, string>>(() => {
-  const map: Record<string, string> = {}
+// 按排序数据定位每个首字母的第一张海报，不依赖对应 DOM 已挂载。
+const firstItemIndexByInitial = computed<Record<string, number>>(() => {
+  const map: Record<string, number> = {}
   if (!showAlphaIndexRail.value) return map
-  for (const it of filteredItems.value) {
-    const ch = getTitleInitial(it)
-    if (!map[ch]) {
-      map[ch] = it.id
-    }
-  }
+  filteredItems.value.forEach((item, index) => {
+    const ch = getTitleInitial(item)
+    if (map[ch] === undefined) map[ch] = index
+  })
   return map
 })
 
 function itemAlphaAnchor(item: MediaItem): string | undefined {
   if (!showAlphaIndexRail.value) return undefined
   const ch = getTitleInitial(item)
-  return firstItemIdByInitial.value[ch] === item.id ? ch : undefined
+  return filteredItems.value[firstItemIndexByInitial.value[ch]] === item ? ch : undefined
 }
 
 function showAlphaToast(letter: string) {
@@ -1327,20 +1336,25 @@ function isAlphaHighlighted(item: MediaItem): boolean {
 }
 
 function isAlphaFirstHighlighted(item: MediaItem): boolean {
-  return Boolean(isAlphaHighlighted(item) && firstItemIdByInitial.value[highlightedInitial.value] === item.id)
+  return Boolean(isAlphaHighlighted(item) && itemAlphaAnchor(item) === highlightedInitial.value)
 }
 
 function scrollToInitial(letter: string, instant = false) {
   if (!initialCountMap.value[letter]) return
   const container = pageScrollRef.value
   if (!container) return
-  const escaped = letter === '#' ? '\\#' : letter
-  const target = container.querySelector<HTMLElement>(`[data-alpha-anchor="${escaped}"]`)
-  if (!target) return
-
-  const containerRect = container.getBoundingClientRect()
-  const targetRect = target.getBoundingClientRect()
-  const top = Math.max(0, container.scrollTop + (targetRect.top - containerRect.top) - 96)
+  let targetTop: number
+  if (useVirtualPosters.value && posterGridRef.value) {
+    const index = firstItemIndexByInitial.value[letter]
+    if (index === undefined) return
+    targetTop = posterItemTop(index)
+  } else {
+    const escaped = letter === '#' ? '\\#' : letter
+    const target = container.querySelector<HTMLElement>(`[data-alpha-anchor="${escaped}"]`)
+    if (!target) return
+    targetTop = container.scrollTop + target.getBoundingClientRect().top - container.getBoundingClientRect().top
+  }
+  const top = Math.max(0, targetTop - 96)
 
   activeInitial.value = letter
   alphaScrollLockUntil = Date.now() + (instant ? 120 : 480)
@@ -1352,6 +1366,17 @@ function syncActiveInitialFromScroll() {
   if (!showAlphaIndexRail.value || Date.now() < alphaScrollLockUntil) return
   const container = pageScrollRef.value
   if (!container) return
+  if (useVirtualPosters.value && posterGridRef.value) {
+    const end = posterRowEndIndex(container.scrollTop + 136)
+    const first = Object.entries(firstItemIndexByInitial.value)
+    let current = first[0]?.[0]
+    for (const [letter, index] of first) {
+      if (index > end) break
+      current = letter
+    }
+    if (current) activeInitial.value = current
+    return
+  }
   const anchors = container.querySelectorAll<HTMLElement>('[data-alpha-anchor]')
   if (!anchors.length) return
 
@@ -1682,6 +1707,32 @@ const posterCards = computed(() => {
     ? groupCrossSourceWorks(items, item => item)
     : items.map(item => [item])
   return groups.map(([item, ...alternatives]) => ({ key: JSON.stringify([item.sourceId, item.id]), item, alternatives }))
+})
+
+// 首期仅在大型二级媒体库的标准海报墙启用虚拟化。
+const useVirtualPosters = computed(() => props.mode === 'library' && Boolean(props.shelfId) && posterCards.value.length >= 240)
+const posterCardKeys = computed(() => posterCards.value.map(card => card.key))
+const {
+  grid: posterGridRef,
+  style: posterGridStyle,
+  range: posterRange,
+  scheduleMeasure: schedulePosterGridMeasure,
+  restoreScrollAnchor: restorePosterScrollAnchor,
+  itemTop: posterItemTop,
+  rowEndIndex: posterRowEndIndex,
+} = usePosterGridWindow(
+  pageScrollRef, useVirtualPosters, computed(() => props.visible !== false), posterCardKeys,
+  posterGridDensityClass, computed(() => prefs.value.showOriginalTitle),
+  top => { savedScrollTop = top },
+)
+const visiblePosterCards = computed(() => posterCards.value.slice(posterRange.value.start, posterRange.value.end))
+
+// 海报卸载后收起依附于它的菜单，避免浮层留在滚动视口里。
+watch(visiblePosterCards, (cards) => {
+  if (!useVirtualPosters.value) return
+  const contextKey = ctxMenuTarget.value?.posterGridKey
+  if (ctxMenuShow.value && contextKey && !cards.some(card => card.key === contextKey)) ctxMenuShow.value = false
+  if (openPosterSourceMenu.value && !cards.some(card => card.key === openPosterSourceMenu.value)) openPosterSourceMenu.value = ''
 })
 
 // 换关键词、退出页面或关闭合并时收起旧的来源菜单。
@@ -2438,9 +2489,15 @@ async function removeFavoriteFromSource(item: MediaItem) {
           </div>
         </div>
 
-        <div v-else class="poster-grid poster-grid-ready" :class="posterGridDensityClass">
+        <div
+          v-else
+          ref="posterGridRef"
+          class="poster-grid poster-grid-ready"
+          :class="[posterGridDensityClass, { 'is-virtual': useVirtualPosters }]"
+          :style="posterGridStyle"
+        >
           <PosterCard
-            v-for="{ key, item, alternatives } in posterCards"
+            v-for="{ key, item, alternatives } in visiblePosterCards"
             :key="key"
             :item="item"
             variant="grid"
@@ -2451,7 +2508,7 @@ async function removeFavoriteFromSource(item: MediaItem) {
             :alpha-highlight="isAlphaHighlighted(item)"
             :alpha-first-highlight="isAlphaFirstHighlighted(item)"
             @select="it => emit('open-detail', it.sourceId, it.id, it)"
-            @contextmenu="(e, it) => openCoverMenu(e, it)"
+            @contextmenu="(e, it) => openCoverMenu(e, it, undefined, false, key)"
           >
             <template v-if="alternatives.length || showFavoriteSource" #cover-actions>
               <SourceChoicePopover
@@ -2610,6 +2667,17 @@ async function removeFavoriteFromSource(item: MediaItem) {
       @scrub-end="handleAlphaScrubEnd"
     />
 
+    <button
+      v-if="mode === 'library' && shelfId && visible !== false && showBackToTop"
+      type="button"
+      class="library-back-to-top"
+      title="回到顶部"
+      aria-label="回到顶部"
+      @click="scrollLibraryToTop"
+    >
+      <NIcon :size="19" aria-hidden="true"><ArrowUpOutline /></NIcon>
+    </button>
+
     <!-- 清除本地元数据确认弹窗 -->
     <DeleteMetadataModal
       v-model:show="delMetaModalShow"
@@ -2652,6 +2720,34 @@ async function removeFavoriteFromSource(item: MediaItem) {
   display: none;
   width: 0;
   height: 0;
+}
+
+.library-back-to-top {
+  position: fixed;
+  right: 28px;
+  bottom: 24px;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: 50%;
+  background: var(--bg-floating-popover);
+  color: var(--ink-primary);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.18);
+  cursor: pointer;
+}
+
+.library-back-to-top:hover {
+  color: var(--accent);
+  background: var(--bg-surface-strong);
+}
+
+.library-back-to-top:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .floating-topbar {
@@ -3962,13 +4058,14 @@ button.card-source-badge:focus-visible {
 }
 
 .poster-grid {
+  --poster-column-min: 154px;
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(154px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(var(--poster-column-min), 1fr));
   gap: 20px 16px;
 }
 
 .poster-grid.dense {
-  grid-template-columns: repeat(auto-fill, minmax(124px, 1fr));
+  --poster-column-min: 124px;
   gap: 18px 14px;
 }
 
@@ -4086,8 +4183,16 @@ button.card-source-badge:focus-visible {
 }
 
 .poster-grid.density-large {
-  grid-template-columns: repeat(auto-fill, minmax(196px, 1fr));
+  --poster-column-min: 196px;
   gap: 24px 20px;
+}
+
+.poster-grid.is-virtual {
+  overflow-anchor: none;
+}
+
+.poster-grid.is-virtual :deep(.poster-card) {
+  content-visibility: visible;
 }
 
 .poster-rating-pill {

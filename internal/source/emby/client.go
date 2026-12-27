@@ -648,27 +648,53 @@ func (c *Client) ListShelves(ctx context.Context, src model.MediaSource, perShel
 	return shelves, nil
 }
 
-// ListShelfItems 按指定媒体库 ParentId 拉取该库下的作品列表。
+// ListShelfItems 按媒体库分页读取全部作品，保留服务端顺序。
 func (c *Client) ListShelfItems(ctx context.Context, src model.MediaSource, parentID string) ([]model.MediaItem, error) {
 	if err := c.ensureReady(ctx, &src); err != nil {
 		return nil, err
 	}
 	httpClient := BuildHTTPClient(src)
-	reqPath := fmt.Sprintf(
-		"/Users/%s/Items?ParentId=%s&IncludeItemTypes=Series,Movie&Recursive=true&Fields=Overview,Genres,ProductionYear,PremiereDate,RunTimeTicks,CommunityRating,CriticRating,OfficialRating,DateCreated,DateLastMediaAdded,People,OriginalTitle,RecursiveItemCount,UserData,ProviderIds&SortBy=DateCreated,SortName&SortOrder=Descending&Limit=500",
+	basePath := fmt.Sprintf(
+		"/Users/%s/Items?ParentId=%s&IncludeItemTypes=Series,Movie&Recursive=true&Fields=Overview,Genres,ProductionYear,PremiereDate,RunTimeTicks,CommunityRating,CriticRating,OfficialRating,DateCreated,DateLastMediaAdded,People,OriginalTitle,RecursiveItemCount,UserData,ProviderIds&SortBy=DateCreated,SortName&SortOrder=Descending",
 		url.PathEscape(src.UserID), url.QueryEscape(parentID),
 	)
-	var resp struct {
-		Items []embyItem `json:"Items"`
+	const pageSize = 500
+	out := make([]model.MediaItem, 0)
+	seen := make(map[string]struct{})
+	for start := 0; ; {
+		var page struct {
+			Items            []embyItem `json:"Items"`
+			TotalRecordCount int        `json:"TotalRecordCount"`
+		}
+		path := fmt.Sprintf("%s&StartIndex=%d&Limit=%d", basePath, start, pageSize)
+		if err := c.getJSON(ctx, httpClient, src, path, &page); err != nil {
+			return nil, err
+		}
+		count := len(page.Items)
+		if count == 0 {
+			if start < page.TotalRecordCount {
+				return nil, errors.New("服务端未返回完整媒体库列表")
+			}
+			return out, nil
+		}
+		before := len(out)
+		for _, it := range page.Items {
+			if _, duplicate := seen[it.ID]; duplicate {
+				continue
+			}
+			seen[it.ID] = struct{}{}
+			out = append(out, c.convertMediaItem(src, it))
+		}
+		// 兼容不支持 StartIndex 的服务端，避免无限重复请求同一页。
+		if len(out) == before {
+			return nil, errors.New("服务端返回重复的媒体库分页")
+		}
+		start += count
+		if (page.TotalRecordCount > 0 && start >= page.TotalRecordCount) ||
+			(page.TotalRecordCount == 0 && count < pageSize) {
+			return out, nil
+		}
 	}
-	if err := c.getJSON(ctx, httpClient, src, reqPath, &resp); err != nil {
-		return nil, err
-	}
-	out := make([]model.MediaItem, 0, len(resp.Items))
-	for _, it := range resp.Items {
-		out = append(out, c.convertMediaItem(src, it))
-	}
-	return out, nil
 }
 
 // ListFolderEntries 按 Emby / Jellyfin 真实文件夹层级（Recursive=false）返回指定 ParentId 下的直接子文件夹与作品。

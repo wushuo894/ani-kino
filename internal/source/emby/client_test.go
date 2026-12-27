@@ -4,14 +4,45 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/wushuo894/ani-kino/internal/model"
 )
+
+func TestListShelfItemsReadsPastFirst500(t *testing.T) {
+	const total = 502
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		query := r.URL.Query()
+		if query.Get("ParentId") != "library" || query.Get("Limit") != "500" {
+			http.Error(w, "unexpected library request", http.StatusBadRequest)
+			return
+		}
+		start, err := strconv.Atoi(query.Get("StartIndex"))
+		if err != nil || (start != 0 && start != 500) {
+			http.Error(w, "unexpected page", http.StatusBadRequest)
+			return
+		}
+		// 每次只返回当前页，确认第二页使用正确的 StartIndex。
+		items := make([]embyItem, 0)
+		for i := start; i < min(start+500, total); i++ {
+			items = append(items, embyItem{ID: fmt.Sprint(i), Name: fmt.Sprintf("作品 %d", i), Type: "Movie"})
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"Items": items, "TotalRecordCount": total})
+	}))
+	defer srv.Close()
+
+	src := model.MediaSource{ID: "server", URL: srv.URL, Type: model.SourceEmby, UserID: "u", Token: "token"}
+	items, err := NewClient(nil).ListShelfItems(context.Background(), src, "library")
+	if err != nil || len(items) != total || items[500].ID != "500" || items[501].ID != "501" {
+		t.Fatalf("未完整读取媒体库：条数=%d，错误=%v", len(items), err)
+	}
+}
 
 func TestEmbyClient_AuthListAndDetail(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
