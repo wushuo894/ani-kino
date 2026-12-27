@@ -100,18 +100,20 @@ function pluginFallbackIcon(type: string) {
 const filteredStorePlugins = computed<PluginStoreEntry[]>(() => {
   const list = catalog.value?.plugins ?? []
   const kw = keyword.value.trim().toLowerCase()
-  return list.filter((p) => {
-    if (selectedTag.value && !(p.tags || []).includes(selectedTag.value)) {
-      return false
-    }
-    if (!kw) return true
-    return (
-      p.name.toLowerCase().includes(kw) ||
-      p.id.toLowerCase().includes(kw) ||
-      (p.description || '').toLowerCase().includes(kw) ||
-      (p.author || '').toLowerCase().includes(kw)
-    )
-  })
+  return list
+    .filter((p) => {
+      if (selectedTag.value && !(p.tags || []).includes(selectedTag.value)) {
+        return false
+      }
+      if (!kw) return true
+      return (
+        p.name.toLowerCase().includes(kw) ||
+        p.id.toLowerCase().includes(kw) ||
+        (p.description || '').toLowerCase().includes(kw) ||
+        (p.author || '').toLowerCase().includes(kw)
+      )
+    })
+    .sort((a, b) => Number(Boolean(b.hasUpdate)) - Number(Boolean(a.hasUpdate)))
 })
 
 const updatableCount = computed(() => (catalog.value?.plugins ?? []).filter((p) => p.hasUpdate).length)
