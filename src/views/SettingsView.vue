@@ -220,7 +220,6 @@ const DEFAULT_SETTINGS: AppSettings = {
   downloadSpeedLimitMb: 0,
   downloadWithSubtitles: true,
   downloadPauseOnPlay: true,
-  pluginSourceUrl: 'https://ani-kino-plugins-sources.wushuo.top/plugins.json',
   downloadNotifyMode: 'batch',
   downloadAutoResume: true,
   downloadPreventSleep: true,
@@ -2519,7 +2518,6 @@ onBeforeUnmount(() => {
         <!-- 6.5 插件与商店 -->
         <SettingsPluginsPane
           v-else-if="activeGroup === 'plugins'"
-          :settings="settings"
           @plugins-changed="emit('sources-changed')"
         />
 

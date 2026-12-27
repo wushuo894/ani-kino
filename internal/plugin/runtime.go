@@ -45,7 +45,6 @@ type Runtime struct {
 	pluginID   string
 	pluginDir  string
 	manifest   model.PluginManifest
-	scriptSrc  string
 	imageProxy ImageProxyFunc
 
 	mu      sync.Mutex
@@ -77,20 +76,19 @@ func NewRuntime(manifest model.PluginManifest, pluginDir string, imageProxy Imag
 		pluginID:   manifest.ID,
 		pluginDir:  pluginDir,
 		manifest:   manifest,
-		scriptSrc:  string(raw),
 		imageProxy: imageProxy,
 		kvPath:     filepath.Join(pluginDir, ".kv.json"),
 		kvData:     make(map[string]string),
 	}
 	rt.loadKV()
 
-	if err := rt.initVM(); err != nil {
+	if err := rt.initVM(string(raw)); err != nil {
 		return nil, err
 	}
 	return rt, nil
 }
 
-func (r *Runtime) initVM() error {
+func (r *Runtime) initVM(scriptSrc string) error {
 	vm := goja.New()
 	vm.SetFieldNameMapper(goja.TagFieldNameMapper("json", true))
 
@@ -115,7 +113,7 @@ func (r *Runtime) initVM() error {
 		}
 	}()
 
-	_, err := vm.RunString(r.scriptSrc)
+	_, err := vm.RunString(scriptSrc)
 	close(done)
 	if err != nil {
 		return fmt.Errorf("执行插件脚本失败：%w", err)

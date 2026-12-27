@@ -417,7 +417,6 @@ type AppSettings struct {
 	DownloadConflictPolicy string `json:"downloadConflictPolicy"` // 同名文件冲突策略：auto（大小一致跳过否则覆盖）| skip（跳过）| overwrite（覆盖）
 	DownloadMaxRetries     int    `json:"downloadMaxRetries"`     // 网络波动自动重试次数（0..5，默认 3）
 	DownloadCleanEmptyDirs bool   `json:"downloadCleanEmptyDirs"` // 删除本地文件时自动向上清理空文件夹（默认开启）
-	PluginSourceURL        string `json:"pluginSourceUrl"`        // 插件商店索引源 URL（默认官方源）
 }
 
 // DefaultSettings 返回默认应用设置。
@@ -532,7 +531,6 @@ func DefaultSettings() AppSettings {
 		DownloadConflictPolicy: "auto",
 		DownloadMaxRetries:     3,
 		DownloadCleanEmptyDirs: true,
-		PluginSourceURL:        "https://ani-kino-plugins-sources.wushuo.top/plugins.json",
 	}
 }
 

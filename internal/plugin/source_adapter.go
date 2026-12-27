@@ -3,21 +3,37 @@ package plugin
 import (
 	"context"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/wushuo894/ani-kino/internal/model"
 )
 
-// SourceAdapter 将 type=="source" 的 JS 插件适配为标准 source.Provider 及其可选能力接口。
-type SourceAdapter struct {
-	manifest   model.PluginManifest
-	runtime    *Runtime
-	sourceType string
-	caps       map[string]bool
+const imageHeaderCacheTTL = 30 * time.Second
+
+type cachedImageHeader struct {
+	headers   map[string]string
+	expiresAt time.Time
 }
 
-// NewSourceAdapter 创建插件媒体源适配器。
-func NewSourceAdapter(manifest model.PluginManifest, rt *Runtime) *SourceAdapter {
+// SourceAdapter 将 type=="source" 的 JS 插件适配为标准 source.Provider 及其可选能力接口。
+// 采用懒加载策略：启动阶段不实例化 goja 虚拟机，仅在首次实际请求该播放源时初始化，显著降低启动耗时与空闲内存。
+type SourceAdapter struct {
+	manifest   model.PluginManifest
+	pluginDir  string
+	imageProxy ImageProxyFunc
+	sourceType string
+	caps       map[string]bool
+
+	rtMu    sync.Mutex
+	runtime *Runtime
+
+	hdrMu    sync.RWMutex
+	hdrCache map[string]cachedImageHeader
+}
+
+// NewSourceAdapter 创建懒加载插件媒体源适配器。
+func NewSourceAdapter(manifest model.PluginManifest, pluginDir string, imageProxy ImageProxyFunc) *SourceAdapter {
 	st := strings.ToLower(strings.TrimSpace(manifest.SourceType))
 	if st == "" {
 		st = strings.ToLower(strings.TrimSpace(manifest.ID))
@@ -31,39 +47,67 @@ func NewSourceAdapter(manifest model.PluginManifest, rt *Runtime) *SourceAdapter
 	}
 	return &SourceAdapter{
 		manifest:   manifest,
-		runtime:    rt,
+		pluginDir:  pluginDir,
+		imageProxy: imageProxy,
 		sourceType: st,
 		caps:       caps,
+		hdrCache:   make(map[string]cachedImageHeader),
 	}
+}
+
+func (a *SourceAdapter) ensureRuntime() (*Runtime, error) {
+	a.rtMu.Lock()
+	defer a.rtMu.Unlock()
+	if a.runtime != nil {
+		return a.runtime, nil
+	}
+	rt, err := NewRuntime(a.manifest, a.pluginDir, a.imageProxy)
+	if err != nil {
+		return nil, err
+	}
+	a.runtime = rt
+	return rt, nil
+}
+
+func (a *SourceAdapter) loadedRuntime() *Runtime {
+	a.rtMu.Lock()
+	rt := a.runtime
+	a.rtMu.Unlock()
+	return rt
 }
 
 func (a *SourceAdapter) Types() []string {
 	return []string{a.sourceType}
 }
 
-// HasCapability 按 plugin.json 的 capabilities 声明与实际导出函数双重校验能力可用性。
+// HasCapability 按 plugin.json 的 capabilities 声明校验能力；若 VM 已加载则进一步校验对应导出函数。
 func (a *SourceAdapter) HasCapability(cap string) bool {
 	k := strings.ToLower(strings.TrimSpace(cap))
 	if !a.caps[k] {
 		return false
 	}
+	rt := a.loadedRuntime()
+	if rt == nil {
+		// VM 尚未懒加载时直接信任 manifest 声明，避免仅能力探测就唤醒 JS 虚拟机
+		return true
+	}
 	switch k {
 	case "shelf":
-		return a.runtime.HasFunction("listHomeShelves")
+		return rt.HasFunction("listHomeShelves")
 	case "search":
-		return a.runtime.HasFunction("searchItems")
+		return rt.HasFunction("searchItems")
 	case "favorite":
-		return a.runtime.HasFunction("setFavorite")
+		return rt.HasFunction("setFavorite")
 	case "history":
-		return a.runtime.HasFunction("listContinueWatching") || a.runtime.HasFunction("listWatchHistory")
+		return rt.HasFunction("listContinueWatching") || rt.HasFunction("listWatchHistory")
 	case "progress":
-		return a.runtime.HasFunction("reportProgress") || a.runtime.HasFunction("reportStopped") || a.runtime.HasFunction("setPlayed")
+		return rt.HasFunction("reportProgress") || rt.HasFunction("reportStopped") || rt.HasFunction("setPlayed")
 	case "count":
-		return a.runtime.HasFunction("countItems")
+		return rt.HasFunction("countItems")
 	case "resolve":
-		return a.runtime.HasFunction("resolveStream")
+		return rt.HasFunction("resolveStream")
 	case "imageheaders":
-		return a.runtime.HasFunction("getImageHeaders")
+		return rt.HasFunction("getImageHeaders")
 	case "download":
 		return true
 	default:
@@ -71,12 +115,13 @@ func (a *SourceAdapter) HasCapability(cap string) bool {
 	}
 }
 
+// IsOnline 快速判断播放源是否已具备可用凭据；若 VM 尚未启动则走纯 Go 快路径，避免列表页唤醒所有插件 VM。
 func (a *SourceAdapter) IsOnline(src model.MediaSource) bool {
-	if a.runtime.HasFunction("isOnline") {
+	if rt := a.loadedRuntime(); rt != nil && rt.HasFunction("isOnline") {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
 		var ok bool
-		if err := a.runtime.Call(ctx, "isOnline", &ok, src); err == nil {
+		if err := rt.Call(ctx, "isOnline", &ok, src); err == nil {
 			return ok
 		}
 	}
@@ -84,11 +129,14 @@ func (a *SourceAdapter) IsOnline(src model.MediaSource) bool {
 }
 
 func (a *SourceAdapter) TestConnection(ctx context.Context, src model.MediaSource) (model.MediaSource, error) {
-	var updated model.MediaSource
-	if err := a.runtime.Call(ctx, "testConnection", &updated, src); err != nil {
+	rt, err := a.ensureRuntime()
+	if err != nil {
 		return src, err
 	}
-	// 保留宿主关键字段，避免插件仅返回部分字段时丢失配置
+	var updated model.MediaSource
+	if err := rt.Call(ctx, "testConnection", &updated, src); err != nil {
+		return src, err
+	}
 	if updated.ID == "" {
 		updated.ID = src.ID
 	}
@@ -116,12 +164,18 @@ func (a *SourceAdapter) TestConnection(ctx context.Context, src model.MediaSourc
 	updated.SkipTLSVerify = src.SkipTLSVerify
 	updated.Hidden = src.Hidden
 	updated.Online = true
+	// 登录凭据可能已刷新，清理图片头缓存
+	a.invalidateHeaderCache(updated.ID)
 	return updated, nil
 }
 
 func (a *SourceAdapter) ListItems(ctx context.Context, src model.MediaSource) ([]model.MediaItem, error) {
+	rt, err := a.ensureRuntime()
+	if err != nil {
+		return nil, err
+	}
 	var items []model.MediaItem
-	if err := a.runtime.Call(ctx, "listItems", &items, src); err != nil {
+	if err := rt.Call(ctx, "listItems", &items, src); err != nil {
 		return nil, err
 	}
 	for i := range items {
@@ -131,8 +185,12 @@ func (a *SourceAdapter) ListItems(ctx context.Context, src model.MediaSource) ([
 }
 
 func (a *SourceAdapter) GetPlayDetail(ctx context.Context, src model.MediaSource, itemID string) (*model.PlayDetail, error) {
+	rt, err := a.ensureRuntime()
+	if err != nil {
+		return nil, err
+	}
 	var detail model.PlayDetail
-	if err := a.runtime.Call(ctx, "getPlayDetail", &detail, src, itemID); err != nil {
+	if err := rt.Call(ctx, "getPlayDetail", &detail, src, itemID); err != nil {
 		return nil, err
 	}
 	a.normalizeItem(src, &detail.Item)
@@ -145,8 +203,12 @@ func (a *SourceAdapter) GetPlayDetail(ctx context.Context, src model.MediaSource
 }
 
 func (a *SourceAdapter) ListHomeShelves(ctx context.Context, src model.MediaSource) ([]model.MediaShelf, error) {
+	rt, err := a.ensureRuntime()
+	if err != nil {
+		return nil, err
+	}
 	var shelves []model.MediaShelf
-	if err := a.runtime.Call(ctx, "listHomeShelves", &shelves, src); err != nil {
+	if err := rt.Call(ctx, "listHomeShelves", &shelves, src); err != nil {
 		return nil, err
 	}
 	for i := range shelves {
@@ -161,8 +223,12 @@ func (a *SourceAdapter) ListHomeShelves(ctx context.Context, src model.MediaSour
 }
 
 func (a *SourceAdapter) ListShelfItems(ctx context.Context, src model.MediaSource, shelfID string) ([]model.MediaItem, error) {
+	rt, err := a.ensureRuntime()
+	if err != nil {
+		return nil, err
+	}
 	var items []model.MediaItem
-	if err := a.runtime.Call(ctx, "listShelfItems", &items, src, shelfID); err != nil {
+	if err := rt.Call(ctx, "listShelfItems", &items, src, shelfID); err != nil {
 		return nil, err
 	}
 	for i := range items {
@@ -172,8 +238,12 @@ func (a *SourceAdapter) ListShelfItems(ctx context.Context, src model.MediaSourc
 }
 
 func (a *SourceAdapter) SearchItems(ctx context.Context, src model.MediaSource, keyword string) ([]model.MediaItem, error) {
+	rt, err := a.ensureRuntime()
+	if err != nil {
+		return nil, err
+	}
 	var items []model.MediaItem
-	if err := a.runtime.Call(ctx, "searchItems", &items, src, keyword); err != nil {
+	if err := rt.Call(ctx, "searchItems", &items, src, keyword); err != nil {
 		return nil, err
 	}
 	for i := range items {
@@ -183,12 +253,20 @@ func (a *SourceAdapter) SearchItems(ctx context.Context, src model.MediaSource, 
 }
 
 func (a *SourceAdapter) SetFavorite(ctx context.Context, src model.MediaSource, itemID string, favorite bool) error {
-	return a.runtime.Call(ctx, "setFavorite", nil, src, itemID, favorite)
+	rt, err := a.ensureRuntime()
+	if err != nil {
+		return err
+	}
+	return rt.Call(ctx, "setFavorite", nil, src, itemID, favorite)
 }
 
 func (a *SourceAdapter) ListContinueWatching(ctx context.Context, src model.MediaSource, limit int) ([]model.ContinueWatchingItem, error) {
+	rt, err := a.ensureRuntime()
+	if err != nil {
+		return nil, err
+	}
 	var items []model.ContinueWatchingItem
-	if err := a.runtime.Call(ctx, "listContinueWatching", &items, src, limit); err != nil {
+	if err := rt.Call(ctx, "listContinueWatching", &items, src, limit); err != nil {
 		return nil, err
 	}
 	for i := range items {
@@ -198,11 +276,15 @@ func (a *SourceAdapter) ListContinueWatching(ctx context.Context, src model.Medi
 }
 
 func (a *SourceAdapter) ListWatchHistory(ctx context.Context, src model.MediaSource, limit int) ([]model.ContinueWatchingItem, error) {
-	if !a.runtime.HasFunction("listWatchHistory") {
+	rt, err := a.ensureRuntime()
+	if err != nil {
+		return nil, err
+	}
+	if !rt.HasFunction("listWatchHistory") {
 		return a.ListContinueWatching(ctx, src, limit)
 	}
 	var items []model.ContinueWatchingItem
-	if err := a.runtime.Call(ctx, "listWatchHistory", &items, src, limit); err != nil {
+	if err := rt.Call(ctx, "listWatchHistory", &items, src, limit); err != nil {
 		return nil, err
 	}
 	for i := range items {
@@ -212,60 +294,116 @@ func (a *SourceAdapter) ListWatchHistory(ctx context.Context, src model.MediaSou
 }
 
 func (a *SourceAdapter) ClearWatchHistory(ctx context.Context, src model.MediaSource, itemID string) error {
-	if !a.runtime.HasFunction("clearWatchHistory") {
+	rt, err := a.ensureRuntime()
+	if err != nil {
+		return err
+	}
+	if !rt.HasFunction("clearWatchHistory") {
 		return nil
 	}
-	return a.runtime.Call(ctx, "clearWatchHistory", nil, src, itemID)
+	return rt.Call(ctx, "clearWatchHistory", nil, src, itemID)
 }
 
 func (a *SourceAdapter) SetPlayed(ctx context.Context, src model.MediaSource, itemID, episodeID string, played bool) error {
-	if !a.runtime.HasFunction("setPlayed") {
+	rt, err := a.ensureRuntime()
+	if err != nil {
+		return err
+	}
+	if !rt.HasFunction("setPlayed") {
 		return nil
 	}
-	return a.runtime.Call(ctx, "setPlayed", nil, src, itemID, episodeID, played)
+	return rt.Call(ctx, "setPlayed", nil, src, itemID, episodeID, played)
 }
 
 func (a *SourceAdapter) ReportProgress(ctx context.Context, src model.MediaSource, epID string, posSec, durSec float64, completed bool) error {
-	if !a.runtime.HasFunction("reportProgress") {
+	rt, err := a.ensureRuntime()
+	if err != nil {
+		return err
+	}
+	if !rt.HasFunction("reportProgress") {
 		return nil
 	}
-	return a.runtime.Call(ctx, "reportProgress", nil, src, epID, posSec, durSec, completed)
+	return rt.Call(ctx, "reportProgress", nil, src, epID, posSec, durSec, completed)
 }
 
 func (a *SourceAdapter) ReportStopped(ctx context.Context, src model.MediaSource, epID string, posSec, durSec float64, completed bool) error {
-	if a.runtime.HasFunction("reportStopped") {
-		return a.runtime.Call(ctx, "reportStopped", nil, src, epID, posSec, durSec, completed)
+	rt, err := a.ensureRuntime()
+	if err != nil {
+		return err
 	}
-	if a.runtime.HasFunction("reportProgress") {
-		return a.runtime.Call(ctx, "reportProgress", nil, src, epID, posSec, durSec, completed)
+	if rt.HasFunction("reportStopped") {
+		return rt.Call(ctx, "reportStopped", nil, src, epID, posSec, durSec, completed)
+	}
+	if rt.HasFunction("reportProgress") {
+		return rt.Call(ctx, "reportProgress", nil, src, epID, posSec, durSec, completed)
 	}
 	return nil
 }
 
 func (a *SourceAdapter) CountItems(ctx context.Context, src model.MediaSource) (int, error) {
+	rt, err := a.ensureRuntime()
+	if err != nil {
+		return 0, err
+	}
 	var count int
-	if err := a.runtime.Call(ctx, "countItems", &count, src); err != nil {
+	if err := rt.Call(ctx, "countItems", &count, src); err != nil {
 		return 0, err
 	}
 	return count, nil
 }
 
 func (a *SourceAdapter) ResolveStream(ctx context.Context, src model.MediaSource, itemID, episodeID string) (*model.ResolvedStream, error) {
+	rt, err := a.ensureRuntime()
+	if err != nil {
+		return nil, err
+	}
 	var resolved model.ResolvedStream
-	if err := a.runtime.Call(ctx, "resolveStream", &resolved, src, itemID, episodeID); err != nil {
+	if err := rt.Call(ctx, "resolveStream", &resolved, src, itemID, episodeID); err != nil {
 		return nil, err
 	}
 	return &resolved, nil
 }
 
+// ImageHeaders 返回图片回源所需的鉴权头，按源 ID + Token 做 30 秒缓存以避免首页并发拉图争抢 JS VM 锁。
 func (a *SourceAdapter) ImageHeaders(src model.MediaSource, imageURL string) map[string]string {
+	cacheKey := src.ID + "|" + src.Token
+	now := time.Now()
+	a.hdrMu.RLock()
+	if entry, ok := a.hdrCache[cacheKey]; ok && now.Before(entry.expiresAt) {
+		a.hdrMu.RUnlock()
+		return entry.headers
+	}
+	a.hdrMu.RUnlock()
+
+	rt, err := a.ensureRuntime()
+	if err != nil {
+		return nil
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	var hdrs map[string]string
-	if err := a.runtime.Call(ctx, "getImageHeaders", &hdrs, src, imageURL); err != nil {
+	if err := rt.Call(ctx, "getImageHeaders", &hdrs, src, imageURL); err != nil {
 		return nil
 	}
+	if len(hdrs) > 0 {
+		a.hdrMu.Lock()
+		a.hdrCache[cacheKey] = cachedImageHeader{
+			headers:   hdrs,
+			expiresAt: now.Add(imageHeaderCacheTTL),
+		}
+		a.hdrMu.Unlock()
+	}
 	return hdrs
+}
+
+func (a *SourceAdapter) invalidateHeaderCache(sourceID string) {
+	a.hdrMu.Lock()
+	for k := range a.hdrCache {
+		if sourceID == "" || strings.HasPrefix(k, sourceID+"|") {
+			delete(a.hdrCache, k)
+		}
+	}
+	a.hdrMu.Unlock()
 }
 
 func (a *SourceAdapter) normalizeItem(src model.MediaSource, item *model.MediaItem) {

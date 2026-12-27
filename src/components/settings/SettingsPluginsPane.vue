@@ -21,15 +21,10 @@ import { refreshPluginIcons } from '../../composables/usePluginIcons'
 import { applyActivePluginTheme } from '../../composables/usePluginTheme'
 import {
   App,
-  type AppSettings,
   type InstalledPlugin,
   type PluginStoreCatalog,
   type PluginStoreEntry,
 } from '../../mygo'
-
-const props = defineProps<{
-  settings: AppSettings
-}>()
 
 const emit = defineEmits<{
   'plugins-changed': []
@@ -135,7 +130,7 @@ async function loadStore(silent = false) {
   loadingStore.value = true
   storeError.value = ''
   try {
-    catalog.value = await App.fetchPluginStore('')
+    catalog.value = await App.fetchPluginStore()
   } catch (err: any) {
     const msg = err?.message || '拉取插件商店列表失败'
     storeError.value = msg
@@ -235,7 +230,7 @@ async function handleImportPackage() {
 async function handleInstallFromStore(entry: PluginStoreEntry) {
   busyPluginId.value = entry.id
   try {
-    const res = await App.installPluginFromStore('', entry.id)
+    const res = await App.installPluginFromStore(entry.id)
     await loadInstalled()
     await loadStore(true)
     emit('plugins-changed')
@@ -741,79 +736,6 @@ onMounted(() => {
   display: flex;
   align-items: center;
   gap: 4px;
-}
-
-.source-chip-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 28px;
-  padding: 0 11px;
-  border-radius: 999px;
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-surface);
-  color: var(--ink-secondary);
-  font-size: 12px;
-  cursor: pointer;
-  transition: all 0.16s ease;
-}
-
-.source-chip-btn:hover {
-  color: var(--ink-primary);
-  border-color: var(--border-strong);
-}
-
-.source-chip-btn.active {
-  background: var(--accent-soft);
-  border-color: var(--accent);
-  color: var(--accent);
-}
-
-/* 可折叠插件源配置条 */
-.source-config-bar {
-  border-radius: 14px;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-subtle);
-  backdrop-filter: blur(18px);
-  padding: 12px 14px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.source-config-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.source-config-title {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--ink-primary);
-}
-
-.reset-link {
-  border: none;
-  background: transparent;
-  color: var(--accent);
-  font-size: 12px;
-  cursor: pointer;
-  padding: 0;
-}
-
-.reset-link:hover {
-  text-decoration: underline;
-}
-
-.source-config-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
 }
 
 /* 商店筛选与搜索 */

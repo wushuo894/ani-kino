@@ -36,8 +36,8 @@ func (a *App) GetActivePluginTheme() *model.ActiveThemePlugin {
 	return a.plugins.GetActiveTheme()
 }
 
-// FetchPluginStore 从官方插件源拉取插件商店列表，并标注本地已安装与更新状态（强制锁定官方源，不允许修改）。
-func (a *App) FetchPluginStore(_ string) (model.PluginStoreCatalog, error) {
+// FetchPluginStore 从官方插件源拉取插件商店列表，并标注本地已安装与更新状态。
+func (a *App) FetchPluginStore() (model.PluginStoreCatalog, error) {
 	if a.plugins == nil {
 		return model.PluginStoreCatalog{}, errors.New("插件管理器未初始化")
 	}
@@ -46,8 +46,8 @@ func (a *App) FetchPluginStore(_ string) (model.PluginStoreCatalog, error) {
 	return a.plugins.FetchStoreCatalog(ctx, plugin.DefaultStoreURL)
 }
 
-// InstallPluginFromStore 从官方插件商店一键下载并安装/升级指定插件（强制锁定官方源）。
-func (a *App) InstallPluginFromStore(_ string, pluginID string) (model.InstalledPlugin, error) {
+// InstallPluginFromStore 从官方插件商店一键下载并安装/升级指定插件。
+func (a *App) InstallPluginFromStore(pluginID string) (model.InstalledPlugin, error) {
 	if a.plugins == nil {
 		return model.InstalledPlugin{}, errors.New("插件管理器未初始化")
 	}

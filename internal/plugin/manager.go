@@ -47,7 +47,6 @@ type pluginStateFile struct {
 type loadedPlugin struct {
 	info     model.InstalledPlugin
 	dir      string
-	runtime  *Runtime
 	adapter  *SourceAdapter
 	themeCSS string
 }
@@ -118,6 +117,7 @@ func (m *Manager) loadOne(pluginDir, sourceRepo string) error {
 
 	now := time.Now().UnixMilli()
 	rec, exists := m.state[manifest.ID]
+	stateDirty := false
 	if !exists {
 		rec = pluginStateRecord{
 			Enabled:     true,
@@ -125,11 +125,15 @@ func (m *Manager) loadOne(pluginDir, sourceRepo string) error {
 			UpdatedAt:   now,
 			SourceRepo:  sourceRepo,
 		}
-	} else if sourceRepo != "" {
+		stateDirty = true
+	} else if sourceRepo != "" && rec.SourceRepo != sourceRepo {
 		rec.SourceRepo = sourceRepo
+		stateDirty = true
 	}
-	m.state[manifest.ID] = rec
-	m.saveStateLocked()
+	if stateDirty {
+		m.state[manifest.ID] = rec
+		m.saveStateLocked()
+	}
 
 	lp := &loadedPlugin{
 		dir: pluginDir,
@@ -159,19 +163,27 @@ func (m *Manager) loadOne(pluginDir, sourceRepo string) error {
 func (m *Manager) activateLocked(lp *loadedPlugin) {
 	lp.info.Loaded = false
 	lp.info.Error = ""
-	lp.runtime = nil
 	lp.adapter = nil
 	lp.themeCSS = ""
 
 	switch strings.ToLower(strings.TrimSpace(lp.info.Manifest.Type)) {
 	case "source":
-		rt, err := NewRuntime(lp.info.Manifest, lp.dir, m.imageProxy)
-		if err != nil {
-			lp.info.Error = err.Error()
+		// 仅校验入口脚本存在，不急切创建 goja 虚拟机，待首次实际调用时懒加载以加快应用启动
+		entry := strings.TrimSpace(lp.info.Manifest.Entry)
+		if entry == "" {
+			entry = "index.js"
+		}
+		entryPath := filepath.Join(lp.dir, filepath.Clean(entry))
+		rel, err := filepath.Rel(lp.dir, entryPath)
+		if err != nil || strings.HasPrefix(rel, "..") {
+			lp.info.Error = fmt.Sprintf("非法的插件入口路径：%s", entry)
 			return
 		}
-		adapter := NewSourceAdapter(lp.info.Manifest, rt)
-		lp.runtime = rt
+		if info, statErr := os.Stat(entryPath); statErr != nil || info.IsDir() {
+			lp.info.Error = fmt.Sprintf("缺少插件入口脚本：%s", entry)
+			return
+		}
+		adapter := NewSourceAdapter(lp.info.Manifest, lp.dir, m.imageProxy)
 		lp.adapter = adapter
 		lp.info.Loaded = true
 		if m.registry != nil {
@@ -183,7 +195,8 @@ func (m *Manager) activateLocked(lp *loadedPlugin) {
 			lp.info.Error = err.Error()
 			return
 		}
-		// 主题插件互斥：同一时间仅保留一个生效的主题，自动停用其他已启用的主题插件
+		// 主题插件互斥：同一时间仅保留一个生效的主题，仅当存在其他启用主题时才更新落盘
+		changed := false
 		for id, other := range m.plugins {
 			if id == lp.info.Manifest.ID || other == nil {
 				continue
@@ -196,9 +209,12 @@ func (m *Manager) activateLocked(lp *loadedPlugin) {
 					rec.Enabled = false
 					m.state[id] = rec
 				}
+				changed = true
 			}
 		}
-		m.saveStateLocked()
+		if changed {
+			m.saveStateLocked()
+		}
 		lp.themeCSS = cssText
 		lp.info.Loaded = true
 	default:
@@ -307,7 +323,6 @@ func (m *Manager) SetEnabled(pluginID string, enabled bool) (model.InstalledPlug
 			m.registry.Unregister(lp.adapter.sourceType)
 		}
 		lp.adapter = nil
-		lp.runtime = nil
 		lp.themeCSS = ""
 		lp.info.Loaded = false
 		lp.info.Error = ""
