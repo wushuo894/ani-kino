@@ -30,6 +30,7 @@ import {
   SearchOutline,
   ShuffleOutline,
   TrashOutline,
+  WarningOutline,
 } from '@vicons/ionicons5'
 import AlphaIndexRail from '../components/home/AlphaIndexRail.vue'
 import AnimeScheduleSection from '../components/home/AnimeScheduleSection.vue'
@@ -1509,6 +1510,10 @@ function homeSectionTopClass(key: HomeSectionKey) {
   if (firstVisibleHomeSection.value !== key) return undefined
   return showHeroBlock.value ? 'continue-first-shelf' : 'home-no-hero-top'
 }
+
+// 全库和当前播放源搜索共用结果区，二级媒体库保留原来的本地筛选界面。
+const showSearchHeader = computed(() => Boolean(props.keyword.trim()) && (props.mode !== 'library' || !props.shelfId))
+const searchBusy = computed(() => showSearchHeader.value && (props.searchPending || (props.loading && filteredItems.value.length === 0)))
 </script>
 
 <template>
@@ -1519,14 +1524,10 @@ function homeSectionTopClass(key: HomeSectionKey) {
       <NTag type="info" round closable @close="emit('clear-actor')">{{ actorFilter }}</NTag>
     </div>
 
-    <div v-if="keyword.trim() && (searchPending || searchFailedSources)" class="actor-filter-bar" role="status">
-      {{ searchPending ? '正在搜索远端播放源…' : `部分播放源搜索失败（${searchFailedSources}），已显示可用结果` }}
-    </div>
-
     <!-- 空状态：首页模式下只要货架、继续观看或追番表任意非空就不应误落入空态 -->
     <section
       v-if="
-        !loading && !searchPending &&
+        !showSearchHeader && !loading && !searchPending &&
         filteredItems.length === 0 &&
         (keyword.trim() || mode !== 'home' || (shelves.length === 0 && continueWatching.length === 0 && schedule.length === 0))
       "
@@ -1952,11 +1953,13 @@ function homeSectionTopClass(key: HomeSectionKey) {
             <NIcon :size="15"><ShuffleOutline /></NIcon>
           </button>
 
-          <span v-if="loading" class="lib-loading-badge">
-            <span class="lib-loading-dot" />
-            {{ filteredItems.length > 0 ? '刷新中' : '加载中' }}
-          </span>
-          <span v-else class="lib-count-text">{{ filteredItems.length }} 项目</span>
+          <template v-if="!showSearchHeader">
+            <span v-if="loading" class="lib-loading-badge">
+              <span class="lib-loading-dot" />
+              {{ filteredItems.length > 0 ? '刷新中' : '加载中' }}
+            </span>
+            <span v-else class="lib-count-text">{{ filteredItems.length }} 项目</span>
+          </template>
         </div>
       </section>
 
@@ -2017,7 +2020,7 @@ function homeSectionTopClass(key: HomeSectionKey) {
       />
 
       <!-- 合集分组视图 -->
-      <template v-else-if="mode === 'library' && effectiveGroupByCollection">
+      <template v-else-if="mode === 'library' && effectiveGroupByCollection && !showSearchHeader">
         <section v-for="[groupName, groupItems] in collectionGroups" :key="groupName" class="library-section">
           <div class="section-head">
             <h3>{{ groupName }}</h3>
@@ -2043,16 +2046,36 @@ function homeSectionTopClass(key: HomeSectionKey) {
       <section
         v-else-if="mode !== 'home' || shelves.length === 0 || keyword || actorFilter"
         class="library-section"
-        :class="{ 'top-safe': mode !== 'library' && !actorFilter }"
+        :class="{ 'top-safe': mode !== 'library' && !actorFilter, 'search-results-section': showSearchHeader }"
       >
-        <div v-if="mode !== 'library'" class="section-head">
+        <div v-if="showSearchHeader" class="section-head search-results-head">
+          <h3>搜索结果</h3>
+          <div class="search-results-meta" role="status">
+            <span v-if="filteredItems.length" class="section-count">{{ filteredItems.length }} 部作品</span>
+            <span v-if="searchBusy" class="search-status-chip">
+              <span class="search-spinner" aria-hidden="true" />
+              搜索中
+            </span>
+            <span v-else-if="searchFailedSources && filteredItems.length" class="search-status-chip search-status-warning">
+              <NIcon :size="14" aria-hidden="true"><WarningOutline /></NIcon>
+              {{ searchFailedSources }} 个来源搜索失败
+            </span>
+          </div>
+        </div>
+        <div v-else-if="mode !== 'library'" class="section-head">
           <h3>{{ mode === 'favorites' ? '我的收藏' : '全部作品' }}</h3>
           <span class="section-count">{{ filteredItems.length }} 项目</span>
         </div>
 
-        <div v-if="loading && filteredItems.length === 0" class="poster-grid" :class="{ dense: mode === 'library' && denseGrid }">
+        <!-- 无结果且仍在搜索时，用与结果同尺寸的一行骨架提示加载。 -->
+        <div
+          v-if="(loading || searchBusy) && filteredItems.length === 0"
+          class="poster-grid"
+          :class="showSearchHeader ? [posterGridDensityClass, 'search-loading-grid'] : { dense: mode === 'library' && denseGrid }"
+          aria-hidden="true"
+        >
           <div
-            v-for="n in 24"
+            v-for="n in showSearchHeader ? 8 : 24"
             :key="n"
             class="poster-card poster-sk-card"
             :style="{ animationDelay: `${(n % 8) * 45}ms` }"
@@ -2065,10 +2088,25 @@ function homeSectionTopClass(key: HomeSectionKey) {
           </div>
         </div>
 
+        <div v-else-if="showSearchHeader && filteredItems.length === 0" class="search-empty" role="status">
+          <span class="search-empty-icon" aria-hidden="true">
+            <NIcon :size="24">
+              <WarningOutline v-if="searchFailedSources" />
+              <SearchOutline v-else />
+            </NIcon>
+          </span>
+          <h4>{{ searchFailedSources ? '暂无可显示的结果' : '没有找到匹配的作品' }}</h4>
+          <p>
+            {{ searchFailedSources
+              ? `${searchFailedSources} 个来源搜索失败，请检查连接后再试。`
+              : '试试更短的片名，或用作品原名搜索。' }}
+          </p>
+        </div>
+
         <div v-else class="poster-grid poster-grid-ready" :class="posterGridDensityClass">
           <PosterCard
             v-for="item in filteredItems"
-            :key="item.id"
+            :key="`${item.sourceId}:${item.id}`"
             :item="item"
             variant="grid"
             :show-poster-badges="prefs.showPosterBadges"
@@ -2446,6 +2484,119 @@ function homeSectionTopClass(key: HomeSectionKey) {
 .section-count {
   font-size: 12.5px;
   color: var(--ink-muted);
+}
+
+.search-results-section {
+  padding-inline: clamp(16px, 3.3vw, 42px);
+}
+
+.search-results-head {
+  align-items: center;
+  min-height: 28px;
+  gap: 12px;
+  margin-bottom: 18px;
+}
+
+.search-results-head h3 {
+  flex: none;
+  font-size: 19px;
+}
+
+.search-results-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px 12px;
+}
+
+.search-status-chip {
+  display: inline-flex;
+  min-height: 28px;
+  align-items: center;
+  gap: 7px;
+  padding: 3px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 10%, var(--bg-surface));
+  color: var(--ink-primary);
+  font-size: 12px;
+}
+
+.search-status-warning {
+  background: var(--bg-surface);
+  color: var(--ink-secondary);
+}
+
+.search-spinner {
+  width: 12px;
+  height: 12px;
+  flex: none;
+  border: 1.5px solid var(--accent-soft);
+  border-top-color: var(--accent);
+  border-right-color: var(--accent);
+  border-radius: 50%;
+  animation: search-spin 0.8s linear infinite;
+}
+
+@keyframes search-spin {
+  to { transform: rotate(360deg); }
+}
+
+.search-loading-grid {
+  grid-template-rows: auto;
+  grid-auto-rows: 0;
+  row-gap: 0;
+  overflow: hidden;
+}
+
+.search-loading-grid .poster-sk-card {
+  animation: none;
+}
+
+.search-loading-grid .poster-sk-frame {
+  background: color-mix(in srgb, var(--ink-primary) 6%, var(--bg-surface));
+}
+
+.search-empty {
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+  padding: clamp(44px, 11vh, 108px) 16px;
+  text-align: center;
+}
+
+.search-empty-icon {
+  display: grid;
+  width: 46px;
+  height: 46px;
+  place-items: center;
+  border: 1px solid var(--border-subtle);
+  border-radius: 14px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.search-empty h4,
+.search-empty p {
+  margin: 0;
+}
+
+.search-empty h4 {
+  font-size: 16px;
+}
+
+.search-empty p {
+  color: var(--ink-secondary);
+  font-size: 13px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .search-spinner,
+  .search-loading-grid .poster-sk-frame::after,
+  .search-loading-grid .poster-sk-line::after {
+    animation: none;
+  }
 }
 
 .media-cat-grid {

@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useEventListener, watchDebounced } from '@vueuse/core'
-import { createDiscreteApi, dateZhCN, NConfigProvider, NDialogProvider, NMessageProvider, zhCN, type GlobalThemeOverrides } from 'naive-ui'
+import { dateZhCN, NConfigProvider, NDialogProvider, NMessageProvider, zhCN, type GlobalThemeOverrides, type MessageProviderInst } from 'naive-ui'
 import { isMyGo, runtime } from 'mygo-runtime'
 import TopNavBar, { type NavTab, type ShelfSubTab } from './components/layout/TopNavBar.vue'
 import AppConfirmModal from './components/common/AppConfirmModal.vue'
+import AppToastDetails from './components/common/AppToastDetails.vue'
 import { useDeepLinkHandler } from './composables/useDeepLink'
 import type { SourcePrefill } from './components/sources/SourceEditorModal.vue'
 import { activePluginThemeTokens, applyActivePluginTheme, syncPluginThemeTokens } from './composables/usePluginTheme'
@@ -57,6 +58,7 @@ import {
 const { isDark, naiveTheme, setThemeMode } = useTheme()
 const { accentId, currentAccent, setAccentColor } = useAccent()
 const { ambientImageUrl } = useMonetColor()
+const appMessageProvider = ref<MessageProviderInst | null>(null)
 
 export interface UIPreferences {
   enableMonetBg: boolean
@@ -269,6 +271,7 @@ const shelfCache = new Map<string, MediaItem[]>()
 const actorFilter = ref('')
 const searchKeyword = ref('')
 const searchAll = ref(false)
+const localSearchScope = computed(() => activeShelf.value ? '当前媒体库' : activeSourceId.value ? '当前播放源' : undefined)
 const globalSearchActive = computed(() => searchAll.value && Boolean(searchKeyword.value.trim()))
 const shelfSearchKey = computed(() => activeShelf.value && !globalSearchActive.value
   ? JSON.stringify([activeShelf.value.sourceId, activeShelf.value.id])
@@ -1274,6 +1277,12 @@ function handleSearchSubmit() {
   }
 }
 
+// 切换范围后复用现有查询，并在需要时打开结果页。
+function handleSearchScopeChange(all: boolean) {
+  searchAll.value = all
+  if (searchKeyword.value.trim()) revealSearchResultsIfNeeded()
+}
+
 const baseBrowseItems = computed<MediaItem[]>(() => {
   const byId = new Map<string, MediaItem>()
   for (const item of [...items.value, ...allLocalSearchItems.value, ...remoteSearchItems.value]) {
@@ -1515,22 +1524,13 @@ onMounted(async () => {
   stopScanProgressListener = events.scanProgress.on((prog) => {
     upsertScanTask(prog)
   })
-  const { message: appMessage } = createDiscreteApi(['message'], {
-    configProviderProps: computed(() => ({
-      theme: naiveTheme.value,
-      themeOverrides: naiveThemeOverrides.value,
-      locale: zhCN,
-      dateLocale: dateZhCN,
-    })),
-    messageProviderProps: {
-      containerStyle: { top: '66px' },
-    },
-  })
+  // 后台事件和页面操作共用同一个消息队列，避免同时出现时互相遮挡。
+  const appMessage = appMessageProvider.value
   notifyAppError = (msg: string) => {
-    appMessage.error(msg)
+    appMessage?.error(msg)
   }
   notifyAppInfo = (msg: string) => {
-    appMessage.info(msg)
+    appMessage?.info(msg)
   }
   void refreshPrivacyStatus()
   void refreshDownloadTasks()
@@ -1556,7 +1556,7 @@ onMounted(async () => {
   stopSourceLineSwitchedListener = events.sourceLineSwitched.on((ev) => {
     if (!ev) return
     if (ev.auto) {
-      appMessage.info(
+      appMessage?.info(
         `「${ev.sourceName}」已自动切换至「${ev.lineName}」（${ev.latencyMs} ms）`,
         { duration: 4500 },
       )
@@ -1585,11 +1585,11 @@ onMounted(async () => {
   })
   stopWebDAVSyncListener = events.webdavSync.on((res) => {
     if (res?.action === 'auto-error' || res?.error) {
-      appMessage.warning(`自动云同步失败：${res.error || '请检查云同步配置'}`, { duration: 5000 })
+      appMessage?.warning(`自动云同步失败：${res.error || '请检查云同步配置'}`, { duration: 5000 })
       return
     }
     if (res?.summary) {
-      appMessage.info(`云同步已更新：${res.summary}`, { duration: 4000 })
+      appMessage?.info(`云同步已更新：${res.summary}`, { duration: 4000 })
     }
     void Backend.getSettings()
       .then((cfg) => {
@@ -1660,7 +1660,14 @@ onBeforeUnmount(() => {
 
 <template>
   <NConfigProvider :theme="naiveTheme" :theme-overrides="naiveThemeOverrides" :locale="zhCN" :date-locale="dateZhCN">
-    <NMessageProvider :container-style="{ top: '66px' }">
+    <NMessageProvider
+      ref="appMessageProvider"
+      container-class="app-toast-stack"
+      :container-style="{ top: '66px' }"
+      closable
+      keep-alive-on-hover
+    >
+      <AppToastDetails />
       <NDialogProvider>
         <div
           class="app-shell"
@@ -1718,9 +1725,8 @@ onBeforeUnmount(() => {
             :back-label="backLabel"
             :sources="sources"
             :search-keyword="searchKeyword"
-            :search-scope="searchAll ? '全库' : activeShelf ? '当前媒体库' : activeSourceId ? '当前播放源' : '全库'"
-            :can-switch-search-scope="Boolean(activeShelf || activeSourceId)"
-            @toggle-search-scope="searchAll = !searchAll; revealSearchResultsIfNeeded()"
+            :local-search-scope="localSearchScope"
+            :search-all="searchAll"
             :player-status="playerStatus"
             :refreshing="isRefreshing"
             :scan-tasks="scanTasks"
@@ -1733,6 +1739,7 @@ onBeforeUnmount(() => {
             @update:shelf-sub-tab="(t) => (shelfSubTab = t)"
             @add-source="handleOpenAddSource"
             @update:search-keyword="handleSearchKeywordUpdate"
+            @update:search-all="handleSearchScopeChange"
             @submit-search="handleSearchSubmit"
             @back-detail="handleGoBack"
             @refresh="handleTopRefresh"

@@ -1,13 +1,17 @@
 <script setup lang="ts">
 import { computed, nextTick, ref } from 'vue'
-import { useEventListener } from '@vueuse/core'
+import { onClickOutside, useEventListener } from '@vueuse/core'
 import { NIcon, NTooltip } from 'naive-ui'
 import {
   ArrowBackOutline,
+  CheckmarkOutline,
+  ChevronDownOutline,
   CloseOutline,
   CloudDownloadOutline,
+  GlobeOutline,
   HeartOutline,
   HomeOutline,
+  LayersOutline,
   LockOpenOutline,
   RefreshOutline,
   SearchOutline,
@@ -15,6 +19,7 @@ import {
   TimeOutline,
 } from '@vicons/ionicons5'
 import type { MediaSource, PlayerRuntimeStatus, ScanProgress } from '../../mygo'
+import AppPopover from '../common/AppPopover.vue'
 import GlobalScanCapsule from './GlobalScanCapsule.vue'
 import SourceSwitcherCapsule from './SourceSwitcherCapsule.vue'
 import WinControlsCapsule from './WinControlsCapsule.vue'
@@ -36,8 +41,8 @@ const props = defineProps<{
   backLabel?: string
   sources: MediaSource[]
   searchKeyword: string
-  searchScope: string
-  canSwitchSearchScope?: boolean
+  localSearchScope?: '当前媒体库' | '当前播放源'
+  searchAll: boolean
   playerStatus: PlayerRuntimeStatus | null
   refreshing?: boolean
   scanTasks?: ScanProgress[]
@@ -54,7 +59,7 @@ const emit = defineEmits<{
   'add-source': []
   'update:searchKeyword': [val: string]
   'submit-search': []
-  'toggle-search-scope': []
+  'update:searchAll': [value: boolean]
   'back-detail': []
   refresh: []
   'cancel-scan': [sourceId: string]
@@ -65,7 +70,25 @@ const emit = defineEmits<{
 }>()
 
 const searchOpen = ref(false)
+const searchBoxRef = ref<HTMLElement | null>(null)
 const searchInputRef = ref<HTMLInputElement | null>(null)
+const scopeMenuOpen = ref(false)
+const selectedSearchScope = computed(() => (props.searchAll || !props.localSearchScope ? 'all' : 'local'))
+const searchScopeLabel = computed(() => (selectedSearchScope.value === 'all' ? '全库' : props.localSearchScope))
+const searchScopeOptions = computed(() => [
+  {
+    key: 'local' as const,
+    label: props.localSearchScope,
+    desc: '仅在当前范围内检索',
+    icon: LayersOutline,
+  },
+  {
+    key: 'all' as const,
+    label: '全库',
+    desc: '跨全部已连接播放源检索',
+    icon: GlobeOutline,
+  },
+])
 
 const downloadSpeedText = computed(() => {
   const bps = props.downloadTotalSpeed || 0
@@ -101,10 +124,32 @@ async function openSearch() {
   searchInputRef.value?.focus()
 }
 
+// 清除查询后继续保留输入焦点，方便开始下一次搜索。
+function clearSearch() {
+  searchOpen.value = true
+  emit('update:searchKeyword', '')
+  searchInputRef.value?.focus()
+}
+
+// 关闭输入框时同时收起范围菜单和搜索结果。
 function closeSearch() {
   emit('update:searchKeyword', '')
+  scopeMenuOpen.value = false
   searchOpen.value = false
 }
+
+// 选择明确的范围，重复选择当前项时只关闭菜单。
+function selectSearchScope(key: 'local' | 'all') {
+  scopeMenuOpen.value = false
+  if (key !== selectedSearchScope.value) {
+    emit('update:searchAll', key === 'all')
+  }
+  void nextTick(() => searchInputRef.value?.focus())
+}
+
+onClickOutside(searchBoxRef, () => {
+  if (!props.searchKeyword && !scopeMenuOpen.value) closeSearch()
+})
 
 useEventListener(window, 'keydown', (e: KeyboardEvent) => {
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
@@ -228,27 +273,73 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
         @clear-finished="emit('clear-finished-scans')"
       />
 
-      <div v-if="searchOpen || searchKeyword" class="glass-capsule inline-search">
+      <div v-if="searchOpen || searchKeyword" ref="searchBoxRef" class="glass-capsule inline-search">
         <NIcon :size="14" class="inline-search-icon"><SearchOutline /></NIcon>
         <input
           ref="searchInputRef"
           :value="searchKeyword"
           type="text"
           class="inline-search-input"
-          placeholder="搜索番剧、声优或拼音..."
+          placeholder="搜索作品或声优"
+          aria-label="搜索作品或声优"
           @input="emit('update:searchKeyword', ($event.target as HTMLInputElement).value)"
           @keydown.enter="emit('submit-search')"
           @keydown.esc="closeSearch"
         />
-        <button
-          v-if="canSwitchSearchScope"
-          type="button"
-          class="inline-search-scope"
-          :aria-label="`搜索范围：${searchScope}，点击切换`"
-          @click="emit('toggle-search-scope')"
-        >{{ searchScope }}</button>
-        <span v-else class="inline-search-scope">{{ searchScope }}</span>
-        <button type="button" class="inline-clear" title="关闭搜索" @click="closeSearch">
+        <AppPopover
+          v-if="localSearchScope"
+          v-model:show="scopeMenuOpen"
+          trigger="click"
+          placement="bottom-end"
+          raw
+          :show-arrow="false"
+        >
+          <template #trigger>
+            <button
+              type="button"
+              class="inline-search-scope"
+              :class="{ 'is-all': selectedSearchScope === 'all', 'is-open': scopeMenuOpen }"
+              :title="`搜索范围：${searchScopeLabel}`"
+              :aria-label="`搜索范围：${searchScopeLabel}`"
+              aria-haspopup="menu"
+              :aria-expanded="scopeMenuOpen"
+            >
+              <NIcon :size="14" aria-hidden="true">
+                <GlobeOutline v-if="selectedSearchScope === 'all'" />
+                <LayersOutline v-else />
+              </NIcon>
+              <NIcon :size="9" class="scope-chevron" :class="{ rotated: scopeMenuOpen }" aria-hidden="true">
+                <ChevronDownOutline />
+              </NIcon>
+            </button>
+          </template>
+
+          <div class="search-scope-popover" :class="isDark ? 'is-dark' : 'is-light'" role="menu" aria-label="搜索范围">
+            <div class="scope-pop-head">搜索范围</div>
+            <button
+              v-for="opt in searchScopeOptions"
+              :key="opt.key"
+              type="button"
+              role="menuitemradio"
+              class="scope-pop-item"
+              :class="{ active: selectedSearchScope === opt.key }"
+              :aria-checked="selectedSearchScope === opt.key ? 'true' : 'false'"
+              @click="selectSearchScope(opt.key)"
+            >
+              <span class="scope-pop-icon">
+                <NIcon :size="14"><component :is="opt.icon" /></NIcon>
+              </span>
+              <span class="scope-pop-text">
+                <span class="scope-pop-label">{{ opt.label }}</span>
+                <span class="scope-pop-desc">{{ opt.desc }}</span>
+              </span>
+              <NIcon v-if="selectedSearchScope === opt.key" class="scope-pop-check" :size="15">
+                <CheckmarkOutline />
+              </NIcon>
+            </button>
+          </div>
+        </AppPopover>
+        <button v-if="searchKeyword" type="button" class="inline-clear" title="清除搜索" aria-label="清除搜索" @click="clearSearch">
           <NIcon :size="13"><CloseOutline /></NIcon>
         </button>
       </div>
@@ -654,6 +745,7 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
   flex: 1;
   min-width: 0;
   height: 100%;
+  padding: 0;
   border: none;
   outline: none;
   background: transparent;
@@ -663,18 +755,151 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
 }
 
 .inline-search-scope {
-  flex-shrink: 0;
-  padding: 2px 6px;
-  border: 0;
-  border-radius: 6px;
+  display: inline-flex;
+  height: 24px;
+  padding: 0 7px;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  border: 1px solid transparent;
+  border-radius: 999px;
   background: var(--bg-nav-hover);
   color: var(--ink-secondary);
+  cursor: pointer;
+  transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+}
+
+.inline-search-scope:hover,
+.inline-search-scope.is-open {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 32%, transparent);
+  color: var(--ink-primary);
+}
+
+.inline-search-scope.is-all {
+  color: var(--accent);
+}
+
+.scope-chevron {
+  opacity: 0.72;
+  transition: transform 0.18s ease;
+}
+
+.scope-chevron.rotated {
+  transform: rotate(180deg);
+}
+
+.search-scope-popover {
+  width: 224px;
+  margin-top: 10px;
+  padding: 6px;
+  border-radius: 15px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-floating-popover);
+  backdrop-filter: blur(24px) saturate(160%);
+  -webkit-backdrop-filter: blur(24px) saturate(160%);
+  box-shadow: 0 14px 36px rgba(8, 13, 24, 0.28);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.search-scope-popover.is-light {
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.12);
+}
+
+.scope-pop-head {
+  padding: 4px 10px 3px;
   font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  color: var(--ink-muted);
+}
+
+.scope-pop-item {
+  width: 100%;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 9px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--ink-primary);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+
+.scope-pop-item:hover:not(.active) {
+  background: var(--bg-nav-hover);
+}
+
+.scope-pop-item.active {
+  background: color-mix(in srgb, var(--accent) 13%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 28%, transparent);
+}
+
+.scope-pop-icon {
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+  border-radius: 8px;
+  background: var(--bg-nav-hover);
+  color: var(--ink-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.scope-pop-item.active .scope-pop-icon {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  color: var(--accent);
+}
+
+.scope-pop-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.scope-pop-label {
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.3;
+  color: var(--ink-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-button.inline-search-scope {
-  cursor: pointer;
+.scope-pop-item.active .scope-pop-label {
+  font-weight: 600;
+}
+
+.scope-pop-desc {
+  font-size: 10.5px;
+  line-height: 1.3;
+  color: var(--ink-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.scope-pop-check {
+  flex-shrink: 0;
+  color: var(--accent);
+}
+
+.inline-search-scope:focus-visible,
+.inline-clear:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 
 .inline-search-input::placeholder {
@@ -685,6 +910,7 @@ button.inline-search-scope {
 .inline-clear {
   width: 18px;
   height: 18px;
+  flex: none;
   border-radius: 999px;
   border: none;
   background: rgba(148, 163, 184, 0.25);

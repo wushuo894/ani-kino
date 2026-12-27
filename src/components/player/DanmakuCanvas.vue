@@ -2,6 +2,7 @@
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useResizeObserver } from '@vueuse/core'
 import type { DanmakuComment, PlayerDanmakuPayload } from '../../mygo'
+import { estimatePlaybackPosition, PLAYBACK_STATE_INTERVAL_MS } from '../../utils/playbackTiming'
 
 const props = defineProps<{
   visible: boolean
@@ -45,9 +46,10 @@ let dpr = 1
 let lastRenderedFontSize = 0
 let lastRenderedDpr = 0
 
-// 平滑时钟状态：以最近一次同步到的后端播放进度为锚点，结合 performance.now() 60fps 插值
+// 只有播放器进度前进或跳转后才重置时钟锚点。
 let syncPosSec = 0
 let syncWallMs = 0
+let syncSpeed = 0
 let lastClockSec = 0
 let frozenTimeSec: number | null = null
 
@@ -231,12 +233,12 @@ function seekTo(nowSec: number) {
   lastClockSec = nowSec
 }
 
+// 暂停或缓冲时保留最后绘制位置，播放时只在最近的进度样本后短暂外推。
 function getCurrentTimeSec(wallNowMs: number): number {
   if (props.paused) {
     return frozenTimeSec ?? props.positionSec
   }
-  const elapsedSec = Math.max(0, (wallNowMs - syncWallMs) / 1000) * (props.speed || 1.0)
-  return syncPosSec + elapsedSec
+  return estimatePlaybackPosition(syncPosSec, wallNowMs - syncWallMs, syncSpeed)
 }
 
 /**
@@ -298,12 +300,16 @@ function stopLoop() {
   }
 }
 
-function canAnimate(): boolean {
-  return Boolean(props.visible && !props.paused && props.payload && sortedComments.length > 0)
+// 进度停止变化后，画到外推上限就停掉 rAF，直到收到新进度。
+function canAnimate(wallNowMs: number): boolean {
+  return Boolean(
+    props.visible && !props.paused && props.payload && sortedComments.length > 0 &&
+    syncSpeed > 0 && wallNowMs - syncWallMs < PLAYBACK_STATE_INTERVAL_MS,
+  )
 }
 
 function startLoop() {
-  if (rafId || !canAnimate()) return
+  if (rafId) return
   rafId = window.requestAnimationFrame(tick)
 }
 
@@ -325,10 +331,12 @@ function drawFrame(wallNowMs: number) {
     seekTo(getCurrentTimeSec(wallNowMs))
   }
 
-  const nowSec = getCurrentTimeSec(wallNowMs)
-  if (Math.abs(nowSec - lastClockSec) > 1.2 || nowSec < lastClockSec - 0.2) {
-    seekTo(nowSec)
+  const positionSec = getCurrentTimeSec(wallNowMs)
+  if (positionSec - lastClockSec > 1.2) {
+    seekTo(positionSec)
   }
+  // 小幅的轮询校正等待视频进度追上，避免卡顿恢复时弹幕回退。
+  const nowSec = Math.max(lastClockSec, positionSec)
   lastClockSec = nowSec
 
   const scrollDur = getScrollDuration()
@@ -461,7 +469,7 @@ function drawFrame(wallNowMs: number) {
 function tick(wallNowMs: number) {
   rafId = 0
   drawFrame(wallNowMs)
-  if (canAnimate()) {
+  if (canAnimate(wallNowMs)) {
     rafId = window.requestAnimationFrame(tick)
   }
 }
@@ -502,8 +510,8 @@ function resizeCanvas() {
 
 // 合并时钟输入，避免暂停与进度同时更新时误把轮询校正当成跳转。
 watch(
-  () => [props.positionSec, props.paused, props.speed, props.seekRevision] as const,
-  ([position, paused, , seekRevision], [, wasPaused, prevSpeed, prevSeekRevision]) => {
+  () => [props.positionSec, props.paused, props.seekRevision] as const,
+  ([position, paused, seekRevision], [prevPosition, wasPaused, prevSeekRevision]) => {
     const nowMs = performance.now()
     const seeked = seekRevision !== prevSeekRevision
     if (paused) {
@@ -520,14 +528,17 @@ watch(
       return
     }
 
-    const estimated = syncPosSec + Math.max(0, (nowMs - syncWallMs) / 1000) * (prevSpeed || 1)
-    syncPosSec = wasPaused && !seeked ? (frozenTimeSec ?? position) : position
+    const estimated = estimatePlaybackPosition(syncPosSec, nowMs - syncWallMs, syncSpeed)
+    const positionChanged = position !== prevPosition
+    // 离开缓冲或暂停时，只有进度变化才重新启动外推。
+    syncPosSec = wasPaused && !seeked && !positionChanged ? (frozenTimeSec ?? position) : position
     syncWallMs = nowMs
+    syncSpeed = positionChanged || seeked ? props.speed || 1 : 0
     frozenTimeSec = null
-    if (seeked || (!wasPaused && Math.abs(position - estimated) > 0.45)) {
+    if (seeked || (!wasPaused && (position < prevPosition - 0.2 || position > estimated + 0.45))) {
       seekTo(position)
     }
-    startLoop()
+    syncLoopAndRedraw()
   },
 )
 
@@ -539,10 +550,8 @@ watch(
     if (props.paused && nextPayload?.comments !== previousPayload?.comments) {
       frozenTimeSec = props.positionSec
     }
-    const nowMs = performance.now()
-    syncPosSec = props.positionSec
-    syncWallMs = nowMs
-    seekTo(getCurrentTimeSec(nowMs))
+    const position = getCurrentTimeSec(performance.now())
+    seekTo(nextPayload?.comments === previousPayload?.comments ? Math.max(lastClockSec, position) : position)
     syncLoopAndRedraw()
   },
   { immediate: true },
@@ -551,10 +560,8 @@ watch(
 watch(
   () => props.visible,
   () => {
-    syncPosSec = props.positionSec
-    syncWallMs = performance.now()
     if (props.visible) {
-      seekTo(getCurrentTimeSec(syncWallMs))
+      seekTo(getCurrentTimeSec(performance.now()))
     }
     syncLoopAndRedraw()
   },
@@ -571,7 +578,6 @@ onMounted(() => {
   }
   resizeCanvas()
   syncPosSec = props.positionSec
-  syncWallMs = performance.now()
   syncLoopAndRedraw()
 })
 

@@ -135,6 +135,7 @@
 :root[data-platform="linux"] .alpha-index-rail,
 :root[data-platform="linux"] .alpha-toast-bubble,
 :root[data-platform="linux"] .search-capsule,
+:root[data-platform="linux"] .search-scope-popover,
 :root[data-platform="linux"] .group-box {
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
@@ -232,4 +233,129 @@ textarea {
 .n-dialog {
   border-radius: 16px !important;
   border: 1px solid var(--border-subtle) !important;
+}
+
+/* MessageProvider 把提示挂到 body，使用全局主题变量和独立容器类。 */
+.app-toast-stack {
+  pointer-events: none;
+  --toast-success: #087c59;
+  --toast-warning: #9c5b13;
+  --toast-error: #c43454;
+  --toast-shadow: 0 3px 8px rgba(15, 23, 42, 0.06), 0 12px 28px rgba(15, 23, 42, 0.12);
+}
+
+:root[data-appearance="dark"] .app-toast-stack {
+  --toast-success: #5de3ae;
+  --toast-warning: #ffca7e;
+  --toast-error: #ffa1b2;
+  --toast-shadow: 0 3px 9px rgba(0, 0, 0, 0.2), 0 14px 32px rgba(0, 0, 0, 0.32);
+}
+
+.app-toast-stack .n-message-wrapper {
+  max-width: min(440px, calc(100vw - 32px));
+  margin: 0 0 8px;
+  pointer-events: auto;
+}
+
+.app-toast-stack .n-message {
+  --toast-tone: var(--accent);
+  min-width: 0;
+  max-width: 100%;
+  min-height: 46px;
+  gap: 10px;
+  padding: 8px 10px 8px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 14px;
+  color: var(--ink-primary);
+  background:
+    radial-gradient(ellipse at 2% 0%, color-mix(in srgb, var(--toast-tone) 10%, transparent), transparent 68%),
+    color-mix(in srgb, var(--bg-surface-strong) 72%, var(--bg-canvas));
+  box-shadow: var(--toast-shadow);
+}
+
+.app-toast-stack .n-message--success-type { --toast-tone: var(--toast-success); }
+.app-toast-stack .n-message--warning-type { --toast-tone: var(--toast-warning); }
+.app-toast-stack .n-message--error-type { --toast-tone: var(--toast-error); }
+
+.app-toast-stack .n-message__icon {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  margin: 0;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--toast-tone) 13%, transparent);
+  font-size: 16px;
+}
+
+.app-toast-stack .n-message .n-message__icon > .n-base-icon {
+  position: static;
+  grid-area: 1 / 1;
+  color: var(--toast-tone);
+}
+
+.app-toast-stack .n-message__content {
+  /* 在 WebView 中最多展示两行，较长的错误信息在第二行末尾省略。 */
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  min-width: 0;
+  max-height: 3em;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.5;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.app-toast-stack .app-toast-details-button {
+  flex: none;
+  padding: 3px 4px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--accent);
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.app-toast-stack .app-toast-details-button:hover {
+  background: var(--accent-soft);
+}
+
+.app-toast-stack .app-toast-details-button:focus-visible {
+  outline: 2px solid var(--accent);
+}
+
+.app-toast-stack .n-message__close {
+  width: 24px;
+  height: 24px;
+  margin: 0 0 0 4px;
+  border-radius: 7px;
+  color: var(--ink-secondary);
+}
+
+.app-toast-stack .n-message__close:hover {
+  background: var(--bg-nav-hover);
+  color: var(--ink-primary);
+}
+
+.app-toast-stack .n-message__close:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* 保留消息栈的高度过渡，出现和收起时只做短距离位移。 */
+.app-toast-stack .n-message-wrapper:is(.fade-in-height-expand-transition-enter-from, .fade-in-height-expand-transition-leave-to) {
+  transform: translateY(-6px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .app-toast-stack .n-message-wrapper,
+  .app-toast-stack .n-message,
+  .app-toast-stack .n-message-wrapper:is(.fade-in-height-expand-transition-enter-from, .fade-in-height-expand-transition-leave-to) {
+    transition: none;
+    transform: none;
+  }
 }

@@ -53,10 +53,12 @@ import PlayerEpisodeDrawer from '../components/player/PlayerEpisodeDrawer.vue'
 import PlayerQualityPanel from '../components/player/PlayerQualityPanel.vue'
 import PlayerSubtitlePanel from '../components/player/PlayerSubtitlePanel.vue'
 import PlayerStatsOverlay from '../components/player/PlayerStatsOverlay.vue'
+import PlayerRecoveryPanel from '../components/player/PlayerRecoveryPanel.vue'
 import WinControlsCapsule from '../components/layout/WinControlsCapsule.vue'
 import AppPopover from '../components/common/AppPopover.vue'
 import ShareLinkModal from '../components/common/ShareLinkModal.vue'
 import { formatClock } from '../utils/format'
+import { PLAYBACK_STATE_INTERVAL_MS } from '../utils/playbackTiming'
 
 const props = defineProps<{
   immersiveWindow: boolean
@@ -164,6 +166,10 @@ let stopLineSwitchListener: (() => void) | undefined
 
 const availableSourceLines = computed<SourceLine[]>(() => currentSourceObj.value?.lines || [])
 const activeSourceLineId = computed(() => currentSourceObj.value?.activeLineId || '')
+// 恢复面板只列出可切换的线路，本地播放中断时不显示网络线路。
+const recoveryBackupLines = computed(() => state.value.offlineLocal || availableSourceLines.value.length <= 1
+  ? []
+  : availableSourceLines.value.filter(line => line.id !== activeSourceLineId.value))
 const activeSourceLineName = computed(() => {
   const cur = availableSourceLines.value.find((l) => l.id === activeSourceLineId.value)
   return cur?.name || '线路'
@@ -1657,7 +1663,7 @@ useEventListener(window, 'mousemove', onSeekDragMove)
 useEventListener(window, 'mouseup', onSeekDragUp)
 useEventListener(window, 'keydown', handleKeydown)
 useEventListener(window, 'keyup', handleKeyup)
-useIntervalFn(pollState, 500)
+useIntervalFn(pollState, PLAYBACK_STATE_INTERVAL_MS)
 
 onMounted(() => {
   stopLineSwitchListener = events.sourceLineSwitched.on((event) => {
@@ -1709,35 +1715,19 @@ onBeforeUnmount(() => {
   <div
     class="player-overlay-stage"
     :class="{
-      'hide-cursor': !uiVisible && !showEpisodeDrawer,
+      'hide-cursor': !failure && !uiVisible && !showEpisodeDrawer,
       'video-ready': state.videoWidth > 0 || state.durationSec > 0,
     }"
     @mousemove="wakeUI"
   >
-    <!-- 播放器中断后保留当前位置及恢复操作。 -->
-    <div v-if="failure" class="player-boot-mask player-recovery-mask" role="alert">
-      <span>{{ failure.message }}</span>
-      <span class="boot-speed-pill">当前位置 {{ formatClock(failure.positionSec) }}</span>
-      <div class="playback-recovery-actions">
-        <button type="button" class="ctrl-pill-btn accent" :disabled="launching" @click="emit('retry')">
-          {{ launching ? '正在重试…' : '重试播放' }}
-        </button>
-        <button v-if="failure.hasLocalCopy" type="button" class="ctrl-pill-btn" :disabled="launching" @click="emit('retry', true)">
-          播放本地副本
-        </button>
-        <button type="button" class="ctrl-pill-btn" @click="handleClose">关闭</button>
-      </div>
-      <div v-if="!state.offlineLocal && availableSourceLines.length > 1" class="playback-recovery-actions">
-        <button
-          v-for="line in availableSourceLines.filter(candidate => candidate.id !== activeSourceLineId)"
-          :key="line.id"
-          type="button"
-          class="ctrl-pill-btn"
-          :disabled="launching"
-          @click="emit('retry', false, line.id)"
-        >切换至 {{ line.name }}</button>
-      </div>
-    </div>
+    <PlayerRecoveryPanel
+      v-if="failure"
+      :failure="failure"
+      :backup-lines="recoveryBackupLines"
+      :retrying="launching"
+      @retry="(local, lineId) => emit('retry', local, lineId)"
+      @close="handleClose"
+    />
 
     <!-- 视频首帧未就绪前的深色防透底幕布（载入阶段始终显示实时加载速度），出画后瞬间切全透明 -->
     <div v-else-if="!isVideoReady" class="player-boot-mask">
@@ -1771,7 +1761,7 @@ onBeforeUnmount(() => {
     <DanmakuCanvas
       ref="danmakuCanvasRef"
       :visible="isVideoReady && state.danmakuLoaded && state.danmakuVisible"
-      :paused="state.paused || state.buffering"
+      :paused="state.paused || state.buffering || Boolean(failure)"
       :position-sec="state.positionSec"
       :seek-revision="danmakuSeekRevision"
       :speed="state.speed"
@@ -2609,13 +2599,6 @@ onBeforeUnmount(() => {
   cursor: none;
 }
 
-.playback-recovery-actions {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 8px;
-}
-
 .player-boot-mask {
   position: absolute;
   inset: 0;
@@ -2629,12 +2612,6 @@ onBeforeUnmount(() => {
   color: rgba(226, 232, 240, 0.82);
   font-size: 13px;
   pointer-events: none;
-}
-
-/* 恢复面板覆盖原播放控件，并接收重试和切线点击。 */
-.player-recovery-mask {
-  z-index: 20;
-  pointer-events: auto;
 }
 
 .boot-spinner {
