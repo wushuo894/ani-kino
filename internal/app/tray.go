@@ -20,8 +20,8 @@ var (
 	macTrayIconBytes []byte
 )
 
-// getMacTemplateTrayIconPNG 从应用图标中提取像素猫主体剪影并裁剪缩放为 36x36（18pt@2x）透明模板图，
-// 配合 IconIsTemplate: true 让 macOS 菜单栏自动根据深浅色渲染为纯白或纯黑。
+// getMacTemplateTrayIconPNG 从应用图标中提取像素猫主体剪影并按固定高度 36px（18pt@2x）等比裁剪缩放，
+// 配合 mygo 按高度 18pt 等比渲染与 IconIsTemplate: true，避免横版猫头被正方形画布压扁显得偏小。
 func getMacTemplateTrayIconPNG() []byte {
 	macTrayIconOnce.Do(func() {
 		if len(appIconPNG) == 0 {
@@ -37,16 +37,21 @@ func getMacTemplateTrayIconPNG() []byte {
 		mask := image.NewNRGBA(image.Rect(0, 0, sw, sh))
 		minX, minY, maxX, maxY := sw, sh, -1, -1
 
-		for y := 0; y < sh; y++ {
-			for x := 0; x < sw; x++ {
+		// 排除圆角底板外圈（上下各 14%、左右各 8%）的顶部反光白边，仅提取居中猫头与胡须主体
+		marginX := sw * 8 / 100
+		marginY := sh * 14 / 100
+		for y := marginY; y < sh-marginY; y++ {
+			for x := marginX; x < sw-marginX; x++ {
 				c := color.NRGBAModel.Convert(img.At(sb.Min.X+x, sb.Min.Y+y)).(color.NRGBA)
 				if c.A < 32 {
 					continue
 				}
 				r, g, b := int(c.R), int(c.G), int(c.B)
+				maxC := max(r, max(g, b))
+				minC := min(r, min(g, b))
 				var alpha uint8
-				// 1. 白色猫头、胡须与镜片高光
-				if r >= 215 && g >= 215 && b >= 215 {
+				// 1. 纯白猫头、胡须与镜片高光（低饱和度过滤蓝紫高光边）
+				if r >= 220 && g >= 220 && b >= 220 && maxC-minC <= 28 {
 					alpha = 255
 				} else if r >= 200 && g >= 110 && g <= 210 && b >= 145 && r-g >= 20 && b-g >= 10 {
 					// 2. 粉色内耳与鼻子：半透明保留层次，不与猫脸糊成一块
@@ -76,20 +81,20 @@ func getMacTemplateTrayIconPNG() []byte {
 		}
 
 		cropped := mask.SubImage(image.Rect(minX, minY, maxX+1, maxY+1))
-		const canvasSize = 36
-		const pad = 2
+		// mygo 在 macOS 上固定按高度 18pt 等比绘制状态栏图标，因此画布高度固定为 36px（@2x）且垂直零留白，
+		// 宽度随猫头实际比例自然展开，使视觉高度与系统及其他菜单栏图标完全齐平。
+		const canvasH = 36
+		const padY = 3
+		const padX = 2
 		cw, ch := maxX-minX+1, maxY-minY+1
-		maxInner := canvasSize - pad*2
-		dstW, dstH := maxInner, maxInner
-		if cw >= ch {
-			dstH = max(1, ch*maxInner/cw)
-		} else {
-			dstW = max(1, cw*maxInner/ch)
-		}
+		dstH := canvasH - padY*2
+		dstW := max(1, (cw*dstH+ch/2)/ch)
+		canvasW := max(canvasH, dstW+padX*2)
+
 		scaled := resizeNRGBABilinear(cropped, dstW, dstH)
-		canvas := image.NewNRGBA(image.Rect(0, 0, canvasSize, canvasSize))
-		offX := (canvasSize - dstW) / 2
-		offY := (canvasSize - dstH) / 2
+		canvas := image.NewNRGBA(image.Rect(0, 0, canvasW, canvasH))
+		offX := (canvasW - dstW) / 2
+		offY := (canvasH - dstH) / 2
 		for y := 0; y < dstH; y++ {
 			for x := 0; x < dstW; x++ {
 				canvas.SetNRGBA(offX+x, offY+y, scaled.NRGBAAt(x, y))
