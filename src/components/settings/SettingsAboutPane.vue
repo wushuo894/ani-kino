@@ -89,8 +89,8 @@ const message = useMessage()
 const { copyText } = useCopy()
 const showLicensesModal = ref(false)
 
-// Telegram 交流群链接（待配置后填写）
-const TELEGRAM_GROUP_URL = ''
+// Telegram 交流群链接
+const TELEGRAM_GROUP_URL = 'https://t.me/anikinooo'
 
 function handleOpenTelegram() {
   if (!TELEGRAM_GROUP_URL) {
