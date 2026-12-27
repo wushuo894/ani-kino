@@ -370,7 +370,7 @@ type AppSettings struct {
 	SubPos               int     `json:"subPos"`               // 字幕垂直位置（0..100，默认 100 底部）
 	SubASSOverride       string  `json:"subAssOverride"`       // no | yes | force
 	SubUseMargins        bool    `json:"subUseMargins"`        // 字幕优先显示在黑边区域
-	AISubProvider        string  `json:"aiSubProvider"`        // AI 字幕引擎：openai | apple（macOS 端侧 FoundationModels）
+	AISubProvider        string  `json:"aiSubProvider"`        // AI 字幕引擎：openai | apple_translate（macOS 离线翻译）| apple（macOS 端侧 FoundationModels）
 	AISubBaseURL         string  `json:"aiSubBaseUrl"`         // OpenAI 兼容 API 地址（支持 DeepSeek / 通义千问 / 本机 Ollama / MLX）
 	AISubAPIKey          string  `json:"aiSubApiKey"`          // OpenAI 兼容 API Key（本机 Ollama 可留空）
 	AISubModel           string  `json:"aiSubModel"`           // 翻译模型名称（如 deepseek-chat / qwen2.5:7b）
@@ -1188,10 +1188,12 @@ type PluginScraperMeta struct {
 
 // AISubtitleCapability 描述当前设备对端侧 AI 字幕模型的支持状态。
 type AISubtitleCapability struct {
-	Platform       string `json:"platform"`
-	AppleSupported bool   `json:"appleSupported"` // 是否在 macOS 平台上支持检测 Apple 端侧模型
-	AppleAvailable bool   `json:"appleAvailable"` // Apple FoundationModels 当前是否就绪可用
-	AppleReason    string `json:"appleReason,omitempty"`
+	Platform                string `json:"platform"`
+	AppleSupported          bool   `json:"appleSupported"`          // 是否在 macOS 平台上支持检测 Apple 端侧能力
+	AppleAvailable          bool   `json:"appleAvailable"`          // Apple FoundationModels 当前是否就绪可用
+	AppleReason             string `json:"appleReason,omitempty"`
+	AppleTranslateSupported bool   `json:"appleTranslateSupported"` // macOS 15+ 系统离线 Translation 框架是否支持
+	AppleTranslateHint      string `json:"appleTranslateHint,omitempty"`
 }
 
 // AISubtitleTranslateProgress 描述当前播放器 AI 字幕翻译的实时进度。

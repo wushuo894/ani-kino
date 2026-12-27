@@ -34,7 +34,9 @@ import {
   InformationCircleOutline,
   LibraryOutline,
   CloseOutline,
+  LanguageOutline,
   LockClosedOutline,
+  SettingsOutline,
   LockOpenOutline,
   MoonOutline,
   OpenOutline,
@@ -69,7 +71,7 @@ import {
   type URLSchemeStatus,
 } from '../mygo'
 
-type SettingGroup = 'appearance' | 'engine' | 'playback' | 'danmaku' | 'scraper' | 'download' | 'plugins' | 'system' | 'about'
+type SettingGroup = 'appearance' | 'engine' | 'playback' | 'subtitle' | 'danmaku' | 'scraper' | 'download' | 'plugins' | 'network' | 'general' | 'about'
 
 const props = defineProps<{
   presets: PlayerPreset[]
@@ -273,6 +275,42 @@ const subOverrideOptions = [
 
 const aiSubCap = ref<AISubtitleCapability | null>(null)
 const testingAISub = ref(false)
+const fetchingAIModels = ref(false)
+const aiSubModelList = ref<string[]>([])
+
+const aiSubModelOptions = computed(() => {
+  const list = [...aiSubModelList.value]
+  const cur = (settings.value.aiSubModel || '').trim()
+  if (cur && !list.includes(cur)) {
+    list.unshift(cur)
+  }
+  return list.map((m) => ({ label: m, value: m }))
+})
+
+async function handleFetchAIModels() {
+  const base = (settings.value.aiSubBaseUrl || '').trim()
+  if (!base) {
+    message.warning('请先填写 API 地址或中转站域名')
+    return
+  }
+  fetchingAIModels.value = true
+  try {
+    const models = (await App.listAISubtitleModels(base, settings.value.aiSubApiKey || '')) || []
+    aiSubModelList.value = models
+    if (models.length === 0) {
+      message.warning('未从该接口拉取到模型，请直接手动输入模型名')
+    } else {
+      if (!settings.value.aiSubModel) {
+        settings.value.aiSubModel = models[0]
+      }
+      message.success(`已获取 ${models.length} 个可用模型`)
+    }
+  } catch (err: any) {
+    message.error(err?.message || '获取模型列表失败')
+  } finally {
+    fetchingAIModels.value = false
+  }
+}
 
 const aiSubTargetLangOptions = [
   { label: '简体中文', value: '简体中文' },
@@ -282,9 +320,11 @@ const aiSubTargetLangOptions = [
 ]
 
 const aiSubPresets = [
+  { label: 'OpenAI', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
   { label: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
   { label: '通义千问', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen-plus' },
-  { label: '本机 Ollama', baseUrl: 'http://127.0.0.1:11434/v1', model: 'qwen2.5:7b' },
+  { label: 'Gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', model: 'gemini-2.5-flash' },
+  { label: 'Ollama', baseUrl: 'http://127.0.0.1:11434/v1', model: 'qwen2.5:7b' },
 ]
 
 function applyAISubPreset(p: { baseUrl: string; model: string }) {
@@ -356,14 +396,16 @@ const testingProxy = ref(false)
 let pollTimer: ReturnType<typeof setInterval> | null = null
 
 const navGroups: { id: SettingGroup; label: string; icon: any }[] = [
-  { id: 'appearance', label: '外观与通用', icon: ColorPaletteOutline },
+  { id: 'appearance', label: '外观与首页', icon: ColorPaletteOutline },
   { id: 'engine', label: '内核与画质', icon: HardwareChipOutline },
   { id: 'playback', label: '播放与操控', icon: PlayCircleOutline },
+  { id: 'subtitle', label: '字幕与 AI', icon: LanguageOutline },
   { id: 'danmaku', label: '弹幕与追番', icon: ChatbubbleEllipsesOutline },
   { id: 'scraper', label: '刮削与媒体', icon: LibraryOutline },
   { id: 'download', label: '媒体下载', icon: CloudDownloadOutline },
   { id: 'plugins', label: '插件与商店', icon: CubeOutline },
-  { id: 'system', label: '网络与系统', icon: GlobeOutline },
+  { id: 'network', label: '网络与缓冲', icon: GlobeOutline },
+  { id: 'general', label: '常规与隐私', icon: SettingsOutline },
   { id: 'about', label: '关于', icon: InformationCircleOutline },
 ]
 
@@ -1340,7 +1382,7 @@ onBeforeUnmount(() => {
         <!-- 1. 外观与通用 -->
         <section v-if="activeGroup === 'appearance'" class="setting-pane">
           <div class="pane-head">
-            <h2>外观与通用</h2>
+            <h2>外观与首页</h2>
             <p>自定义明暗主题、强调色、启动页布局与海报墙展示细节</p>
           </div>
 
@@ -1394,138 +1436,6 @@ onBeforeUnmount(() => {
                 <div class="row-sub">在首页与详情页底层叠加随剧照变化的柔和模糊光晕，关闭后更省电纯粹</div>
               </div>
               <NSwitch v-model:value="settings.enableMonetBg" />
-            </div>
-          </div>
-
-          <div class="sub-heading">隐私锁</div>
-          <div class="group-box">
-            <div class="setting-row">
-              <div class="row-text">
-                <div class="row-title">隐私锁密码</div>
-                <div class="row-sub">
-                  <template v-if="privacyStatus?.lockEnabled">
-                    已开启 4 位数字密码保护，重启应用后自动重新锁定
-                  </template>
-                  <template v-else>
-                    设置 4 位数字密码后，解锁或取消隐藏播放源时均需验证
-                  </template>
-                </div>
-              </div>
-              <NSpace :size="8">
-                <NButton
-                  v-if="!privacyStatus?.lockEnabled"
-                  size="small"
-                  type="primary"
-                  secondary
-                  @click="openPrivacyPinModal('set')"
-                >
-                  设置密码
-                </NButton>
-                <template v-else>
-                  <NButton size="small" secondary @click="openPrivacyPinModal('change')">修改密码</NButton>
-                  <NButton size="small" quaternary type="error" @click="openPrivacyPinModal('remove')">移除密码</NButton>
-                </template>
-              </NSpace>
-            </div>
-
-            <div class="setting-row">
-              <div class="row-text">
-                <div class="row-title">隐藏播放源状态</div>
-                <div class="row-sub">
-                  已隐藏 {{ privacyStatus?.hiddenSourceCount || 0 }} 个播放源 ·
-                  {{ privacyStatus?.unlocked ? '本次会话已解锁' : '已锁定隐藏' }}
-                  · 快捷键 ⌘⇧P / Ctrl+Shift+P
-                </div>
-              </div>
-              <NSpace :size="8">
-                <NButton
-                  v-if="privacyStatus?.unlocked"
-                  size="small"
-                  type="primary"
-                  secondary
-                  @click="emit('lock-privacy')"
-                >
-                  <template #icon>
-                    <NIcon><LockClosedOutline /></NIcon>
-                  </template>
-                  立即锁定
-                </NButton>
-                <NButton
-                  v-else
-                  size="small"
-                  secondary
-                  :disabled="(privacyStatus?.hiddenSourceCount || 0) === 0"
-                  @click="emit('request-unlock')"
-                >
-                  <template #icon>
-                    <NIcon><LockOpenOutline /></NIcon>
-                  </template>
-                  解锁查看
-                </NButton>
-              </NSpace>
-            </div>
-          </div>
-
-          <div class="sub-heading">启动与窗口</div>
-          <div class="group-box">
-            <div class="setting-row">
-              <div class="row-text">
-                <div class="row-title">默认首页播放源</div>
-                <div class="row-sub">启动应用时默认打开的播放源，删除后自动回退到全部播放源</div>
-              </div>
-              <div class="row-control" style="min-width: 240px">
-                <NSelect
-                  v-model:value="settings.defaultHomeSourceId"
-                  size="small"
-                  :options="defaultHomeSourceOptions"
-                />
-              </div>
-            </div>
-
-            <div class="setting-row">
-              <div class="row-text">
-                <div class="row-title">默认启动页面</div>
-                <div class="row-sub">打开应用时默认进入的顶栏页面</div>
-              </div>
-              <div class="row-control" style="min-width: 180px">
-                <NSelect
-                  v-model:value="settings.defaultStartTab"
-                  size="small"
-                  :options="startTabOptions"
-                />
-              </div>
-            </div>
-
-            <div class="setting-row">
-              <div class="row-text">
-                <div class="row-title">记住窗口大小与位置</div>
-                <div class="row-sub">退出时保存窗口尺寸与位置，下次启动自动还原</div>
-              </div>
-              <NSwitch v-model:value="settings.rememberWindowBounds" />
-            </div>
-
-            <div class="setting-row">
-              <div class="row-text">
-                <div class="row-title">启用系统托盘</div>
-                <div class="row-sub">在系统菜单栏或任务栏显示托盘图标</div>
-              </div>
-              <NSwitch v-model:value="settings.enableTray" />
-            </div>
-
-            <div v-if="settings.enableTray" class="setting-row">
-              <div class="row-text">
-                <div class="row-title">关闭窗口时最小化到托盘</div>
-                <div class="row-sub">点击关闭按钮时隐藏至后台运行，可从托盘菜单彻底退出</div>
-              </div>
-              <NSwitch v-model:value="settings.closeToTray" />
-            </div>
-
-            <div class="setting-row">
-              <div class="row-text">
-                <div class="row-title">桌面系统通知</div>
-                <div class="row-sub">窗口退至后台时推送下载、刮削与同步异常提醒</div>
-              </div>
-              <NSwitch v-model:value="settings.enableSystemNotify" />
             </div>
           </div>
 
@@ -2032,7 +1942,7 @@ onBeforeUnmount(() => {
         <section v-else-if="activeGroup === 'playback'" class="setting-pane">
           <div class="pane-head">
             <h2>播放与操控</h2>
-            <p>配置音频直通、倍速操控、音轨与字幕外观、跳过片头片尾、一键截图与快捷键</p>
+            <p>配置音频、倍速、音轨偏好、跳过片头片尾、截图与快捷键</p>
           </div>
 
           <div class="sub-heading">音频、倍速与操控</div>
@@ -2063,8 +1973,8 @@ onBeforeUnmount(() => {
 
             <div class="setting-row">
               <div class="row-text">
-                <div class="row-title">记忆上次音量与静音状态</div>
-                <div class="row-sub">自动保存退出前的音量，下次开播沿用</div>
+                <div class="row-title">记住音量与静音</div>
+                <div class="row-sub">下次开播自动沿用上次退出时的音量状态</div>
               </div>
               <NSwitch v-model:value="settings.rememberVolume" />
             </div>
@@ -2143,20 +2053,20 @@ onBeforeUnmount(() => {
             </div>
           </div>
 
-          <div class="sub-heading">番剧偏好与字幕外观</div>
+          <div class="sub-heading">番剧偏好与音轨</div>
           <div class="group-box">
             <div class="setting-row">
               <div class="row-text">
-                <div class="row-title">单集播完自动连播下一集</div>
-                <div class="row-sub">自动衔接下一集并在季末顺延至下一季</div>
+                <div class="row-title">播完自动连播</div>
+                <div class="row-sub">自动衔接下一集，季末自动顺延至下一季</div>
               </div>
               <NSwitch v-model:value="settings.autoPlayNext" />
             </div>
 
             <div class="setting-row">
               <div class="row-text">
-                <div class="row-title">自动跳过 OP / ED</div>
-                <div class="row-sub">识别 MKV 章节名称（OP / Opening / 片头 / ED / 片尾）</div>
+                <div class="row-title">识别章节片头片尾</div>
+                <div class="row-sub">自动识别视频内置的 OP / ED 章节标记</div>
               </div>
               <NSwitch v-model:value="settings.skipIntroEnabled" />
             </div>
@@ -2180,194 +2090,6 @@ onBeforeUnmount(() => {
               </div>
             </div>
 
-            <div class="setting-row">
-              <div class="row-text">
-                <div class="row-title">首选字幕语言</div>
-                <div class="row-sub">自动匹配内封与外挂字幕轨道，繁简均自动兼容</div>
-              </div>
-              <div class="lang-segment" role="radiogroup" aria-label="首选字幕语言">
-                <button
-                  v-for="p in subLangPresets"
-                  :key="p.id"
-                  type="button"
-                  class="lang-seg-btn"
-                  :class="{ active: activeSubLang === p.id }"
-                  @click="selectSubLang(p)"
-                >
-                  {{ p.label }}
-                </button>
-              </div>
-            </div>
-
-            <div class="setting-row">
-              <div class="row-text">
-                <div class="row-title">字幕缩放与垂直位置</div>
-                <div class="row-sub">调整字幕大小倍率（0.5 ~ 2.0）与距顶部百分比（100 为底部）</div>
-              </div>
-              <NSpace size="small">
-                <NInputNumber v-model:value="settings.subScale" size="small" :min="0.5" :max="2.0" :step="0.1" style="width: 96px" />
-                <NInputNumber v-model:value="settings.subPos" size="small" :min="0" :max="100" :step="5" style="width: 96px" />
-              </NSpace>
-            </div>
-
-            <div class="setting-row">
-              <div class="row-text">
-                <div class="row-title">ASS 字幕样式覆盖</div>
-                <div class="row-sub">保留特效适合番剧特效字幕；强制统一可解决异常字号或遮挡画面</div>
-              </div>
-              <div class="lang-segment" role="radiogroup" aria-label="ASS 字幕样式覆盖">
-                <button
-                  v-for="opt in subOverrideOptions"
-                  :key="opt.id"
-                  type="button"
-                  class="lang-seg-btn"
-                  :class="{ active: (settings.subAssOverride || 'no') === opt.id }"
-                  @click="settings.subAssOverride = opt.id"
-                >
-                  {{ opt.label }}
-                </button>
-              </div>
-            </div>
-
-            <div class="setting-row">
-              <div class="row-text">
-                <div class="row-title">字幕优先显示在黑边区域</div>
-                <div class="row-sub">宽屏电影存在上下黑边时将字幕排布到黑边内，不遮挡正片</div>
-              </div>
-              <NSwitch v-model:value="settings.subUseMargins" />
-            </div>
-          </div>
-
-          <div class="sub-heading">AI 字幕翻译</div>
-          <div class="group-box">
-            <div class="setting-row">
-              <div class="row-text">
-                <div class="row-title">翻译引擎</div>
-                <div class="row-sub">
-                  {{
-                    (settings.aiSubProvider || 'openai') === 'apple'
-                      ? aiSubCap?.appleReason || '使用 macOS 系统端侧 FoundationModels 模型离线翻译，无需 API Key'
-                      : '支持 OpenAI 兼容接口（DeepSeek / 通义千问 / Gemini / 本机 Ollama & MLX）'
-                  }}
-                </div>
-              </div>
-              <div class="lang-segment" role="radiogroup" aria-label="AI 字幕翻译引擎">
-                <button
-                  type="button"
-                  class="lang-seg-btn"
-                  :class="{ active: (settings.aiSubProvider || 'openai') === 'openai' }"
-                  @click="settings.aiSubProvider = 'openai'"
-                >
-                  OpenAI 兼容 API
-                </button>
-                <button
-                  v-if="aiSubCap?.appleSupported"
-                  type="button"
-                  class="lang-seg-btn"
-                  :class="{ active: settings.aiSubProvider === 'apple' }"
-                  @click="settings.aiSubProvider = 'apple'"
-                >
-                  Apple 端侧模型
-                </button>
-              </div>
-            </div>
-
-            <template v-if="(settings.aiSubProvider || 'openai') === 'openai'">
-              <div class="setting-row">
-                <div class="row-text">
-                  <div class="row-title">快捷预设</div>
-                  <div class="row-sub">一键填入常用云端或本机推理服务地址与推荐模型</div>
-                </div>
-                <div class="lang-segment">
-                  <button
-                    v-for="p in aiSubPresets"
-                    :key="p.label"
-                    type="button"
-                    class="lang-seg-btn"
-                    :class="{ active: settings.aiSubBaseUrl === p.baseUrl }"
-                    @click="applyAISubPreset(p)"
-                  >
-                    {{ p.label }}
-                  </button>
-                </div>
-              </div>
-
-              <div class="setting-row">
-                <div class="row-text">
-                  <div class="row-title">API 地址</div>
-                  <div class="row-sub">以 /v1 结尾，访问本机 Ollama / MLX 时自动直连不走代理</div>
-                </div>
-                <div class="row-control wide">
-                  <NInput
-                    v-model:value="settings.aiSubBaseUrl"
-                    size="small"
-                    placeholder="https://api.deepseek.com/v1"
-                  />
-                </div>
-              </div>
-
-              <div class="setting-row">
-                <div class="row-text">
-                  <div class="row-title">API Key</div>
-                  <div class="row-sub">云端服务必填，本机 Ollama / LM Studio 可留空</div>
-                </div>
-                <div class="row-control wide">
-                  <NInput
-                    v-model:value="settings.aiSubApiKey"
-                    type="password"
-                    show-password-on="click"
-                    size="small"
-                    placeholder="sk-..."
-                  />
-                </div>
-              </div>
-
-              <div class="setting-row">
-                <div class="row-text">
-                  <div class="row-title">翻译模型</div>
-                  <div class="row-sub">例如 deepseek-chat、qwen-plus、gpt-4o-mini、qwen2.5:7b</div>
-                </div>
-                <div class="row-control wide">
-                  <NInput
-                    v-model:value="settings.aiSubModel"
-                    size="small"
-                    placeholder="deepseek-chat"
-                  />
-                </div>
-              </div>
-            </template>
-
-            <div class="setting-row">
-              <div class="row-text">
-                <div class="row-title">目标语言</div>
-                <div class="row-sub">在播放器字幕菜单点击「AI 翻译当前外挂字幕」时输出的目标语言</div>
-              </div>
-              <div class="row-control" style="width: 170px">
-                <NSelect
-                  v-model:value="settings.aiSubTargetLang"
-                  size="small"
-                  :options="aiSubTargetLangOptions"
-                />
-              </div>
-            </div>
-
-            <div class="setting-row">
-              <div class="row-text">
-                <div class="row-title">双语对照字幕</div>
-                <div class="row-sub">译文在上、原文在下并保留原有时间轴与特效定位</div>
-              </div>
-              <NSwitch v-model:value="settings.aiSubBilingual" />
-            </div>
-
-            <div class="setting-row">
-              <div class="row-text">
-                <div class="row-title">连通性测试</div>
-                <div class="row-sub">试译一句日语台词，确认当前模型配置或 Apple 端侧模型可正常工作</div>
-              </div>
-              <NButton size="small" secondary :loading="testingAISub" @click="handleTestAISubtitle">
-                测试翻译
-              </NButton>
-            </div>
           </div>
 
           <div class="sub-heading">片头 / 片尾自动跳过</div>
@@ -2451,6 +2173,231 @@ onBeforeUnmount(() => {
               </button>
             </div>
           </div>
+        </section>
+
+        <!-- 3B. 字幕与 AI -->
+        <section v-else-if="activeGroup === 'subtitle'" class="setting-pane">
+          <div class="pane-head">
+            <h2>字幕与 AI</h2>
+            <p>配置首选字幕、样式外观与 AI 字幕双语翻译</p>
+          </div>
+
+          <div class="sub-heading">字幕外观与匹配</div>
+          <div class="group-box">
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">首选字幕语言</div>
+                <div class="row-sub">自动匹配内封与外挂字幕轨道，繁简均自动兼容</div>
+              </div>
+              <div class="lang-segment" role="radiogroup" aria-label="首选字幕语言">
+                <button
+                  v-for="p in subLangPresets"
+                  :key="p.id"
+                  type="button"
+                  class="lang-seg-btn"
+                  :class="{ active: activeSubLang === p.id }"
+                  @click="selectSubLang(p)"
+                >
+                  {{ p.label }}
+                </button>
+              </div>
+            </div>
+
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">字幕缩放与垂直位置</div>
+                <div class="row-sub">调整字幕大小倍率（0.5 ~ 2.0）与距顶部百分比（100 为底部）</div>
+              </div>
+              <NSpace size="small">
+                <NInputNumber v-model:value="settings.subScale" size="small" :min="0.5" :max="2.0" :step="0.1" style="width: 96px" />
+                <NInputNumber v-model:value="settings.subPos" size="small" :min="0" :max="100" :step="5" style="width: 96px" />
+              </NSpace>
+            </div>
+
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">ASS 字幕样式覆盖</div>
+                <div class="row-sub">保留特效适合番剧特效字幕；强制统一可解决异常字号或遮挡画面</div>
+              </div>
+              <div class="lang-segment" role="radiogroup" aria-label="ASS 字幕样式覆盖">
+                <button
+                  v-for="opt in subOverrideOptions"
+                  :key="opt.id"
+                  type="button"
+                  class="lang-seg-btn"
+                  :class="{ active: (settings.subAssOverride || 'no') === opt.id }"
+                  @click="settings.subAssOverride = opt.id"
+                >
+                  {{ opt.label }}
+                </button>
+              </div>
+            </div>
+
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">字幕优先置于黑边</div>
+                <div class="row-sub">宽屏存在上下黑边时将字幕移入黑边，不遮挡画面</div>
+              </div>
+              <NSwitch v-model:value="settings.subUseMargins" />
+            </div>
+          </div>
+
+          <div class="sub-heading">AI 字幕翻译</div>
+          <div class="group-box">
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">翻译引擎</div>
+                <div class="row-sub">
+                  {{
+                    settings.aiSubProvider === 'apple_translate'
+                      ? aiSubCap?.appleTranslateHint || '系统自带离线翻译，免 Key 且不限地区'
+                      : settings.aiSubProvider === 'apple'
+                        ? aiSubCap?.appleReason || '系统端侧大模型离线翻译，免 Key'
+                        : '支持官方 API、自定义中转站与本机 Ollama'
+                  }}
+                </div>
+              </div>
+              <div class="lang-segment" role="radiogroup" aria-label="AI 字幕翻译引擎">
+                <button
+                  type="button"
+                  class="lang-seg-btn"
+                  :class="{ active: (settings.aiSubProvider || 'openai') === 'openai' }"
+                  @click="settings.aiSubProvider = 'openai'"
+                >
+                  OpenAI 兼容
+                </button>
+                <button
+                  v-if="aiSubCap?.appleSupported"
+                  type="button"
+                  class="lang-seg-btn"
+                  :class="{ active: settings.aiSubProvider === 'apple_translate' }"
+                  @click="settings.aiSubProvider = 'apple_translate'"
+                >
+                  Apple 离线翻译
+                </button>
+                <button
+                  v-if="aiSubCap?.appleSupported"
+                  type="button"
+                  class="lang-seg-btn"
+                  :class="{ active: settings.aiSubProvider === 'apple' }"
+                  @click="settings.aiSubProvider = 'apple'"
+                >
+                  Apple 端侧模型
+                </button>
+              </div>
+            </div>
+
+            <template v-if="(settings.aiSubProvider || 'openai') === 'openai'">
+              <div class="setting-row">
+                <div class="row-text">
+                  <div class="row-title">服务预设</div>
+                  <div class="row-sub">一键填入常用服务地址与默认模型</div>
+                </div>
+                <div class="lang-segment">
+                  <button
+                    v-for="p in aiSubPresets"
+                    :key="p.label"
+                    type="button"
+                    class="lang-seg-btn"
+                    :class="{ active: settings.aiSubBaseUrl === p.baseUrl }"
+                    @click="applyAISubPreset(p)"
+                  >
+                    {{ p.label }}
+                  </button>
+                </div>
+              </div>
+
+              <div class="setting-row">
+                <div class="row-text">
+                  <div class="row-title">接口地址</div>
+                  <div class="row-sub">支持官方接口、自定义中转站或本机地址，仅填域名会自动补全 /v1</div>
+                </div>
+                <div class="row-control wide">
+                  <NInput
+                    v-model:value="settings.aiSubBaseUrl"
+                    size="small"
+                    placeholder="https://api.openai.com/v1 或中转站域名"
+                  />
+                </div>
+              </div>
+
+              <div class="setting-row">
+                <div class="row-text">
+                  <div class="row-title">API Key</div>
+                  <div class="row-sub">云端与中转站必填，本机服务可留空</div>
+                </div>
+                <div class="row-control wide">
+                  <NInput
+                    v-model:value="settings.aiSubApiKey"
+                    type="password"
+                    show-password-on="click"
+                    size="small"
+                    placeholder="sk-..."
+                  />
+                </div>
+              </div>
+
+              <div class="setting-row">
+                <div class="row-text">
+                  <div class="row-title">翻译模型</div>
+                  <div class="row-sub">手动输入或点击右侧拉取可用模型</div>
+                </div>
+                <div class="row-control wide">
+                  <NSelect
+                    v-if="aiSubModelList.length > 0"
+                    v-model:value="settings.aiSubModel"
+                    size="small"
+                    filterable
+                    tag
+                    :options="aiSubModelOptions"
+                    placeholder="选择或输入模型名"
+                  />
+                  <NInput
+                    v-else
+                    v-model:value="settings.aiSubModel"
+                    size="small"
+                    placeholder="gpt-4o-mini / deepseek-chat"
+                  />
+                  <NButton size="small" secondary :loading="fetchingAIModels" @click="handleFetchAIModels">
+                    拉取模型
+                  </NButton>
+                </div>
+              </div>
+            </template>
+
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">目标语言</div>
+                <div class="row-sub">播放器内一键 AI 翻译的输出语言</div>
+              </div>
+              <div class="row-control" style="width: 170px">
+                <NSelect
+                  v-model:value="settings.aiSubTargetLang"
+                  size="small"
+                  :options="aiSubTargetLangOptions"
+                />
+              </div>
+            </div>
+
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">双语对照</div>
+                <div class="row-sub">译文在上、原文在下，保留原时间轴与定位</div>
+              </div>
+              <NSwitch v-model:value="settings.aiSubBilingual" />
+            </div>
+
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">连通测试</div>
+                <div class="row-sub">试译一句台词，确认当前引擎可用</div>
+              </div>
+              <NButton size="small" secondary :loading="testingAISub" @click="handleTestAISubtitle">
+                测试翻译
+              </NButton>
+            </div>
+          </div>
+
         </section>
 
         <!-- 4. 弹幕与追番 -->
@@ -2713,11 +2660,11 @@ onBeforeUnmount(() => {
           @plugins-changed="emit('sources-changed')"
         />
 
-        <!-- 7. 网络与系统 -->
-        <section v-else-if="activeGroup === 'system'" class="setting-pane">
+        <!-- 7. 网络与缓冲 -->
+        <section v-else-if="activeGroup === 'network'" class="setting-pane">
           <div class="pane-head">
-            <h2>网络与系统</h2>
-            <p>配置全局代理、播放缓冲加速、云同步与外部唤起</p>
+            <h2>网络与缓冲</h2>
+            <p>配置全局网络代理、播放缓存与多线程流加速</p>
           </div>
 
           <div class="sub-heading">网络代理</div>
@@ -2838,6 +2785,147 @@ onBeforeUnmount(() => {
                 />
                 <NSwitch v-model:value="settings.multiThreadStream" />
               </NSpace>
+            </div>
+          </div>
+
+        </section>
+
+        <!-- 8. 常规与隐私 -->
+        <section v-else-if="activeGroup === 'general'" class="setting-pane">
+          <div class="pane-head">
+            <h2>常规与隐私</h2>
+            <p>配置启动窗口、系统托盘、隐私锁、数据维护与外部唤起</p>
+          </div>
+
+          <div class="sub-heading">隐私锁</div>
+          <div class="group-box">
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">隐私锁密码</div>
+                <div class="row-sub">
+                  <template v-if="privacyStatus?.lockEnabled">
+                    已开启 4 位数字密码保护，重启应用后自动重新锁定
+                  </template>
+                  <template v-else>
+                    设置 4 位数字密码后，解锁或取消隐藏播放源时均需验证
+                  </template>
+                </div>
+              </div>
+              <NSpace :size="8">
+                <NButton
+                  v-if="!privacyStatus?.lockEnabled"
+                  size="small"
+                  type="primary"
+                  secondary
+                  @click="openPrivacyPinModal('set')"
+                >
+                  设置密码
+                </NButton>
+                <template v-else>
+                  <NButton size="small" secondary @click="openPrivacyPinModal('change')">修改密码</NButton>
+                  <NButton size="small" quaternary type="error" @click="openPrivacyPinModal('remove')">移除密码</NButton>
+                </template>
+              </NSpace>
+            </div>
+
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">隐藏播放源状态</div>
+                <div class="row-sub">
+                  已隐藏 {{ privacyStatus?.hiddenSourceCount || 0 }} 个播放源 ·
+                  {{ privacyStatus?.unlocked ? '本次会话已解锁' : '已锁定隐藏' }}
+                  · 快捷键 ⌘⇧P / Ctrl+Shift+P
+                </div>
+              </div>
+              <NSpace :size="8">
+                <NButton
+                  v-if="privacyStatus?.unlocked"
+                  size="small"
+                  type="primary"
+                  secondary
+                  @click="emit('lock-privacy')"
+                >
+                  <template #icon>
+                    <NIcon><LockClosedOutline /></NIcon>
+                  </template>
+                  立即锁定
+                </NButton>
+                <NButton
+                  v-else
+                  size="small"
+                  secondary
+                  :disabled="(privacyStatus?.hiddenSourceCount || 0) === 0"
+                  @click="emit('request-unlock')"
+                >
+                  <template #icon>
+                    <NIcon><LockOpenOutline /></NIcon>
+                  </template>
+                  解锁查看
+                </NButton>
+              </NSpace>
+            </div>
+          </div>
+
+          <div class="sub-heading">启动与窗口</div>
+          <div class="group-box">
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">默认首页播放源</div>
+                <div class="row-sub">启动应用时默认打开的播放源，删除后自动回退到全部播放源</div>
+              </div>
+              <div class="row-control" style="min-width: 240px">
+                <NSelect
+                  v-model:value="settings.defaultHomeSourceId"
+                  size="small"
+                  :options="defaultHomeSourceOptions"
+                />
+              </div>
+            </div>
+
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">默认启动页面</div>
+                <div class="row-sub">打开应用时默认进入的顶栏页面</div>
+              </div>
+              <div class="row-control" style="min-width: 180px">
+                <NSelect
+                  v-model:value="settings.defaultStartTab"
+                  size="small"
+                  :options="startTabOptions"
+                />
+              </div>
+            </div>
+
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">记住窗口大小与位置</div>
+                <div class="row-sub">退出时保存窗口尺寸与位置，下次启动自动还原</div>
+              </div>
+              <NSwitch v-model:value="settings.rememberWindowBounds" />
+            </div>
+
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">启用系统托盘</div>
+                <div class="row-sub">在系统菜单栏或任务栏显示托盘图标</div>
+              </div>
+              <NSwitch v-model:value="settings.enableTray" />
+            </div>
+
+            <div v-if="settings.enableTray" class="setting-row">
+              <div class="row-text">
+                <div class="row-title">关闭窗口时最小化到托盘</div>
+                <div class="row-sub">点击关闭按钮时隐藏至后台运行，可从托盘菜单彻底退出</div>
+              </div>
+              <NSwitch v-model:value="settings.closeToTray" />
+            </div>
+
+            <div class="setting-row">
+              <div class="row-text">
+                <div class="row-title">桌面系统通知</div>
+                <div class="row-sub">窗口退至后台时推送下载、刮削与同步异常提醒</div>
+              </div>
+              <NSwitch v-model:value="settings.enableSystemNotify" />
             </div>
           </div>
 

@@ -59,6 +59,8 @@ func NewBatchTranslator(cfg TranslateConfig) (BatchTranslator, error) {
 	switch prov {
 	case "apple":
 		return &appleBatchTranslator{cacheDir: cfg.CacheDir}, nil
+	case "apple_translate":
+		return &appleOfflineTranslator{cacheDir: cfg.CacheDir}, nil
 	case "openai":
 		base := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
 		if base == "" {
@@ -228,6 +230,10 @@ func runBatches(
 	if strings.EqualFold(provider, "apple") {
 		// Apple 端侧 FoundationModels 上下文约 4K tokens，每批 14 句单路调度最稳定
 		batchSize = 14
+		concurrency = 1
+	} else if strings.EqualFold(provider, "apple_translate") {
+		// Apple 系统离线 Translation 框架原生批处理极快，单批 80 句即可秒翻整集
+		batchSize = 80
 		concurrency = 1
 	}
 
@@ -533,13 +539,89 @@ func isLocalEndpoint(rawURL string) bool {
 	return host == "localhost" || host == "127.0.0.1" || host == "::1"
 }
 
+func resolveOpenAIEndpoint(rawBase, suffix string) string {
+	base := strings.TrimRight(strings.TrimSpace(rawBase), "/")
+	if base == "" {
+		return ""
+	}
+	if strings.HasSuffix(base, suffix) {
+		return base
+	}
+	if u, err := url.Parse(base); err == nil {
+		p := strings.TrimRight(u.Path, "/")
+		if p == "" {
+			return base + "/v1" + suffix
+		}
+		if strings.HasSuffix(p, "/chat/completions") && suffix != "/chat/completions" {
+			return strings.TrimSuffix(base, "/chat/completions") + suffix
+		}
+	}
+	return base + suffix
+}
+
+// ListOpenAIModels 从 OpenAI 官方或任意兼容中转站（OneAPI / NewAPI / OpenRouter / Ollama 等）拉取可用模型列表。
+func ListOpenAIModels(ctx context.Context, baseURL, apiKey, proxyURL string) ([]string, error) {
+	endpoint := resolveOpenAIEndpoint(baseURL, "/models")
+	if endpoint == "" {
+		return nil, errors.New("请先填写 API 地址或中转站域名")
+	}
+	proxy := strings.TrimSpace(proxyURL)
+	if isLocalEndpoint(endpoint) {
+		proxy = ""
+	}
+	client := &http.Client{
+		Transport: netproxy.SharedTransport(proxy, false),
+		Timeout:   20 * time.Second,
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", model.UserAgent())
+	if key := strings.TrimSpace(apiKey); key != "" {
+		req.Header.Set("Authorization", "Bearer "+key)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("拉取模型列表失败：%w", err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("拉取模型列表返回 HTTP %d", resp.StatusCode)
+	}
+	var payload struct {
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return nil, fmt.Errorf("解析模型列表失败：%w", err)
+	}
+	seen := make(map[string]struct{}, len(payload.Data))
+	out := make([]string, 0, len(payload.Data))
+	for _, m := range payload.Data {
+		id := strings.TrimSpace(m.ID)
+		if id == "" {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	return out, nil
+}
+
 func (o *openAIBatchTranslator) TranslateBatch(ctx context.Context, targetLang string, lines []string) ([]string, error) {
 	sysPrompt, userPrompt := buildNumberedPrompt(targetLang, lines)
 
-	endpoint := o.baseURL
-	if !strings.HasSuffix(endpoint, "/chat/completions") {
-		endpoint += "/chat/completions"
-	}
+	endpoint := resolveOpenAIEndpoint(o.baseURL, "/chat/completions")
 
 	payload := map[string]any{
 		"model":       o.model,
@@ -620,4 +702,12 @@ type appleBatchTranslator struct {
 
 func (a *appleBatchTranslator) TranslateBatch(ctx context.Context, targetLang string, lines []string) ([]string, error) {
 	return translateWithAppleAI(ctx, a.cacheDir, targetLang, lines)
+}
+
+type appleOfflineTranslator struct {
+	cacheDir string
+}
+
+func (a *appleOfflineTranslator) TranslateBatch(ctx context.Context, targetLang string, lines []string) ([]string, error) {
+	return translateWithAppleOffline(ctx, a.cacheDir, targetLang, lines)
 }

@@ -90,3 +90,42 @@ func TestTranslateSRTAndASSWithMockOpenAI(t *testing.T) {
 		t.Fatalf("drawing line should be preserved:\n%s", string(rawASS))
 	}
 }
+
+func TestCheckAISubtitleCapability(t *testing.T) {
+	cap := CheckAISubtitleCapability(t.TempDir())
+	if cap.Platform == "" {
+		t.Fatalf("expected non-empty platform")
+	}
+	if cap.Platform == "darwin" && !cap.AppleTranslateSupported {
+		t.Fatalf("expected Apple Translation supported on macOS, got: %+v", cap)
+	}
+}
+
+func TestResolveOpenAIEndpointAndListModels(t *testing.T) {
+	if got := resolveOpenAIEndpoint("https://relay.example.com", "/chat/completions"); got != "https://relay.example.com/v1/chat/completions" {
+		t.Fatalf("bare host should auto-append /v1: got %s", got)
+	}
+	if got := resolveOpenAIEndpoint("https://relay.example.com/v1/", "/chat/completions"); got != "https://relay.example.com/v1/chat/completions" {
+		t.Fatalf("unexpected /v1 endpoint: got %s", got)
+	}
+	if got := resolveOpenAIEndpoint("https://relay.example.com/api/v1/chat/completions", "/models"); got != "https://relay.example.com/api/v1/models" {
+		t.Fatalf("unexpected /models from full path: got %s", got)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/models" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data": []map[string]any{{"id": "gpt-4o-mini"}, {"id": "deepseek-chat"}},
+		})
+	}))
+	defer srv.Close()
+
+	models, err := ListOpenAIModels(context.Background(), srv.URL, "sk-test", "")
+	if err != nil || len(models) != 2 || models[0] != "gpt-4o-mini" {
+		t.Fatalf("unexpected models: %+v err=%v", models, err)
+	}
+}

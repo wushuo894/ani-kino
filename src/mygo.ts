@@ -7,11 +7,14 @@ import { bind, event } from "mygo-runtime";
 /** AISubtitleCapability 描述当前设备对端侧 AI 字幕模型的支持状态。 */
 export interface AISubtitleCapability {
   platform: string;
-  /** 是否在 macOS 平台上支持检测 Apple 端侧模型 */
+  /** 是否在 macOS 平台上支持检测 Apple 端侧能力 */
   appleSupported: boolean;
   /** Apple FoundationModels 当前是否就绪可用 */
   appleAvailable: boolean;
   appleReason?: string;
+  /** macOS 15+ 系统离线 Translation 框架是否支持 */
+  appleTranslateSupported: boolean;
+  appleTranslateHint?: string;
 }
 
 /** AISubtitleTranslateProgress 描述当前播放器 AI 字幕翻译的实时进度。 */
@@ -170,7 +173,7 @@ export interface AppSettings {
   subAssOverride: string;
   /** 字幕优先显示在黑边区域 */
   subUseMargins: boolean;
-  /** AI 字幕引擎：openai | apple（macOS 端侧 FoundationModels） */
+  /** AI 字幕引擎：openai | apple_translate（macOS 离线翻译）| apple（macOS 端侧 FoundationModels） */
   aiSubProvider: string;
   /** OpenAI 兼容 API 地址（支持 DeepSeek / 通义千问 / 本机 Ollama / MLX） */
   aiSubBaseUrl: string;
@@ -1368,6 +1371,8 @@ export const App = {
   installPluginFromStore: bind<[string], InstalledPlugin>("App.InstallPluginFromStore", (pluginID: string) => [pluginID]),
   /** InstallPluginPackage 打开系统文件选择框导入本地 .akpkg（或 .zip）插件包。 */
   installPluginPackage: bind<[], InstalledPlugin>("App.InstallPluginPackage", () => []),
+  /** ListAISubtitleModels 从 OpenAI 官方或自定义中转站拉取可用模型列表，供设置页一键选择。 */
+  listAISubtitleModels: bind<[string, string], string[]>("App.ListAISubtitleModels", (baseURL: string, apiKey: string) => [baseURL, apiKey]),
   /** ListAnimeSchedule 返回首页「今日更新 / 追番时间表」（聚合 ANI-RSS 在追番剧按周一至周日分组）。 */
   listAnimeSchedule: bind<[string], ScheduleDay[]>("App.ListAnimeSchedule", (sourceID: string) => [sourceID]),
   /** ListCollectionItems 返回指定合集内的全部作品列表。 */

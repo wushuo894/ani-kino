@@ -1295,6 +1295,18 @@ func (a *App) CheckAISubtitleCapability() model.AISubtitleCapability {
 	return subtitle.CheckAISubtitleCapability(a.paths.CacheDir)
 }
 
+// ListAISubtitleModels 从 OpenAI 官方或自定义中转站拉取可用模型列表，供设置页一键选择。
+func (a *App) ListAISubtitleModels(baseURL, apiKey string) ([]string, error) {
+	cfg, _ := a.store.GetSettings()
+	proxyURL := ""
+	if cfg.ProxyEnabled && strings.TrimSpace(cfg.ProxyURL) != "" {
+		proxyURL = strings.TrimSpace(cfg.ProxyURL)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	return subtitle.ListOpenAIModels(ctx, baseURL, apiKey, proxyURL)
+}
+
 // TestAISubtitleConfig 使用指定参数（支持测试尚未保存的表单值）试译一句日语台词，验证 AI 字幕配置是否可用。
 func (a *App) TestAISubtitleConfig(provider, baseURL, apiKey, modelName, targetLang string) (string, error) {
 	cfg, _ := a.store.GetSettings()
