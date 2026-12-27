@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -25,6 +26,7 @@ import (
 // FetchQuery 描述在线弹幕匹配参数。
 type FetchQuery struct {
 	Title         string  // 作品名称（如“葬送的芙莉莲”）
+	Year          int     // 首播年份（可选，用于辅助区分同名/多季条目）
 	Season        int     // 季数（电影或未分季为 0/1）
 	Episode       float64 // 集数（电影可为 0/1）
 	EpisodeTitle  string  // 单集标题（可选）
@@ -114,20 +116,34 @@ func (c *Client) FetchCommentsByID(ctx context.Context, epID int64) ([]Comment, 
 	return c.fetchComments(ctx, epID)
 }
 
+// MatchResult 表示在线弹幕接口自动匹配命中的分集信息。
+type MatchResult struct {
+	EpisodeID    int64
+	AnimeTitle   string
+	EpisodeTitle string
+	MatchMode    string // "title" | "file"
+}
+
 // FetchCommentsWithID 自动匹配剧集并拉取弹幕列表，同时返回命中的弹幕分集 ID（epid）。
 func (c *Client) FetchCommentsWithID(ctx context.Context, q FetchQuery) ([]Comment, int64, error) {
+	comments, matched, err := c.FetchCommentsWithMatch(ctx, q)
+	return comments, matched.EpisodeID, err
+}
+
+// FetchCommentsWithMatch 自动匹配剧集并拉取弹幕列表，返回完整的匹配元数据（番剧名、分集名、分集 ID 与匹配方式）。
+func (c *Client) FetchCommentsWithMatch(ctx context.Context, q FetchQuery) ([]Comment, MatchResult, error) {
 	if c.BaseURL == "" {
-		return nil, 0, errors.New("未配置弹幕 API 地址")
+		return nil, MatchResult{}, errors.New("未配置弹幕 API 地址")
 	}
-	epID, err := c.resolveEpisodeID(ctx, q)
+	matched, err := c.resolveEpisodeMatch(ctx, q)
 	if err != nil {
-		return nil, 0, err
+		return nil, MatchResult{}, err
 	}
-	if epID <= 0 {
-		return nil, 0, errors.New("未匹配到对应剧集弹幕")
+	if matched.EpisodeID <= 0 {
+		return nil, MatchResult{}, errors.New("未匹配到对应剧集弹幕")
 	}
-	comments, err := c.fetchComments(ctx, epID)
-	return comments, epID, err
+	comments, err := c.fetchComments(ctx, matched.EpisodeID)
+	return comments, matched, err
 }
 
 // FetchEpisodeByIDToASSFile 按指定弹幕分集 ID 拉取并生成 ASS 文件（支持手动换源与时间轴偏移）。
@@ -245,6 +261,11 @@ func (c *Client) applyHeaders(req *http.Request) {
 }
 
 func (c *Client) resolveEpisodeID(ctx context.Context, q FetchQuery) (int64, error) {
+	m, err := c.resolveEpisodeMatch(ctx, q)
+	return m.EpisodeID, err
+}
+
+func (c *Client) resolveEpisodeMatch(ctx context.Context, q FetchQuery) (MatchResult, error) {
 	// 1. 优先尝试 /api/v2/search/episodes（对 Emby/Jellyfin 在线剧集匹配率最高）
 	if title := strings.TrimSpace(q.Title); title != "" {
 		params := url.Values{}
@@ -258,41 +279,41 @@ func (c *Client) resolveEpisodeID(ctx context.Context, q FetchQuery) (int64, err
 		} else if q.Episode > 0 {
 			params.Set("episode", strconv.Itoa(int(q.Episode)))
 		}
-		if id, err := c.searchEpisodes(ctx, params); err == nil && id > 0 {
-			return id, nil
+		if matched, err := c.searchEpisodes(ctx, params, q); err == nil && matched.EpisodeID > 0 {
+			return matched, nil
 		}
 		// 若带“第N季”未命中，回退纯作品名再搜一次
 		if queryTitle != title {
 			params.Set("anime", title)
-			if id, err := c.searchEpisodes(ctx, params); err == nil && id > 0 {
-				return id, nil
+			if matched, err := c.searchEpisodes(ctx, params, q); err == nil && matched.EpisodeID > 0 {
+				return matched, nil
 			}
 		}
 	}
 
 	// 2. 兜底尝试 /api/v2/match（补全弹弹Play 官方要求的 fileName/fileHash/fileSize/videoDuration/matchMode 参数）
 	if strings.TrimSpace(q.FileName) != "" || strings.TrimSpace(q.FilePath) != "" {
-		if id, err := c.matchFile(ctx, q); err == nil && id > 0 {
-			return id, nil
+		if matched, err := c.matchFile(ctx, q); err == nil && matched.EpisodeID > 0 {
+			return matched, nil
 		}
 	}
-	return 0, nil
+	return MatchResult{}, nil
 }
 
-func (c *Client) searchEpisodes(ctx context.Context, params url.Values) (int64, error) {
+func (c *Client) searchEpisodes(ctx context.Context, params url.Values, q FetchQuery) (MatchResult, error) {
 	endpoint := c.BaseURL + "/api/v2/search/episodes?" + params.Encode()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return 0, err
+		return MatchResult{}, err
 	}
 	c.applyHeaders(req)
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
-		return 0, err
+		return MatchResult{}, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 {
-		return 0, fmt.Errorf("HTTP %d", resp.StatusCode)
+		return MatchResult{}, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
 	var payload struct {
 		Animes []struct {
@@ -304,14 +325,189 @@ func (c *Client) searchEpisodes(ctx context.Context, params url.Values) (int64, 
 		} `json:"animes"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
-		return 0, err
+		return MatchResult{}, err
 	}
+
+	var (
+		best      MatchResult
+		bestScore = -1 << 30
+		found     bool
+	)
 	for _, anime := range payload.Animes {
-		if len(anime.Episodes) > 0 && anime.Episodes[0].EpisodeID > 0 {
-			return anime.Episodes[0].EpisodeID, nil
+		if len(anime.Episodes) == 0 || anime.Episodes[0].EpisodeID <= 0 {
+			continue
+		}
+		score := scoreDanmakuAnimeCandidate(anime.AnimeTitle, q)
+		if !found || score > bestScore {
+			found = true
+			bestScore = score
+			best = MatchResult{
+				EpisodeID:    anime.Episodes[0].EpisodeID,
+				AnimeTitle:   strings.TrimSpace(anime.AnimeTitle),
+				EpisodeTitle: strings.TrimSpace(anime.Episodes[0].EpisodeTitle),
+				MatchMode:    "title",
+			}
 		}
 	}
-	return 0, nil
+	return best, nil
+}
+
+var (
+	reSeasonCN      = regexp.MustCompile(`第\s*([一二三四五六七八九十两\d]+)\s*[季期部]`)
+	reSeasonEN      = regexp.MustCompile(`(?i)(?:\bseason\s*(\d{1,2})\b|\bs(\d{1,2})\b|(\d{1,2})(?:nd|rd|th)\s+season\b)`)
+	reTitleYear     = regexp.MustCompile(`[\(（](19\d{2}|20\d{2})[\)）]`)
+	reDecorateTags  = regexp.MustCompile(`(?i)(?:【[^】]*】|\[[^\]]*\]|[\(（](?:19\d{2}|20\d{2})[\)）]|\bfrom\s+\S+.*$)`)
+	reMovieKeywords = regexp.MustCompile(`(?i)剧场版|劇場版|电影版|電影版|\bmovie\b|\bfilm\b`)
+	reExtraKeywords = regexp.MustCompile(`(?i)\bova\b|\boad\b|\bsp\b|特别篇|特別篇|总集篇|總集篇|番外|特典|预告|預告`)
+)
+
+func parseChineseOrArabicNum(raw string) int {
+	raw = strings.TrimSpace(raw)
+	if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+		return n
+	}
+	cn := map[rune]int{
+		'一': 1, '二': 2, '两': 2, '三': 3, '四': 4, '五': 5,
+		'六': 6, '七': 7, '八': 8, '九': 9, '十': 10,
+	}
+	runes := []rune(raw)
+	if len(runes) == 1 {
+		return cn[runes[0]]
+	}
+	if len(runes) == 2 && runes[0] == '十' {
+		return 10 + cn[runes[1]]
+	}
+	if len(runes) == 2 && runes[1] == '十' {
+		return cn[runes[0]] * 10
+	}
+	if len(runes) == 3 && runes[1] == '十' {
+		return cn[runes[0]]*10 + cn[runes[2]]
+	}
+	return 0
+}
+
+// detectAnimeSeasonFromTitle 提取弹幕候选番名中显式标明的季数（未标季数返回 0）。
+func detectAnimeSeasonFromTitle(title string) int {
+	if m := reSeasonCN.FindStringSubmatch(title); len(m) >= 2 {
+		if n := parseChineseOrArabicNum(m[1]); n > 0 {
+			return n
+		}
+	}
+	if m := reSeasonEN.FindStringSubmatch(title); len(m) >= 4 {
+		for _, g := range m[1:] {
+			if g != "" {
+				if n, err := strconv.Atoi(g); err == nil && n > 0 {
+					return n
+				}
+			}
+		}
+	}
+	return 0
+}
+
+func normalizeDanmakuTitle(title string) string {
+	s := reDecorateTags.ReplaceAllString(title, " ")
+	s = reSeasonCN.ReplaceAllString(s, " ")
+	s = reSeasonEN.ReplaceAllString(s, " ")
+	s = strings.ToLower(strings.TrimSpace(s))
+	s = strings.Join(strings.Fields(s), "")
+	return s
+}
+
+// scoreDanmakuAnimeCandidate 根据季数、媒体类型、年份与标题精确度为候选弹幕番剧打分，避免第 1 季误配到第 2/3 季。
+func scoreDanmakuAnimeCandidate(animeTitle string, q FetchQuery) int {
+	title := strings.TrimSpace(animeTitle)
+	score := 0
+
+	detectedSeason := detectAnimeSeasonFromTitle(title)
+	isMovieCand := reMovieKeywords.MatchString(title)
+	isExtraCand := reExtraKeywords.MatchString(title)
+	isTVCand := strings.Contains(title, "TV动画") || strings.Contains(title, "TV動畫") || strings.Contains(strings.ToUpper(title), "TV")
+
+	if q.MediaType == model.MediaMovie {
+		if isMovieCand {
+			score += 80
+		} else if isTVCand {
+			score -= 30
+		}
+		if detectedSeason >= 2 {
+			score -= 50
+		}
+	} else if q.Season == 0 {
+		// 特别篇 / OVA（Season 0）
+		if isExtraCand {
+			score += 60
+		}
+	} else {
+		wantSeason := q.Season
+		if wantSeason <= 0 {
+			wantSeason = 1
+		}
+		if wantSeason == 1 {
+			if detectedSeason == 0 || detectedSeason == 1 {
+				score += 120
+			} else {
+				// 明确是第 2/3/... 季时重罚，彻底避免 S01 误匹配到第二季
+				score -= 140
+			}
+		} else {
+			if detectedSeason == wantSeason {
+				score += 140
+			} else if detectedSeason == 0 {
+				score -= 60
+			} else {
+				score -= 120
+			}
+		}
+		if isMovieCand || isExtraCand {
+			score -= 80
+		}
+		if isTVCand {
+			score += 15
+		}
+	}
+
+	// 年份辅助校验（尤其在第一季/电影存在新旧翻拍或续季时非常有效）
+	if q.Year > 0 {
+		if m := reTitleYear.FindStringSubmatch(title); len(m) >= 2 {
+			if candYear, err := strconv.Atoi(m[1]); err == nil && candYear > 0 {
+				if q.MediaType == model.MediaMovie || q.Season <= 1 {
+					diff := candYear - q.Year
+					if diff < 0 {
+						diff = -diff
+					}
+					switch {
+					case diff == 0:
+						score += 45
+					case diff == 1:
+						score += 15
+					default:
+						score -= 25
+					}
+				}
+			}
+		}
+	}
+
+	// 清理装饰标签后的核心标题匹配度
+	wantNorm := normalizeDanmakuTitle(q.Title)
+	candNorm := normalizeDanmakuTitle(title)
+	if wantNorm != "" && candNorm != "" {
+		if candNorm == wantNorm {
+			score += 50
+		} else if strings.HasPrefix(candNorm, wantNorm) || strings.HasPrefix(wantNorm, candNorm) {
+			score += 20
+		}
+		// 轻微惩罚冗余后缀长度
+		if extra := len([]rune(candNorm)) - len([]rune(wantNorm)); extra > 0 {
+			if extra > 20 {
+				extra = 20
+			}
+			score -= extra
+		}
+	}
+
+	return score
 }
 
 // computeDandanFileHash 按弹弹Play 官方规范计算本地视频前 16MB 数据的 MD5（32 位小写十六进制）与文件大小。
@@ -336,13 +532,13 @@ func computeDandanFileHash(filePath string) (string, int64, bool) {
 	return hex.EncodeToString(h.Sum(nil)), st.Size(), true
 }
 
-func (c *Client) matchFile(ctx context.Context, q FetchQuery) (int64, error) {
+func (c *Client) matchFile(ctx context.Context, q FetchQuery) (MatchResult, error) {
 	fileName := strings.TrimSpace(q.FileName)
 	if fileName == "" && strings.TrimSpace(q.FilePath) != "" {
 		fileName = filepath.Base(strings.TrimSpace(q.FilePath))
 	}
 	if fileName == "" {
-		return 0, nil
+		return MatchResult{}, nil
 	}
 
 	fileHash := dandanEmptyFileHash
@@ -377,30 +573,38 @@ func (c *Client) matchFile(ctx context.Context, q FetchQuery) (int64, error) {
 	body, _ := json.Marshal(payloadReq)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL+"/api/v2/match", bytes.NewReader(body))
 	if err != nil {
-		return 0, err
+		return MatchResult{}, err
 	}
 	c.applyHeaders(req)
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
-		return 0, err
+		return MatchResult{}, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 {
-		return 0, fmt.Errorf("HTTP %d", resp.StatusCode)
+		return MatchResult{}, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
 	var payload struct {
 		Matches []struct {
-			EpisodeID int64 `json:"episodeId"`
+			EpisodeID    int64  `json:"episodeId"`
+			AnimeTitle   string `json:"animeTitle"`
+			EpisodeTitle string `json:"episodeTitle"`
 		} `json:"matches"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
-		return 0, err
+		return MatchResult{}, err
 	}
 	if len(payload.Matches) > 0 {
-		return payload.Matches[0].EpisodeID, nil
+		m := payload.Matches[0]
+		return MatchResult{
+			EpisodeID:    m.EpisodeID,
+			AnimeTitle:   strings.TrimSpace(m.AnimeTitle),
+			EpisodeTitle: strings.TrimSpace(m.EpisodeTitle),
+			MatchMode:    "file",
+		}, nil
 	}
-	return 0, nil
+	return MatchResult{}, nil
 }
 
 func (c *Client) fetchComments(ctx context.Context, episodeID int64) ([]Comment, error) {

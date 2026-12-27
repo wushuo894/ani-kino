@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/wushuo894/ani-kino/internal/model"
 )
 
 func TestClient_FetchToASSFile(t *testing.T) {
@@ -136,5 +138,65 @@ func TestClient_MatchCompletePayload(t *testing.T) {
 	}
 	if int64(r1["fileSize"].(float64)) != int64(len(sampleData)) || int(r1["videoDuration"].(float64)) != 1420 {
 		t.Fatalf("unexpected local match size/duration: %#v", r1)
+	}
+}
+
+func TestSearchEpisodesPrefersMatchingSeason(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v2/search/episodes" {
+			w.Header().Set("Content-Type", "application/json")
+			// 模拟弹幕源将最新季（第二季）排在第 0 位、第一季排在第 1 位的常见场景
+			_, _ = w.Write([]byte(`{
+				"animes": [
+					{
+						"animeTitle": "青之箱 第二季(2026)【TV动画】from dandan",
+						"episodes": [{"episodeId": 34307, "episodeTitle": "【dandan】第7话 話したいことがあるから"}]
+					},
+					{
+						"animeTitle": "青之箱(2024)【TV动画】from dandan",
+						"episodes": [{"episodeId": 19007, "episodeTitle": "【dandan】第7话 给我吃一个"}]
+					}
+				]
+			}`))
+			return
+		}
+		if r.URL.Path == "/api/v2/comment/19007" || r.URL.Path == "/api/v2/comment/34307" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"comments":[{"p":"10.0,1,16777215,u1","m":"test"}]}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	cli := NewClient(srv.URL, "")
+	// 第一季应命中 19007（2024 第一季），而非排在首位的 34307（第二季）
+	_, m1, err := cli.FetchCommentsWithMatch(context.Background(), FetchQuery{
+		Title:     "青之箱",
+		Year:      2024,
+		Season:    1,
+		Episode:   7,
+		MediaType: model.MediaSeries,
+	})
+	if err != nil {
+		t.Fatalf("season 1 match failed: %v", err)
+	}
+	if m1.EpisodeID != 19007 {
+		t.Fatalf("season 1 expected episodeId 19007, got %d (%s)", m1.EpisodeID, m1.AnimeTitle)
+	}
+
+	// 第二季应命中 34307（2026 第二季）
+	_, m2, err := cli.FetchCommentsWithMatch(context.Background(), FetchQuery{
+		Title:     "青之箱",
+		Year:      2024,
+		Season:    2,
+		Episode:   7,
+		MediaType: model.MediaSeries,
+	})
+	if err != nil {
+		t.Fatalf("season 2 match failed: %v", err)
+	}
+	if m2.EpisodeID != 34307 {
+		t.Fatalf("season 2 expected episodeId 34307, got %d (%s)", m2.EpisodeID, m2.AnimeTitle)
 	}
 }

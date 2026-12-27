@@ -126,6 +126,7 @@ type App struct {
 	curDmOffset   float64
 	curDmComments []danmaku.Comment
 	curDmVersion  int64
+	curDmMatch    *model.DanmakuMatchInfo
 	dmAnchors     map[string]danmakuAnchor
 	dmPrefetch    map[string]prefetchedDanmaku
 	itemLibMu     sync.RWMutex

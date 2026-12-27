@@ -45,7 +45,7 @@ func TestStaleDanmakuRequest(t *testing.T) {
 	second := a.beginDM()
 	check := func(req danmakuRequest) {
 		sample := []danmaku.Comment{{TimeSec: 1, Mode: 1, Color: 0xFFFFFF, Text: "test"}}
-		if err := a.applyDM(req, sample, "", "src", "", 1, true, 0); !errors.Is(err, context.Canceled) {
+		if err := a.applyDM(req, sample, "", "src", "", 1, true, 0, model.DanmakuMatchInfo{MatchMode: "manual"}); !errors.Is(err, context.Canceled) {
 			t.Fatalf("过期请求未取消 %v", err)
 		}
 	}

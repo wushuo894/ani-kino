@@ -358,6 +358,20 @@ export interface DanmakuComment {
   text: string;
 }
 
+/** DanmakuMatchInfo 描述当前加载弹幕的来源与匹配详情，便于用户确认是否匹配正确。 */
+export interface DanmakuMatchInfo {
+  /** 弹幕源名称（在线源名或「本地弹幕」） */
+  sourceName?: string;
+  /** 匹配到的番剧名 */
+  animeTitle?: string;
+  /** 匹配到的分集标题（本地文件时为文件名） */
+  episodeTitle?: string;
+  /** 在线弹幕池分集 ID */
+  episodeId?: number;
+  /** "title" | "file" | "derived" | "manual" | "local" */
+  matchMode?: string;
+}
+
 /** DanmakuSearchEpisode 表示弹幕 API 搜索返回的单个可匹配分集。 */
 export interface DanmakuSearchEpisode {
   sourceName: string;
@@ -813,6 +827,7 @@ export interface PlayerDanmakuPayload {
   opacity: number;
   areaPct: number;
   speed: number;
+  match?: DanmakuMatchInfo;
   comments: DanmakuComment[];
 }
 
@@ -870,6 +885,7 @@ export interface PlayerPlaybackState {
   /** "idle" | "loading" | "loaded" | "empty" */
   danmakuStatus: string;
   danmakuVersion: number;
+  danmakuMatch?: DanmakuMatchInfo;
   title: string;
   sourceId: string;
   itemId: string;
@@ -1534,7 +1550,7 @@ export const App = {
   /** PlayerAddSubDelay 微调字幕时间轴延迟（秒）。 */
   playerAddSubDelay: bind<[number], void>("App.PlayerAddSubDelay", (delta: number) => [delta]),
   /** PlayerApplyRemoteDanmaku 手动选中指定在线弹幕分集并立即加载叠加。 */
-  playerApplyRemoteDanmaku: bind<[string, string, number], number>("App.PlayerApplyRemoteDanmaku", (sourceURL: string, apiKey: string, episodeID: number) => [sourceURL, apiKey, episodeID]),
+  playerApplyRemoteDanmaku: bind<[string, string, number, string, string, string], number>("App.PlayerApplyRemoteDanmaku", (sourceURL: string, apiKey: string, episodeID: number, sourceName: string, animeTitle: string, episodeTitle: string) => [sourceURL, apiKey, episodeID, sourceName, animeTitle, episodeTitle]),
   /** PlayerConvertSubtitleToSC 将当前激活的外挂繁体字幕实时转换为简体字幕并热挂载。 */
   playerConvertSubtitleToSC: bind<[], string>("App.PlayerConvertSubtitleToSC", () => []),
   /** PlayerDownloadAndLoadSubtitle 下载（并自动解压 ZIP）选中的在线字幕文件，立即热挂载到当前播放器。 */

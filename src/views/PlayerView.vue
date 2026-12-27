@@ -221,13 +221,43 @@ const danmakuBtnLabel = computed(() => {
       return '无弹幕'
   }
 })
+const danmakuMatchInfo = computed(() => state.value.danmakuMatch || danmakuPayload.value?.match || null)
+
+function formatDanmakuMatchSummary(m?: { animeTitle?: string; episodeTitle?: string } | null): string {
+  if (!m) return ''
+  const anime = (m.animeTitle || '').trim()
+  const ep = (m.episodeTitle || '').trim()
+  if (anime && ep) return `${anime} · ${ep}`
+  return anime || ep
+}
+
+const danmakuMatchSummary = computed(() => formatDanmakuMatchSummary(danmakuMatchInfo.value))
+
+const danmakuMatchModeLabel = computed(() => {
+  switch (danmakuMatchInfo.value?.matchMode) {
+    case 'title':
+      return '标题匹配'
+    case 'file':
+      return '文件特征'
+    case 'derived':
+      return '切集推导'
+    case 'manual':
+      return '手动选择'
+    case 'local':
+      return '本地文件'
+    default:
+      return ''
+  }
+})
+
 const danmakuBtnTitle = computed(() => {
   if (danmakuUiState.value === 'loading') return '正在匹配并加载弹幕...'
+  const matchSuffix = danmakuMatchSummary.value ? ` · ${danmakuMatchSummary.value}` : ''
   if (danmakuUiState.value === 'on') {
-    return `弹幕已开启（${state.value.danmakuCount} 条） · 点击管理 (d 快速开关)`
+    return `弹幕已开启（${state.value.danmakuCount} 条${matchSuffix}） · 点击管理 (d 快速开关)`
   }
   if (danmakuUiState.value === 'off') {
-    return `弹幕已关闭（已加载 ${state.value.danmakuCount} 条） · 点击管理 (d 快速开关)`
+    return `弹幕已关闭（已加载 ${state.value.danmakuCount} 条${matchSuffix}） · 点击管理 (d 快速开关)`
   }
   if (danmakuUiState.value === 'disabled') {
     return '已关闭自动弹幕 · 点击可手动搜索或导入本地弹幕'
@@ -675,7 +705,13 @@ async function pollState() {
     }
     if (curEpID && curEpID === lastDanmakuEpID && lastDanmakuStatus === 'loading' && !danmakuApplying.value) {
       if (nextDmStatus === 'loaded' && next.danmakuCount > 0) {
-        showToast(`已自动加载弹幕（${next.danmakuCount} 条）`, 2000)
+        const summary = formatDanmakuMatchSummary(next.danmakuMatch)
+        showToast(
+          summary
+            ? `已加载弹幕：${summary}（${next.danmakuCount} 条）`
+            : `已自动加载弹幕（${next.danmakuCount} 条）`,
+          2600,
+        )
       } else if (nextDmStatus === 'empty') {
         showToast('未自动匹配到弹幕，可点击弹幕按钮手动搜索', 2200)
       }
@@ -1034,15 +1070,40 @@ async function handlePickRemoteDanmaku(ep: DanmakuSearchEpisode) {
   danmakuApplying.value = true
   danmakuApplyingKey.value = key
   try {
-    const cnt = await Backend.playerApplyRemoteDanmaku(ep.sourceUrl, ep.apiKey || '', ep.episodeId)
+    const cnt = await Backend.playerApplyRemoteDanmaku(
+      ep.sourceUrl,
+      ep.apiKey || '',
+      ep.episodeId,
+      ep.sourceName || '',
+      ep.animeTitle || '',
+      ep.episodeTitle || '',
+    )
     selectedDanmakuKey.value = key
     state.value.danmakuLoaded = cnt > 0
     state.value.danmakuVisible = cnt > 0
     state.value.danmakuCount = cnt
     state.value.danmakuStatus = cnt > 0 ? 'loaded' : 'empty'
+    state.value.danmakuMatch =
+      cnt > 0
+        ? {
+            sourceName: ep.sourceName || '',
+            animeTitle: ep.animeTitle || '',
+            episodeTitle: ep.episodeTitle || '',
+            episodeId: ep.episodeId,
+            matchMode: 'manual',
+          }
+        : undefined
     danmakuOffset.value = 0
     if (cnt > 0) void refreshDanmakuPayload()
-    showToast(cnt > 0 ? `已切换弹幕（${cnt} 条）` : '该分集暂无弹幕', 1600)
+    const pickedSummary = formatDanmakuMatchSummary(ep)
+    showToast(
+      cnt > 0
+        ? pickedSummary
+          ? `已切换弹幕：${pickedSummary}（${cnt} 条）`
+          : `已切换弹幕（${cnt} 条）`
+        : '该分集暂无弹幕',
+      2000,
+    )
   } catch (err: any) {
     showToast(err?.message || '加载弹幕失败', 1600)
   } finally {
@@ -2154,6 +2215,28 @@ onBeforeUnmount(() => {
                 />
               </div>
 
+              <!-- 当前匹配到的弹幕来源与分集信息，便于一眼核对是否配错 -->
+              <div
+                v-if="state.danmakuLoaded && danmakuMatchInfo"
+                class="dm-match-card"
+                :title="[danmakuMatchSummary, danmakuMatchInfo.sourceName, danmakuMatchInfo.episodeId ? `#${danmakuMatchInfo.episodeId}` : ''].filter(Boolean).join(' · ')"
+              >
+                <div class="dm-match-title">
+                  {{ danmakuMatchSummary || '已加载弹幕' }}
+                </div>
+                <div class="dm-match-meta">
+                  <span v-if="danmakuMatchInfo.sourceName" class="dm-match-tag is-source">
+                    {{ danmakuMatchInfo.sourceName }}
+                  </span>
+                  <span v-if="danmakuMatchModeLabel" class="dm-match-tag">
+                    {{ danmakuMatchModeLabel }}
+                  </span>
+                  <span v-if="danmakuMatchInfo.episodeId" class="dm-match-id">
+                    #{{ danmakuMatchInfo.episodeId }}
+                  </span>
+                </div>
+              </div>
+
               <div class="qp-row">
                 <span class="qp-label">时间偏移 {{ danmakuOffset >= 0 ? '+' : '' }}{{ danmakuOffset.toFixed(1) }}s</span>
                 <div class="qp-mini-group">
@@ -3223,6 +3306,59 @@ onBeforeUnmount(() => {
 
 .danmaku-popover {
   width: min(380px, calc(100vw - 36px));
+}
+
+.dm-match-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.dm-match-title {
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: #f8fafc;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+
+.dm-match-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  font-size: 10.5px;
+  color: #94a3b8;
+}
+
+.dm-match-tag {
+  display: inline-flex;
+  align-items: center;
+  height: 17px;
+  padding: 0 6px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #cbd5e1;
+  font-weight: 500;
+}
+
+.dm-match-tag.is-source {
+  background: rgba(99, 102, 241, 0.24);
+  color: #c7d2fe;
+}
+
+.dm-match-id {
+  font-variant-numeric: tabular-nums;
+  color: #94a3b8;
+  margin-left: auto;
 }
 
 .chapter-popover {

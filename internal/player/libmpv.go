@@ -120,6 +120,7 @@ type Manager struct {
 	danmakuCount     int
 	danmakuStatus    string
 	danmakuVersion   int64
+	danmakuMatch     *model.DanmakuMatchInfo
 	currentMarkers   []model.EpisodeMarker
 	secondarySubID   int
 	seekStepSec      int
@@ -526,6 +527,7 @@ func (m *Manager) Play(req PlayRequest) error {
 	m.danmakuVisible = req.DanmakuCount > 0
 	m.danmakuCount = req.DanmakuCount
 	m.danmakuVersion = req.DanmakuVersion
+	m.danmakuMatch = nil
 	if req.DanmakuCount > 0 {
 		m.danmakuStatus = "loaded"
 	} else {
@@ -707,6 +709,7 @@ func (m *Manager) tryReuseActiveInstance(
 	m.danmakuVisible = req.DanmakuCount > 0
 	m.danmakuCount = req.DanmakuCount
 	m.danmakuVersion = req.DanmakuVersion
+	m.danmakuMatch = nil
 	if req.DanmakuCount > 0 {
 		m.danmakuStatus = "loaded"
 	} else {
@@ -1381,6 +1384,7 @@ func (m *Manager) GetPlaybackState() model.PlayerPlaybackState {
 		DanmakuCount:     m.danmakuCount,
 		DanmakuStatus:    m.danmakuStatus,
 		DanmakuVersion:   m.danmakuVersion,
+		DanmakuMatch:     cloneDanmakuMatch(m.danmakuMatch),
 		SourceID:         m.currentSourceID,
 		ItemID:           m.currentItemID,
 		EpisodeID:        m.currentEpisodeID,
@@ -1830,8 +1834,16 @@ func (m *Manager) SetDanmakuStatus(token <-chan struct{}, status string) {
 	}
 }
 
-// PublishDanmaku 发布当前播放实例的弹幕状态与版本号，由前端 Canvas 层独立渲染（完全不占用 mpv 主/副字幕轨）。
-func (m *Manager) PublishDanmaku(token <-chan struct{}, count int, visible bool, version int64) error {
+func cloneDanmakuMatch(in *model.DanmakuMatchInfo) *model.DanmakuMatchInfo {
+	if in == nil {
+		return nil
+	}
+	cp := *in
+	return &cp
+}
+
+// PublishDanmaku 发布当前播放实例的弹幕状态、匹配信息与版本号，由前端 Canvas 层独立渲染（完全不占用 mpv 主/副字幕轨）。
+func (m *Manager) PublishDanmaku(token <-chan struct{}, count int, visible bool, version int64, match *model.DanmakuMatchInfo) error {
 	if count <= 0 {
 		return errors.New("没有可用弹幕")
 	}
@@ -1845,6 +1857,7 @@ func (m *Manager) PublishDanmaku(token <-chan struct{}, count int, visible bool,
 	m.danmakuCount = count
 	m.danmakuStatus = "loaded"
 	m.danmakuVersion = version
+	m.danmakuMatch = cloneDanmakuMatch(match)
 	return nil
 }
 

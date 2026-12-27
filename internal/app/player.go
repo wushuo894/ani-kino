@@ -694,7 +694,12 @@ func (a *App) playEpisode(seq uint64, sourceID, itemID, episodeID, presetID stri
 				// 1. 优先尝试解析本地同名 XML 弹幕
 				if epCopy.DanmakuPath != "" {
 					if parsed, dmErr := danmaku.ParseXMLFile(epCopy.DanmakuPath); dmErr == nil && len(parsed) > 0 {
-						_ = a.applyDM(autoDM, parsed, epCopy.DanmakuPath, "", "", 0, false, 0)
+						localMatch := model.DanmakuMatchInfo{
+							SourceName:   "本地弹幕",
+							EpisodeTitle: filepath.Base(epCopy.DanmakuPath),
+							MatchMode:    "local",
+						}
+						_ = a.applyDM(autoDM, parsed, epCopy.DanmakuPath, "", "", 0, false, 0, localMatch)
 						return
 					}
 				}
@@ -710,7 +715,7 @@ func (a *App) playEpisode(seq uint64, sourceID, itemID, episodeID, presetID stri
 					derivedID, canDerive = deriveAnchorEpisodeID(anchor, epCopy.Season, epCopy.Episode, curEpIndex)
 				}
 				if cached, hit := a.takePrefetchedDanmaku(itemCopy.SourceID, itemCopy.ID, epCopy.ID, anchor, hasAnchor, derivedID, canDerive); hit {
-					_ = a.applyDM(autoDM, cached.Comments, "", cached.SourceURL, cached.APIKey, cached.MatchedEpID, cached.Manual, 0)
+					_ = a.applyDM(autoDM, cached.Comments, "", cached.SourceURL, cached.APIKey, cached.MatchedEpID, cached.Manual, 0, cached.Match)
 					return
 				}
 
@@ -729,7 +734,14 @@ func (a *App) playEpisode(seq uint64, sourceID, itemID, episodeID, presetID stri
 					comments, err := cli.FetchCommentsByID(ctx, derivedID)
 					cancel()
 					if err == nil && len(comments) > 0 {
-						if err := a.applyDM(autoDM, comments, "", anchor.SourceURL, anchor.APIKey, derivedID, anchor.Manual, 0); err != nil {
+						derivedMatch := model.DanmakuMatchInfo{
+							SourceName:   anchor.SourceName,
+							AnimeTitle:   anchor.AnimeTitle,
+							EpisodeTitle: formatEpisodeLabel(epCopy),
+							EpisodeID:    derivedID,
+							MatchMode:    "derived",
+						}
+						if err := a.applyDM(autoDM, comments, "", anchor.SourceURL, anchor.APIKey, derivedID, anchor.Manual, 0, derivedMatch); err != nil {
 							a.setDMStatus(autoDM, "empty")
 						}
 						return
@@ -740,10 +752,17 @@ func (a *App) playEpisode(seq uint64, sourceID, itemID, episodeID, presetID stri
 				for _, src := range apiSources {
 					ctx, cancel := context.WithTimeout(context.Background(), dmTimeout)
 					cli := danmaku.NewClientWithTimeout(src.URL, src.APIKey, dmTimeout)
-					comments, matchedEpID, err := cli.FetchCommentsWithID(ctx, query)
+					comments, matched, err := cli.FetchCommentsWithMatch(ctx, query)
 					cancel()
 					if err == nil && len(comments) > 0 {
-						if err := a.applyDM(autoDM, comments, "", src.URL, src.APIKey, matchedEpID, false, 0); err != nil {
+						matchInfo := model.DanmakuMatchInfo{
+							SourceName:   strings.TrimSpace(src.Name),
+							AnimeTitle:   matched.AnimeTitle,
+							EpisodeTitle: matched.EpisodeTitle,
+							EpisodeID:    matched.EpisodeID,
+							MatchMode:    matched.MatchMode,
+						}
+						if err := a.applyDM(autoDM, comments, "", src.URL, src.APIKey, matched.EpisodeID, false, 0, matchInfo); err != nil {
 							a.setDMStatus(autoDM, "empty")
 						}
 						return
@@ -763,6 +782,7 @@ type prefetchedDanmaku struct {
 	APIKey      string
 	MatchedEpID int64
 	Manual      bool
+	Match       model.DanmakuMatchInfo
 	FetchedAt   time.Time
 }
 
@@ -829,13 +849,26 @@ func (a *App) takePrefetchedDanmaku(
 // danmakuAnchor 记录同一作品同季上次手动选中或自动命中的在线弹幕分集锚点，
 // 以便切集时基于弹弹Play/danmaku-api 连续 episodeId 特性直接通过 epid+delta 推导目标集。
 type danmakuAnchor struct {
-	SourceURL string
-	APIKey    string
-	EpisodeID int64
-	Season    int
-	Episode   float64
-	EpIndex   int
-	Manual    bool
+	SourceName string
+	SourceURL  string
+	APIKey     string
+	AnimeTitle string
+	EpisodeID  int64
+	Season     int
+	Episode    float64
+	EpIndex    int
+	Manual     bool
+}
+
+func formatEpisodeLabel(ep model.EpisodeItem) string {
+	if ep.Episode > 0 {
+		num := fmt.Sprintf("%g", ep.Episode)
+		if t := strings.TrimSpace(ep.EpisodeTitle); t != "" {
+			return fmt.Sprintf("第%s集 %s", num, t)
+		}
+		return fmt.Sprintf("第%s集", num)
+	}
+	return strings.TrimSpace(ep.EpisodeTitle)
 }
 
 func danmakuAnchorKey(sourceID, itemID string, season int) string {
@@ -935,6 +968,7 @@ func buildDanmakuFetchQuery(item model.MediaItem, ep model.EpisodeItem) danmaku.
 	}
 	return danmaku.FetchQuery{
 		Title:         item.Title,
+		Year:          item.Year,
 		Season:        ep.Season,
 		Episode:       ep.Episode,
 		EpisodeTitle:  ep.EpisodeTitle,
@@ -1461,21 +1495,36 @@ func (a *App) setDMStatus(req danmakuRequest, status string) {
 }
 
 // applyDM 在同一个临界区校验请求、发布弹幕数据至 Canvas 渲染层并记录来源；网络请求在锁外完成。
-func (a *App) applyDM(req danmakuRequest, comments []danmaku.Comment, xml, src, key string, id int64, manual bool, offset float64) error {
+func (a *App) applyDM(req danmakuRequest, comments []danmaku.Comment, xml, src, key string, id int64, manual bool, offset float64, match model.DanmakuMatchInfo) error {
 	a.dmMu.Lock()
 	defer a.dmMu.Unlock()
 	if req != a.dmRequest || req.token == nil {
 		return context.Canceled
 	}
+	if match.EpisodeID <= 0 && id > 0 {
+		match.EpisodeID = id
+	}
+	matchCopy := match
 	nextVer := a.curDmVersion + 1
-	if err := a.player.PublishDanmaku(req.token, len(comments), true, nextVer); err != nil {
+	if err := a.player.PublishDanmaku(req.token, len(comments), true, nextVer, &matchCopy); err != nil {
 		return err
 	}
 	a.curDmVersion = nextVer
 	a.curDmComments = comments
+	a.curDmMatch = &matchCopy
 	a.curDmXML, a.curDmAPIURL, a.curDmAPIKey, a.curDmAPIEp, a.curDmOffset = xml, src, key, id, offset
 	if id > 0 {
-		a.saveAnchorLocked(a.curDmSourceID, a.curDmItemID, danmakuAnchor{SourceURL: src, APIKey: key, EpisodeID: id, Season: a.curDmSeason, Episode: a.curDmEpisode, EpIndex: a.curDmEpIndex, Manual: manual})
+		a.saveAnchorLocked(a.curDmSourceID, a.curDmItemID, danmakuAnchor{
+			SourceName: matchCopy.SourceName,
+			SourceURL:  src,
+			APIKey:     key,
+			AnimeTitle: matchCopy.AnimeTitle,
+			EpisodeID:  id,
+			Season:     a.curDmSeason,
+			Episode:    a.curDmEpisode,
+			EpIndex:    a.curDmEpIndex,
+			Manual:     manual,
+		})
 	}
 	return nil
 }
@@ -1490,6 +1539,11 @@ func (a *App) PlayerGetDanmakuPayload() model.PlayerDanmakuPayload {
 	ver := a.curDmVersion
 	offset := a.curDmOffset
 	raw := a.curDmComments
+	var matchCopy *model.DanmakuMatchInfo
+	if a.curDmMatch != nil {
+		cp := *a.curDmMatch
+		matchCopy = &cp
+	}
 	a.dmMu.Unlock()
 
 	filtered := danmaku.FilterComments(raw, opts)
@@ -1526,6 +1580,7 @@ func (a *App) PlayerGetDanmakuPayload() model.PlayerDanmakuPayload {
 		Opacity:   opacity,
 		AreaPct:   areaPct,
 		Speed:     speed,
+		Match:     matchCopy,
 		Comments:  items,
 	}
 }
@@ -1549,7 +1604,12 @@ func (a *App) PlayerLoadLocalDanmaku() (int, error) {
 	if len(comments) == 0 {
 		return 0, errors.New("所选 XML 文件中未解析到有效弹幕")
 	}
-	if err := a.applyDM(req, comments, picked[0], "", "", 0, false, 0); err != nil {
+	localMatch := model.DanmakuMatchInfo{
+		SourceName:   "本地弹幕",
+		EpisodeTitle: filepath.Base(picked[0]),
+		MatchMode:    "local",
+	}
+	if err := a.applyDM(req, comments, picked[0], "", "", 0, false, 0, localMatch); err != nil {
 		return 0, err
 	}
 	return len(comments), nil
@@ -1593,7 +1653,7 @@ func (a *App) PlayerSearchDanmaku(keyword string) ([]model.DanmakuSearchEpisode,
 }
 
 // PlayerApplyRemoteDanmaku 手动选中指定在线弹幕分集并立即加载叠加。
-func (a *App) PlayerApplyRemoteDanmaku(sourceURL, apiKey string, episodeID int64) (int, error) {
+func (a *App) PlayerApplyRemoteDanmaku(sourceURL, apiKey string, episodeID int64, sourceName, animeTitle, episodeTitle string) (int, error) {
 	req := a.beginDM()
 	defer a.setDMStatus(req, "empty")
 	cfg, _ := a.GetSettings()
@@ -1608,7 +1668,14 @@ func (a *App) PlayerApplyRemoteDanmaku(sourceURL, apiKey string, episodeID int64
 	if len(comments) == 0 {
 		return 0, errors.New("该分集暂无可用弹幕")
 	}
-	if err := a.applyDM(req, comments, "", sourceURL, apiKey, episodeID, true, 0); err != nil {
+	manualMatch := model.DanmakuMatchInfo{
+		SourceName:   strings.TrimSpace(sourceName),
+		AnimeTitle:   strings.TrimSpace(animeTitle),
+		EpisodeTitle: strings.TrimSpace(episodeTitle),
+		EpisodeID:    episodeID,
+		MatchMode:    "manual",
+	}
+	if err := a.applyDM(req, comments, "", sourceURL, apiKey, episodeID, true, 0, manualMatch); err != nil {
 		return 0, err
 	}
 	return len(comments), nil
@@ -1887,6 +1954,13 @@ func (a *App) prefetchNextEpisodeAsync(item model.MediaItem, nextEp model.Episod
 						APIKey:      anchor.APIKey,
 						MatchedEpID: derivedID,
 						Manual:      anchor.Manual,
+						Match: model.DanmakuMatchInfo{
+							SourceName:   anchor.SourceName,
+							AnimeTitle:   anchor.AnimeTitle,
+							EpisodeTitle: formatEpisodeLabel(nextEp),
+							EpisodeID:    derivedID,
+							MatchMode:    "derived",
+						},
 					})
 					return
 				}
@@ -1898,15 +1972,22 @@ func (a *App) prefetchNextEpisodeAsync(item model.MediaItem, nextEp model.Episod
 			for _, dmSrc := range enabledSources {
 				ctx, cancel := context.WithTimeout(context.Background(), dmTimeout)
 				cli := danmaku.NewClientWithTimeout(dmSrc.URL, dmSrc.APIKey, dmTimeout)
-				comments, matchedEpID, err := cli.FetchCommentsWithID(ctx, query)
+				comments, matched, err := cli.FetchCommentsWithMatch(ctx, query)
 				cancel()
 				if err == nil && len(comments) > 0 {
 					a.storePrefetchedDanmaku(item.SourceID, item.ID, nextEp.ID, prefetchedDanmaku{
 						Comments:    comments,
 						SourceURL:   dmSrc.URL,
 						APIKey:      dmSrc.APIKey,
-						MatchedEpID: matchedEpID,
+						MatchedEpID: matched.EpisodeID,
 						Manual:      false,
+						Match: model.DanmakuMatchInfo{
+							SourceName:   strings.TrimSpace(dmSrc.Name),
+							AnimeTitle:   matched.AnimeTitle,
+							EpisodeTitle: matched.EpisodeTitle,
+							EpisodeID:    matched.EpisodeID,
+							MatchMode:    matched.MatchMode,
+						},
 					})
 					break
 				}

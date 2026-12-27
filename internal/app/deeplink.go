@@ -271,7 +271,12 @@ func (a *App) HandleOpenFiles(paths []string) {
 		req := a.beginDM()
 		defer a.setDMStatus(req, "empty")
 		if comments, err := danmaku.ParseXMLFile(xmlPath); err == nil && len(comments) > 0 {
-			_ = a.applyDM(req, comments, xmlPath, "", "", 0, false, 0)
+			localMatch := model.DanmakuMatchInfo{
+				SourceName:   "本地弹幕",
+				EpisodeTitle: filepath.Base(xmlPath),
+				MatchMode:    "local",
+			}
+			_ = a.applyDM(req, comments, xmlPath, "", "", 0, false, 0, localMatch)
 		}
 	}
 }

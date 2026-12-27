@@ -799,16 +799,26 @@ type DanmakuComment struct {
 	Text    string  `json:"text"`
 }
 
+// DanmakuMatchInfo 描述当前加载弹幕的来源与匹配详情，便于用户确认是否匹配正确。
+type DanmakuMatchInfo struct {
+	SourceName   string `json:"sourceName,omitempty"`   // 弹幕源名称（在线源名或「本地弹幕」）
+	AnimeTitle   string `json:"animeTitle,omitempty"`   // 匹配到的番剧名
+	EpisodeTitle string `json:"episodeTitle,omitempty"` // 匹配到的分集标题（本地文件时为文件名）
+	EpisodeID    int64  `json:"episodeId,omitempty"`    // 在线弹幕池分集 ID
+	MatchMode    string `json:"matchMode,omitempty"`    // "title" | "file" | "derived" | "manual" | "local"
+}
+
 // PlayerDanmakuPayload 返回当前播放分集的弹幕数据与渲染样式配置。
 type PlayerDanmakuPayload struct {
-	Version   int64            `json:"version"`
-	Visible   bool             `json:"visible"`
-	OffsetSec float64          `json:"offsetSec"`
-	FontSize  int              `json:"fontSize"`
-	Opacity   int              `json:"opacity"`
-	AreaPct   int              `json:"areaPct"`
-	Speed     float64          `json:"speed"`
-	Comments  []DanmakuComment `json:"comments"`
+	Version   int64             `json:"version"`
+	Visible   bool              `json:"visible"`
+	OffsetSec float64           `json:"offsetSec"`
+	FontSize  int               `json:"fontSize"`
+	Opacity   int               `json:"opacity"`
+	AreaPct   int               `json:"areaPct"`
+	Speed     float64           `json:"speed"`
+	Match     *DanmakuMatchInfo `json:"match,omitempty"`
+	Comments  []DanmakuComment  `json:"comments"`
 }
 
 // SystemUsage 描述当前主机的实时 CPU 与 GPU 利用率（-1 表示不可获取）。
@@ -862,11 +872,12 @@ type PlayerPlaybackState struct {
 	SecondarySubID   int             `json:"secondarySubId"`
 	SeekStepSec      int             `json:"seekStepSec"`
 	HoldSpeed        float64         `json:"holdSpeed"`
-	DanmakuLoaded    bool            `json:"danmakuLoaded"`
-	DanmakuVisible   bool            `json:"danmakuVisible"`
-	DanmakuCount     int             `json:"danmakuCount"`
-	DanmakuStatus    string          `json:"danmakuStatus"` // "idle" | "loading" | "loaded" | "empty"
-	DanmakuVersion   int64           `json:"danmakuVersion"`
+	DanmakuLoaded    bool              `json:"danmakuLoaded"`
+	DanmakuVisible   bool              `json:"danmakuVisible"`
+	DanmakuCount     int               `json:"danmakuCount"`
+	DanmakuStatus    string            `json:"danmakuStatus"` // "idle" | "loading" | "loaded" | "empty"
+	DanmakuVersion   int64             `json:"danmakuVersion"`
+	DanmakuMatch     *DanmakuMatchInfo `json:"danmakuMatch,omitempty"`
 	Title            string          `json:"title"`
 	SourceID      string          `json:"sourceId"`
 	ItemID        string          `json:"itemId"`
