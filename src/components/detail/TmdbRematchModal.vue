@@ -1,7 +1,14 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useMessage } from 'naive-ui'
-import { App, type MediaItem, type PlayDetail, type TMDBEpisodeGroup, type TMDBSearchResult } from '../../mygo'
+import {
+  App,
+  type MediaItem,
+  type PlayDetail,
+  type PluginScraperMeta,
+  type TMDBEpisodeGroup,
+  type TMDBSearchResult,
+} from '../../mygo'
 
 const props = defineProps<{
   show: boolean
@@ -23,6 +30,18 @@ const isRemoteServer = computed(() => {
   return t === 'emby' || t === 'jellyfin' || t === 'plex'
 })
 
+const scraperProviders = ref<PluginScraperMeta[]>([])
+const selectedProviderId = ref('tmdb')
+
+const activeProvider = computed(
+  () => scraperProviders.value.find((p) => p.id === selectedProviderId.value) ?? null,
+)
+const isTMDBProvider = computed(() => isRemoteServer.value || selectedProviderId.value === 'tmdb')
+const activeProviderLabel = computed(() => {
+  if (isRemoteServer.value) return 'TMDB'
+  return activeProvider.value?.name?.replace(/（内置）$/, '') || 'TMDB'
+})
+
 const identifyQuery = ref('')
 const identifyYear = ref('')
 const identifyType = ref<'movie' | 'series'>('series')
@@ -37,7 +56,7 @@ const selectedEpisodeGroupId = ref('')
 
 watch(
   () => props.show,
-  (vis) => {
+  async (vis) => {
     if (!vis || !props.item) return
     identifyQuery.value = props.item.title || ''
     identifyYear.value = props.item.year ? String(props.item.year) : ''
@@ -46,9 +65,34 @@ watch(
     pickedCandidate.value = null
     episodeGroupOptions.value = []
     selectedEpisodeGroupId.value = ''
+    if (!isRemoteServer.value) {
+      try {
+        const list = (await App.listScraperProviders()) || []
+        scraperProviders.value = list
+        const ready = list.find((p) => p.configured) || list[0]
+        selectedProviderId.value = ready?.id || 'tmdb'
+      } catch {
+        scraperProviders.value = []
+        selectedProviderId.value = 'tmdb'
+      }
+    } else {
+      selectedProviderId.value = 'tmdb'
+    }
     void handleSearchIdentify()
   },
 )
+
+function selectProvider(id: string) {
+  if (selectedProviderId.value === id) return
+  selectedProviderId.value = id
+  identifyResults.value = []
+  pickedCandidate.value = null
+  episodeGroupOptions.value = []
+  selectedEpisodeGroupId.value = ''
+  if (identifyQuery.value.trim()) {
+    void handleSearchIdentify()
+  }
+}
 
 function closeModal() {
   if (identifyApplying.value) return
@@ -61,13 +105,15 @@ async function handleSearchIdentify() {
   pickedCandidate.value = null
   episodeGroupOptions.value = []
   selectedEpisodeGroupId.value = ''
-  // 若用户直接输入纯数字，按 TMDB ID 走剧集组检测或直接应用
+  // 若用户直接输入纯数字，按当前刮削源 ID 直接应用（TMDB 剧集先检查剧集组）
   if (/^\d{2,9}$/.test(q)) {
     const id = Number(q)
     await handlePickCandidate({
-      tmdbId: id,
+      providerId: selectedProviderId.value,
+      externalId: q,
+      tmdbId: isTMDBProvider.value ? id : 0,
       mediaType: identifyType.value,
-      title: `TMDB #${id}`,
+      title: `${activeProviderLabel.value} #${q}`,
       originalTitle: '',
       year: 0,
       premiered: '',
@@ -82,12 +128,12 @@ async function handleSearchIdentify() {
     const yr = parseInt(identifyYear.value.trim(), 10) || 0
     identifyResults.value = isRemoteServer.value
       ? await App.searchRemoteMatchCandidates(props.sourceId, q, identifyType.value, yr)
-      : await App.searchTMDB(q, identifyType.value, yr)
+      : await App.searchScraperCandidates(selectedProviderId.value, q, identifyType.value, yr)
     if (identifyResults.value.length === 0) {
-      message.warning('未搜到匹配条目，可尝试去掉年份、切换电影/剧集类型或直接输入 TMDB ID')
+      message.warning(`未在 ${activeProviderLabel.value} 搜到匹配条目，可尝试去掉年份、切换电影/剧集类型或直接输入 ID`)
     }
   } catch (err: any) {
-    message.error(err?.message || 'TMDB 搜索失败')
+    message.error(err?.message || `${activeProviderLabel.value} 搜索失败`)
   } finally {
     identifySearching.value = false
   }
@@ -100,7 +146,9 @@ async function handlePickCandidate(cand: TMDBSearchResult) {
     await handleApplyRemoteRematch(cand)
     return
   }
-  if (cand.mediaType === 'series') {
+  const provId = cand.providerId || selectedProviderId.value || 'tmdb'
+  const extId = cand.externalId || (cand.tmdbId ? String(cand.tmdbId) : '')
+  if (provId === 'tmdb' && cand.mediaType === 'series' && cand.tmdbId > 0) {
     pickedCandidate.value = cand
     selectedEpisodeGroupId.value = ''
     episodeGroupsLoading.value = true
@@ -109,16 +157,16 @@ async function handlePickCandidate(cand: TMDBSearchResult) {
       episodeGroupOptions.value = groups || []
       // 若该剧集没有可用剧集组，直接应用默认播出季，省去多余点击
       if (episodeGroupOptions.value.length === 0) {
-        await handleApplyIdentify(cand.tmdbId, cand.mediaType, '')
+        await handleApplyIdentify(provId, extId, cand.mediaType, '')
       }
     } catch {
-      await handleApplyIdentify(cand.tmdbId, cand.mediaType, '')
+      await handleApplyIdentify(provId, extId, cand.mediaType, '')
     } finally {
       episodeGroupsLoading.value = false
     }
     return
   }
-  await handleApplyIdentify(cand.tmdbId, cand.mediaType, '')
+  await handleApplyIdentify(provId, extId, cand.mediaType, '')
 }
 
 async function handleApplyRemoteRematch(cand: TMDBSearchResult) {
@@ -143,14 +191,15 @@ async function handleApplyRemoteRematch(cand: TMDBSearchResult) {
   }
 }
 
-async function handleApplyIdentify(tmdbId: number, mediaType: string, episodeGroupId = '') {
+async function handleApplyIdentify(providerId: string, externalId: string, mediaType: string, episodeGroupId = '') {
   if (!props.item || identifyApplying.value) return
   identifyApplying.value = true
   try {
-    const updated = await App.manualScrapeLocalItem(
+    const updated = await App.manualScrapeLocalItemWithProvider(
       props.sourceId,
       props.itemId,
-      tmdbId,
+      providerId,
+      externalId,
       mediaType,
       episodeGroupId,
       identifyWriteNFO.value,
@@ -175,16 +224,36 @@ async function handleApplyIdentify(tmdbId: number, mediaType: string, episodeGro
     <div class="identify-modal-card" role="dialog" aria-modal="true" aria-label="手动重新识别（TMDB）">
       <div class="identify-modal-head">
         <div>
-          <h3 class="identify-modal-title">{{ isRemoteServer ? '更改服务端匹配（TMDB）' : '手动重新识别（TMDB）' }}</h3>
+          <h3 class="identify-modal-title">
+            {{ isRemoteServer ? '更改服务端匹配（TMDB）' : `手动重新识别（${activeProviderLabel}）` }}
+          </h3>
           <p class="identify-modal-sub">
             {{
               isRemoteServer
                 ? '支持输入片名搜索，或直接输入纯数字 TMDB ID；应用后将触发服务端重新刮削'
-                : '支持输入片名搜索，或直接输入纯数字 TMDB ID 精准匹配；识别后自动锁定元数据'
+                : '支持切换刮削源按片名搜索，或直接输入条目 ID 精准匹配；识别后自动锁定元数据'
             }}
           </p>
         </div>
         <button type="button" class="identify-close-btn" :disabled="identifyApplying" @click="closeModal">×</button>
+      </div>
+
+      <div v-if="!isRemoteServer && scraperProviders.length > 1" class="identify-provider-row">
+        <span class="identify-provider-label">刮削源</span>
+        <div class="identify-provider-pills">
+          <button
+            v-for="prov in scraperProviders"
+            :key="prov.id"
+            type="button"
+            class="identify-provider-pill"
+            :class="{ active: selectedProviderId === prov.id, unconfigured: !prov.configured }"
+            :disabled="!prov.configured"
+            :title="prov.configured ? prov.name : `${prov.name}（未配置 API Key）`"
+            @click="selectProvider(prov.id)"
+          >
+            {{ prov.name.replace(/（内置）$/, '') }}
+          </button>
+        </div>
       </div>
 
       <div class="identify-search-bar">
@@ -290,7 +359,7 @@ async function handleApplyIdentify(tmdbId: number, mediaType: string, episodeGro
             type="button"
             class="identify-submit-btn"
             :disabled="identifyApplying"
-            @click="handleApplyIdentify(pickedCandidate.tmdbId, pickedCandidate.mediaType, selectedEpisodeGroupId)"
+            @click="handleApplyIdentify('tmdb', String(pickedCandidate.tmdbId), pickedCandidate.mediaType, selectedEpisodeGroupId)"
           >
             {{ identifyApplying ? '正在应用...' : '确认应用该剧集组' }}
           </button>
@@ -299,14 +368,14 @@ async function handleApplyIdentify(tmdbId: number, mediaType: string, episodeGro
 
       <div v-else class="identify-results">
         <div v-if="identifySearching || episodeGroupsLoading" class="identify-empty">
-          {{ episodeGroupsLoading ? '正在检查可用剧集组...' : '正在查询 TMDB...' }}
+          {{ episodeGroupsLoading ? '正在检查可用剧集组...' : `正在查询 ${activeProviderLabel}...` }}
         </div>
         <div v-else-if="identifyResults.length === 0" class="identify-empty">
-          暂无候选结果，请输入片名或 TMDB ID 后点击搜索
+          暂无候选结果，请输入片名或条目 ID 后点击搜索
         </div>
         <button
           v-for="cand in identifyResults"
-          :key="cand.mediaType + ':' + cand.tmdbId"
+          :key="(cand.providerId || selectedProviderId) + ':' + (cand.externalId || cand.tmdbId)"
           type="button"
           class="identify-item"
           :disabled="identifyApplying"
@@ -318,7 +387,7 @@ async function handleApplyIdentify(tmdbId: number, mediaType: string, episodeGro
             <div class="identify-item-title">
               <span>{{ cand.title }}</span>
               <span v-if="cand.year" class="identify-year-tag">{{ cand.year }}</span>
-              <span class="identify-id-tag">TMDB {{ cand.tmdbId }}</span>
+              <span class="identify-id-tag">{{ activeProviderLabel }} {{ cand.externalId || cand.tmdbId }}</span>
             </div>
             <div v-if="cand.originalTitle && cand.originalTitle !== cand.title" class="identify-orig">
               {{ cand.originalTitle }}
@@ -512,6 +581,56 @@ async function handleApplyIdentify(tmdbId: number, mediaType: string, episodeGro
 .identify-item:hover:not(:disabled) {
   background: rgba(255, 255, 255, 0.09);
   border-color: var(--accent-border);
+}
+
+.identify-provider-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.identify-provider-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: #94a3b8;
+  flex-shrink: 0;
+}
+
+.identify-provider-pills {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.identify-provider-pill {
+  padding: 4px 11px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.05);
+  color: #cbd5e1;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.16s ease;
+}
+
+.identify-provider-pill:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.1);
+  color: #f8fafc;
+}
+
+.identify-provider-pill.active {
+  background: color-mix(in srgb, var(--accent) 26%, rgba(255, 255, 255, 0.08));
+  border-color: var(--accent);
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.identify-provider-pill.unconfigured {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .identify-item.selected {

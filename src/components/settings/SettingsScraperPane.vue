@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { onMounted, ref, watch } from 'vue'
 import { NButton, NIcon, NInput, NSelect, useMessage } from 'naive-ui'
 import { confirmAction } from '../../composables/useConfirmDialog'
-import { TrashOutline } from '@vicons/ionicons5'
-import { App, type AppSettings, type ImageCacheStats } from '../../mygo'
+import { ArrowDownOutline, ArrowUpOutline, SparklesOutline, TrashOutline } from '@vicons/ionicons5'
+import { App, type AppSettings, type ImageCacheStats, type PluginScraperMeta } from '../../mygo'
 import { formatFileSize } from '../../utils/externalPlayer'
 
 const props = defineProps<{
@@ -13,11 +13,13 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   'open-sources': []
+  'open-plugins': []
   'update:cacheStats': [stats: ImageCacheStats]
 }>()
 
 const message = useMessage()
 const clearingCache = ref(false)
+const providers = ref<PluginScraperMeta[]>([])
 
 const tmdbLangOptions = [
   { label: '简体中文 (zh-CN)', value: 'zh-CN' },
@@ -34,6 +36,38 @@ const cacheLimitOptions = [
   { label: '8 GB', value: 8192 },
   { label: '不限制', value: 0 },
 ]
+
+async function loadProviders() {
+  try {
+    providers.value = (await App.listScraperProviders()) || []
+  } catch {
+    providers.value = []
+  }
+}
+
+function moveProvider(index: number, delta: -1 | 1) {
+  const nextIdx = index + delta
+  if (nextIdx < 0 || nextIdx >= providers.value.length) return
+  const list = [...providers.value]
+  const [picked] = list.splice(index, 1)
+  list.splice(nextIdx, 0, picked)
+  providers.value = list
+  props.settings.scraperPriority = list.map((p) => p.id)
+}
+
+watch(
+  () => props.settings.tmdbApiKey,
+  (val) => {
+    const tmdb = providers.value.find((p) => p.id === 'tmdb')
+    if (tmdb) {
+      tmdb.configured = Boolean((val || '').trim())
+    }
+  },
+)
+
+onMounted(() => {
+  void loadProviders()
+})
 
 async function confirmClearCache() {
   const ok = await confirmAction({
@@ -66,7 +100,58 @@ async function handleClearCache() {
   <section class="setting-pane">
     <div class="pane-head">
       <h2>刮削与媒体</h2>
-      <p>TMDB 在线刮削凭据、默认语言与封面图片缓存管理</p>
+      <p>刮削源优先级、TMDB 凭据、默认语言与封面缓存管理</p>
+    </div>
+
+    <div class="sub-heading-row">
+      <div class="sub-heading">刮削源与优先级</div>
+      <NButton size="tiny" quaternary @click="emit('open-plugins')">获取更多刮削插件</NButton>
+    </div>
+    <div class="group-box">
+      <div v-for="(prov, idx) in providers" :key="prov.id" class="setting-row">
+        <div class="prov-left">
+          <div class="prov-rank">{{ idx + 1 }}</div>
+          <div class="prov-icon" :class="{ 'has-img': Boolean(prov.iconDataUrl) }">
+            <img v-if="prov.iconDataUrl" :src="prov.iconDataUrl" :alt="prov.name" />
+            <NIcon v-else :size="16"><SparklesOutline /></NIcon>
+          </div>
+          <div class="row-text">
+            <div class="row-title prov-title-line">
+              <span>{{ prov.name }}</span>
+              <span v-if="prov.version" class="prov-ver">v{{ prov.version }}</span>
+              <span class="prov-status" :class="prov.configured ? 'ok' : 'warn'">
+                {{ prov.configured ? '已就绪' : '未配置 Key' }}
+              </span>
+            </div>
+            <div class="row-sub">{{ prov.description || '在线元数据刮削源，按顺序优先匹配并在未命中时自动回退' }}</div>
+          </div>
+        </div>
+        <div class="prov-ops">
+          <NButton
+            size="tiny"
+            quaternary
+            circle
+            :disabled="idx === 0"
+            title="提高优先级"
+            @click="moveProvider(idx, -1)"
+          >
+            <template #icon><NIcon><ArrowUpOutline /></NIcon></template>
+          </NButton>
+          <NButton
+            size="tiny"
+            quaternary
+            circle
+            :disabled="idx === providers.length - 1"
+            title="降低优先级"
+            @click="moveProvider(idx, 1)"
+          >
+            <template #icon><NIcon><ArrowDownOutline /></NIcon></template>
+          </NButton>
+        </div>
+      </div>
+      <div v-if="providers.length <= 1" class="setting-row prov-hint-row">
+        <div class="row-sub">可在「插件与商店」安装 Bangumi 等刮削插件，自动按上方顺序链式匹配与回退</div>
+      </div>
     </div>
 
     <div class="sub-heading">TMDB 在线刮削</div>
@@ -90,7 +175,7 @@ async function handleClearCache() {
       <div class="setting-row">
         <div class="row-text">
           <div class="row-title">默认刮削语言</div>
-          <div class="row-sub">作为各本地与远程播放源的默认 TMDB 刮削语言，可在单个播放源配置中单独覆盖</div>
+          <div class="row-sub">作为各本地与远程播放源的默认刮削语言，可在单个播放源配置中单独覆盖</div>
         </div>
         <div class="row-control" style="width: 190px">
           <NSelect v-model:value="settings.tmdbLanguage" size="small" :options="tmdbLangOptions" />
@@ -151,4 +236,103 @@ async function handleClearCache() {
 
 <style scoped>
 @import './pane-common.css';
+
+.sub-heading-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 22px;
+  margin-bottom: 8px;
+}
+
+.sub-heading-row .sub-heading {
+  margin: 0;
+}
+
+.prov-left {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+  flex: 1;
+}
+
+.prov-rank {
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  background: var(--bg-surface-strong);
+  color: var(--ink-secondary);
+  font-size: 11px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.prov-icon {
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.prov-icon.has-img {
+  background: transparent;
+}
+
+.prov-icon img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.prov-title-line {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.prov-ver {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ink-muted);
+}
+
+.prov-status {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: 999px;
+}
+
+.prov-status.ok {
+  background: rgba(34, 197, 94, 0.14);
+  color: #22c55e;
+}
+
+.prov-status.warn {
+  background: rgba(245, 158, 11, 0.14);
+  color: #f59e0b;
+}
+
+.prov-ops {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.prov-hint-row {
+  padding-top: 10px;
+  padding-bottom: 10px;
+}
 </style>

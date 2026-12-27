@@ -341,6 +341,8 @@ func (c *Client) SearchMedia(ctx context.Context, query, mediaType string, year 
 		}
 		list = append(list, scored{
 			res: model.TMDBSearchResult{
+				ProviderID:    "tmdb",
+				ExternalID:    strconv.Itoa(r.ID),
 				TMDBID:        r.ID,
 				MediaType:     mType,
 				Title:         title,
@@ -394,14 +396,16 @@ func (c *Client) FindByIMDb(ctx context.Context, imdbID string) (tmdbID int, med
 	return 0, "", nil
 }
 
-// ScrapeTask 描述单个待刮削条目（支持自动识别、手动指定 TMDB ID 与剧集组）。
+// ScrapeTask 描述单个待刮削条目（支持自动识别、手动指定刮削源/外部 ID 与剧集组）。
 type ScrapeTask struct {
-	Item           model.MediaItem
-	Episodes       []model.EpisodeItem
-	CleanTitle     string
-	HintYear       int
-	HintTMDBID     int
-	HintIMDbID     string
+	Item                 model.MediaItem
+	Episodes             []model.EpisodeItem
+	CleanTitle           string
+	HintYear             int
+	HintProviderID       string // 可选：手动识别时指定刮削源（"tmdb" 或刮削插件 ID）
+	HintExternalID       string // 可选：手动识别时指定通用外部条目 ID
+	HintTMDBID           int
+	HintIMDbID           string
 	EpisodeGroupID       string // 可选：TMDB 剧集组 ID（用于按 DVD/篇章/绝对顺序匹配分季分集）
 	ClearEpisodeGroup    bool   // 手动识别明确切回默认分季时清空已有剧集组 ID
 	ForceType            string // 可选：movie | series（手动识别时强制指定）

@@ -48,6 +48,7 @@ type loadedPlugin struct {
 	info     model.InstalledPlugin
 	dir      string
 	adapter  *SourceAdapter
+	scraper  *ScraperAdapter
 	themeCSS string
 }
 
@@ -164,6 +165,7 @@ func (m *Manager) activateLocked(lp *loadedPlugin) {
 	lp.info.Loaded = false
 	lp.info.Error = ""
 	lp.adapter = nil
+	lp.scraper = nil
 	lp.themeCSS = ""
 
 	switch strings.ToLower(strings.TrimSpace(lp.info.Manifest.Type)) {
@@ -189,6 +191,28 @@ func (m *Manager) activateLocked(lp *loadedPlugin) {
 		if m.registry != nil {
 			m.registry.Register(adapter)
 		}
+	case "scraper":
+		// 仅校验入口脚本存在，VM 池待首次实际刮削时按需懒加载
+		entry := strings.TrimSpace(lp.info.Manifest.Entry)
+		if entry == "" {
+			entry = "index.js"
+		}
+		entryPath := filepath.Join(lp.dir, filepath.Clean(entry))
+		rel, err := filepath.Rel(lp.dir, entryPath)
+		if err != nil || strings.HasPrefix(rel, "..") {
+			lp.info.Error = fmt.Sprintf("非法的插件入口路径：%s", entry)
+			return
+		}
+		if info, statErr := os.Stat(entryPath); statErr != nil || info.IsDir() {
+			lp.info.Error = fmt.Sprintf("缺少插件入口脚本：%s", entry)
+			return
+		}
+		pid := lp.info.Manifest.ID
+		lp.scraper = NewScraperAdapter(lp.info.Manifest, lp.dir, func() map[string]string {
+			cfg, _ := m.GetPluginConfig(pid)
+			return cfg
+		})
+		lp.info.Loaded = true
 	case "theme":
 		cssText, err := readThemeCSS(lp.dir, lp.info.Manifest.Style)
 		if err != nil {
@@ -280,6 +304,111 @@ func (m *Manager) ListEnabledSourceMetas() []model.PluginSourceMeta {
 	return out
 }
 
+// ListEnabledScrapers 返回所有已启用且成功加载的刮削插件适配器（按名称稳定排序）。
+func (m *Manager) ListEnabledScrapers() []*ScraperAdapter {
+	m.mu.RLock()
+	out := make([]*ScraperAdapter, 0)
+	for _, lp := range m.plugins {
+		if lp.info.Enabled && lp.info.Loaded && lp.scraper != nil {
+			out = append(out, lp.scraper)
+		}
+	}
+	m.mu.RUnlock()
+	sort.Slice(out, func(i, j int) bool {
+		return strings.ToLower(out[i].manifest.Name) < strings.ToLower(out[j].manifest.Name)
+	})
+	return out
+}
+
+// ListEnabledScraperMetas 返回所有已启用且成功加载的刮削插件元信息。
+func (m *Manager) ListEnabledScraperMetas() []model.PluginScraperMeta {
+	m.mu.RLock()
+	out := make([]model.PluginScraperMeta, 0)
+	for _, lp := range m.plugins {
+		if !lp.info.Enabled || !lp.info.Loaded || lp.scraper == nil {
+			continue
+		}
+		mf := lp.info.Manifest
+		out = append(out, model.PluginScraperMeta{
+			ID:          mf.ID,
+			Name:        mf.Name,
+			Description: mf.Description,
+			Version:     mf.Version,
+			Builtin:     false,
+			Configured:  true,
+			IconDataURL: lp.info.IconDataURL,
+			Fields:      mf.Params.Fields,
+		})
+	}
+	m.mu.RUnlock()
+	sort.Slice(out, func(i, j int) bool {
+		return strings.ToLower(out[i].Name) < strings.ToLower(out[j].Name)
+	})
+	return out
+}
+
+// GetPluginConfig 读取指定插件的持久化配置，自动按 plugin.json 声明的默认值补全缺失项。
+func (m *Manager) GetPluginConfig(pluginID string) (map[string]string, error) {
+	m.mu.RLock()
+	lp, ok := m.plugins[pluginID]
+	if !ok {
+		m.mu.RUnlock()
+		return nil, fmt.Errorf("未找到插件：%s", pluginID)
+	}
+	dir := lp.dir
+	fields := lp.info.Manifest.Params.Fields
+	m.mu.RUnlock()
+
+	out := make(map[string]string, len(fields))
+	for _, f := range fields {
+		if f.Key != "" && f.Default != "" {
+			out[f.Key] = f.Default
+		}
+	}
+	cfgPath := filepath.Join(dir, ".config.json")
+	raw, err := os.ReadFile(cfgPath)
+	if err == nil {
+		var saved map[string]string
+		if json.Unmarshal(raw, &saved) == nil {
+			for k, v := range saved {
+				out[k] = v
+			}
+		}
+	}
+	return out, nil
+}
+
+// SavePluginConfig 将插件参数配置安全落盘到插件目录的 .config.json（权限 0600）。
+func (m *Manager) SavePluginConfig(pluginID string, values map[string]string) error {
+	m.mu.RLock()
+	lp, ok := m.plugins[pluginID]
+	if !ok {
+		m.mu.RUnlock()
+		return fmt.Errorf("未找到插件：%s", pluginID)
+	}
+	dir := lp.dir
+	m.mu.RUnlock()
+
+	clean := make(map[string]string, len(values))
+	for k, v := range values {
+		key := strings.TrimSpace(k)
+		if key == "" {
+			continue
+		}
+		clean[key] = strings.TrimSpace(v)
+	}
+	raw, err := json.MarshalIndent(clean, "", "  ")
+	if err != nil {
+		return err
+	}
+	cfgPath := filepath.Join(dir, ".config.json")
+	tmp := cfgPath + ".tmp"
+	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, cfgPath)
+}
+
 // SupportsDownload 判断指定播放源类型是否来自已启用且声明 download 能力的插件。
 func (m *Manager) SupportsDownload(sourceType string) bool {
 	key := strings.ToLower(strings.TrimSpace(sourceType))
@@ -323,6 +452,7 @@ func (m *Manager) SetEnabled(pluginID string, enabled bool) (model.InstalledPlug
 			m.registry.Unregister(lp.adapter.sourceType)
 		}
 		lp.adapter = nil
+		lp.scraper = nil
 		lp.themeCSS = ""
 		lp.info.Loaded = false
 		lp.info.Error = ""
@@ -456,9 +586,12 @@ func (m *Manager) InstallPackageFile(pkgPath, sourceRepo string) (model.Installe
 	}
 
 	finalDir := filepath.Join(m.dir, manifest.ID)
-	// 若是升级覆盖，保留旧插件的 .kv.json
+	// 若是升级覆盖，保留旧插件的 .kv.json 与 .config.json
 	if oldKV, kvErr := os.ReadFile(filepath.Join(finalDir, ".kv.json")); kvErr == nil {
 		_ = os.WriteFile(filepath.Join(tmpDir, ".kv.json"), oldKV, 0o600)
+	}
+	if oldCfg, cfgErr := os.ReadFile(filepath.Join(finalDir, ".config.json")); cfgErr == nil {
+		_ = os.WriteFile(filepath.Join(tmpDir, ".config.json"), oldCfg, 0o600)
 	}
 
 	// 先注销旧版本适配器，再替换目录

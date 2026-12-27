@@ -205,6 +205,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   proxyNoProxy: '',
   proxyForMpv: false,
   enableLocalScrape: true,
+  scraperPriority: [],
   tmdbApiKey: '',
   tmdbLanguage: 'zh-CN',
   scrapeThreads: 4,
@@ -2277,6 +2278,7 @@ onBeforeUnmount(() => {
           :settings="settings"
           :cache-stats="cacheStats"
           @open-sources="emit('open-sources')"
+          @open-plugins="activeGroup = 'plugins'"
           @update:cache-stats="(st) => (cacheStats = st)"
         />
 

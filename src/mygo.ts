@@ -208,6 +208,8 @@ export interface AppSettings {
   proxyForMpv: boolean;
   /** 本地目录扫描时自动在线刮削无 NFO 的影片 */
   enableLocalScrape: boolean;
+  /** 刮削源优先级列表（"tmdb" 或刮削插件 ID，按顺序优先匹配与回退） */
+  scraperPriority: string[];
   /** TMDB API Key（支持 v3 Key 或 v4 Read Access Token） */
   tmdbApiKey: string;
   /** TMDB 刮削首选语言（默认 zh-CN） */
@@ -882,6 +884,20 @@ export interface PluginParams {
   fields?: PluginParamField[];
 }
 
+/** PluginScraperMeta 描述可用的在线刮削源元信息（内置 TMDB 与已启用刮削插件统一表示）。 */
+export interface PluginScraperMeta {
+  /** "tmdb" 或刮削插件 ID */
+  id: string;
+  name: string;
+  description?: string;
+  version?: string;
+  builtin?: boolean;
+  /** 是否已就绪（如 TMDB 已填 Key，或插件已启用加载） */
+  configured: boolean;
+  iconDataUrl?: string;
+  fields?: PluginParamField[];
+}
+
 /** PluginSourceMeta 描述已启用且可被添加的插件媒体源元信息，供前端动态渲染添加源表单。 */
 export interface PluginSourceMeta {
   pluginId: string;
@@ -1034,8 +1050,12 @@ export interface TMDBEpisodeGroup {
   groupCount: number;
 }
 
-/** TMDBSearchResult 表示 TMDB 搜索返回的候选作品（供详情页手动重新识别选择）。 */
+/** TMDBSearchResult 表示在线刮削搜索返回的候选作品（供详情页手动重新识别选择，兼容 TMDB 与刮削插件）。 */
 export interface TMDBSearchResult {
+  /** 刮削源 ID："tmdb" 或刮削插件 ID */
+  providerId?: string;
+  /** 通用外部条目 ID（TMDB 为数字字符串，插件自定义） */
+  externalId?: string;
   tmdbId: number;
   /** movie | series */
   mediaType: string;
@@ -1274,6 +1294,8 @@ export const App = {
   getPlayerPresets: bind<[], PlayerPreset[]>("App.GetPlayerPresets", () => []),
   /** GetPlayerStatus 返回 libmpv 动态库、着色器、当前播放状态与主机硬件环境信息。 */
   getPlayerStatus: bind<[], PlayerRuntimeStatus>("App.GetPlayerStatus", () => []),
+  /** GetPluginConfig 读取指定插件的参数配置（自动补齐 plugin.json 声明的默认值）。 */
+  getPluginConfig: bind<[string], Record<string, string>>("App.GetPluginConfig", (pluginID: string) => [pluginID]),
   /** GetPrivacyStatus 返回当前隐私锁启用状态、会话解锁状态及隐藏播放源数量。 */
   getPrivacyStatus: bind<[], PrivacyStatus>("App.GetPrivacyStatus", () => []),
   /** GetRelatedItems 获取指定作品所属的系列/合集（Collection）以及相似/相关推荐列表（兼容所有播放源）。 */
@@ -1328,6 +1350,8 @@ export const App = {
   listPluginSources: bind<[], PluginSourceMeta[]>("App.ListPluginSources", () => []),
   /** ListScanProgresses 返回所有正在进行或最近结束的扫描/刮削进度快照（按更新时间倒序）。 */
   listScanProgresses: bind<[], ScanProgress[]>("App.ListScanProgresses", () => []),
+  /** ListScraperProviders 返回当前所有在线刮削源（内置 TMDB 与已启用的刮削插件），按用户优先级排序。 */
+  listScraperProviders: bind<[], PluginScraperMeta[]>("App.ListScraperProviders", () => []),
   /** ListShelfCollections 返回指定二级媒体库下的真实合集列表（Emby/Jellyfin BoxSet、Plex Collections、本地按 TMDB 合集聚合）。 */
   listShelfCollections: bind<[string, string], FolderEntry[]>("App.ListShelfCollections", (sourceID: string, shelfID: string) => [sourceID, shelfID]),
   /** ListShelfItems 按具体媒体库（shelfID）拉取该库全部作品。 */
@@ -1344,6 +1368,8 @@ export const App = {
   lockPrivacy: bind<[], PrivacyStatus>("App.LockPrivacy", () => []),
   /** ManualScrapeLocalItem 按用户指定的 TMDB ID（及可选剧集组 ID）重新刮削单个本地条目并自动锁定元数据。 */
   manualScrapeLocalItem: bind<[string, string, number, string, string, boolean], PlayDetail>("App.ManualScrapeLocalItem", (sourceID: string, itemID: string, tmdbID: number, mediaType: string, episodeGroupID: string, writeNFO: boolean) => [sourceID, itemID, tmdbID, mediaType, episodeGroupID, writeNFO]),
+  /** ManualScrapeLocalItemWithProvider 按用户指定的刮削源（"tmdb" 或刮削插件 ID）与外部 ID 重新刮削单个本地条目并自动锁定元数据。 */
+  manualScrapeLocalItemWithProvider: bind<[string, string, string, string, string, string, boolean], PlayDetail>("App.ManualScrapeLocalItemWithProvider", (sourceID: string, itemID: string, providerID: string, externalID: string, mediaType: string, episodeGroupID: string, writeNFO: boolean) => [sourceID, itemID, providerID, externalID, mediaType, episodeGroupID, writeNFO]),
   /** OpenDataDirectory 打开配置与数据库所在目录。 */
   openDataDirectory: bind<[], void>("App.OpenDataDirectory", () => []),
   /** OpenDownloadFolder 打开指定任务所在目录；taskID 为空时打开默认下载根目录。 */
@@ -1468,6 +1494,8 @@ export const App = {
   resumeAllDownloads: bind<[], void>("App.ResumeAllDownloads", () => []),
   /** ResumeDownload 恢复单个下载任务（自动断点续传）。 */
   resumeDownload: bind<[string], void>("App.ResumeDownload", (taskID: string) => [taskID]),
+  /** SavePluginConfig 保存指定插件的参数配置并立即生效。 */
+  savePluginConfig: bind<[string, Record<string, string>], void>("App.SavePluginConfig", (pluginID: string, values: Record<string, string>) => [pluginID, values]),
   /** SaveSettings 保存全局应用与播放器设置。 */
   saveSettings: bind<[AppSettings], void>("App.SaveSettings", (cfg: AppSettings) => [cfg]),
   /** SaveSource 新增或更新播放源，返回保存后的实体；未填写名称时自动按地址或目录推导默认名称。 */
@@ -1488,7 +1516,9 @@ export const App = {
   searchRemoteItems: bind<[string, string], MediaItem[]>("App.SearchRemoteItems", (sourceID: string, keyword: string) => [sourceID, keyword]),
   /** SearchRemoteMatchCandidates 为服务端更改匹配搜索 TMDB 候选列表（优先使用本地 TMDB Key，未配置时对 Emby/Jellyfin 自动回退服务端搜索）。 */
   searchRemoteMatchCandidates: bind<[string, string, string, number], TMDBSearchResult[]>("App.SearchRemoteMatchCandidates", (sourceID: string, query: string, mediaType: string, year: number) => [sourceID, query, mediaType, year]),
-  /** SearchTMDB 在 TMDB 中搜索电影或剧集候选，供详情页手动重新识别使用。 */
+  /** SearchScraperCandidates 在指定刮削源（留空按优先级自动选择）中搜索候选作品。 */
+  searchScraperCandidates: bind<[string, string, string, number], TMDBSearchResult[]>("App.SearchScraperCandidates", (providerID: string, query: string, mediaType: string, year: number) => [providerID, query, mediaType, year]),
+  /** SearchTMDB 在默认刮削源中搜索电影或剧集候选，供详情页手动重新识别使用（向后兼容）。 */
   searchTMDB: bind<[string, string, number], TMDBSearchResult[]>("App.SearchTMDB", (query: string, mediaType: string, year: number) => [query, mediaType, year]),
   /** SetEmbyEpisodeGroup 通过 Emby 神医助手插件外部 ID 写入剧集组 ID 并触发强制刷新（仅 Emby 管理员可用）。 */
   setEmbyEpisodeGroup: bind<[string, string, string], void>("App.SetEmbyEpisodeGroup", (sourceID: string, itemID: string, episodeGroupID: string) => [sourceID, itemID, episodeGroupID]),

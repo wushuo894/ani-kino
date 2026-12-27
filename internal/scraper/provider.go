@@ -32,6 +32,11 @@ func NewEngine(providers ...MetadataProvider) *Engine {
 	return &Engine{providers: list}
 }
 
+// Providers 返回当前引擎按优先级排序的刮削源列表。
+func (e *Engine) Providers() []MetadataProvider {
+	return e.providers
+}
+
 // SearchMedia 按注册顺序在刮削源中搜索候选条目。
 func (e *Engine) SearchMedia(ctx context.Context, query, mediaType string, year int) ([]model.TMDBSearchResult, error) {
 	if len(e.providers) == 0 {
@@ -51,10 +56,31 @@ func (e *Engine) SearchMedia(ctx context.Context, query, mediaType string, year 
 	return nil, lastErr
 }
 
+// SearchWithProvider 在指定 ID 的刮削源中搜索候选条目；providerID 为空时按默认优先级搜索。
+func (e *Engine) SearchWithProvider(ctx context.Context, providerID, query, mediaType string, year int) ([]model.TMDBSearchResult, error) {
+	if providerID == "" {
+		return e.SearchMedia(ctx, query, mediaType, year)
+	}
+	for _, p := range e.providers {
+		if p.Name() == providerID {
+			return p.SearchMedia(ctx, query, mediaType, year)
+		}
+	}
+	return nil, errors.New("指定的刮削源不可用或未启用")
+}
+
 // ScrapeOne 按优先级链式尝试各刮削源，首个命中即返回。
 func (e *Engine) ScrapeOne(ctx context.Context, task ScrapeTask) ScrapeOutcome {
 	if len(e.providers) == 0 {
 		return ScrapeOutcome{Item: task.Item, Episodes: task.Episodes, Err: errors.New("未注册任何元数据刮削源")}
+	}
+	if task.HintProviderID != "" {
+		for _, p := range e.providers {
+			if p.Name() == task.HintProviderID {
+				return p.ScrapeOne(ctx, task)
+			}
+		}
+		return ScrapeOutcome{Item: task.Item, Episodes: task.Episodes, Err: errors.New("指定的刮削源不可用或未启用")}
 	}
 	var lastOut ScrapeOutcome
 	for i, p := range e.providers {

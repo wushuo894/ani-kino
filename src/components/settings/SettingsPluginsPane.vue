@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { NButton, NIcon, NInput, NSwitch, NTooltip, useMessage } from 'naive-ui'
+import { NButton, NIcon, NInput, NModal, NSelect, NSwitch, NTooltip, useMessage } from 'naive-ui'
 import {
   ArrowUpOutline,
   CheckmarkCircleOutline,
@@ -12,6 +12,7 @@ import {
   RefreshOutline,
   SearchOutline,
   ServerOutline,
+  SettingsOutline,
   SparklesOutline,
   TrashOutline,
   WarningOutline,
@@ -46,6 +47,42 @@ const keyword = ref('')
 const busyPluginId = ref('')
 const importingPkg = ref(false)
 const brokenStoreIcons = ref<Record<string, boolean>>({})
+
+const configModalOpen = ref(false)
+const configPlugin = ref<InstalledPlugin | null>(null)
+const configValues = ref<Record<string, string>>({})
+const configSaving = ref(false)
+
+function hasStandaloneConfig(item: InstalledPlugin): boolean {
+  const t = (item.manifest.type || '').toLowerCase()
+  return t !== 'source' && (item.manifest.params?.fields?.length || 0) > 0
+}
+
+async function openPluginConfig(item: InstalledPlugin) {
+  configPlugin.value = item
+  configValues.value = {}
+  configModalOpen.value = true
+  try {
+    const cfg = await App.getPluginConfig(item.manifest.id)
+    configValues.value = { ...(cfg || {}) }
+  } catch (err: any) {
+    message.error(err?.message || '读取插件配置失败')
+  }
+}
+
+async function savePluginConfig() {
+  if (!configPlugin.value) return
+  configSaving.value = true
+  try {
+    await App.savePluginConfig(configPlugin.value.manifest.id, configValues.value)
+    message.success('插件配置已保存')
+    configModalOpen.value = false
+  } catch (err: any) {
+    message.error(err?.message || '保存插件配置失败')
+  } finally {
+    configSaving.value = false
+  }
+}
 
 const PLUGIN_TYPE_LABELS: Record<string, string> = {
   source: '媒体源',
@@ -399,6 +436,14 @@ onMounted(() => {
               <span v-for="t in (item.manifest.tags || []).slice(0, 3)" :key="t" class="tag-chip">{{ t }}</span>
             </div>
             <div class="icon-ops">
+              <NTooltip v-if="hasStandaloneConfig(item)" trigger="hover">
+                <template #trigger>
+                  <button type="button" class="op-icon-btn" @click="openPluginConfig(item)">
+                    <NIcon :size="15"><SettingsOutline /></NIcon>
+                  </button>
+                </template>
+                插件参数配置
+              </NTooltip>
               <NTooltip v-if="item.manifest.homepage" trigger="hover">
                 <template #trigger>
                   <button type="button" class="op-icon-btn" @click="handleOpenHomepage(item.manifest.homepage)">
@@ -616,6 +661,52 @@ onMounted(() => {
         </article>
       </div>
     </template>
+
+    <!-- 独立插件参数配置弹窗（如刮削插件 Token / 反代地址等） -->
+    <NModal
+      v-model:show="configModalOpen"
+      preset="card"
+      :title="configPlugin ? `${configPlugin.manifest.name} · 参数配置` : '插件参数配置'"
+      style="width: 460px; max-width: 92vw"
+      :bordered="false"
+    >
+      <div v-if="configPlugin" class="plugin-cfg-form">
+        <div v-for="field in configPlugin.manifest.params?.fields || []" :key="field.key" class="plugin-cfg-field">
+          <div class="plugin-cfg-label">
+            <span>{{ field.label }}</span>
+            <span v-if="field.required" class="plugin-cfg-req">*</span>
+          </div>
+          <NSwitch
+            v-if="field.type === 'switch'"
+            :value="configValues[field.key] === 'true'"
+            size="small"
+            @update:value="(v) => (configValues[field.key] = v ? 'true' : 'false')"
+          />
+          <NSelect
+            v-else-if="field.type === 'select'"
+            v-model:value="configValues[field.key]"
+            size="small"
+            :options="(field.options || []).map((o) => ({ label: o, value: o }))"
+            :placeholder="field.placeholder || `选择 ${field.label}`"
+          />
+          <NInput
+            v-else
+            v-model:value="configValues[field.key]"
+            size="small"
+            :type="field.type === 'password' ? 'password' : 'text'"
+            show-password-on="click"
+            :placeholder="field.placeholder || field.default || ''"
+          />
+          <div v-if="field.description" class="plugin-cfg-desc">{{ field.description }}</div>
+        </div>
+      </div>
+      <template #footer>
+        <div class="plugin-cfg-footer">
+          <NButton size="small" quaternary @click="configModalOpen = false">取消</NButton>
+          <NButton size="small" type="primary" :loading="configSaving" @click="savePluginConfig">保存配置</NButton>
+        </div>
+      </template>
+    </NModal>
   </section>
 </template>
 
@@ -1191,5 +1282,42 @@ onMounted(() => {
   50% {
     opacity: 0.85;
   }
+}
+
+.plugin-cfg-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.plugin-cfg-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.plugin-cfg-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink-primary);
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.plugin-cfg-req {
+  color: #ef4444;
+}
+
+.plugin-cfg-desc {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--ink-muted);
+}
+
+.plugin-cfg-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
 }
 </style>

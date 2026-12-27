@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/wushuo894/ani-kino/internal/model"
+	"github.com/wushuo894/ani-kino/internal/scraper"
 	"github.com/wushuo894/ani-kino/internal/source"
 )
 
@@ -744,5 +745,140 @@ func TestQuarkPluginEndToEndWithMockServer(t *testing.T) {
 	resolved, err := mp.ResolveStream(context.Background(), src, "dir:dir-frieren", "vid-1")
 	if err != nil || resolved.URL != "https://cdn.quark.test/vid-1.mkv" || resolved.Headers["Referer"] != "https://pan.quark.cn/" {
 		t.Fatalf("unexpected resolved quark stream: %+v, err=%v", resolved, err)
+	}
+}
+
+func TestBangumiScraperPluginEndToEnd(t *testing.T) {
+	bgmPkg := filepath.Join("..", "..", "ani-kino-plugins", "dist", "ani-kino-plugin-bangumi.akpkg")
+	if _, err := os.Stat(bgmPkg); err != nil {
+		t.Skipf("bangumi package not present at %s: %v", bgmPkg, err)
+	}
+
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/v0/search/subjects":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": []map[string]any{
+					{
+						"id":       400602,
+						"name":     "葬送のフリーレン",
+						"name_cn":  "葬送的芙莉莲",
+						"date":     "2023-09-29",
+						"summary":  "勇者一行打倒魔王之后的故事",
+						"platform": "TV",
+						"rating":   map[string]any{"score": 8.6},
+						"images":   map[string]any{"large": srv.URL + "/img/poster.jpg"},
+					},
+				},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/v0/subjects/400602":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id":             400602,
+				"name":           "葬送のフリーレン",
+				"name_cn":        "葬送的芙莉莲",
+				"date":           "2023-09-29",
+				"summary":        "勇者一行打倒魔王之后的故事",
+				"platform":       "TV",
+				"total_episodes": 28,
+				"rating":         map[string]any{"score": 8.6},
+				"images":         map[string]any{"large": srv.URL + "/img/poster.jpg"},
+				"tags":           []map[string]any{{"name": "奇幻"}, {"name": "治愈"}},
+				"infobox":        []map[string]any{{"key": "导演", "value": "斋藤圭一郎"}},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/v0/subjects/400602/characters":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode([]map[string]any{
+				{
+					"name":   "芙莉莲",
+					"actors": []map[string]any{{"name": "种崎敦美"}},
+				},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/v0/episodes":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": []map[string]any{
+					{
+						"type":     0,
+						"ep":       1,
+						"name":     "冒険の終わり",
+						"name_cn":  "冒险的终点",
+						"airdate":  "2023-09-29",
+						"duration": "00:24:00",
+						"desc":     "十年冒险结束后的故事",
+					},
+				},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/img/poster.jpg":
+			w.Header().Set("Content-Type", "image/jpeg")
+			_, _ = w.Write([]byte{0xFF, 0xD8, 0xFF, 0xD9})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	mgr := NewManager(t.TempDir(), "1.0.0", source.NewRegistry(), nil)
+	if _, err := mgr.InstallPackageFile(bgmPkg, ""); err != nil {
+		t.Fatalf("install bangumi plugin failed: %v", err)
+	}
+	if err := mgr.SavePluginConfig("ani-kino-plugin-bangumi", map[string]string{
+		"apiBase": srv.URL,
+	}); err != nil {
+		t.Fatalf("save plugin config failed: %v", err)
+	}
+
+	scrapers := mgr.ListEnabledScrapers()
+	if len(scrapers) != 1 || scrapers[0].ID() != "ani-kino-plugin-bangumi" {
+		t.Fatalf("expected 1 enabled bangumi scraper, got %d", len(scrapers))
+	}
+
+	mediaDir := t.TempDir()
+	cacheDir := t.TempDir()
+	epPath := filepath.Join(mediaDir, "S01E01.mkv")
+	_ = os.WriteFile(epPath, []byte("fake"), 0o600)
+
+	eng := scraper.NewEngine(scrapers[0].Bind(scraper.ApplyOptions{
+		Language:       "zh-CN",
+		CacheDir:       cacheDir,
+		WriteNFO:       true,
+		DownloadImages: true,
+		MaxBackdrops:   2,
+	}))
+
+	cands, err := eng.SearchMedia(context.Background(), "葬送的芙莉莲", "series", 2023)
+	if err != nil || len(cands) != 1 || cands[0].ExternalID != "400602" {
+		t.Fatalf("unexpected search results: %+v, err=%v", cands, err)
+	}
+
+	out := eng.ScrapeOne(context.Background(), scraper.ScrapeTask{
+		Item: model.MediaItem{
+			ID:        "local-1",
+			MediaType: "series",
+			Title:     "葬送的芙莉莲",
+			DirPath:   mediaDir,
+		},
+		Episodes: []model.EpisodeItem{
+			{ID: "ep-1", Season: 1, Episode: 1, FilePath: epPath, FileName: "S01E01.mkv"},
+		},
+		CleanTitle: "葬送的芙莉莲",
+		HintYear:   2023,
+	})
+	if out.Err != nil || !out.Matched {
+		t.Fatalf("scrape failed: matched=%v err=%v", out.Matched, out.Err)
+	}
+	if out.Item.Title != "葬送的芙莉莲" || out.Item.Director != "斋藤圭一郎" || len(out.Item.Actors) != 1 {
+		t.Fatalf("unexpected scraped item: %+v", out.Item)
+	}
+	if out.Episodes[0].EpisodeTitle != "冒险的终点" || out.Episodes[0].Aired != "2023-09-29" {
+		t.Fatalf("unexpected scraped episode: %+v", out.Episodes[0])
+	}
+	if _, err := os.Stat(filepath.Join(mediaDir, "tvshow.nfo")); err != nil {
+		t.Fatalf("expected tvshow.nfo written: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(mediaDir, "poster.jpg")); err != nil {
+		t.Fatalf("expected poster.jpg downloaded: %v", err)
 	}
 }

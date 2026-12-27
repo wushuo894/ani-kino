@@ -121,8 +121,10 @@ type MediaItem struct {
 	LastScrapedAt      int64    `json:"lastScrapedAt,omitempty"`  // 上次在线刮削时间戳（用于 not_found 冷却）
 }
 
-// TMDBSearchResult 表示 TMDB 搜索返回的候选作品（供详情页手动重新识别选择）。
+// TMDBSearchResult 表示在线刮削搜索返回的候选作品（供详情页手动重新识别选择，兼容 TMDB 与刮削插件）。
 type TMDBSearchResult struct {
+	ProviderID    string  `json:"providerId,omitempty"` // 刮削源 ID："tmdb" 或刮削插件 ID
+	ExternalID    string  `json:"externalId,omitempty"` // 通用外部条目 ID（TMDB 为数字字符串，插件自定义）
 	TMDBID        int     `json:"tmdbId"`
 	MediaType     string  `json:"mediaType"` // movie | series
 	Title         string  `json:"title"`
@@ -395,8 +397,9 @@ type AppSettings struct {
 	ProxyURL             string  `json:"proxyUrl"`             // 全局代理地址（支持 http:// / https:// / socks5://）
 	ProxyNoProxy         string  `json:"proxyNoProxy"`         // 不走代理的域名或网段列表（逗号/换行分隔，内置局域网直连）
 	ProxyForMPV          bool    `json:"proxyForMpv"`          // 视频播放（libmpv）也使用代理
-	EnableLocalScrape    bool    `json:"enableLocalScrape"`    // 本地目录扫描时自动在线刮削无 NFO 的影片
-	TMDBAPIKey           string  `json:"tmdbApiKey"`           // TMDB API Key（支持 v3 Key 或 v4 Read Access Token）
+	EnableLocalScrape    bool     `json:"enableLocalScrape"`    // 本地目录扫描时自动在线刮削无 NFO 的影片
+	ScraperPriority      []string `json:"scraperPriority"`      // 刮削源优先级列表（"tmdb" 或刮削插件 ID，按顺序优先匹配与回退）
+	TMDBAPIKey           string   `json:"tmdbApiKey"`           // TMDB API Key（支持 v3 Key 或 v4 Read Access Token）
 	TMDBLanguage         string  `json:"tmdbLanguage"`         // TMDB 刮削首选语言（默认 zh-CN）
 	ScrapeThreads        int     `json:"scrapeThreads"`        // 本地刮削并发线程数（1..16，默认 4）
 	ScrapeSkipExisting   bool    `json:"scrapeSkipExisting"`   // 跳过已有 NFO 或已刮削的条目（增量扫描）
@@ -1156,4 +1159,16 @@ type ActiveThemePlugin struct {
 	Name     string `json:"name"`
 	Version  string `json:"version"`
 	CSS      string `json:"css"`
+}
+
+// PluginScraperMeta 描述可用的在线刮削源元信息（内置 TMDB 与已启用刮削插件统一表示）。
+type PluginScraperMeta struct {
+	ID          string             `json:"id"` // "tmdb" 或刮削插件 ID
+	Name        string             `json:"name"`
+	Description string             `json:"description,omitempty"`
+	Version     string             `json:"version,omitempty"`
+	Builtin     bool               `json:"builtin,omitempty"`
+	Configured  bool               `json:"configured"` // 是否已就绪（如 TMDB 已填 Key，或插件已启用加载）
+	IconDataURL string             `json:"iconDataUrl,omitempty"`
+	Fields      []PluginParamField `json:"fields,omitempty"`
 }

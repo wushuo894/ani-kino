@@ -52,7 +52,7 @@ func (a *App) ScanMediaItem(sourceID, itemID string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		if !src.ScrapeEnabled || strings.TrimSpace(cfg.TMDBAPIKey) == "" {
+		if !src.ScrapeEnabled || !a.hasAnyScraperAvailable(cfg) {
 			if err := a.ScanLocalSource(sourceID); err != nil {
 				return "", err
 			}
@@ -257,8 +257,8 @@ func (a *App) ForceRescrapeLocalSource(sourceID string, opts model.ForceScrapeOp
 	}
 	if opts.OverwriteMetadata || opts.OverwriteImages {
 		cfg, _ := a.store.GetSettings()
-		if strings.TrimSpace(cfg.TMDBAPIKey) == "" {
-			return errors.New("请先在「设置 → 刮削与媒体」中配置 TMDB API Key")
+		if !a.hasAnyScraperAvailable(cfg) {
+			return errors.New("请先在「设置 → 刮削与媒体」中配置 TMDB API Key，或在插件商店启用刮削插件")
 		}
 	}
 	return a.scanLocalSource(sourceID, &opts)
@@ -316,8 +316,8 @@ func (a *App) ForceRescrapeLocalItem(sourceID, itemID string, opts model.ForceSc
 	if err != nil {
 		return "", err
 	}
-	if strings.TrimSpace(cfg.TMDBAPIKey) == "" {
-		return "", errors.New("请先在「设置 → 刮削与媒体」中配置 TMDB API Key")
+	if !a.hasAnyScraperAvailable(cfg) {
+		return "", errors.New("请先在「设置 → 刮削与媒体」中配置 TMDB API Key，或在插件商店启用刮削插件")
 	}
 	srcScrape := resolveSourceScrapeOptions(cfg, src)
 	ctx, cancel := context.WithTimeout(context.Background(), singleScrapeTimeout(src.ScrapeDelayMs, len(eps)))
@@ -604,8 +604,7 @@ func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptio
 		}()
 
 		cfg, _ := a.store.GetSettings()
-		tmdbKey := strings.TrimSpace(cfg.TMDBAPIKey)
-		enableScrape := (src.ScrapeEnabled || forceOpts != nil) && tmdbKey != ""
+		enableScrape := (src.ScrapeEnabled || forceOpts != nil) && a.hasAnyScraperAvailable(cfg)
 		onlyRewriteNFO := forceOpts != nil && forceOpts.OverwriteNFO && !forceOpts.OverwriteMetadata && !forceOpts.OverwriteImages
 
 		// 先批量读取已有索引，用于增量跳过、保留手动锁定元数据与冷却期过滤（仅 2 次 SQL，消除 N+1）
@@ -1190,6 +1189,13 @@ func resolveSourceScrapeOptions(cfg model.AppSettings, src *model.MediaSource) r
 	return out
 }
 
+func (a *App) hasAnyScraperAvailable(cfg model.AppSettings) bool {
+	if strings.TrimSpace(cfg.TMDBAPIKey) != "" {
+		return true
+	}
+	return a.plugins != nil && len(a.plugins.ListEnabledScrapers()) > 0
+}
+
 func (a *App) newScraperEngine(cfg model.AppSettings) *scraper.Engine {
 	return a.newScraperEngineForSource(cfg, nil)
 }
@@ -1200,18 +1206,97 @@ func (a *App) newScraperEngineForSource(cfg model.AppSettings, src *model.MediaS
 	if cfg.ProxyEnabled && strings.TrimSpace(cfg.ProxyURL) != "" {
 		proxyURL = strings.TrimSpace(cfg.ProxyURL)
 	}
-	tmdbCli := scraper.NewClient(scraper.Config{
-		APIKey:         cfg.TMDBAPIKey,
-		Language:       opts.language,
-		ProxyURL:       proxyURL,
-		CacheDir:       a.paths.CacheDir,
-		WriteNFO:       opts.writeNFO,
-		DownloadImages: opts.downloadImages,
-		MaxBackdrops:   opts.maxBackdrops,
-		Threads:        opts.threads,
-		RequestDelayMs: opts.delayMs,
-	})
-	return scraper.NewEngine(tmdbCli)
+
+	available := make(map[string]scraper.MetadataProvider)
+	defaultOrder := make([]string, 0, 4)
+
+	if strings.TrimSpace(cfg.TMDBAPIKey) != "" {
+		tmdbCli := scraper.NewClient(scraper.Config{
+			APIKey:         cfg.TMDBAPIKey,
+			Language:       opts.language,
+			ProxyURL:       proxyURL,
+			CacheDir:       a.paths.CacheDir,
+			WriteNFO:       opts.writeNFO,
+			DownloadImages: opts.downloadImages,
+			MaxBackdrops:   opts.maxBackdrops,
+			Threads:        opts.threads,
+			RequestDelayMs: opts.delayMs,
+		})
+		available["tmdb"] = tmdbCli
+		defaultOrder = append(defaultOrder, "tmdb")
+	}
+
+	if a.plugins != nil {
+		applyOpts := scraper.ApplyOptions{
+			Language:       opts.language,
+			ProxyURL:       proxyURL,
+			CacheDir:       a.paths.CacheDir,
+			WriteNFO:       opts.writeNFO,
+			DownloadImages: opts.downloadImages,
+			MaxBackdrops:   opts.maxBackdrops,
+			RequestDelayMs: opts.delayMs,
+		}
+		for _, sp := range a.plugins.ListEnabledScrapers() {
+			id := sp.ID()
+			available[id] = sp.Bind(applyOpts)
+			defaultOrder = append(defaultOrder, id)
+		}
+	}
+
+	ordered := make([]scraper.MetadataProvider, 0, len(available))
+	seen := make(map[string]bool, len(available))
+	for _, id := range cfg.ScraperPriority {
+		id = strings.TrimSpace(id)
+		if p, ok := available[id]; ok && !seen[id] {
+			seen[id] = true
+			ordered = append(ordered, p)
+		}
+	}
+	for _, id := range defaultOrder {
+		if p, ok := available[id]; ok && !seen[id] {
+			seen[id] = true
+			ordered = append(ordered, p)
+		}
+	}
+	return scraper.NewEngine(ordered...)
+}
+
+// ListScraperProviders 返回当前所有在线刮削源（内置 TMDB 与已启用的刮削插件），按用户优先级排序。
+func (a *App) ListScraperProviders() []model.PluginScraperMeta {
+	cfg, _ := a.store.GetSettings()
+	byID := make(map[string]model.PluginScraperMeta)
+	defaultOrder := []string{"tmdb"}
+
+	byID["tmdb"] = model.PluginScraperMeta{
+		ID:          "tmdb",
+		Name:        "TMDB（内置）",
+		Description: "The Movie Database 官方元数据、剧照、ClearLogo 与剧集组支持",
+		Builtin:     true,
+		Configured:  strings.TrimSpace(cfg.TMDBAPIKey) != "",
+	}
+	if a.plugins != nil {
+		for _, meta := range a.plugins.ListEnabledScraperMetas() {
+			byID[meta.ID] = meta
+			defaultOrder = append(defaultOrder, meta.ID)
+		}
+	}
+
+	out := make([]model.PluginScraperMeta, 0, len(byID))
+	seen := make(map[string]bool, len(byID))
+	for _, id := range cfg.ScraperPriority {
+		id = strings.TrimSpace(id)
+		if m, ok := byID[id]; ok && !seen[id] {
+			seen[id] = true
+			out = append(out, m)
+		}
+	}
+	for _, id := range defaultOrder {
+		if m, ok := byID[id]; ok && !seen[id] {
+			seen[id] = true
+			out = append(out, m)
+		}
+	}
+	return out
 }
 
 // preserveLocalIDs 路径唯一匹配时沿用历史作品和单集 ID，兼容旧版无 NFO 索引。
@@ -1315,18 +1400,23 @@ func mergePreservedEpisodes(prevEps, scannedEps []model.EpisodeItem) []model.Epi
 	return out
 }
 
-// SearchTMDB 在 TMDB 中搜索电影或剧集候选，供详情页手动重新识别使用。
+// SearchTMDB 在默认刮削源中搜索电影或剧集候选，供详情页手动重新识别使用（向后兼容）。
 func (a *App) SearchTMDB(query, mediaType string, year int) ([]model.TMDBSearchResult, error) {
+	return a.SearchScraperCandidates("", query, mediaType, year)
+}
+
+// SearchScraperCandidates 在指定刮削源（留空按优先级自动选择）中搜索候选作品。
+func (a *App) SearchScraperCandidates(providerID, query, mediaType string, year int) ([]model.TMDBSearchResult, error) {
 	cfg, err := a.store.GetSettings()
 	if err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(cfg.TMDBAPIKey) == "" {
-		return nil, errors.New("请先在「设置 → 刮削与媒体」中配置 TMDB API Key")
+	if !a.hasAnyScraperAvailable(cfg) {
+		return nil, errors.New("请先在「设置 → 刮削与媒体」中配置 TMDB API Key，或在插件商店启用刮削插件")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	return a.newScraperEngine(cfg).SearchMedia(ctx, query, mediaType, year)
+	return a.newScraperEngine(cfg).SearchWithProvider(ctx, strings.TrimSpace(providerID), query, mediaType, year)
 }
 
 // ListTMDBEpisodeGroups 查询指定 TMDB 剧集的可用剧集组列表（如 TV 顺序 / DVD 顺序 / 绝对集数 / 篇章分季）。
@@ -1361,11 +1451,24 @@ func (a *App) ManualScrapeLocalItem(sourceID, itemID string, tmdbID int, mediaTy
 	if tmdbID <= 0 {
 		return model.PlayDetail{}, errors.New("无效的 TMDB ID")
 	}
+	return a.ManualScrapeLocalItemWithProvider(sourceID, itemID, "tmdb", strconv.Itoa(tmdbID), mediaType, episodeGroupID, writeNFO)
+}
+
+// ManualScrapeLocalItemWithProvider 按用户指定的刮削源（"tmdb" 或刮削插件 ID）与外部 ID 重新刮削单个本地条目并自动锁定元数据。
+func (a *App) ManualScrapeLocalItemWithProvider(sourceID, itemID, providerID, externalID, mediaType, episodeGroupID string, writeNFO bool) (model.PlayDetail, error) {
+	prov := strings.TrimSpace(providerID)
+	extID := strings.TrimSpace(externalID)
+	if extID == "" {
+		return model.PlayDetail{}, errors.New("无效的条目 ID")
+	}
 	cfg, err := a.store.GetSettings()
 	if err != nil {
 		return model.PlayDetail{}, err
 	}
-	if strings.TrimSpace(cfg.TMDBAPIKey) == "" {
+	if !a.hasAnyScraperAvailable(cfg) {
+		return model.PlayDetail{}, errors.New("请先在「设置 → 刮削与媒体」中配置 TMDB API Key，或在插件商店启用刮削插件")
+	}
+	if prov == "tmdb" && strings.TrimSpace(cfg.TMDBAPIKey) == "" {
 		return model.PlayDetail{}, errors.New("请先在「设置 → 刮削与媒体」中配置 TMDB API Key")
 	}
 	item, err := a.store.GetLocalItem(itemID)
@@ -1401,12 +1504,18 @@ func (a *App) ManualScrapeLocalItem(sourceID, itemID string, tmdbID int, mediaTy
 		srcForScrape = &cp
 		delayMs = src.ScrapeDelayMs
 	}
+	hintTMDB := 0
+	if prov == "" || prov == "tmdb" {
+		hintTMDB, _ = strconv.Atoi(extID)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), singleScrapeTimeout(delayMs, len(eps)))
 	defer cancel()
 	out := a.newScraperEngineForSource(cfg, srcForScrape).ScrapeOne(ctx, scraper.ScrapeTask{
 		Item:              *item,
 		Episodes:          eps,
-		HintTMDBID:        tmdbID,
+		HintProviderID:    prov,
+		HintExternalID:    extID,
+		HintTMDBID:        hintTMDB,
 		EpisodeGroupID:    egID,
 		ClearEpisodeGroup: egID == "",
 		ForceType:         mediaType,

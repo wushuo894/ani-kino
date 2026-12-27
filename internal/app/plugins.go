@@ -133,3 +133,19 @@ func (a *App) OpenPluginsDirectory() error {
 	}
 	return mygo.Shell.OpenPath(a.paths.PluginsDir)
 }
+
+// GetPluginConfig 读取指定插件的参数配置（自动补齐 plugin.json 声明的默认值）。
+func (a *App) GetPluginConfig(pluginID string) (map[string]string, error) {
+	if a.plugins == nil {
+		return nil, errors.New("插件管理器未初始化")
+	}
+	return a.plugins.GetPluginConfig(pluginID)
+}
+
+// SavePluginConfig 保存指定插件的参数配置并立即生效。
+func (a *App) SavePluginConfig(pluginID string, values map[string]string) error {
+	if a.plugins == nil {
+		return errors.New("插件管理器未初始化")
+	}
+	return a.plugins.SavePluginConfig(pluginID, values)
+}
