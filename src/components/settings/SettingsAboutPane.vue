@@ -41,6 +41,9 @@ const OPEN_SOURCE_NOTICES: OpenSourceNoticeGroup[] = [
     items: [
       { name: 'MyGo', license: 'MIT', url: 'https://github.com/egoist/mygo' },
       { name: 'purego', license: 'Apache-2.0', url: 'https://github.com/ebitengine/purego' },
+      { name: 'goja', license: 'MIT', url: 'https://github.com/dop251/goja', note: '纯 Go 插件 JS 沙箱引擎' },
+      { name: 'golift/udf', license: 'MIT', url: 'https://github.com/golift/udf', note: '蓝光 ISO / UDF 镜像解析' },
+      { name: 'nativewebp', license: 'BSD-2-Clause', url: 'https://github.com/HugoSmits86/nativewebp', note: '纯 Go WebP 图像编码' },
       { name: 'modernc.org/sqlite', license: 'BSD-3-Clause', url: 'https://gitlab.com/cznic/sqlite' },
       { name: 'go-smb2', license: 'BSD-2-Clause', url: 'https://github.com/hirochachacha/go-smb2' },
       { name: 'go-nfs-client', license: 'BSD-2-Clause', url: 'https://github.com/vmware/go-nfs-client' },
@@ -55,6 +58,18 @@ const OPEN_SOURCE_NOTICES: OpenSourceNoticeGroup[] = [
       { name: 'VueUse', license: 'MIT', url: 'https://vueuse.org/' },
       { name: 'pinyin-pro', license: 'MIT', url: 'https://github.com/zh-lx/pinyin-pro' },
       { name: 'Ionicons', license: 'MIT', url: 'https://ionic.io/ionicons' },
+    ],
+  },
+  {
+    category: '元数据与社区服务',
+    items: [
+      { name: 'TMDB (The Movie Database)', license: 'API', url: 'https://www.themoviedb.org/', note: '影视元数据与剧照' },
+      { name: 'Bangumi 番组计划', license: 'API', url: 'https://bgm.tv/', note: '番剧进度同步与刮削插件' },
+      { name: 'AniList', license: 'API', url: 'https://anilist.co/', note: '动漫元数据与横幅剧照插件' },
+      { name: 'TheTVDB', license: 'API', url: 'https://thetvdb.com/', note: '剧集分季与多语言刮削插件' },
+      { name: 'TVmaze', license: 'API', url: 'https://www.tvmaze.com/', note: '欧美剧集与单集元数据插件' },
+      { name: 'Jikan / MyAnimeList', license: 'API', url: 'https://jikan.moe/', note: 'MAL 社区评分与番剧插件' },
+      { name: 'Fanart.tv', license: 'API', url: 'https://fanart.tv/', note: '高清 ClearLogo 与艺术图插件' },
     ],
   },
 ]
@@ -393,16 +408,16 @@ async function handleCopyAppInfo() {
 
       <div class="setting-row">
         <div class="row-text">
-          <div class="row-title">第三方开源许可</div>
-          <div class="row-sub">libmpv · Anime4K · MyGo · purego · SQLite · Vue 3 · Naive UI 等</div>
+          <div class="row-title">第三方开源许可与致谢</div>
+          <div class="row-sub">libmpv · Anime4K · MyGo · purego · goja · UDF · SQLite · Vue 3 · Naive UI 等</div>
         </div>
         <NButton size="small" secondary @click="showLicensesModal = true">查看清单</NButton>
       </div>
     </div>
 
     <div class="about-disclaimer">
-      <p>本应用使用 TMDB API 获取影视元数据，但未经 TMDB 官方认可或认证；番剧进度同步致谢 Bangumi 番组计划。</p>
-      <p>AniKino 仅作为本地及个人媒体库管理与播放工具，不提供、不存储任何影视或弹幕内容。</p>
+      <p>本应用内置及官方插件接入 TMDB、Bangumi、AniList、TheTVDB、TVmaze、Jikan (MAL) 与 Fanart.tv 等公开数据服务，均未经对应官方认可或认证。</p>
+      <p>AniKino 仅作为本地及个人媒体库管理与播放工具，不提供、不存储任何影视、直播或弹幕内容。</p>
     </div>
 
     <NModal v-model:show="showLicensesModal" :mask-closable="true">
