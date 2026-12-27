@@ -216,7 +216,7 @@ function resetVideoColors() {
       <div class="setting-row">
         <div class="row-text">
           <div class="row-title">Anime4K 动漫超分</div>
-          <div class="row-sub">仅对低于 4K 的片源启用超分，轻量省电 / 高清更锐利</div>
+          <div class="row-sub">实时 GLSL 神经网络超分锐化线条与细节，轻量省电 / 高清更锐利</div>
         </div>
         <div class="lang-segment" role="radiogroup" aria-label="Anime4K 超分模式">
           <button

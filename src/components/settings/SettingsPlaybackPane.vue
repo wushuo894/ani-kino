@@ -151,7 +151,7 @@ function resetKeybindings() {
       <div class="setting-row">
         <div class="row-text">
           <div class="row-title">音频源码直通</div>
-          <div class="row-sub">将 AC3 / EAC3 / TrueHD / DTS 原始音轨直接透传至功放。macOS 上的 EAC3 音轨通过 PCM 输出。</div>
+          <div class="row-sub">将 AC3 / EAC3 / TrueHD / DTS 原始音轨直接透传至功放</div>
         </div>
         <NSwitch v-model:value="settings.audioPassthrough" />
       </div>
