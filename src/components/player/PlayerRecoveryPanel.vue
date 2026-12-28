@@ -51,8 +51,8 @@ function pingClass(res?: SourceLineProbeResult): string {
           <NIcon :size="20"><AlertCircleOutline /></NIcon>
         </span>
         <div class="recovery-title-wrap">
-          <h2 id="recovery-title">播放中断</h2>
-          <div class="recovery-position">
+          <h2 id="recovery-title">{{ failure.positionSec < 0 ? '无法开始播放' : '播放中断' }}</h2>
+          <div v-if="failure.positionSec >= 0" class="recovery-position">
             <NIcon :size="13" aria-hidden="true"><TimeOutline /></NIcon>
             <span>中断位置</span>
             <strong>{{ formatClock(failure.positionSec) }}</strong>

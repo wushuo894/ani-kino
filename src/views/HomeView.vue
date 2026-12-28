@@ -49,9 +49,11 @@ import DeleteMetadataModal from '../components/common/DeleteMetadataModal.vue'
 import EpisodeGroupModal from '../components/detail/EpisodeGroupModal.vue'
 import ForceScrapeModal from '../components/home/ForceScrapeModal.vue'
 import HomeHeroBanner from '../components/home/HomeHeroBanner.vue'
+import HomeSourceRetry from '../components/home/HomeSourceRetry.vue'
 import HorizontalShelf from '../components/common/HorizontalShelf.vue'
 import LibraryCoverModal from '../components/home/LibraryCoverModal.vue'
 import MyMediaCoverCard from '../components/home/MyMediaCoverCard.vue'
+import PageLoadingLogo from '../components/common/PageLoadingLogo.vue'
 import PosterCard, { type ArtworkView } from '../components/common/PosterCard.vue'
 import PosterPlaceholder from '../components/common/PosterPlaceholder.vue'
 import ShelfCollectionsBrowser from '../components/home/ShelfCollectionsBrowser.vue'
@@ -85,6 +87,8 @@ const props = defineProps<{
   sources?: MediaSource[]
   aggregateSources?: boolean
   shelves: MediaShelf[]
+  homeShelfFailures?: ReadonlySet<string>
+  homeShelfPending?: ReadonlySet<string>
   aniRssHomeHero?: MediaItem[]
   schedule: ScheduleDay[]
   uiPrefs?: UIPreferences
@@ -114,7 +118,6 @@ const props = defineProps<{
   shelfTotal?: number
   shelfTotalExact?: boolean
   shelfRandomPending?: boolean
-  shelfEstimatedTotal?: number
   shelfNativePaging?: boolean
   shelfNativeFilters?: boolean
   shelfNativeKeyword?: boolean
@@ -147,6 +150,7 @@ const emit = defineEmits<{
   'load-shelf-records': [offset: number]
   'load-more-favorites': []
   'retry-shelf-page': [start?: number]
+  'retry-home-source': [sourceId: string]
   'jump-shelf-title': [target: string]
   'prefetch-shelf-title': [target: string]
 }>()
@@ -156,6 +160,36 @@ const { copyText } = useCopy()
 const pageScrollRef = ref<HTMLElement | null>(null)
 const showBackToTop = ref(false)
 let savedScrollTop = 0
+interface BrowseAnchor {
+  attribute: 'data-shelf-card-key' | 'data-home-shelf-key'
+  key: string
+  offset: number
+}
+let savedBrowseAnchor: BrowseAnchor | undefined
+
+// 记录视口中的原卡片或海报行，列表更新后按原来在屏幕上的位置恢复。
+function captureBrowseAnchor(container: HTMLElement, shelfRowsOnly = false): BrowseAnchor | undefined {
+  if (container.scrollTop < 1) return
+  const bounds = container.getBoundingClientRect()
+  const selector = shelfRowsOnly ? '[data-home-shelf-key]' : '[data-shelf-card-key], [data-home-shelf-key]'
+  for (const element of container.querySelectorAll<HTMLElement>(selector)) {
+    const rect = element.getBoundingClientRect()
+    if (rect.height <= 0 || rect.bottom <= bounds.top || rect.top >= bounds.bottom) continue
+    const attribute = element.hasAttribute('data-home-shelf-key') ? 'data-home-shelf-key' : 'data-shelf-card-key'
+    const key = element.getAttribute(attribute)
+    if (key) return { attribute, key, offset: rect.top - bounds.top }
+  }
+}
+
+function restoreBrowseAnchor(anchor?: BrowseAnchor) {
+  const container = pageScrollRef.value
+  if (!anchor || !container || props.visible === false) return
+  const element = container.querySelector<HTMLElement>(`[${anchor.attribute}="${CSS.escape(anchor.key)}"]`)
+  if (!element) return
+  const offset = element.getBoundingClientRect().top - container.getBoundingClientRect().top
+  container.scrollTop += offset - anchor.offset
+  handlePageScroll()
+}
 
 // 滚动事件只更新网格窗口；分页请求由窗口的绝对作品范围触发。
 function handlePageScroll() {
@@ -176,18 +210,18 @@ function scrollLibraryToTop() {
 watch(
   () => props.visible,
   async (vis) => {
-    if (vis) {
-      await nextTick()
-      if (pageScrollRef.value) {
-        pageScrollRef.value.scrollTop = savedScrollTop
-      }
-      restorePosterScrollAnchor()
-      requestAnimationFrame(() => {
-        if (pageScrollRef.value) {
-          pageScrollRef.value.scrollTop = savedScrollTop
-        }
-      })
+    const container = pageScrollRef.value
+    if (!container) return
+    if (!vis) {
+      savedScrollTop = container.scrollTop
+      savedBrowseAnchor = captureBrowseAnchor(container)
+      return
     }
+    await nextTick()
+    if (props.visible === false) return
+    container.scrollTop = savedScrollTop
+    restorePosterScrollAnchor()
+    requestAnimationFrame(() => restoreBrowseAnchor(savedBrowseAnchor))
   },
 )
 
@@ -1595,6 +1629,14 @@ const visibleShelves = computed<MediaShelf[]>(() => {
     .map((entry) => entry.sh)
 })
 
+// 来源恢复或晚到的媒体库插入时，正在浏览的海报行保持在原位。
+watch(visibleShelves, () => {
+  const container = pageScrollRef.value
+  if (!container || props.mode !== 'home' || props.visible === false) return
+  const anchor = captureBrowseAnchor(container, true)
+  if (anchor) void nextTick(() => restoreBrowseAnchor(anchor))
+})
+
 const quarkPreviewItems = ref(new Map<string, MediaItem[]>())
 const quarkPreviewTargets = new Map<Element, MediaShelf>()
 const quarkPreviewVisible = new Map<Element, MediaShelf>()
@@ -1702,6 +1744,14 @@ const hasHeroArtwork = computed(() => heroSourceItems.value.length > 0)
 const showHeroBlock = computed(
   () => props.mode === 'home' && prefs.value.homeShowHero && hasHeroArtwork.value && !props.keyword && !props.actorFilter,
 )
+
+// 首屏任一分区完成加载或已从缓存恢复时，直接显示现有内容。
+const showHomeLoading = computed(() =>
+  props.mode === 'home' && !props.keyword && !props.actorFilter && props.loading &&
+  props.items.length === 0 && props.shelves.length === 0 && props.continueWatching.length === 0 &&
+  !props.aniRssHomeHero?.length && !props.schedule.some(day => day.items?.length),
+)
+
 const showContinueBlock = computed(
   () => props.mode === 'home' && prefs.value.homeShowContinue && props.continueWatching.length > 0 && !props.keyword && !props.actorFilter,
 )
@@ -1852,6 +1902,18 @@ function getShelfFanCard(sh: MediaShelf) {
 const showShelvesBlock = computed(
   () => props.mode === 'home' && visibleShelves.value.length > 0 && !props.keyword && !props.actorFilter,
 )
+const homeSourceWarnings = computed(() => {
+  if (props.mode !== 'home' || props.keyword || props.actorFilter || !props.homeShelfFailures?.size) return []
+  return (props.sources ?? []).filter(source => props.homeShelfFailures?.has(source.id)).map(source => ({
+    id: source.id,
+    name: source.name,
+    firstShelf: visibleShelves.value.find(shelf => shelf.sourceId === source.id),
+  }))
+})
+const sourceWarningRows = computed(() => new Map(
+  homeSourceWarnings.value.flatMap(warning => warning.firstShelf ? [[shelfKey(warning.firstShelf), warning] as const] : []),
+))
+const showHomeShelfArea = computed(() => showShelvesBlock.value || homeSourceWarnings.value.length > 0)
 
 const normalizedHomeSectionOrder = computed<HomeSectionKey[]>(() => {
   const seen = new Set<HomeSectionKey>()
@@ -1881,7 +1943,7 @@ const firstVisibleHomeSection = computed<HomeSectionKey | null>(() => {
     continue: showContinueBlock.value,
     schedule: showScheduleBlock.value,
     mymedia: showMyMediaBlock.value,
-    shelves: showShelvesBlock.value,
+    shelves: showHomeShelfArea.value,
   }
   for (const key of normalizedHomeSectionOrder.value) {
     if (visibility[key]) return key
@@ -1896,7 +1958,29 @@ function homeSectionTopClass(key: HomeSectionKey) {
 
 // 全库和当前播放源搜索共用结果区，二级媒体库保留原来的本地筛选界面。
 const showSearchHeader = computed(() => Boolean(props.keyword.trim()) && (props.mode !== 'library' || !props.shelfId))
+const isShelfBrowser = computed(() => props.mode === 'library' && Boolean(props.shelfId) &&
+  (props.shelfSubTab === 'folders' || props.shelfSubTab === 'collections'))
+
+// 合集和文件夹使用各自的请求状态。普通媒体库已有海报时继续显示网格。
+const showPageLoading = computed(() =>
+  showHomeLoading.value ||
+  (props.mode === 'favorites' && !showSearchHeader.value && props.loading && filteredItems.value.length === 0) ||
+  (props.mode === 'library' && Boolean(props.shelfId) && !isShelfBrowser.value && props.loading && props.items.length === 0),
+)
 const searchBusy = computed(() => showSearchHeader.value && (props.searchPending || (props.loading && filteredItems.value.length === 0)))
+const searchWaitingForResults = computed(() =>
+  filteredItems.value.length === 0 && (searchBusy.value || Boolean(props.actorFilter && props.searchPending)),
+)
+const showSearchLogo = ref(false)
+
+// 首批搜索结果较慢时才显示图标，连续输入或收到结果时取消本轮等待。
+watch([searchWaitingForResults, () => props.keyword.trim(), () => props.actorFilter], ([waiting], _, onCleanup) => {
+  showSearchLogo.value = false
+  if (!waiting) return
+  const timer = window.setTimeout(() => { showSearchLogo.value = true }, 400)
+  onCleanup(() => window.clearTimeout(timer))
+}, { immediate: true })
+
 const openPosterSourceMenu = ref('')
 const posterCards = computed(() => {
   const items = filteredItems.value
@@ -1907,12 +1991,7 @@ const posterCards = computed(() => {
 })
 
 // 服务端分页按绝对索引保留全库高度，本地完整列表沿用原有网格。
-const pagedShelfCount = computed(() => props.shelfPageOrder ? props.shelfTotal : undefined)
-// 全量接口先用首页已知总数撑开网格，拿到实际列表后按真实结果接管。
-const initialShelfCount = computed(() => props.shelfId && props.loading && !props.items.length && props.shelfPageOrder && !Object.keys(props.shelfPageOrder.filter).length
-  ? props.shelfEstimatedTotal || undefined
-  : undefined)
-const indexedShelfCount = computed(() => pagedShelfCount.value ?? initialShelfCount.value)
+const indexedShelfCount = computed(() => props.shelfPageOrder ? props.shelfTotal : undefined)
 const useVirtualPosters = computed(() => props.mode === 'library' && Boolean(props.shelfId) &&
   (indexedShelfCount.value !== undefined ? indexedShelfCount.value > 0 : posterCards.value.length >= 240))
 const posterCardKeys = computed(() => indexedShelfCount.value === undefined ? posterCards.value.map(card => card.key) : [])
@@ -1969,7 +2048,7 @@ watch(() => props.shelfTitleJump, (jump) => {
   measurePosterGrid()
 }, { flush: 'post' })
 
-watch([posterRange, pagedShelfCount, posterGridRef, () => props.visible, () => props.loading], ([range, count, grid, visible, loading]) => {
+watch([posterRange, indexedShelfCount, posterGridRef, () => props.visible, () => props.loading], ([range, count, grid, visible, loading]) => {
   if (!count || visible === false || loading || !grid) return
   emit('load-shelf-range', range)
   scheduleAlphaScrollSync()
@@ -2122,9 +2201,9 @@ async function removeFavoriteFromSource(item: MediaItem) {
     <!-- 空状态：首页模式下只要货架、继续观看或追番表任意非空就不应误落入空态 -->
     <section
       v-if="
-        !showSearchHeader && !loading && !searchPending &&
+        !showSearchHeader && !isShelfBrowser && !homeSourceWarnings.length && !loading && !searchPending &&
         filteredItems.length === 0 &&
-        (keyword.trim() || mode !== 'home' || (shelves.length === 0 && continueWatching.length === 0 && schedule.length === 0))
+        (keyword.trim() || mode !== 'home' || (!showHeroBlock && shelves.length === 0 && continueWatching.length === 0 && schedule.length === 0))
       "
       class="empty-stage"
     >
@@ -2184,48 +2263,7 @@ async function removeFavoriteFromSource(item: MediaItem) {
       </div>
     </section>
 
-    <!-- 首页专属 1:1 骨架屏（顶部 Hero 横幅 + 16:9 继续观看行 + 2:3 海报行） -->
-    <section
-      v-else-if="mode === 'home' && !keyword && !actorFilter && loading && shelves.length === 0 && filteredItems.length === 0"
-      class="home-skeleton-stage"
-    >
-      <div class="home-sk-hero">
-        <div class="home-sk-hero-content">
-          <div class="home-sk-block logo" />
-          <div class="home-sk-meta-row">
-            <div class="home-sk-block chip" />
-            <div class="home-sk-block chip short" />
-            <div class="home-sk-block chip wide" />
-          </div>
-          <div class="home-sk-block plot" />
-          <div class="home-sk-block plot short" />
-          <div class="home-sk-block btn" />
-        </div>
-      </div>
-
-      <div class="home-sk-shelf">
-        <div class="home-sk-block shelf-title" />
-        <div class="home-sk-row">
-          <div v-for="n in 7" :key="'cw-sk-' + n" class="home-sk-cw-card">
-            <div class="home-sk-block cw-thumb" />
-            <div class="home-sk-block cw-label" />
-          </div>
-        </div>
-      </div>
-
-      <div class="home-sk-shelf">
-        <div class="home-sk-block shelf-title short" />
-        <div class="home-sk-row">
-          <div v-for="n in 9" :key="'ps-sk-' + n" class="home-sk-poster-card">
-            <div class="home-sk-block ps-thumb" />
-            <div class="home-sk-block ps-label" />
-            <div class="home-sk-block ps-year" />
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <template v-else>
+    <template v-else-if="mode === 'library' || !showPageLoading">
       <!-- 首页专属：全屏 100vh 移轴景深 Hero Banner -->
       <HomeHeroBanner
         v-if="showHeroBlock"
@@ -2239,7 +2277,7 @@ async function removeFavoriteFromSource(item: MediaItem) {
 
       <!-- 首页可自由排序的模块流容器（继续观看 / 追番时间表 / 我的媒体 / 媒体库海报行） -->
       <div
-        v-if="showContinueBlock || showScheduleBlock || showMyMediaBlock || showShelvesBlock"
+        v-if="showContinueBlock || showScheduleBlock || showMyMediaBlock || showHomeShelfArea"
         class="home-sections-flow"
       >
       <!-- 首页模块：「继续观看」一列 16:9 横图卡片 -->
@@ -2385,7 +2423,7 @@ async function removeFavoriteFromSource(item: MediaItem) {
 
       <!-- 首页下方：按每个媒体库分排的 Full-Bleed 横向竖版海报行（电影 > / 番剧 > / 动画电影 >） -->
       <div
-        v-if="showShelvesBlock"
+        v-if="showHomeShelfArea"
         class="home-shelves-group"
         :style="{ order: homeSectionOrderMap.shelves }"
       >
@@ -2393,9 +2431,16 @@ async function removeFavoriteFromSource(item: MediaItem) {
           v-for="(sh, shIdx) in visibleShelves"
           :key="shelfKey(sh)"
           v-quark-preview="sh"
+          :data-home-shelf-key="shelfKey(sh)"
           class="shelf-section poster-shelf-section"
           :class="shIdx === 0 ? homeSectionTopClass('shelves') : undefined"
         >
+          <HomeSourceRetry
+            v-if="sourceWarningRows.has(shelfKey(sh))"
+            :source-name="sourceWarningRows.get(shelfKey(sh))!.name"
+            :pending="homeShelfPending?.has(sh.sourceId) ?? false"
+            @retry="emit('retry-home-source', sh.sourceId)"
+          />
           <div
             class="section-head clickable"
             @click="emit('open-shelf', sh)"
@@ -2427,6 +2472,18 @@ async function removeFavoriteFromSource(item: MediaItem) {
               @contextmenu="(e, it) => openCoverMenu(e, it)"
             />
           </HorizontalShelf>
+        </section>
+        <section
+          v-for="(warning, index) in homeSourceWarnings.filter(entry => !entry.firstShelf)"
+          :key="warning.id"
+          class="shelf-section"
+          :class="!visibleShelves.length && index === 0 ? homeSectionTopClass('shelves') : undefined"
+        >
+          <HomeSourceRetry
+            :source-name="warning.name"
+            :pending="homeShelfPending?.has(warning.id) ?? false"
+            @retry="emit('retry-home-source', warning.id)"
+          />
         </section>
       </div>
       </div>
@@ -2700,7 +2757,7 @@ async function removeFavoriteFromSource(item: MediaItem) {
 
       <!-- 标准海报墙（二级媒体库 / 收藏 / 搜索结果，或无货架时兜底） -->
       <section
-        v-else-if="mode !== 'home' || shelves.length === 0 || keyword || actorFilter"
+        v-else-if="!showPageLoading && (mode !== 'home' || shelves.length === 0 || keyword || actorFilter)"
         class="library-section"
         :class="{ 'top-safe': mode !== 'library' && !actorFilter, 'search-results-section': showSearchHeader }"
       >
@@ -2708,8 +2765,7 @@ async function removeFavoriteFromSource(item: MediaItem) {
           <h3>搜索结果</h3>
           <div class="search-results-meta">
             <span v-if="posterCards.length" class="section-count">{{ posterCards.length }} 部作品</span>
-            <span v-if="searchBusy" class="search-status-chip" role="status">
-              <span class="search-spinner" aria-hidden="true" />
+            <span v-if="searchBusy" class="search-status-chip" :role="posterCards.length ? 'status' : undefined">
               搜索中
             </span>
             <span v-else-if="searchFailedSources && filteredItems.length" class="search-status-chip search-status-warning" role="status">
@@ -2723,15 +2779,15 @@ async function removeFavoriteFromSource(item: MediaItem) {
           <span class="section-count">{{ posterCards.length }} 项目</span>
         </div>
 
-        <!-- 无结果且仍在搜索时，用与结果同尺寸的一行骨架提示加载。 -->
+        <!-- 搜索等待使用独立描边，其他海报墙保留已有占位逻辑。 -->
         <div
-          v-if="indexedShelfCount === undefined && (loading || searchBusy) && filteredItems.length === 0"
+          v-if="!showSearchHeader && !searchWaitingForResults && indexedShelfCount === undefined && loading && filteredItems.length === 0"
           class="poster-grid"
-          :class="showSearchHeader ? [posterGridDensityClass, 'search-loading-grid'] : artworkGridClass"
+          :class="artworkGridClass"
           aria-hidden="true"
         >
           <div
-            v-for="n in showSearchHeader ? 8 : 24"
+            v-for="n in 24"
             :key="n"
             class="poster-card poster-sk-card"
             :style="{ animationDelay: `${(n % 8) * 45}ms` }"
@@ -2744,7 +2800,7 @@ async function removeFavoriteFromSource(item: MediaItem) {
           </div>
         </div>
 
-        <div v-else-if="showSearchHeader && filteredItems.length === 0" class="search-empty" role="status">
+        <div v-else-if="showSearchHeader && !searchWaitingForResults && filteredItems.length === 0" class="search-empty" role="status">
           <div class="search-empty-card">
             <span class="search-empty-icon" :class="{ 'is-warning': Boolean(searchFailedSources) }" aria-hidden="true">
               <NIcon :size="24">
@@ -2783,7 +2839,7 @@ async function removeFavoriteFromSource(item: MediaItem) {
         </div>
 
         <div
-          v-else
+          v-else-if="!searchWaitingForResults"
           ref="posterGridRef"
           class="poster-grid poster-grid-ready"
           :class="[artworkGridClass, { 'is-virtual': useVirtualPosters, 'is-favorites': isFavoritesView }]"
@@ -2885,12 +2941,18 @@ async function removeFavoriteFromSource(item: MediaItem) {
         <div v-if="mode === 'favorites' && favoritesHasMore" class="shelf-pagination">
           <NButton size="small" secondary :loading="favoritesLoading" @click="emit('load-more-favorites')">加载更多收藏</NButton>
         </div>
-        <div v-if="shelfPageError && pagedShelfCount === undefined" class="shelf-pagination" role="status">
+        <div v-if="shelfPageError && indexedShelfCount === undefined" class="shelf-pagination" role="status">
           <span>{{ shelfPageError }}</span>
           <NButton size="small" secondary @click="emit('retry-shelf-page')">重试</NButton>
         </div>
       </section>
     </template>
+
+    <PageLoadingLogo
+      :show="showPageLoading"
+      :label="mode === 'library' ? '正在加载媒体库' : mode === 'favorites' ? '正在加载收藏' : '正在加载首页'"
+    />
+    <PageLoadingLogo :show="searchWaitingForResults && showSearchLogo" label="正在搜索" compact />
 
     <!-- 封面毛玻璃右键菜单 -->
     <ContextMenu
@@ -3410,36 +3472,6 @@ async function removeFavoriteFromSource(item: MediaItem) {
   color: #f59e0b;
 }
 
-.search-spinner {
-  width: 12px;
-  height: 12px;
-  flex: none;
-  border: 1.5px solid var(--accent-soft);
-  border-top-color: var(--accent);
-  border-right-color: var(--accent);
-  border-radius: 50%;
-  animation: search-spin 0.8s linear infinite;
-}
-
-@keyframes search-spin {
-  to { transform: rotate(360deg); }
-}
-
-.search-loading-grid {
-  grid-template-rows: auto;
-  grid-auto-rows: 0;
-  row-gap: 0;
-  overflow: hidden;
-}
-
-.search-loading-grid .poster-sk-card {
-  animation: none;
-}
-
-.search-loading-grid .poster-sk-frame {
-  background: color-mix(in srgb, var(--ink-primary) 6%, var(--bg-surface));
-}
-
 .search-empty {
   display: flex;
   justify-content: center;
@@ -3533,14 +3565,6 @@ async function removeFavoriteFromSource(item: MediaItem) {
 .search-empty-btn.secondary:hover {
   border-color: var(--border-strong);
   color: var(--ink-primary);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .search-spinner,
-  .search-loading-grid .poster-sk-frame::after,
-  .search-loading-grid .poster-sk-line::after {
-    animation: none;
-  }
 }
 
 .media-cat-grid {
@@ -4075,165 +4099,6 @@ button.card-source-badge:focus-visible {
 
 .poster-grid-ready {
   animation: sk-fade-in 0.2s ease;
-}
-
-/* 首页专属 1:1 影院骨架屏（Hero + 16:9 继续观看 + 2:3 竖版海报行） */
-.home-skeleton-stage {
-  width: 100%;
-  min-height: 100%;
-  padding-bottom: 42px;
-  animation: sk-fade-in 0.2s ease;
-}
-
-.home-sk-block {
-  position: relative;
-  overflow: hidden;
-  border-radius: 10px;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-subtle);
-}
-
-.home-sk-block::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  transform: translateX(-100%);
-  background: linear-gradient(
-    90deg,
-    transparent 0%,
-    color-mix(in srgb, var(--ink-primary) 7%, transparent) 50%,
-    transparent 100%
-  );
-  animation: sk-shimmer 1.5s ease-in-out infinite;
-}
-
-.home-sk-hero {
-  position: relative;
-  height: min(68vh, 560px);
-  min-height: 400px;
-  display: flex;
-  align-items: flex-end;
-  padding: 0 36px 42px;
-  background: linear-gradient(
-    180deg,
-    color-mix(in srgb, var(--bg-surface) 45%, transparent) 0%,
-    color-mix(in srgb, var(--bg-surface) 18%, transparent) 62%,
-    transparent 100%
-  );
-}
-
-.home-sk-hero-content {
-  width: min(520px, 72vw);
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.home-sk-block.logo {
-  width: 240px;
-  height: 54px;
-  border-radius: 12px;
-}
-
-.home-sk-meta-row {
-  display: flex;
-  gap: 10px;
-}
-
-.home-sk-block.chip {
-  width: 62px;
-  height: 16px;
-  border-radius: 999px;
-}
-
-.home-sk-block.chip.short {
-  width: 48px;
-}
-
-.home-sk-block.chip.wide {
-  width: 118px;
-}
-
-.home-sk-block.plot {
-  width: 100%;
-  height: 14px;
-  border-radius: 7px;
-}
-
-.home-sk-block.plot.short {
-  width: 72%;
-}
-
-.home-sk-block.btn {
-  margin-top: 6px;
-  width: 152px;
-  height: 40px;
-  border-radius: 999px;
-}
-
-.home-sk-shelf {
-  margin-top: 12px;
-  padding: 0 36px 24px;
-}
-
-.home-sk-block.shelf-title {
-  width: 104px;
-  height: 18px;
-  border-radius: 8px;
-  margin-bottom: 14px;
-}
-
-.home-sk-block.shelf-title.short {
-  width: 82px;
-}
-
-.home-sk-row {
-  display: flex;
-  gap: 14px;
-  overflow: hidden;
-}
-
-.home-sk-cw-card {
-  flex: 0 0 218px;
-  width: 218px;
-}
-
-.home-sk-block.cw-thumb {
-  width: 218px;
-  height: 123px;
-  border-radius: 12px;
-}
-
-.home-sk-block.cw-label {
-  margin-top: 8px;
-  width: 132px;
-  height: 13px;
-  border-radius: 6px;
-}
-
-.home-sk-poster-card {
-  flex: 0 0 148px;
-  width: 148px;
-}
-
-.home-sk-block.ps-thumb {
-  width: 148px;
-  height: 222px;
-  border-radius: 12px;
-}
-
-.home-sk-block.ps-label {
-  margin-top: 8px;
-  width: 112px;
-  height: 13px;
-  border-radius: 6px;
-}
-
-.home-sk-block.ps-year {
-  margin-top: 5px;
-  width: 46px;
-  height: 11px;
-  border-radius: 6px;
 }
 
 @keyframes sk-shimmer {

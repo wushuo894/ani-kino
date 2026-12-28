@@ -17,8 +17,10 @@
   --bg-floating-popover: rgba(255, 255, 255, 0.86);
   --bg-floating-dark-menu: rgba(15, 20, 32, 0.78);
   --bg-floating-pill-dark: rgba(15, 23, 42, 0.5);
-  --bg-alpha-rail: rgba(20, 24, 34, 0.68);
-  --bg-alpha-bubble: rgba(20, 24, 34, 0.84);
+  /* 索引覆盖在海报上，浅色底板提高不透明度，保持小号字母的对比度。 */
+  --bg-alpha-rail: rgba(248, 250, 253, 0.94);
+  --bg-alpha-bubble: rgba(255, 255, 255, 0.98);
+  --alpha-index-shadow: rgba(15, 23, 42, 0.16);
   --bg-search-capsule: color-mix(in srgb, var(--bg-canvas) 36%, rgba(15, 23, 42, 0.24));
   --bg-nav-hover: rgba(15, 23, 42, 0.05);
   --bg-nav-active: linear-gradient(135deg, rgba(99, 102, 241, 0.14), rgba(56, 189, 248, 0.10));
@@ -56,6 +58,7 @@
   --bg-floating-pill-dark: rgba(15, 23, 42, 0.5);
   --bg-alpha-rail: rgba(20, 24, 34, 0.68);
   --bg-alpha-bubble: rgba(20, 24, 34, 0.84);
+  --alpha-index-shadow: rgba(0, 0, 0, 0.3);
   --bg-search-capsule: color-mix(in srgb, var(--bg-canvas) 36%, rgba(15, 23, 42, 0.24));
   --bg-nav-hover: rgba(255, 255, 255, 0.055);
   --bg-nav-active: linear-gradient(135deg, rgba(129, 140, 248, 0.22), rgba(56, 189, 248, 0.12));
@@ -89,8 +92,8 @@
   --bg-floating-popover: rgba(255, 255, 255, 0.98);
   --bg-floating-dark-menu: rgba(18, 23, 35, 0.97);
   --bg-floating-pill-dark: rgba(18, 23, 35, 0.88);
-  --bg-alpha-rail: rgba(20, 24, 34, 0.92);
-  --bg-alpha-bubble: rgba(20, 24, 34, 0.97);
+  --bg-alpha-rail: rgba(248, 250, 253, 0.98);
+  --bg-alpha-bubble: rgba(255, 255, 255, 0.99);
   --bg-search-capsule: rgba(248, 250, 253, 0.92);
 }
 

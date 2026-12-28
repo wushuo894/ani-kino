@@ -74,6 +74,7 @@ function handlePointerEnd() {
         empty: !hasLetter(ch),
       }"
       :disabled="!hasLetter(ch)"
+      :aria-current="ch === activeKey && hasLetter(ch) ? 'true' : undefined"
       @pointerenter="event => { if (event.pointerType === 'mouse') prefetchLetter(ch) }"
       @focus="prefetchLetter(ch)"
       @click="event => { if (event.detail === 0) emit('jump', ch, false) }"
@@ -103,11 +104,11 @@ function handlePointerEnd() {
   gap: 1px;
   padding: 5px 3px;
   border-radius: 999px;
-  background: var(--bg-alpha-rail, rgba(20, 24, 34, 0.68));
+  background: var(--bg-alpha-rail);
   backdrop-filter: blur(14px);
   -webkit-backdrop-filter: blur(14px);
-  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 8px 24px var(--alpha-index-shadow);
   max-height: calc(100vh - 120px);
   overflow-y: auto;
   scrollbar-width: none;
@@ -126,7 +127,7 @@ function handlePointerEnd() {
   border: none;
   border-radius: 6px;
   background: transparent;
-  color: var(--ink-secondary, rgba(255, 255, 255, 0.78));
+  color: var(--ink-secondary);
   font-size: 10.5px;
   font-weight: 600;
   line-height: 1;
@@ -139,14 +140,24 @@ function handlePointerEnd() {
 }
 
 .alpha-rail-btn:hover:not(:disabled) {
-  background: rgba(124, 140, 255, 0.2);
-  color: var(--ink-primary, #ffffff);
+  background: var(--bg-nav-hover);
+  color: var(--ink-primary);
   transform: scale(1.1);
 }
 
+.alpha-rail-btn[aria-current='true'] {
+  background: var(--accent-soft);
+  color: var(--ink-primary);
+  box-shadow: inset 0 0 0 1px var(--accent-border);
+}
+
+.alpha-rail-btn:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
 .alpha-rail-btn.empty {
-  color: var(--ink-muted, rgba(255, 255, 255, 0.22));
-  opacity: 0.45;
+  color: var(--ink-muted);
   cursor: default;
 }
 
@@ -159,12 +170,12 @@ function handlePointerEnd() {
   width: 54px;
   height: 54px;
   border-radius: 16px;
-  background: var(--bg-alpha-bubble, rgba(20, 24, 34, 0.84));
+  background: var(--bg-alpha-bubble);
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
-  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.14));
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.34);
-  color: var(--ink-primary, #ffffff);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 12px 32px var(--alpha-index-shadow);
+  color: var(--ink-primary);
   font-size: 24px;
   font-weight: 800;
   display: flex;

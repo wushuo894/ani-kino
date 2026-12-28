@@ -152,18 +152,16 @@ func (c *Client) VerifyLineUser(ctx context.Context, src model.MediaSource) erro
 	return nil
 }
 
-// BuildAvatarURL 构造经本地磁盘缓存代理的 Emby / Jellyfin 用户头像 URL。
+// BuildAvatarURL 仅在用户设置了头像时构造经本地磁盘缓存代理的头像 URL。
 func (c *Client) BuildAvatarURL(src model.MediaSource) string {
 	base := normalizeBaseURL(src.URL)
 	token := effectiveToken(src)
-	if base == "" || src.UserID == "" || token == "" {
+	tag := strings.TrimSpace(src.AvatarTag)
+	if base == "" || src.UserID == "" || token == "" || tag == "" {
 		return ""
 	}
-	raw := fmt.Sprintf("%s/Users/%s/Images/Primary?maxWidth=96&quality=90&%s",
-		base, url.PathEscape(src.UserID), mediaAuthQuery(src))
-	if src.AvatarTag != "" {
-		raw += "&tag=" + url.QueryEscape(src.AvatarTag)
-	}
+	raw := fmt.Sprintf("%s/Users/%s/Images/Primary?maxWidth=96&quality=90&%s&tag=%s",
+		base, url.PathEscape(src.UserID), mediaAuthQuery(src), url.QueryEscape(tag))
 	return c.wrapImage(src, raw)
 }
 

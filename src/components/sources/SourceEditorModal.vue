@@ -351,7 +351,10 @@ function switchTypeGroup(group: SourceTypeGroup) {
 }
 
 function selectSourceType(type: string) {
-  if (form.value.type === 'plex' && type !== 'plex') resetPlexAuthorization()
+  if (form.value.type === 'plex' && type !== 'plex') {
+    resetPlexAuthorization()
+    form.value.plexAvatarUrl = ''
+  }
   form.value.type = type
   if (type === 'openlist') {
     form.value.username = ''
@@ -477,7 +480,7 @@ function resetPlexAuthorization() {
   selectingPlexServer.value = false
 }
 
-// 只在媒体库访问验证成功后，将服务器专用凭据写入待保存的表单。
+// 只在媒体库访问验证成功后，写入服务器凭据和对应账号的头像。
 async function handleSelectPlexServer(id: string) {
   const server = plexServers.value.find(item => item.id === id)
   if (!server || selectingPlexServer.value) return
@@ -489,6 +492,7 @@ async function handleSelectPlexServer(id: string) {
     form.value.url = connected.url
     form.value.token = connected.token || ''
     form.value.userId = connected.userId || ''
+    form.value.plexAvatarUrl = connected.plexAvatarUrl || ''
     if (!form.value.name.trim()) form.value.name = connected.name
     plexServers.value = []
     message.success('已验证 Plex 服务器，请确认并保存')
@@ -499,6 +503,12 @@ async function handleSelectPlexServer(id: string) {
   } finally {
     if (request === plexRequest) selectingPlexServer.value = false
   }
+}
+
+// 手动更换令牌时移除之前网页授权账号的头像。
+function updatePlexToken(token: string) {
+  if (token.trim() !== form.value.token?.trim()) form.value.plexAvatarUrl = ''
+  form.value.token = token
 }
 
 // 立即监听可能需要停止 Plex 轮询，先初始化定时器再注册。
@@ -850,11 +860,12 @@ async function handleSave() {
               </NButton>
             </div>
             <NInput
-              v-model:value="form.token"
+              :value="form.token"
               type="password"
               show-password-on="click"
               placeholder="手动输入或点击右上角通过网页 PIN 自动获取"
               style="margin-top: 8px"
+              @update:value="updatePlexToken"
             />
             <NSelect
               v-if="plexServers.length > 0"

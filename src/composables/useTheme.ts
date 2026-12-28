@@ -30,7 +30,6 @@ export function useTheme() {
 
   watchEffect(() => {
     document.documentElement.dataset.appearance = isDark.value ? 'dark' : 'light'
-    document.documentElement.style.backgroundColor = ''
   })
 
   return {

@@ -10,6 +10,7 @@ import {
 import { App, type FolderEntry, type MediaItem } from '../../mygo'
 import { usePagedRequest } from '../../composables/usePagedRequest'
 import ShelfPageControls from './ShelfPageControls.vue'
+import PageLoadingLogo from '../common/PageLoadingLogo.vue'
 import PosterCard from '../common/PosterCard.vue'
 
 const props = defineProps<{
@@ -32,6 +33,8 @@ const collections = ref<FolderEntry[]>([])
 const activeCollection = ref<FolderEntry | null>(null)
 const collectionItems = ref<MediaItem[]>([])
 const { loading, loadErr, load, invalidate } = usePagedRequest()
+const showLoadingLogo = computed(() => loading.value &&
+  (activeCollection.value ? collectionItems.value.length === 0 : collections.value.length === 0))
 const collectionStart = ref(0)
 const collectionNext = ref(0)
 const collectionPrevious = ref<number[]>([])
@@ -40,11 +43,13 @@ const directoryStart = ref(0)
 const directoryNext = ref(0)
 const directoryPrevious = ref<number[]>([])
 
-// 请求合集目录的一页，看片页保持独立的分页位置。
-async function loadCollections(start = 0) {
+// 首次读取和翻页加载对应目录，刷新当前页时保留已显示的合集。
+async function loadCollections(start = 0, keepCurrentPage = false) {
   directoryStart.value = start
-  directoryNext.value = 0
-  collections.value = []
+  if (!keepCurrentPage) {
+    directoryNext.value = 0
+    collections.value = []
+  }
   await load(
     () => App.listShelfCollections(props.sourceId, props.shelfId, start, props.keyword?.trim() || ''),
     (page) => {
@@ -68,12 +73,15 @@ function rewindDirectory() {
 }
 
 // 切换合集或翻页时保留同一个请求序号，迟到的结果不会覆盖当前页面。
-async function openCollection(col: FolderEntry, start = 0) {
+async function openCollection(col: FolderEntry, start = 0, keepCurrentPage = false) {
   if (activeCollection.value?.id !== col.id) collectionPrevious.value = []
   activeCollection.value = col
   collectionStart.value = start
-  collectionNext.value = 0
-  collectionItems.value = []
+  if (!keepCurrentPage) {
+    collectionNext.value = 0
+    collectionItems.value = []
+    collectionTotal.value = 0
+  }
   await load(
     () => App.listCollectionPage(props.sourceId, props.shelfId, col.id, start, props.keyword?.trim() || ''),
     (page) => {
@@ -108,9 +116,9 @@ function backToCollections() {
 
 function handleRefresh() {
   if (activeCollection.value) {
-    void openCollection(activeCollection.value, collectionStart.value)
+    void openCollection(activeCollection.value, collectionStart.value, true)
   } else {
-    void loadCollections(directoryStart.value)
+    void loadCollections(directoryStart.value, true)
   }
 }
 
@@ -190,13 +198,10 @@ const filteredItems = computed(() => {
       </div>
     </div>
 
-    <div v-if="loading && (activeCollection ? collectionItems.length === 0 : collections.length === 0)" class="cb-state">
-      正在加载{{ activeCollection ? '合集内作品' : '合集列表' }}...
-    </div>
-    <div v-else-if="loadErr" class="cb-state err">{{ loadErr }}</div>
+    <div v-if="loadErr" class="cb-state err">{{ loadErr }}</div>
 
     <!-- 合集海报网格 -->
-    <template v-else-if="!activeCollection">
+    <template v-else-if="!showLoadingLogo && !activeCollection">
       <div v-if="filteredCollections.length === 0" class="cb-state">
         {{ directoryNext ? '这批没有本库合集，可继续浏览' : '当前媒体库暂无合集' }}
       </div>
@@ -230,7 +235,7 @@ const filteredItems = computed(() => {
     </template>
 
     <!-- 单个合集内部作品网格 -->
-    <template v-else>
+    <template v-else-if="!showLoadingLogo">
       <div v-if="filteredItems.length === 0" class="cb-state">
         {{ collectionNext ? '这批没有本库匹配的作品，可继续浏览' : '该合集下暂无本库作品' }}
       </div>
@@ -256,6 +261,7 @@ const filteredItems = computed(() => {
         @next="advanceCollection"
       />
     </template>
+    <PageLoadingLogo :show="showLoadingLogo" :label="activeCollection ? '正在加载合集内作品' : '正在加载合集列表'" />
   </section>
 </template>
 

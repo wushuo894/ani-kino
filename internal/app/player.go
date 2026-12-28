@@ -1947,9 +1947,18 @@ func (a *App) PlexPollPIN(pinID int64, code string) (*model.PlexPINResult, error
 	if err != nil || token == "" {
 		return nil, err
 	}
+	// 头像是可选信息，与服务器发现并行读取。
+	avatar := make(chan string, 1)
+	go func() { avatar <- plex.FetchAccountAvatar(ctx, token) }()
 	servers, err := plex.FetchServerResources(ctx, token)
 	if err != nil {
 		return nil, err
+	}
+	if len(servers) > 0 {
+		avatarURL := <-avatar
+		for i := range servers {
+			servers[i].AvatarURL = avatarURL
+		}
 	}
 	return &model.PlexPINResult{Servers: servers}, nil
 }

@@ -8,6 +8,7 @@ import (
 	"github.com/wushuo894/ani-kino/internal/model"
 	"github.com/wushuo894/ani-kino/internal/netproxy"
 	"github.com/wushuo894/ani-kino/internal/source"
+	"github.com/wushuo894/ani-kino/internal/source/plex"
 	"log"
 	"strings"
 	"time"
@@ -51,6 +52,8 @@ func (a *App) ListSources() ([]model.MediaSource, error) {
 		}
 		if src.Type == model.SourceEmby || src.Type == model.SourceJellyfin {
 			src.AvatarURL = a.emby.BuildAvatarURL(*src)
+		} else if src.Type == model.SourcePlex && a.plex != nil {
+			src.AvatarURL = a.plex.BuildAvatarURL(*src)
 		}
 		a.applyRemoteSourceStats(src, now)
 	}
@@ -153,6 +156,9 @@ func (a *App) refreshRemoteSourceStats(src model.MediaSource, provider source.Pr
 func (a *App) SaveSource(src model.MediaSource) (model.MediaSource, error) {
 	if src.Type == "" {
 		src.Type = model.SourceLocal
+	}
+	if src.Type == model.SourcePlex {
+		src.PlexAvatarURL = plex.NormalizeAccountAvatarURL(src.PlexAvatarURL)
 	}
 	if err := prepareSourceLines(&src); err != nil {
 		return src, err

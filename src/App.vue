@@ -44,7 +44,7 @@ import { useTheme, type ThemeMode } from './composables/useTheme'
 import { useAccent, applyAccentCssVars } from './composables/useAccent'
 import { useMonetColor } from './composables/useMonetColor'
 import { formatShelfTitle } from './utils/format'
-import { mergeHomeShelves } from './utils/homeShelves'
+import { pruneHomeShelfCatalog, updateHomeSourceShelves, writeHomeShelfCatalog } from './utils/homeShelves'
 import { SHELF_PAGE_SIZE, shelfPageStart, supportsShelfFilters, supportsShelfPaging, type ShelfPageOrder, type ShelfRange } from './utils/shelfPaging'
 import {
   App as Backend,
@@ -55,6 +55,7 @@ import {
   type ContinueWatchingItem,
   type DownloadTask,
   type EpisodeItem,
+  type HomeShelfSourceResult,
   type MediaItem,
   type PlaybackFailureNotice,
   type MediaShelf,
@@ -234,6 +235,8 @@ interface DetailRoute {
 
 const activeDetail = ref<DetailRoute | null>(null)
 const detailHistory = ref<DetailRoute[]>([])
+const detailSearchOpen = ref(false)
+watch(activeDetail, () => { detailSearchOpen.value = false }, { flush: 'sync' })
 
 // 离开详情浏览链时一起清理返回记录。
 function clearDetailNavigation() {
@@ -329,9 +332,11 @@ const remoteSearchItems = ref<MediaItem[]>([])
 const continueWatching = ref<ContinueWatchingItem[]>([])
 const watchHistory = ref<ContinueWatchingItem[]>([])
 const homeShelves = ref<MediaShelf[]>([])
+const homeShelfFailures = ref(new Set<string>())
+const homeShelfPending = ref(new Set<string>())
 const aniRSSHomeHero = ref<MediaItem[]>([])
 const animeSchedule = ref<ScheduleDay[]>([])
-// 初始置为加载中，避免冷启动首帧尚未完成 bootstrap/读缓存前闪现「添加播放源」空态页
+// 初始置为加载中，避免读缓存前闪现「添加播放源」空态页。
 const loadingItems = ref(true)
 const loadError = ref('')
 
@@ -436,6 +441,15 @@ function readHomeCache(sourceId: string): HomeCacheSnapshot | null {
   }
 }
 
+// 复用当前范围已有的海报行，再尝试单源或聚合首页的旧快照。
+function readCachedHomeShelvesForSource(sourceId: string): MediaShelf[] {
+  const current = homeShelves.value.filter(shelf => shelf.sourceId === sourceId)
+  if (current.length) return current
+  const perSource = readHomeCache(sourceId)?.homeShelves.filter(shelf => shelf.sourceId === sourceId) ?? []
+  if (perSource.length) return perSource
+  return readHomeCache('')?.homeShelves.filter(shelf => shelf.sourceId === sourceId) ?? []
+}
+
 function writeHomeCache(
   sourceId: string,
   list: MediaItem[],
@@ -444,13 +458,16 @@ function writeHomeCache(
   schedule: ScheduleDay[],
 ) {
   const key = HOME_CACHE_PREFIX + (sourceId || 'all')
+  // 隐藏来源在解锁时可浏览，但不会随逐源更新写入首页缓存。
+  const publicIds = new Set(sources.value.filter(source => !source.hidden).map(source => source.id))
+  const isPublic = (item: MediaItem) => publicIds.has(item.sourceId)
   try {
     const payload: HomeCacheSnapshot = {
-      items: list.slice(0, 60),
-      continueWatching: cw.slice(0, 24),
-      homeShelves: shelves,
-      aniRSSHomeHero: aniRSSHomeHero.value,
-      animeSchedule: schedule,
+      items: list.filter(isPublic).slice(0, 60),
+      continueWatching: cw.filter(entry => isPublic(entry.item)).slice(0, 24),
+      homeShelves: shelves.filter(shelf => publicIds.has(shelf.sourceId)),
+      aniRSSHomeHero: aniRSSHomeHero.value.filter(isPublic),
+      animeSchedule: schedule.map(day => ({ ...day, items: (day.items ?? []).filter(entry => isPublic(entry.item)) })),
     }
     if (!hasHomeContent(payload)) {
       localStorage.removeItem(key)
@@ -602,7 +619,7 @@ const mainTabTitle = computed(() => {
   return 'AniKino 影院'
 })
 
-const detailVisible = computed(() => Boolean(activeDetail.value) && !settingsOpen.value && !searchKeyword.value.trim())
+const detailVisible = computed(() => Boolean(activeDetail.value) && !settingsOpen.value && !detailSearchOpen.value)
 
 // 二级媒体库显示其所属来源，查询和跳转仍使用原媒体库对象。
 const activeShelfTitle = computed(() => {
@@ -619,10 +636,11 @@ const backLabel = computed(() => {
     if (activeDetail.value) return '返回剧集'
     return shelfBackLabel
   }
-  if (activeShelf.value && globalSearchActive.value) return shelfBackLabel
-  if (activeDetail.value && searchKeyword.value.trim()) return '返回剧集'
+  if (activeDetail.value && detailSearchOpen.value) return '返回详情'
   if (activeDetail.value && detailHistory.value.length) return '返回上一部作品'
+  if (activeDetail.value && (searchKeyword.value.trim() || actorFilter.value)) return '返回搜索结果'
   if (activeDetail.value) return shelfBackLabel
+  if (activeShelf.value && globalSearchActive.value) return shelfBackLabel
   if (activeShelf.value) return '返回首页'
   return '返回'
 })
@@ -767,6 +785,7 @@ async function refreshSources() {
     const list = await Backend.listSources()
     if (request !== sourceListRequest) return
     sources.value = list
+    pruneHomeShelfCatalog(list)
     // 若当前选中的播放源已被删除或隐藏，自动回退到全部播放源
     if (activeSourceId.value && !sources.value.some((s) => s.id === activeSourceId.value)) {
       activeSourceId.value = ''
@@ -790,19 +809,24 @@ async function refreshAfterHistoryDeletion() {
 }
 
 let watchHistoryRequest = 0
+const watchHistoryLoading = ref(false)
+const watchHistorySource = ref<string>()
 
 // 只接受最新一次历史请求，避免停止上报之后的新进度被较慢的旧请求覆盖。
 async function refreshWatchHistory() {
   const sid = activeSourceId.value
   const request = ++watchHistoryRequest
+  const isCurrent = () => request === watchHistoryRequest && sid === activeSourceId.value
+  watchHistoryLoading.value = true
   try {
     const list = await Backend.listWatchHistory(sid, 50)
-    if (request !== watchHistoryRequest || sid !== activeSourceId.value) return
-    watchHistory.value = list
+    if (isCurrent()) watchHistory.value = list
   } catch {
-    if (request === watchHistoryRequest && sid === activeSourceId.value) {
-      watchHistory.value = []
-    }
+    if (isCurrent()) watchHistory.value = []
+  } finally {
+    // 已完成的空结果也属于当前来源，可以正常显示空状态。
+    if (isCurrent()) watchHistorySource.value = sid
+    if (request === watchHistoryRequest) watchHistoryLoading.value = false
   }
 }
 
@@ -827,49 +851,101 @@ const browseFavoriteNext = ref(0)
 const browseFavoritesLoading = ref(false)
 const favoriteBrowseScope = computed(() => JSON.stringify([activeSourceId.value, searchKeyword.value.trim()]))
 const favoriteResultScope = ref('')
+const favoriteListLoading = computed(() =>
+  browseFavoritesLoading.value || favoriteResultScope.value !== favoriteBrowseScope.value,
+)
 let browseFavoritesRevision = 0
 
-// 收藏页单独分页，首页不再为收藏页预先拉取整源目录。
+// 收藏页单独分页，刷新同一范围时保留已显示的海报。
 async function loadBrowseFavorites(start = 0) {
   const revision = ++browseFavoritesRevision
   const scope = favoriteBrowseScope.value
-  if (!start) {
-    browseFavorites.value = []
-    browseFavoriteNext.value = 0
-  }
+  const isCurrent = () => revision === browseFavoritesRevision && scope === favoriteBrowseScope.value
   browseFavoritesLoading.value = true
   try {
     const page = await Backend.listBrowseFavoritesPage(activeSourceId.value, start, searchKeyword.value.trim())
-    if (revision !== browseFavoritesRevision || scope !== favoriteBrowseScope.value) return
-    favoriteResultScope.value = scope
-    const list = [...browseFavorites.value, ...page.items]
+    if (!isCurrent()) return
+    const list = start && favoriteResultScope.value === scope ? [...browseFavorites.value, ...page.items] : page.items
     browseFavorites.value = [...new Map(list.map(item => [mediaKey(item), item])).values()]
     browseFavoriteNext.value = page.nextStart
+    favoriteResultScope.value = scope
   } catch (error) {
-    if (revision === browseFavoritesRevision) notifyAppError(formatLoadError(error))
+    if (!isCurrent()) return
+    if (favoriteResultScope.value !== scope) {
+      browseFavorites.value = []
+      browseFavoriteNext.value = 0
+      favoriteResultScope.value = scope
+    }
+    notifyAppError(formatLoadError(error))
   } finally {
     if (revision === browseFavoritesRevision) browseFavoritesLoading.value = false
   }
 }
 
-watchDebounced([activeTab, activeSourceId, searchKeyword], ([tab]) => {
-  if (tab === 'favorites') void loadBrowseFavorites()
+watchDebounced(() => searchKeyword.value.trim(), () => {
+  if (activeTab.value === 'favorites') void loadBrowseFavorites()
 }, { debounce: 250 })
 
 let homeRefreshRevision = 0
 let homeShelvesRevision = 0
+let homeShelvesScope: string | undefined
+const confirmedHomeSources = new Set<string>()
 
-// 同时用于普通刷新和刮削进度刷新。只提交当前范围内最新一次货架请求。
-async function refreshHomeShelves(sourceId: string) {
+// 聚合首页并行请求每个来源，已完成的海报行独立发布，单源重试不会中止其他请求。
+async function refreshHomeShelves(scope: string, target?: string, onUpdate?: () => void) {
   const homeRevision = homeRefreshRevision
-  const revision = ++homeShelvesRevision
-  const results = await Backend.listHomeShelvesBySource(sourceId)
-  if (revision !== homeShelvesRevision || homeRevision !== homeRefreshRevision || sourceId !== activeSourceId.value) return
+  const scopeChanged = homeShelvesScope !== scope
+  const sourceIds = () => detailSources.value.map(source => source.id).filter(id => !scope || id === scope)
+  if (!target || scopeChanged) {
+    homeShelvesRevision++
+    homeShelvesScope = scope
+    homeShelfPending.value = new Set()
+    const ids = new Set(sourceIds())
+    if (scopeChanged) confirmedHomeSources.clear()
+    homeShelfFailures.value = new Set(scopeChanged ? [] : [...homeShelfFailures.value].filter(id => ids.has(id)))
+    const visible = homeShelves.value.filter(shelf => ids.has(shelf.sourceId))
+    if (visible.length !== homeShelves.value.length) {
+      homeShelves.value = visible
+      items.value = shelfPreviewItems(visible)
+    }
+  }
 
-  const shelves = mergeHomeShelves(results, homeShelves.value, (id) => readHomeCache(id)?.homeShelves ?? [])
-  homeShelves.value = shelves
-  items.value = shelfPreviewItems(shelves)
-  return { unavailable: results.some(source => source.unavailable) }
+  const revision = homeShelvesRevision
+  const isCurrent = () => revision === homeShelvesRevision && homeRevision === homeRefreshRevision && scope === activeSourceId.value
+  const targets = sourceIds().filter(id => (!target || id === target) && !homeShelfPending.value.has(id))
+  await Promise.all(targets.map(async id => {
+    homeShelfPending.value.add(id)
+    try {
+      const result: HomeShelfSourceResult = await Backend.listHomeShelvesBySource(id)
+        .then(results => results?.find(entry => entry.sourceId === id) ?? { sourceId: id, shelves: [] })
+        .catch(() => ({ sourceId: id, unavailable: true }))
+      const ids = sourceIds()
+      if (!isCurrent() || !ids.includes(id)) return
+
+      const shelves = updateHomeSourceShelves(ids, homeShelves.value, result,
+        sourceId => confirmedHomeSources.has(sourceId) ? [] : readCachedHomeShelvesForSource(sourceId))
+      homeShelves.value = shelves
+      items.value = shelfPreviewItems(shelves)
+      if (result.unavailable) {
+        homeShelfFailures.value.add(id)
+      } else {
+        confirmedHomeSources.add(id)
+        homeShelfFailures.value.delete(id)
+        writeHomeShelfCatalog([result], sources.value)
+        writeHomeCache(scope, items.value, continueWatching.value, shelves, animeSchedule.value)
+      }
+      onUpdate?.()
+    } finally {
+      if (revision === homeShelvesRevision) homeShelfPending.value.delete(id)
+    }
+  }))
+}
+
+// 重试失败来源的货架请求，保留其余来源、搜索结果和当前页面位置。
+async function retryHomeShelfSource(sourceId: string) {
+  const scope = activeSourceId.value
+  await refreshHomeShelves(scope, sourceId)
+  if (scope === activeSourceId.value && !homeShelfFailures.value.size) loadError.value = ''
 }
 
 // 各首页分区独立提交，失败只影响对应区域；快照仍按同一次刷新保存。
@@ -877,8 +953,9 @@ async function refreshItems(silent = false) {
   const sid = activeSourceId.value
   const revision = ++homeRefreshRevision
   if (!activeShelf.value) loadingItems.value = !silent && !hasCurrentHomeContent()
+  // 收藏首批数据与首页分区并行请求。
+  if (activeTab.value === 'favorites') void loadBrowseFavorites()
   const isCurrent = () => revision === homeRefreshRevision && sid === activeSourceId.value
-  let shelfError: unknown = null
   let anySuccess = false
 
   const showReadySection = (hasContent: boolean) => {
@@ -901,11 +978,10 @@ async function refreshItems(silent = false) {
       continueWatching.value = list ?? []
       showReadySection(continueWatching.value.length > 0)
     }).catch(() => {}),
-    refreshHomeShelves(sid).then(result => {
-      if (!result || !isCurrent()) return
-      if (result.unavailable) shelfError = '暂时无法刷新部分播放源，请稍后重试。'
-      showReadySection(homeShelves.value.length > 0)
-    }).catch(error => { shelfError = error }),
+    refreshHomeShelves(sid, undefined, () => {
+      if (!isCurrent()) return
+      if (homeShelves.value.length > 0 || homeShelfFailures.value.size > 0) loadingItems.value = false
+    }),
     Backend.listAnimeSchedule(sid).then(list => {
       if (!isCurrent()) return
       animeSchedule.value = list ?? []
@@ -913,16 +989,15 @@ async function refreshItems(silent = false) {
     }).catch(() => {}),
   ])
   if (!isCurrent()) return
-  loadError.value = shelfError && items.value.length === 0 && homeShelves.value.length === 0
-    ? formatLoadError(shelfError)
+  loadError.value = homeShelfFailures.value.size > 0 && items.value.length === 0 && homeShelves.value.length === 0
+    ? '暂时无法刷新部分播放源，请稍后重试。'
     : ''
-  if (activeTab.value === 'favorites') void loadBrowseFavorites()
   if (anySuccess) writeHomeCache(sid, items.value, continueWatching.value, homeShelves.value, animeSchedule.value)
   if (!activeShelf.value) loadingItems.value = false
 }
 
 async function bootstrap() {
-  // 若同步阶段已通过快照渲染出首屏，则保持静默，不再把 loadingItems 置回 true 触发骨架屏
+  // 同步阶段已恢复快照时，后台刷新无需切换到加载画面。
   const hadPreloadedCache = hasCurrentHomeContent()
   if (!hadPreloadedCache) {
     loadingItems.value = true
@@ -944,6 +1019,7 @@ async function bootstrap() {
     const portChanged = Boolean(baseUrl && streamBaseURL.value && baseUrl !== streamBaseURL.value)
     streamBaseURL.value = baseUrl
     sources.value = srcList
+    pruneHomeShelfCatalog(srcList)
     sourceListReady = true
     if (sourceStatsPending) {
       sourceStatsPending = false
@@ -1049,7 +1125,7 @@ function handleSelectSource(sourceId: string) {
     if (activeTab.value === 'sources') {
       activeTab.value = 'home'
     }
-    // 切换源时优先恢复该源缓存，无缓存时清空旧源内容展示骨架屏
+    // 切换源时优先恢复该源缓存，无缓存时清空旧源内容。
     const hasCache = (sameSource && hasCurrentHomeContent()) || applyHomeCache(sourceId)
     if (!hasCache) resetHomeSections()
     void refreshItems(hasCache)
@@ -1099,9 +1175,7 @@ function handleOpenDetailFromDetail(sourceId: string, itemId: string, candidate?
 
 function openDetailRoute(sourceId: string, itemId: string, candidate?: MediaItem) {
   const preview = candidate ?? findPreviewItem(sourceId, itemId)
-  if (searchKeyword.value.trim()) {
-    searchKeyword.value = ''
-  }
+  // 详情盖在浏览页面上，保留原来的搜索请求、筛选状态和结果。
   preloadPlayerView()
   activeDetail.value = { sourceId, itemId, preview }
 }
@@ -1420,7 +1494,11 @@ function handleGoBack() {
     })
     return
   }
-  if ((activeDetail.value || (activeShelf.value && globalSearchActive.value)) && searchKeyword.value.trim()) {
+  if (activeDetail.value && detailSearchOpen.value) {
+    detailSearchOpen.value = false
+    return
+  }
+  if (!activeDetail.value && activeShelf.value && globalSearchActive.value) {
     searchKeyword.value = ''
     return
   }
@@ -1433,9 +1511,6 @@ function handleGoBack() {
       }
     }
     clearDetailNavigation()
-    if (!activeShelf.value) {
-      refreshItems()
-    }
     return
   }
   if (activeShelf.value) {
@@ -1481,6 +1556,25 @@ let notifyAppError: (msg: string) => void = () => {}
 function isCanceledPlayError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : typeof err === 'string' ? err : ''
   return /context canceled|canceled/i.test(msg)
+}
+
+// 起播失败留在播放器内，重试时仍使用原本的续播位置与画质设置。
+function showPlaybackStartFailure(error: unknown, fallback: string) {
+  const current = activePlayer.value
+  if (!current || playerFailure.value) return
+  const message = error instanceof Error ? error.message : typeof error === 'string' ? error : ''
+  playerFailure.value = {
+    sourceId: current.sourceId,
+    itemId: current.itemId,
+    episodeId: current.episodeId,
+    presetId: current.presetId,
+    positionSec: -1,
+    hasLocalCopy: !current.offlineOnly && downloadTasks.value.some(task =>
+      task.status === 'completed' && !task.fileMissing && task.sourceId === current.sourceId &&
+      task.itemId === current.itemId && task.episodeId === current.episodeId,
+    ),
+    message: message.trim() ? formatLoadError(message) : fallback,
+  }
 }
 
 async function handleQuickPlay(sourceId: string, itemId: string, episodeId: string, download?: DownloadTask) {
@@ -1550,11 +1644,8 @@ async function handleQuickPlay(sourceId: string, itemId: string, episodeId: stri
   } catch (err: any) {
     if (seq !== playRequestSeq) return
     playerLaunching.value = false
-    activePlayer.value = null
-    if (!isCanceledPlayError(err)) {
-      notifyAppError(err?.message || '启动播放内核失败')
-      activeDetail.value = { sourceId, itemId, preview }
-    }
+    if (isCanceledPlayError(err)) activePlayer.value = null
+    else showPlaybackStartFailure(err, '无法开始播放')
   }
 }
 
@@ -1579,10 +1670,8 @@ async function handlePlayStarted(payload: {
   } catch (err: any) {
     if (seq !== playRequestSeq) return
     playerLaunching.value = false
-    activePlayer.value = null
-    if (!isCanceledPlayError(err)) {
-      notifyAppError(err?.message || '启动播放内核失败')
-    }
+    if (isCanceledPlayError(err)) activePlayer.value = null
+    else showPlaybackStartFailure(err, '无法开始播放')
   }
 }
 
@@ -1609,7 +1698,7 @@ async function handlePlayerSwitchEpisode(nextEpId: string) {
     if (seq !== playRequestSeq) return
     playerLaunching.value = false
     if (!isCanceledPlayError(err)) {
-      notifyAppError(err?.message || '切换剧集失败')
+      showPlaybackStartFailure(err, '切换剧集失败')
     }
   }
 }
@@ -1694,6 +1783,7 @@ async function handlePlayerClosed() {
 
 function handleFilterActor(name: string) {
   clearDetailNavigation()
+  searchKeyword.value = ''
   actorFilter.value = name
   activeTab.value = 'library'
   refreshItems()
@@ -1709,6 +1799,7 @@ function revealSearchResultsIfNeeded() {
 
   const doReveal = () => {
     settingsOpen.value = false
+    if (activeDetail.value) detailSearchOpen.value = true
     if ((!activeShelf.value || globalSearchActive.value) && isNonBrowseTab) {
       activeTab.value = 'home'
       if (items.value.length === 0) {
@@ -1728,6 +1819,8 @@ function handleSearchKeywordUpdate(val: string) {
   searchKeyword.value = val
   if (val.trim()) {
     revealSearchResultsIfNeeded()
+  } else {
+    detailSearchOpen.value = false
   }
 }
 
@@ -1921,9 +2014,7 @@ async function refreshAfterScanProgress(sourceId: string, isFinal = false) {
       return
     }
     // 刮削途中的静默增量刷新：只刷新 items 与 homeShelves，不重拉继续观看和追番时间表，避免页面抖动
-    const sid = activeSourceId.value
-    if (!await refreshHomeShelves(sid)) return
-    writeHomeCache(sid, items.value, continueWatching.value, homeShelves.value, animeSchedule.value)
+    if (viewingAffectedSource) await refreshHomeShelves(activeSourceId.value, sourceId)
   } catch {
     // 忽略刮削中途静默刷新偶发错误
   } finally {
@@ -2179,6 +2270,7 @@ onBeforeUnmount(() => {
             :immersive-window="macImmersive"
             :windows-immersive="customControlsImmersive"
             :launching="playerLaunching"
+            :offline-only="activePlayer.offlineOnly"
             :failure="playerFailure"
             @retry="handlePlaybackRetry"
             :source-id="activePlayer.sourceId"
@@ -2254,7 +2346,8 @@ onBeforeUnmount(() => {
                 <HistoryView
                   v-if="activeTab === 'history'"
                   key="tab:history"
-                  :records="watchHistory"
+                  :records="watchHistorySource === activeSourceId ? watchHistory : []"
+                  :loading="watchHistoryLoading || watchHistorySource !== activeSourceId"
                   :active-source-id="activeSourceId"
                   :sources="sources"
                   :catalog="baseBrowseItems"
@@ -2287,11 +2380,13 @@ onBeforeUnmount(() => {
                   :sources="sources"
                   :aggregate-sources="!activeSourceId"
                   :shelves="homeShelves"
+                  :home-shelf-failures="homeShelfFailures"
+                  :home-shelf-pending="homeShelfPending"
                   :ani-rss-home-hero="aniRSSHomeHero"
                   :schedule="animeSchedule"
                   :ui-prefs="uiPrefs"
                   :is-dark="isDark"
-                  :loading="loadingItems"
+                  :loading="!globalSearchActive && activeTab === 'favorites' ? favoriteListLoading : loadingItems"
                   :has-sources="sources.length > 0"
                   :load-error="loadError"
                   :title="mainTabTitle"
@@ -2314,8 +2409,9 @@ onBeforeUnmount(() => {
                   @clear-actor="actorFilter = ''"
                   @clear-search="handleSearchKeywordUpdate('')"
                   @search-all="handleSearchScopeChange(true)"
-                  @switch-tab="(tab) => (activeTab = tab)"
+                  @switch-tab="handleSelectTab"
                   @refresh="refreshItems()"
+                  @retry-home-source="retryHomeShelfSource"
                   @history-deleted="refreshAfterHistoryDeletion"
                 />
               </Transition>
@@ -2351,7 +2447,6 @@ onBeforeUnmount(() => {
                 :shelf-total="shelfTotal"
                 :shelf-total-exact="shelfTotalExact"
                 :shelf-random-pending="randomShelfPendingRevision === shelfRevision"
-                :shelf-estimated-total="activeShelf.totalCount"
                 :shelf-native-paging="activeShelf.nativePaging"
                 :shelf-native-random="activeShelf.nativeRandom"
                 :shelf-native-filters="activeShelf.nativeFilters"
@@ -2370,7 +2465,7 @@ onBeforeUnmount(() => {
                 @search-all="handleSearchScopeChange(true)"
                 @add-source="handleOpenAddSource"
                 @clear-actor="actorFilter = ''"
-                @switch-tab="(tab) => (activeTab = tab)"
+                @switch-tab="handleSelectTab"
                 @refresh="handleOpenShelf(activeShelf, true)"
                 @history-deleted="refreshAfterHistoryDeletion"
                 @shelf-query="handleShelfQuery"
@@ -2416,6 +2511,7 @@ onBeforeUnmount(() => {
                   :sources="sources"
                   :privacy-status="privacyStatus"
                   :open-plugin-updates="settingsPluginUpdates"
+                :read-cached-home-shelves="readCachedHomeShelvesForSource"
                   @settings-saved="handleSettingsSaved"
                   @status-updated="(st) => (playerStatus = st)"
                   @check-updates="handleCheckUpdates(false)"
@@ -2489,13 +2585,14 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-/* 与 ani-rss-ui 一致的柔和三色环境光晕底图，用于海报墙、收藏、记录与设置页 */
+/* 沿用启动层的三色光晕，让首屏交接时底色一致。 */
 .app-shell {
   position: relative;
   width: 100vw;
   height: 100vh;
   overflow: hidden;
   background-color: var(--bg-canvas);
+  background-image: var(--app-ambient-background);
 }
 
 .app-shell.webview-rounded {
@@ -2513,20 +2610,6 @@ onBeforeUnmount(() => {
 .app-shell.player-mode {
   background-color: transparent !important;
   background-image: none !important;
-}
-
-.app-shell.is-light {
-  background-image:
-    radial-gradient(640px circle at 12% 8%, color-mix(in srgb, var(--accent) 11%, transparent), transparent 62%),
-    radial-gradient(560px circle at 88% 12%, rgba(232, 104, 67, 0.07), transparent 60%),
-    radial-gradient(720px circle at 76% 92%, rgba(56, 189, 248, 0.06), transparent 66%);
-}
-
-.app-shell.is-dark {
-  background-image:
-    radial-gradient(700px circle at 16% 6%, color-mix(in srgb, var(--accent) 16%, transparent), transparent 62%),
-    radial-gradient(620px circle at 88% 14%, rgba(232, 104, 67, 0.1), transparent 58%),
-    radial-gradient(760px circle at 72% 94%, rgba(99, 102, 241, 0.09), transparent 64%);
 }
 
 .ambient-blur-layer {

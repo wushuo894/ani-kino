@@ -6,7 +6,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useDocumentVisibility, useIntersectionObserver, useIntervalFn, usePreferredReducedMotion, useStorage, useTimeoutFn } from '@vueuse/core'
 import { useCrossSourceGrouping } from '../composables/useCrossSourceGrouping'
 import { useCopy } from '../composables/useCopy'
-import { NButton, NDropdown, NIcon, NModal, NSkeleton, NSwitch, useMessage } from 'naive-ui'
+import { NButton, NDropdown, NIcon, NModal, NSwitch, useMessage } from 'naive-ui'
 import AppPopover from '../components/common/AppPopover.vue'
 import ClickAwayBackdrop from '../components/common/ClickAwayBackdrop.vue'
 import {
@@ -51,6 +51,7 @@ import DeleteMetadataModal from '../components/common/DeleteMetadataModal.vue'
 import DetailRelatedSection from '../components/detail/DetailRelatedSection.vue'
 import EpisodeGroupModal from '../components/detail/EpisodeGroupModal.vue'
 import HorizontalShelf from '../components/common/HorizontalShelf.vue'
+import PageLoadingLogo from '../components/common/PageLoadingLogo.vue'
 import ShareLinkModal from '../components/common/ShareLinkModal.vue'
 import TmdbRematchModal from '../components/detail/TmdbRematchModal.vue'
 import { App, type DownloadTask, type EpisodeItem, type MediaItem, type MediaTrack, type MediaSource, type PlaybackTrackChoice, type PlaybackTrackPreview, type PlaybackTrackSelection, type PlaybackTrackVersion, type PlayDetail, type RelatedMedia } from '../mygo'
@@ -1484,25 +1485,9 @@ function handleShareEpisode(ep: EpisodeItem) {
 
 <template>
   <div ref="detailPageRef" class="detail-page" @scroll.passive="onDetailScroll">
-    <!-- 1:1 骨架屏（仅在无预览数据时展示，有首页预热剧照时首帧直接呈现无闪烁） -->
-    <div v-if="loading && !item" class="detail-skeleton">
-      <div class="sk-hero">
-        <div class="sk-left">
-          <NSkeleton height="78px" width="220px" :sharp="false" />
-          <div class="sk-btns">
-            <NSkeleton circle size="medium" />
-            <NSkeleton circle size="medium" />
-            <NSkeleton circle size="medium" />
-          </div>
-          <NSkeleton height="46px" width="260px" :sharp="false" />
-        </div>
-        <div class="sk-right">
-          <NSkeleton text :repeat="3" />
-        </div>
-      </div>
-    </div>
-
-    <template v-else-if="item">
+    <!-- 已有预览时直接展示详情，只有缺少首屏内容时才显示描边。 -->
+    <PageLoadingLogo :show="loading && !item" label="正在加载详情" />
+    <template v-if="item">
       <!-- 全屏固定剧照背景（支持多背景图每 15 秒双层交叉淡入淡出切换） -->
       <div v-if="backdropSlots[0] || backdropSlots[1]" class="cinema-fixed-bg" aria-hidden="true">
         <img
@@ -2504,6 +2489,7 @@ function handleShareEpisode(ep: EpisodeItem) {
 }
 
 .detail-page {
+  --loading-logo-ink: currentColor;
   /* 详情单页固定全屏剧照为深色剧场氛围，确保浅色/深色模式下前景文字与卡片均清晰高对比 */
   --ink-primary: #f1f5f9;
   --ink-secondary: #cbd5e1;
@@ -2556,29 +2542,6 @@ function handleShareEpisode(ep: EpisodeItem) {
 
 .back-pill:hover {
   background: rgba(15, 23, 42, 0.72);
-}
-
-.detail-skeleton {
-  padding: 120px 42px 36px;
-}
-
-.sk-hero {
-  display: grid;
-  grid-template-columns: 280px 1fr;
-  gap: 36px;
-  align-items: end;
-}
-
-.sk-left {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 16px;
-}
-
-.sk-btns {
-  display: flex;
-  gap: 12px;
 }
 
 .cinema-fixed-bg {

@@ -139,6 +139,7 @@ func (c *Client) ConnectServer(ctx context.Context, src model.MediaSource, serve
 			// A reachable server is not enough; the credential must also grant library access.
 			_, err = c.listSections(attempt, candidate)
 			if err == nil {
+				candidate.PlexAvatarURL = NormalizeAccountAvatarURL(server.AvatarURL)
 				cancel()
 				return candidate, nil
 			}

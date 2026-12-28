@@ -272,6 +272,7 @@ type sourceAuthPayload struct {
 	Token         string `json:"token,omitempty"`
 	UserID        string `json:"userId,omitempty"`
 	AvatarTag     string `json:"avatarTag,omitempty"`
+	PlexAvatarURL string `json:"plexAvatarUrl,omitempty"`
 	SkipTLSVerify        bool   `json:"skipTlsVerify,omitempty"`
 	ProxyURL             string `json:"proxyUrl,omitempty"`
 	ScrapeEnabled        *bool             `json:"scrapeEnabled,omitempty"`
@@ -422,6 +423,7 @@ func (s *Store) decodeSourceExtras(src *model.MediaSource, authCipher, pathsJSON
 				src.Token = auth.Token
 				src.UserID = auth.UserID
 				src.AvatarTag = auth.AvatarTag
+			src.PlexAvatarURL = auth.PlexAvatarURL
 				src.SkipTLSVerify = auth.SkipTLSVerify
 				src.ProxyURL = auth.ProxyURL
 				if auth.ScrapeEnabled != nil {
@@ -562,6 +564,7 @@ func (s *Store) SaveSource(src model.MediaSource) error {
 		Token:                src.Token,
 		UserID:               src.UserID,
 		AvatarTag:            src.AvatarTag,
+		PlexAvatarURL:        src.PlexAvatarURL,
 		SkipTLSVerify:        src.SkipTLSVerify,
 		ProxyURL:             src.ProxyURL,
 		ScrapeEnabled:        &scrapeEnabled,

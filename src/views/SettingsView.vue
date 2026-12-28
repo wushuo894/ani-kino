@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import defaultKeybindings from '../../internal/model/default_keybindings.json'
 import { version as bundledAppVersion } from '../../mygo.json'
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useIntervalFn } from '@vueuse/core'
 import { confirmAction } from '../composables/useConfirmDialog'
 import { NButton, NIcon, useMessage } from 'naive-ui'
@@ -38,6 +38,7 @@ import SettingsPluginsPane from '../components/settings/SettingsPluginsPane.vue'
 import SettingsScraperPane from '../components/settings/SettingsScraperPane.vue'
 import SettingsSubtitlePane from '../components/settings/SettingsSubtitlePane.vue'
 import WebDAVSyncModal from '../components/settings/WebDAVSyncModal.vue'
+import { mergeHomeShelves, readHomeShelfCatalog, writeHomeShelfCatalog } from '../utils/homeShelves'
 import {
   App,
   type AppSettings,
@@ -54,6 +55,7 @@ const props = defineProps<{
   sources: MediaSource[]
   privacyStatus?: PrivacyStatus
   openPluginUpdates?: boolean
+  readCachedHomeShelves: (sourceId: string) => MediaShelf[]
 }>()
 
 const emit = defineEmits<{
@@ -246,6 +248,9 @@ const isDirty = computed(() => Boolean(savedSnapshot.value && JSON.stringify(set
 
 const allHomeShelves = ref<MediaShelf[]>([])
 const loadingHomeShelves = ref(false)
+const shelfSources = computed(() => props.sources.filter(source => !source.hidden || props.privacyStatus?.unlocked))
+const shelfSnapshots = new Map<string, MediaShelf[]>()
+let shelfRequest = 0
 // 媒体下载路径模板与实时预览
 // 隐私锁 PIN 码管理弹窗状态
 const showPrivacyPinModal = ref(false)
@@ -349,22 +354,60 @@ const homeShelvesSummary = computed(() => {
 
 function openShelfSortModal() {
   showShelfSortModal.value = true
-  if (allHomeShelves.value.length === 0) {
-    void loadAllHomeShelves()
+  if (!loadingHomeShelves.value) void loadAllHomeShelves()
+}
+
+// 旧版首页缓存可提供目录和预览图，新目录快照则优先决定哪些媒体库仍存在。
+function cachedShelvesForSource(sourceId: string): MediaShelf[] {
+  const previous = shelfSnapshots.get(sourceId)
+  if (previous) return previous
+  const catalog = readHomeShelfCatalog(sourceId)
+  const homeShelves = props.readCachedHomeShelves(sourceId)
+  if (!catalog) return homeShelves
+  const homeById = new Map(homeShelves.map(shelf => [shelf.id, shelf]))
+  return catalog.map(shelf => {
+    const homeShelf = homeById.get(shelf.id)
+    return homeShelf ? { ...homeShelf, ...shelf, coverUrl: homeShelf.coverUrl, items: homeShelf.items } : shelf
+  })
+}
+
+// 先用本地快照填充设置页，再按来源合并实时结果；失败项保留上次数据。
+async function loadAllHomeShelves() {
+  const request = ++shelfRequest
+  const sources = shelfSources.value
+  const visibleIds = new Set(sources.map(source => source.id))
+  for (const id of shelfSnapshots.keys()) {
+    if (!visibleIds.has(id)) shelfSnapshots.delete(id)
+  }
+  allHomeShelves.value = sources.flatMap(source => cachedShelvesForSource(source.id))
+  if (sources.length === 0) {
+    loadingHomeShelves.value = false
+    return
+  }
+
+  loadingHomeShelves.value = true
+  try {
+    const results = await App.listHomeShelvesBySource('')
+    if (request !== shelfRequest) return
+    const visibleResults = results.filter(result => visibleIds.has(result.sourceId))
+    for (const result of visibleResults) {
+      if (!result.unavailable) shelfSnapshots.set(result.sourceId, result.shelves ?? [])
+    }
+    allHomeShelves.value = mergeHomeShelves(visibleResults, allHomeShelves.value, cachedShelvesForSource)
+    writeHomeShelfCatalog(visibleResults, sources)
+  } catch {
+    // 整次查询失败也保留已显示的快照。
+  } finally {
+    if (request === shelfRequest) loadingHomeShelves.value = false
   }
 }
 
-async function loadAllHomeShelves() {
-  loadingHomeShelves.value = true
-  try {
-    const shelves = await App.listHomeShelves('')
-    allHomeShelves.value = shelves || []
-  } catch {
-    allHomeShelves.value = []
-  } finally {
-    loadingHomeShelves.value = false
-  }
-}
+watch(
+  () => JSON.stringify(shelfSources.value.map(source => [source.id, Boolean(source.hidden)])),
+  () => { void loadAllHomeShelves() },
+  { immediate: true },
+)
+onBeforeUnmount(() => { shelfRequest++ })
 
 async function loadAll() {
   const [cfgRes, stRes, csRes, verRes] = await Promise.allSettled([
@@ -394,7 +437,6 @@ async function loadAll() {
     savedSnapshot.value = JSON.stringify(settings.value)
     message.error(cfgRes.reason?.message || '读取设置失败，已展示默认配置')
   }
-  void loadAllHomeShelves()
   if (stRes.status === 'fulfilled' && stRes.value) {
     status.value = stRes.value
     emit('status-updated', stRes.value)

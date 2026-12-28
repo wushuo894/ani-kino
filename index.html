@@ -5,24 +5,86 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   <title>AniKino</title>
+  <style>
+    /* 启动层与主界面共用边缘光晕，页面加载图标也沿用启动猫标。 */
+    :root {
+      --startup-canvas: #f3f5f9;
+      --app-ambient-background:
+        radial-gradient(640px circle at 12% 8%, rgba(79, 70, 229, 0.11), transparent 62%),
+        radial-gradient(560px circle at 88% 12%, rgba(232, 104, 67, 0.07), transparent 60%),
+        radial-gradient(720px circle at 76% 92%, rgba(56, 189, 248, 0.06), transparent 66%);
+      --startup-glow: rgba(99, 102, 241, 0.18);
+      --startup-glow-radius: min(27vw, 250px) min(26vh, 190px);
+      --loading-cat-ink: #8e85a8;
+    }
+
+    :root[data-appearance="dark"] {
+      --startup-canvas: #0b0e14;
+      --app-ambient-background:
+        radial-gradient(700px circle at 16% 6%, rgba(129, 140, 248, 0.16), transparent 62%),
+        radial-gradient(620px circle at 88% 14%, rgba(232, 104, 67, 0.1), transparent 58%),
+        radial-gradient(760px circle at 72% 94%, rgba(99, 102, 241, 0.09), transparent 64%);
+      --startup-glow: rgba(129, 140, 248, 0.17);
+      --startup-glow-radius: min(34vw, 320px) min(32vh, 240px);
+      --loading-cat-ink: #fff;
+    }
+
+    .loading-cat-art {
+      background: url('/favicon.svg') center / contain no-repeat;
+    }
+
+    /* 浅底上用轻微的下落阴影衬出白猫，保留原图的像素边缘。 */
+    :root[data-appearance="light"] .loading-cat-art {
+      filter: drop-shadow(0 1px 3px rgba(59, 45, 99, 0.2));
+    }
+
+    #app-startup {
+      position: fixed;
+      inset: 0;
+      z-index: 4000;
+      display: grid;
+      place-items: center;
+      background: var(--app-ambient-background) var(--bg-canvas, var(--startup-canvas));
+    }
+
+    .app-startup-glow {
+      position: absolute;
+      inset: 0;
+      background: radial-gradient(ellipse var(--startup-glow-radius) at center, var(--startup-glow), transparent 100%);
+    }
+
+    #app-startup .loading-cat-art {
+      position: relative;
+      width: 112px;
+      height: 112px;
+    }
+
+    /* 整层淡出时露出主界面，并允许点击已经显示的内容。 */
+    #app-startup.is-leaving {
+      pointer-events: none;
+    }
+  </style>
   <script>
+    // 在第一帧绘制前应用保存的主题，跟随系统时读取当前系统配色。
     ;(function () {
       try {
         var mode = localStorage.getItem('ani-kino-theme') || 'dark'
         var dark =
           mode === 'dark' ||
-          (mode === 'system' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches)
+          (mode !== 'light' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches)
         document.documentElement.dataset.appearance = dark ? 'dark' : 'light'
-        document.documentElement.style.backgroundColor = dark ? '#0b0c12' : '#f4f6fb'
       } catch (e) {
         document.documentElement.dataset.appearance = 'dark'
-        document.documentElement.style.backgroundColor = '#0b0c12'
       }
     })()
   </script>
 </head>
 <body>
   <div id="app"></div>
+  <div id="app-startup" role="status" aria-label="正在启动 AniKino">
+    <span class="app-startup-glow" aria-hidden="true"></span>
+    <span class="loading-cat-art" aria-hidden="true"></span>
+  </div>
   <script type="module" src="/src/main.ts"></script>
 </body>
 </html>

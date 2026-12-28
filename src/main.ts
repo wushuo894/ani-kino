@@ -102,4 +102,24 @@ for (const evt of ['gesturestart', 'gesturechange', 'gestureend'] as const) {
   )
 }
 
+// 主界面挂载后，让启动画面的底色、柔光和猫标一起淡出。
+function dismissStartupScreen() {
+  const startup = document.getElementById('app-startup')
+  if (!startup) return
+
+  if (typeof startup.animate !== 'function' || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    startup.remove()
+    return
+  }
+
+  startup.classList.add('is-leaving')
+  startup.setAttribute('aria-hidden', 'true')
+
+  // 动画结束或取消时都清理启动节点。
+  const animation = startup.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 650, easing: 'ease-in-out', fill: 'forwards' })
+  const removeStartup = () => startup.remove()
+  void animation.finished.then(removeStartup, removeStartup)
+}
+
 createApp(App).mount('#app')
+dismissStartupScreen()

@@ -356,13 +356,13 @@ const emit = defineEmits<{
 
 .poster-card.alpha-match-highlight .poster-frame {
   box-shadow:
-    0 0 0 2px var(--accent-primary, #6d7cff),
-    0 10px 26px rgba(109, 124, 255, 0.34);
+    0 0 0 2px var(--accent),
+    0 10px 26px var(--accent-border);
   transition: box-shadow 0.28s ease, transform 0.28s ease;
 }
 
 .poster-card.alpha-match-highlight .poster-title-2line {
-  color: var(--accent-primary, #8ea0ff);
+  color: var(--accent);
   transition: color 0.24s ease;
 }
 

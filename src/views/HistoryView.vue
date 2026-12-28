@@ -3,6 +3,7 @@ import { imageURL } from '../utils/imageURL'
 import { computed, ref, watch } from 'vue'
 import { NButton, NIcon, NProgress, NTag, useMessage } from 'naive-ui'
 import { ChevronDownOutline, PlayOutline, TrashOutline } from '@vicons/ionicons5'
+import PageLoadingLogo from '../components/common/PageLoadingLogo.vue'
 import SourceChoicePopover, { type SourceChoice } from '../components/common/SourceChoicePopover.vue'
 import SourceTypeIcon from '../components/common/SourceTypeIcon.vue'
 import { App, type ContinueWatchingItem, type MediaItem, type MediaSource } from '../mygo'
@@ -17,6 +18,7 @@ const props = defineProps<{
   sources?: MediaSource[]
   catalog: MediaItem[]
   visible?: boolean
+  loading: boolean
 }>()
 
 const currentSource = computed(() =>
@@ -208,11 +210,11 @@ async function handleClearAll(sourceId: string, remoteIds: string[]) {
       </NButton>
     </div>
 
-    <div v-if="records.length === 0" class="empty-tip">
+    <div v-if="records.length === 0 && !loading" class="empty-tip">
       暂无观看记录，播放任意番剧或电影后会自动在此显示续播进度。
     </div>
 
-    <template v-else>
+    <template v-else-if="records.length > 0">
       <!-- 观影统计面板 -->
       <section class="stats-overview">
         <div class="stat-tile">
@@ -344,11 +346,13 @@ async function handleClearAll(sourceId: string, remoteIds: string[]) {
       </article>
       </div>
     </template>
+    <PageLoadingLogo :show="loading && records.length === 0" label="正在加载观看记录" />
   </div>
 </template>
 
 <style scoped>
 .history-page {
+  position: relative;
   height: 100%;
   overflow-y: auto;
   padding: 76px 42px 48px;

@@ -16,6 +16,7 @@ import {
 import { App, type FolderEntry, type MediaItem } from '../../mygo'
 import { usePagedRequest } from '../../composables/usePagedRequest'
 import ShelfPageControls from './ShelfPageControls.vue'
+import PageLoadingLogo from '../common/PageLoadingLogo.vue'
 import PosterCard from '../common/PosterCard.vue'
 
 interface CrumbNode {
@@ -42,6 +43,7 @@ const emit = defineEmits<{
 const stack = ref<CrumbNode[]>([{ id: '', name: props.shelfTitle || '根目录' }])
 const entries = ref<FolderEntry[]>([])
 const { loading, loadErr, load } = usePagedRequest()
+const showLoadingLogo = computed(() => loading.value && entries.value.length === 0)
 const folderStart = ref(0)
 const folderNext = ref(0)
 const folderView = useStorage<'grid' | 'list'>('anikino:shelf:folder-view', 'grid')
@@ -70,17 +72,19 @@ function openEntryMenu(event: MouseEvent, entry: FolderEntry) {
 const currentCrumb = computed(() => stack.value[stack.value.length - 1] || { id: '', name: '根目录' })
 const canGoUp = computed(() => stack.value.length > 1)
 
-// 进入文件夹或翻页时只请求当前层的 50 条。
-async function loadFolder(folderId: string, start = 0) {
+// 只请求当前目录的一页，刷新已有内容时继续显示当前页。
+async function loadFolder(folderId: string, start = 0, keepCurrentPage = false) {
   folderStart.value = start
-  folderNext.value = 0
-  entries.value = []
-  failedThumbnails.value = new Set()
+  if (!keepCurrentPage) {
+    folderNext.value = 0
+    entries.value = []
+  }
   await load(
     () => App.browseShelfFolder(props.sourceId, props.shelfId, folderId, start),
     (page) => {
       entries.value = page.entries ?? []
       folderNext.value = page.nextStart ?? 0
+      failedThumbnails.value = new Set()
     },
     '读取文件夹内容失败',
   )
@@ -114,7 +118,7 @@ function goUp() {
 }
 
 function refreshCurrent() {
-  void loadFolder(currentCrumb.value.id, folderStart.value)
+  void loadFolder(currentCrumb.value.id, folderStart.value, true)
 }
 
 const filteredEntries = computed(() => {
@@ -196,13 +200,12 @@ const itemList = computed(() =>
       </div>
     </div>
 
-    <div v-if="loading && entries.length === 0" class="fb-state">正在读取文件夹内容...</div>
-    <div v-else-if="loadErr" class="fb-state err">{{ loadErr }}</div>
-    <div v-else-if="folderList.length === 0 && itemList.length === 0" class="fb-state">
+    <div v-if="loadErr" class="fb-state err">{{ loadErr }}</div>
+    <div v-else-if="!showLoadingLogo && folderList.length === 0 && itemList.length === 0" class="fb-state">
       当前目录下暂无子文件夹或可播放作品
     </div>
 
-    <ul v-else-if="folderView === 'list'" class="fb-list">
+    <ul v-else-if="!showLoadingLogo && folderView === 'list'" class="fb-list">
       <li v-for="entry in listEntries" :key="`${entry.kind}:${entry.id}`">
         <button type="button" class="fb-list-row" @click="openEntry(entry)" @contextmenu="openEntryMenu($event, entry)">
           <span class="fb-list-thumb" :class="{ 'is-folder': entry.kind === 'folder' }">
@@ -228,7 +231,7 @@ const itemList = computed(() =>
       </li>
     </ul>
 
-    <template v-else>
+    <template v-else-if="!showLoadingLogo">
       <!-- 子文件夹网格 -->
       <div v-if="folderList.length > 0" class="fb-block">
         <div v-if="itemList.length > 0" class="fb-block-head">
@@ -288,6 +291,7 @@ const itemList = computed(() =>
       @previous="loadFolder(currentCrumb.id, Math.max(0, folderStart - 50))"
       @next="loadFolder(currentCrumb.id, folderNext)"
     />
+    <PageLoadingLogo :show="showLoadingLogo" label="正在读取文件夹内容" />
   </section>
 </template>
 

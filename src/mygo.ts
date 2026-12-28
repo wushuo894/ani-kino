@@ -775,6 +775,8 @@ export interface MediaSource {
   userId?: string;
   avatarTag?: string;
   avatarUrl?: string;
+  /** Plex 网页授权取得的原始头像地址 */
+  plexAvatarUrl?: string;
   skipTlsVerify: boolean;
   proxyUrl: string;
   localPaths: string[];
@@ -1082,6 +1084,7 @@ export interface PlexServerResource {
   owned: boolean;
   accessToken: string;
   urls: string[];
+  avatarUrl?: string;
 }
 
 /** PluginManifest 是 .akpkg 插件包根目录 plugin.json 的标准清单结构。 */

@@ -12,6 +12,8 @@ import {
   CreateOutline,
   EyeOffOutline,
   EyeOutline,
+  FolderOpenOutline,
+  GlobeOutline,
   LockClosedOutline,
   LockOpenOutline,
   RefreshOutline,
@@ -464,7 +466,7 @@ defineExpose({ openCreate })
                   class="card-avatar-img"
                   @error="failedAvatars[src.id] = true"
                 />
-                <SourceTypeIcon v-else :type="src.type" :size="44" :radius="13" />
+                <SourceTypeIcon v-else :type="src.type" :size="42" :radius="11" />
               </div>
 
               <div class="card-title-meta">
@@ -475,7 +477,7 @@ defineExpose({ openCreate })
                 <div class="card-sub-meta">
                   <span class="card-type-chip">{{ getTypeMeta(src.type).label }}</span>
                   <span class="card-sub-dot">·</span>
-                  <span>{{ src.itemCountUnknown ? '数量未知' : `${src.itemCount} 部作品` }}</span>
+                  <span class="card-count">{{ src.itemCountUnknown ? '数量未知' : `${src.itemCount} 部作品` }}</span>
                   <template v-if="isIndexedSourceType(src.type) && src.scrapeThreads">
                     <span class="card-sub-dot">·</span>
                     <span>{{ src.scrapeThreads }} 线程</span>
@@ -547,6 +549,7 @@ defineExpose({ openCreate })
                     'is-switching': switchingLineKey === `${src.id}:${line.id}`,
                   }"
                   :disabled="Boolean(switchingLineKey) || autoPickingSourceId === src.id"
+                  :aria-pressed="effectiveActiveLineId(src) === line.id"
                   :title="line.url"
                   @click="handleQuickSwitchLine(src, line)"
                 >
@@ -820,23 +823,23 @@ defineExpose({ openCreate })
 
 .source-cards {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(420px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 420px), 1fr));
   gap: 16px;
 }
 
+/* 卡片用统一底色区分页面背景，不给内部信息块叠加描边。 */
 .source-card {
   position: relative;
   overflow: hidden;
-  padding: 18px 20px 15px;
-  border-radius: 18px;
-  background:
-    radial-gradient(240px 120px at 0% 0%, color-mix(in srgb, var(--type-color, var(--accent)) 9%, transparent), transparent 72%),
-    var(--bg-surface);
+  min-width: 0;
+  padding: 16px;
+  border-radius: 16px;
+  background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
   backdrop-filter: blur(20px);
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
   transition: border-color 0.2s ease, transform 0.2s ease, box-shadow 0.2s ease, opacity 0.16s ease;
 }
 
@@ -944,11 +947,7 @@ defineExpose({ openCreate })
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  margin-top: 2px;
-  padding: 6px 8px;
-  border-radius: 11px;
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-nav-hover);
+  padding: 0 2px;
 }
 
 .card-lines-list {
@@ -965,7 +964,7 @@ defineExpose({ openCreate })
   max-width: 140px;
   padding: 0 9px;
   border-radius: 8px;
-  border: 1px solid transparent;
+  border: 0;
   background: transparent;
   color: var(--ink-secondary);
   font-size: 11.5px;
@@ -998,7 +997,6 @@ defineExpose({ openCreate })
 }
 
 .card-line-pill.active {
-  border-color: var(--accent-border);
   background: var(--accent-soft);
   color: var(--accent);
   font-weight: 600;
@@ -1017,8 +1015,8 @@ defineExpose({ openCreate })
   height: 24px;
   padding: 0 9px;
   border-radius: 999px;
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-surface);
+  border: 0;
+  background: var(--bg-nav-hover);
   color: var(--ink-secondary);
   font-size: 11px;
   font-weight: 600;
@@ -1031,7 +1029,6 @@ defineExpose({ openCreate })
 }
 
 .card-line-auto-btn:hover:not(:disabled) {
-  border-color: var(--accent-border);
   background: var(--accent-soft);
   color: var(--accent);
 }
@@ -1057,7 +1054,7 @@ defineExpose({ openCreate })
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 12px;
+  gap: 8px;
 }
 
 .card-identity {
@@ -1065,38 +1062,22 @@ defineExpose({ openCreate })
   min-width: 0;
   display: flex;
   align-items: center;
-  gap: 13px;
+  gap: 10px;
   cursor: pointer;
 }
 
 .card-avatar-wrap {
-  position: relative;
-  width: 44px;
-  height: 44px;
+  width: 42px;
+  height: 42px;
   flex-shrink: 0;
 }
 
-.card-avatar-img,
-.card-avatar-badge {
-  width: 44px;
-  height: 44px;
-  border-radius: 13px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+.card-avatar-img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 11px;
   object-fit: cover;
-}
-
-.card-avatar-badge {
-  font-size: 15px;
-  font-weight: 800;
-  color: var(--type-color);
-  background: linear-gradient(
-    145deg,
-    color-mix(in srgb, var(--type-color) 24%, transparent),
-    color-mix(in srgb, var(--type-color) 10%, transparent)
-  );
-  border: 1px solid color-mix(in srgb, var(--type-color) 30%, transparent);
 }
 
 .card-title-meta {
@@ -1133,8 +1114,11 @@ defineExpose({ openCreate })
   line-height: 1.45;
   color: var(--type-color);
   background: color-mix(in srgb, var(--type-color) 13%, transparent);
-  border: 1px solid color-mix(in srgb, var(--type-color) 22%, transparent);
   flex-shrink: 0;
+}
+
+.card-count {
+  font-variant-numeric: tabular-nums;
 }
 
 .card-sub-dot {
@@ -1183,24 +1167,22 @@ defineExpose({ openCreate })
 .card-paths {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
 }
 
 .path-row {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 8px 12px;
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--bg-nav-hover) 82%, transparent);
-  border: 1px solid color-mix(in srgb, var(--border-subtle) 75%, transparent);
+  padding: 6px 9px;
+  border-radius: 8px;
+  background: var(--bg-nav-hover);
   font-size: 12px;
   color: var(--ink-secondary);
 }
 
 .path-icon {
-  color: var(--type-color, var(--ink-muted));
-  opacity: 0.78;
+  color: var(--ink-muted);
   flex-shrink: 0;
 }
 
@@ -1219,7 +1201,7 @@ defineExpose({ openCreate })
   padding: 1px 6px;
   border-radius: 999px;
   background: var(--accent-soft);
-  color: var(--accent-color);
+  color: var(--accent);
   font-size: 10.5px;
   font-weight: 600;
   line-height: 1.5;
@@ -1233,12 +1215,15 @@ defineExpose({ openCreate })
   color: var(--accent);
 }
 
+/* 同排卡片的连接状态和操作按钮对齐，线路与目录条数可以不同。 */
 .card-foot {
-  padding-top: 12px;
-  border-top: 1px solid color-mix(in srgb, var(--border-subtle) 80%, transparent);
+  margin-top: auto;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-subtle);
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 10px;
 }
 
@@ -1248,6 +1233,7 @@ defineExpose({ openCreate })
   gap: 7px;
   font-size: 12px;
   color: var(--ink-muted);
+  white-space: nowrap;
 }
 
 .status-indicator {
@@ -1259,13 +1245,15 @@ defineExpose({ openCreate })
 
 .card-status-text.online .status-indicator {
   background: #22c55e;
-  box-shadow: 0 0 6px rgba(34, 197, 94, 0.6);
 }
 
 .card-foot-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-left: auto;
 }
 
 .card-clean-btn {

@@ -57,6 +57,7 @@ import PlayerStatsOverlay from '../components/player/PlayerStatsOverlay.vue'
 import PlayerRecoveryPanel from '../components/player/PlayerRecoveryPanel.vue'
 import WinControlsCapsule from '../components/layout/WinControlsCapsule.vue'
 import AppPopover from '../components/common/AppPopover.vue'
+import LoadingLogo from '../components/common/LoadingLogo.vue'
 import ShareLinkModal from '../components/common/ShareLinkModal.vue'
 import { formatClock } from '../utils/format'
 import { PLAYBACK_STATE_INTERVAL_MS } from '../utils/playbackTiming'
@@ -65,6 +66,7 @@ const props = defineProps<{
   immersiveWindow: boolean
   windowsImmersive?: boolean
   launching?: boolean
+  offlineOnly?: boolean
   failure?: PlaybackFailureNotice | null
   sourceId: string
   itemId: string
@@ -168,7 +170,7 @@ let stopLineSwitchListener: (() => void) | undefined
 const availableSourceLines = computed<SourceLine[]>(() => currentSourceObj.value?.lines || [])
 const activeSourceLineId = computed(() => currentSourceObj.value?.activeLineId || '')
 // 恢复面板只列出可切换的线路，本地播放中断时不显示网络线路。
-const recoveryBackupLines = computed(() => state.value.offlineLocal || availableSourceLines.value.length <= 1
+const recoveryBackupLines = computed(() => props.offlineOnly || state.value.offlineLocal || availableSourceLines.value.length <= 1
   ? []
   : availableSourceLines.value.filter(line => line.id !== activeSourceLineId.value))
 const activeSourceLineName = computed(() => {
@@ -804,6 +806,7 @@ async function pollState(force = false) {
     const next = await Backend.getPlaybackState()
     // 命令发出前的旧快照不能覆盖随后确认的暂停状态或进度。
     if (revision !== pollRevision) return
+    if (props.launching && next.episodeId && props.episodeId && next.episodeId !== props.episodeId) return
     if (!next.active) {
       // 后端尚在建立播放会话/拉流起播期间，保持加载幕布不误退播放页
       if (props.launching || props.failure) {
@@ -1610,9 +1613,17 @@ function handleKeyup(e: KeyboardEvent) {
 watch(
   () => props.launching,
   (val, oldVal) => {
+    // 重试或切集时先丢掉上一条流的缓冲状态，避免旧网速出现在新连接上。
+    if (val) {
+      state.value.playbackReady = false
+      state.value.buffering = false
+      state.value.cacheDurationSec = 0
+      state.value.cacheSpeedBytes = 0
+      state.value.offlineLocal = false
+    }
     if (oldVal && !val) {
       inactivePollStreak = 0
-      void pollState()
+      void pollState(true)
     }
   },
 )
@@ -1696,6 +1707,15 @@ function formatNetSpeed(bytesPerSec: number): string {
 const playbackSpeedText = computed(() => formatNetSpeed(state.value.cacheSpeedBytes || 0))
 // 视频和弹幕共用起播状态，切集期间立即隐藏旧弹幕，新弹幕数据仍可提前取得。
 const isVideoReady = computed(() => !props.launching && state.value.playbackReady)
+const waitingForLocalVideo = computed(() =>
+  props.offlineOnly || state.value.offlineLocal || currentSourceObj.value?.type === 'local',
+)
+// 依据播放器已经报告的缓存和流量区分连接阶段与首帧缓冲。
+const playbackWaitingText = computed(() => {
+  if (waitingForLocalVideo.value) return '正在读取本地视频'
+  if (state.value.buffering || state.value.cacheDurationSec > 0 || state.value.cacheSpeedBytes > 0) return '正在缓冲视频'
+  return '正在连接播放源'
+})
 // 预计播完时间（按剩余时长与当前倍速动态计算）
 const estimatedEndTimeText = computed(() => {
   const dur = state.value.durationSec
@@ -1798,18 +1818,16 @@ onBeforeUnmount(() => {
 
     <!-- 视频首帧未就绪前的深色防透底幕布（载入阶段始终显示实时加载速度），出画后瞬间切全透明 -->
     <div v-else-if="!isVideoReady" class="player-boot-mask">
-      <div class="boot-spinner" />
-      <span>正在加载视频流与渲染管线...</span>
-      <span class="boot-speed-pill">
-        {{ state.cacheSpeedBytes > 0 ? playbackSpeedText : '正在建立连接...' }}
-      </span>
+      <LoadingLogo />
+      <span role="status">{{ playbackWaitingText }}</span>
+      <span v-if="!waitingForLocalVideo" class="boot-speed-pill">{{ playbackSpeedText }}</span>
     </div>
 
     <!-- 播放中途缓冲提示（缓冲/载入阶段始终显示实时加载速度） -->
     <Transition name="toast-fade">
-      <div v-if="isVideoReady && state.buffering" class="player-buffer-pill">
-        <span class="buffer-spinner" />
-        <span>正在缓冲</span>
+      <div v-if="!failure && isVideoReady && state.buffering" class="player-buffer-pill">
+        <LoadingLogo />
+        <span role="status">正在缓冲</span>
         <span class="buffer-speed-val">{{ playbackSpeedText }}</span>
       </div>
     </Transition>
@@ -2690,6 +2708,7 @@ onBeforeUnmount(() => {
 }
 
 .player-boot-mask {
+  --loading-logo-ink: #eef2f9;
   position: absolute;
   inset: 0;
   z-index: 2;
@@ -2704,15 +2723,6 @@ onBeforeUnmount(() => {
   pointer-events: none;
 }
 
-.boot-spinner {
-  width: 28px;
-  height: 28px;
-  border-radius: 999px;
-  border: 2.5px solid rgba(255, 255, 255, 0.16);
-  border-top-color: #818cf8;
-  animation: boot-spin 0.8s linear infinite;
-}
-
 .boot-speed-pill {
   padding: 4px 12px;
   border-radius: 999px;
@@ -2725,6 +2735,9 @@ onBeforeUnmount(() => {
 }
 
 .player-buffer-pill {
+  /* 缓冲时保留紧凑布局和实时速度，描边在深色浮层上使用浅色。 */
+  --loading-logo-size: 34px;
+  --loading-logo-ink: #eef2f9;
   position: fixed;
   top: 50%;
   left: 50%;
@@ -2743,14 +2756,8 @@ onBeforeUnmount(() => {
   pointer-events: none;
 }
 
-.buffer-spinner {
-  width: 14px;
-  height: 14px;
-  border-radius: 50%;
-  border: 2px solid rgba(255, 255, 255, 0.22);
-  border-top-color: #818cf8;
-  animation: boot-spin 0.75s linear infinite;
-  flex-shrink: 0;
+.player-buffer-pill.toast-fade-leave-active {
+  --loading-logo-play-state: paused;
 }
 
 .buffer-speed-val {
@@ -2792,12 +2799,6 @@ onBeforeUnmount(() => {
 
 .player-speed-hud .speed-dot.active {
   background: #34d399;
-}
-
-@keyframes boot-spin {
-  to {
-    transform: rotate(360deg);
-  }
 }
 
 .video-hit-area {

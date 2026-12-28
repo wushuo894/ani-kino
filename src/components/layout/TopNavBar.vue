@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { isComposingKey } from '../../utils/keyboard'
-import { computed, nextTick, ref } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { onClickOutside, useEventListener } from '@vueuse/core'
 import { NIcon, NTooltip } from 'naive-ui'
 import {
@@ -81,6 +81,12 @@ const searchInputRef = ref<HTMLInputElement | null>(null)
 const searchButtonRef = ref<HTMLButtonElement | null>(null)
 const searchComposing = ref(false)
 const scopeMenuOpen = ref(false)
+// 详情页收起搜索输入框，返回列表时仍显示原查询。
+watch(() => props.inDetail, inDetail => {
+  if (!inDetail) return
+  searchOpen.value = false
+  scopeMenuOpen.value = false
+})
 const selectedSearchScope = computed(() => (props.searchAll || !props.localSearchScope ? 'all' : 'local'))
 const searchScopeLabel = computed(() => (selectedSearchScope.value === 'all' ? '全库' : props.localSearchScope))
 const searchScopeOptions = computed(() => [
@@ -305,7 +311,7 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
         @clear-finished="emit('clear-finished-scans')"
       />
 
-      <div v-if="searchOpen || searchKeyword" ref="searchBoxRef" class="glass-capsule inline-search">
+      <div v-if="searchOpen || (!inDetail && searchKeyword)" ref="searchBoxRef" class="glass-capsule inline-search">
         <NIcon :size="14" class="inline-search-icon"><SearchOutline /></NIcon>
         <input
           ref="searchInputRef"

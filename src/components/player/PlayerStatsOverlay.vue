@@ -89,6 +89,11 @@ const decodeModeInfo = computed(() => {
   return { label: `硬解 · ${map[raw] || props.hwdecCurrent}`, isHW: true }
 })
 
+// mpv 的编码配置缺失时可能返回 hevc ((null))，只省略末尾的占位值。
+const videoCodecLabel = computed(() =>
+  (props.videoCodec ?? '').trim().replace(/(?:\s*\(\s*(?:\(\s*null\s*\)|null)\s*\)|^null)$/i, '') || '-',
+)
+
 const bitrateSummary = computed(() => {
   const total = (props.videoBitrate || 0) + (props.audioBitrate || 0)
   return formatBitrate(total > 0 ? total : props.videoBitrate)
@@ -145,7 +150,7 @@ const avSyncText = computed(() => {
     </div>
     <div class="stats-row">
       <span>视频编码</span>
-      <span class="val-ellipsis" :title="videoCodec">{{ videoCodec || '-' }}</span>
+      <span class="val-ellipsis" :title="videoCodecLabel">{{ videoCodecLabel }}</span>
     </div>
     <div class="stats-row">
       <span>画质模式</span>

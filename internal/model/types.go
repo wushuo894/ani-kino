@@ -126,6 +126,7 @@ type MediaSource struct {
 	UserID               string            `json:"userId,omitempty"`
 	AvatarTag            string            `json:"avatarTag,omitempty"`
 	AvatarURL            string            `json:"avatarUrl,omitempty"`
+	PlexAvatarURL        string            `json:"plexAvatarUrl,omitempty"` // Plex 网页授权取得的原始头像地址
 	SkipTLSVerify        bool              `json:"skipTlsVerify"`
 	ProxyURL             string            `json:"proxyUrl"`
 	LocalPaths           []string          `json:"localPaths"`
@@ -405,6 +406,7 @@ type PlexServerResource struct {
 	Owned       bool     `json:"owned"`
 	AccessToken string   `json:"accessToken"`
 	URLs        []string `json:"urls"`
+	AvatarURL   string   `json:"avatarUrl,omitempty"`
 }
 
 // PlexPINResult 只返回媒体服务器专用凭据，账号 Token 留在后端。
