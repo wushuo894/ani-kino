@@ -789,7 +789,7 @@ func (m *Manager) RefreshCatalogStatus(catalog model.PluginStoreCatalog) model.P
 }
 
 // InstallFromStore 从插件源查找指定插件并从 GitHub Release 下载 .akpkg 安装或升级。
-func (m *Manager) InstallFromStore(ctx context.Context, sourceURL, pluginID, downloadProxy string) (model.InstalledPlugin, error) {
+func (m *Manager) InstallFromStore(ctx context.Context, sourceURL, pluginID string) (model.InstalledPlugin, error) {
 	catalog, err := m.FetchStoreCatalog(ctx, sourceURL)
 	if err != nil {
 		return model.InstalledPlugin{}, err
@@ -820,17 +820,13 @@ func (m *Manager) InstallFromStore(ctx context.Context, sourceURL, pluginID, dow
 		fmt.Sprintf("https://github.com/%s/%s/releases/latest/download/%s?v=%s&t=%d", owner, repo, filename, verTag, time.Now().Unix()),
 	}
 
+	// 保留 GitHub 下载地址，由共享 HTTP 客户端应用全局网络代理。
 	client := netproxy.SharedHTTPClient("", false, 90*time.Second)
 	var (
 		resp    *http.Response
-		dlURL   string
 		lastErr error
 	)
-	for _, rawURL := range candidates {
-		dlURL = rawURL
-		if pfx := strings.TrimSpace(downloadProxy); pfx != "" && (strings.HasPrefix(pfx, "http://") || strings.HasPrefix(pfx, "https://")) {
-			dlURL = strings.TrimRight(pfx, "/") + "/" + rawURL
-		}
+	for _, dlURL := range candidates {
 		req, rErr := http.NewRequestWithContext(ctx, http.MethodGet, dlURL, nil)
 		if rErr != nil {
 			lastErr = rErr
@@ -861,7 +857,7 @@ func (m *Manager) InstallFromStore(ctx context.Context, sourceURL, pluginID, dow
 		if lastErr != nil {
 			return model.InstalledPlugin{}, lastErr
 		}
-		return model.InstalledPlugin{}, fmt.Errorf("下载插件包失败：%s", dlURL)
+		return model.InstalledPlugin{}, errors.New("下载插件包失败")
 	}
 	defer resp.Body.Close()
 
@@ -885,24 +881,16 @@ func (m *Manager) InstallFromStore(ctx context.Context, sourceURL, pluginID, dow
 }
 
 // InstallFromURL 从指定 http/https 链接下载 .akpkg（或 .zip）插件包并安全安装或升级。
-func (m *Manager) InstallFromURL(ctx context.Context, rawURL, downloadProxy string) (model.InstalledPlugin, error) {
+func (m *Manager) InstallFromURL(ctx context.Context, rawURL string) (model.InstalledPlugin, error) {
 	trimmed := strings.TrimSpace(rawURL)
 	u, err := url.Parse(trimmed)
 	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
 		return model.InstalledPlugin{}, errors.New("插件链接仅支持有效的 http/https 地址")
 	}
 
-	dlURL := trimmed
-	// 仅对 GitHub 相关链接叠加下载代理，避免错误拼接其他直链域名
-	host := strings.ToLower(u.Hostname())
-	if pfx := strings.TrimSpace(downloadProxy); pfx != "" &&
-		(strings.HasPrefix(pfx, "http://") || strings.HasPrefix(pfx, "https://")) &&
-		(host == "github.com" || host == "raw.githubusercontent.com" || strings.HasSuffix(host, ".githubusercontent.com")) {
-		dlURL = strings.TrimRight(pfx, "/") + "/" + trimmed
-	}
-
+	// 直链保留原始地址，和商店下载共用网络代理规则。
 	client := netproxy.SharedHTTPClient("", false, 90*time.Second)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, dlURL, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, trimmed, nil)
 	if err != nil {
 		return model.InstalledPlugin{}, fmt.Errorf("构造插件下载请求失败：%w", err)
 	}

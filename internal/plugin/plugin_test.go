@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/wushuo894/ani-kino/internal/model"
+	"github.com/wushuo894/ani-kino/internal/netproxy"
 	"github.com/wushuo894/ani-kino/internal/scraper"
 	"github.com/wushuo894/ani-kino/internal/source"
 )
@@ -41,6 +42,54 @@ func buildTestPackage(t *testing.T, files map[string]string) string {
 	}
 	_ = f.Close()
 	return pkgPath
+}
+
+// 插件商店和 GitHub 直链通过标准代理连接原始主机。
+func TestPluginDownloadsUseHTTPProxy(t *testing.T) {
+	requests := make(chan string, 8)
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests <- r.Method + " " + r.RequestURI
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer proxy.Close()
+	netproxy.Configure(model.AppSettings{ProxyEnabled: true, ProxyURL: proxy.URL})
+	defer netproxy.Configure(model.AppSettings{})
+
+	catalog := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"plugins":[{"id":"demo","owner":"example","repo":"plugins","version":"1.0.0","filename":"demo.akpkg"}]}`))
+	}))
+	defer catalog.Close()
+
+	mgr := NewManager(t.TempDir(), "1.0.5", nil, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := mgr.InstallFromStore(ctx, catalog.URL, "demo"); err == nil {
+		t.Fatal("expected the mock proxy to reject the download")
+	}
+	// 商店依次请求版本链接和 latest 回退链接，HTTPS 应由代理建立隧道。
+	for range 2 {
+		select {
+		case got := <-requests:
+			if got != "CONNECT github.com:443" {
+				t.Fatalf("unexpected store download request: %s", got)
+			}
+		default:
+			t.Fatal("missing store download request")
+		}
+	}
+
+	const packageURL = "http://github.com/example/plugins/releases/download/v1.0.0/demo.akpkg"
+	if _, err := mgr.InstallFromURL(ctx, packageURL); err == nil {
+		t.Fatal("expected the mock proxy to reject the download")
+	}
+	select {
+	case got := <-requests:
+		if got != "GET "+packageURL {
+			t.Fatalf("unexpected direct download request: %s", got)
+		}
+	default:
+		t.Fatal("missing direct download request")
+	}
 }
 
 func TestSemverCompareAndCompatible(t *testing.T) {

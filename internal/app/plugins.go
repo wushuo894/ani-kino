@@ -8,7 +8,6 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/wushuo894/ani-kino/internal/model"
-	"github.com/wushuo894/ani-kino/internal/netproxy"
 	"github.com/wushuo894/ani-kino/internal/plugin"
 )
 
@@ -59,13 +58,9 @@ func (a *App) InstallPluginFromStore(pluginID string) (model.InstalledPlugin, er
 	if a.plugins == nil {
 		return model.InstalledPlugin{}, errors.New("插件管理器未初始化")
 	}
-	downloadProxy := ""
-	if cfg, err := a.store.GetSettings(); err == nil {
-		downloadProxy = netproxy.EffectiveDownloadProxy(cfg)
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	info, err := a.plugins.InstallFromStore(ctx, plugin.DefaultStoreURL, pluginID, downloadProxy)
+	info, err := a.plugins.InstallFromStore(ctx, plugin.DefaultStoreURL, pluginID)
 	if err == nil {
 		a.invalidatePlayDetailCache("", "")
 		a.invalidateSourceAdminCache("")
@@ -78,13 +73,9 @@ func (a *App) InstallPluginFromURL(rawURL string) (model.InstalledPlugin, error)
 	if a.plugins == nil {
 		return model.InstalledPlugin{}, errors.New("插件管理器未初始化")
 	}
-	downloadProxy := ""
-	if cfg, err := a.store.GetSettings(); err == nil {
-		downloadProxy = netproxy.EffectiveDownloadProxy(cfg)
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	info, err := a.plugins.InstallFromURL(ctx, rawURL, downloadProxy)
+	info, err := a.plugins.InstallFromURL(ctx, rawURL)
 	if err == nil {
 		a.invalidatePlayDetailCache("", "")
 		a.invalidateSourceAdminCache("")
