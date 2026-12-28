@@ -211,8 +211,9 @@ html.webview-rounded #app {
   background: transparent !important;
 }
 
-/* 在 WebView 根部裁剪固定定位的剧照、播放器与挂到 body 的浮层。 */
-html.webview-rounded body {
+/* 裁剪固定剧照和浮层。Windows 10 播放时由原生窗口裁剪，
+   避免透明 WebView 在控制栏淡出后仍经过整页裁剪合成。 */
+html.webview-rounded:not([data-platform="win32"].player-transparent) body {
   clip-path: inset(0 round var(--window-corner-radius));
 }
 
