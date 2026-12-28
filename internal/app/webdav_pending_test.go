@@ -29,6 +29,7 @@ func openSyncTestApp(t *testing.T, path string) *App {
 		a.webdavAutoMu.Lock()
 		a.webdavAutoClosing = true
 		a.stopAutoTimerLocked()
+		a.stopCloudPullTimerLocked()
 		a.webdavAutoMu.Unlock()
 		db.Close()
 	})
@@ -44,7 +45,7 @@ func TestSyncTargetChange(t *testing.T) {
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write(raw) }))
 	defer srv.Close()
-	cfg := model.WebDAVSyncConfig{URL: srv.URL, AutoSyncEnabled: true, RemoteDir: "/old", LastSnapshotAt: 1, LastRemoteUpdatedAt: env.UpdatedAt + 1000}
+	cfg := model.WebDAVSyncConfig{URL: srv.URL, AutoSyncEnabled: true, AllowBackgroundSync: true, RemoteDir: "/old", LastSnapshotAt: 1, LastRemoteUpdatedAt: env.UpdatedAt + 1000}
 	if err := a.store.SaveWebDAVSyncConfig(cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -92,7 +93,7 @@ func TestCorruptRemoteBlocksPush(t *testing.T) {
 				}
 			}))
 			defer srv.Close()
-			cfg := model.WebDAVSyncConfig{URL: srv.URL, AutoSyncEnabled: true, LastRemoteUpdatedAt: 2}
+			cfg := model.WebDAVSyncConfig{URL: srv.URL, AutoSyncEnabled: true, AllowBackgroundSync: true, LastRemoteUpdatedAt: 2}
 			if err := a.store.SaveWebDAVSyncConfig(cfg); err != nil {
 				t.Fatal(err)
 			}
@@ -142,7 +143,7 @@ func TestPendingChangeDuringUpload(t *testing.T) {
 		w.WriteHeader(201)
 	}))
 	defer srv.Close()
-	cfg := model.WebDAVSyncConfig{URL: srv.URL, AutoSyncEnabled: true, LastSnapshotAt: time.Now().UnixMilli()}
+	cfg := model.WebDAVSyncConfig{URL: srv.URL, AutoSyncEnabled: true, AllowBackgroundSync: true, LastSnapshotAt: time.Now().UnixMilli()}
 	if err := a.SaveWebDAVSyncConfig(cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -163,5 +164,52 @@ func TestPendingChangeDuringUpload(t *testing.T) {
 	version, err := b.store.PendingSyncVersion(syncTargetKey(cfg))
 	if err != nil || version != "" || writes.Load() != 2 {
 		t.Fatalf("重启补传异常 %v", err)
+	}
+}
+
+// TestCloudPullFrequency 验证后台开关、拉取节流和条件请求共用同一入口。
+func TestCloudPullFrequency(t *testing.T) {
+	a := openSyncTestApp(t, filepath.Join(t.TempDir(), "sync.db"))
+	raw, _, err := webdavsync.EncodeEnvelope(webdavsync.SyncPayload{}, "test", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var requests, conditional atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.Header().Set("ETag", `"sync-v1"`)
+		if r.Header.Get("If-None-Match") == `"sync-v1"` {
+			conditional.Add(1)
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		_, _ = w.Write(raw)
+	}))
+	defer srv.Close()
+	cfg := model.DefaultWebDAVSyncConfig()
+	cfg.URL, cfg.AutoSyncEnabled, cfg.AllowBackgroundSync = srv.URL, true, false
+	if err := a.store.SaveWebDAVSyncConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	a.runAutoWebDAVStartupPull()
+	if requests.Load() != 0 {
+		t.Fatal("关闭后台同步后发起了拉取")
+	}
+
+	cfg.AllowBackgroundSync = true
+	if err := a.store.SaveWebDAVSyncConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	a.runAutoWebDAVStartupPull()
+	a.webdavLastPullAt = time.Now().Add(-time.Minute)
+	a.runAutoWebDAVStartupPull()
+	if requests.Load() != 1 {
+		t.Fatal("拉取没有遵守默认五分钟间隔")
+	}
+	a.webdavLastPullAt = time.Now().Add(-5 * time.Minute)
+	a.runAutoWebDAVStartupPull()
+	if requests.Load() != 2 || conditional.Load() != 1 {
+		t.Fatal("到期后未使用条件请求")
 	}
 }

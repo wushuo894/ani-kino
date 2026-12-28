@@ -25,6 +25,7 @@ type Backend interface {
 	EnsureDir(ctx context.Context, subDir string) error
 	Put(ctx context.Context, relPath string, data []byte, contentType string) error
 	Get(ctx context.Context, relPath string) ([]byte, error)
+	GetIfChanged(ctx context.Context, relPath, revision string) ([]byte, string, error)
 	Delete(ctx context.Context, relPath string) error
 	ListDir(ctx context.Context, subDir string) ([]RemoteEntry, error)
 	TestReadWrite(ctx context.Context) error
@@ -203,6 +204,23 @@ func (c *ICloudClient) Put(_ context.Context, relPath string, data []byte, _ str
 		return fmt.Errorf("替换 iCloud 同步文件失败：%w", err)
 	}
 	return nil
+}
+
+// GetIfChanged 用本地文件属性跳过已读取的同步包；占位文件仍走原有下载流程。
+func (c *ICloudClient) GetIfChanged(ctx context.Context, relPath, previous string) ([]byte, string, error) {
+	target, err := c.resolvePath(relPath)
+	if err != nil {
+		return nil, "", err
+	}
+	var revision string
+	if info, err := os.Stat(target); err == nil && info.Mode().IsRegular() {
+		revision = fmt.Sprintf("%d:%d", info.ModTime().UnixNano(), info.Size())
+		if revision == previous {
+			return nil, revision, ErrNotModified
+		}
+	}
+	data, err := c.Get(ctx, relPath)
+	return data, revision, err
 }
 
 // Get 读取 iCloud Drive 同步文件；若遇到 macOS 优化存储产生的 .icloud 占位符，自动触发下载并等待就绪。

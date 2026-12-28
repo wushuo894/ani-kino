@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { NButton, NIcon, NInput, NSwitch, useMessage } from 'naive-ui'
+import { NButton, NIcon, NInput, NSelect, NSwitch, useMessage } from 'naive-ui'
 import { confirmAction } from '../../composables/useConfirmDialog'
 import {
   CheckmarkCircleOutline,
@@ -51,6 +51,8 @@ const form = ref<WebDAVSyncConfig>({
   skipTlsVerify: false,
   encryptionPassword: '',
   autoSyncEnabled: false,
+  pullIntervalMinutes: 5,
+  allowBackgroundSync: true,
   maxSnapshots: 5,
   lastSyncAt: 0,
   lastSyncAction: '',
@@ -59,6 +61,14 @@ const form = ref<WebDAVSyncConfig>({
   lastRemoteUpdatedAt: 0,
   lastSnapshotAt: 0,
 })
+
+const pullIntervals = [
+  { label: '仅在打开或返回应用时', value: 0 },
+  { label: '每 1 分钟', value: 1 },
+  { label: '每 5 分钟', value: 5 },
+  { label: '每 15 分钟', value: 15 },
+  { label: '每 30 分钟', value: 30 },
+]
 
 const icloudStatus = ref<ICloudDriveStatus | null>(null)
 const remoteInfo = ref<WebDAVRemoteInfo | null>(null)
@@ -153,6 +163,8 @@ watch(
     form.value.skipTlsVerify,
     form.value.encryptionPassword,
     form.value.autoSyncEnabled,
+    form.value.pullIntervalMinutes,
+    form.value.allowBackgroundSync,
   ],
   () => {
     if (!loading.value) {
@@ -163,9 +175,8 @@ watch(
 
 async function handleClose() {
   if (busy.value) return
-  if (dirty.value) {
-    await persistConfigSilent()
-  }
+  // 保存失败时留在弹窗，保留用户修改。
+  if (dirty.value && !await persistConfigSilent()) return
   emit('update:show', false)
 }
 
@@ -494,7 +505,7 @@ async function handleRestoreSnapshot(item: WebDAVSnapshotItem) {
             <div class="wd-switch-row">
               <div>
                 <div class="wd-switch-title">启用自动同步</div>
-                <div class="wd-switch-sub">启动时静默拉取合并；变更播放源、设置、收藏或退出播放后 60 秒防抖上传（远端有新版时先合并再传）</div>
+                <div class="wd-switch-sub">启动时检查云端更新。本机有待同步的改动时，在最后一次改动 60 秒后上传。</div>
               </div>
               <NSwitch
                 v-model:value="form.autoSyncEnabled"
@@ -502,6 +513,36 @@ async function handleRestoreSnapshot(item: WebDAVSnapshotItem) {
                 :disabled="loading || !isConfigured"
               />
             </div>
+
+            <template v-if="form.autoSyncEnabled">
+              <div class="wd-switch-row">
+                <div>
+                  <div class="wd-switch-title">自动拉取频率</div>
+                  <div class="wd-switch-sub">播放、扫描或刮削结束后补做已到期的检查。</div>
+                </div>
+                <NSelect
+                  v-model:value="form.pullIntervalMinutes"
+                  :options="pullIntervals"
+                  :disabled="loading || !isConfigured"
+                  aria-label="自动拉取频率"
+                  size="small"
+                  style="width: 185px; flex-shrink: 0"
+                />
+              </div>
+
+              <div class="wd-switch-row">
+                <div>
+                  <div class="wd-switch-title">允许后台同步</div>
+                  <div class="wd-switch-sub">窗口最小化或切到其他应用后，仍按设定频率检查云端更新，并上传待同步的改动。</div>
+                </div>
+                <NSwitch
+                  v-model:value="form.allowBackgroundSync"
+                  aria-label="允许后台同步"
+                  size="small"
+                  :disabled="loading || !isConfigured"
+                />
+              </div>
+            </template>
 
             <div v-if="!isICloud" class="wd-switch-row">
               <div>

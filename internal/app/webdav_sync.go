@@ -61,7 +61,9 @@ func (a *App) SaveWebDAVSyncConfig(cfg model.WebDAVSyncConfig) error {
 		return err
 	}
 	// 只信任数据库中的同步进度，切换目标时也要丢弃前端携带的旧时间戳。
-	if syncTargetKey(prev) != syncTargetKey(cfg) {
+	targetChanged := syncTargetKey(prev) != syncTargetKey(cfg)
+	if targetChanged {
+		a.webdavPushDue = time.Time{}
 		prev = model.WebDAVSyncConfig{}
 	}
 	cfg.LastSyncAt, cfg.LastSyncAction, cfg.LastSyncSummary = prev.LastSyncAt, prev.LastSyncAction, prev.LastSyncSummary
@@ -69,6 +71,14 @@ func (a *App) SaveWebDAVSyncConfig(cfg model.WebDAVSyncConfig) error {
 	if err := a.store.SaveWebDAVSyncConfig(cfg); err != nil {
 		return err
 	}
+	if targetChanged || prev.EncryptionPassword != cfg.EncryptionPassword ||
+		prev.Password != cfg.Password || prev.AutoSyncEnabled != cfg.AutoSyncEnabled {
+		a.webdavLastPullAt = time.Time{}
+		a.webdavPullRevision = ""
+		a.webdavPullRetry = false
+	}
+	a.stopCloudPullTimerLocked()
+	a.scheduleCloudPullLocked()
 	a.stopAutoTimerLocked()
 	a.resumePendingLocked("config")
 	return nil
@@ -519,16 +529,72 @@ const (
 func (a *App) startAutoWebDAVSync() {
 	go func() {
 		time.Sleep(autoWebDAVStartupDelay)
-		a.runAutoWebDAVStartupPull()
+		a.checkCloudUpdates()
 		a.webdavAutoMu.Lock()
 		a.resumePendingLocked("startup")
 		a.webdavAutoMu.Unlock()
 	}()
 }
 
-// PullCloudUpdatesIfIdle 在用户回到窗口或继续观看时请求检查其他设备的进度。
+// PullCloudUpdatesIfIdle 检查到期的云端更新，并在回到窗口时恢复待上传任务。
 func (a *App) PullCloudUpdatesIfIdle() {
-	go a.runAutoWebDAVStartupPull()
+	go func() {
+		a.checkCloudUpdates()
+		a.webdavAutoMu.Lock()
+		defer a.webdavAutoMu.Unlock()
+		a.resumePendingLocked("foreground")
+	}()
+}
+
+// cloudWindowInForeground 通过原生窗口判断状态，后台计时不依赖 WebView。
+func (a *App) cloudWindowInForeground() bool {
+	a.winMu.RLock()
+	w := a.mainWin
+	a.winMu.RUnlock()
+	return w != nil && !w.IsDestroyed() && w.IsVisible() && !w.IsMinimized() && w.IsFocused()
+}
+
+// checkCloudUpdates 让启动、窗口事件和后台定时器共用同一个拉取入口。
+func (a *App) checkCloudUpdates() {
+	a.runAutoWebDAVStartupPull()
+	a.webdavAutoMu.Lock()
+	defer a.webdavAutoMu.Unlock()
+	a.stopCloudPullTimerLocked()
+	a.scheduleCloudPullLocked()
+}
+
+// stopCloudPullTimerLocked 停止旧计时器，调用时持有 webdavAutoMu。
+func (a *App) stopCloudPullTimerLocked() {
+	if a.webdavPullTimer != nil {
+		a.webdavPullTimer.Stop()
+		a.webdavPullTimer = nil
+	}
+}
+
+// scheduleCloudPullLocked 按上次检查时间安排下一次，忙碌时短暂等待。
+func (a *App) scheduleCloudPullLocked() {
+	if a.webdavAutoClosing || a.store == nil {
+		return
+	}
+	cfg, err := a.store.GetWebDAVSyncConfig()
+	if err != nil || !cfg.AutoSyncEnabled || !webdavsync.IsConfigured(cfg) ||
+		(cfg.PullIntervalMinutes == 0 && !a.webdavPullRetry) {
+		return
+	}
+	interval := time.Duration(cfg.PullIntervalMinutes) * time.Minute
+	delay := max(5*time.Second, time.Until(a.webdavLastPullAt.Add(interval)))
+	var timer *time.Timer
+	timer = time.AfterFunc(delay, func() {
+		a.webdavAutoMu.Lock()
+		if a.webdavPullTimer != timer {
+			a.webdavAutoMu.Unlock()
+			return
+		}
+		a.webdavPullTimer = nil
+		a.webdavAutoMu.Unlock()
+		a.checkCloudUpdates()
+	})
+	a.webdavPullTimer = timer
 }
 
 // runAutoWebDAVStartupPull 后台静默检查远端是否有更新的同步包并合并到本地。
@@ -545,20 +611,35 @@ func (a *App) runAutoWebDAVStartupPull() {
 	if err != nil || !cfg.AutoSyncEnabled || !webdavsync.IsConfigured(cfg) {
 		return
 	}
-	if active, _ := a.hasActiveScans(); active {
+	if !cfg.AllowBackgroundSync && !a.cloudWindowInForeground() {
 		return
 	}
-	if a.player != nil && a.player.GetPlaybackState().Active {
-		return
-	}
-	// 启动、重新聚焦和切换到继续观看共用一次检查，繁忙时不消费节流额度。
 	target := syncTargetKey(cfg)
+	interval := time.Duration(cfg.PullIntervalMinutes) * time.Minute
+	if interval == 0 {
+		interval = 30 * time.Second
+	}
 	a.webdavAutoMu.Lock()
-	if a.webdavLastPullTarget == target && time.Since(a.webdavLastPullAt) < 30*time.Second {
+	if a.webdavAutoClosing || (a.webdavLastPullTarget == target && time.Since(a.webdavLastPullAt) < interval) {
 		a.webdavAutoMu.Unlock()
 		return
 	}
+	a.webdavAutoMu.Unlock()
+
+	// 播放或扫描期间继续保留这次检查，等空闲后再读取远端。
+	activeScan, _ := a.hasActiveScans()
+	busy := activeScan || (a.player != nil && a.player.GetPlaybackState().Active)
+	a.webdavAutoMu.Lock()
+	a.webdavPullRetry = busy
+	if busy || a.webdavAutoClosing {
+		a.webdavAutoMu.Unlock()
+		return
+	}
+	if a.webdavLastPullTarget != target {
+		a.webdavPullRevision = ""
+	}
 	a.webdavLastPullTarget, a.webdavLastPullAt = target, time.Now()
+	revision := a.webdavPullRevision
 	a.webdavAutoMu.Unlock()
 
 	client, err := webdavsync.NewBackend(cfg)
@@ -569,7 +650,14 @@ func (a *App) runAutoWebDAVStartupPull() {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	raw, err := client.Get(ctx, webdavsync.SyncFileName)
+	raw, nextRevision, err := client.GetIfChanged(ctx, webdavsync.SyncFileName, revision)
+	if errors.Is(err, webdavsync.ErrNotModified) {
+		if cfg.LastSyncError != "" {
+			cfg.LastSyncError = ""
+			_ = a.store.SaveWebDAVSyncConfig(cfg)
+		}
+		return
+	}
 	if err != nil {
 		if errors.Is(err, webdavsync.ErrNotFound) {
 			// 远端尚未创建同步文件，静默跳过
@@ -584,8 +672,15 @@ func (a *App) runAutoWebDAVStartupPull() {
 		a.recordWebDAVSyncError(cfg, err)
 		return
 	}
+	// 仅缓存已读取并成功处理的版本，读取或导入失败留待下次重试。
+	rememberRevision := func() {
+		a.webdavAutoMu.Lock()
+		a.webdavPullRevision = nextRevision
+		a.webdavAutoMu.Unlock()
+	}
 	// 远端时间戳不比上次同步更新时，无需重复合并
 	if cfg.LastRemoteUpdatedAt > 0 && env.UpdatedAt <= cfg.LastRemoteUpdatedAt {
+		rememberRevision()
 		if cfg.LastSyncError != "" {
 			cfg.LastSyncError = ""
 			_ = a.store.SaveWebDAVSyncConfig(cfg)
@@ -609,7 +704,9 @@ func (a *App) runAutoWebDAVStartupPull() {
 	cfg.LastSyncSummary = res.Summary
 	cfg.LastSyncError = ""
 	cfg.LastRemoteUpdatedAt = fullEnv.UpdatedAt
-	_ = a.store.SaveWebDAVSyncConfig(cfg)
+	if err := a.store.SaveWebDAVSyncConfig(cfg); err == nil {
+		rememberRevision()
+	}
 
 	log.Printf("[WebDAVSync] 自动拉取完成：%s", res.Summary)
 	a.emitWebDAVSynced(res)
@@ -631,6 +728,7 @@ func (a *App) scheduleAutoWebDAVPush(reason string) {
 		log.Printf("[WebDAVSync] 保存待上传版本失败：%v", err)
 		return
 	}
+	a.webdavPushDue = time.Now().Add(autoWebDAVPushDebounce)
 	a.stopAutoTimerLocked()
 	a.resumePendingLocked(reason)
 }
@@ -669,8 +767,11 @@ func (a *App) resumePendingLocked(reason string) {
 	if err != nil || version == "" {
 		return
 	}
+	if a.webdavPushDue.IsZero() {
+		a.webdavPushDue = time.Now().Add(autoWebDAVPushDebounce)
+	}
 	var timer *time.Timer
-	timer = time.AfterFunc(autoWebDAVPushDebounce, func() {
+	timer = time.AfterFunc(max(0, time.Until(a.webdavPushDue)), func() {
 		a.webdavAutoMu.Lock()
 		if a.webdavAutoTimer != timer {
 			a.webdavAutoMu.Unlock()
@@ -678,10 +779,17 @@ func (a *App) resumePendingLocked(reason string) {
 		}
 		a.webdavAutoTimer = nil
 		a.webdavAutoMu.Unlock()
+		if !cfg.AllowBackgroundSync && !a.cloudWindowInForeground() {
+			return
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 		defer cancel()
 		a.runAutoWebDAVPush(ctx, reason)
 		a.webdavAutoMu.Lock()
+		// 失败或被其他同步占用时限速重试，保留并发变更设置的期限。
+		if !a.webdavPushDue.After(time.Now()) {
+			a.webdavPushDue = time.Now().Add(autoWebDAVPushDebounce)
+		}
 		a.resumePendingLocked("retry")
 		a.webdavAutoMu.Unlock()
 	})
@@ -697,6 +805,7 @@ func (a *App) confirmUpload(cfg model.WebDAVSyncConfig, version string) {
 		log.Printf("[WebDAVSync] 确认上传失败：%v", err)
 	}
 	if pending, err := a.store.PendingSyncVersion(target); err == nil && pending == "" {
+		a.webdavPushDue = time.Time{}
 		a.stopAutoTimerLocked()
 	} else {
 		a.resumePendingLocked("pending")
@@ -707,6 +816,7 @@ func (a *App) confirmUpload(cfg model.WebDAVSyncConfig, version string) {
 func (a *App) flushAutoWebDAVSyncOnShutdown() {
 	a.webdavAutoMu.Lock()
 	a.webdavAutoClosing = true
+	a.stopCloudPullTimerLocked()
 	a.stopAutoTimerLocked()
 	a.webdavAutoMu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), autoWebDAVShutdownFlushWait)
@@ -726,6 +836,9 @@ func (a *App) runAutoWebDAVPush(ctx context.Context, reason string) {
 
 	cfg, err := a.store.GetWebDAVSyncConfig()
 	if err != nil || !cfg.AutoSyncEnabled || !webdavsync.IsConfigured(cfg) {
+		return
+	}
+	if reason != "shutdown" && !cfg.AllowBackgroundSync && !a.cloudWindowInForeground() {
 		return
 	}
 	version, err := a.store.PendingSyncVersion(syncTargetKey(cfg))

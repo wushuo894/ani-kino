@@ -25,6 +25,8 @@ type storedWebDAVSyncConfig struct {
 	SkipTLSVerify       bool   `json:"skipTlsVerify"`
 	EncPasswordCipher   string `json:"encPasswordCipher,omitempty"`
 	AutoSyncEnabled     bool   `json:"autoSyncEnabled"`
+	PullIntervalMinutes *int   `json:"pullIntervalMinutes,omitempty"`
+	AllowBackgroundSync *bool  `json:"allowBackgroundSync,omitempty"`
 	MaxSnapshots        int    `json:"maxSnapshots"`
 	LastSyncAt          int64  `json:"lastSyncAt"`
 	LastSyncAction      string `json:"lastSyncAction"`
@@ -64,6 +66,13 @@ func (s *Store) GetWebDAVSyncConfig() (model.WebDAVSyncConfig, error) {
 	}
 	cfg.SkipTLSVerify = st.SkipTLSVerify
 	cfg.AutoSyncEnabled = st.AutoSyncEnabled
+	// 旧配置缺少这些字段时沿用默认值，显式的 0 和 false 则照常保留。
+	if st.PullIntervalMinutes != nil {
+		cfg.PullIntervalMinutes = normalizePullInterval(*st.PullIntervalMinutes)
+	}
+	if st.AllowBackgroundSync != nil {
+		cfg.AllowBackgroundSync = *st.AllowBackgroundSync
+	}
 	cfg.MaxSnapshots = st.MaxSnapshots
 	if cfg.MaxSnapshots <= 0 {
 		cfg.MaxSnapshots = 5
@@ -95,6 +104,16 @@ func (s *Store) GetWebDAVSyncConfig() (model.WebDAVSyncConfig, error) {
 	return cfg, nil
 }
 
+// normalizePullInterval 限制配置为界面支持的频率。
+func normalizePullInterval(minutes int) int {
+	switch minutes {
+	case 0, 1, 5, 15, 30:
+		return minutes
+	default:
+		return model.DefaultWebDAVSyncConfig().PullIntervalMinutes
+	}
+}
+
 // SaveWebDAVSyncConfig 加密敏感密码字段并持久化 WebDAV 同步配置。
 func (s *Store) SaveWebDAVSyncConfig(cfg model.WebDAVSyncConfig) error {
 	if strings.TrimSpace(cfg.Provider) == "" {
@@ -111,6 +130,7 @@ func (s *Store) SaveWebDAVSyncConfig(cfg model.WebDAVSyncConfig) error {
 	} else if cfg.MaxSnapshots > 20 {
 		cfg.MaxSnapshots = 20
 	}
+	cfg.PullIntervalMinutes = normalizePullInterval(cfg.PullIntervalMinutes)
 	st := storedWebDAVSyncConfig{
 		Provider:            strings.TrimSpace(cfg.Provider),
 		URL:                 strings.TrimSpace(cfg.URL),
@@ -119,6 +139,8 @@ func (s *Store) SaveWebDAVSyncConfig(cfg model.WebDAVSyncConfig) error {
 		ICloudSubDir:        strings.TrimSpace(cfg.ICloudSubDir),
 		SkipTLSVerify:       cfg.SkipTLSVerify,
 		AutoSyncEnabled:     cfg.AutoSyncEnabled,
+		PullIntervalMinutes: &cfg.PullIntervalMinutes,
+		AllowBackgroundSync: &cfg.AllowBackgroundSync,
 		MaxSnapshots:        cfg.MaxSnapshots,
 		LastSyncAt:          cfg.LastSyncAt,
 		LastSyncAction:      cfg.LastSyncAction,

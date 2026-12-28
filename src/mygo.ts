@@ -1366,6 +1366,10 @@ export interface WebDAVSyncConfig {
   encryptionPassword: string;
   /** 启用自动同步（启动拉取 + 变更/观影后防抖上传） */
   autoSyncEnabled: boolean;
+  /** 0 表示仅响应启动和窗口事件 */
+  pullIntervalMinutes: number;
+  /** 允许窗口在后台时自动拉取与上传 */
+  allowBackgroundSync: boolean;
   /** 远端保留的历史快照数量（默认 5） */
   maxSnapshots: number;
   /** 上次同步时间戳（毫秒） */
@@ -1728,7 +1732,7 @@ export const App = {
   plexRequestPIN: bind<[], PlexPINInfo>("App.PlexRequestPIN", () => []),
   /** PreviewDownloadPath 根据给定的根目录与 ${} 模板实时渲染示例保存路径，供设置页预览。 */
   previewDownloadPath: bind<[string, string, boolean], string>("App.PreviewDownloadPath", (rootDir: string, tmpl: string, isMovie: boolean) => [rootDir, tmpl, isMovie]),
-  /** PullCloudUpdatesIfIdle 在用户回到窗口或继续观看时请求检查其他设备的进度。 */
+  /** PullCloudUpdatesIfIdle 检查到期的云端更新，并在回到窗口时恢复待上传任务。 */
   pullCloudUpdatesIfIdle: bind<[], void>("App.PullCloudUpdatesIfIdle", () => []),
   /** PullWebDAVSync 手动从 WebDAV 拉取远端主同步文件并合并到本地（保留本机本地目录源与硬件/路径专属设置）。 */
   pullWebDAVSync: bind<[], WebDAVSyncResult>("App.PullWebDAVSync", () => []),

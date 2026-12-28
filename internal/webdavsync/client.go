@@ -202,33 +202,48 @@ func (c *Client) Put(ctx context.Context, relPath string, data []byte, contentTy
 	return fmt.Errorf("上传同步文件失败（HTTP %d）", resp.StatusCode)
 }
 
+// ErrNotModified 表示同步包与上次读取的版本一致。
+var ErrNotModified = errors.New("同步文件没有变化")
+
 // Get 下载远端相对路径的完整内容。
 func (c *Client) Get(ctx context.Context, relPath string) ([]byte, error) {
+	data, _, err := c.GetIfChanged(ctx, relPath, "")
+	return data, err
+}
+
+// GetIfChanged 使用 ETag 条件请求，服务器不提供 ETag 时读取完整文件。
+func (c *Client) GetIfChanged(ctx context.Context, relPath, revision string) ([]byte, string, error) {
 	target := c.buildURL(relPath, false)
 	req, err := c.newRequest(ctx, http.MethodGet, target, nil)
 	if err != nil {
-		return nil, err
+		return nil, "", err
+	}
+	if revision != "" {
+		req.Header.Set("If-None-Match", revision)
 	}
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("下载同步文件失败：%w", err)
+		return nil, "", fmt.Errorf("下载同步文件失败：%w", err)
 	}
 	defer resp.Body.Close()
+	if revision != "" && resp.StatusCode == http.StatusNotModified {
+		return nil, revision, ErrNotModified
+	}
 	if resp.StatusCode == http.StatusNotFound {
-		return nil, ErrNotFound
+		return nil, "", ErrNotFound
 	}
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return nil, fmt.Errorf("WebDAV 认证失败或无读取权限（HTTP %d）", resp.StatusCode)
+		return nil, "", fmt.Errorf("WebDAV 认证失败或无读取权限（HTTP %d）", resp.StatusCode)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("下载同步文件失败（HTTP %d）", resp.StatusCode)
+		return nil, "", fmt.Errorf("下载同步文件失败（HTTP %d）", resp.StatusCode)
 	}
 	// 限制单次同步文件最大 64 MB，避免误读超大文件占满内存
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
 	if err != nil {
-		return nil, fmt.Errorf("读取同步文件失败：%w", err)
+		return nil, "", fmt.Errorf("读取同步文件失败：%w", err)
 	}
-	return data, nil
+	return data, resp.Header.Get("ETag"), nil
 }
 
 // Delete 删除远端相对路径（404 视为已删除）。

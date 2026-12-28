@@ -183,12 +183,16 @@ type App struct {
 	npMeta            nowPlayingMeta
 	npLastSyncAt      time.Time
 	dbCleanupRunning  atomic.Bool
-	webdavSyncRunning atomic.Bool
-	webdavAutoMu      sync.Mutex
-	webdavLastPullAt  time.Time
+	webdavSyncRunning    atomic.Bool
+	webdavAutoMu         sync.Mutex
+	webdavLastPullAt     time.Time
 	webdavLastPullTarget string
-	webdavAutoTimer   *time.Timer
-	webdavAutoClosing bool
+	webdavPullRevision   string
+	webdavPullTimer      *time.Timer
+	webdavPullRetry      bool
+	webdavPushDue        time.Time
+	webdavAutoTimer      *time.Timer
+	webdavAutoClosing    bool
 	powerMu              sync.Mutex
 	releasePlayAwake     func()
 	releaseScanAwake     func()

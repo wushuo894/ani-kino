@@ -1198,6 +1198,8 @@ type WebDAVSyncConfig struct {
 	SkipTLSVerify       bool   `json:"skipTlsVerify"`       // 跳过 TLS 证书校验（自建 NAS 自签证书）
 	EncryptionPassword  string `json:"encryptionPassword"`  // 可选同步加密口令（留空表示明文传输）
 	AutoSyncEnabled     bool   `json:"autoSyncEnabled"`     // 启用自动同步（启动拉取 + 变更/观影后防抖上传）
+	PullIntervalMinutes int    `json:"pullIntervalMinutes"` // 0 表示仅响应启动和窗口事件
+	AllowBackgroundSync bool   `json:"allowBackgroundSync"` // 允许窗口在后台时自动拉取与上传
 	MaxSnapshots        int    `json:"maxSnapshots"`        // 远端保留的历史快照数量（默认 5）
 	LastSyncAt          int64  `json:"lastSyncAt"`          // 上次同步时间戳（毫秒）
 	LastSyncAction      string `json:"lastSyncAction"`      // push | pull | restore | auto-push | auto-pull
@@ -1210,10 +1212,12 @@ type WebDAVSyncConfig struct {
 // DefaultWebDAVSyncConfig 返回云同步默认配置。
 func DefaultWebDAVSyncConfig() WebDAVSyncConfig {
 	return WebDAVSyncConfig{
-		Provider:     "webdav",
-		RemoteDir:    "/AniKino",
-		ICloudSubDir: "AniKino",
-		MaxSnapshots: 5,
+		Provider:            "webdav",
+		RemoteDir:           "/AniKino",
+		ICloudSubDir:        "AniKino",
+		MaxSnapshots:        5,
+		PullIntervalMinutes: 5,
+		AllowBackgroundSync: true,
 	}
 }
 
