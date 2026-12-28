@@ -105,8 +105,17 @@ func TestParseDeepLink(t *testing.T) {
 			t.Fatalf("source add failed: %v", err)
 		}
 		if act.Action != "source_add" || act.SourceType != "emby" || act.SourceName != "HomeEmby" || act.SourceURL != "https://emby.example.com" || act.Username != "demo" || act.SourcePassword != " test+& " ||
-			act.SourceAPIKey != "demo-key" || act.SourceToken != "demo-token" || act.RawURL != "" || act.URL != "" {
+			act.SourceAPIKey != "demo-key" || act.SourceToken != "demo-token" || act.URL != "" {
 			t.Fatalf("unexpected source add action: %+v", act)
+		}
+	})
+
+	t.Run("open_distinguishes_specials_from_missing_season", func(t *testing.T) {
+		for _, query := range []string{"&season=0", "&s=0", ""} {
+			act, err := ParseDeepLink("anikino://open?item=demo&episode=1" + query)
+			if err != nil || act.Season != 0 || act.HasSeason != (query != "") {
+				t.Fatalf("unexpected season for %q: %+v, %v", query, act, err)
+			}
 		}
 	})
 

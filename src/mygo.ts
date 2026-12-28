@@ -384,7 +384,6 @@ export interface DanmakuSearchEpisode {
 
 /** DeepLinkAction 描述一次 anikino:// 自定义协议唤起动作。 */
 export interface DeepLinkAction {
-  rawUrl: string;
   /** "play" | "open" | "search" | "go" | "plugin_install" | "source_add" | "control" */
   action: string;
   /** play 直链播放参数 */
@@ -409,6 +408,8 @@ export interface DeepLinkAction {
   mediaType?: string;
   /** 可选季号 */
   season?: number;
+  /** 区分显式传入第 0 季与未指定季号 */
+  hasSeason?: boolean;
   /** 可选目标集数 */
   episode?: number;
   /** 是否自动起播 */

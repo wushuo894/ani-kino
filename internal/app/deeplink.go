@@ -59,7 +59,6 @@ func ParseDeepLink(rawURL string) (*model.DeepLinkAction, error) {
 	}
 
 	act := &model.DeepLinkAction{
-		RawURL: rawURL,
 		Action: host,
 		URL:    strings.TrimSpace(q.Get("url")),
 		Title:  strings.TrimSpace(q.Get("title")),
@@ -76,6 +75,7 @@ func ParseDeepLink(rawURL string) (*model.DeepLinkAction, error) {
 	if sStr := firstNonEmpty("season", "s"); sStr != "" {
 		if v, pErr := strconv.Atoi(sStr); pErr == nil && v >= 0 {
 			act.Season = v
+			act.HasSeason = true
 		}
 	}
 	if epStr := firstNonEmpty("episode", "ep", "e"); epStr != "" {
@@ -161,15 +161,14 @@ func ParseDeepLink(rawURL string) (*model.DeepLinkAction, error) {
 			return nil, fmt.Errorf("不支持的播放源操作：%s", subPath)
 		}
 		act.Action = "source_add"
-		act.SourceType = strings.TrimSpace(firstNonEmpty("type", "sourceType"))
-		act.SourceName = strings.TrimSpace(firstNonEmpty("name", "title"))
-		act.SourceURL = strings.TrimSpace(firstNonEmpty("url", "server", "host"))
-		act.Username = strings.TrimSpace(firstNonEmpty("username", "user"))
-		// 保留密码中的空格等字符，原始链接无需传到预填表单。
+		act.SourceType = firstNonEmpty("type", "sourceType")
+		act.SourceName = firstNonEmpty("name", "title")
+		act.SourceURL = firstNonEmpty("url", "server", "host")
+		act.Username = firstNonEmpty("username", "user")
+		// 保留密码中的空格等字符。
 		act.SourcePassword = q.Get("password")
 		act.SourceAPIKey = firstNonEmpty("apiKey", "apikey", "api_key")
 		act.SourceToken = firstNonEmpty("token", "X-Plex-Token", "x-plex-token")
-		act.RawURL = ""
 		act.URL = "" // 避免误入直链播放
 		if act.SourceType == "" && act.SourceURL == "" && act.SourceName == "" {
 			return nil, errors.New("anikino://source/add 至少需要 type、name 或 url 参数")

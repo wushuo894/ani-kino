@@ -1061,7 +1061,6 @@ type PlayerPlaybackState struct {
 
 // DeepLinkAction 描述一次 anikino:// 自定义协议唤起动作。
 type DeepLinkAction struct {
-	RawURL string `json:"rawUrl"`
 	Action string `json:"action"` // "play" | "open" | "search" | "go" | "plugin_install" | "source_add" | "control"
 
 	// play 直链播放参数
@@ -1078,6 +1077,7 @@ type DeepLinkAction struct {
 	BangumiID int     `json:"bangumiId,omitempty"` // Bangumi 条目 ID
 	MediaType string  `json:"mediaType,omitempty"` // "movie" | "series"
 	Season    int     `json:"season,omitempty"`    // 可选季号
+	HasSeason bool    `json:"hasSeason,omitempty"` // 区分显式传入第 0 季与未指定季号
 	Episode   float64 `json:"episode,omitempty"`   // 可选目标集数
 	Autoplay  bool    `json:"autoplay,omitempty"`  // 是否自动起播
 

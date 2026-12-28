@@ -58,7 +58,7 @@ func TestSyncTargetChange(t *testing.T) {
 	if err != nil || saved.LastRemoteUpdatedAt != 0 || saved.LastSnapshotAt != 0 || a.webdavAutoTimer != nil {
 		t.Fatalf("旧状态泄漏 %v", err)
 	}
-	a.runAutoWebDAVStartupPull()
+	a.runAutoWebDAVPull()
 	if _, err := a.store.GetSource("remote"); err != nil {
 		t.Fatal(err)
 	}
@@ -188,27 +188,27 @@ func TestCloudPullFrequency(t *testing.T) {
 	defer srv.Close()
 	cfg := model.DefaultWebDAVSyncConfig()
 	cfg.URL, cfg.AutoSyncEnabled, cfg.AllowBackgroundSync = srv.URL, true, false
-	if err := a.store.SaveWebDAVSyncConfig(cfg); err != nil {
+	if err := a.SaveWebDAVSyncConfig(cfg); err != nil {
 		t.Fatal(err)
 	}
 
-	a.runAutoWebDAVStartupPull()
-	if requests.Load() != 0 {
-		t.Fatal("关闭后台同步后发起了拉取")
+	a.checkCloudUpdates()
+	if requests.Load() != 0 || a.webdavPullTimer != nil {
+		t.Fatal("关闭后台同步后发起了拉取或重新安排了计时器")
 	}
 
 	cfg.AllowBackgroundSync = true
 	if err := a.store.SaveWebDAVSyncConfig(cfg); err != nil {
 		t.Fatal(err)
 	}
-	a.runAutoWebDAVStartupPull()
+	a.runAutoWebDAVPull()
 	a.webdavLastPullAt = time.Now().Add(-time.Minute)
-	a.runAutoWebDAVStartupPull()
+	a.runAutoWebDAVPull()
 	if requests.Load() != 1 {
 		t.Fatal("拉取没有遵守默认五分钟间隔")
 	}
 	a.webdavLastPullAt = time.Now().Add(-5 * time.Minute)
-	a.runAutoWebDAVStartupPull()
+	a.runAutoWebDAVPull()
 	if requests.Load() != 2 || conditional.Load() != 1 {
 		t.Fatal("到期后未使用条件请求")
 	}

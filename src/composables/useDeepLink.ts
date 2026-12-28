@@ -300,7 +300,7 @@ export function useDeepLinkHandler(ctx: DeepLinkContext) {
           if (detail.episodes && detail.episodes.length > 0) {
             let targetEp = detail.episodes[0]
             const wantEp = act.episode || 0
-            const hasSeason = (act.season || 0) > 0 || /\bseason=0\b/i.test(act.rawUrl || '')
+            const hasSeason = Boolean(act.hasSeason)
             if (wantEp > 0) {
               if (hasSeason) {
                 targetEp =

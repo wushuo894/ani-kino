@@ -54,6 +54,7 @@ func (a *App) SaveWebDAVSyncConfig(cfg model.WebDAVSyncConfig) error {
 		return errors.New("云同步正在进行，请稍后保存设置")
 	}
 	defer a.webdavSyncRunning.Store(false)
+	foreground := !cfg.AllowBackgroundSync && a.cloudWindowInForeground()
 	a.webdavAutoMu.Lock()
 	defer a.webdavAutoMu.Unlock()
 	prev, err := a.store.GetWebDAVSyncConfig()
@@ -78,7 +79,7 @@ func (a *App) SaveWebDAVSyncConfig(cfg model.WebDAVSyncConfig) error {
 		a.webdavPullRetry = false
 	}
 	a.stopCloudPullTimerLocked()
-	a.scheduleCloudPullLocked()
+	a.scheduleCloudPullLocked(foreground)
 	a.stopAutoTimerLocked()
 	a.resumePendingLocked("config")
 	return nil
@@ -554,13 +555,31 @@ func (a *App) cloudWindowInForeground() bool {
 	return w != nil && !w.IsDestroyed() && w.IsVisible() && !w.IsMinimized() && w.IsFocused()
 }
 
+// cloudSyncAllowed 应用设备的后台同步偏好，调用时不得持有调度锁。
+func (a *App) cloudSyncAllowed(cfg model.WebDAVSyncConfig) bool {
+	return cfg.AllowBackgroundSync || a.cloudWindowInForeground()
+}
+
+// cloudPullInterval 为事件触发模式保留最短检查间隔。
+func cloudPullInterval(cfg model.WebDAVSyncConfig) time.Duration {
+	if cfg.PullIntervalMinutes == 0 {
+		return 30 * time.Second
+	}
+	return time.Duration(cfg.PullIntervalMinutes) * time.Minute
+}
+
 // checkCloudUpdates 让启动、窗口事件和后台定时器共用同一个拉取入口。
 func (a *App) checkCloudUpdates() {
-	a.runAutoWebDAVStartupPull()
+	a.runAutoWebDAVPull()
+	if a.store == nil {
+		return
+	}
+	// 原生窗口状态查询可能切回主线程，必须在获取调度锁之前完成。
+	foreground := a.cloudWindowInForeground()
 	a.webdavAutoMu.Lock()
 	defer a.webdavAutoMu.Unlock()
 	a.stopCloudPullTimerLocked()
-	a.scheduleCloudPullLocked()
+	a.scheduleCloudPullLocked(foreground)
 }
 
 // stopCloudPullTimerLocked 停止旧计时器，调用时持有 webdavAutoMu。
@@ -572,17 +591,16 @@ func (a *App) stopCloudPullTimerLocked() {
 }
 
 // scheduleCloudPullLocked 按上次检查时间安排下一次，忙碌时短暂等待。
-func (a *App) scheduleCloudPullLocked() {
+func (a *App) scheduleCloudPullLocked(foreground bool) {
 	if a.webdavAutoClosing || a.store == nil {
 		return
 	}
 	cfg, err := a.store.GetWebDAVSyncConfig()
 	if err != nil || !cfg.AutoSyncEnabled || !webdavsync.IsConfigured(cfg) ||
-		(cfg.PullIntervalMinutes == 0 && !a.webdavPullRetry) {
+		(!cfg.AllowBackgroundSync && !foreground) || (cfg.PullIntervalMinutes == 0 && !a.webdavPullRetry) {
 		return
 	}
-	interval := time.Duration(cfg.PullIntervalMinutes) * time.Minute
-	delay := max(5*time.Second, time.Until(a.webdavLastPullAt.Add(interval)))
+	delay := max(5*time.Second, time.Until(a.webdavLastPullAt.Add(cloudPullInterval(cfg))))
 	var timer *time.Timer
 	timer = time.AfterFunc(delay, func() {
 		a.webdavAutoMu.Lock()
@@ -597,8 +615,8 @@ func (a *App) scheduleCloudPullLocked() {
 	a.webdavPullTimer = timer
 }
 
-// runAutoWebDAVStartupPull 后台静默检查远端是否有更新的同步包并合并到本地。
-func (a *App) runAutoWebDAVStartupPull() {
+// runAutoWebDAVPull 后台静默检查远端是否有更新的同步包并合并到本地。
+func (a *App) runAutoWebDAVPull() {
 	if a.store == nil {
 		return
 	}
@@ -611,14 +629,11 @@ func (a *App) runAutoWebDAVStartupPull() {
 	if err != nil || !cfg.AutoSyncEnabled || !webdavsync.IsConfigured(cfg) {
 		return
 	}
-	if !cfg.AllowBackgroundSync && !a.cloudWindowInForeground() {
+	if !a.cloudSyncAllowed(cfg) {
 		return
 	}
 	target := syncTargetKey(cfg)
-	interval := time.Duration(cfg.PullIntervalMinutes) * time.Minute
-	if interval == 0 {
-		interval = 30 * time.Second
-	}
+	interval := cloudPullInterval(cfg)
 	a.webdavAutoMu.Lock()
 	if a.webdavAutoClosing || (a.webdavLastPullTarget == target && time.Since(a.webdavLastPullAt) < interval) {
 		a.webdavAutoMu.Unlock()
@@ -779,12 +794,12 @@ func (a *App) resumePendingLocked(reason string) {
 		}
 		a.webdavAutoTimer = nil
 		a.webdavAutoMu.Unlock()
-		if !cfg.AllowBackgroundSync && !a.cloudWindowInForeground() {
-			return
-		}
 		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 		defer cancel()
-		a.runAutoWebDAVPush(ctx, reason)
+		if paused := a.runAutoWebDAVPush(ctx, reason); paused {
+			// 保留原截止时间，回到前台时继续处理。
+			return
+		}
 		a.webdavAutoMu.Lock()
 		// 失败或被其他同步占用时限速重试，保留并发变更设置的期限。
 		if !a.webdavPushDue.After(time.Now()) {
@@ -824,8 +839,8 @@ func (a *App) flushAutoWebDAVSyncOnShutdown() {
 	a.runAutoWebDAVPush(ctx, "shutdown")
 }
 
-// runAutoWebDAVPush 执行自动上传：先探测远端时间戳，若远端更新则先合并防多设备互相覆盖，再节流归档快照并上传。
-func (a *App) runAutoWebDAVPush(ctx context.Context, reason string) {
+// runAutoWebDAVPush 执行自动上传：先探测远端时间戳，若远端更新则先合并防多设备互相覆盖，再节流归档快照并上传。返回值表示任务因处于后台而暂停。
+func (a *App) runAutoWebDAVPush(ctx context.Context, reason string) (paused bool) {
 	if a.store == nil {
 		return
 	}
@@ -838,8 +853,8 @@ func (a *App) runAutoWebDAVPush(ctx context.Context, reason string) {
 	if err != nil || !cfg.AutoSyncEnabled || !webdavsync.IsConfigured(cfg) {
 		return
 	}
-	if reason != "shutdown" && !cfg.AllowBackgroundSync && !a.cloudWindowInForeground() {
-		return
+	if reason != "shutdown" && !a.cloudSyncAllowed(cfg) {
+		return true
 	}
 	version, err := a.store.PendingSyncVersion(syncTargetKey(cfg))
 	if err != nil || version == "" {
@@ -934,6 +949,7 @@ func (a *App) runAutoWebDAVPush(ctx context.Context, reason string) {
 	}
 	a.confirmUpload(cfg, version)
 	log.Printf("[WebDAVSync] 自动上传成功（触发源=%s）：%s", reason, summary)
+	return false
 }
 
 func (a *App) recordWebDAVSyncError(cfg model.WebDAVSyncConfig, err error) {
