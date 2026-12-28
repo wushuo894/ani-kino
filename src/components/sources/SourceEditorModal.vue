@@ -410,7 +410,8 @@ watch(
         if (props.prefill.url) form.value.url = props.prefill.url
         if (props.prefill.username) form.value.username = props.prefill.username
       }
-      activeTypeGroup.value = getTypeMeta(form.value.type).group
+      // 普通添加始终从媒体服务器开始，深链接按预填类型选择分组。
+      activeTypeGroup.value = props.prefill?.type ? getTypeMeta(props.prefill.type).group : 'server'
       authMode.value = 'password'
       initProxyModeFromForm('')
       showAdvanced.value = false
@@ -423,6 +424,7 @@ watch(
     })
     void refreshScraperProviders()
   },
+  { immediate: true },
 )
 
 function switchTypeGroup(group: SourceTypeGroup) {

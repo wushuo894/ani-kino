@@ -369,7 +369,7 @@ defineExpose({ openCreate })
             </template>
             立即锁定
           </NButton>
-          <NButton type="primary" round @click="openCreate">
+          <NButton type="primary" round @click="openCreate()">
             <template #icon>
               <NIcon><AddOutline /></NIcon>
             </template>
@@ -395,7 +395,7 @@ defineExpose({ openCreate })
             {{ t.label }}
           </span>
         </div>
-        <NButton type="primary" size="large" round @click="openCreate">
+        <NButton type="primary" size="large" round @click="openCreate()">
           <template #icon>
             <NIcon><AddOutline /></NIcon>
           </template>
