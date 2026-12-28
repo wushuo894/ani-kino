@@ -43,7 +43,7 @@ func BuiltinPresets() []model.PlayerPreset {
 		{
 			ID:          "hdr",
 			Name:        "影视 HDR 优化",
-			Description: "启用 HDR 动态色调映射（Spline），将视频亮度映射到播放目标的范围。",
+			Description: "按当前渲染器和显示能力映射 HDR 视频亮度。",
 			Shaders:     []string{},
 			Deband:      true,
 			HDRMode:     "hdr-vivid",

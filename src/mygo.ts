@@ -105,7 +105,9 @@ export interface AppSettings {
   anime4kMode: string;
   /** 去色带（修复暗部断层） */
   deband: boolean;
-  /** HDR 动态色调映射优化 */
+  /** auto | tone-map | off */
+  hdrMode?: string;
+  /** 兼容旧版设置的色调映射开关 */
   hdrToneMapping: boolean;
   /** 高质量缩放（ewa_lanczossharp） */
   highQualityScale: boolean;
@@ -975,6 +977,8 @@ export interface PlayerPlaybackState {
   audioBitrate: number;
   avSyncSec: number;
   colorInfo: string;
+  /** macOS 原生视频层已呈现 EDR 帧 */
+  hdrEDR?: boolean;
   audioInfo: string;
   volume: number;
   speed: number;
@@ -988,6 +992,7 @@ export interface PlayerPlaybackState {
   presetId: string;
   anime4kMode: string;
   deband: boolean;
+  hdrMode: string;
   hdrToneMapping: boolean;
   highQualityScale: boolean;
   hwdecMode: string;
@@ -1393,7 +1398,9 @@ export interface VideoQualityOptions {
   anime4kMode: string;
   /** 去色带 */
   deband: boolean;
-  /** HDR 动态色调映射 */
+  /** auto | tone-map | off */
+  hdrMode?: string;
+  /** 兼容旧版调用 */
   hdrToneMapping: boolean;
   /** 高质量缩放 */
   highQualityScale: boolean;

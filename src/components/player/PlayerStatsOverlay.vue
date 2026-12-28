@@ -10,6 +10,7 @@ const props = defineProps<{
   hwdecCurrent: string
   fps: number
   colorInfo: string
+  hdrEdr?: boolean
   audioInfo: string
   videoBitrate: number
   audioBitrate: number
@@ -147,6 +148,10 @@ const avSyncText = computed(() => {
     <div v-if="colorInfo" class="stats-row">
       <span title="解码器报告的位深、色域和传输曲线">解码色彩</span>
       <span class="val-ellipsis" :title="colorInfo">{{ colorInfo }}</span>
+    </div>
+    <div v-if="hdrEdr" class="stats-row">
+      <span>显示输出</span>
+      <span>HDR · macOS EDR</span>
     </div>
     <div class="stats-row">
       <span>视频编码</span>

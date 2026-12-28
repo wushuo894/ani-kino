@@ -568,7 +568,8 @@ type AppSettings struct {
 	WindowY                int                `json:"windowY"`                // 上次窗口 Y 坐标（-1 表示默认居中）
 	Anime4KMode            string             `json:"anime4kMode"`            // off | fast | hq
 	Deband                 bool               `json:"deband"`                 // 去色带（修复暗部断层）
-	HDRToneMapping         bool               `json:"hdrToneMapping"`         // HDR 动态色调映射优化
+	HDRMode                string             `json:"hdrMode,omitempty"`      // auto | tone-map | off
+	HDRToneMapping         bool               `json:"hdrToneMapping"`         // 兼容旧版设置的色调映射开关
 	HighQualityScale       bool               `json:"highQualityScale"`       // 高质量缩放（ewa_lanczossharp）
 	HwdecMode              string             `json:"hwdecMode"`              // auto-safe | auto-copy | no
 	Interpolation          bool               `json:"interpolation"`          // 补帧平滑 / 防抖动（display-resample + oversample）
@@ -695,7 +696,7 @@ func DefaultSettings() AppSettings {
 		WindowY:                -1,
 		Anime4KMode:            "off",
 		Deband:                 false,
-		HDRToneMapping:         false,
+		HDRMode:                HDRModeAuto,
 		HighQualityScale:       false,
 		HwdecMode:              "auto-safe",
 		Interpolation:          false,
@@ -838,20 +839,40 @@ type DownloadSummaryEvent struct {
 	Task        *DownloadTask `json:"task,omitempty"`
 }
 
+const (
+	HDRModeAuto    = "auto"
+	HDRModeToneMap = "tone-map"
+	HDRModeOff     = "off"
+)
+
+// NormalizeHDRMode 将旧版色调映射开关迁移为明确的输出模式。
+func NormalizeHDRMode(mode string, legacyToneMapping bool) string {
+	switch mode {
+	case HDRModeAuto, HDRModeToneMap, HDRModeOff:
+		return mode
+	default:
+		if legacyToneMapping {
+			return HDRModeToneMap
+		}
+		return HDRModeAuto
+	}
+}
+
 // VideoQualityOptions 播放画质、色彩与解码独立开关组（支持播放中实时热切换）。
 type VideoQualityOptions struct {
-	Anime4KMode      string `json:"anime4kMode"`      // off | fast | hq
-	Deband           bool   `json:"deband"`           // 去色带
-	HDRToneMapping   bool   `json:"hdrToneMapping"`   // HDR 动态色调映射
-	HighQualityScale bool   `json:"highQualityScale"` // 高质量缩放
-	HwdecMode        string `json:"hwdecMode"`        // auto-safe | auto-copy | no
-	Interpolation    bool   `json:"interpolation"`    // 补帧平滑
-	ICCProfileAuto   bool   `json:"iccProfileAuto"`   // ICC 自动校色
-	AspectMode       string `json:"aspectMode"`       // auto | fill | stretch
-	VideoBrightness  int    `json:"videoBrightness"`  // -50..50
-	VideoContrast    int    `json:"videoContrast"`    // -50..50
-	VideoSaturation  int    `json:"videoSaturation"`  // -50..50
-	VideoGamma       int    `json:"videoGamma"`       // -50..50
+	Anime4KMode      string `json:"anime4kMode"`       // off | fast | hq
+	Deband           bool   `json:"deband"`            // 去色带
+	HDRMode          string `json:"hdrMode,omitempty"` // auto | tone-map | off
+	HDRToneMapping   bool   `json:"hdrToneMapping"`    // 兼容旧版调用
+	HighQualityScale bool   `json:"highQualityScale"`  // 高质量缩放
+	HwdecMode        string `json:"hwdecMode"`         // auto-safe | auto-copy | no
+	Interpolation    bool   `json:"interpolation"`     // 补帧平滑
+	ICCProfileAuto   bool   `json:"iccProfileAuto"`    // ICC 自动校色
+	AspectMode       string `json:"aspectMode"`        // auto | fill | stretch
+	VideoBrightness  int    `json:"videoBrightness"`   // -50..50
+	VideoContrast    int    `json:"videoContrast"`     // -50..50
+	VideoSaturation  int    `json:"videoSaturation"`   // -50..50
+	VideoGamma       int    `json:"videoGamma"`        // -50..50
 }
 
 // SubtitleStyleOptions 字幕外观与排布实时参数。
@@ -1091,6 +1112,7 @@ type PlayerPlaybackState struct {
 	AudioBitrate     float64           `json:"audioBitrate"`
 	AVSyncSec        float64           `json:"avSyncSec"`
 	ColorInfo        string            `json:"colorInfo"`
+	HDREDR           bool              `json:"hdrEDR,omitempty"` // macOS 原生视频层已呈现 EDR 帧
 	AudioInfo        string            `json:"audioInfo"`
 	Volume           int               `json:"volume"`
 	Speed            float64           `json:"speed"`
@@ -1102,6 +1124,7 @@ type PlayerPlaybackState struct {
 	PresetID         string            `json:"presetId"`
 	Anime4KMode      string            `json:"anime4kMode"`
 	Deband           bool              `json:"deband"`
+	HDRMode          string            `json:"hdrMode"`
 	HDRToneMapping   bool              `json:"hdrToneMapping"`
 	HighQualityScale bool              `json:"highQualityScale"`
 	HwdecMode        string            `json:"hwdecMode"`

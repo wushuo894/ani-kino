@@ -3,12 +3,32 @@ package player
 import (
 	"context"
 	"errors"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/wushuo894/ani-kino/internal/model"
 )
+
+// 仅自动模式允许 GPU Next 协商 HDR；强制色调映射与关闭用不同的映射策略。
+func TestHDRVideoModes(t *testing.T) {
+	for _, tt := range []struct {
+		mode, hint, mapping string
+	}{
+		{model.HDRModeAuto, "auto", "auto"},
+		{model.HDRModeToneMap, "no", "spline"},
+		{model.HDRModeOff, "no", "auto"},
+	} {
+		got := make(map[string]string)
+		applyVideoProperties(model.VideoQualityOptions{HDRMode: tt.mode}, true, false,
+			func(name, value string) { got[name] = value })
+		if got["target-colorspace-hint"] != tt.hint || got["tone-mapping"] != tt.mapping {
+			t.Errorf("%s HDR mode: got hint=%q mapping=%q, want %q/%q",
+				tt.mode, got["target-colorspace-hint"], got["tone-mapping"], tt.hint, tt.mapping)
+		}
+	}
+}
 
 // 验证手动切换、停止都能拦截迟到的自动连播，且不会加载真实动态库。
 func TestPlaybackSessionCancellation(t *testing.T) {
@@ -142,7 +162,11 @@ func TestReuseActiveInstanceOnSwitch(t *testing.T) {
 	if properties["start"] != "none" {
 		t.Fatalf("新集未重置 start 属性：%q", properties["start"])
 	}
-	if properties["scale"] != "ewa_lanczossharp" || properties["tone-mapping"] != "spline" || properties["brightness"] != "5" {
+	wantToneMapping := "bt.2390"
+	if runtime.GOOS == "windows" {
+		wantToneMapping = "spline"
+	}
+	if properties["scale"] != "ewa_lanczossharp" || properties["tone-mapping"] != wantToneMapping || properties["brightness"] != "5" {
 		t.Fatalf("复用实例未应用完整画质配置：%v", properties)
 	}
 	if !strings.Contains(lastCmd, "loadfile") || !strings.Contains(lastCmd, "ep2.mkv") {

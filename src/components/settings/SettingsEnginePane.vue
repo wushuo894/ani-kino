@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import { NButton, NIcon, NInput, NProgress, NSlider, NSwitch } from 'naive-ui'
 import { CloudDownloadOutline, CloudUploadOutline, TrashOutline } from '@vicons/ionicons5'
 import { App, type AppSettings, type PlayerRuntimeStatus } from '../../mygo'
+import { hdrModeOptions, resolveHDRMode, type HDRMode } from '../../utils/playbackHDR'
 
 const props = defineProps<{
   settings: AppSettings
@@ -33,6 +34,15 @@ const aspectOptions = [
   { id: 'fill', label: '裁剪铺满' },
   { id: 'stretch', label: '拉伸' },
 ]
+
+const hdrMode = computed(() => resolveHDRMode(props.settings.hdrMode, props.settings.hdrToneMapping))
+const hdrDescription = computed(() => hdrModeOptions.find(option => option.id === hdrMode.value)?.description)
+
+// 同步旧版开关，设置在不同版本间迁移时仍能正确读取。
+function selectHDRMode(mode: HDRMode) {
+  props.settings.hdrMode = mode
+  props.settings.hdrToneMapping = mode === 'tone-map'
+}
 
 const runtimeSummary = computed(() => {
   const st = props.status
@@ -241,10 +251,23 @@ function resetVideoColors() {
 
       <div class="setting-row">
         <div class="row-text">
-          <div class="row-title">HDR 色调映射</div>
-          <div class="row-sub">将 HDR 视频的亮度映射到播放目标的范围</div>
+          <div class="row-title">HDR 输出</div>
+          <div class="row-sub">{{ hdrDescription }}</div>
         </div>
-        <NSwitch v-model:value="settings.hdrToneMapping" />
+        <div class="lang-segment" role="group" aria-label="HDR 输出">
+          <button
+            v-for="option in hdrModeOptions"
+            :key="option.id"
+            type="button"
+            class="lang-seg-btn"
+            :class="{ active: hdrMode === option.id }"
+            :aria-pressed="hdrMode === option.id"
+            :title="option.description"
+            @click="selectHDRMode(option.id)"
+          >
+            {{ option.label }}
+          </button>
+        </div>
       </div>
 
       <div class="setting-row">

@@ -419,9 +419,9 @@ func logPlaybackConfiguration(req PlayRequest, presetID string, video model.Vide
 			transport = "local-http"
 		}
 	}
-	log.Printf("[AniKino][Player] 起播配置：session=%d source=%s sourceType=%q transport=%s preset=%q hwdec=%q anime4k=%q hdrToneMapping=%t deband=%t highQualityScale=%t interpolation=%t cacheMode=%q demuxerCacheMB=%d startSec=%.2f subtitles=%d danmakuCount=%d",
+	log.Printf("[AniKino][Player] 起播配置：session=%d source=%s sourceType=%q transport=%s preset=%q hwdec=%q anime4k=%q hdrMode=%q deband=%t highQualityScale=%t interpolation=%t cacheMode=%q demuxerCacheMB=%d startSec=%.2f subtitles=%d danmakuCount=%d",
 		req.Session, req.SourceID, req.SourceType, transport, presetID, resolveEffectiveHwdec(video.HwdecMode),
-		video.Anime4KMode, video.HDRToneMapping, video.Deband, video.HighQualityScale, video.Interpolation,
+		video.Anime4KMode, video.HDRMode, video.Deband, video.HighQualityScale, video.Interpolation,
 		req.Settings.CacheMode, req.Settings.DemuxerCacheMB, req.StartSec, len(req.Subtitles), req.DanmakuCount)
 }
 
@@ -446,10 +446,12 @@ func (m *Manager) Play(req PlayRequest) error {
 
 	preset := ResolvePreset(req.PresetID)
 	hwMode := normalizeHwdecMode(req.Settings.HwdecMode)
+	hdrMode := model.NormalizeHDRMode(req.Settings.HDRMode, req.Settings.HDRToneMapping)
 	videoOpts := model.VideoQualityOptions{
 		Anime4KMode:      req.Settings.Anime4KMode,
 		Deband:           req.Settings.Deband,
-		HDRToneMapping:   req.Settings.HDRToneMapping,
+		HDRMode:          hdrMode,
+		HDRToneMapping:   hdrMode == model.HDRModeToneMap,
 		HighQualityScale: req.Settings.HighQualityScale,
 		HwdecMode:        hwMode,
 		Interpolation:    req.Settings.Interpolation,
@@ -656,6 +658,7 @@ func (m *Manager) tryReuseActiveInstance(
 
 	prevVideoOpts := m.currentVideoOpts
 	prevSubOpts := m.currentSubOpts
+	surface := m.activeSurface
 	m.mu.Unlock()
 
 	setProp := func(k, v string) {
@@ -693,7 +696,7 @@ func (m *Manager) tryReuseActiveInstance(
 	// 若画质或字幕外观参数有变化，顺带同步至复用实例
 	if videoOpts != prevVideoOpts {
 		setProp("hwdec", resolveEffectiveHwdec(videoOpts.HwdecMode))
-		applyVideoProperties(videoOpts, setProp)
+		applyVideoProperties(videoOpts, runtime.GOOS == "windows", hdrOutputConfigured(surface), setProp)
 	}
 	if subOpts != prevSubOpts {
 		setProp("sub-scale", fmt.Sprintf("%.2f", subOpts.SubScale))
@@ -969,7 +972,7 @@ func (m *Manager) applyOptions(api *libmpvAPI, ctx uintptr, req PlayRequest, opt
 	}
 
 	// 首次起播与实时热切共用画质属性映射。
-	applyVideoProperties(opts, setOpt)
+	applyVideoProperties(opts, wid != 0, false, setOpt)
 
 	m.mu.Lock()
 	m.cachedMediaInfoAt = time.Time{}
@@ -1180,6 +1183,23 @@ func (m *Manager) runEventLoop(api *libmpvAPI, ctx uintptr, surface *embeddedSur
 	replacedFile := false
 	var lastSampleAt time.Time
 	var idleDeadline time.Time
+	var sourceHDR bool
+	var nextEDRCheck time.Time
+
+	// 视频参数就绪后匹配显示器余量；播放期间低频检查亮度和跨屏变化。
+	refreshEDR := func() {
+		if runtime.GOOS != "darwin" || surface == nil {
+			return
+		}
+		m.mu.Lock()
+		iccAuto := m.currentVideoOpts.ICCProfileAuto
+		hdrMode := m.currentVideoOpts.HDRMode
+		m.mu.Unlock()
+		updateEDROutput(surface, sourceHDR && hdrMode == model.HDRModeAuto, iccAuto, func(name, value string) bool {
+			return api.setPropertyString(ctx, name, value) >= 0
+		})
+		nextEDRCheck = time.Now().Add(time.Second)
+	}
 
 	syncActiveGen := func() bool {
 		m.mu.Lock()
@@ -1211,7 +1231,10 @@ func (m *Manager) runEventLoop(api *libmpvAPI, ctx uintptr, surface *embeddedSur
 		}
 		ev := api.waitEvent(ctx, waitSec)
 		// 检查是否已有新一集通过 tryReuseActiveInstance 接管当前实例
-		syncActiveGen()
+		if syncActiveGen() && sourceHDR {
+			sourceHDR = false
+			refreshEDR()
+		}
 		if replacedFile && ev != nil && ev.EventID == mpvEventEndFile && ev.Data != nil &&
 			(*mpvEndFileData)(ev.Data).Reason == 2 {
 			// 热切时旧片源的 STOP 可能在切换世代后的下一轮才送达。
@@ -1221,6 +1244,17 @@ func (m *Manager) runEventLoop(api *libmpvAPI, ctx uintptr, surface *embeddedSur
 		if !idleDeadline.IsZero() && time.Now().After(idleDeadline) {
 			// 自动连播复用等待超时（例如下一集起播失败或被取消），正常销毁退出
 			return
+		}
+		if runtime.GOOS == "darwin" && ev != nil &&
+			(ev.EventID == mpvEventVideoReconfig || ev.EventID == mpvEventPlaybackRestart) {
+			gamma := readStringProp(api, ctx, "video-out-params/gamma")
+			if gamma == "" {
+				gamma = readStringProp(api, ctx, "video-params/gamma")
+			}
+			sourceHDR = hdrTransferLabel(gamma) != ""
+			refreshEDR()
+		} else if sourceHDR && time.Now().After(nextEDRCheck) {
+			refreshEDR()
 		}
 		if ev != nil && ev.EventID == mpvEventSeek && recheckedAfterRestart {
 			seeking = true
@@ -1296,6 +1330,8 @@ func (m *Manager) runEventLoop(api *libmpvAPI, ctx uintptr, surface *embeddedSur
 			current := m.activeCtx == ctx && m.activeLoadGen == curGen
 			if current {
 				m.readyLoadGen = curGen
+				// 起播前查询到的临时解码参数不能继续显示为首帧后的实际规格。
+				m.cachedMediaInfoAt = time.Time{}
 			}
 			m.mu.Unlock()
 			if current {
@@ -1308,6 +1344,11 @@ func (m *Manager) runEventLoop(api *libmpvAPI, ctx uintptr, surface *embeddedSur
 		}
 		if ev.EventID == mpvEventVideoReconfig && recheckedAfterRestart {
 			// 自适应流在播放中变更片源分辨率时重新判断。
+			m.mu.Lock()
+			if m.activeCtx == ctx && m.activeLoadGen == curGen {
+				m.cachedMediaInfoAt = time.Time{}
+			}
+			m.mu.Unlock()
 			m.refreshAnime4KShaders(ctx, curGen)
 		}
 		if ev.EventID == mpvEventEndFile {
@@ -1502,11 +1543,13 @@ func (m *Manager) GetPlaybackState() model.PlayerPlaybackState {
 	st := model.PlayerPlaybackState{
 		Active:           playingActive || m.transitioning,
 		PlaybackReady:    playingActive && !m.transitioning && m.readyLoadGen == curLoadGen,
+		HDREDR:           playingActive && !m.transitioning && m.readyLoadGen == curLoadGen && hdrOutputDisplayed(m.activeSurface),
 		SeekSerial:       m.seekSerial,
 		Title:            m.currentTitle,
 		PresetID:         m.currentPreset,
 		Anime4KMode:      m.currentVideoOpts.Anime4KMode,
 		Deband:           m.currentVideoOpts.Deband,
+		HDRMode:          model.NormalizeHDRMode(m.currentVideoOpts.HDRMode, m.currentVideoOpts.HDRToneMapping),
 		HDRToneMapping:   m.currentVideoOpts.HDRToneMapping,
 		HighQualityScale: m.currentVideoOpts.HighQualityScale,
 		HwdecMode:        m.currentVideoOpts.HwdecMode,
@@ -2255,6 +2298,8 @@ func (m *Manager) TakeScreenshot(screenshotDir, formatOverride string, includeSu
 func (m *Manager) ApplyVideoOptionsLive(opts model.VideoQualityOptions) error {
 	opts.HwdecMode = normalizeHwdecMode(opts.HwdecMode)
 	opts.AspectMode = normalizeAspectMode(opts.AspectMode)
+	opts.HDRMode = model.NormalizeHDRMode(opts.HDRMode, opts.HDRToneMapping)
+	opts.HDRToneMapping = opts.HDRMode == model.HDRModeToneMap
 	opts.VideoBrightness = clampInt(opts.VideoBrightness, -50, 50)
 	opts.VideoContrast = clampInt(opts.VideoContrast, -50, 50)
 	opts.VideoSaturation = clampInt(opts.VideoSaturation, -50, 50)
@@ -2262,11 +2307,12 @@ func (m *Manager) ApplyVideoOptionsLive(opts model.VideoQualityOptions) error {
 
 	m.mu.Lock()
 	m.cachedMediaInfoAt = time.Time{}
+	surface := m.activeSurface
 	m.mu.Unlock()
 
 	m.selectAnime4KShaders(ResolveAnime4KShaders(m.shaderDir, opts.Anime4KMode))
 
-	applyVideoProperties(opts, func(name, value string) {
+	applyVideoProperties(opts, runtime.GOOS == "windows", hdrOutputConfigured(surface), func(name, value string) {
 		_ = m.SetProperty(name, value)
 	})
 	_ = m.SetProperty("hwdec", resolveEffectiveHwdec(opts.HwdecMode))
@@ -2277,13 +2323,26 @@ func (m *Manager) ApplyVideoOptionsLive(opts model.VideoQualityOptions) error {
 	return nil
 }
 
-// applyVideoProperties 把画质选项转换为可在初始化或播放过程中设置的 mpv 属性。
-func applyVideoProperties(opts model.VideoQualityOptions, set func(name, value string)) {
-	if opts.HDRToneMapping {
+// applyVideoProperties 将画质选项转换为当前渲染器支持的 mpv 属性。
+func applyVideoProperties(opts model.VideoQualityOptions, gpuNext, edr bool, set func(name, value string)) {
+	hdrMode := model.NormalizeHDRMode(opts.HDRMode, opts.HDRToneMapping)
+	// gpu-next 可自动协商显示器的 HDR 格式；另外两档统一向 SDR 目标输出。
+	if gpuNext {
+		if hdrMode == model.HDRModeAuto {
+			set("target-colorspace-hint", "auto")
+		} else {
+			set("target-colorspace-hint", "no")
+		}
+	}
+	switch {
+	case hdrMode == model.HDRModeToneMap && gpuNext:
 		set("hdr-compute-peak", "yes")
 		set("tone-mapping", "spline")
 		set("tone-mapping-mode", "hybrid")
-	} else {
+	case hdrMode == model.HDRModeToneMap:
+		set("hdr-compute-peak", "no")
+		set("tone-mapping", "bt.2390")
+	default:
 		set("hdr-compute-peak", "no")
 		set("tone-mapping", "auto")
 	}
@@ -2308,7 +2367,7 @@ func applyVideoProperties(opts model.VideoQualityOptions, set func(name, value s
 	} else {
 		set("interpolation", "no")
 	}
-	if opts.ICCProfileAuto {
+	if opts.ICCProfileAuto && !edr {
 		set("icc-profile-auto", "yes")
 	} else {
 		set("icc-profile-auto", "no")
@@ -2605,15 +2664,25 @@ func formatColorInfo(pixfmt, hwPixfmt, primaries, gamma string) string {
 	}
 
 	gm := strings.ToLower(strings.TrimSpace(gamma))
-	switch {
-	case gm == "pq" || strings.Contains(gm, "2084"):
-		parts = append(parts, "PQ (HDR)")
-	case gm == "hlg" || gm == "arib-std-b67":
-		parts = append(parts, "HLG (HDR)")
-	case gm == "srgb" || gm == "bt.1886" || gm == "bt.709" || strings.HasPrefix(gm, "gamma"):
+	if hdr := hdrTransferLabel(gm); hdr != "" {
+		parts = append(parts, hdr)
+	} else if gm == "srgb" || gm == "bt.1886" || gm == "bt.709" || strings.HasPrefix(gm, "gamma") {
 		parts = append(parts, "SDR")
 	}
 	return strings.Join(parts, " · ")
+}
+
+// hdrTransferLabel 仅识别需要 HDR 输出的传输曲线，BT.2020 SDR 不触发 EDR。
+func hdrTransferLabel(gamma string) string {
+	gm := strings.ToLower(strings.TrimSpace(gamma))
+	switch {
+	case gm == "pq" || strings.Contains(gm, "2084"):
+		return "PQ (HDR)"
+	case gm == "hlg" || gm == "arib-std-b67":
+		return "HLG (HDR)"
+	default:
+		return ""
+	}
 }
 
 // formatAudioInfo 将音频编码、声道数与采样率整理为紧凑标签（如 FLAC · 5.1 · 48 kHz）。

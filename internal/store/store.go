@@ -266,30 +266,30 @@ func (s *Store) migrate() error {
 }
 
 type sourceAuthPayload struct {
-	Username      string `json:"username,omitempty"`
-	Password      string `json:"password,omitempty"`
-	APIKey        string `json:"apiKey,omitempty"`
-	Token         string `json:"token,omitempty"`
-	UserID        string `json:"userId,omitempty"`
-	AvatarTag     string `json:"avatarTag,omitempty"`
-	PlexAvatarURL string `json:"plexAvatarUrl,omitempty"`
-	SkipTLSVerify        bool   `json:"skipTlsVerify,omitempty"`
-	ProxyURL             string `json:"proxyUrl,omitempty"`
-	ScrapeEnabled        *bool             `json:"scrapeEnabled,omitempty"`
-	ScrapeProviders      []string          `json:"scrapeProviders,omitempty"`
-	ScrapeLanguage       string            `json:"scrapeLanguage,omitempty"`
-	ScrapeThreads        int    `json:"scrapeThreads,omitempty"`
-	ScrapeDelayMs        int    `json:"scrapeDelayMs,omitempty"`
-	ScrapeSkipExisting   *bool  `json:"scrapeSkipExisting,omitempty"`
-	ScrapeWriteNFO       bool              `json:"scrapeWriteNfo,omitempty"`
-	ScrapeDownloadImages bool              `json:"scrapeDownloadImages,omitempty"`
-	ScrapeMaxBackdrops   int               `json:"scrapeMaxBackdrops,omitempty"`
-	LocalPathTypes       map[string]string `json:"localPathTypes,omitempty"`
-	Hidden               bool              `json:"hidden,omitempty"`
+	Username             string             `json:"username,omitempty"`
+	Password             string             `json:"password,omitempty"`
+	APIKey               string             `json:"apiKey,omitempty"`
+	Token                string             `json:"token,omitempty"`
+	UserID               string             `json:"userId,omitempty"`
+	AvatarTag            string             `json:"avatarTag,omitempty"`
+	PlexAvatarURL        string             `json:"plexAvatarUrl,omitempty"`
+	SkipTLSVerify        bool               `json:"skipTlsVerify,omitempty"`
+	ProxyURL             string             `json:"proxyUrl,omitempty"`
+	ScrapeEnabled        *bool              `json:"scrapeEnabled,omitempty"`
+	ScrapeProviders      []string           `json:"scrapeProviders,omitempty"`
+	ScrapeLanguage       string             `json:"scrapeLanguage,omitempty"`
+	ScrapeThreads        int                `json:"scrapeThreads,omitempty"`
+	ScrapeDelayMs        int                `json:"scrapeDelayMs,omitempty"`
+	ScrapeSkipExisting   *bool              `json:"scrapeSkipExisting,omitempty"`
+	ScrapeWriteNFO       bool               `json:"scrapeWriteNfo,omitempty"`
+	ScrapeDownloadImages bool               `json:"scrapeDownloadImages,omitempty"`
+	ScrapeMaxBackdrops   int                `json:"scrapeMaxBackdrops,omitempty"`
+	LocalPathTypes       map[string]string  `json:"localPathTypes,omitempty"`
+	Hidden               bool               `json:"hidden,omitempty"`
 	Lines                []model.SourceLine `json:"lines,omitempty"`
 	ActiveLineID         string             `json:"activeLineId,omitempty"`
 	AutoFailover         bool               `json:"autoFailover,omitempty"`
-	Extra                map[string]string `json:"extra,omitempty"`
+	Extra                map[string]string  `json:"extra,omitempty"`
 }
 
 // NormalizeSourceLines 清理线路配置并保留有效的激活线路。
@@ -423,7 +423,7 @@ func (s *Store) decodeSourceExtras(src *model.MediaSource, authCipher, pathsJSON
 				src.Token = auth.Token
 				src.UserID = auth.UserID
 				src.AvatarTag = auth.AvatarTag
-			src.PlexAvatarURL = auth.PlexAvatarURL
+				src.PlexAvatarURL = auth.PlexAvatarURL
 				src.SkipTLSVerify = auth.SkipTLSVerify
 				src.ProxyURL = auth.ProxyURL
 				if auth.ScrapeEnabled != nil {
@@ -1365,7 +1365,7 @@ func (s *Store) UpsertWatchHistory(item model.WatchHistoryItem) error {
 	}
 	if item.Completed && item.EpisodeID != "" {
 		if err := qtx.UpsertPlayedItem(ctx, dbgen.UpsertPlayedItemParams{
-			ID: item.SourceID + ":" + item.ItemID + ":" + item.EpisodeID,
+			ID:       item.SourceID + ":" + item.ItemID + ":" + item.EpisodeID,
 			SourceID: item.SourceID, ItemID: item.ItemID, EpisodeID: item.EpisodeID, UpdatedAt: item.UpdatedAt,
 		}); err != nil {
 			return err
@@ -1756,12 +1756,18 @@ func (s *Store) GetSettings() (model.AppSettings, error) {
 	if err != nil {
 		return cfg, err
 	}
+	// 清掉默认模式后再读 JSON，旧设置才会按此前的开关迁移。
+	cfg.HDRMode = ""
 	_ = json.Unmarshal([]byte(raw), &cfg)
+	cfg.HDRMode = model.NormalizeHDRMode(cfg.HDRMode, cfg.HDRToneMapping)
+	cfg.HDRToneMapping = cfg.HDRMode == model.HDRModeToneMap
 	return cfg, nil
 }
 
 // SaveSettings 持久化全局应用设置。
 func (s *Store) SaveSettings(cfg model.AppSettings) error {
+	cfg.HDRMode = model.NormalizeHDRMode(cfg.HDRMode, cfg.HDRToneMapping)
+	cfg.HDRToneMapping = cfg.HDRMode == model.HDRModeToneMap
 	raw, err := json.Marshal(cfg)
 	if err != nil {
 		return err

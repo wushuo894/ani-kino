@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue'
 import { NSlider, NSwitch } from 'naive-ui'
 import type { PlayerPlaybackState, VideoQualityOptions } from '../../mygo'
+import { hdrModeOptions, resolveHDRMode } from '../../utils/playbackHDR'
 
 const props = defineProps<{
   state: PlayerPlaybackState
@@ -33,6 +34,7 @@ const aspectOptions = [
   { id: 'fill', label: '裁剪铺满' },
   { id: 'stretch', label: '拉伸' },
 ]
+const hdrMode = computed(() => resolveHDRMode(props.state.hdrMode, props.state.hdrToneMapping))
 
 const hasColorAdjusted = computed(
   () =>
@@ -111,13 +113,22 @@ function formatSigned(val: number): string {
         />
       </div>
 
-      <div class="qp-row">
-        <span class="qp-label">HDR 动态色调映射</span>
-        <NSwitch
-          size="small"
-          :value="state.hdrToneMapping"
-          @update:value="(v: boolean) => emit('apply-patch', { hdrToneMapping: v }, v ? '已开启 HDR 色调映射' : '已关闭 HDR 色调映射')"
-        />
+      <div class="qp-row col">
+        <span class="qp-label">HDR 输出</span>
+        <div class="qp-segment" role="group" aria-label="HDR 输出">
+          <button
+            v-for="option in hdrModeOptions"
+            :key="option.id"
+            type="button"
+            class="qp-seg-btn"
+            :class="{ active: hdrMode === option.id }"
+            :aria-pressed="hdrMode === option.id"
+            :title="option.description"
+            @click="emit('apply-patch', { hdrMode: option.id }, `HDR 输出 · ${option.label}`)"
+          >
+            {{ option.label }}
+          </button>
+        </div>
       </div>
 
       <div class="qp-row">

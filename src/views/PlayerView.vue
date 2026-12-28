@@ -47,6 +47,7 @@ import {
   type PlaybackFailureNotice,
   type SourceLine,
   type SourceLineProbeResult,
+  type VideoQualityOptions,
 } from '../mygo'
 import DanmakuCanvas from '../components/player/DanmakuCanvas.vue'
 import DanmakuHeatmap from '../components/player/DanmakuHeatmap.vue'
@@ -61,6 +62,7 @@ import LoadingLogo from '../components/common/LoadingLogo.vue'
 import ShareLinkModal from '../components/common/ShareLinkModal.vue'
 import { formatClock } from '../utils/format'
 import { PLAYBACK_STATE_INTERVAL_MS } from '../utils/playbackTiming'
+import { resolveHDRMode } from '../utils/playbackHDR'
 
 const props = defineProps<{
   immersiveWindow: boolean
@@ -113,6 +115,7 @@ const state = ref<PlayerPlaybackState>({
   presetId: props.initialPresetId || 'original',
   anime4kMode: 'off',
   deband: false,
+  hdrMode: 'auto',
   hdrToneMapping: false,
   highQualityScale: false,
   hwdecMode: 'auto-safe',
@@ -1037,27 +1040,16 @@ async function handleSkipOpEd() {
 }
 
 async function applyVideoOptionPatch(
-  patch: Partial<{
-    anime4kMode: string
-    deband: boolean
-    hdrToneMapping: boolean
-    highQualityScale: boolean
-    hwdecMode: string
-    interpolation: boolean
-    iccProfileAuto: boolean
-    aspectMode: string
-    videoBrightness: number
-    videoContrast: number
-    videoSaturation: number
-    videoGamma: number
-  }>,
+  patch: Partial<VideoQualityOptions>,
   toastMsg?: string,
 ) {
   const hwMode = patch.hwdecMode ?? state.value.hwdecMode ?? 'auto-safe'
+  const hdrMode = resolveHDRMode(patch.hdrMode ?? state.value.hdrMode, state.value.hdrToneMapping)
   const next = {
     anime4kMode: patch.anime4kMode ?? state.value.anime4kMode ?? 'off',
     deband: patch.deband ?? state.value.deband,
-    hdrToneMapping: patch.hdrToneMapping ?? state.value.hdrToneMapping,
+    hdrMode,
+    hdrToneMapping: hdrMode === 'tone-map',
     highQualityScale: patch.highQualityScale ?? state.value.highQualityScale,
     hwdecMode: hwMode,
     interpolation: patch.interpolation ?? state.value.interpolation,
@@ -2093,6 +2085,7 @@ onBeforeUnmount(() => {
       :hwdec-current="state.hwdecCurrent"
       :fps="state.fps"
       :color-info="state.colorInfo"
+      :hdr-edr="state.hdrEDR"
       :audio-info="state.audioInfo"
       :video-bitrate="state.videoBitrate"
       :audio-bitrate="state.audioBitrate"

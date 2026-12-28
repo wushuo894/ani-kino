@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"log"
 	"runtime"
 	"sync"
 	"sync/atomic"
@@ -42,10 +43,10 @@ const (
 	nsOpenGLPFADoubleBuffer  uint32 = 5
 	nsOpenGLPFAAccelerated   uint32 = 73
 	nsOpenGLPFAColorSize     uint32 = 8
+	nsOpenGLPFAColorFloat    uint32 = 58
 	nsOpenGLPFAAlphaSize     uint32 = 11
 
 	nsOpenGLCPSwapInterval int64  = 222
-	glFramebufferBinding   uint32 = 0x8CA6
 	glPackAlignment        uint32 = 0x0D05
 	glRGBA                 uint32 = 0x1908
 	glUnsignedByte         uint32 = 0x1401
@@ -87,7 +88,6 @@ var (
 	cglUnlockCtx     func(ctx uintptr) int32
 	cglSetCurrentCtx func(ctx uintptr) int32
 	cglFlushDrawable func(ctx uintptr) int32
-	glGetIntegerv    func(pname uint32, data *int32)
 	glPixelStorei    func(pname uint32, param int32)
 	glReadPixels     func(x, y, width, height int32, format, typ uint32, pixels unsafe.Pointer)
 
@@ -117,6 +117,7 @@ var (
 	glProcCallback   uintptr
 	mpvUpdateCbPtr   uintptr
 	mainSyncTramp    uintptr
+	mainDispatchMu   sync.Mutex
 	mainTaskMu       sync.Mutex
 	mainTaskFn       func()
 	surfaceMu        sync.RWMutex
@@ -147,6 +148,12 @@ type embeddedSurface struct {
 	stopCh         chan struct{}
 	loopDone       chan struct{}
 	tornDown       atomic.Bool
+	canEDR         bool
+	edrRequested   bool // 只由事件循环通过 AppKit 主线程修改。
+	edrConfig      atomic.Pointer[edrTarget]
+	edrDisplayed   atomic.Bool
+	edrFailed      atomic.Bool
+	edrBuffer      *edrFramebuffer // OpenGL 渲染线程持有，退出后归 Detach 清理。
 }
 
 func initDarwinRuntime() error {
@@ -173,9 +180,9 @@ func initDarwinRuntime() error {
 		purego.RegisterLibFunc(&cglUnlockCtx, glLib, "CGLUnlockContext")
 		purego.RegisterLibFunc(&cglSetCurrentCtx, glLib, "CGLSetCurrentContext")
 		purego.RegisterLibFunc(&cglFlushDrawable, glLib, "CGLFlushDrawable")
-		purego.RegisterLibFunc(&glGetIntegerv, glLib, "glGetIntegerv")
 		purego.RegisterLibFunc(&glPixelStorei, glLib, "glPixelStorei")
 		purego.RegisterLibFunc(&glReadPixels, glLib, "glReadPixels")
+		initDarwinEDR(glLib)
 
 		_, _ = purego.Dlopen("/System/Library/Frameworks/AppKit.framework/AppKit", purego.RTLD_NOW|purego.RTLD_GLOBAL)
 
@@ -330,6 +337,9 @@ func runOnMainSync(fn func()) {
 		fn()
 		return
 	}
+	// 保证并发提交的同步任务不会覆盖正在等待主线程取走的闭包。
+	mainDispatchMu.Lock()
+	defer mainDispatchMu.Unlock()
 	mainTaskMu.Lock()
 	mainTaskFn = fn
 	mainTaskMu.Unlock()
@@ -386,7 +396,16 @@ func attachEmbeddedSurface(windowHandle uintptr, libmpvPath string, mpvCtx uintp
 			0,
 		}
 		pfCls := objc.ID(objc.GetClass("NSOpenGLPixelFormat"))
-		pf := objc.Send[objc.ID](objc.Send[objc.ID](pfCls, selAlloc), selInitWithAttrs, &attrs[0])
+		floatAttrs := []uint32{
+			nsOpenGLPFAOpenGLProfile, nsOpenGLProfile32Core,
+			nsOpenGLPFADoubleBuffer, nsOpenGLPFAAccelerated,
+			nsOpenGLPFAColorSize, 64, nsOpenGLPFAColorFloat, 0,
+		}
+		pf := objc.Send[objc.ID](objc.Send[objc.ID](pfCls, selAlloc), selInitWithAttrs, &floatAttrs[0])
+		floatFormat := pf != 0
+		if !floatFormat {
+			pf = objc.Send[objc.ID](objc.Send[objc.ID](pfCls, selAlloc), selInitWithAttrs, &attrs[0])
+		}
 		if pf == 0 {
 			setupErr = fmt.Errorf("创建 NSOpenGLPixelFormat 失败")
 			return
@@ -413,6 +432,10 @@ func attachEmbeddedSurface(windowHandle uintptr, libmpvPath string, mpvCtx uintp
 
 		glCtx := objc.Send[objc.ID](glView, selOpenGLContext)
 		objc.Send[uintptr](glCtx, selMakeCurrent)
+		var componentType int32
+		if floatFormat {
+			glGetFramebufferAtt(glFramebuffer, 0x0402 /* GL_BACK_LEFT */, 0x8211 /* GL_FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE */, &componentType)
+		}
 		// 关闭阻塞式 VSync 等待：mpv 已有精确帧时钟，避免 cglFlushDrawable 持锁阻塞 AppKit 全屏/缩放动画
 		swapInt := int32(0)
 		objc.Send[uintptr](glCtx, selSetValues, &swapInt, nsOpenGLCPSwapInterval)
@@ -452,6 +475,7 @@ func attachEmbeddedSurface(windowHandle uintptr, libmpvPath string, mpvCtx uintp
 			captureCh:     make(chan chan captureResult, 1),
 			stopCh:        make(chan struct{}),
 			loopDone:      make(chan struct{}),
+			canEDR:        componentType == glFloat && objc.Send[bool](glView, selRespondsTo, selSetOpenGLEDR),
 		}
 		s.updateBackingSizeOnMain()
 
@@ -579,23 +603,27 @@ func (s *embeddedSurface) renderLoop() {
 
 			cglLockContext(s.cglCtx)
 			cglSetCurrentCtx(s.cglCtx)
-
-			var fboID int32
-			glGetIntegerv(glFramebufferBinding, &fboID)
-			fbo := mpvOpenGLFBO{FBO: fboID, W: int32(w), H: int32(h), InternalFormat: 0}
-			flipY := int32(1)
-			params := []mpvRenderParam{
-				{Type: mpvRenderParamOpenGLFBO, Data: unsafe.Pointer(&fbo)},
-				{Type: mpvRenderParamFlipY, Data: unsafe.Pointer(&flipY)},
-				{Type: mpvRenderParamInvalid, Data: nil},
+			target, ok := s.renderFrame(int32(w), int32(h))
+			if !ok {
+				cglUnlockCtx(s.cglCtx)
+				reply <- captureResult{err: errors.New("当前视频帧无法截图")}
+				continue
 			}
-			s.renderFn(s.renderCtx, &params[0])
-
-			raw := make([]byte, w*h*4)
+			var raw []byte
+			var linear []float32
 			glPixelStorei(glPackAlignment, 1)
-			glReadPixels(0, 0, int32(w), int32(h), glRGBA, glUnsignedByte, unsafe.Pointer(&raw[0]))
+			if target != nil {
+				linear = make([]float32, w*h*4)
+				glReadPixels(0, 0, int32(w), int32(h), glRGBA, glFloat, unsafe.Pointer(&linear[0]))
+			} else {
+				raw = make([]byte, w*h*4)
+				glReadPixels(0, 0, int32(w), int32(h), glRGBA, glUnsignedByte, unsafe.Pointer(&raw[0]))
+			}
 			cglFlushDrawable(s.cglCtx)
 			cglUnlockCtx(s.cglCtx)
+			if target != nil {
+				raw = edrScreenshotSRGB(linear, target.primaries == "display-p3")
+			}
 
 			// OpenGL 帧缓冲原点在左下角，按行上下翻转为标准顶到底 RGBA，并强制不透明 Alpha=255
 			img := image.NewRGBA(image.Rect(0, 0, w, h))
@@ -622,20 +650,69 @@ func (s *embeddedSurface) renderLoop() {
 			cglLockContext(s.cglCtx)
 			cglSetCurrentCtx(s.cglCtx)
 
-			var fboID int32
-			glGetIntegerv(glFramebufferBinding, &fboID)
-			fbo := mpvOpenGLFBO{FBO: fboID, W: w, H: h, InternalFormat: 0}
-			flipY := int32(1)
-			params := []mpvRenderParam{
-				{Type: mpvRenderParamOpenGLFBO, Data: unsafe.Pointer(&fbo)},
-				{Type: mpvRenderParamFlipY, Data: unsafe.Pointer(&flipY)},
-				{Type: mpvRenderParamInvalid, Data: nil},
+			if _, ok := s.renderFrame(w, h); ok {
+				cglFlushDrawable(s.cglCtx)
 			}
-			s.renderFn(s.renderCtx, &params[0])
-			cglFlushDrawable(s.cglCtx)
 			cglUnlockCtx(s.cglCtx)
 		}
 	}
+}
+
+// renderFrame 在当前 GL 上下文中绘制。HDR 先写入浮点中间缓冲，再按 EDR 尺度呈现。
+func (s *embeddedSurface) renderFrame(w, h int32) (*edrTarget, bool) {
+	target := s.edrConfig.Load()
+	fbo := mpvOpenGLFBO{W: w, H: h}
+	if s.canEDR {
+		fbo.InternalFormat = glRGBA16F
+	}
+	if target != nil {
+		if s.edrBuffer == nil && !s.edrFailed.Load() {
+			s.edrBuffer = newEDRFramebuffer()
+		}
+		if s.edrBuffer == nil || !s.edrBuffer.resize(w, h) {
+			s.failEDRFrame()
+			s.edrDisplayed.Store(false)
+			return nil, false
+		}
+		fbo.FBO = int32(s.edrBuffer.framebuffer)
+	}
+
+	flipY := int32(1)
+	params := []mpvRenderParam{
+		{Type: mpvRenderParamOpenGLFBO, Data: unsafe.Pointer(&fbo)},
+		{Type: mpvRenderParamFlipY, Data: unsafe.Pointer(&flipY)},
+		{Type: mpvRenderParamInvalid, Data: nil},
+	}
+	if s.renderFn(s.renderCtx, &params[0]) < 0 {
+		s.edrDisplayed.Store(false)
+		if target != nil {
+			s.failEDRFrame()
+		}
+		glBindFramebuffer(glFramebuffer, 0)
+		return nil, false
+	}
+	if target != nil {
+		firstFrame := !s.edrDisplayed.Load()
+		if firstFrame {
+			_ = glGetEDRError()
+		}
+		s.edrBuffer.present(*target)
+		if firstFrame && glGetEDRError() != 0 {
+			s.failEDRFrame()
+			return nil, false
+		}
+	}
+	glBindFramebuffer(glFramebuffer, 0)
+	s.edrDisplayed.Store(target != nil)
+	return target, true
+}
+
+// 浮点渲染失败后让事件循环回到兼容的 SDR 目标，避免反复提交无效画面。
+func (s *embeddedSurface) failEDRFrame() {
+	if !s.edrFailed.Swap(true) {
+		log.Print("[AniKino][Player] macOS 浮点视频帧无法呈现，恢复 SDR 色调映射")
+	}
+	s.edrDisplayed.Store(false)
 }
 
 func (s *embeddedSurface) Detach() {
@@ -660,6 +737,7 @@ func (s *embeddedSurface) Detach() {
 			if s.cglCtx != 0 {
 				cglLockContext(s.cglCtx)
 				cglSetCurrentCtx(s.cglCtx)
+				s.edrBuffer.free()
 				s.freeFn(s.renderCtx)
 				cglSetCurrentCtx(0)
 				cglUnlockCtx(s.cglCtx)

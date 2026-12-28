@@ -1,12 +1,49 @@
 package store
 
 import (
+	"context"
 	"fmt"
 	"path/filepath"
 	"testing"
 
 	"github.com/wushuo894/ani-kino/internal/model"
+	"github.com/wushuo894/ani-kino/internal/store/dbgen"
 )
+
+// 旧版开关分别迁移到自动 HDR 和色调映射，显式关闭应始终按原样保存。
+func TestHDRSettingsMigration(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "settings.db"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	for _, tt := range []struct {
+		raw  string
+		mode string
+	}{
+		{`{"hdrToneMapping":false}`, model.HDRModeAuto},
+		{`{"hdrToneMapping":true}`, model.HDRModeToneMap},
+		{`{"hdrToneMapping":true,"hdrMode":"off"}`, model.HDRModeOff},
+	} {
+		if err := st.q.UpsertAppKV(context.Background(), dbgen.UpsertAppKVParams{Key: "settings", Value: tt.raw}); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := st.GetSettings()
+		if err != nil || cfg.HDRMode != tt.mode || cfg.HDRToneMapping != (tt.mode == model.HDRModeToneMap) {
+			t.Fatalf("GetSettings(%s): mode=%q mapping=%t err=%v", tt.raw, cfg.HDRMode, cfg.HDRToneMapping, err)
+		}
+	}
+	cfg := model.DefaultSettings()
+	cfg.HDRMode = model.HDRModeOff
+	if err := st.SaveSettings(cfg); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err = st.GetSettings()
+	if err != nil || cfg.HDRMode != model.HDRModeOff {
+		t.Fatalf("saved HDR mode=%q, err=%v", cfg.HDRMode, err)
+	}
+}
 
 // saveHistorySource 为进度测试创建真实播放源，避免被延迟回调保护逻辑忽略。
 func saveHistorySource(t *testing.T, st *Store, id, typ string) {

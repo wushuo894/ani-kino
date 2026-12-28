@@ -104,6 +104,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   windowY: -1,
   anime4kMode: 'off',
   deband: false,
+  hdrMode: 'auto',
   hdrToneMapping: false,
   highQualityScale: false,
   hwdecMode: 'auto-safe',
