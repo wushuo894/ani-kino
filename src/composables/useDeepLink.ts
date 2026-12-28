@@ -178,8 +178,11 @@ export function useDeepLinkHandler(ctx: DeepLinkContext) {
         name: act.sourceName || undefined,
         url: act.sourceUrl || undefined,
         username: act.username || undefined,
+        password: act.sourcePassword,
+        apiKey: act.sourceApiKey,
+        token: act.sourceToken,
       })
-      ctx.notifyInfo('已为您预填播放源信息，请核对并补全凭据后保存')
+      ctx.notifyInfo('已预填播放源信息，请核对后保存')
       return
     }
 

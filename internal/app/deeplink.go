@@ -26,7 +26,7 @@ import (
 //   - anikino://search?q=<关键词>
 //   - anikino://go/<home|library|favorites|history|sources|settings|plugins|downloads>
 //   - anikino://plugin/install?id=<插件ID> 或 ?url=<https://...akpkg>
-//   - anikino://source/add?type=<源类型>&name=<名称>&url=<地址>&username=<用户名>（忽略凭据参数）
+//   - anikino://source/add?type=<源类型>&name=<名称>&url=<地址>&username=<用户名>&password=<密码>&apiKey=<API Key>&token=<Token>（仅预填）
 //   - anikino://control/<toggle|play|pause|next|prev|seek|mute|volume|stop>
 func ParseDeepLink(rawURL string) (*model.DeepLinkAction, error) {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
@@ -165,6 +165,11 @@ func ParseDeepLink(rawURL string) (*model.DeepLinkAction, error) {
 		act.SourceName = strings.TrimSpace(firstNonEmpty("name", "title"))
 		act.SourceURL = strings.TrimSpace(firstNonEmpty("url", "server", "host"))
 		act.Username = strings.TrimSpace(firstNonEmpty("username", "user"))
+		// 保留密码中的空格等字符，原始链接无需传到预填表单。
+		act.SourcePassword = q.Get("password")
+		act.SourceAPIKey = firstNonEmpty("apiKey", "apikey", "api_key")
+		act.SourceToken = firstNonEmpty("token", "X-Plex-Token", "x-plex-token")
+		act.RawURL = ""
 		act.URL = "" // 避免误入直链播放
 		if act.SourceType == "" && act.SourceURL == "" && act.SourceName == "" {
 			return nil, errors.New("anikino://source/add 至少需要 type、name 或 url 参数")
@@ -285,7 +290,8 @@ func (a *App) HandleOpenFiles(paths []string) {
 func (a *App) HandleDeepLink(rawURL string) {
 	act, err := ParseDeepLink(rawURL)
 	if err != nil {
-		log.Printf("[AniKino] 忽略无效的协议唤起 %q：%v", rawURL, err)
+		// 解析错误可能包含带凭据的原始链接，不写入日志。
+		log.Print("[AniKino] 忽略无效的协议唤起")
 		return
 	}
 	log.Printf("[AniKino] 收到协议唤起：action=%s source=%s item=%s", act.Action, act.Source, act.ItemID)

@@ -1089,11 +1089,14 @@ type DeepLinkAction struct {
 	PluginID  string `json:"pluginId,omitempty"`  // 官方商店插件 ID
 	PluginURL string `json:"pluginUrl,omitempty"` // 外部 .akpkg 下载链接
 
-	// source_add 预填添加播放源参数（绝不接受密码/Token/APIKey，前端仅预填弹窗由用户确认）
-	SourceType string `json:"sourceType,omitempty"` // emby | jellyfin | plex | anirss | webdav | openlist | smb | nfs | local | 插件源 ID
-	SourceName string `json:"sourceName,omitempty"` // 播放源名称
-	SourceURL  string `json:"sourceUrl,omitempty"`  // 服务器地址
-	Username   string `json:"username,omitempty"`   // 可选用户名
+	// source_add 预填添加播放源参数（由用户确认保存）
+	SourceType     string `json:"sourceType,omitempty"`     // emby | jellyfin | plex | anirss | webdav | openlist | smb | nfs | local | 插件源 ID
+	SourceName     string `json:"sourceName,omitempty"`     // 播放源名称
+	SourceURL      string `json:"sourceUrl,omitempty"`      // 服务器地址
+	Username       string `json:"username,omitempty"`       // 可选用户名
+	SourcePassword string `json:"sourcePassword,omitempty"` // 可选密码，仅用于预填
+	SourceAPIKey   string `json:"sourceApiKey,omitempty"`   // 可选 API Key，仅用于预填
+	SourceToken    string `json:"sourceToken,omitempty"`    // 可选 Token，仅用于预填
 
 	// control 播放遥控参数
 	Command  string  `json:"command,omitempty"`  // toggle | play | pause | next | prev | seek | mute | volume | stop

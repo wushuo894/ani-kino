@@ -39,6 +39,9 @@ export interface SourcePrefill {
   name?: string
   url?: string
   username?: string
+  password?: string
+  apiKey?: string
+  token?: string
 }
 
 const props = defineProps<{
@@ -409,10 +412,23 @@ watch(
         if (props.prefill.name) form.value.name = props.prefill.name
         if (props.prefill.url) form.value.url = props.prefill.url
         if (props.prefill.username) form.value.username = props.prefill.username
+        if (props.prefill.password !== undefined) form.value.password = props.prefill.password
+
+        // 内置播放源各自只有一个密钥输入框，插件仍按声明的字段分别预填。
+        const { type } = form.value
+        const { apiKey = '', token = '' } = props.prefill
+        if (type === 'plex') {
+          form.value.token = token || apiKey
+        } else if (['emby', 'jellyfin', 'anirss', 'openlist'].includes(type)) {
+          form.value.apiKey = apiKey || token
+        } else {
+          form.value.apiKey = apiKey
+          form.value.token = token
+        }
       }
       // 普通添加始终从媒体服务器开始，深链接按预填类型选择分组。
       activeTypeGroup.value = props.prefill?.type ? getTypeMeta(props.prefill.type).group : 'server'
-      authMode.value = 'password'
+      authMode.value = form.value.apiKey ? 'apikey' : 'password'
       initProxyModeFromForm('')
       showAdvanced.value = false
     }

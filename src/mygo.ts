@@ -421,7 +421,7 @@ export interface DeepLinkAction {
   pluginId?: string;
   /** 外部 .akpkg 下载链接 */
   pluginUrl?: string;
-  /** source_add 预填添加播放源参数（绝不接受密码/Token/APIKey，前端仅预填弹窗由用户确认） */
+  /** source_add 预填添加播放源参数（由用户确认保存） */
   sourceType?: string;
   /** 播放源名称 */
   sourceName?: string;
@@ -429,6 +429,12 @@ export interface DeepLinkAction {
   sourceUrl?: string;
   /** 可选用户名 */
   username?: string;
+  /** 可选密码，仅用于预填 */
+  sourcePassword?: string;
+  /** 可选 API Key，仅用于预填 */
+  sourceApiKey?: string;
+  /** 可选 Token，仅用于预填 */
+  sourceToken?: string;
   /** control 播放遥控参数 */
   command?: string;
   /** 绝对值（如 volume=80 或 seek pos=120） */
