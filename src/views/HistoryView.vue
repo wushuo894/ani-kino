@@ -388,10 +388,11 @@ async function handleClearAll(sourceId: string, remoteIds: string[]) {
   gap: 18px;
 }
 
+/* 记录卡片与上方统计面板使用同一主题底色。 */
 .history-card {
   border-radius: 15px;
   overflow: hidden;
-  background: rgba(18, 22, 34, 0.86);
+  background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
   transition: transform 0.18s ease, border-color 0.18s ease;
 }
@@ -404,7 +405,7 @@ async function handleClearAll(sourceId: string, remoteIds: string[]) {
 .thumb-box {
   position: relative;
   aspect-ratio: 16 / 9;
-  background: rgba(15, 23, 42, 0.5);
+  background: linear-gradient(145deg, var(--bg-surface-strong), var(--bg-canvas));
   cursor: pointer;
   overflow: hidden;
 }
@@ -461,7 +462,7 @@ button.history-source-badge[aria-expanded="true"] {
   justify-content: center;
   font-size: 24px;
   font-weight: 800;
-  color: var(--ink-muted);
+  color: var(--ink-secondary);
 }
 
 .thumb-overlay {
@@ -516,7 +517,7 @@ button.history-source-badge[aria-expanded="true"] {
 .ep-sub {
   margin-top: 3px;
   font-size: 12px;
-  color: var(--ink-muted);
+  color: var(--ink-secondary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -532,7 +533,7 @@ button.history-source-badge[aria-expanded="true"] {
   align-items: center;
   justify-content: space-between;
   font-size: 11.5px;
-  color: var(--ink-muted);
+  color: var(--ink-secondary);
 }
 
 .stats-overview {
