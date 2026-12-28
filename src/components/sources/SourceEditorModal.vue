@@ -376,73 +376,6 @@ watch(customProxyUrl, (val) => {
   }
 })
 
-watch(
-  () => props.show,
-  (vis) => {
-    if (!vis) {
-      stopPlexPinPoll()
-      showRemoteBrowser.value = false
-      return
-    }
-    const src = props.editingSource
-    if (src) {
-      form.value = {
-        ...src,
-        localPaths: [...(src.localPaths || [])],
-        localPathTypes: { ...(src.localPathTypes || {}) },
-        scrapeEnabled: src.scrapeEnabled ?? true,
-        scrapeProviders: [...(src.scrapeProviders || [])],
-        scrapeLanguage: src.scrapeLanguage ?? '',
-        scrapeThreads: src.scrapeThreads ?? 0,
-        scrapeDelayMs: src.scrapeDelayMs ?? 0,
-        scrapeSkipExisting: src.scrapeSkipExisting ?? true,
-        scrapeWriteNfo: Boolean(src.scrapeWriteNfo),
-        scrapeDownloadImages: Boolean(src.scrapeDownloadImages),
-        scrapeMaxBackdrops: src.scrapeMaxBackdrops ?? 0,
-        extra: { ...(src.extra || {}) },
-      }
-      activeTypeGroup.value = getTypeMeta(src.type).group
-      authMode.value = src.apiKey && !src.username ? 'apikey' : 'password'
-      initProxyModeFromForm(src.proxyUrl)
-      showAdvanced.value = Boolean(src.proxyUrl || src.skipTlsVerify)
-    } else {
-      form.value = emptyForm()
-      if (props.prefill) {
-        if (props.prefill.type) form.value.type = props.prefill.type
-        if (props.prefill.name) form.value.name = props.prefill.name
-        if (props.prefill.url) form.value.url = props.prefill.url
-        if (props.prefill.username) form.value.username = props.prefill.username
-        if (props.prefill.password !== undefined) form.value.password = props.prefill.password
-
-        // 内置播放源各自只有一个密钥输入框，插件仍按声明的字段分别预填。
-        const { type } = form.value
-        const { apiKey = '', token = '' } = props.prefill
-        if (type === 'plex') {
-          form.value.token = token || apiKey
-        } else if (['emby', 'jellyfin', 'anirss', 'openlist'].includes(type)) {
-          form.value.apiKey = apiKey || token
-        } else {
-          form.value.apiKey = apiKey
-          form.value.token = token
-        }
-      }
-      // 普通添加始终从媒体服务器开始，深链接按预填类型选择分组。
-      activeTypeGroup.value = props.prefill?.type ? getTypeMeta(props.prefill.type).group : 'server'
-      authMode.value = form.value.apiKey ? 'apikey' : 'password'
-      initProxyModeFromForm('')
-      showAdvanced.value = false
-    }
-    void refreshGlobalProxyInfo()
-    void refreshPluginSources().then(() => {
-      if (!props.editingSource && props.prefill?.type) {
-        activeTypeGroup.value = getTypeMeta(form.value.type).group
-      }
-    })
-    void refreshScraperProviders()
-  },
-  { immediate: true },
-)
-
 function switchTypeGroup(group: SourceTypeGroup) {
   activeTypeGroup.value = group
   const curMeta = getTypeMeta(form.value.type)
@@ -560,6 +493,74 @@ function stopPlexPinPoll() {
   plexPinPolling.value = false
   plexPinCode.value = ''
 }
+
+// 立即监听可能需要停止 Plex 轮询，先初始化定时器再注册。
+watch(
+  () => props.show,
+  (vis) => {
+    if (!vis) {
+      stopPlexPinPoll()
+      showRemoteBrowser.value = false
+      return
+    }
+    const src = props.editingSource
+    if (src) {
+      form.value = {
+        ...src,
+        localPaths: [...(src.localPaths || [])],
+        localPathTypes: { ...(src.localPathTypes || {}) },
+        scrapeEnabled: src.scrapeEnabled ?? true,
+        scrapeProviders: [...(src.scrapeProviders || [])],
+        scrapeLanguage: src.scrapeLanguage ?? '',
+        scrapeThreads: src.scrapeThreads ?? 0,
+        scrapeDelayMs: src.scrapeDelayMs ?? 0,
+        scrapeSkipExisting: src.scrapeSkipExisting ?? true,
+        scrapeWriteNfo: Boolean(src.scrapeWriteNfo),
+        scrapeDownloadImages: Boolean(src.scrapeDownloadImages),
+        scrapeMaxBackdrops: src.scrapeMaxBackdrops ?? 0,
+        extra: { ...(src.extra || {}) },
+      }
+      activeTypeGroup.value = getTypeMeta(src.type).group
+      authMode.value = src.apiKey && !src.username ? 'apikey' : 'password'
+      initProxyModeFromForm(src.proxyUrl)
+      showAdvanced.value = Boolean(src.proxyUrl || src.skipTlsVerify)
+    } else {
+      form.value = emptyForm()
+      if (props.prefill) {
+        if (props.prefill.type) form.value.type = props.prefill.type
+        if (props.prefill.name) form.value.name = props.prefill.name
+        if (props.prefill.url) form.value.url = props.prefill.url
+        if (props.prefill.username) form.value.username = props.prefill.username
+        if (props.prefill.password !== undefined) form.value.password = props.prefill.password
+
+        // 内置播放源各自只有一个密钥输入框，插件仍按声明的字段分别预填。
+        const { type } = form.value
+        const { apiKey = '', token = '' } = props.prefill
+        if (type === 'plex') {
+          form.value.token = token || apiKey
+        } else if (['emby', 'jellyfin', 'anirss', 'openlist'].includes(type)) {
+          form.value.apiKey = apiKey || token
+        } else {
+          form.value.apiKey = apiKey
+          form.value.token = token
+        }
+      }
+      // 普通添加始终从媒体服务器开始，深链接按预填类型选择分组。
+      activeTypeGroup.value = props.prefill?.type ? getTypeMeta(props.prefill.type).group : 'server'
+      authMode.value = form.value.apiKey ? 'apikey' : 'password'
+      initProxyModeFromForm('')
+      showAdvanced.value = false
+    }
+    void refreshGlobalProxyInfo()
+    void refreshPluginSources().then(() => {
+      if (!props.editingSource && props.prefill?.type) {
+        activeTypeGroup.value = getTypeMeta(form.value.type).group
+      }
+    })
+    void refreshScraperProviders()
+  },
+  { immediate: true },
+)
 
 async function handleStartPlexPin() {
   stopPlexPinPoll()
