@@ -946,4 +946,3 @@ export async function renderLibraryCoverToCanvas(
 export function exportCanvasDataURL(canvas: HTMLCanvasElement, quality = 0.92): string {
   return canvas.toDataURL('image/jpeg', quality)
 }
-

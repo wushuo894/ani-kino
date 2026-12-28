@@ -106,4 +106,3 @@ type WatchHistory struct {
 	Completed    int64
 	UpdatedAt    int64
 }
-
