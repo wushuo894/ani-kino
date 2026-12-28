@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { applyWindowFrame, startWindowFrameTracking, windowFrame } from './composables/useWindowFrame'
 import { usePluginStoreUpdates } from './composables/usePluginStoreUpdates'
 import { isIndexedSourceType } from './utils/sourceTypes'
 import type { DetailNavigationState } from './utils/detailNavigation'
@@ -198,47 +199,17 @@ if (typeof document !== 'undefined') {
 const customControlsImmersive = winImmersive || linuxImmersive
 const immersiveWindow = macImmersive || customControlsImmersive
 
-// Windows 10 与 Linux 无边框透明窗口缺少系统原生圆角，前端在非最大化/非全屏时启用抗锯齿圆角窗口
-const isWin10 = ref(false)
-const isWinFullOrMax = ref(false)
-const isNativeFullscreen = ref(false)
-const win10Rounded = computed(
-  () => ((winImmersive && isWin10.value) || linuxImmersive) && !isWinFullOrMax.value && !isNativeFullscreen.value,
+// 自绘外角使用创建原生窗口时的同一平台判断。
+const isDocumentFullscreen = ref(false)
+const webviewRounded = computed(
+  () => windowFrame.value.webViewCorners &&
+    !windowFrame.value.maximized && !windowFrame.value.fullscreen && !isDocumentFullscreen.value,
 )
 
-function syncWinMaximizedState() {
-  if (!customControlsImmersive) return
-  const full = !!document.fullscreenElement || isNativeFullscreen.value
-  const nearMaxOuter =
-    window.outerWidth >= window.screen.availWidth - 2 &&
-    window.outerHeight >= window.screen.availHeight - 2
-  const nearMaxInner =
-    window.innerWidth >= window.screen.width - 2 &&
-    window.innerHeight >= window.screen.height - 2
-  isWinFullOrMax.value = full || nearMaxOuter || nearMaxInner
-}
-
-async function detectWindows10() {
-  if (!winImmersive) return
-  try {
-    const uaData = (navigator as any).userAgentData
-    if (uaData?.getHighEntropyValues) {
-      const info = await uaData.getHighEntropyValues(['platformVersion'])
-      const major = parseInt(String(info?.platformVersion || '').split('.')[0] || '0', 10)
-      // Chromium UA-CH 规范：Windows 11 platformVersion >= 13，Windows 10 为 1..10
-      isWin10.value = major > 0 && major < 13
-      return
-    }
-  } catch {
-    // 忽略高熵接口异常
-  }
-  isWin10.value = false
-}
-
 watch(
-  win10Rounded,
+  webviewRounded,
   (val) => {
-    document.documentElement.classList.toggle('win10-rounded', val)
+    document.documentElement.classList.toggle('webview-rounded', val)
   },
   { immediate: true },
 )
@@ -1620,11 +1591,26 @@ async function handlePlaybackRetry(local = false, lineId?: string) {
   }
 }
 
-function handlePlayerClosed() {
-  playRequestSeq++
+let closingPlaybackSeq: number | undefined
+
+// 返回按钮、播放结束与协议控制都等后端释放视频层并恢复窗口后再切换页面。
+async function handlePlayerClosed() {
+  if (closingPlaybackSeq === playRequestSeq) return
+  const seq = ++playRequestSeq
+  const closed = activePlayer.value
+  closingPlaybackSeq = seq
+  try {
+    const frame = await Backend.stopPlayback()
+    // Win10 返回系统已经恢复的窗口状态，在切换页面前恢复外角。
+    if (frame) applyWindowFrame(frame)
+  } catch {
+    // 窗口仍允许返回，避免后端异常把用户留在播放页。
+  } finally {
+    if (closingPlaybackSeq === seq) closingPlaybackSeq = undefined
+  }
+  if (seq !== playRequestSeq || activePlayer.value !== closed) return
   playerFailure.value = null
   playerLaunching.value = false
-  const closed = activePlayer.value
   activePlayer.value = null
   refreshWatchHistory()
   if (activeDetail.value && detailViewRef.value) {
@@ -1849,7 +1835,7 @@ let stopWebDAVSyncListener: (() => void) | null = null
 let stopPlaybackProgressListener: (() => void) | null = null
 let stopPlaybackFailureListener: (() => void) | null = null
 let stopSourceLineSwitchedListener: (() => void) | null = null
-let stopWindowFullscreenListener: (() => void) | null = null
+let stopWindowFrameListener: (() => void) | undefined
 const scanTasks = ref<ScanProgress[]>([])
 const scanLiveRefreshAt = new Map<string, number>()
 let scanLiveRefreshInFlight = false
@@ -1948,8 +1934,9 @@ function handleClearFinishedScans() {
 }
 
 if (customControlsImmersive) {
-  useEventListener(window, 'resize', syncWinMaximizedState)
-  useEventListener(document, 'fullscreenchange', syncWinMaximizedState)
+  useEventListener(document, 'fullscreenchange', () => {
+    isDocumentFullscreen.value = !!document.fullscreenElement
+  })
 }
 
 // 全局隐私锁快捷键：macOS ⌘⇧P / Win & Linux Ctrl+Shift+P 快速解锁或重新锁定隐藏播放源
@@ -1976,11 +1963,8 @@ onMounted(async () => {
   watch(isDark, () => {
     setTimeout(syncPluginThemeTokens, 0)
   })
-  if (winImmersive) {
-    detectWindows10()
-  }
   if (customControlsImmersive) {
-    syncWinMaximizedState()
+    stopWindowFrameListener = startWindowFrameTracking()
   }
   stopDeepLinkListener = events.deeplink.on((act) => {
     void handleDeepLinkAction(act)
@@ -2012,10 +1996,6 @@ onMounted(async () => {
     } else {
       void refreshDownloadTasks()
     }
-  })
-  stopWindowFullscreenListener = events.windowFullscreen.on((full) => {
-    isNativeFullscreen.value = Boolean(full)
-    syncWinMaximizedState()
   })
   stopSourceLineSwitchedListener = events.sourceLineSwitched.on((ev) => {
     if (!ev) return
@@ -2117,10 +2097,7 @@ onBeforeUnmount(() => {
     stopDownloadListener()
     stopDownloadListener = null
   }
-  if (stopWindowFullscreenListener) {
-    stopWindowFullscreenListener()
-    stopWindowFullscreenListener = null
-  }
+  stopWindowFrameListener?.()
 })
 </script>
 
@@ -2139,7 +2116,7 @@ onBeforeUnmount(() => {
           class="app-shell"
           :class="{
             'immersive-window': immersiveWindow,
-            'win10-rounded': win10Rounded,
+            'webview-rounded': webviewRounded,
             'is-dark': isDark,
             'is-light': !isDark,
             'player-mode': !!activePlayer,
@@ -2470,15 +2447,15 @@ onBeforeUnmount(() => {
   background-color: var(--bg-canvas);
 }
 
-.app-shell.win10-rounded {
-  border-radius: 10px;
+.app-shell.webview-rounded {
+  border-radius: var(--window-corner-radius);
 }
 
-.app-shell.win10-rounded.is-light:not(.player-mode) {
+.app-shell.webview-rounded.is-light:not(.player-mode) {
   box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.14);
 }
 
-.app-shell.win10-rounded.is-dark:not(.player-mode) {
+.app-shell.webview-rounded.is-dark:not(.player-mode) {
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.12);
 }
 

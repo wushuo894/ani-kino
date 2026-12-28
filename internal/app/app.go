@@ -51,8 +51,8 @@ var playbackFailureEvent = mygo.NewEvent[model.PlaybackFailureNotice]("playbackF
 // playbackProgressSavedEvent 通知前端补传或远端停止上报已完成。
 var playbackProgressSavedEvent = mygo.NewEvent[string]("playbackProgressSaved")
 
-// windowFullscreenEvent 在原生主窗口进入或退出全屏时通知前端同步移除/恢复无边框圆角。
-var windowFullscreenEvent = mygo.NewEvent[bool]("windowFullscreen")
+// windowFrameChangedEvent 同步同一次读取的原生窗口全屏和最大化状态。
+var windowFrameChangedEvent = mygo.NewEvent[model.WindowFrameState]("windowFrameChanged")
 
 // downloadProgressEvent 向前端实时推送媒体下载任务队列的进度、速率与状态变更。
 var downloadProgressEvent = mygo.NewEvent[model.DownloadSummaryEvent]("downloadProgress")
@@ -128,6 +128,9 @@ type App struct {
 	miniPrevX     int
 	miniPrevY     int
 	miniPrevTop   bool
+
+	windowFrameRevision uint64 // 只在 UI 线程读写。
+	windowCornerClip    windowCornerClip
 
 	// 退出与关闭状态只在主线程的窗口和应用回调中读写。
 	windowClosePending bool
@@ -216,27 +219,68 @@ type App struct {
 	pendingVideoOpts   *model.VideoQualityOptions
 }
 
-// SetMainWindow 注入主窗口实例，供单窗口同进程 libmpv 视频层嵌入，并监听全屏状态避免轮询抢占主线程。
+// SetMainWindow 注入主窗口实例，供单窗口同进程 libmpv 视频层嵌入，并监听原生窗口状态避免轮询抢占主线程。
 func (a *App) SetMainWindow(w *mygo.Window) {
 	a.winMu.Lock()
 	a.mainWin = w
 	a.winMu.Unlock()
-	if w != nil {
-		w.OnEnterFullScreen(func() {
-			a.isFullscreen.Store(true)
-			_ = windowFullscreenEvent.Emit(w, true)
-			if a.player != nil {
-				a.player.EndWindowTransition()
-			}
-		})
-		w.OnLeaveFullScreen(func() {
-			a.isFullscreen.Store(false)
-			_ = windowFullscreenEvent.Emit(w, false)
-			if a.player != nil {
-				a.player.EndWindowTransition()
-			}
-		})
+	if w == nil {
+		return
 	}
+	if usesWindowsWebViewCorners() {
+		syncCorners := func() { a.windowCornerClip.sync(w, false) }
+		w.OnShow(syncCorners)
+		w.OnResize(syncCorners)
+		w.OnMove(syncCorners)
+		w.OnEnterFullScreen(syncCorners)
+		w.OnLeaveFullScreen(syncCorners)
+		// 主窗口创建时可能已显示，先应用一次初始裁剪。
+		mygo.RunOnMain(syncCorners)
+	}
+	emitFrame := func() { _ = windowFrameChangedEvent.Emit(w, a.readWindowFrameState(w)) }
+	w.OnMaximize(emitFrame)
+	w.OnUnmaximize(emitFrame)
+	// 从最小化恢复时，系统可能回到普通窗口，也可能回到最大化窗口。
+	w.OnRestore(emitFrame)
+	w.OnEnterFullScreen(func() {
+		a.isFullscreen.Store(true)
+		emitFrame()
+		if a.player != nil {
+			a.player.EndWindowTransition()
+		}
+	})
+	w.OnLeaveFullScreen(func() {
+		a.isFullscreen.Store(false)
+		emitFrame()
+		if a.player != nil {
+			a.player.EndWindowTransition()
+		}
+	})
+}
+
+// GetWindowFrameState 返回当前主窗口状态，供前端初始化窗口控制与圆角。
+func (a *App) GetWindowFrameState() model.WindowFrameState {
+	a.winMu.RLock()
+	w := a.mainWin
+	a.winMu.RUnlock()
+	return a.readWindowFrameState(w)
+}
+
+// readWindowFrameState 在同一次 UI 线程调用中读取窗口标志并编号。
+func (a *App) readWindowFrameState(w *mygo.Window) (state model.WindowFrameState) {
+	mygo.RunOnMain(func() {
+		if w == nil || w.IsDestroyed() {
+			return
+		}
+		a.windowFrameRevision++
+		state = model.WindowFrameState{
+			Revision:       a.windowFrameRevision,
+			Maximized:      w.IsMaximized(),
+			Fullscreen:     w.IsFullScreen(),
+			WebViewCorners: runtime.GOOS == "linux" || usesWindowsWebViewCorners(),
+		}
+	})
+	return state
 }
 
 // SaveWindowBounds 在用户开启「记住窗口大小与位置」且非全屏时持久化主窗口几何信息。

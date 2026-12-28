@@ -20,6 +20,14 @@ const (
 	SourceAniRSS   = "anirss"
 )
 
+// WindowFrameState 表示同一时刻读到的主窗口状态。Revision 用于忽略迟到的桥接消息。
+type WindowFrameState struct {
+	Revision       uint64 `json:"revision"`
+	Maximized      bool   `json:"maximized"`
+	Fullscreen     bool   `json:"fullscreen"`
+	WebViewCorners bool   `json:"webViewCorners"`
+}
+
 // RemoteDirEntry 表示远程文件系统（WebDAV / SMB / NFS）目录浏览器中的单个子目录节点。
 type RemoteDirEntry struct {
 	Name string `json:"name"`

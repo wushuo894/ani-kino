@@ -1378,8 +1378,7 @@ async function handleToggleFullscreen() {
   await Backend.playerToggleFullscreen().catch(() => {})
 }
 
-async function handleClose() {
-  await Backend.stopPlayback().catch(() => {})
+function handleClose() {
   emit('close')
 }
 

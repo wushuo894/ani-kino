@@ -614,45 +614,20 @@ func (a *App) ExportDiagnosticsZip() (string, error) {
 	return savePath, nil
 }
 
-// WindowMinimize 最小化主窗口（供 Windows 沉浸式胶囊控制按钮调用）。
-func (a *App) WindowMinimize() {
-	a.winMu.RLock()
-	w := a.mainWin
-	a.winMu.RUnlock()
-	if w != nil && !w.IsDestroyed() {
-		w.Minimize()
-	}
-}
-
-// WindowToggleMaximize 切换主窗口最大化/还原状态，返回切换后是否处于最大化。
-func (a *App) WindowToggleMaximize() bool {
+// WindowToggleMaximize 切换主窗口最大化/还原状态。
+func (a *App) WindowToggleMaximize() {
 	a.winMu.RLock()
 	w := a.mainWin
 	a.winMu.RUnlock()
 	if w == nil || w.IsDestroyed() {
-		return false
+		return
 	}
 	// 若窗口仍处于全屏态（如 Windows 移除 WS_THICKFRAME 或 Linux GTK fullscreen），先退出全屏恢复可缩放边框
 	if a.isFullscreen.Load() || w.IsFullScreen() {
 		go w.SetFullScreen(false)
-		return false
+		return
 	}
-	if w.IsMaximized() {
-		w.Unmaximize()
-		return false
-	}
-	w.Maximize()
-	return true
-}
-
-// WindowClose 关闭主窗口。
-func (a *App) WindowClose() {
-	a.winMu.RLock()
-	w := a.mainWin
-	a.winMu.RUnlock()
-	if w != nil && !w.IsDestroyed() {
-		w.Close()
-	}
+	w.ToggleMaximize()
 }
 
 // GetAppVersion 返回当前应用版本号。

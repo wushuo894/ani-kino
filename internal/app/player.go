@@ -1132,8 +1132,8 @@ func findNextEpisodeInSlice(eps []model.EpisodeItem, currentEpID string) *model.
 	return nil
 }
 
-// StopPlayback 停止当前播放并卸载主窗口底层视频层，同时释放预读分片内存缓存。
-func (a *App) StopPlayback() {
+// StopPlayback 停止播放并释放视频层。Windows 10 同步退出全屏后返回主窗口状态。
+func (a *App) StopPlayback() *model.WindowFrameState {
 	a.playingOffline.Store(false)
 	a.clearNowPlaying()
 	if err := a.player.Stop(); err != nil {
@@ -1150,10 +1150,23 @@ func (a *App) StopPlayback() {
 		a.winMu.RLock()
 		w := a.mainWin
 		a.winMu.RUnlock()
-		if w != nil && !w.IsDestroyed() && (a.isFullscreen.Load() || w.IsFullScreen()) {
-			go w.SetFullScreen(false)
+		if w != nil && !w.IsDestroyed() {
+			if usesWindowsWebViewCorners() {
+				// 在返回浏览页前重新应用 HWND 裁剪，包括普通窗口进出播放器的情况。
+				var frame model.WindowFrameState
+				mygo.RunOnMain(func() {
+					w.SetFullScreen(false)
+					a.windowCornerClip.sync(w, true)
+					frame = a.readWindowFrameState(w)
+				})
+				return &frame
+			}
+			if a.isFullscreen.Load() || w.IsFullScreen() {
+				go w.SetFullScreen(false)
+			}
 		}
 	}
+	return nil
 }
 
 // GetPlaybackState 返回当前实时播放状态（进度、缓冲、音轨、字幕、章节、跳过片头/片尾信息）。
@@ -1906,7 +1919,7 @@ func (a *App) PlayerSetVideoOptions(opts model.VideoQualityOptions) error {
 	return nil
 }
 
-// PlayerToggleFullscreen 切换主窗口全屏（先暂停 OpenGL 重绘避免争锁，再异步触发系统全屏动画）。
+// PlayerToggleFullscreen 暂停 OpenGL 重绘后切换主窗口全屏。
 func (a *App) PlayerToggleFullscreen() error {
 	a.winMu.RLock()
 	w := a.mainWin
@@ -1915,7 +1928,12 @@ func (a *App) PlayerToggleFullscreen() error {
 		if a.player != nil {
 			a.player.BeginWindowTransition(700 * time.Millisecond)
 		}
-		go w.ToggleFullScreen()
+		if usesWindowsWebViewCorners() {
+			// Win32 切换同步完成，避免延迟提交的全屏请求落到返回页面之后。
+			w.ToggleFullScreen()
+		} else {
+			go w.ToggleFullScreen()
+		}
 	}
 	return nil
 }

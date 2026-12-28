@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { windowMaximized as maximized } from '../../composables/useWindowFrame'
+import { currentWindow } from 'mygo-runtime'
 import { App as Backend } from '../../mygo'
 
 defineProps<{
@@ -7,18 +8,17 @@ defineProps<{
   playerMode?: boolean
 }>()
 
-const maximized = ref(false)
-
 function handleMinimize() {
-  Backend.windowMinimize().catch(() => {})
+  void currentWindow.minimize().catch(() => {})
 }
 
-async function handleToggleMaximize() {
-  maximized.value = await Backend.windowToggleMaximize().catch(() => maximized.value)
+// 主页面与播放页的按钮均由原生窗口事件更新图标与状态。
+function handleToggleMaximize() {
+  void Backend.windowToggleMaximize().catch(() => {})
 }
 
 function handleClose() {
-  Backend.windowClose().catch(() => {})
+  void currentWindow.close().catch(() => {})
 }
 </script>
 

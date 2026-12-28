@@ -1426,6 +1426,14 @@ export interface WebDAVSyncResult {
  */
 export interface Window {}
 
+/** WindowFrameState 表示同一时刻读到的主窗口状态。Revision 用于忽略迟到的桥接消息。 */
+export interface WindowFrameState {
+  revision: number;
+  maximized: boolean;
+  fullscreen: boolean;
+  webViewCorners: boolean;
+}
+
 /** WorkIdentity 是跨播放源匹配所需的最小作品信息。 */
 export interface WorkIdentity {
   mediaType: string;
@@ -1569,6 +1577,8 @@ export const App = {
   getWebDAVSyncConfig: bind<[], WebDAVSyncConfig>("App.GetWebDAVSyncConfig", () => []),
   /** GetWebViewHardwareAcceleration 返回下次启动时界面硬件加速的配置状态。 */
   getWebViewHardwareAcceleration: bind<[], boolean>("App.GetWebViewHardwareAcceleration", () => []),
+  /** GetWindowFrameState 返回当前主窗口状态，供前端初始化窗口控制与圆角。 */
+  getWindowFrameState: bind<[], WindowFrameState>("App.GetWindowFrameState", () => []),
   /** GetWorkSummary fetches one work for favorites and cross-source checks without prefetching streams. */
   getWorkSummary: bind<[string, string], MediaItem>("App.GetWorkSummary", (sourceID: string, itemID: string) => [sourceID, itemID]),
   /** HandleDeepLink 处理来自系统的 anikino:// 唤起请求，将主窗口前置并通知前端执行。 */
@@ -1739,7 +1749,7 @@ export const App = {
   playerToggleAlwaysOnTop: bind<[], boolean>("App.PlayerToggleAlwaysOnTop", () => []),
   /** PlayerToggleDanmaku 实时开关当前播放的弹幕显示。 */
   playerToggleDanmaku: bind<[], boolean>("App.PlayerToggleDanmaku", () => []),
-  /** PlayerToggleFullscreen 切换主窗口全屏（先暂停 OpenGL 重绘避免争锁，再异步触发系统全屏动画）。 */
+  /** PlayerToggleFullscreen 暂停 OpenGL 重绘后切换主窗口全屏。 */
   playerToggleFullscreen: bind<[], void>("App.PlayerToggleFullscreen", () => []),
   /** PlayerToggleMiniMode 切换极简迷你置顶浮窗模式（缩小并置顶；再次调用恢复原窗口尺寸与置顶态）。 */
   playerToggleMiniMode: bind<[], boolean>("App.PlayerToggleMiniMode", () => []),
@@ -1830,7 +1840,7 @@ export const App = {
   setEmbyEpisodeGroup: bind<[string, string, string], void>("App.SetEmbyEpisodeGroup", (sourceID: string, itemID: string, episodeGroupID: string) => [sourceID, itemID, episodeGroupID]),
   /** SetLocalMetadataLocked 切换单个本地作品的元数据锁定状态（锁定后自动扫描与默认批量强制刮削均跳过该条目）。 */
   setLocalMetadataLocked: bind<[string, string, boolean], void>("App.SetLocalMetadataLocked", (sourceID: string, itemID: string, locked: boolean) => [sourceID, itemID, locked]),
-  /** SetMainWindow 注入主窗口实例，供单窗口同进程 libmpv 视频层嵌入，并监听全屏状态避免轮询抢占主线程。 */
+  /** SetMainWindow 注入主窗口实例，供单窗口同进程 libmpv 视频层嵌入，并监听原生窗口状态避免轮询抢占主线程。 */
   setMainWindow: bind<[Window | null], void>("App.SetMainWindow", (w: Window | null) => [w]),
   /** SetPlayed 设置剧集/电影或单集为已看 / 未看（episodeID 为空表示操作整部作品，非空表示操作单集）。 */
   setPlayed: bind<[string, string, string, boolean], void>("App.SetPlayed", (sourceID: string, itemID: string, episodeID: string, played: boolean) => [sourceID, itemID, episodeID, played]),
@@ -1844,8 +1854,8 @@ export const App = {
   setWebViewHardwareAcceleration: bind<[boolean], void>("App.SetWebViewHardwareAcceleration", (enabled: boolean) => [enabled]),
   /** Shutdown 释放流服务、播放器与数据库连接。 */
   shutdown: bind<[], void>("App.Shutdown", () => []),
-  /** StopPlayback 停止当前播放并卸载主窗口底层视频层，同时释放预读分片内存缓存。 */
-  stopPlayback: bind<[], void>("App.StopPlayback", () => []),
+  /** StopPlayback 停止播放并释放视频层。Windows 10 同步退出全屏后返回主窗口状态。 */
+  stopPlayback: bind<[], WindowFrameState | null>("App.StopPlayback", () => []),
   /** SwitchSourceLine 保存手动选择的线路，并清理依赖旧入口的缓存。 */
   switchSourceLine: bind<[string, string], MediaSource>("App.SwitchSourceLine", (sourceID: string, lineID: string) => [sourceID, lineID]),
   /** SyncBangumiEpisode 手动将指定番剧的某一集同步到 Bangumi 标记为「看过」。 */
@@ -1877,12 +1887,8 @@ export const App = {
    * dataURL 支持标准 data:image/(png|jpeg|webp);base64,... 字符串。
    */
   updateLibraryCoverImage: bind<[string, string, string], void>("App.UpdateLibraryCoverImage", (sourceID: string, libraryID: string, dataURL: string) => [sourceID, libraryID, dataURL]),
-  /** WindowClose 关闭主窗口。 */
-  windowClose: bind<[], void>("App.WindowClose", () => []),
-  /** WindowMinimize 最小化主窗口（供 Windows 沉浸式胶囊控制按钮调用）。 */
-  windowMinimize: bind<[], void>("App.WindowMinimize", () => []),
-  /** WindowToggleMaximize 切换主窗口最大化/还原状态，返回切换后是否处于最大化。 */
-  windowToggleMaximize: bind<[], boolean>("App.WindowToggleMaximize", () => []),
+  /** WindowToggleMaximize 切换主窗口最大化/还原状态。 */
+  windowToggleMaximize: bind<[], void>("App.WindowToggleMaximize", () => []),
 } as const;
 
 // ---- Events ----
@@ -1899,8 +1905,8 @@ export const events = {
   playbackFailure: event<PlaybackFailureNotice>("playbackFailure"),
   /** playbackProgressSavedEvent 通知前端补传或远端停止上报已完成。 */
   playbackProgressSaved: event<string>("playbackProgressSaved"),
-  /** windowFullscreenEvent 在原生主窗口进入或退出全屏时通知前端同步移除/恢复无边框圆角。 */
-  windowFullscreen: event<boolean>("windowFullscreen"),
+  /** windowFrameChangedEvent 同步同一次读取的原生窗口全屏和最大化状态。 */
+  windowFrameChanged: event<WindowFrameState>("windowFrameChanged"),
   /** downloadProgressEvent 向前端实时推送媒体下载任务队列的进度、速率与状态变更。 */
   downloadProgress: event<DownloadSummaryEvent>("downloadProgress"),
   /** sourceLineSwitchedEvent 在后台自动故障回退切换线路时向前端广播，供提示与刷新顶栏状态。 */

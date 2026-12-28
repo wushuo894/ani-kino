@@ -1,5 +1,6 @@
 :root {
   --desktop-titlebar-height: 0px;
+  --window-corner-radius: 10px;
   --sidebar-width: 232px;
   --sidebar-collapsed-width: 88px;
 
@@ -204,10 +205,15 @@ body,
 html.player-transparent,
 html.player-transparent body,
 html.player-transparent #app,
-html.win10-rounded,
-html.win10-rounded body,
-html.win10-rounded #app {
+html.webview-rounded,
+html.webview-rounded body,
+html.webview-rounded #app {
   background: transparent !important;
+}
+
+/* 在 WebView 根部裁剪固定定位的剧照、播放器与挂到 body 的浮层。 */
+html.webview-rounded body {
+  clip-path: inset(0 round var(--window-corner-radius));
 }
 
 /* 输入控件与显式标记区域允许正常选中与复制 */

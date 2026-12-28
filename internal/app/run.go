@@ -146,6 +146,11 @@ func setupMacMenu(svc *App, getMainWindow func() *mygo.Window) {
 	}))
 }
 
+// usesWindowsWebViewCorners 对应 Windows 上使用前端圆角的无边框窗口。
+func usesWindowsWebViewCorners() bool {
+	return runtime.GOOS == "windows" && !sysinfo.IsWindows11OrLater()
+}
+
 // createMainWindow 按平台规则与持久化几何配置创建主窗口。
 func createMainWindow(svc *App, iconPNG []byte) *mygo.Window {
 	winW, winH := 1280, 820
@@ -180,7 +185,7 @@ func createMainWindow(svc *App, iconPNG []byte) *mygo.Window {
 		opts.TitleBarStyle = mygo.TitleBarHidden
 		opts.TrafficLightPosition = &mygo.Point{X: 18, Y: 18}
 	} else if runtime.GOOS == "windows" {
-		if sysinfo.IsWindows11OrLater() {
+		if !usesWindowsWebViewCorners() {
 			opts.TitleBarStyle = mygo.TitleBarHidden
 			opts.HideWindowButtons = true
 		} else {

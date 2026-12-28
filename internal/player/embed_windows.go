@@ -12,6 +12,9 @@ import (
 	"syscall"
 	"time"
 	"unsafe"
+
+	"github.com/wushuo894/ani-kino/internal/sysinfo"
+	"github.com/wushuo894/ani-kino/internal/winwindow"
 )
 
 // Windows 原生视频渲染宿主层（零 cgo）：
@@ -21,7 +24,6 @@ import (
 var (
 	kernel32DLL = syscall.NewLazyDLL("kernel32.dll")
 	user32DLL   = syscall.NewLazyDLL("user32.dll")
-	gdi32DLL    = syscall.NewLazyDLL("gdi32.dll")
 	dwmapiDLL   = syscall.NewLazyDLL("dwmapi.dll")
 
 	procGetModuleHandleW      = kernel32DLL.NewProc("GetModuleHandleW")
@@ -39,36 +41,33 @@ var (
 	procDestroyWindow         = user32DLL.NewProc("DestroyWindow")
 	procSetWindowPos          = user32DLL.NewProc("SetWindowPos")
 	procShowWindow            = user32DLL.NewProc("ShowWindow")
-	procSetWindowRgn          = gdi32DLL.NewProc("SetWindowRgn")
-	procGetDpiForWindow       = user32DLL.NewProc("GetDpiForWindow")
 	procMonitorFromWindow     = user32DLL.NewProc("MonitorFromWindow")
 	procGetMonitorInfoW       = user32DLL.NewProc("GetMonitorInfoW")
-	procCreateRoundRectRgn    = gdi32DLL.NewProc("CreateRoundRectRgn")
 	procDwmSetWindowAttribute = dwmapiDLL.NewProc("DwmSetWindowAttribute")
 )
 
 const (
-	csHRedraw       = 0x0002
-	csVRedraw       = 0x0001
-	wsPopup         = 0x80000000
-	wsVisible       = 0x10000000
-	wsClipSiblings  = 0x04000000
-	wsClipChildren  = 0x02000000
-	wsExToolWindow  = 0x00000080
-	wsExNoActivate  = 0x08000000
-	swpNoActivate   = 0x0010
-	swpShowWindow   = 0x0040
-	swpNoZOrder     = 0x0004
-	swHide          = 0
-	swShowNA        = 8
-	pmRemove                  = 0x0001
-	colorWindowText           = 8
-	dwmwaWindowCornerPref     = 33
-	dwmwaBorderColor          = 34
-	dwmwaColorNone            = 0xFFFFFFFE
-	dwmwcpRound               = 2
-	dwmwcpDoNotRound          = 1
-	monitorDefaultToNearest   = 2
+	csHRedraw               = 0x0002
+	csVRedraw               = 0x0001
+	wsPopup                 = 0x80000000
+	wsVisible               = 0x10000000
+	wsClipSiblings          = 0x04000000
+	wsClipChildren          = 0x02000000
+	wsExToolWindow          = 0x00000080
+	wsExNoActivate          = 0x08000000
+	swpNoActivate           = 0x0010
+	swpShowWindow           = 0x0040
+	swpNoZOrder             = 0x0004
+	swHide                  = 0
+	swShowNA                = 8
+	pmRemove                = 0x0001
+	colorWindowText         = 8
+	dwmwaWindowCornerPref   = 33
+	dwmwaBorderColor        = 34
+	dwmwaColorNone          = 0xFFFFFFFE
+	dwmwcpRound             = 2
+	dwmwcpDoNotRound        = 1
+	monitorDefaultToNearest = 2
 )
 
 type winMonitorInfo struct {
@@ -102,57 +101,42 @@ func isMaximizedOrFullscreen(parentHWND uintptr, w, h int32) bool {
 	return false
 }
 
-// syncVideoCornerRadius 为底层视频宿主窗同步圆角并禁用 Win11 DWM 1px 亮色边框：
-// 最大化或全屏时取消圆角铺满四边，常规窗口按系统版本启用原生圆角或 Win10 DPI 圆角裁剪。
-func syncVideoCornerRadius(videoHWND, parentHWND uintptr, w, h int32) {
+// syncVideoCornerRadius 同步独立视频宿主的外角，避免它从透明主窗口四角露出。
+func syncVideoCornerRadius(videoHWND, parentHWND uintptr, w, h int32, nativeCorners bool) {
 	if videoHWND == 0 || w <= 0 || h <= 0 {
 		return
 	}
 	fullOrZoom := isMaximizedOrFullscreen(parentHWND, w, h)
 
-	// 底层视频宿主窗永远不需要 Win11 DWM 绘制 1px 亮色外边框，彻底避免全屏四边露白线
-	var borderNone uint32 = dwmwaColorNone
-	_, _, _ = procDwmSetWindowAttribute.Call(
-		videoHWND,
-		dwmwaBorderColor,
-		uintptr(unsafe.Pointer(&borderNone)),
-		unsafe.Sizeof(borderNone),
-	)
-
-	// 优先尝试 Win11 原生 DWM 圆角；若成功（hr == 0）直接交由 DWM 管理，无需 GDI 裁剪
-	var pref uint32 = dwmwcpRound
-	if fullOrZoom {
-		pref = dwmwcpDoNotRound
-	}
-	if hr, _, _ := procDwmSetWindowAttribute.Call(
-		videoHWND,
-		dwmwaWindowCornerPref,
-		uintptr(unsafe.Pointer(&pref)),
-		unsafe.Sizeof(pref),
-	); hr == 0 {
-		return
-	}
-
-	// Windows 10 兜底：最大化或全屏时撤销圆角区域，常规窗口按 DPI 同步裁剪 10px 圆角与前端 CSS 对齐
-	if fullOrZoom {
-		_, _, _ = procSetWindowRgn.Call(videoHWND, 0, 1)
-		return
-	}
-	dpi := uintptr(96)
-	if procGetDpiForWindow.Find() == nil {
-		if v, _, _ := procGetDpiForWindow.Call(parentHWND); v > 0 {
-			dpi = v
+	if nativeCorners {
+		// Windows 11 的视频宿主沿用 DWM 圆角，并隐藏系统绘制的细边。
+		var borderNone uint32 = dwmwaColorNone
+		_, _, _ = procDwmSetWindowAttribute.Call(
+			videoHWND,
+			dwmwaBorderColor,
+			uintptr(unsafe.Pointer(&borderNone)),
+			unsafe.Sizeof(borderNone),
+		)
+		var pref uint32 = dwmwcpRound
+		if fullOrZoom {
+			pref = dwmwcpDoNotRound
 		}
+		_, _, _ = procDwmSetWindowAttribute.Call(
+			videoHWND,
+			dwmwaWindowCornerPref,
+			uintptr(unsafe.Pointer(&pref)),
+			unsafe.Sizeof(pref),
+		)
+		return
 	}
-	diameter := int32((20 * dpi) / 96)
-	if diameter < 16 {
-		diameter = 16
+
+	// Windows 10 视频宿主与主窗口共用原生区域裁剪，圆角跟随主窗口 DPI。
+	if fullOrZoom {
+		winwindow.SetRoundedRegion(videoHWND, 0, 0, 0)
+		return
 	}
-	rgn, _, _ := procCreateRoundRectRgn.Call(0, 0, uintptr(w+1), uintptr(h+1), uintptr(diameter), uintptr(diameter))
-	if rgn != 0 {
-		// SetWindowRgn 成功后系统接管 HRGN 生命周期，不可再手动 DeleteObject
-		_, _, _ = procSetWindowRgn.Call(videoHWND, rgn, 1)
-	}
+	diameter := max(winwindow.ScaleDIP(parentHWND, 20), 16)
+	winwindow.SetRoundedRegion(videoHWND, w+1, h+1, diameter)
 }
 
 type winRect struct {
@@ -317,10 +301,11 @@ func (s *embeddedSurface) hostLoop(readyCh chan<- error) {
 		return
 	}
 	s.videoHWND = videoHWND
+	nativeCorners := sysinfo.IsWindows11OrLater()
 	if vis {
 		// 精准垫在透明主窗口 parentHWND 的正下方一层，透明 WebView2 控制栏直接浮在视频上方
 		_, _, _ = procSetWindowPos.Call(videoHWND, s.parentHWND, uintptr(x), uintptr(y), uintptr(w), uintptr(h), swpNoActivate|swpShowWindow)
-		syncVideoCornerRadius(videoHWND, s.parentHWND, w, h)
+		syncVideoCornerRadius(videoHWND, s.parentHWND, w, h, nativeCorners)
 	}
 	readyCh <- nil
 
@@ -353,7 +338,7 @@ func (s *embeddedSurface) hostLoop(readyCh chan<- error) {
 			if !lastVis {
 				_, _, _ = procShowWindow.Call(videoHWND, swShowNA)
 				_, _, _ = procSetWindowPos.Call(videoHWND, s.parentHWND, uintptr(nx), uintptr(ny), uintptr(nw), uintptr(nh), swpNoActivate)
-				syncVideoCornerRadius(videoHWND, s.parentHWND, nw, nh)
+				syncVideoCornerRadius(videoHWND, s.parentHWND, nw, nh, nativeCorners)
 				lastX, lastY, lastW, lastH, lastVis, lastFullOrZoom = nx, ny, nw, nh, true, nFullOrZoom
 				continue
 			}
@@ -362,7 +347,7 @@ func (s *embeddedSurface) hostLoop(readyCh chan<- error) {
 				lastX, lastY, lastW, lastH, lastFullOrZoom = nx, ny, nw, nh, nFullOrZoom
 				_, _, _ = procSetWindowPos.Call(videoHWND, s.parentHWND, uintptr(nx), uintptr(ny), uintptr(nw), uintptr(nh), swpNoActivate)
 				if sizeOrZoomChanged {
-					syncVideoCornerRadius(videoHWND, s.parentHWND, nw, nh)
+					syncVideoCornerRadius(videoHWND, s.parentHWND, nw, nh, nativeCorners)
 				}
 			}
 		}

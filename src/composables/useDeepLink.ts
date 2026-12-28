@@ -41,7 +41,7 @@ export interface DeepLinkContext {
   handleSearchKeywordUpdate: (val: string) => void
   handleOpenAddSource: (prefill?: SourcePrefill | null) => void
   handlePlayerSwitchEpisode: (nextEpId: string) => Promise<void>
-  handlePlayerClosed: () => void
+  handlePlayerClosed: () => Promise<void>
   refreshSources: () => Promise<void>
   refreshItems: () => void
   applyActivePluginTheme: () => Promise<void> | void
@@ -204,8 +204,7 @@ export function useDeepLinkHandler(ctx: DeepLinkContext) {
             await Backend.playerToggleMute()
             break
           case 'stop':
-            Backend.stopPlayback()
-            ctx.handlePlayerClosed()
+            await ctx.handlePlayerClosed()
             break
           case 'seek':
             if (act.hasDelta) {
