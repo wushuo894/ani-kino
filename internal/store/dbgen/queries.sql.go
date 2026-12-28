@@ -191,7 +191,7 @@ func (q *Queries) GetLocalEpisode(ctx context.Context, id string) (LocalEpisode,
 }
 
 const getLocalItem = `-- name: GetLocalItem :one
-SELECT li.id, li.source_id, li.media_type, li.title, li.original_title, li.plot,
+SELECT li.id, li.source_id, li.media_type, li.title, li.original_title, li.plot, li.tagline, li.director,
        li.rating, li.year, li.premiered, li.runtime, li.genres_json,
        li.collection_name, li.actors_json, li.dir_path,
        li.poster_path, li.backdrop_path, li.logo_path, li.total_episodes, li.updated_at,
@@ -214,6 +214,8 @@ type GetLocalItemRow struct {
 	Title          string
 	OriginalTitle  string
 	Plot           string
+	Tagline        string
+	Director       string
 	Rating         float64
 	Year           int64
 	Premiered      string
@@ -247,6 +249,8 @@ func (q *Queries) GetLocalItem(ctx context.Context, id string) (GetLocalItemRow,
 		&i.Title,
 		&i.OriginalTitle,
 		&i.Plot,
+		&i.Tagline,
+		&i.Director,
 		&i.Rating,
 		&i.Year,
 		&i.Premiered,
@@ -438,11 +442,11 @@ func (q *Queries) InsertLocalEpisode(ctx context.Context, arg InsertLocalEpisode
 
 const insertLocalItem = `-- name: InsertLocalItem :exec
 INSERT INTO local_items (
-	id, source_id, media_type, title, original_title, plot, rating, year,
+	id, source_id, media_type, title, original_title, plot, tagline, director, rating, year,
 	premiered, runtime, genres_json, collection_name, actors_json, dir_path,
 	poster_path, backdrop_path, logo_path, total_episodes, updated_at,
 	tmdb_id, scrape_status, metadata_locked, fingerprint, last_scraped_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 `
 
 type InsertLocalItemParams struct {
@@ -452,6 +456,8 @@ type InsertLocalItemParams struct {
 	Title          string
 	OriginalTitle  string
 	Plot           string
+	Tagline        string
+	Director       string
 	Rating         float64
 	Year           int64
 	Premiered      string
@@ -480,6 +486,8 @@ func (q *Queries) InsertLocalItem(ctx context.Context, arg InsertLocalItemParams
 		arg.Title,
 		arg.OriginalTitle,
 		arg.Plot,
+		arg.Tagline,
+		arg.Director,
 		arg.Rating,
 		arg.Year,
 		arg.Premiered,
@@ -618,7 +626,7 @@ func (q *Queries) ListLocalEpisodes(ctx context.Context, itemID string) ([]ListL
 }
 
 const listLocalItemsAll = `-- name: ListLocalItemsAll :many
-SELECT li.id, li.source_id, li.media_type, li.title, li.original_title, li.plot,
+SELECT li.id, li.source_id, li.media_type, li.title, li.original_title, li.plot, li.tagline, li.director,
        li.rating, li.year, li.premiered, li.runtime, li.genres_json,
        li.collection_name, li.actors_json, li.dir_path,
        li.poster_path, li.backdrop_path, li.logo_path, li.total_episodes, li.updated_at,
@@ -641,6 +649,8 @@ type ListLocalItemsAllRow struct {
 	Title          string
 	OriginalTitle  string
 	Plot           string
+	Tagline        string
+	Director       string
 	Rating         float64
 	Year           int64
 	Premiered      string
@@ -680,6 +690,8 @@ func (q *Queries) ListLocalItemsAll(ctx context.Context) ([]ListLocalItemsAllRow
 			&i.Title,
 			&i.OriginalTitle,
 			&i.Plot,
+			&i.Tagline,
+			&i.Director,
 			&i.Rating,
 			&i.Year,
 			&i.Premiered,
@@ -716,7 +728,7 @@ func (q *Queries) ListLocalItemsAll(ctx context.Context) ([]ListLocalItemsAllRow
 }
 
 const listLocalItemsBySource = `-- name: ListLocalItemsBySource :many
-SELECT li.id, li.source_id, li.media_type, li.title, li.original_title, li.plot,
+SELECT li.id, li.source_id, li.media_type, li.title, li.original_title, li.plot, li.tagline, li.director,
        li.rating, li.year, li.premiered, li.runtime, li.genres_json,
        li.collection_name, li.actors_json, li.dir_path,
        li.poster_path, li.backdrop_path, li.logo_path, li.total_episodes, li.updated_at,
@@ -740,6 +752,8 @@ type ListLocalItemsBySourceRow struct {
 	Title          string
 	OriginalTitle  string
 	Plot           string
+	Tagline        string
+	Director       string
 	Rating         float64
 	Year           int64
 	Premiered      string
@@ -779,6 +793,8 @@ func (q *Queries) ListLocalItemsBySource(ctx context.Context, sourceID string) (
 			&i.Title,
 			&i.OriginalTitle,
 			&i.Plot,
+			&i.Tagline,
+			&i.Director,
 			&i.Rating,
 			&i.Year,
 			&i.Premiered,
@@ -1072,17 +1088,19 @@ func (q *Queries) UpsertFavorite(ctx context.Context, arg UpsertFavoriteParams) 
 
 const upsertLocalItem = `-- name: UpsertLocalItem :exec
 INSERT INTO local_items (
-	id, source_id, media_type, title, original_title, plot, rating, year,
+	id, source_id, media_type, title, original_title, plot, tagline, director, rating, year,
 	premiered, runtime, genres_json, collection_name, actors_json, dir_path,
 	poster_path, backdrop_path, logo_path, total_episodes, updated_at,
 	tmdb_id, scrape_status, metadata_locked, fingerprint, last_scraped_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET
 	source_id = excluded.source_id,
 	media_type = excluded.media_type,
 	title = excluded.title,
 	original_title = excluded.original_title,
 	plot = excluded.plot,
+	tagline = excluded.tagline,
+	director = excluded.director,
 	rating = excluded.rating,
 	year = excluded.year,
 	premiered = excluded.premiered,
@@ -1110,6 +1128,8 @@ type UpsertLocalItemParams struct {
 	Title          string
 	OriginalTitle  string
 	Plot           string
+	Tagline        string
+	Director       string
 	Rating         float64
 	Year           int64
 	Premiered      string
@@ -1138,6 +1158,8 @@ func (q *Queries) UpsertLocalItem(ctx context.Context, arg UpsertLocalItemParams
 		arg.Title,
 		arg.OriginalTitle,
 		arg.Plot,
+		arg.Tagline,
+		arg.Director,
 		arg.Rating,
 		arg.Year,
 		arg.Premiered,

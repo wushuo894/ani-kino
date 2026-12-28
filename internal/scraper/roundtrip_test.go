@@ -13,7 +13,7 @@ import (
 	"github.com/wushuo894/ani-kino/internal/source/local"
 )
 
-// 在临时目录验证作品级 NFO 回写不会重建作品和单集身份。
+// 在临时目录验证作品级 NFO 回写保留宣传语、作品及分集身份。
 func TestScanAfterNFOExport(t *testing.T) {
 	for _, name := range []string{"Dune (2021).mkv", "Show S01E01.mkv"} {
 		dir := filepath.Join(t.TempDir(), "Example")
@@ -33,10 +33,18 @@ func TestScanAfterNFOExport(t *testing.T) {
 		before := scan()
 		item := before.Items[0]
 		item.TMDBID = 123
+		item.Tagline = "跨过山海，再次相见"
+		item.Director = "导演甲、导演乙"
 		if err := WriteLocalNFO(item); err != nil {
 			t.Fatal(err)
 		}
 		after := scan()
+		if after.Items[0].Director != item.Director {
+			t.Fatalf("导演回读失败 %s: %q", name, after.Items[0].Director)
+		}
+		if after.Items[0].Tagline != item.Tagline {
+			t.Fatalf("宣传语回读失败 %s: %q", name, after.Items[0].Tagline)
+		}
 		if after.Items[0].ID != item.ID || after.Items[0].TMDBID != 123 || after.Episodes[item.ID][0].ID != before.Episodes[item.ID][0].ID {
 			t.Fatalf("作品身份发生变化 %s", name)
 		}

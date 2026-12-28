@@ -363,6 +363,47 @@ function languageLabel(name: string, language = '') {
   return language.trim()
 }
 
+const trackLanguageNames = new Intl.DisplayNames(['zh-CN'], { type: 'language', fallback: 'none' })
+const trackLanguageAliases = new Map(Object.entries({
+  chinese: 'zh', chi: 'zh', zho: 'zh', cmn: 'zh', zh: 'zh', mandarin: 'cmn', cantonese: 'yue',
+  chs: 'zh-hans', sc: 'zh-hans', 'cmn-hans': 'zh-hans',
+  cht: 'zh-hant', tc: 'zh-hant', 'cmn-hant': 'zh-hant', 'zh-hk': 'zh-hant',
+  japanese: 'ja', jpn: 'ja', ja: 'ja', english: 'en', eng: 'en', en: 'en', korean: 'ko', kor: 'ko', ko: 'ko',
+  french: 'fr', german: 'de', spanish: 'es', russian: 'ru', portuguese: 'pt',
+}))
+
+/** 把片源语言标签转成中文。轨道未标语言时，从标题开头识别常见语言名。 */
+export function formatTrackLanguage(language = '', title = ''): string {
+  const raw = language.trim().toLowerCase().replace(/_/g, '-')
+  const titlePrefix = title.trim().toLowerCase().split(/[\s([]/, 1)[0].replace(/_/g, '-')
+  for (const tag of [trackLanguageAliases.get(raw) ?? raw, trackLanguageAliases.get(titlePrefix)]) {
+    if (tag === 'zh-hans') return '简体中文'
+    if (tag === 'zh-hant') return '繁体中文'
+    if (tag && tag !== 'und' && /^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$/i.test(tag)) {
+      try {
+        const localized = trackLanguageNames.of(tag)
+        if (localized) return localized
+      } catch {
+        // 非标准语言标签继续尝试轨道标题。
+      }
+    }
+  }
+  return ''
+}
+
+/** 转换媒体字幕轨的语言代码，优先保留标题中明确标注的简繁或双语。 */
+export function formatSubtitleLanguage(title = '', language = ''): string {
+  const raw = language.trim()
+  const variant = languageLabel(title, raw)
+  if (variant && variant !== raw) {
+    if (variant === '简体') return '简体中文'
+    if (variant === '繁体') return '繁体中文'
+    return variant
+  }
+
+  return formatTrackLanguage(raw, title)
+}
+
 // 明确写有全集时才标为全集，集数区间只能说明是合集。压缩包也可能只含单集。
 function subtitleScope(name: string, scope: string, series: boolean) {
   if (scope) return ({ single: '单集', batch: '合集', complete: '全集' } as Record<string, string>)[scope] || scope

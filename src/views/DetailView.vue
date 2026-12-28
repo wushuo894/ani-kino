@@ -3,13 +3,14 @@ import { imageURL } from '../utils/imageURL'
 import type { DetailNavigationState } from '../utils/detailNavigation'
 import { getEpisodeSeasons, groupEpisodeVersions } from '../utils/episodes'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { useDocumentVisibility, useIntersectionObserver, useIntervalFn, usePreferredReducedMotion, useStorage } from '@vueuse/core'
+import { useDocumentVisibility, useIntersectionObserver, useIntervalFn, usePreferredReducedMotion, useStorage, useTimeoutFn } from '@vueuse/core'
 import { useCrossSourceGrouping } from '../composables/useCrossSourceGrouping'
 import { useCopy } from '../composables/useCopy'
 import { NButton, NDropdown, NIcon, NModal, NSkeleton, NSwitch, useMessage } from 'naive-ui'
 import AppPopover from '../components/common/AppPopover.vue'
 import ClickAwayBackdrop from '../components/common/ClickAwayBackdrop.vue'
 import {
+  ChatboxEllipsesOutline,
   CheckmarkCircle,
   CheckmarkCircleOutline,
   CheckmarkOutline,
@@ -41,6 +42,7 @@ import {
   SwapVerticalOutline,
   SyncOutline,
   TrashOutline,
+  VolumeMediumOutline,
 } from '@vicons/ionicons5'
 import BatchDownloadModal from '../components/common/BatchDownloadModal.vue'
 import AlternateSourceMenu from '../components/detail/AlternateSourceMenu.vue'
@@ -51,10 +53,11 @@ import EpisodeGroupModal from '../components/detail/EpisodeGroupModal.vue'
 import HorizontalShelf from '../components/common/HorizontalShelf.vue'
 import ShareLinkModal from '../components/common/ShareLinkModal.vue'
 import TmdbRematchModal from '../components/detail/TmdbRematchModal.vue'
-import { App, type DownloadTask, type EpisodeItem, type MediaItem, type MediaTrack, type MediaSource, type PlayDetail, type RelatedMedia } from '../mygo'
+import { App, type DownloadTask, type EpisodeItem, type MediaItem, type MediaTrack, type MediaSource, type PlaybackTrackChoice, type PlaybackTrackPreview, type PlaybackTrackSelection, type PlaybackTrackVersion, type PlayDetail, type RelatedMedia } from '../mygo'
 import { applyMonetFromUrl } from '../composables/useMonetColor'
 import { confirmAction } from '../composables/useConfirmDialog'
-import { formatClock, formatDateCN, formatFileSize } from '../utils/format'
+import { formatClock, formatDateCN, formatFileSize, formatMediaDuration } from '../utils/format'
+import { formatSubtitleLanguage, formatTrackLanguage } from '../utils/subtitleSearch'
 
 const props = defineProps<{
   sourceId: string
@@ -460,6 +463,8 @@ function captureNavigationState(): DetailNavigationState {
 defineExpose({ reload: loadDetail, captureNavigationState })
 
 const item = computed(() => detail.value?.item ?? props.previewItem ?? null)
+const detailLogoUrl = computed(() => imageURL(item.value?.logoUrl))
+
 const isRemoteServer = computed(() => {
   const t = item.value?.sourceType
   return t === 'emby' || t === 'jellyfin' || t === 'plex'
@@ -649,9 +654,22 @@ async function handleToggleMetadataLock() {
   }
 }
 
+// 选中菜单项后先关闭浮层，再执行操作或打开对应弹窗。
 function handleMoreActionSelect(key: string) {
   showMoreMenu.value = false
-  if (key === 'sync-bangumi') {
+  if (key === 'refresh-detail') {
+    void loadDetail({ preserveState: true })
+  } else if (key === 'download') {
+    if (canDownloadCurrentMovie.value) {
+      const episode = selectedEpisode.value
+      if (isEpisodeDownloaded(episode)) emit('open-downloads')
+      else void confirmDownloadMovie(episode)
+    } else if (canBatchDownloadSeries.value) {
+      openBatchDownloadModal()
+    }
+  } else if (key === 'share') {
+    handleShareItem()
+  } else if (key === 'sync-bangumi') {
     void handleManualSyncBangumi()
   } else if (key === 'refresh-anirss') {
     void handleRefreshAniRSS()
@@ -891,8 +909,21 @@ const mediaTrackKinds = new Map([
   ['subtitle', { label: '字幕', icon: LogoClosedCaptioning }],
 ])
 
-// 优先展示服务端轨道，缺少轨道列表时用分集规格与现有字幕作为回退。
-const mediaTrackCards = computed(() => {
+const currentTrackSelection = ref<PlaybackTrackSelection | null>(null)
+const playbackTrackVersion = computed<PlaybackTrackVersion | null>(() => {
+  const episode = selectedEpisode.value
+  const media = item.value
+  return episode && media ? {
+    sourceId: media.sourceId,
+    itemId: media.id,
+    episodeId: episode.id,
+    fileSize: episode.fileSize,
+    lastModify: episode.lastModify,
+  } : null
+})
+
+// 顶部轨道入口和页底卡片共用当前版本的数据，缺少轨道列表时回退到现有规格和字幕。
+const selectedMediaTracks = computed(() => {
   const episode = selectedEpisode.value
   if (!episode) return []
 
@@ -909,17 +940,163 @@ const mediaTrackCards = computed(() => {
         language: subtitle.language,
         codec: subtitle.format,
         external: Boolean(subtitle.filePath || subtitle.url),
+        sourceIndex: subtitle.sourceIndex,
       })
     }
   }
 
-  const primaryVideo = tracks.find(track => track.type === 'video')
-  return tracks.flatMap(track => {
+  // 本地文件未预先探测内封轨道时，仍显示播放器已记住的那一条。
+  const memory = currentTrackSelection.value
+  if (memory?.episodeId === episode.id) {
+    for (const remembered of [memory.audio, memory.subtitle]) {
+      if (remembered && !tracks.some(track =>
+        track.type === remembered.track.type && Boolean(track.external) === Boolean(remembered.track.external),
+      )) {
+        tracks.push(remembered.track)
+      }
+    }
+  }
+
+  return tracks
+})
+
+const mediaTrackCards = computed(() => {
+  const primaryVideo = selectedMediaTracks.value.find(track => track.type === 'video')
+  return selectedMediaTracks.value.flatMap(track => {
     const kind = mediaTrackKinds.get(track.type)
-    const rows = mediaTrackRows(track, track === primaryVideo ? episode : undefined)
+    const rows = mediaTrackRows(track, track === primaryVideo ? selectedEpisode.value ?? undefined : undefined)
     return kind && rows.length ? [{ ...kind, type: track.type, rows }] : []
   })
 })
+
+const trackInfoKinds = [
+  { type: 'audio', label: '音频', icon: VolumeMediumOutline },
+  { type: 'subtitle', label: '字幕', icon: ChatboxEllipsesOutline },
+] as const
+type TrackInfoKind = typeof trackInfoKinds[number]['type']
+const openTrackInfo = ref<TrackInfoKind | null>(null)
+const trackPreview = ref<PlaybackTrackPreview | null>(null)
+// 先显示勾选反馈，再收起同一个轨道菜单。
+const { start: scheduleTrackInfoClose, stop: cancelTrackInfoClose } = useTimeoutFn(
+  (kind: TrackInfoKind) => updateTrackInfo(kind, false),
+  100,
+  { immediate: false },
+)
+let pendingTrackWrite = Promise.resolve()
+let trackEditRevision = 0
+
+// 回到详情页时重新读取播放器写入的选择，忽略已切换视频或已被新点选覆盖的结果。
+watch([playbackTrackVersion, () => props.visible], async ([version, visible], previous, onCleanup) => {
+  if (version !== previous?.[0]) currentTrackSelection.value = null
+  if (visible === false || version?.episodeId !== previous?.[0]?.episodeId) {
+    cancelTrackInfoClose()
+    openTrackInfo.value = null
+  }
+  if (!version || visible === false) return
+  let valid = true
+  onCleanup(() => { valid = false })
+  const revision = trackEditRevision
+  await pendingTrackWrite
+  const saved = await App.getPlaybackTrackSelection(version).catch(() => null)
+  if (valid && revision === trackEditRevision) currentTrackSelection.value = saved
+}, { immediate: true })
+
+// 分集变化时预先读取默认轨道，展开菜单时再次同步已保存的播放偏好。
+watch([openTrackInfo, selectedMediaTracks], async ([menu, tracks], previous, onCleanup) => {
+  const tracksChanged = tracks !== previous?.[1]
+  if (tracksChanged) trackPreview.value = null
+  if (!menu && !tracksChanged) return
+  let valid = true
+  onCleanup(() => { valid = false })
+  const preview = await App.getPlaybackTrackPreview(tracks).catch(() => null)
+  if (valid && preview) trackPreview.value = preview
+}, { immediate: true })
+
+// 保持一个轨道浮层打开，关闭事件只影响对应浮层。
+function updateTrackInfo(kind: TrackInfoKind, open: boolean) {
+  if (open || openTrackInfo.value === kind) {
+    cancelTrackInfoClose()
+    openTrackInfo.value = open ? kind : null
+  }
+}
+
+// 记录轨道在原始列表中的身份，避免把重排后的菜单位置当成播放器轨道 ID。
+function trackChoiceAt(index: number): PlaybackTrackChoice {
+  const tracks = selectedMediaTracks.value
+  const track = tracks[index]
+  const remembered = track.type === 'audio' ? currentTrackSelection.value?.audio : currentTrackSelection.value?.subtitle
+  if (remembered?.track === track) return remembered
+  const ordinal = tracks.slice(0, index).filter(candidate =>
+    candidate.type === track.type && Boolean(candidate.external) === Boolean(track.external),
+  ).length
+  return { track, ordinal }
+}
+
+// 即时反馈点选，串行保存每次手动修改，播放从同一份记忆中读取。
+function selectDetailTrack(kind: TrackInfoKind, value: number | 'off') {
+  const version = playbackTrackVersion.value
+  if (!version) return
+  const revision = ++trackEditRevision
+  const choice = typeof value === 'number' ? trackChoiceAt(value) : undefined
+  const previous = currentTrackSelection.value
+  const selection = { ...(previous?.episodeId === version.episodeId ? previous : null), episodeId: version.episodeId }
+  selection[kind] = choice
+  if (kind === 'subtitle') selection.subtitlesOff = value === 'off'
+  currentTrackSelection.value = selection
+  scheduleTrackInfoClose(kind)
+  pendingTrackWrite = pendingTrackWrite.then(async () => {
+    try {
+      await App.savePlaybackTrackChoice(version, kind, choice ?? null)
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : '保存轨道选择失败')
+      if (revision !== trackEditRevision || playbackTrackVersion.value !== version) return
+      const saved = await App.getPlaybackTrackSelection(version).catch(() => null)
+      if (revision === trackEditRevision && playbackTrackVersion.value === version) currentTrackSelection.value = saved
+    }
+  })
+}
+
+const trackInfoMenus = computed(() => trackInfoKinds.map(menu => {
+  const preview = trackPreview.value
+  const tracks = selectedMediaTracks.value
+  const choice = currentTrackSelection.value?.[menu.type]
+  const subtitlesOff = menu.type === 'subtitle' && !choice &&
+    (currentTrackSelection.value?.subtitlesOff || preview?.subtitleEnabled === false)
+  const order = menu.type === 'audio' ? preview?.audioOrder : preview?.subtitleOrder
+  const trackIndexes = order ?? tracks
+    .flatMap((track, index) => track.type === menu.type ? [index] : [])
+    .sort((left, right) => Number(Boolean(tracks[right].isDefault)) - Number(Boolean(tracks[left].isDefault)))
+  const manualIndex = choice && trackIndexes.find(index => {
+    const candidate = trackChoiceAt(index)
+    if (Boolean(candidate.track.external) !== Boolean(choice.track.external)) return false
+    if (candidate.track.sourceIndex != null && choice.track.sourceIndex != null) {
+      const actual = formatTrackLanguage(candidate.track.language) || candidate.track.language
+      const remembered = formatTrackLanguage(choice.track.language) || choice.track.language
+      return candidate.track.sourceIndex === choice.track.sourceIndex && (!actual || !remembered || actual === remembered)
+    }
+    return candidate.ordinal === choice.ordinal && candidate.track.title === choice.track.title &&
+      candidate.track.language === choice.track.language
+  })
+  const selectedIndex = subtitlesOff ? undefined : manualIndex ?? trackIndexes[0]
+  return {
+    subtitlesOff,
+    tracks: trackIndexes.map(index => {
+      const track = tracks[index]
+      const languageName = menu.type === 'subtitle'
+        ? formatSubtitleLanguage(track.title, track.language)
+        : formatTrackLanguage(track.language, track.title)
+      return {
+        track,
+        index,
+        selected: index === selectedIndex,
+        label: languageName || track.title || track.language || menu.label,
+        secondaryLabel: languageName
+          ? (track.title !== languageName ? track.title : '')
+          : (track.title ? track.language : ''),
+      }
+    }),
+  }
+}))
 
 // 只展示来源提供的数值。分集级的动态范围和分辨率只补到主视频轨。
 function mediaTrackRows(track: MediaTrack, episode?: EpisodeItem) {
@@ -950,12 +1127,32 @@ const displayEpisodeTotal = computed(() => {
   return Math.max(item.value.totalEpisodes || 0, episodeGroups.value.length)
 })
 
+// 优先使用当前视频的秒数，兼容仅提供分钟文案的本地和插件源。
+const selectedRuntime = computed(() => {
+  const episode = selectedEpisode.value
+  if (!episode) return { seconds: 0, label: '' }
+
+  const duration = formatMediaDuration(episode.durationSec)
+  if (duration) return { seconds: episode.durationSec, label: duration }
+
+  const runtime = episode.runtime?.trim() || ''
+  const minutes = /^(\d+(?:\.\d+)?)\s*(?:分钟|分鐘|min(?:ute)?s?)?$/i.exec(runtime)
+  const episodeSeconds = minutes ? Number(minutes[1]) * 60 : 0
+  const movieSeconds = item.value?.mediaType === 'movie' ? item.value.runtime * 60 : 0
+  const seconds = formatMediaDuration(episodeSeconds) ? episodeSeconds : movieSeconds
+  return { seconds, label: (!minutes && runtime) || formatMediaDuration(seconds) }
+})
+
+const selectedRuntimeLabel = computed(() => selectedRuntime.value.label)
+
 const metaSummary = computed(() => {
   if (!item.value) return ''
   const parts: string[] = []
   if (item.value.premiered) parts.push(formatDateCN(item.value.premiered))
   else if (item.value.year) parts.push(`${item.value.year}年`)
-  if (item.value.runtime > 0) parts.push(`${item.value.runtime}分钟`)
+  const runtime = formatMediaDuration(item.value.runtime * 60)
+  const duration = item.value.mediaType === 'movie' ? selectedRuntimeLabel.value || runtime : runtime
+  if (duration) parts.push(duration)
   if (item.value.mediaType !== 'movie' && displayEpisodeTotal.value > 0) {
     parts.push(`${displayEpisodeTotal.value}集`)
   }
@@ -1024,6 +1221,32 @@ const selectedResumeSec = computed(() => {
   return 0
 })
 
+// 以立即开始、1 倍速播放估算结束时间，继续播放时扣除已看进度。
+const remainingPlaybackSec = computed(() => selectedRuntime.value.seconds - selectedResumeSec.value)
+const playbackClock = ref(Date.now())
+const { pause: pausePlaybackClock, resume: resumePlaybackClock } = useIntervalFn(
+  () => { playbackClock.value = Date.now() },
+  1000,
+  { immediate: false, immediateCallback: true },
+)
+
+watch(
+  () => backdropVisible.value && Number.isFinite(remainingPlaybackSec.value) && remainingPlaybackSec.value > 0,
+  (active) => {
+    if (active) resumePlaybackClock()
+    else pausePlaybackClock()
+  },
+  { immediate: true },
+)
+
+const estimatedEndTime = computed(() => {
+  const remaining = remainingPlaybackSec.value
+  if (!Number.isFinite(remaining) || remaining <= 0) return ''
+  const end = new Date(playbackClock.value + remaining * 1000)
+  if (Number.isNaN(end.getTime())) return ''
+  return `${end.getHours()}:${String(end.getMinutes()).padStart(2, '0')}`
+})
+
 const playButtonLabel = computed(() => {
   if (!item.value || !selectedEpisode.value) {
     return loading.value ? '加载中...' : '暂无可播放内容'
@@ -1037,19 +1260,26 @@ const playButtonLabel = computed(() => {
     : `播放 · 第 ${selectedEpisode.value.episode} 集`
 })
 
-function handlePlayEpisode(ep: EpisodeItem) {
-  if (!item.value) return
+let playIntentRevision = 0
+
+// 起播前等已发出的手动选轨落盘，避免立即点击播放时读取到旧选择。
+async function handlePlayEpisode(ep: EpisodeItem) {
+  const media = item.value
+  if (!media) return
+  const intent = ++playIntentRevision
   selectedEpisodeId.value = ep.id
+  await pendingTrackWrite
+  if (intent !== playIntentRevision || item.value?.id !== media.id || item.value.sourceId !== media.sourceId) return
   const fullTitle =
-    ep.episodeTitle && ep.episodeTitle !== item.value.title
-      ? `${item.value.title} · ${ep.episodeTitle}`
-      : item.value.title
+    ep.episodeTitle && ep.episodeTitle !== media.title
+      ? `${media.title} · ${ep.episodeTitle}`
+      : media.title
   emit('play-started', {
-    sourceId: item.value.sourceId,
-    itemId: item.value.id,
+    sourceId: media.sourceId,
+    itemId: media.id,
     episodeId: ep.id,
     title: fullTitle,
-    media: item.value,
+    media,
     episodes: detail.value?.episodes ?? [],
     presetId: currentPresetId.value,
   })
@@ -1304,10 +1534,18 @@ function handleShareEpisode(ep: EpisodeItem) {
         <!-- 底部双栏 Hero 内容区 -->
         <section class="cinema-hero">
           <div class="hero-bottom-grid">
-          <!-- 左下栏：居中 ClearLogo + 3 工具按钮 + 全宽主播放按钮 -->
+          <!-- 左下栏：作品徽标、常用操作和主播放按钮。 -->
           <div class="hero-left-col">
             <div class="logo-box">
-              <img v-if="imageURL(item.logoUrl)" class="clear-logo" data-image-fallback="title" :src="imageURL(item.logoUrl)" :alt="item.title" />
+              <!-- 徽标失败时由全局图片回退样式显示紧邻的文字剧名。 -->
+              <img
+                v-if="detailLogoUrl"
+                :key="detailLogoUrl"
+                class="clear-logo"
+                data-image-fallback="title"
+                :src="detailLogoUrl"
+                :alt="item.title"
+              />
               <h1 class="fallback-title">{{ item.title }}</h1>
               <div
                 v-if="showOriginalTitle && item.originalTitle && item.originalTitle !== item.title"
@@ -1321,12 +1559,13 @@ function handleShareEpisode(ep: EpisodeItem) {
               <button
                 type="button"
                 class="tool-circle"
-                :class="{ active: item.played }"
-                :title="item.played ? '标记为未看' : '标记为已看'"
+                aria-label="观看状态"
+                :aria-pressed="item.played"
+                :data-tooltip="item.played ? '标记为未看' : '标记为已看'"
                 @click="handleToggleItemPlayed"
               >
                 <NIcon :size="18">
-                  <CheckmarkCircle v-if="item.played" color="#818cf8" />
+                  <CheckmarkCircle v-if="item.played" />
                   <CheckmarkCircleOutline v-else />
                 </NIcon>
               </button>
@@ -1335,7 +1574,8 @@ function handleShareEpisode(ep: EpisodeItem) {
                 type="button"
                 class="tool-circle"
                 :class="{ active: item.favorite }"
-                :title="item.favorite ? '取消收藏' : '加入收藏'"
+                :aria-label="item.favorite ? '取消收藏' : '加入收藏'"
+                :data-tooltip="item.favorite ? '取消收藏' : '加入收藏'"
                 @click="handleToggleFavorite"
               >
                 <NIcon :size="18">
@@ -1344,54 +1584,75 @@ function handleShareEpisode(ep: EpisodeItem) {
                 </NIcon>
               </button>
 
-              <button
-                v-if="canDownloadCurrentMovie"
-                type="button"
-                class="tool-circle"
-                :class="{ active: isEpisodeDownloaded(selectedEpisode) }"
-                :disabled="downloadingAction"
-                :title="isEpisodeDownloaded(selectedEpisode) ? '已下载（点击查看下载管理）' : '下载此影片'"
-                @click="
-                  isEpisodeDownloaded(selectedEpisode)
-                    ? emit('open-downloads')
-                    : confirmDownloadMovie(selectedEpisode)
-                "
+              <!-- 工具栏可预选当前分集或版本起播时使用的音频和字幕。 -->
+              <AppPopover
+                v-for="(menu, menuIndex) in trackInfoKinds"
+                :key="menu.type"
+                :show="openTrackInfo === menu.type"
+                trigger="click"
+                placement="bottom"
+                raw
+                :show-arrow="false"
+                @update:show="updateTrackInfo(menu.type, $event)"
               >
-                <NIcon :size="18" :color="isEpisodeDownloaded(selectedEpisode) ? '#34d399' : undefined">
-                  <CloudDownloadOutline />
-                </NIcon>
-              </button>
-
-              <button
-                v-else-if="canBatchDownloadSeries"
-                type="button"
-                class="tool-circle"
-                :disabled="downloadingAction"
-                title="批量下载剧集"
-                @click="openBatchDownloadModal"
-              >
-                <NIcon :size="18"><CloudDownloadOutline /></NIcon>
-              </button>
-
-              <button
-                type="button"
-                class="tool-circle"
-                title="分享作品"
-                @click="handleShareItem"
-              >
-                <NIcon :size="18"><ShareSocialOutline /></NIcon>
-              </button>
-
-              <button
-                type="button"
-                class="tool-circle"
-                :class="{ loading }"
-                :disabled="loading"
-                :title="loading ? '正在刷新...' : '刷新详情'"
-                @click="loadDetail({ preserveState: true })"
-              >
-                <NIcon :size="18" :class="{ 'spin-icon': loading }"><RefreshOutline /></NIcon>
-              </button>
+                <template #trigger>
+                  <button
+                    type="button"
+                    class="tool-circle"
+                    :data-tooltip="menu.label"
+                    :aria-label="menu.label"
+                    :aria-expanded="openTrackInfo === menu.type"
+                  >
+                    <NIcon :size="18" aria-hidden="true"><component :is="menu.icon" /></NIcon>
+                  </button>
+                </template>
+                <!-- 在浮层插槽内读取实时列表，避免保留打开时的轨道快照。 -->
+                <section class="detail-more-menu rounded-popover track-info-popover" :aria-label="menu.label">
+                  <h3>{{ menu.label }}</h3>
+                  <ul class="track-info-list">
+                    <!-- 关闭字幕固定为第一项，独立于轨道排序。 -->
+                    <li v-if="menu.type === 'subtitle'">
+                      <button
+                        type="button"
+                        class="track-info-option"
+                        :class="{ 'is-selected': trackInfoMenus[menuIndex].subtitlesOff }"
+                        :aria-pressed="trackInfoMenus[menuIndex].subtitlesOff"
+                        @click="selectDetailTrack('subtitle', 'off')"
+                      >
+                        <span class="track-info-heading">
+                          <span class="track-info-title">关闭字幕</span>
+                          <NIcon v-if="trackInfoMenus[menuIndex].subtitlesOff" class="track-info-selected" :size="14" aria-hidden="true"><CheckmarkOutline /></NIcon>
+                        </span>
+                      </button>
+                    </li>
+                    <li v-for="{ track, index, selected, label, secondaryLabel } in trackInfoMenus[menuIndex].tracks" :key="index">
+                      <button
+                        type="button"
+                        class="track-info-option"
+                        :class="{ 'is-selected': selected }"
+                        :aria-pressed="selected"
+                        @click="selectDetailTrack(menu.type, index)"
+                      >
+                        <span class="track-info-heading">
+                          <span class="track-info-title">{{ label }}</span>
+                          <NIcon v-if="selected" class="track-info-selected" :size="14" aria-hidden="true"><CheckmarkOutline /></NIcon>
+                        </span>
+                        <span
+                          v-if="secondaryLabel || track.codec || track.channels || track.external || track.isDefault"
+                          class="track-info-meta"
+                        >
+                          <span v-if="secondaryLabel">{{ secondaryLabel }}</span>
+                          <span v-if="track.codec">{{ track.codec.toUpperCase() }}</span>
+                          <span v-if="track.channels">{{ track.channels }} ch</span>
+                          <span v-if="track.external">外挂</span>
+                          <span v-if="track.isDefault">默认</span>
+                        </span>
+                      </button>
+                    </li>
+                  </ul>
+                  <p v-if="!trackInfoMenus[menuIndex].tracks.length" class="track-info-empty">暂无{{ menu.label }}轨道信息</p>
+                </section>
+              </AppPopover>
 
               <AppPopover
                 v-model:show="showMoreMenu"
@@ -1405,12 +1666,45 @@ function handleShareEpisode(ep: EpisodeItem) {
                     type="button"
                     class="tool-circle"
                     :class="{ active: showMoreMenu }"
-                    title="更多操作"
+                    aria-label="更多操作"
+                    data-tooltip="更多操作"
+                    :aria-expanded="showMoreMenu"
                   >
                     <NIcon :size="18"><EllipsisHorizontal /></NIcon>
                   </button>
                 </template>
                 <div class="detail-more-menu rounded-popover" role="menu">
+                  <button
+                    type="button"
+                    class="more-menu-item"
+                    :disabled="loading"
+                    @click="handleMoreActionSelect('refresh-detail')"
+                  >
+                    <NIcon :size="15" class="more-menu-icon" :class="{ 'spin-icon': loading }"><RefreshOutline /></NIcon>
+                    <span class="more-menu-label">{{ loading ? '正在刷新...' : '刷新详情' }}</span>
+                  </button>
+
+                  <button
+                    v-if="canDownloadCurrentMovie || canBatchDownloadSeries"
+                    type="button"
+                    class="more-menu-item"
+                    :disabled="downloadingAction"
+                    @click="handleMoreActionSelect('download')"
+                  >
+                    <NIcon :size="15" class="more-menu-icon"><CloudDownloadOutline /></NIcon>
+                    <span v-if="canBatchDownloadSeries" class="more-menu-label">批量下载剧集</span>
+                    <template v-else-if="isEpisodeDownloaded(selectedEpisode)">
+                      <span class="more-menu-label">查看下载管理</span>
+                      <span class="more-menu-meta">已下载</span>
+                    </template>
+                    <span v-else class="more-menu-label">下载此影片</span>
+                  </button>
+
+                  <button type="button" class="more-menu-item" @click="handleMoreActionSelect('share')">
+                    <NIcon :size="15" class="more-menu-icon"><ShareSocialOutline /></NIcon>
+                    <span class="more-menu-label">分享作品</span>
+                  </button>
+
                   <button
                     type="button"
                     class="more-menu-item"
@@ -1649,12 +1943,9 @@ function handleShareEpisode(ep: EpisodeItem) {
             </div>
           </div>
 
-          <!-- 右下栏：季标/类型 + 「标题」简介（点击弹窗）+ 评分与元信息 -->
+          <!-- 右下栏展示作品简介及按评分、日期、时长、类型排列的元信息。 -->
           <div class="hero-right-col">
             <div class="genre-line">
-              <span v-if="selectedEpisode?.seasonTitle" class="season-pill">
-                {{ selectedEpisode.seasonTitle }}
-              </span>
               <span
                 v-if="
                   (item.sourceType === 'local' ||
@@ -1673,15 +1964,17 @@ function handleShareEpisode(ep: EpisodeItem) {
               <span v-if="item.collection" class="collection-pill" :title="`所属系列：${item.collection}`">
                 系列 · {{ item.collection }}
               </span>
-              <span v-if="item.genres.length" class="genre-text">
-                {{ item.genres.join(' · ') }}
-              </span>
             </div>
 
+            <!-- 宣传语来自独立的作品字段，存在时显示在简介上方。 -->
+            <p v-if="item.tagline" class="hero-tagline selectable-text">{{ item.tagline }}</p>
+
             <p class="plot-preview" title="点击查看完整剧情简介" @click="showPlotModal = true">
-              <span class="plot-title-prefix">「{{ item.title }}」</span>
               {{ item.plot || '暂无剧情简介' }}
             </p>
+
+            <!-- 作品导演紧跟简介正文，片源未提供时省略此行。 -->
+            <p v-if="item.director?.trim()" class="hero-director">导演 · {{ item.director }}</p>
 
             <div class="rating-meta-line">
               <span v-if="item.rating > 0" class="score-chip">
@@ -1689,6 +1982,12 @@ function handleShareEpisode(ep: EpisodeItem) {
                 {{ item.rating.toFixed(1) }}
               </span>
               <span v-if="metaSummary" class="meta-text">{{ metaSummary }}</span>
+              <span v-if="item.genres.length" class="genre-text">
+                {{ item.genres.join(' · ') }}
+              </span>
+              <span v-if="estimatedEndTime" class="estimated-end-time" title="按当前时间和 1 倍速播放估算">
+                预计 {{ estimatedEndTime }} 结束
+              </span>
               <div v-if="movieHeroSpecs" class="hero-tech-badges">
                 <span
                   v-if="movieHeroSpecs.res"
@@ -2028,13 +2327,13 @@ function handleShareEpisode(ep: EpisodeItem) {
                 {{ selectedEpisode.filePath || selectedEpisode.fileName }}
               </p>
               <p
-                v-if="selectedEpisode.extName || selectedEpisode.fileSize || selectedEpisode.runtime
+                v-if="selectedEpisode.extName || selectedEpisode.fileSize || selectedRuntimeLabel
                   || selectedEpisode.bitrate || selectedEpisode.danmakuPath || (item.mediaType === 'movie' && item.dateAdded)"
                 class="media-info-row media-info-facts"
               >
                 <span v-if="selectedEpisode.extName" class="media-info-format">{{ selectedEpisode.extName }}</span>
                 <span v-if="selectedEpisode.fileSize">{{ formatFileSize(selectedEpisode.fileSize) }}</span>
-                <span v-if="selectedEpisode.runtime">{{ selectedEpisode.runtime }}</span>
+                <span v-if="selectedRuntimeLabel">{{ selectedRuntimeLabel }}</span>
                 <span v-if="selectedEpisode.bitrate">{{ formatBitrate(selectedEpisode.bitrate) }}</span>
                 <span v-if="item.mediaType === 'movie' && item.dateAdded">
                   添加于 {{ new Date(item.dateAdded).toLocaleString('zh-CN', { hour12: false }) }}
@@ -2399,13 +2698,16 @@ function handleShareEpisode(ep: EpisodeItem) {
 .logo-box {
   width: 100%;
   display: flex;
+  flex-direction: column;
   justify-content: center;
   align-items: center;
+  gap: 6px;
   min-height: 64px;
 }
 
 .clear-logo {
-  max-width: 256px;
+  display: block;
+  max-width: min(100%, 256px);
   max-height: 92px;
   object-fit: contain;
   filter: drop-shadow(0 6px 20px rgba(0, 0, 0, 0.55));
@@ -2418,6 +2720,7 @@ function handleShareEpisode(ep: EpisodeItem) {
   font-weight: 800;
   color: #ffffff;
   text-shadow: 0 4px 18px rgba(0, 0, 0, 0.55);
+  overflow-wrap: anywhere;
 }
 
 .tool-row {
@@ -2429,6 +2732,7 @@ function handleShareEpisode(ep: EpisodeItem) {
 }
 
 .tool-circle {
+  position: relative;
   width: 42px;
   height: 42px;
   border-radius: 999px;
@@ -2448,8 +2752,40 @@ function handleShareEpisode(ep: EpisodeItem) {
   transform: translateY(-1px);
 }
 
-.tool-circle.loading {
-  background: rgba(255, 255, 255, 0.2);
+/* 提示只占用浮层空间，打开对应菜单时让位给菜单。 */
+.tool-circle[data-tooltip]::after {
+  position: absolute;
+  bottom: calc(100% + 7px);
+  left: 50%;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: #171b25;
+  color: #fff;
+  font-size: 12px;
+  line-height: 1.4;
+  white-space: nowrap;
+  transform: translateX(-50%);
+  visibility: hidden;
+  pointer-events: none;
+  content: attr(data-tooltip);
+}
+
+.tool-circle[data-tooltip]:not([aria-expanded="true"]):focus-visible {
+  z-index: 1;
+}
+
+.tool-circle[data-tooltip]:not([aria-expanded="true"]):focus-visible::after {
+  visibility: visible;
+}
+
+@media (hover: hover) {
+  .tool-circle[data-tooltip]:not([aria-expanded="true"]):hover {
+    z-index: 1;
+  }
+
+  .tool-circle[data-tooltip]:not([aria-expanded="true"]):hover::after {
+    visibility: visible;
+  }
 }
 
 .spin-icon {
@@ -2560,13 +2896,8 @@ function handleShareEpisode(ep: EpisodeItem) {
   font-size: 13px;
 }
 
-.season-pill {
-  padding: 2px 9px;
-  border-radius: 6px;
-  border: 1px solid rgba(255, 255, 255, 0.26);
-  background: rgba(15, 23, 42, 0.45);
-  font-size: 12px;
-  font-weight: 600;
+.genre-line:empty {
+  display: none;
 }
 
 .locked-meta-pill {
@@ -2612,6 +2943,81 @@ function handleShareEpisode(ep: EpisodeItem) {
   cursor: pointer;
   text-align: left;
   transition: background 0.14s ease, color 0.14s ease;
+}
+
+/* 轨道速览允许标题换行，轨道较多时仅在浮层内滚动。 */
+.track-info-popover {
+  width: 248px;
+  padding: 10px 12px;
+  color: #f1f5f9;
+}
+
+.track-info-popover h3 {
+  margin: 0 0 6px;
+  font-size: 13px;
+}
+
+.track-info-list {
+  display: grid;
+  gap: 8px;
+  max-height: 220px;
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+}
+
+.track-info-option {
+  display: block;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.06);
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.track-info-title {
+  font-size: 13px;
+}
+
+.track-info-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.track-info-option:hover,
+.track-info-option.is-selected {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.track-info-selected {
+  flex-shrink: 0;
+  color: #e2e8f0;
+}
+
+.track-info-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 8px;
+  margin-top: 2px;
+}
+
+.track-info-meta,
+.track-info-empty {
+  color: #cbd5e1;
+  font-size: 12px;
+}
+
+.track-info-empty {
+  margin: 6px 0 0;
 }
 
 .more-menu-item:hover:not(:disabled) {
@@ -2688,6 +3094,15 @@ function handleShareEpisode(ep: EpisodeItem) {
   color: rgba(241, 245, 249, 0.9);
 }
 
+.hero-tagline {
+  margin: 0;
+  color: var(--ink-primary);
+  font-size: 15px;
+  font-weight: 650;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
 .plot-preview {
   margin: 0;
   font-size: 14px;
@@ -2700,9 +3115,12 @@ function handleShareEpisode(ep: EpisodeItem) {
   cursor: pointer;
 }
 
-.plot-title-prefix {
-  font-weight: 700;
-  color: #ffffff;
+.hero-director {
+  margin: 0;
+  color: var(--ink-secondary);
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
 }
 
 .rating-meta-line {
@@ -2712,6 +3130,11 @@ function handleShareEpisode(ep: EpisodeItem) {
   gap: 14px;
   font-size: 13px;
   color: rgba(226, 232, 240, 0.86);
+}
+
+.estimated-end-time {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 .score-chip {
@@ -3074,6 +3497,7 @@ function handleShareEpisode(ep: EpisodeItem) {
   color: #93c5fd;
 }
 
+/* 观看状态共用中性色，靠勾选、百分比和圆点区分。 */
 .ep-played-toggle {
   position: absolute;
   top: 7px;
@@ -3083,6 +3507,8 @@ function handleShareEpisode(ep: EpisodeItem) {
   padding: 0 6px;
   border-radius: 999px;
   border: none;
+  background: rgba(0, 0, 0, 0.66);
+  color: #fff;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -3099,21 +3525,11 @@ function handleShareEpisode(ep: EpisodeItem) {
 .ep-played-toggle.played {
   width: 22px;
   padding: 0;
-  background: rgba(255, 255, 255, 0.94);
-  color: #111827;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
-}
-
-.ep-played-toggle.watching {
-  background: rgba(79, 70, 229, 0.9);
-  color: #ffffff;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
 }
 
 .ep-played-toggle.unwatched {
   width: 22px;
   padding: 0;
-  background: rgba(15, 23, 42, 0.72);
   border: 1px solid rgba(255, 255, 255, 0.28);
   opacity: 0.78;
 }
@@ -3150,7 +3566,7 @@ function handleShareEpisode(ep: EpisodeItem) {
 
 .ep-progress-fill {
   height: 100%;
-  background: var(--accent);
+  background: rgba(255, 255, 255, 0.86);
 }
 
 .ep-body {

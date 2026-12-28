@@ -163,6 +163,12 @@ func (a *App) PlayEpisode(sourceID, itemID, episodeID, presetID string) error {
 	return a.playEpisode(a.player.BeginPlayback(), sourceID, itemID, episodeID, presetID, -1)
 }
 
+// PlayEpisodeWithTracks 从详情页起播指定分集，并应用用户为该版本选中的音频和字幕。
+func (a *App) PlayEpisodeWithTracks(sourceID, itemID, episodeID, presetID string, startSec float64, selection model.PlaybackTrackSelection) error {
+	go a.pauseDownloadsForPlayback()
+	return a.playEpisodeWithRecovery(a.player.BeginPlayback(), sourceID, itemID, episodeID, presetID, startSec, true, false, &selection)
+}
+
 // PlayEpisodeAt 从指定起始秒数起播剧集（startSec < 0 表示按默认历史续播点起播；供时间点分享链接使用）。
 func (a *App) PlayEpisodeAt(sourceID, itemID, episodeID, presetID string, startSec float64) error {
 	go a.pauseDownloadsForPlayback()
@@ -338,7 +344,7 @@ func (a *App) prefetchResolveStreamAsync(sourceID, itemID, episodeID string) {
 func (a *App) PlayDownloadedEpisodeAt(sourceID, itemID, episodeID, presetID string, startSec float64) error {
 	go a.pauseDownloadsForPlayback()
 	seq := a.player.BeginPlayback()
-	return a.playEpisodeWithRecovery(seq, sourceID, itemID, episodeID, presetID, startSec, true, true)
+	return a.playEpisodeWithRecovery(seq, sourceID, itemID, episodeID, presetID, startSec, true, true, nil)
 }
 
 // emitPlaybackFailure 将适合显示的中断原因发送给当前播放页。
@@ -353,11 +359,11 @@ func (a *App) emitPlaybackFailure(notice model.PlaybackFailureNotice) {
 
 // playEpisode 自动连播复用原会话，防止迟到的请求覆盖用户的新选择。
 func (a *App) playEpisode(seq uint64, sourceID, itemID, episodeID, presetID string, overrideStartSec float64) error {
-	return a.playEpisodeWithRecovery(seq, sourceID, itemID, episodeID, presetID, overrideStartSec, true, false)
+	return a.playEpisodeWithRecovery(seq, sourceID, itemID, episodeID, presetID, overrideStartSec, true, false, nil)
 }
 
 // playEpisodeWithRecovery 允许单次故障续播，避免多个入口反复中断时循环换线。
-func (a *App) playEpisodeWithRecovery(seq uint64, sourceID, itemID, episodeID, presetID string, overrideStartSec float64, allowRecovery, downloadedOnly bool) (playbackErr error) {
+func (a *App) playEpisodeWithRecovery(seq uint64, sourceID, itemID, episodeID, presetID string, overrideStartSec float64, allowRecovery, downloadedOnly bool, selection *model.PlaybackTrackSelection) (playbackErr error) {
 	if !a.player.IsCurrent(seq) {
 		return context.Canceled
 	}
@@ -442,11 +448,24 @@ func (a *App) playEpisodeWithRecovery(seq uint64, sourceID, itemID, episodeID, p
 	if ep == nil {
 		return errors.New("未找到可播放的剧集")
 	}
+	// 版本缺失而回退到其他视频时，不套用原版本的轨道索引。
+	if selection != nil && selection.EpisodeID != ep.ID {
+		selection = nil
+	}
 
 	if !a.player.IsCurrent(seq) {
 		return context.Canceled
 	}
 	item := detail.Item
+	trackVersion := model.PlaybackTrackVersion{
+		SourceID: item.SourceID, ItemID: item.ID, EpisodeID: ep.ID,
+		FileSize: ep.FileSize, LastModify: ep.LastModify,
+	}
+	startTracks := selection
+	if startTracks == nil {
+		// 记忆失效或无法读取时，继续按全局语言偏好起播。
+		startTracks, _ = a.store.GetPlaybackTrackSelection(trackVersion)
+	}
 	cfg, err := a.store.GetSettings()
 	if err != nil {
 		cfg = model.DefaultSettings()
@@ -620,7 +639,7 @@ func (a *App) playEpisodeWithRecovery(seq uint64, sourceID, itemID, episodeID, p
 			log.Printf("[AniKino][Playback] recovery session=%d source=%q switched=%t error=%s",
 				seq, sourceID, ok, netproxy.DiagnosticError(cause))
 			if ok && a.player.IsCurrent(seq) {
-				if err := a.playEpisodeWithRecovery(seq, sourceID, itemID, ep.ID, presetID, position, false, false); err == nil {
+				if err := a.playEpisodeWithRecovery(seq, sourceID, itemID, ep.ID, presetID, position, false, false, selection); err == nil {
 					return
 				} else {
 					log.Printf("[AniKino][Playback] recovery_restart_failed session=%d source=%q error=%s",
@@ -689,6 +708,8 @@ func (a *App) playEpisodeWithRecovery(seq uint64, sourceID, itemID, episodeID, p
 		SourceType:       item.SourceType,
 		TargetURL:        target,
 		Subtitles:        subs,
+		TrackSelection:   startTracks,
+		TrackVersion:     trackVersion,
 		Markers:          ep.Markers,
 		StartSec:         startSec,
 		PresetID:         presetID,
@@ -722,7 +743,7 @@ func (a *App) playEpisodeWithRecovery(seq uint64, sourceID, itemID, episodeID, p
 			// 单集正常播完且开启自动连播时，自动衔接下一集（含跨季衔接）
 			if naturalEnd && cfg.AutoPlayNext && nextAutoEp != nil {
 				go func(nextID string) {
-					if err := a.playEpisodeWithRecovery(seq, item.SourceID, item.ID, nextID, presetID, -1, true, downloadedOnly); err != nil && !errors.Is(err, context.Canceled) {
+					if err := a.playEpisodeWithRecovery(seq, item.SourceID, item.ID, nextID, presetID, -1, true, downloadedOnly, nil); err != nil && !errors.Is(err, context.Canceled) {
 						log.Printf("[AniKino][Player] 自动连播下一集失败：%v", err)
 					}
 				}(nextAutoEp.ID)
@@ -1380,17 +1401,48 @@ func (a *App) PlayerSetSpeed(speed float64) error {
 	return err
 }
 
-// PlayerSetAudioTrack 切换指定音轨 ID。
-func (a *App) PlayerSetAudioTrack(trackID int) error {
-	return a.player.SetProperty("aid", fmt.Sprintf("%d", trackID))
+// GetPlaybackTrackPreview 按已保存的播放器设置计算详情页的轨道展示顺序。
+func (a *App) GetPlaybackTrackPreview(tracks []model.MediaTrack) model.PlaybackTrackPreview {
+	cfg, err := a.store.GetSettings()
+	if err != nil {
+		cfg = model.DefaultSettings()
+	}
+	return player.PreviewPlaybackTracks(tracks, cfg)
 }
 
-// PlayerSetSubtitleTrack 切换指定字幕轨 ID（<= 0 时关闭字幕）。
-func (a *App) PlayerSetSubtitleTrack(trackID int) error {
-	if trackID <= 0 {
-		return a.player.SetProperty("sid", "no")
+// GetPlaybackTrackSelection 读取当前视频版本的手动选轨记忆。
+func (a *App) GetPlaybackTrackSelection(version model.PlaybackTrackVersion) (*model.PlaybackTrackSelection, error) {
+	return a.store.GetPlaybackTrackSelection(version)
+}
+
+// SavePlaybackTrackChoice 保存详情页点选的轨道，nil 字幕表示关闭字幕。
+func (a *App) SavePlaybackTrackChoice(version model.PlaybackTrackVersion, kind string, choice *model.PlaybackTrackChoice) error {
+	return a.store.SavePlaybackTrackChoice(version, kind, choice)
+}
+
+// rememberPlayerTrack 仅在用户成功手动切轨后，保存当前有效视频的选择。
+func (a *App) rememberPlayerTrack(kind string, trackID int) error {
+	version, choice, err := a.player.SelectRememberedTrack(kind, trackID)
+	if err != nil {
+		return err
 	}
-	return a.player.SetProperty("sid", fmt.Sprintf("%d", trackID))
+	if version.SourceID == "" || version.ItemID == "" || version.EpisodeID == "" || (choice == nil && trackID > 0) {
+		return nil
+	}
+	if err := a.store.SavePlaybackTrackChoice(version, kind, choice); err != nil {
+		return fmt.Errorf("已切换轨道，但未能记住选择：%w", err)
+	}
+	return nil
+}
+
+// PlayerSetAudioTrack 切换并记住指定音轨。
+func (a *App) PlayerSetAudioTrack(trackID int) error {
+	return a.rememberPlayerTrack("audio", trackID)
+}
+
+// PlayerSetSubtitleTrack 切换并记住主字幕（<= 0 时关闭字幕）。
+func (a *App) PlayerSetSubtitleTrack(trackID int) error {
+	return a.rememberPlayerTrack("subtitle", trackID)
 }
 
 // PlayerSetSecondarySubtitleTrack 切换双语副字幕轨 ID（<= 0 时关闭副字幕）。

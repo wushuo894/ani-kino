@@ -17,6 +17,8 @@ CREATE TABLE local_items (
 	title TEXT NOT NULL,
 	original_title TEXT NOT NULL DEFAULT '',
 	plot TEXT NOT NULL DEFAULT '',
+	tagline TEXT NOT NULL DEFAULT '',
+	director TEXT NOT NULL DEFAULT '',
 	rating REAL NOT NULL DEFAULT 0,
 	year INTEGER NOT NULL DEFAULT 0,
 	premiered TEXT NOT NULL DEFAULT '',
@@ -115,6 +117,17 @@ CREATE TABLE played_items (
 	episode_id TEXT NOT NULL DEFAULT '',
 	played INTEGER NOT NULL DEFAULT 1,
 	updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE playback_tracks (
+	source_id TEXT NOT NULL REFERENCES media_sources(id) ON DELETE CASCADE,
+	item_id TEXT NOT NULL,
+	episode_id TEXT NOT NULL,
+	file_size INTEGER NOT NULL DEFAULT 0,
+	last_modify INTEGER NOT NULL DEFAULT 0,
+	audio_choice TEXT NOT NULL DEFAULT '',
+	subtitle_choice TEXT NOT NULL DEFAULT '',
+	PRIMARY KEY (source_id, item_id, episode_id)
 );
 
 CREATE TABLE app_kv (

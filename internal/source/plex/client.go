@@ -1219,6 +1219,7 @@ type plexMetadata struct {
 	Title                string       `json:"title"`
 	OriginalTitle        string       `json:"originalTitle"`
 	Summary              string       `json:"summary"`
+	Tagline              string       `json:"tagline"`
 	Year                 int          `json:"year"`
 	OriginallyAvailable  string       `json:"originallyAvailableAt"`
 	Rating               float64      `json:"rating"`
@@ -1288,6 +1289,7 @@ type plexPart struct {
 
 type plexStream struct {
 	ID                   int64           `json:"id"`
+	Index                *int            `json:"index"`
 	StreamType           int             `json:"streamType"` // 1=video, 2=audio, 3=subtitle
 	Language             string          `json:"language"`
 	LanguageCode         string          `json:"languageCode"`
@@ -1330,10 +1332,11 @@ func (st plexStream) detailTrack() (model.MediaTrack, bool) {
 	frameRate, _ := strconv.ParseFloat(strings.Trim(string(st.FrameRate), `"`), 64)
 	return model.MediaTrack{
 		Type: kind, Title: firstNonEmpty(st.Title, st.DisplayTitle),
-		Language: firstNonEmpty(st.Language, st.LanguageCode), Codec: st.Codec, Profile: st.Profile,
+		Language: firstNonEmpty(st.LanguageCode, st.Language), Codec: st.Codec, Profile: st.Profile,
 		Width: st.Width, Height: st.Height, FrameRate: frameRate, Bitrate: st.Bitrate * 1000, BitDepth: st.BitDepth,
 		Channels: st.Channels, Layout: st.AudioChannelLayout, SampleRate: st.SamplingRate,
 		IsDefault: plexTrackFlag(st.Default), IsForced: plexTrackFlag(st.Forced), External: st.Key != "",
+		SourceIndex: st.Index,
 	}, true
 }
 
@@ -1430,6 +1433,7 @@ func (c *Client) convertMediaItem(src model.MediaSource, m plexMetadata) model.M
 		Title:              m.Title,
 		OriginalTitle:      m.OriginalTitle,
 		Plot:               m.Summary,
+		Tagline:            strings.TrimSpace(m.Tagline),
 		TMDBID:             tmdbID,
 		BangumiID:          bangumiID,
 		Year:               m.Year,
@@ -1503,10 +1507,11 @@ func (c *Client) expandMediaVersions(src model.MediaSource, itemID string, m ple
 				sep = "&"
 			}
 			subs = append(subs, model.SubtitleTrack{
-				Title:    firstNonEmpty(st.DisplayTitle, st.Language, st.LanguageCode, "外挂字幕"),
-				Language: st.LanguageCode,
-				Format:   st.Codec,
-				URL:      fmt.Sprintf("%s%s%sX-Plex-Token=%s", src.URL, st.Key, sep, token),
+				Title:       firstNonEmpty(st.DisplayTitle, st.Language, st.LanguageCode, "外挂字幕"),
+				Language:    st.LanguageCode,
+				Format:      st.Codec,
+				URL:         fmt.Sprintf("%s%s%sX-Plex-Token=%s", src.URL, st.Key, sep, token),
+				SourceIndex: st.Index,
 			})
 		}
 

@@ -68,6 +68,7 @@ type ScrapedDetail struct {
 	Title         string            `json:"title"`
 	OriginalTitle string            `json:"originalTitle,omitempty"`
 	Plot          string            `json:"plot,omitempty"`
+	Tagline       string            `json:"tagline,omitempty"`
 	Rating        float64           `json:"rating,omitempty"`
 	Year          int               `json:"year,omitempty"`
 	Premiered     string            `json:"premiered,omitempty"`
@@ -122,6 +123,9 @@ func ApplyScrapedMetadata(ctx context.Context, opts ApplyOptions, task ScrapeTas
 		}
 		if p := strings.TrimSpace(detail.Plot); p != "" {
 			item.Plot = p
+		}
+		if tagline := strings.TrimSpace(detail.Tagline); tagline != "" {
+			item.Tagline = tagline
 		}
 		if detail.Rating > 0 {
 			item.Rating = math.Round(detail.Rating*10) / 10

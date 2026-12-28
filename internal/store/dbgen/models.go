@@ -45,6 +45,8 @@ type LocalItem struct {
 	Title          string
 	OriginalTitle  string
 	Plot           string
+	Tagline        string
+	Director       string
 	Rating         float64
 	Year           int64
 	Premiered      string
@@ -104,3 +106,4 @@ type WatchHistory struct {
 	Completed    int64
 	UpdatedAt    int64
 }
+

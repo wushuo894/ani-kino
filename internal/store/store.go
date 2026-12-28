@@ -138,6 +138,8 @@ func (s *Store) migrate() error {
 			title TEXT NOT NULL,
 			original_title TEXT DEFAULT '',
 			plot TEXT DEFAULT '',
+			tagline TEXT NOT NULL DEFAULT '',
+			director TEXT NOT NULL DEFAULT '',
 			rating REAL DEFAULT 0,
 			year INTEGER DEFAULT 0,
 			premiered TEXT DEFAULT '',
@@ -189,6 +191,7 @@ func (s *Store) migrate() error {
 		`CREATE INDEX IF NOT EXISTS idx_watch_history_updated ON watch_history(updated_at DESC);`,
 		createWatchHistoryDeletionsSQL,
 		createPlaybackOutboxSQL,
+		createPlaybackTracksSQL,
 		`CREATE TABLE IF NOT EXISTS favorites (
 			id TEXT PRIMARY KEY,
 			source_id TEXT NOT NULL,
@@ -245,6 +248,18 @@ func (s *Store) migrate() error {
 	for _, stmt := range stmts {
 		if _, err := s.db.Exec(stmt); err != nil {
 			return fmt.Errorf("数据库初始化失败：%w", err)
+		}
+	}
+	// 兼容已有媒体库，为已有作品补齐缺少的文本字段。
+	for _, column := range []string{"tagline", "director"} {
+		var exists bool
+		if err := s.db.QueryRow(`SELECT EXISTS (SELECT 1 FROM pragma_table_info('local_items') WHERE name = ?)`, column).Scan(&exists); err != nil {
+			return fmt.Errorf("检查作品字段 %s 失败：%w", column, err)
+		}
+		if !exists {
+			if _, err := s.db.Exec(`ALTER TABLE local_items ADD COLUMN ` + column + ` TEXT NOT NULL DEFAULT ''`); err != nil {
+				return fmt.Errorf("添加作品字段 %s 失败：%w", column, err)
+			}
 		}
 	}
 	return s.migratePlaybackOutbox()
@@ -724,6 +739,8 @@ func (s *Store) ReplaceLocalLibrary(sourceID string, items []model.MediaItem, ep
 			Title:          item.Title,
 			OriginalTitle:  item.OriginalTitle,
 			Plot:           item.Plot,
+			Tagline:        item.Tagline,
+			Director:       item.Director,
 			Rating:         item.Rating,
 			Year:           int64(item.Year),
 			Premiered:      item.Premiered,
@@ -833,6 +850,8 @@ func upsertLocalItemInTx(ctx context.Context, tx *sql.Tx, qtx *dbgen.Queries, so
 		Title:          item.Title,
 		OriginalTitle:  item.OriginalTitle,
 		Plot:           item.Plot,
+		Tagline:        item.Tagline,
+		Director:       item.Director,
 		Rating:         item.Rating,
 		Year:           int64(item.Year),
 		Premiered:      item.Premiered,
@@ -1000,7 +1019,7 @@ func (s *Store) SetLocalItemMetadataLocked(itemID string, locked bool) error {
 }
 
 func mapLocalItemFields(
-	id, sourceID, mediaType, title, originalTitle, plot string,
+	id, sourceID, mediaType, title, originalTitle, plot, tagline, director string,
 	rating float64, year int64, premiered string, runtime int64,
 	genresJSON, collection, actorsJSON, dirPath, posterPath, backdropPath, logoPath string,
 	totalEps, updatedAt, tmdbID int64, scrapeStatus string, lockedInt int64,
@@ -1014,6 +1033,8 @@ func mapLocalItemFields(
 		Title:          title,
 		OriginalTitle:  originalTitle,
 		Plot:           plot,
+		Tagline:        tagline,
+		Director:       director,
 		Rating:         rating,
 		Year:           int(year),
 		Premiered:      premiered,
@@ -1053,7 +1074,7 @@ func (s *Store) ListLocalItems(sourceID string) ([]model.MediaItem, error) {
 		items = make([]model.MediaItem, 0, len(rows))
 		for _, r := range rows {
 			items = append(items, mapLocalItemFields(
-				r.ID, r.SourceID, r.MediaType, r.Title, r.OriginalTitle, r.Plot,
+				r.ID, r.SourceID, r.MediaType, r.Title, r.OriginalTitle, r.Plot, r.Tagline, r.Director,
 				r.Rating, r.Year, r.Premiered, r.Runtime,
 				r.GenresJson, r.CollectionName, r.ActorsJson, r.DirPath, r.PosterPath, r.BackdropPath, r.LogoPath,
 				r.TotalEpisodes, r.UpdatedAt, r.TmdbID, r.ScrapeStatus, r.MetadataLocked,
@@ -1068,7 +1089,7 @@ func (s *Store) ListLocalItems(sourceID string) ([]model.MediaItem, error) {
 		items = make([]model.MediaItem, 0, len(rows))
 		for _, r := range rows {
 			items = append(items, mapLocalItemFields(
-				r.ID, r.SourceID, r.MediaType, r.Title, r.OriginalTitle, r.Plot,
+				r.ID, r.SourceID, r.MediaType, r.Title, r.OriginalTitle, r.Plot, r.Tagline, r.Director,
 				r.Rating, r.Year, r.Premiered, r.Runtime,
 				r.GenresJson, r.CollectionName, r.ActorsJson, r.DirPath, r.PosterPath, r.BackdropPath, r.LogoPath,
 				r.TotalEpisodes, r.UpdatedAt, r.TmdbID, r.ScrapeStatus, r.MetadataLocked,
@@ -1166,7 +1187,7 @@ func (s *Store) GetLocalItem(itemID string) (*model.MediaItem, error) {
 		return nil, err
 	}
 	item := mapLocalItemFields(
-		r.ID, r.SourceID, r.MediaType, r.Title, r.OriginalTitle, r.Plot,
+		r.ID, r.SourceID, r.MediaType, r.Title, r.OriginalTitle, r.Plot, r.Tagline, r.Director,
 		r.Rating, r.Year, r.Premiered, r.Runtime,
 		r.GenresJson, r.CollectionName, r.ActorsJson, r.DirPath, r.PosterPath, r.BackdropPath, r.LogoPath,
 		r.TotalEpisodes, r.UpdatedAt, r.TmdbID, r.ScrapeStatus, r.MetadataLocked,

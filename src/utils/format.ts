@@ -8,6 +8,20 @@ export function formatClock(sec: number): string {
   return h > 0 ? `${h}:${pad(m)}:${pad(r)}` : `${pad(m)}:${pad(r)}`
 }
 
+/** 紧凑显示媒体总时长，例如「1小时48分钟」。 */
+export function formatMediaDuration(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds <= 0) return ''
+
+  const minutes = Math.floor(seconds / 60)
+  if (minutes === 0) return `${Math.max(1, Math.floor(seconds))}秒`
+
+  const hours = Math.floor(minutes / 60)
+  const remainingMinutes = minutes % 60
+  const hourLabel = hours ? `${hours}小时` : ''
+  const minuteLabel = remainingMinutes ? `${remainingMinutes}分钟` : ''
+  return hourLabel + minuteLabel
+}
+
 /** 聚合视图将播放源名放在媒体库名前，未提供来源时显示原库名。 */
 export function formatShelfTitle(title: string, sourceName?: string): string {
   return sourceName ? `${sourceName} · ${title}` : title

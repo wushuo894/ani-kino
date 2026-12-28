@@ -372,6 +372,8 @@ func parseRemoteSeriesDir(
 		TMDBID:         parseInt(meta.TMDBID),
 		EpisodeGroupID: strings.TrimSpace(meta.TMDBEGID),
 		Plot:           strings.TrimSpace(meta.Plot),
+		Tagline:        strings.TrimSpace(meta.Tagline),
+		Director:       strings.Join(cleanSlice(meta.Directors), "、"),
 		Rating:         parseRating(meta),
 		Year:           parseInt(meta.Year),
 		Premiered:      firstNonEmpty(strings.TrimSpace(meta.Premiered), strings.TrimSpace(meta.ReleaseDate)),
@@ -890,6 +892,8 @@ func parseRemoteUnscrapedDir(
 						item.TMDBID = id
 					}
 					item.Plot = strings.TrimSpace(meta.Plot)
+					item.Tagline = strings.TrimSpace(meta.Tagline)
+					item.Director = strings.Join(cleanSlice(meta.Directors), "、")
 					item.Rating = parseRating(meta)
 					if yr := parseInt(meta.Year); yr > 0 {
 						item.Year = yr

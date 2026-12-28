@@ -35,25 +35,27 @@ DELETE FROM local_items WHERE source_id = ?;
 
 -- name: InsertLocalItem :exec
 INSERT INTO local_items (
-	id, source_id, media_type, title, original_title, plot, rating, year,
+	id, source_id, media_type, title, original_title, plot, tagline, director, rating, year,
 	premiered, runtime, genres_json, collection_name, actors_json, dir_path,
 	poster_path, backdrop_path, logo_path, total_episodes, updated_at,
 	tmdb_id, scrape_status, metadata_locked, fingerprint, last_scraped_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 -- name: UpsertLocalItem :exec
 INSERT INTO local_items (
-	id, source_id, media_type, title, original_title, plot, rating, year,
+	id, source_id, media_type, title, original_title, plot, tagline, director, rating, year,
 	premiered, runtime, genres_json, collection_name, actors_json, dir_path,
 	poster_path, backdrop_path, logo_path, total_episodes, updated_at,
 	tmdb_id, scrape_status, metadata_locked, fingerprint, last_scraped_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET
 	source_id = excluded.source_id,
 	media_type = excluded.media_type,
 	title = excluded.title,
 	original_title = excluded.original_title,
 	plot = excluded.plot,
+	tagline = excluded.tagline,
+	director = excluded.director,
 	rating = excluded.rating,
 	year = excluded.year,
 	premiered = excluded.premiered,
@@ -84,7 +86,7 @@ INSERT INTO local_episodes (
 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 -- name: ListLocalItemsAll :many
-SELECT li.id, li.source_id, li.media_type, li.title, li.original_title, li.plot,
+SELECT li.id, li.source_id, li.media_type, li.title, li.original_title, li.plot, li.tagline, li.director,
        li.rating, li.year, li.premiered, li.runtime, li.genres_json,
        li.collection_name, li.actors_json, li.dir_path,
        li.poster_path, li.backdrop_path, li.logo_path, li.total_episodes, li.updated_at,
@@ -100,7 +102,7 @@ FROM local_items li
 ORDER BY li.updated_at DESC, li.title ASC;
 
 -- name: ListLocalItemsBySource :many
-SELECT li.id, li.source_id, li.media_type, li.title, li.original_title, li.plot,
+SELECT li.id, li.source_id, li.media_type, li.title, li.original_title, li.plot, li.tagline, li.director,
        li.rating, li.year, li.premiered, li.runtime, li.genres_json,
        li.collection_name, li.actors_json, li.dir_path,
        li.poster_path, li.backdrop_path, li.logo_path, li.total_episodes, li.updated_at,
@@ -117,7 +119,7 @@ WHERE li.source_id = ?
 ORDER BY li.updated_at DESC, li.title ASC;
 
 -- name: GetLocalItem :one
-SELECT li.id, li.source_id, li.media_type, li.title, li.original_title, li.plot,
+SELECT li.id, li.source_id, li.media_type, li.title, li.original_title, li.plot, li.tagline, li.director,
        li.rating, li.year, li.premiered, li.runtime, li.genres_json,
        li.collection_name, li.actors_json, li.dir_path,
        li.poster_path, li.backdrop_path, li.logo_path, li.total_episodes, li.updated_at,

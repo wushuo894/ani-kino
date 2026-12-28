@@ -1472,6 +1472,15 @@ func mergePreservedMetadata(prev, scanned model.MediaItem) model.MediaItem {
 		merged.TotalEpisodes = scanned.TotalEpisodes
 	}
 	merged.Fingerprint = scanned.Fingerprint
+	// 增量扫描时允许本地 NFO 补充此前缺失的作品信息。
+	if !merged.MetadataLocked {
+		if merged.Tagline == "" {
+			merged.Tagline = scanned.Tagline
+		}
+		if merged.Director == "" {
+			merged.Director = scanned.Director
+		}
+	}
 	if merged.PosterPath == "" {
 		merged.PosterPath = scanned.PosterPath
 	}

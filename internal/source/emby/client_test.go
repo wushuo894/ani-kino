@@ -99,10 +99,17 @@ func TestEmbyClient_AuthSearchAndDetail(t *testing.T) {
 				}},
 			})
 		case "/Users/u-1/Items/series-1":
+			// 模拟导演排在详情页可展示的 24 位演员之后。
+			people := make([]map[string]string, 0, 25)
+			for i := 1; i <= 24; i++ {
+				people = append(people, map[string]string{"Name": fmt.Sprintf("演员 %d", i), "Type": "Actor"})
+			}
+			people = append(people, map[string]string{"Name": "测试导演", "Type": "Director"})
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"Id":   "series-1",
-				"Name": "葬送的芙莉莲",
-				"Type": "Series",
+				"Id":     "series-1",
+				"Name":   "葬送的芙莉莲",
+				"Type":   "Series",
+				"People": people,
 			})
 		case "/Shows/series-1/Episodes":
 			_ = json.NewEncoder(w).Encode(map[string]any{
@@ -148,6 +155,9 @@ func TestEmbyClient_AuthSearchAndDetail(t *testing.T) {
 	detail, err := client.GetPlayDetail(context.Background(), src, "series-1")
 	if err != nil || len(detail.Episodes) != 2 {
 		t.Fatalf("expected 2 multi-version episodes, got err=%v count=%d", err, len(detail.Episodes))
+	}
+	if detail.Item.Director != "测试导演" || len(detail.Item.Actors) != 24 {
+		t.Fatalf("导演或演职员列表不正确：导演 %q，演职员 %d 人", detail.Item.Director, len(detail.Item.Actors))
 	}
 }
 

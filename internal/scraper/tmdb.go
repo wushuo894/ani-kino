@@ -594,12 +594,28 @@ func prefixedArtworkStem(prefix, kind string) string {
 	return prefix + "-" + kind
 }
 
+type tmdbCrewCredit struct {
+	Name string `json:"name"`
+	Job  string `json:"job"`
+}
+
+// applyDirectorCredit 只使用明确署名为导演的作品级演职员。
+func applyDirectorCredit(item *model.MediaItem, crew []tmdbCrewCredit) {
+	for _, credit := range crew {
+		if name := strings.TrimSpace(credit.Name); strings.EqualFold(credit.Job, "Director") && name != "" {
+			item.Director = name
+			return
+		}
+	}
+}
+
 func (c *Client) applyMovieDetail(ctx context.Context, item model.MediaItem, tmdbID int, saveLocalArtwork, forceOverwriteImages bool, fileStem string) (model.MediaItem, error) {
 	var detail struct {
 		ID            int     `json:"id"`
 		Title         string  `json:"title"`
 		OriginalTitle string  `json:"original_title"`
 		Overview      string  `json:"overview"`
+		Tagline       string  `json:"tagline"`
 		VoteAverage   float64 `json:"vote_average"`
 		ReleaseDate   string  `json:"release_date"`
 		Runtime       int     `json:"runtime"`
@@ -617,10 +633,7 @@ func (c *Client) applyMovieDetail(ctx context.Context, item model.MediaItem, tmd
 				Character   string `json:"character"`
 				ProfilePath string `json:"profile_path"`
 			} `json:"cast"`
-			Crew []struct {
-				Name string `json:"name"`
-				Job  string `json:"job"`
-			} `json:"crew"`
+			Crew []tmdbCrewCredit `json:"crew"`
 		} `json:"credits"`
 		Images struct {
 			Logos     []tmdbLogoImage `json:"logos"`
@@ -640,6 +653,10 @@ func (c *Client) applyMovieDetail(ctx context.Context, item model.MediaItem, tmd
 	}
 	item.OriginalTitle = detail.OriginalTitle
 	item.Plot = strings.TrimSpace(detail.Overview)
+	// 当前语言缺少宣传语时，保留已有的作品宣传语。
+	if tagline := strings.TrimSpace(detail.Tagline); tagline != "" {
+		item.Tagline = tagline
+	}
 	item.Rating = math.Round(detail.VoteAverage*10) / 10
 	item.Premiered = detail.ReleaseDate
 	if yr := parseYearPrefix(detail.ReleaseDate); yr > 0 {
@@ -657,12 +674,7 @@ func (c *Client) applyMovieDetail(ctx context.Context, item model.MediaItem, tmd
 	if detail.BelongsToCollection != nil {
 		item.Collection = detail.BelongsToCollection.Name
 	}
-	for _, crew := range detail.Credits.Crew {
-		if strings.EqualFold(crew.Job, "Director") && crew.Name != "" {
-			item.Director = crew.Name
-			break
-		}
-	}
+	applyDirectorCredit(&item, detail.Credits.Crew)
 	item.Actors = buildActors(detail.Credits.Cast, c.imageBase)
 	// 并行处理海报、多张剧照与 ClearLogo（开启本地下载时避免逐张串行等待 RTT）
 	var artWG sync.WaitGroup
@@ -761,6 +773,7 @@ func (c *Client) applyTVDetail(ctx context.Context, item model.MediaItem, eps []
 		Name             string  `json:"name"`
 		OriginalName     string  `json:"original_name"`
 		Overview         string  `json:"overview"`
+		Tagline          string  `json:"tagline"`
 		VoteAverage      float64 `json:"vote_average"`
 		FirstAirDate     string  `json:"first_air_date"`
 		EpisodeRunTime   []int   `json:"episode_run_time"`
@@ -782,6 +795,7 @@ func (c *Client) applyTVDetail(ctx context.Context, item model.MediaItem, eps []
 				Character   string `json:"character"`
 				ProfilePath string `json:"profile_path"`
 			} `json:"cast"`
+			Crew []tmdbCrewCredit `json:"crew"`
 		} `json:"credits"`
 		Images struct {
 			Logos     []tmdbLogoImage `json:"logos"`
@@ -801,6 +815,10 @@ func (c *Client) applyTVDetail(ctx context.Context, item model.MediaItem, eps []
 	}
 	item.OriginalTitle = detail.OriginalName
 	item.Plot = strings.TrimSpace(detail.Overview)
+	// 当前语言缺少宣传语时，保留已有的作品宣传语。
+	if tagline := strings.TrimSpace(detail.Tagline); tagline != "" {
+		item.Tagline = tagline
+	}
 	item.Rating = math.Round(detail.VoteAverage*10) / 10
 	item.Premiered = detail.FirstAirDate
 	if yr := parseYearPrefix(detail.FirstAirDate); yr > 0 {
@@ -818,6 +836,7 @@ func (c *Client) applyTVDetail(ctx context.Context, item model.MediaItem, eps []
 			item.Genres = append(item.Genres, g.Name)
 		}
 	}
+	applyDirectorCredit(&item, detail.Credits.Crew)
 	item.Actors = buildActors(detail.Credits.Cast, c.imageBase)
 	// 按本地实际存在的季号去重后，逐季批量拉取单集元数据（避免 24 集发 24 次请求）
 	seasonTitles := map[int]string{}
@@ -1544,6 +1563,8 @@ type nfoExport struct {
 	Title         string   `xml:"title"`
 	OriginalTitle string   `xml:"originaltitle,omitempty"`
 	Plot          string   `xml:"plot,omitempty"`
+	Tagline       string   `xml:"tagline,omitempty"`
+	Directors     []string `xml:"director,omitempty"`
 	Rating        float64  `xml:"rating,omitempty"`
 	Year          int      `xml:"year,omitempty"`
 	Premiered     string   `xml:"premiered,omitempty"`
@@ -1584,13 +1605,16 @@ func WriteLocalNFOWithStem(item model.MediaItem, fileStem string) error {
 		Title:         item.Title,
 		OriginalTitle: item.OriginalTitle,
 		Plot:          item.Plot,
-		Rating:        item.Rating,
-		Year:          item.Year,
-		Premiered:     item.Premiered,
-		Runtime:       item.Runtime,
-		TMDBID:        item.TMDBID,
-		TMDBEGID:      egID,
-		Genres:        item.Genres,
+		Tagline:       item.Tagline,
+		// 共同执导的作品按标准 NFO 结构分别写入每位导演。
+		Directors: strings.FieldsFunc(item.Director, func(r rune) bool { return r == '、' }),
+		Rating:    item.Rating,
+		Year:      item.Year,
+		Premiered: item.Premiered,
+		Runtime:   item.Runtime,
+		TMDBID:    item.TMDBID,
+		TMDBEGID:  egID,
+		Genres:    item.Genres,
 	}
 	raw, err := xml.MarshalIndent(doc, "", "  ")
 	if err != nil {

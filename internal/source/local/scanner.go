@@ -43,6 +43,8 @@ type tvshowNFO struct {
 	Title         string `xml:"title"`
 	OriginalTitle string `xml:"originaltitle"`
 	Plot          string `xml:"plot"`
+	Tagline       string   `xml:"tagline"`
+	Directors     []string `xml:"director"`
 	Rating        string `xml:"rating"`
 	Ratings       []struct {
 		Value string `xml:"value"`
@@ -316,6 +318,8 @@ func parseSeriesDir(ctx context.Context, sourceID, dirPath, nfoPath string) (*mo
 		BangumiID:      parseInt(meta.BangumiID),
 		EpisodeGroupID: strings.TrimSpace(meta.TMDBEGID),
 		Plot:           strings.TrimSpace(meta.Plot),
+		Tagline:        strings.TrimSpace(meta.Tagline),
+		Director:       strings.Join(cleanSlice(meta.Directors), "、"),
 		Rating:        parseRating(meta),
 		Year:          parseInt(meta.Year),
 		Premiered:     firstNonEmpty(strings.TrimSpace(meta.Premiered), strings.TrimSpace(meta.ReleaseDate)),
@@ -470,6 +474,8 @@ func parseMovieDir(ctx context.Context, sourceID, dirPath string) (*model.MediaI
 		BangumiID:      parseInt(meta.BangumiID),
 		EpisodeGroupID: strings.TrimSpace(meta.TMDBEGID),
 		Plot:           strings.TrimSpace(meta.Plot),
+		Tagline:        strings.TrimSpace(meta.Tagline),
+		Director:       strings.Join(cleanSlice(meta.Directors), "、"),
 		Rating:        parseRating(meta),
 		Year:          parseInt(meta.Year),
 		Premiered:     firstNonEmpty(strings.TrimSpace(meta.Premiered), strings.TrimSpace(meta.ReleaseDate)),

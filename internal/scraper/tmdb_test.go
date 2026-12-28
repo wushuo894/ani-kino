@@ -28,6 +28,7 @@ func TestTMDBClient_ScrapeBatchMovieAndTV(t *testing.T) {
 				"title":          "阿凡达",
 				"original_title": "Avatar",
 				"overview":       "潘多拉星球的史诗故事",
+				"tagline":        "  开启一段新旅程  ",
 				"vote_average":   7.6,
 				"release_date":   "2009-12-18",
 				"runtime":        162,
@@ -43,6 +44,7 @@ func TestTMDBClient_ScrapeBatchMovieAndTV(t *testing.T) {
 				"name":               "葬送的芙莉莲",
 				"original_name":      "葬送のフリーレン",
 				"overview":           "打倒魔王之后的故事",
+				"tagline":            "沿着记忆继续前行",
 				"vote_average":       8.9,
 				"first_air_date":     "2023-09-29",
 				"episode_run_time":   []int{24},
@@ -93,6 +95,10 @@ func TestTMDBClient_ScrapeBatchMovieAndTV(t *testing.T) {
 	}
 	if !outcomes[1].Matched || outcomes[1].Item.Title != "葬送的芙莉莲" || outcomes[1].Episodes[0].EpisodeTitle != "冒险的终点" {
 		t.Fatalf("unexpected tv outcome: %+v", outcomes[1])
+	}
+
+	if outcomes[0].Item.Tagline != "开启一段新旅程" || outcomes[1].Item.Tagline != "沿着记忆继续前行" {
+		t.Fatalf("宣传语未正确刮削：电影 %q，剧集 %q", outcomes[0].Item.Tagline, outcomes[1].Item.Tagline)
 	}
 
 	// 验证 Engine 统一抽象层支持链式调度与多线程批量刮削

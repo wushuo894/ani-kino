@@ -85,6 +85,8 @@ type PlayRequest struct {
 	EpisodeID        string
 	TargetURL        string                // 本地文件路径或直链 URL
 	Subtitles        []model.SubtitleTrack // 外挂字幕列表（保留标题与语言元数据）
+	TrackSelection   *model.PlaybackTrackSelection
+	TrackVersion     model.PlaybackTrackVersion
 	Markers          []model.EpisodeMarker // 服务端片头/片尾跳过时间段（Plex Marker / Intro Skipper）
 	DanmakuCount     int                   // 本地弹幕条数（可选）
 	DanmakuVersion   int64                 // 初始弹幕版本号（可选）
@@ -492,7 +494,7 @@ func (m *Manager) Play(req PlayRequest) error {
 	log.Printf("[AniKino][Player] 开始起播：title=%q source=%s hwnd=0x%x", req.Title, req.SourceID, req.WindowHandle)
 	log.Printf("[AniKino][Player] 已加载 libmpv：%s", api.libPath)
 
-	m.userPickedSub.Store(false)
+	m.userPickedSub.Store(req.TrackSelection != nil && req.TrackSelection.SubtitlesOff)
 
 	// Linux 下 GTK 初始化会修改 LC_NUMERIC，需在 mpv_create 前恢复为 "C"
 	preparePlatformForMPVCreate()
@@ -671,10 +673,10 @@ func (m *Manager) tryReuseActiveInstance(
 		setProp("cache-pause-initial", "no")
 		setProp("cache-pause-wait", "0.5")
 	}
-	if req.Settings.PreferAudioLang != "" {
-		setProp("alang", req.Settings.PreferAudioLang)
-	}
-	if req.Settings.PreferSubtitleLang != "" {
+	// 复用 mpv 时重新按本集语言偏好选轨，避免沿用上一集的音轨 ID。
+	setProp("alang", req.Settings.PreferAudioLang)
+	setProp("aid", "auto")
+	if req.Settings.PreferSubtitleLang != "" && (req.TrackSelection == nil || !req.TrackSelection.SubtitlesOff) {
 		setProp("slang", req.Settings.PreferSubtitleLang)
 		setProp("sid", "auto")
 	} else {
@@ -699,7 +701,7 @@ func (m *Manager) tryReuseActiveInstance(
 		setProp("sub-ass-override", subOpts.SubASSOverride)
 	}
 
-	m.userPickedSub.Store(false)
+	m.userPickedSub.Store(req.TrackSelection != nil && req.TrackSelection.SubtitlesOff)
 
 	// 先更新世代与元数据再发 loadfile，确保 runEventLoop 收到旧集 END_FILE 时能精确识别并忽略
 	m.mu.Lock()
@@ -1058,7 +1060,7 @@ func (m *Manager) applyOptions(api *libmpvAPI, ctx uintptr, req PlayRequest, opt
 	if req.Settings.PreferAudioLang != "" {
 		setOpt("alang", req.Settings.PreferAudioLang)
 	}
-	if req.Settings.PreferSubtitleLang != "" {
+	if req.Settings.PreferSubtitleLang != "" && (req.TrackSelection == nil || !req.TrackSelection.SubtitlesOff) {
 		setOpt("slang", req.Settings.PreferSubtitleLang)
 	} else {
 		setOpt("sid", "no")
@@ -1280,11 +1282,12 @@ func (m *Manager) runEventLoop(api *libmpvAPI, ctx uintptr, surface *embeddedSur
 		if ev.EventID == mpvEventFileLoaded && !subsMounted {
 			replacedFile = false
 			subsMounted = true
+			m.applyInitialTrackSelection(api, ctx, curReq)
 			// 外挂字幕改为后台异步挂载，并按首选语言优先级排序，避免远端多条字幕并发下载抢占视频首帧带宽
 			subsCopy := append([]model.SubtitleTrack(nil), curReq.Subtitles...)
 			preferLang := curReq.Settings.PreferSubtitleLang
 			mountGen := curGen
-			go m.mountExternalSubtitlesAsync(api, ctx, mountGen, subsCopy, preferLang)
+			go m.mountExternalSubtitlesAsync(api, ctx, mountGen, subsCopy, preferLang, curReq.TrackSelection)
 		}
 		if ev.EventID == mpvEventPlaybackRestart && subsMounted && !recheckedAfterRestart {
 			recheckedAfterRestart = true
@@ -1357,6 +1360,7 @@ func (m *Manager) mountExternalSubtitlesAsync(
 	gen uint64,
 	subs []model.SubtitleTrack,
 	preferLang string,
+	selection *model.PlaybackTrackSelection,
 ) {
 	isStillCurrent := func() bool {
 		m.mu.Lock()
@@ -1365,8 +1369,14 @@ func (m *Manager) mountExternalSubtitlesAsync(
 		return ok
 	}
 
-	if len(subs) > 1 && strings.TrimSpace(preferLang) != "" {
+	selectedSource := requestedExternalSubtitle(subs, selection)
+	if len(subs) > 1 && (selectedSource != "" || strings.TrimSpace(preferLang) != "") {
 		sort.SliceStable(subs, func(i, j int) bool {
+			first := subtitleSource(subs[i]) == selectedSource && selectedSource != ""
+			second := subtitleSource(subs[j]) == selectedSource && selectedSource != ""
+			if first != second {
+				return first
+			}
 			si := scoreSubtitleTrack(mpvTrackItem{Title: subs[i].Title, Lang: subs[i].Language, External: true}, preferLang)
 			sj := scoreSubtitleTrack(mpvTrackItem{Title: subs[j].Title, Lang: subs[j].Language, External: true}, preferLang)
 			return si > sj
@@ -1386,34 +1396,44 @@ func (m *Manager) mountExternalSubtitlesAsync(
 			if !isStillCurrent() {
 				return
 			}
-			subSrc := strings.TrimSpace(sub.FilePath)
-			if subSrc == "" {
-				subSrc = strings.TrimSpace(sub.URL)
-			}
+			subSrc := subtitleSource(sub)
 			if subSrc == "" {
 				continue
 			}
 			subKey := normalizeSubSourceKey(subSrc)
 			if _, exists := seenSubs[subKey]; exists {
+				if subSrc == selectedSource {
+					m.ctxMu.RLock()
+					if isStillCurrent() && !m.userPickedSub.Load() {
+						if id := findExternalSubtitleTrackID(api, ctx, subSrc); id > 0 && api.setPropertyString(ctx, "sid", strconv.Itoa(id)) >= 0 {
+							m.userPickedSub.Store(true)
+						}
+					}
+					m.ctxMu.RUnlock()
+				}
 				continue
 			}
 			seenSubs[subKey] = struct{}{}
 			subTitle := strings.TrimSpace(sub.Title)
 			subLang := strings.TrimSpace(sub.Language)
-			var cmd string
+			args := ""
 			switch {
 			case subTitle != "" && subLang != "":
-				cmd = fmt.Sprintf("sub-add %s auto %s %s", quoteMPV(subSrc), quoteMPV(subTitle), quoteMPV(subLang))
+				args = " " + quoteMPV(subTitle) + " " + quoteMPV(subLang)
 			case subTitle != "":
-				cmd = fmt.Sprintf("sub-add %s auto %s", quoteMPV(subSrc), quoteMPV(subTitle))
+				args = " " + quoteMPV(subTitle)
 			case subLang != "":
-				cmd = fmt.Sprintf("sub-add %s auto %s %s", quoteMPV(subSrc), quoteMPV(subLang), quoteMPV(subLang))
-			default:
-				cmd = fmt.Sprintf("sub-add %s auto", quoteMPV(subSrc))
+				args = " " + quoteMPV(subLang) + " " + quoteMPV(subLang)
 			}
 			m.ctxMu.RLock()
 			if isStillCurrent() {
-				_ = api.commandString(ctx, cmd)
+				mode := "auto"
+				if subSrc == selectedSource && !m.userPickedSub.Load() {
+					mode = "select"
+				}
+				if api.commandString(ctx, "sub-add "+quoteMPV(subSrc)+" "+mode+args) >= 0 && mode == "select" {
+					m.userPickedSub.Store(true)
+				}
 			}
 			m.ctxMu.RUnlock()
 		}
@@ -1828,6 +1848,43 @@ func (m *Manager) SetProperty(name, value string) error {
 		m.userPickedSub.Store(true)
 	}
 	return nil
+}
+
+// SelectRememberedTrack 切换当前轨道并返回可跨播放会话恢复的轨道标识。
+func (m *Manager) SelectRememberedTrack(kind string, id int) (version model.PlaybackTrackVersion, choice *model.PlaybackTrackChoice, err error) {
+	m.ctxMu.RLock()
+	defer m.ctxMu.RUnlock()
+
+	m.mu.Lock()
+	api, ctx, gen := m.api, m.activeCtx, m.activeLoadGen
+	req := m.activeReq
+	m.mu.Unlock()
+	if api == nil || ctx == 0 {
+		return version, nil, errors.New("当前没有活动中的播放器")
+	}
+	property, trackType, value := "aid", "audio", strconv.Itoa(id)
+	if kind == "subtitle" {
+		property, trackType = "sid", "sub"
+		if id <= 0 {
+			value = "no"
+		}
+	}
+	if code := api.setPropertyString(ctx, property, value); code < 0 {
+		return version, nil, fmt.Errorf("切换轨道失败（错误码 %d）", code)
+	}
+	if id > 0 {
+		choice = rememberTrackChoice(readPlaybackTracks(api, ctx), req.Subtitles, trackType, id)
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.activeCtx != ctx || m.activeLoadGen != gen {
+		return version, nil, context.Canceled
+	}
+	if kind == "subtitle" {
+		m.userPickedSub.Store(true)
+	}
+	return req.TrackVersion, choice, nil
 }
 
 // LoadExternalSubtitle 播放中临时挂载本地外挂字幕文件并立即选中为主字幕（若已加载同路径则直接切换不重复添加）。
@@ -2601,7 +2658,7 @@ func quoteMPV(s string) string {
 	return `"` + escaped + `"`
 }
 
-// ensureSubtitleSelected 当 mpv 按 slang 未自动选中字幕时，先按轨道标题/语言关键词兜底匹配，仍未命中则自动选择第一条可用字幕（跳过弹幕轨）。
+// mpvTrackItem 对应播放器解封装后读取的轨道信息。
 type mpvTrackItem struct {
 	ID       int    `json:"id"`
 	Type     string `json:"type"`
@@ -2609,17 +2666,62 @@ type mpvTrackItem struct {
 	Lang     string `json:"lang"`
 	Selected bool   `json:"selected"`
 	External bool   `json:"external"`
+	Default  bool   `json:"default"`
+	Index    *int   `json:"ff-index"`
+	Codec    string `json:"codec"`
+	Path     string `json:"external-filename"`
 }
 
-func ensureSubtitleSelected(api *libmpvAPI, ctx uintptr, preferLang string) {
+// applyInitialTrackSelection 映射详情页选择到本次解封装的实际轨道 ID。
+func (m *Manager) applyInitialTrackSelection(api *libmpvAPI, ctx uintptr, req PlayRequest) {
+	var audioSelected bool
+	if choice := req.TrackSelection; choice != nil {
+		tracks := readPlaybackTracks(api, ctx)
+		if id := requestedTrackID(tracks, "audio", choice.Audio); id > 0 {
+			audioSelected = api.setPropertyString(ctx, "aid", strconv.Itoa(id)) >= 0
+		}
+		if choice.Subtitle != nil && !choice.Subtitle.Track.External && !choice.SubtitlesOff {
+			if id := requestedTrackID(tracks, "sub", choice.Subtitle); id > 0 && api.setPropertyString(ctx, "sid", strconv.Itoa(id)) >= 0 {
+				m.userPickedSub.Store(true)
+			}
+		}
+	}
+	if !audioSelected {
+		ensurePreferredAudioSelected(api, ctx, req.Settings.PreferAudioLang)
+	}
+}
+
+// readPlaybackTracks 读取 mpv 识别到的实际轨道。
+func readPlaybackTracks(api *libmpvAPI, ctx uintptr) []mpvTrackItem {
 	raw := readStringProp(api, ctx, "track-list")
-	if raw == "" {
-		return
-	}
 	var tracks []mpvTrackItem
-	if err := json.Unmarshal([]byte(raw), &tracks); err != nil {
+	if raw == "" || json.Unmarshal([]byte(raw), &tracks) != nil {
+		return nil
+	}
+	return tracks
+}
+
+// ensurePreferredAudioSelected 只在确实匹配首选语言时显式选轨，其余情况沿用 mpv 原生选择。
+func ensurePreferredAudioSelected(api *libmpvAPI, ctx uintptr, preferLang string) {
+	prefs := splitLangTokens(preferLang)
+	if len(prefs) == 0 {
 		return
 	}
+	var audio []mpvTrackItem
+	for _, track := range readPlaybackTracks(api, ctx) {
+		if track.Type == "audio" {
+			audio = append(audio, track)
+		}
+	}
+	rankAudioTracks(audio, preferLang)
+	if len(audio) > 0 && !audio[0].Selected && audioLanguageScore(audio[0].Lang, prefs) > 0 {
+		_ = api.setPropertyString(ctx, "aid", strconv.Itoa(audio[0].ID))
+	}
+}
+
+// ensureSubtitleSelected 用播放时可读到的轨道更新主字幕，跳过弹幕轨。
+func ensureSubtitleSelected(api *libmpvAPI, ctx uintptr, preferLang string) {
+	tracks := readPlaybackTracks(api, ctx)
 	chosenID, currentID := pickBestSubtitleID(tracks, preferLang)
 	if chosenID > 0 && chosenID != currentID {
 		log.Printf("[AniKino][Player] 自动切换主字幕：sid %d -> %d（prefer=%q）", currentID, chosenID, preferLang)

@@ -678,6 +678,8 @@ export interface MediaItem {
   sortName?: string;
   originalTitle: string;
   plot: string;
+  /** 作品宣传语 */
+  tagline?: string;
   rating: number;
   year: number;
   premiered: string;
@@ -829,6 +831,7 @@ export interface MediaTrack {
   isDefault?: boolean;
   isForced?: boolean;
   external?: boolean;
+  sourceIndex?: number;
 }
 
 /** OnlineSubtitleItem 表示在线字幕检索返回的单条候选字幕（兼容内置迅雷源与 subtitle 插件）。 */
@@ -878,6 +881,36 @@ export interface PlaybackFailureNotice {
   positionSec: number;
   hasLocalCopy: boolean;
   message: string;
+}
+
+/** PlaybackTrackChoice 对应详情页中一条轨道，Ordinal 是同类型、同内外封轨道中的顺序。 */
+export interface PlaybackTrackChoice {
+  track: MediaTrack;
+  ordinal: number;
+}
+
+/** PlaybackTrackPreview 是详情页按当前播放设置计算出的轨道顺序。 */
+export interface PlaybackTrackPreview {
+  audioOrder: number[];
+  subtitleOrder: number[];
+  subtitleEnabled: boolean;
+}
+
+/** PlaybackTrackSelection 保存指定分集版本的手动起播选轨。 */
+export interface PlaybackTrackSelection {
+  episodeId: string;
+  audio?: PlaybackTrackChoice;
+  subtitle?: PlaybackTrackChoice;
+  subtitlesOff?: boolean;
+}
+
+/** PlaybackTrackVersion 标识一份具体视频，并用片源已有的文件信息识别替换。 */
+export interface PlaybackTrackVersion {
+  sourceId: string;
+  itemId: string;
+  episodeId: string;
+  fileSize: number;
+  lastModify: number;
 }
 
 /** PlayerAssetGuide 描述当前平台手动下载与导入播放内核、着色器、字体的指引信息。 */
@@ -1299,6 +1332,7 @@ export interface SubtitleTrack {
   format: string;
   filePath: string;
   url: string;
+  sourceIndex?: number;
 }
 
 /** SyncPayloadStats 远端同步包中的明文统计摘要（无需解密即可展示）。 */
@@ -1582,6 +1616,10 @@ export const App = {
   getPlayDetail: bind<[string, string], PlayDetail>("App.GetPlayDetail", (sourceID: string, itemID: string) => [sourceID, itemID]),
   /** GetPlaybackState 返回当前实时播放状态（进度、缓冲、音轨、字幕、章节、跳过片头/片尾信息）。 */
   getPlaybackState: bind<[], PlayerPlaybackState>("App.GetPlaybackState", () => []),
+  /** GetPlaybackTrackPreview 按已保存的播放器设置计算详情页的轨道展示顺序。 */
+  getPlaybackTrackPreview: bind<[MediaTrack[]], PlaybackTrackPreview>("App.GetPlaybackTrackPreview", (tracks: MediaTrack[]) => [tracks]),
+  /** GetPlaybackTrackSelection 读取当前视频版本的手动选轨记忆。 */
+  getPlaybackTrackSelection: bind<[PlaybackTrackVersion], PlaybackTrackSelection | null>("App.GetPlaybackTrackSelection", (version: PlaybackTrackVersion) => [version]),
   /** GetPlayerAssetGuide 返回当前平台手动下载与导入播放内核、着色器与兜底字体的指引信息。 */
   getPlayerAssetGuide: bind<[], PlayerAssetGuide>("App.GetPlayerAssetGuide", () => []),
   /** GetPlayerStatus 返回 libmpv 动态库、着色器、当前播放状态与主机硬件环境信息。 */
@@ -1723,6 +1761,8 @@ export const App = {
   playEpisode: bind<[string, string, string, string], void>("App.PlayEpisode", (sourceID: string, itemID: string, episodeID: string, presetID: string) => [sourceID, itemID, episodeID, presetID]),
   /** PlayEpisodeAt 从指定起始秒数起播剧集（startSec < 0 表示按默认历史续播点起播；供时间点分享链接使用）。 */
   playEpisodeAt: bind<[string, string, string, string, number], void>("App.PlayEpisodeAt", (sourceID: string, itemID: string, episodeID: string, presetID: string, startSec: number) => [sourceID, itemID, episodeID, presetID, startSec]),
+  /** PlayEpisodeWithTracks 从详情页起播指定分集，并应用用户为该版本选中的音频和字幕。 */
+  playEpisodeWithTracks: bind<[string, string, string, string, number, PlaybackTrackSelection], void>("App.PlayEpisodeWithTracks", (sourceID: string, itemID: string, episodeID: string, presetID: string, startSec: number, selection: PlaybackTrackSelection) => [sourceID, itemID, episodeID, presetID, startSec, selection]),
   /** PlayerAddAudioDelay 微调音频时间轴延迟（秒，解决蓝牙耳机音画不同步）。 */
   playerAddAudioDelay: bind<[number], void>("App.PlayerAddAudioDelay", (delta: number) => [delta]),
   /** PlayerAddSubDelay 微调字幕时间轴延迟（秒）。 */
@@ -1758,7 +1798,7 @@ export const App = {
   playerSeek: bind<[number], void>("App.PlayerSeek", (sec: number) => [sec]),
   /** PlayerSeekRelative 相对当前进度快进或快退指定秒数。 */
   playerSeekRelative: bind<[number], void>("App.PlayerSeekRelative", (delta: number) => [delta]),
-  /** PlayerSetAudioTrack 切换指定音轨 ID。 */
+  /** PlayerSetAudioTrack 切换并记住指定音轨。 */
   playerSetAudioTrack: bind<[number], void>("App.PlayerSetAudioTrack", (trackID: number) => [trackID]),
   /** PlayerSetDanmakuOffset 实时调整当前弹幕的时间轴偏移（秒），前端 Canvas 层即时生效。 */
   playerSetDanmakuOffset: bind<[number], void>("App.PlayerSetDanmakuOffset", (offsetSec: number) => [offsetSec]),
@@ -1770,7 +1810,7 @@ export const App = {
   playerSetSpeed: bind<[number], void>("App.PlayerSetSpeed", (speed: number) => [speed]),
   /** PlayerSetSubtitleStyle 播放中实时热调整字幕缩放、垂直位置、ASS 覆盖与黑边显示，并防抖持久化。 */
   playerSetSubtitleStyle: bind<[SubtitleStyleOptions], void>("App.PlayerSetSubtitleStyle", (opts: SubtitleStyleOptions) => [opts]),
-  /** PlayerSetSubtitleTrack 切换指定字幕轨 ID（<= 0 时关闭字幕）。 */
+  /** PlayerSetSubtitleTrack 切换并记住主字幕（<= 0 时关闭字幕）。 */
   playerSetSubtitleTrack: bind<[number], void>("App.PlayerSetSubtitleTrack", (trackID: number) => [trackID]),
   /** PlayerSetVideoOptions 播放中实时热切换独立画质、色彩、比例与解码开关，并防抖保存为全局默认设置。 */
   playerSetVideoOptions: bind<[VideoQualityOptions], void>("App.PlayerSetVideoOptions", (opts: VideoQualityOptions) => [opts]),
@@ -1843,6 +1883,8 @@ export const App = {
   resumeAllDownloads: bind<[], void>("App.ResumeAllDownloads", () => []),
   /** ResumeDownload 恢复单个下载任务（自动断点续传）。 */
   resumeDownload: bind<[string], void>("App.ResumeDownload", (taskID: string) => [taskID]),
+  /** SavePlaybackTrackChoice 保存详情页点选的轨道，nil 字幕表示关闭字幕。 */
+  savePlaybackTrackChoice: bind<[PlaybackTrackVersion, string, PlaybackTrackChoice | null], void>("App.SavePlaybackTrackChoice", (version: PlaybackTrackVersion, kind: string, choice: PlaybackTrackChoice | null) => [version, kind, choice]),
   /** SavePluginConfig 保存指定插件的参数配置并立即生效。 */
   savePluginConfig: bind<[string, Record<string, string>], void>("App.SavePluginConfig", (pluginID: string, values: Record<string, string>) => [pluginID, values]),
   /** SaveSettings 保存全局应用与播放器设置。 */

@@ -220,6 +220,7 @@ type MediaItem struct {
 	SortName           string   `json:"sortName,omitempty"`
 	OriginalTitle      string   `json:"originalTitle"`
 	Plot               string   `json:"plot"`
+	Tagline            string   `json:"tagline,omitempty"` // 作品宣传语
 	Rating             float64  `json:"rating"`
 	Year               int      `json:"year"`
 	Premiered          string   `json:"premiered"`
@@ -293,31 +294,63 @@ type RelatedMedia struct {
 
 // SubtitleTrack 字幕轨信息（外挂字幕）。
 type SubtitleTrack struct {
-	Title    string `json:"title"`
-	Language string `json:"language"`
-	Format   string `json:"format"`
-	FilePath string `json:"filePath"`
-	URL      string `json:"url"`
+	Title       string `json:"title"`
+	Language    string `json:"language"`
+	Format      string `json:"format"`
+	FilePath    string `json:"filePath"`
+	URL         string `json:"url"`
+	SourceIndex *int   `json:"sourceIndex,omitempty"`
 }
 
 // MediaTrack 保存详情页展示的媒体轨道信息，与播放时使用的外挂字幕地址独立。
 type MediaTrack struct {
-	Type       string  `json:"type"` // video | audio | subtitle
-	Title      string  `json:"title,omitempty"`
-	Language   string  `json:"language,omitempty"`
-	Codec      string  `json:"codec,omitempty"`
-	Profile    string  `json:"profile,omitempty"`
-	Width      int     `json:"width,omitempty"`
-	Height     int     `json:"height,omitempty"`
-	FrameRate  float64 `json:"frameRate,omitempty"`
-	Bitrate    int64   `json:"bitrate,omitempty"`
-	BitDepth   int     `json:"bitDepth,omitempty"`
-	Channels   int     `json:"channels,omitempty"`
-	Layout     string  `json:"layout,omitempty"`
-	SampleRate int     `json:"sampleRate,omitempty"`
-	IsDefault  *bool   `json:"isDefault,omitempty"`
-	IsForced   *bool   `json:"isForced,omitempty"`
-	External   bool    `json:"external,omitempty"`
+	Type        string  `json:"type"` // video | audio | subtitle
+	Title       string  `json:"title,omitempty"`
+	Language    string  `json:"language,omitempty"`
+	Codec       string  `json:"codec,omitempty"`
+	Profile     string  `json:"profile,omitempty"`
+	Width       int     `json:"width,omitempty"`
+	Height      int     `json:"height,omitempty"`
+	FrameRate   float64 `json:"frameRate,omitempty"`
+	Bitrate     int64   `json:"bitrate,omitempty"`
+	BitDepth    int     `json:"bitDepth,omitempty"`
+	Channels    int     `json:"channels,omitempty"`
+	Layout      string  `json:"layout,omitempty"`
+	SampleRate  int     `json:"sampleRate,omitempty"`
+	IsDefault   *bool   `json:"isDefault,omitempty"`
+	IsForced    *bool   `json:"isForced,omitempty"`
+	External    bool    `json:"external,omitempty"`
+	SourceIndex *int    `json:"sourceIndex,omitempty"`
+}
+
+// PlaybackTrackChoice 对应详情页中一条轨道，Ordinal 是同类型、同内外封轨道中的顺序。
+type PlaybackTrackChoice struct {
+	Track   MediaTrack `json:"track"`
+	Ordinal int        `json:"ordinal"`
+}
+
+// PlaybackTrackSelection 保存指定分集版本的手动起播选轨。
+type PlaybackTrackSelection struct {
+	EpisodeID    string               `json:"episodeId"`
+	Audio        *PlaybackTrackChoice `json:"audio,omitempty"`
+	Subtitle     *PlaybackTrackChoice `json:"subtitle,omitempty"`
+	SubtitlesOff bool                 `json:"subtitlesOff,omitempty"`
+}
+
+// PlaybackTrackVersion 标识一份具体视频，并用片源已有的文件信息识别替换。
+type PlaybackTrackVersion struct {
+	SourceID   string `json:"sourceId"`
+	ItemID     string `json:"itemId"`
+	EpisodeID  string `json:"episodeId"`
+	FileSize   int64  `json:"fileSize"`
+	LastModify int64  `json:"lastModify"`
+}
+
+// PlaybackTrackPreview 是详情页按当前播放设置计算出的轨道顺序。
+type PlaybackTrackPreview struct {
+	AudioOrder      []int `json:"audioOrder"`
+	SubtitleOrder   []int `json:"subtitleOrder"`
+	SubtitleEnabled bool  `json:"subtitleEnabled"`
 }
 
 // EpisodeMarker 描述单集片头/片尾跳过时间段（来自 Plex Marker 或 Emby/Jellyfin Intro Skipper）。

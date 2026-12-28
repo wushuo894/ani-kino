@@ -1332,8 +1332,30 @@ async function handleSelectSpeed(key: string) {
 async function handleSelectAudio(key: string) {
   const id = Number(key)
   if (!Number.isFinite(id)) return
-  await Backend.playerSetAudioTrack(id).catch(() => {})
-  showToast('已切换音轨')
+  await selectRememberedPlayerTrack('audio', id)
+}
+
+let pendingPlayerTrackChange = Promise.resolve()
+
+// 串行应用点选，确保连续切轨时最终记住的是最后一次选择。
+function selectRememberedPlayerTrack(kind: 'audio' | 'subtitle', id: number) {
+  const { sourceId, itemId, episodeId } = state.value
+  pendingPlayerTrackChange = pendingPlayerTrackChange.then(async () => {
+    const active = state.value
+    if (active.sourceId !== sourceId || active.itemId !== itemId || active.episodeId !== episodeId) return
+    try {
+      if (kind === 'audio') {
+        await Backend.playerSetAudioTrack(id)
+        showToast('已切换音轨')
+      } else {
+        await Backend.playerSetSubtitleTrack(id)
+        showToast(id === 0 ? '已关闭字幕' : '已切换字幕')
+      }
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : '切换轨道失败')
+    }
+  })
+  return pendingPlayerTrackChange
 }
 
 async function handleToggleDanmaku() {
@@ -1358,8 +1380,7 @@ async function handleToggleDanmaku() {
 async function handleSelectSub(key: string) {
   const id = Number(key)
   if (!Number.isFinite(id)) return
-  await Backend.playerSetSubtitleTrack(id).catch(() => {})
-  showToast(id === 0 ? '已关闭字幕' : '已切换字幕')
+  await selectRememberedPlayerTrack('subtitle', id)
 }
 
 async function handleVolumeChange(val: number) {

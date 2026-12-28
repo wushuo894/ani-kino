@@ -779,6 +779,8 @@ func parseUnscrapedDir(ctx context.Context, sourceID, dirPath string) (
 				if ot := strings.TrimSpace(mn.OriginalTitle); ot != "" {
 					item.OriginalTitle = ot
 				}
+				item.Tagline = strings.TrimSpace(mn.Tagline)
+				item.Director = strings.Join(cleanSlice(mn.Directors), "、")
 				if p := strings.TrimSpace(mn.Plot); p != "" {
 					item.Plot = p
 				}

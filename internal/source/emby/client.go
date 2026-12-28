@@ -1155,7 +1155,7 @@ func (c *Client) GetWorkSummary(ctx context.Context, src model.MediaSource, item
 		return model.MediaItem{}, err
 	}
 	var raw embyItem
-	path := fmt.Sprintf("/Users/%s/Items/%s?Fields=ProviderIds,OriginalTitle,ProductionYear,RecursiveItemCount,UserData",
+	path := fmt.Sprintf("/Users/%s/Items/%s?Fields=ProviderIds,OriginalTitle,ProductionYear,RecursiveItemCount,UserData,Taglines",
 		url.PathEscape(src.UserID), url.PathEscape(itemID))
 	if err := c.getJSON(ctx, BuildHTTPClient(src), src, path, &raw); err != nil {
 		return model.MediaItem{}, err
@@ -1171,7 +1171,7 @@ func (c *Client) GetPlayDetail(ctx context.Context, src model.MediaSource, itemI
 
 	var rawItem embyItem
 	itemPath := fmt.Sprintf(
-		"/Users/%s/Items/%s?Fields=Overview,Genres,ProductionYear,PremiereDate,RunTimeTicks,CommunityRating,People,MediaSources,OriginalTitle,RecursiveItemCount,UserData,CanDownload,ProviderIds",
+		"/Users/%s/Items/%s?Fields=Overview,Taglines,Genres,ProductionYear,PremiereDate,RunTimeTicks,CommunityRating,People,MediaSources,OriginalTitle,RecursiveItemCount,UserData,CanDownload,ProviderIds",
 		url.PathEscape(src.UserID),
 		url.PathEscape(itemID),
 	)
@@ -2062,6 +2062,16 @@ func (c *Client) doRequest(ctx context.Context, httpClient *http.Client, src mod
 	return nil
 }
 
+// firstTagline 按服务端顺序读取第一条非空的宣传语。
+func firstTagline(taglines []string) string {
+	for _, raw := range taglines {
+		if tagline := strings.TrimSpace(raw); tagline != "" {
+			return tagline
+		}
+	}
+	return ""
+}
+
 func (c *Client) convertMediaItem(src model.MediaSource, it embyItem) model.MediaItem {
 	mediaType := model.MediaSeries
 	if strings.EqualFold(it.Type, "Movie") {
@@ -2080,7 +2090,14 @@ func (c *Client) convertMediaItem(src model.MediaSource, it embyItem) model.Medi
 			continue
 		}
 		if director == "" && strings.EqualFold(p.Type, "Director") {
-			director = p.Name
+			director = strings.TrimSpace(p.Name)
+		}
+		// 演职员展示限 24 人，但导演可能排在展示范围之后。
+		if len(actors) >= 24 {
+			if director != "" {
+				break
+			}
+			continue
 		}
 		thumb := ""
 		if p.PrimaryImageTag != "" && p.ID != "" {
@@ -2093,9 +2110,6 @@ func (c *Client) convertMediaItem(src model.MediaSource, it embyItem) model.Medi
 			Thumb: thumb,
 			Type:  p.Type,
 		})
-		if len(actors) >= 24 {
-			break
-		}
 	}
 
 	authQuery := mediaAuthQuery(src)
@@ -2163,6 +2177,7 @@ func (c *Client) convertMediaItem(src model.MediaSource, it embyItem) model.Medi
 		SortName:           it.SortName,
 		OriginalTitle:      it.OriginalTitle,
 		Plot:               it.Overview,
+		Tagline:            firstTagline(it.Taglines),
 		Rating:             it.CommunityRating,
 		Year:               it.ProductionYear,
 		Premiered:          premiered,
@@ -2405,10 +2420,11 @@ func (c *Client) expandEpisodeVersions(src model.MediaSource, itemID string, ep 
 					src.URL, url.PathEscape(ep.ID), url.PathEscape(ms.ID), st.Index, url.PathEscape(ext), authQuery)
 			}
 			subs = append(subs, model.SubtitleTrack{
-				Title:    title,
-				Language: st.Language,
-				Format:   st.Codec,
-				URL:      subURL,
+				Title:       title,
+				Language:    st.Language,
+				Format:      st.Codec,
+				URL:         subURL,
+				SourceIndex: &st.Index,
 			})
 		}
 
@@ -2497,6 +2513,7 @@ func (st embyMediaStream) detailTrack() (model.MediaTrack, bool) {
 		Width: st.Width, Height: st.Height, FrameRate: frameRate, Bitrate: st.BitRate, BitDepth: st.BitDepth,
 		Channels: st.Channels, Layout: st.ChannelLayout, SampleRate: st.SampleRate,
 		IsDefault: st.IsDefault, IsForced: st.IsForced, External: st.IsExternal,
+		SourceIndex: &st.Index,
 	}, true
 }
 
@@ -2668,6 +2685,7 @@ type embyItem struct {
 	ParentBackdropItemID    string            `json:"ParentBackdropItemId"`
 	ParentBackdropImageTags []string          `json:"ParentBackdropImageTags"`
 	Overview                string            `json:"Overview"`
+	Taglines                []string          `json:"Taglines"`
 	ProductionYear          int               `json:"ProductionYear"`
 	PremiereDate            string            `json:"PremiereDate"`
 	DateCreated             string            `json:"DateCreated"`
