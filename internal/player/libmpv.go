@@ -22,6 +22,7 @@ import (
 
 	"github.com/wushuo894/ani-kino/internal/logger"
 	"github.com/wushuo894/ani-kino/internal/model"
+	"github.com/wushuo894/ani-kino/internal/paths"
 )
 
 const (
@@ -156,7 +157,6 @@ type Manager struct {
 	secondarySubID         int
 	seekStepSec            int
 	holdSpeed              float64
-	screenshotDir          string
 	screenshotFmt          string
 	screenshotSub          bool
 	transitioning          bool // 自动连播切集过渡态：保持 GetPlaybackState.Active=true，避免前端误关播放页
@@ -771,7 +771,6 @@ func (m *Manager) registerLoadLocked(req PlayRequest, presetID string, videoOpts
 		m.seekStepSec = 5
 	}
 	m.holdSpeed = clampFloat(req.Settings.HoldSpeed, 1.5, 4.0, 2.0)
-	m.screenshotDir = strings.TrimSpace(req.Settings.ScreenshotDir)
 	m.screenshotFmt = normalizeScreenshotFormat(req.Settings.ScreenshotFormat)
 	m.screenshotSub = req.Settings.ScreenshotIncludeSub
 	m.cachedMediaInfoAt = time.Time{}
@@ -2095,7 +2094,7 @@ var errSurfaceCaptureUnsupported = errors.New("当前平台不支持渲染表面
 // TakeScreenshot 对当前播放画面执行一键截图并返回保存后的绝对路径。
 // 当 includeSub 为 true 且提供了前端弹幕 overlayBase64 时，会将弹幕图层透明合成到截图中；
 // 当 includeSub 为 false 时，仅截取纯净无字幕无弹幕视频画面。
-func (m *Manager) TakeScreenshot(dirOverride, formatOverride string, includeSub bool, overlayBase64 string) (string, error) {
+func (m *Manager) TakeScreenshot(screenshotDir, formatOverride string, includeSub bool, overlayBase64 string) (string, error) {
 	m.ctxMu.RLock()
 	defer m.ctxMu.RUnlock()
 
@@ -2104,10 +2103,7 @@ func (m *Manager) TakeScreenshot(dirOverride, formatOverride string, includeSub 
 	ctx := m.activeCtx
 	surface := m.activeSurface
 	active := m.playing && api != nil && ctx != 0
-	dir := strings.TrimSpace(dirOverride)
-	if dir == "" {
-		dir = m.screenshotDir
-	}
+	dir := strings.TrimSpace(screenshotDir)
 	ext := normalizeScreenshotFormat(formatOverride)
 	if formatOverride == "" {
 		ext = m.screenshotFmt
@@ -2124,10 +2120,11 @@ func (m *Manager) TakeScreenshot(dirOverride, formatOverride string, includeSub 
 		return "", errors.New("视频尚未加载完成，暂不可截图")
 	}
 	if dir == "" {
-		if home, err := os.UserHomeDir(); err == nil {
-			dir = filepath.Join(home, "Desktop")
-		} else {
-			dir = os.TempDir()
+		// 每次截图都查询系统桌面，播放中清空自定义路径也会立即生效。
+		var err error
+		dir, err = paths.DesktopDir()
+		if err != nil {
+			return "", fmt.Errorf("无法获取系统桌面，请在设置中选择截图目录：%w", err)
 		}
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {

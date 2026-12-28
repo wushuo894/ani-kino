@@ -109,7 +109,7 @@ function resetDownloadTemplates() {
         <div class="row-text">
           <div class="row-title">下载目录</div>
           <div class="row-sub">
-            留空默认保存至 {{ defaultDownloadDir || '~/Downloads/AniKino' }}
+            留空默认保存至 {{ defaultDownloadDir || '系统下载目录下的 AniKino 文件夹' }}
           </div>
         </div>
         <div class="dl-tmpl-input-row">
@@ -117,7 +117,7 @@ function resetDownloadTemplates() {
             v-model:value="settings.downloadDir"
             size="small"
             clearable
-            :placeholder="defaultDownloadDir || '~/Downloads/AniKino'"
+            :placeholder="defaultDownloadDir || '默认下载目录'"
           />
           <NButton size="small" secondary @click="pickDownloadDir">
             <template #icon><NIcon><FolderOpenOutline /></NIcon></template>

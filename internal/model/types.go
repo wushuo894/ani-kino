@@ -594,7 +594,7 @@ type AppSettings struct {
 	ScrapeDownloadImages   bool               `json:"scrapeDownloadImages"`   // 写入本地元数据时预先下载海报、剧照与分集封面到作品目录
 	ScrapeMaxBackdrops     int                `json:"scrapeMaxBackdrops"`     // 每部作品最多刮削的背景图数量（1..10，默认 3）
 	ImageCacheMaxMB        int                `json:"imageCacheMaxMb"`        // 图片与缩略图缓存上限（MB，0 表示不限制，默认 2048）
-	DownloadDir            string             `json:"downloadDir"`            // 媒体下载根目录（留空默认 ~/Downloads/AniKino）
+	DownloadDir            string             `json:"downloadDir"`            // 媒体下载根目录（留空使用系统下载目录下的 AniKino）
 	DownloadMovieTemplate  string             `json:"downloadMovieTemplate"`  // 电影保存相对路径模板（支持 ${title} / ${year} / ${filename} 等占位符）
 	DownloadSeriesTemplate string             `json:"downloadSeriesTemplate"` // 剧集保存相对路径模板（支持 ${title} / ${season00} / ${episode00} 等占位符）
 	DownloadMaxConcurrent  int                `json:"downloadMaxConcurrent"`  // 最大同时下载任务数（1..5，默认 2）

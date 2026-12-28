@@ -308,7 +308,7 @@ func (a *App) CanDownloadSource(sourceID string) bool {
 	return allowed
 }
 
-// GetDefaultDownloadDir 返回当前系统默认下载根目录（~/Downloads/AniKino）。
+// GetDefaultDownloadDir 返回当前系统下载目录下的 AniKino 子目录。
 func (a *App) GetDefaultDownloadDir() string {
 	return downloader.DefaultDownloadDir()
 }

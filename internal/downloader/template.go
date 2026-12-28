@@ -12,6 +12,7 @@ import (
 	"unicode"
 
 	"github.com/siongui/gojianfan"
+	"github.com/wushuo894/ani-kino/internal/paths"
 	"golang.org/x/text/encoding/simplifiedchinese"
 )
 
@@ -42,13 +43,14 @@ var (
 	placeholderRe      = regexp.MustCompile(`\$\{([a-zA-Z0-9_]+)\}`)
 )
 
-// DefaultDownloadDir 返回未配置自定义下载目录时的默认根目录（~/Downloads/AniKino）。
+// DefaultDownloadDir 返回系统下载目录下的 AniKino 子目录。
 func DefaultDownloadDir() string {
-	home, err := os.UserHomeDir()
-	if err != nil || strings.TrimSpace(home) == "" {
-		return filepath.Join(".", "AniKino-Downloads")
+	if dir, err := paths.DownloadsDir(); err == nil {
+		return filepath.Join(dir, "AniKino")
 	}
-	return filepath.Join(home, "Downloads", "AniKino")
+	// 系统目录不可用时使用用户主目录内的应用专用目录。
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, "AniKino-Downloads")
 }
 
 // TitleInitial 提取作品标题的分类首字母（英文取大写 A-Z，中文简繁体按拼音首字母取 A-Z，其余归 #）。

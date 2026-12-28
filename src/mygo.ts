@@ -261,7 +261,7 @@ export interface AppSettings {
   scrapeMaxBackdrops: number;
   /** 图片与缩略图缓存上限（MB，0 表示不限制，默认 2048） */
   imageCacheMaxMb: number;
-  /** 媒体下载根目录（留空默认 ~/Downloads/AniKino） */
+  /** 媒体下载根目录（留空使用系统下载目录下的 AniKino） */
   downloadDir: string;
   /** 电影保存相对路径模板（支持 ${title} / ${year} / ${filename} 等占位符） */
   downloadMovieTemplate: string;
@@ -1526,7 +1526,7 @@ export const App = {
   getActivePluginTheme: bind<[], ActiveThemePlugin | null>("App.GetActivePluginTheme", () => []),
   /** GetAppVersion 返回当前应用版本号。 */
   getAppVersion: bind<[], string>("App.GetAppVersion", () => []),
-  /** GetDefaultDownloadDir 返回当前系统默认下载根目录（~/Downloads/AniKino）。 */
+  /** GetDefaultDownloadDir 返回当前系统下载目录下的 AniKino 子目录。 */
   getDefaultDownloadDir: bind<[], string>("App.GetDefaultDownloadDir", () => []),
   /** GetDownloadedPlayDetail 仅使用本地下载和观看进度构建离线选集列表。 */
   getDownloadedPlayDetail: bind<[string, string], PlayDetail>("App.GetDownloadedPlayDetail", (sourceID: string, itemID: string) => [sourceID, itemID]),
