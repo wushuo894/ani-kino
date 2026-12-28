@@ -2816,8 +2816,9 @@ onBeforeUnmount(() => {
   pointer-events: auto;
 }
 
-/* 仅在非全屏且顶栏可见时允许拖动窗口，防止 Windows / Linux 全屏状态下误拖窗口 */
-.player-top-bar.visible:not(.is-fullscreen) {
+/* 顶栏可见且非全屏时，标题文字也可拖动。旁边的返回按钮仍是独立的点击区域。 */
+.player-top-bar.visible:not(.is-fullscreen),
+.player-top-bar.visible:not(.is-fullscreen) .player-title {
   --app-region: drag;
   -webkit-app-region: drag;
 }
@@ -2886,7 +2887,6 @@ onBeforeUnmount(() => {
   font-size: 14.5px;
   font-weight: 600;
   color: #ffffff;
-  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.55);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
