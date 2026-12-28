@@ -1600,6 +1600,7 @@ func (m *Manager) GetPlaybackState() model.PlayerPlaybackState {
 		st.FPS = readFloatProp(api, ctx, "container-fps")
 		st.ColorInfo = formatColorInfo(
 			readStringProp(api, ctx, "video-params/pixelformat"),
+			readStringProp(api, ctx, "video-params/hw-pixelformat"),
 			readStringProp(api, ctx, "video-params/primaries"),
 			readStringProp(api, ctx, "video-params/gamma"),
 		)
@@ -2548,40 +2549,68 @@ func detectChapterSkipKind(title string) string {
 	return ""
 }
 
-// formatColorInfo 将 libmpv 像素格式、色域与传输曲线整理为简洁规格标签（如 10-bit · BT.2020 · HDR10）。
-func formatColorInfo(pixfmt, primaries, gamma string) string {
-	var parts []string
-	pf := strings.ToLower(strings.TrimSpace(pixfmt))
+// decodedComponentDepth 只从已知像素格式读取分量位深。videotoolbox 等硬件表面名称本身不包含位深。
+func decodedComponentDepth(format string) string {
+	pf := strings.ToLower(strings.TrimSpace(format))
+	pf = strings.TrimSuffix(strings.TrimSuffix(pf, "le"), "be")
+	switch pf {
+	case "p010", "p210", "p410":
+		return "10-bit"
+	case "p012", "p212", "p412":
+		return "12-bit"
+	case "p016", "p216", "p416":
+		return "16-bit"
+	case "nv12", "nv21", "nv16", "nv24", "nv42", "yuyv422", "uyvy422",
+		"rgb24", "bgr24", "rgba", "bgra", "argb", "abgr", "rgb0", "bgr0", "0rgb", "0bgr", "gray", "gray8":
+		return "8-bit"
+	}
+
 	switch {
-	case strings.Contains(pf, "12") || strings.Contains(pf, "p012"):
-		parts = append(parts, "12-bit")
-	case strings.Contains(pf, "10") || strings.Contains(pf, "p010") || strings.Contains(pf, "p016"):
-		parts = append(parts, "10-bit")
-	case pf != "":
-		parts = append(parts, "8-bit")
+	case strings.HasPrefix(pf, "yuv"), strings.HasPrefix(pf, "gbr"):
+		if strings.HasSuffix(pf, "p") {
+			return "8-bit"
+		}
+		for _, bits := range []string{"9", "10", "12", "14", "16"} {
+			if strings.HasSuffix(pf, "p"+bits) {
+				return bits + "-bit"
+			}
+		}
+	}
+	return ""
+}
+
+// formatColorInfo 显示解码帧参数。PQ 是传输曲线，不能据此判定 HDR10 或杜比视界。
+func formatColorInfo(pixfmt, hwPixfmt, primaries, gamma string) string {
+	var parts []string
+	depth := decodedComponentDepth(hwPixfmt)
+	if depth == "" {
+		depth = decodedComponentDepth(pixfmt)
+	}
+	if depth != "" {
+		parts = append(parts, depth)
 	}
 
 	pr := strings.ToLower(strings.TrimSpace(primaries))
 	switch {
 	case strings.Contains(pr, "2020"):
 		parts = append(parts, "BT.2020")
+	case pr == "display-p3" || pr == "p3-d65":
+		parts = append(parts, "Display P3")
 	case strings.Contains(pr, "p3") || strings.Contains(pr, "dci"):
 		parts = append(parts, "DCI-P3")
 	case strings.Contains(pr, "709"):
 		parts = append(parts, "BT.709")
-	case pr != "":
+	case pr != "" && pr != "unknown" && pr != "auto" && pr != "unspecified" && pr != "(null)" && pr != "null":
 		parts = append(parts, strings.ToUpper(pr))
 	}
 
 	gm := strings.ToLower(strings.TrimSpace(gamma))
 	switch {
-	case strings.Contains(gm, "pq") || strings.Contains(gm, "2084"):
-		parts = append(parts, "HDR10")
-	case strings.Contains(gm, "hlg"):
-		parts = append(parts, "HLG")
-	case strings.Contains(gm, "dolby") || strings.Contains(gm, "dovi"):
-		parts = append(parts, "Dolby Vision")
-	case gm != "":
+	case gm == "pq" || strings.Contains(gm, "2084"):
+		parts = append(parts, "PQ (HDR)")
+	case gm == "hlg" || gm == "arib-std-b67":
+		parts = append(parts, "HLG (HDR)")
+	case gm == "srgb" || gm == "bt.1886" || gm == "bt.709" || strings.HasPrefix(gm, "gamma"):
 		parts = append(parts, "SDR")
 	}
 	return strings.Join(parts, " · ")

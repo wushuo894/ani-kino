@@ -242,7 +242,7 @@ function resetVideoColors() {
       <div class="setting-row">
         <div class="row-text">
           <div class="row-title">HDR 色调映射</div>
-          <div class="row-sub">优化 HDR 与杜比视界在普通屏幕上的亮度与色彩观感</div>
+          <div class="row-sub">将 HDR 视频的亮度映射到播放目标的范围</div>
         </div>
         <NSwitch v-model:value="settings.hdrToneMapping" />
       </div>

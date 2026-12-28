@@ -145,7 +145,7 @@ const avSyncText = computed(() => {
       <span class="mono">{{ fps ? fps.toFixed(2) + ' fps' : '-' }}</span>
     </div>
     <div v-if="colorInfo" class="stats-row">
-      <span>色彩规格</span>
+      <span title="解码器报告的位深、色域和传输曲线">解码色彩</span>
       <span class="val-ellipsis" :title="colorInfo">{{ colorInfo }}</span>
     </div>
     <div class="stats-row">
