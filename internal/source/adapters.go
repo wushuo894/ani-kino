@@ -40,20 +40,12 @@ func (a *EmbyAdapter) TestConnection(ctx context.Context, src model.MediaSource)
 	return src, nil
 }
 
-func (a *EmbyAdapter) ListItems(ctx context.Context, src model.MediaSource) ([]model.MediaItem, error) {
-	return a.cli.ListItems(ctx, src)
-}
-
 func (a *EmbyAdapter) GetPlayDetail(ctx context.Context, src model.MediaSource, itemID string) (*model.PlayDetail, error) {
 	return a.cli.GetPlayDetail(ctx, src, itemID)
 }
 
 func (a *EmbyAdapter) ListHomeShelves(ctx context.Context, src model.MediaSource) ([]model.MediaShelf, error) {
 	return a.cli.ListShelves(ctx, src, 24)
-}
-
-func (a *EmbyAdapter) ListShelfItems(ctx context.Context, src model.MediaSource, shelfID string) ([]model.MediaItem, error) {
-	return a.cli.ListShelfItems(ctx, src, shelfID)
 }
 
 func (a *EmbyAdapter) SearchItems(ctx context.Context, src model.MediaSource, keyword string) ([]model.MediaItem, error) {
@@ -126,20 +118,12 @@ func (a *PlexAdapter) TestConnection(ctx context.Context, src model.MediaSource)
 	return src, nil
 }
 
-func (a *PlexAdapter) ListItems(ctx context.Context, src model.MediaSource) ([]model.MediaItem, error) {
-	return a.cli.ListItems(ctx, src)
-}
-
 func (a *PlexAdapter) GetPlayDetail(ctx context.Context, src model.MediaSource, itemID string) (*model.PlayDetail, error) {
 	return a.cli.GetPlayDetail(ctx, src, itemID)
 }
 
 func (a *PlexAdapter) ListHomeShelves(ctx context.Context, src model.MediaSource) ([]model.MediaShelf, error) {
 	return a.cli.ListShelves(ctx, src, 24)
-}
-
-func (a *PlexAdapter) ListShelfItems(ctx context.Context, src model.MediaSource, shelfID string) ([]model.MediaItem, error) {
-	return a.cli.ListShelfItems(ctx, src, shelfID)
 }
 
 func (a *PlexAdapter) SearchItems(ctx context.Context, src model.MediaSource, keyword string) ([]model.MediaItem, error) {
@@ -197,20 +181,12 @@ func (a *AniRSSAdapter) TestConnection(ctx context.Context, src model.MediaSourc
 	return src, nil
 }
 
-func (a *AniRSSAdapter) ListItems(ctx context.Context, src model.MediaSource) ([]model.MediaItem, error) {
-	return a.cli.ListItems(ctx, src)
-}
-
 func (a *AniRSSAdapter) GetPlayDetail(ctx context.Context, src model.MediaSource, itemID string) (*model.PlayDetail, error) {
 	return a.cli.GetPlayDetail(ctx, src, itemID)
 }
 
 func (a *AniRSSAdapter) ListHomeShelves(ctx context.Context, src model.MediaSource) ([]model.MediaShelf, error) {
 	return a.cli.ListShelves(ctx, src, 24)
-}
-
-func (a *AniRSSAdapter) ListShelfItems(ctx context.Context, src model.MediaSource, shelfID string) ([]model.MediaItem, error) {
-	return a.cli.ListShelfItems(ctx, src, shelfID)
 }
 
 func (a *AniRSSAdapter) SearchItems(ctx context.Context, src model.MediaSource, keyword string) ([]model.MediaItem, error) {
@@ -240,10 +216,6 @@ func (a *LocalAdapter) TestConnection(_ context.Context, src model.MediaSource) 
 	}
 	src.Online = true
 	return src, nil
-}
-
-func (a *LocalAdapter) ListItems(_ context.Context, src model.MediaSource) ([]model.MediaItem, error) {
-	return a.store.ListLocalItems(src.ID)
 }
 
 func (a *LocalAdapter) GetPlayDetail(_ context.Context, src model.MediaSource, itemID string) (*model.PlayDetail, error) {
@@ -344,17 +316,6 @@ func (a *RemoteFSAdapter) TestConnection(ctx context.Context, src model.MediaSou
 	}
 	src.Online = true
 	return src, nil
-}
-
-func (a *RemoteFSAdapter) ListItems(_ context.Context, src model.MediaSource) ([]model.MediaItem, error) {
-	items, err := a.store.ListLocalItems(src.ID)
-	if err != nil {
-		return nil, err
-	}
-	for i := range items {
-		items[i].SourceType = src.Type
-	}
-	return items, nil
 }
 
 func (a *RemoteFSAdapter) GetPlayDetail(_ context.Context, src model.MediaSource, itemID string) (*model.PlayDetail, error) {

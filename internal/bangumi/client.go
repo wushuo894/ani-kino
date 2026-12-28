@@ -60,6 +60,35 @@ func (c *Client) GetMe(ctx context.Context, token string) (*model.BangumiUser, e
 	}, nil
 }
 
+// AnimeRelation 描述 Bangumi 中明确关联的动画作品。
+type AnimeRelation struct {
+	ID       int    `json:"id"`
+	Type     int    `json:"type"`
+	Name     string `json:"name"`
+	NameCN   string `json:"name_cn"`
+	Relation string `json:"relation"`
+}
+
+// ListAnimeRelations 读取一个动画条目的前传、续作和外传关系。
+func (c *Client) ListAnimeRelations(ctx context.Context, id int) ([]AnimeRelation, error) {
+	var raw []AnimeRelation
+	err := c.doJSON(ctx, http.MethodGet, fmt.Sprintf("%s/v0/subjects/%d/subjects", apiBase, id), "", nil, &raw)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]AnimeRelation, 0, len(raw))
+	for _, r := range raw {
+		if r.Type != 2 || r.ID <= 0 || r.ID == id {
+			continue
+		}
+		switch r.Relation {
+		case "前传", "续集", "续作", "外传", "番外篇", "番外":
+			out = append(out, r)
+		}
+	}
+	return out, nil
+}
+
 // SyncEpisodeWatched 根据番剧标题与集数匹配 Bangumi 条目并标记对应本篇分集为「看过」（type=2）。
 func (c *Client) SyncEpisodeWatched(ctx context.Context, token, title, originalTitle string, epNum float64) (string, error) {
 	tok := strings.TrimSpace(token)
@@ -172,7 +201,9 @@ func (c *Client) doJSON(ctx context.Context, method, endpoint, token string, pay
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Authorization", "Bearer "+token)
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
 	req.Header.Set("User-Agent", "wushuo894/ani-kino (https://github.com/wushuo894/ani-kino)")
 	req.Header.Set("Accept", "application/json")
 	if payload != nil {

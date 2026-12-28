@@ -9,7 +9,7 @@
     "generate": "go tool mygo generate",
     "dev:web": "vite",
     "build:web": "vue-tsc --noEmit && vite build",
-    "test": "go test -v ./... && vue-tsc --noEmit"
+    "test": "go test -v ./... && vue-tsc --noEmit && node --test \"tests/*.test.mjs\""
   },
   "dependencies": {
     "@vicons/ionicons5": "^0.13.0",

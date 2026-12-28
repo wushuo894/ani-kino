@@ -1,8 +1,8 @@
 package app
 
 import (
-	"errors"
 	"context"
+	"errors"
 	"math"
 	"sort"
 
@@ -151,25 +151,31 @@ func (a *App) withPendingPlayback(items []model.ContinueWatchingItem, sourceID s
 			visible[src.ID] = src
 		}
 	}
-	type itemKey struct{ source, item string }
+	type itemKey struct{ source, item, episode string }
 	latest := make(map[itemKey]store.PendingPlayback)
 	for _, entry := range pending {
 		h := entry.History
 		src, ok := visible[h.SourceID]
-		key := itemKey{h.SourceID, h.ItemID}
+		key := itemKey{source: h.SourceID, item: h.ItemID}
+		if !continueOnly {
+			key.episode = entry.EpisodeKey
+		}
 		if _, exists := latest[key]; !exists && ok && entry.Account == playbackAccount(src) {
 			latest[key] = entry
 		}
 	}
 	out := make([]model.ContinueWatchingItem, 0, len(items)+len(latest))
 	for _, item := range items {
-		key := itemKey{item.Item.SourceID, item.Item.ID}
+		key := itemKey{source: item.Item.SourceID, item: item.Item.ID}
+		remoteKey := playbackEpisodeKey(visible[key.source].Type, item.EpisodeID)
+		if !continueOnly {
+			key.episode = remoteKey
+		}
 		entry, ok := latest[key]
 		if !ok {
 			out = append(out, item)
 			continue
 		}
-		remoteKey := playbackEpisodeKey(visible[key.source].Type, item.EpisodeID)
 		remote := model.PlaybackBookmark{PositionSec: item.PositionSec, Played: item.Completed, UpdatedAt: item.UpdatedAt}
 		if remoteKey == entry.EpisodeKey && pendingMatchesRemote(entry, remote) ||
 			remoteKey != entry.EpisodeKey && item.UpdatedAt <= entry.History.UpdatedAt {
@@ -205,17 +211,28 @@ func (a *App) withPendingPlayback(items []model.ContinueWatchingItem, sourceID s
 	return out
 }
 
-// mergePlaybackLists 保留非原生播放源的本机记录，远端已返回的同一作品使用服务器记录。
-func mergePlaybackLists(remote, local []model.ContinueWatchingItem, limit int) []model.ContinueWatchingItem {
-	if len(local) == 0 {
-		return remote
+type playbackHistoryKey struct{ source, item, episode, record string }
+
+// historyKey keeps records from different episodes distinct, even if a provider reuses a work ID.
+func historyKey(item model.ContinueWatchingItem) playbackHistoryKey {
+	return playbackHistoryKey{item.Item.SourceID, item.Item.ID, item.EpisodeID, item.HistoryID}
+}
+
+// mergePlaybackLists keeps the remote record for the same episode in history, or same work for resume.
+func mergePlaybackLists(remote, local []model.ContinueWatchingItem, limit int, continueOnly bool) []model.ContinueWatchingItem {
+	key := func(item model.ContinueWatchingItem) playbackHistoryKey {
+		k := playbackHistoryKey{source: item.Item.SourceID, item: item.Item.ID}
+		if !continueOnly {
+			k.episode = item.EpisodeID
+		}
+		return k
 	}
-	seen := make(map[string]bool, len(remote))
+	remoteEpisodes := make(map[playbackHistoryKey]bool, len(remote))
 	for _, item := range remote {
-		seen[item.Item.ID] = true
+		remoteEpisodes[key(item)] = true
 	}
 	for _, item := range local {
-		if !seen[item.Item.ID] {
+		if !remoteEpisodes[key(item)] {
 			remote = append(remote, item)
 		}
 	}

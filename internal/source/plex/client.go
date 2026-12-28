@@ -17,6 +17,7 @@ import (
 
 	"github.com/wushuo894/ani-kino/internal/model"
 	"github.com/wushuo894/ani-kino/internal/netproxy"
+	"golang.org/x/sync/errgroup"
 )
 
 // ImageURLRewriter 将远端 Plex 图片 URL 改写为本地磁盘缓存代理地址。
@@ -191,30 +192,6 @@ func (c *Client) ListShelves(ctx context.Context, src model.MediaSource, perShel
 	return shelves, nil
 }
 
-// ListShelfItems 返回指定 Plex 媒体库（sectionKey）下的全部作品。
-func (c *Client) ListShelfItems(ctx context.Context, src model.MediaSource, sectionKey string) ([]model.MediaItem, error) {
-	httpClient := BuildHTTPClient(src)
-	var resp struct {
-		MediaContainer struct {
-			Metadata []plexMetadata `json:"Metadata"`
-		} `json:"MediaContainer"`
-	}
-	path := fmt.Sprintf("/library/sections/%s/all?includeGuids=1&sort=addedAt:desc", url.PathEscape(sectionKey))
-	if err := c.getJSON(ctx, httpClient, src, path, &resp); err != nil {
-		return nil, err
-	}
-	out := make([]model.MediaItem, 0, len(resp.MediaContainer.Metadata))
-	for _, m := range resp.MediaContainer.Metadata {
-		out = append(out, c.convertMediaItem(src, m))
-	}
-	return out, nil
-}
-
-// ListShelfItemsPage 根据 Plex 原生容器偏移量读取加入日期排序的一页。
-func (c *Client) ListShelfItemsPage(ctx context.Context, src model.MediaSource, sectionKey string, ascending bool, start int) (model.MediaShelfPage, error) {
-	return c.QueryShelfPage(ctx, src, sectionKey, ascending, start, "")
-}
-
 // QueryShelfPage applies a Plex library title filter before fetching the requested page.
 func (c *Client) QueryShelfPage(ctx context.Context, src model.MediaSource, sectionKey string, ascending bool, start int, keyword string) (model.MediaShelfPage, error) {
 	const limit = 50
@@ -232,9 +209,39 @@ func (c *Client) QueryShelfPage(ctx context.Context, src model.MediaSource, sect
 
 // ListSimilar 读取 Plex 针对当前作品返回的相似推荐。
 func (c *Client) ListSimilar(ctx context.Context, src model.MediaSource, itemID string, limit int) ([]model.MediaItem, error) {
-	path := fmt.Sprintf("/library/metadata/%s/similar?count=%d", url.PathEscape(itemID), limit)
+	path := fmt.Sprintf("/library/metadata/%s/similar?includeGuids=1&count=%d", url.PathEscape(itemID), limit)
 	page, err := c.readShelfPage(ctx, src, path, 0)
 	return page.Items[:min(len(page.Items), limit)], err
+}
+
+// ListWorkCollection uses the work's collection tag to read a bounded Plex collection page.
+func (c *Client) ListWorkCollection(ctx context.Context, src model.MediaSource, item model.MediaItem, limit int) (string, []model.MediaItem, error) {
+	if item.LibraryID == "" || item.Collection == "" {
+		return "", nil, nil
+	}
+	var resp struct {
+		MediaContainer struct {
+			Metadata []struct {
+				ID    string `json:"ratingKey"`
+				Title string `json:"title"`
+			} `json:"Metadata"`
+		} `json:"MediaContainer"`
+	}
+	args := url.Values{"title": {"=" + item.Collection}, "X-Plex-Container-Start": {"0"}, "X-Plex-Container-Size": {"8"}}
+	endpoint := "/library/sections/" + url.PathEscape(item.LibraryID) + "/collections?" + args.Encode()
+	if err := c.getJSON(ctx, BuildHTTPClient(src), src, endpoint, &resp); err != nil {
+		return "", nil, err
+	}
+	for _, collection := range resp.MediaContainer.Metadata[:min(8, len(resp.MediaContainer.Metadata))] {
+		if collection.ID == "" || !strings.EqualFold(collection.Title, item.Collection) {
+			continue
+		}
+		endpoint := fmt.Sprintf("/library/collections/%s/children?includeGuids=1&X-Plex-Container-Start=0&X-Plex-Container-Size=%d",
+			url.PathEscape(collection.ID), limit)
+		page, err := c.readShelfPage(ctx, src, endpoint, 0)
+		return collection.Title, page.Items[:min(len(page.Items), limit)], err
+	}
+	return "", nil, nil
 }
 
 // ListRandomShelfItems 使用 Plex 的随机排序，限制返回一小批作品。
@@ -254,30 +261,73 @@ func (c *Client) ListCollectionPage(ctx context.Context, src model.MediaSource, 
 	return c.readShelfPage(ctx, src, path, start)
 }
 
-// SearchCollectionPage checks at most three container pages per call and resumes at the next unchecked page.
-func (c *Client) SearchCollectionPage(ctx context.Context, src model.MediaSource, collectionKey, keyword string, start int) (model.MediaShelfPage, error) {
-	keyword = strings.ToLower(strings.TrimSpace(keyword))
-	if keyword == "" {
-		return c.ListCollectionPage(ctx, src, collectionKey, start)
-	}
+// ListScopedCollectionPage keeps only children that belong to the selected Plex section.
+func (c *Client) ListScopedCollectionPage(ctx context.Context, src model.MediaSource, sectionKey, collectionKey, keyword string, start int) (model.MediaShelfPage, error) {
 	out := model.MediaShelfPage{Start: start, Items: []model.MediaItem{}}
+	if sectionKey == "" || collectionKey == "" {
+		return out, nil
+	}
+	keyword = strings.ToLower(strings.TrimSpace(keyword))
+	limit := 1
+	if keyword != "" {
+		limit = 3
+	}
 	offset := start
-	for scanned := 0; scanned < 3; scanned++ {
-		page, err := c.ListCollectionPage(ctx, src, collectionKey, offset)
+	for scanned := 0; scanned < limit; scanned++ {
+		page, err := c.readScopedCollectionPage(ctx, src, sectionKey, collectionKey, keyword, offset)
 		if err != nil {
 			return out, err
 		}
-		for _, item := range page.Items {
-			if strings.Contains(strings.ToLower(item.Title), keyword) ||
-				strings.Contains(strings.ToLower(item.OriginalTitle), keyword) {
-				out.Items = append(out.Items, item)
-			}
-		}
-		out.NextStart = page.NextStart
+		out.Items, out.NextStart = page.Items, page.NextStart
 		if len(out.Items) > 0 || out.NextStart <= offset {
-			return out, nil
+			break
 		}
 		offset = out.NextStart
+	}
+	return out, nil
+}
+
+func (c *Client) readScopedCollectionPage(ctx context.Context, src model.MediaSource, sectionKey, collectionKey, keyword string, start int) (model.MediaShelfPage, error) {
+	out := model.MediaShelfPage{Start: start, Items: []model.MediaItem{}}
+	page, err := c.ListCollectionPage(ctx, src, collectionKey, start)
+	if err != nil {
+		return out, err
+	}
+	out.NextStart = page.NextStart
+	var jobs errgroup.Group
+	jobs.SetLimit(4)
+	items := make([]model.MediaItem, len(page.Items))
+	for i, item := range page.Items {
+		if keyword != "" && !strings.Contains(strings.ToLower(item.Title), keyword) &&
+			!strings.Contains(strings.ToLower(item.OriginalTitle), keyword) {
+			continue
+		}
+		if item.LibraryID == sectionKey {
+			items[i] = item
+		} else if item.LibraryID == "" && item.ID != "" {
+			jobs.Go(func() error {
+				raw, err := c.getWorkMetadata(ctx, src, item.ID)
+				if err != nil {
+					if netproxy.IsConnectionFailure(err) {
+						return err
+					}
+					return nil
+				}
+				if raw.LibrarySectionID.String() == sectionKey {
+					item.LibraryID = sectionKey
+					items[i] = item
+				}
+				return nil
+			})
+		}
+	}
+	if err := jobs.Wait(); err != nil {
+		return out, err
+	}
+	for _, item := range items {
+		if item.ID != "" {
+			out.Items = append(out.Items, item)
+		}
 	}
 	return out, nil
 }
@@ -385,10 +435,11 @@ func (c *Client) ListCollections(ctx context.Context, src model.MediaSource, sec
 		MediaContainer struct {
 			Total    int `json:"totalSize"`
 			Metadata []struct {
-				RatingKey  string `json:"ratingKey"`
-				Title      string `json:"title"`
-				Thumb      string `json:"thumb"`
-				ChildCount int    `json:"childCount"`
+				RatingKey  string      `json:"ratingKey"`
+				Title      string      `json:"title"`
+				Thumb      string      `json:"thumb"`
+				ChildCount int         `json:"childCount"`
+				SectionID  json.Number `json:"librarySectionID"`
 			} `json:"Metadata"`
 		} `json:"MediaContainer"`
 	}
@@ -397,7 +448,7 @@ func (c *Client) ListCollections(ctx context.Context, src model.MediaSource, sec
 		return out, err
 	}
 	for _, m := range resp.MediaContainer.Metadata {
-		if strings.TrimSpace(m.RatingKey) == "" {
+		if strings.TrimSpace(m.RatingKey) == "" || m.SectionID != "" && m.SectionID.String() != sectionKey {
 			continue
 		}
 		out.Entries = append(out.Entries, model.FolderEntry{
@@ -411,39 +462,6 @@ func (c *Client) ListCollections(ctx context.Context, src model.MediaSource, sec
 	if size := len(resp.MediaContainer.Metadata); size > 0 && (start+size < resp.MediaContainer.Total || resp.MediaContainer.Total == 0 && size == 50) {
 		out.NextStart = start + size
 	}
-	return out, nil
-}
-
-// ListItems 返回该 Plex 服务器所有电影与剧集库的作品聚合列表。
-func (c *Client) ListItems(ctx context.Context, src model.MediaSource) ([]model.MediaItem, error) {
-	sections, err := c.listSections(ctx, src)
-	if err != nil {
-		return nil, err
-	}
-	slots := make([][]model.MediaItem, len(sections))
-	sem := make(chan struct{}, 4)
-	var wg sync.WaitGroup
-	for idx, sec := range sections {
-		wg.Add(1)
-		go func(i int, secKey string) {
-			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
-			if items, err := c.ListShelfItems(ctx, src, secKey); err == nil {
-				slots[i] = items
-			}
-		}(idx, sec.Key)
-	}
-	wg.Wait()
-	out := make([]model.MediaItem, 0)
-	for _, batch := range slots {
-		if len(batch) > 0 {
-			out = append(out, batch...)
-		}
-	}
-	sort.Slice(out, func(i, j int) bool {
-		return out[i].UpdatedAt > out[j].UpdatedAt
-	})
 	return out, nil
 }
 
@@ -466,7 +484,7 @@ func (c *Client) ListResume(ctx context.Context, src model.MediaSource, limit in
 	out := make([]model.ContinueWatchingItem, 0, len(resp.MediaContainer.Metadata))
 	seen := map[string]bool{}
 	for _, m := range resp.MediaContainer.Metadata {
-		cw, ok := c.convertContinueItem(src, m, seen)
+		cw, ok := c.convertContinueItem(src, m, seen, false)
 		if !ok {
 			continue
 		}
@@ -492,7 +510,7 @@ func (c *Client) ListShelfResumePage(ctx context.Context, src model.MediaSource,
 	}
 	seen := map[string]bool{}
 	for _, metadata := range response.MediaContainer.Metadata {
-		if entry, ok := c.convertContinueItem(src, metadata, seen); ok {
+		if entry, ok := c.convertContinueItem(src, metadata, seen, false); ok {
 			entry.Item.LibraryID = shelfID
 			out.Items = append(out.Items, entry.Item)
 		}
@@ -516,20 +534,20 @@ func (c *Client) ListHistory(ctx context.Context, src model.MediaSource, limit i
 			Metadata []plexMetadata `json:"Metadata"`
 		} `json:"MediaContainer"`
 	}
-	_ = c.getJSON(ctx, httpClient, src, fmt.Sprintf("/library/onDeck?includeGuids=1&X-Plex-Container-Start=0&X-Plex-Container-Size=%d", limit), &onDeckResp)
+	firstErr := c.getJSON(ctx, httpClient, src, fmt.Sprintf("/library/onDeck?includeGuids=1&X-Plex-Container-Start=0&X-Plex-Container-Size=%d", limit), &onDeckResp)
 
 	var histResp struct {
 		MediaContainer struct {
 			Metadata []plexMetadata `json:"Metadata"`
 		} `json:"MediaContainer"`
 	}
-	_ = c.getJSON(ctx, httpClient, src, fmt.Sprintf("/status/sessions/history/all?sort=viewedAt:desc&X-Plex-Container-Start=0&X-Plex-Container-Size=%d", limit), &histResp)
+	secondErr := c.getJSON(ctx, httpClient, src, fmt.Sprintf("/status/sessions/history/all?sort=viewedAt:desc&X-Plex-Container-Start=0&X-Plex-Container-Size=%d", limit), &histResp)
 
 	combined := append(onDeckResp.MediaContainer.Metadata, histResp.MediaContainer.Metadata...)
 	out := make([]model.ContinueWatchingItem, 0, len(combined))
 	seen := map[string]bool{}
 	for _, m := range combined {
-		cw, ok := c.convertContinueItem(src, m, seen)
+		cw, ok := c.convertContinueItem(src, m, seen, true)
 		if !ok {
 			continue
 		}
@@ -541,10 +559,14 @@ func (c *Client) ListHistory(ctx context.Context, src model.MediaSource, limit i
 	if len(out) > limit {
 		out = out[:limit]
 	}
-	return out, nil
+	// 返回网络失败供宿主尝试备用线路，同时保留已收到的部分历史。
+	if netproxy.IsConnectionFailure(firstErr) || secondErr == nil {
+		return out, firstErr
+	}
+	return out, secondErr
 }
 
-func (c *Client) convertContinueItem(src model.MediaSource, m plexMetadata, seen map[string]bool) (model.ContinueWatchingItem, bool) {
+func (c *Client) convertContinueItem(src model.MediaSource, m plexMetadata, seen map[string]bool, history bool) (model.ContinueWatchingItem, bool) {
 	targetID := m.RatingKey
 	title := m.Title
 	mediaType := model.MediaMovie
@@ -555,10 +577,15 @@ func (c *Client) convertContinueItem(src model.MediaSource, m plexMetadata, seen
 		}
 		mediaType = model.MediaSeries
 	}
-	if targetID == "" || seen[targetID] {
+	// 续播每部作品只取一条，观看记录保留每个不同分集。
+	recordKey := targetID
+	if history {
+		recordKey = m.RatingKey
+	}
+	if targetID == "" || recordKey == "" || seen[recordKey] {
 		return model.ContinueWatchingItem{}, false
 	}
-	seen[targetID] = true
+	seen[recordKey] = true
 
 	thumb := c.buildImageURL(src, m.Art, 640)
 	if thumb == "" {
@@ -1214,6 +1241,7 @@ type plexMetadata struct {
 	LeafCount            int          `json:"leafCount"`
 	ViewedLeafCount      int          `json:"viewedLeafCount"`
 	Genre                []plexTag    `json:"Genre"`
+	Collection           []plexTag    `json:"Collection"`
 	Director             []plexTag    `json:"Director"`
 	Role                 []plexRole   `json:"Role"`
 	Media                []plexMedia  `json:"Media"`
@@ -1347,6 +1375,10 @@ func (c *Client) convertMediaItem(src model.MediaSource, m plexMetadata) model.M
 		lastEpAdded = dateAdded
 	}
 
+	collection := ""
+	if len(m.Collection) > 0 {
+		collection = strings.TrimSpace(m.Collection[0].Tag)
+	}
 	tmdbID, bangumiID := plexProviderIDs(m)
 	return model.MediaItem{
 		ID:                 m.RatingKey,
@@ -1361,6 +1393,7 @@ func (c *Client) convertMediaItem(src model.MediaSource, m plexMetadata) model.M
 		Year:               m.Year,
 		Premiered:          m.OriginallyAvailable,
 		Rating:             score,
+		Collection:         collection,
 		Genres:             genres,
 		Actors:             actors,
 		PosterURL:          c.buildImageURL(src, m.Thumb, 480),

@@ -567,6 +567,12 @@ export interface EpisodeMarker {
   endSec: number;
 }
 
+/** EpisodePage 是分页播放源返回的一批分集与后续目录偏移。 */
+export interface EpisodePage {
+  episodes: EpisodeItem[];
+  nextStart: number;
+}
+
 /** FolderBrowseResult 表示二级媒体库「文件夹」视图单层目录的浏览结果。 */
 export interface FolderBrowseResult {
   folderId: string;
@@ -715,6 +721,10 @@ export interface MediaShelf {
   nativeRandom?: boolean;
   /** 播放源插件支持先筛选再分页。 */
   nativeFilters?: boolean;
+  /** 播放源插件支持当前库的合集浏览。 */
+  nativeCollections?: boolean;
+  /** 播放源插件支持文件夹浏览。 */
+  nativeFolders?: boolean;
   /** 仅支持在媒体库内按关键词分页搜索。 */
   nativeKeyword?: boolean;
   items: MediaItem[];
@@ -812,6 +822,7 @@ export interface OnlineSubtitleItem {
 export interface PlayDetail {
   item: MediaItem;
   episodes: EpisodeItem[];
+  episodeNextStart?: number;
   lastEpisodeId: string;
   lastPosition: number;
   /** 当前播放源账号是否具备服务端管理员权限（本地源默认为 true） */
@@ -1168,12 +1179,6 @@ export interface ScheduleItem {
   lastDownloadTime: number;
 }
 
-/** ShelfEpisodeReleaseSort 保存服务端顺序或本机汇总得到的分集发布日期。 */
-export interface ShelfEpisodeReleaseSort {
-  orderedIds?: string[];
-  dates?: Record<string, string>;
-}
-
 /** ShelfFilter 描述由播放源或扫描索引执行的二级媒体库筛选。 */
 export interface ShelfFilter {
   genre?: string;
@@ -1494,6 +1499,10 @@ export const App = {
   getDownloadedPlayDetail: bind<[string, string], PlayDetail>("App.GetDownloadedPlayDetail", (sourceID: string, itemID: string) => [sourceID, itemID]),
   /** GetEmbyEpisodeGroupInfo 检测 Emby 服务端神医助手（StrmAssistant）剧集组外部 ID 并返回可选 TMDB 剧集组列表（仅 Emby 管理员可用）。 */
   getEmbyEpisodeGroupInfo: bind<[string, string], EmbyEpisodeGroupInfo>("App.GetEmbyEpisodeGroupInfo", (sourceID: string, itemID: string) => [sourceID, itemID]),
+  /** GetEpisodePage loads one batch while keeping playback progress on the saved episode. */
+  getEpisodePage: bind<[string, string, number], EpisodePage>("App.GetEpisodePage", (sourceID: string, itemID: string, start: number) => [sourceID, itemID, start]),
+  /** GetExpandedRelatedItems adds confirmed anime relations and optionally fills the recommendations from other sources. */
+  getExpandedRelatedItems: bind<[string, string, boolean], RelatedMedia>("App.GetExpandedRelatedItems", (sourceID: string, itemID: string, crossSource: boolean) => [sourceID, itemID, crossSource]),
   /** GetICloudDriveStatus 检测当前设备 iCloud Drive 是否可用及同步目录路径。 */
   getICloudDriveStatus: bind<[], ICloudDriveStatus>("App.GetICloudDriveStatus", () => []),
   /** GetImageCacheStats 返回远端图片本地磁盘缓存占用统计。 */
@@ -1515,14 +1524,12 @@ export const App = {
   getPluginConfig: bind<[string], Record<string, string>>("App.GetPluginConfig", (pluginID: string) => [pluginID]),
   /** GetPrivacyStatus 返回当前隐私锁启用状态、会话解锁状态及隐藏播放源数量。 */
   getPrivacyStatus: bind<[], PrivacyStatus>("App.GetPrivacyStatus", () => []),
-  /** GetRelatedItems 获取指定作品所属的系列/合集（Collection）以及相似/相关推荐列表（兼容所有播放源）。 */
-  getRelatedItems: bind<[string, string], RelatedMedia>("App.GetRelatedItems", (sourceID: string, itemID: string) => [sourceID, itemID]),
+  /** GetRelatedItems returns the current source first. A manual detail refresh also refreshes this cache. */
+  getRelatedItems: bind<[string, string, boolean], RelatedMedia>("App.GetRelatedItems", (sourceID: string, itemID: string, refresh: boolean) => [sourceID, itemID, refresh]),
   /** GetScanProgress 获取指定播放源的扫描进度。 */
   getScanProgress: bind<[string], ScanProgress>("App.GetScanProgress", (sourceID: string) => [sourceID]),
   /** GetSettings 获取全局应用与播放器设置。 */
   getSettings: bind<[], AppSettings>("App.GetSettings", () => []),
-  /** GetShelfEpisodeReleaseSort 优先使用播放源原生排序，其他支持的来源返回实际日期。 */
-  getShelfEpisodeReleaseSort: bind<[string, string], ShelfEpisodeReleaseSort>("App.GetShelfEpisodeReleaseSort", (sourceID: string, shelfID: string) => [sourceID, shelfID]),
   /** GetShelfTitleOffset 返回标题索引的绝对作品位置，页面滚动后再按正常分页加载。 */
   getShelfTitleOffset: bind<[string, string, string, boolean], number>("App.GetShelfTitleOffset", (sourceID: string, shelfID: string, prefix: string, ascending: boolean) => [sourceID, shelfID, prefix, ascending]),
   /** GetStreamBaseURL 返回当前本地回环流媒体与图片缓存服务根地址，供前端持久化缓存重映射图片端口。 */
@@ -1561,11 +1568,13 @@ export const App = {
   installPluginPackage: bind<[], InstalledPlugin>("App.InstallPluginPackage", () => []),
   /** ListAISubtitleModels 从 OpenAI 官方或自定义中转站拉取可用模型列表，供设置页一键选择。 */
   listAISubtitleModels: bind<[string, string], string[]>("App.ListAISubtitleModels", (baseURL: string, apiKey: string) => [baseURL, apiKey]),
+  /** ListAniRSSHomeHero loads artwork independently of the homepage shelves and recommendations. */
+  listAniRSSHomeHero: bind<[string], MediaItem[]>("App.ListAniRSSHomeHero", (sourceID: string) => [sourceID]),
   /** ListAnimeSchedule 返回首页「今日更新 / 追番时间表」（聚合 ANI-RSS 在追番剧按周一至周日分组）。 */
   listAnimeSchedule: bind<[string], ScheduleDay[]>("App.ListAnimeSchedule", (sourceID: string) => [sourceID]),
   /** ListBrowseFavoritesPage 只读取可按收藏筛选的播放源的当前页。 */
   listBrowseFavoritesPage: bind<[string, number, string], MediaShelfPage>("App.ListBrowseFavoritesPage", (sourceID: string, start: number, keyword: string) => [sourceID, start, keyword]),
-  /** ListCollectionPage 加载单个合集的一页，合集内浏览不读取完整作品列表。 */
+  /** ListCollectionPage loads members of one collection inside the original media library. */
   listCollectionPage: bind<[string, string, string, number, string], MediaShelfPage>("App.ListCollectionPage", (sourceID: string, shelfID: string, collectionID: string, start: number, keyword: string) => [sourceID, shelfID, collectionID, start, keyword]),
   /** ListContinueWatching 返回首页继续观看列表（Emby/Jellyfin/Plex 纯走服务端，本地/ANI-RSS 走本地存储）。 */
   listContinueWatching: bind<[string, number], ContinueWatchingItem[]>("App.ListContinueWatching", (sourceID: string, limit: number) => [sourceID, limit]),
@@ -1592,8 +1601,6 @@ export const App = {
   listScraperProvidersForSource: bind<[string], PluginScraperMeta[]>("App.ListScraperProvidersForSource", (sourceID: string) => [sourceID]),
   /** ListShelfCollections 返回合集目录的一页，而合集内作品使用独立分页。 */
   listShelfCollections: bind<[string, string, number, string], FolderBrowseResult>("App.ListShelfCollections", (sourceID: string, shelfID: string, start: number, keyword: string) => [sourceID, shelfID, start, keyword]),
-  /** ListShelfItemsPage 优先按服务端分页；扫描型播放源从本机索引取一页。 */
-  listShelfItemsPage: bind<[string, string, string, boolean, number], MediaShelfPage>("App.ListShelfItemsPage", (sourceID: string, shelfID: string, sortKey: string, ascending: boolean, start: number) => [sourceID, shelfID, sortKey, ascending, start]),
   /** ListShelfPlaybackPage pages local favorite records and bounded resume results without reading the catalog. */
   listShelfPlaybackPage: bind<[string, string, string, string, number], MediaShelfPage>("App.ListShelfPlaybackPage", (sourceID: string, shelfID: string, mode: string, keyword: string, start: number) => [sourceID, shelfID, mode, keyword, start]),
   /** ListShelfTitlePrefixes 返回 Emby 标题排序可用的索引字母。 */
@@ -1727,6 +1734,8 @@ export const App = {
   pullWebDAVSync: bind<[], WebDAVSyncResult>("App.PullWebDAVSync", () => []),
   /** PushWebDAVSync 手动将本机非本地播放源、跨设备设置、收藏、观看历史与已看标记打包上传到 WebDAV。 */
   pushWebDAVSync: bind<[], WebDAVSyncResult>("App.PushWebDAVSync", () => []),
+  /** QueryShelfBrowsePage 将插件游标绑定到当前页面的浏览会话。 */
+  queryShelfBrowsePage: bind<[string, string, string, boolean, number, ShelfFilter, string], MediaShelfPage>("App.QueryShelfBrowsePage", (sourceID: string, shelfID: string, sortKey: string, ascending: boolean, start: number, filter: ShelfFilter, session: string) => [sourceID, shelfID, sortKey, ascending, start, filter, session]),
   /** QueryShelfPage 只接受播放源可以在分页前执行的筛选和排序。 */
   queryShelfPage: bind<[string, string, string, boolean, number, ShelfFilter], MediaShelfPage>("App.QueryShelfPage", (sourceID: string, shelfID: string, sortKey: string, ascending: boolean, start: number, filter: ShelfFilter) => [sourceID, shelfID, sortKey, ascending, start, filter]),
   /** RecordDonatePromptAction 记录用户在感谢/捐赠弹窗中的选择（support 冷却 14 天，later 冷却 7 天）。 */

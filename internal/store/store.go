@@ -1223,32 +1223,6 @@ func (s *Store) ListLocalEpisodesBySource(sourceID string) (map[string][]model.E
 	return grouped, rows.Err()
 }
 
-// LatestLocalEpisodeReleaseDates 从本地索引汇总单集已发布日期，不加载文件和字幕数据。
-func (s *Store) LatestLocalEpisodeReleaseDates(sourceID, today string) (map[string]string, error) {
-	rows, err := s.readDB.QueryContext(context.Background(), `
-		SELECT e.item_id, MAX(date(substr(e.aired, 1, 10)))
-		FROM local_episodes e
-		INNER JOIN local_items i ON i.id = e.item_id
-		WHERE i.source_id = ?
-		  AND date(substr(e.aired, 1, 10)) = substr(e.aired, 1, 10)
-		  AND date(substr(e.aired, 1, 10)) <= ?
-		GROUP BY e.item_id
-	`, sourceID, today)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	dates := make(map[string]string)
-	for rows.Next() {
-		var id, date string
-		if err := rows.Scan(&id, &date); err != nil {
-			return nil, err
-		}
-		dates[id] = date
-	}
-	return dates, rows.Err()
-}
-
 // ListLocalEpisodes 查询指定媒体的全部单集列表（附带已看状态与播放进度）。
 func (s *Store) ListLocalEpisodes(itemID string) ([]model.EpisodeItem, error) {
 	rows, err := s.rq.ListLocalEpisodes(context.Background(), itemID)
@@ -1416,26 +1390,31 @@ func (s *Store) SetPlayed(sourceID, itemID, episodeID string, played bool) error
 
 // GetWatchHistory 获取某部媒体的最新观看记录。
 func (s *Store) GetWatchHistory(sourceID, itemID string) (*model.WatchHistoryItem, error) {
-	r, err := s.rq.GetWatchHistory(context.Background(), dbgen.GetWatchHistoryParams{
-		SourceID: sourceID,
-		ItemID:   itemID,
-	})
+	return s.GetWatchHistoryEpisode(sourceID, itemID, "")
+}
+
+// GetWatchHistoryEpisode 读取指定集或最近一集的进度与展示元数据。
+func (s *Store) GetWatchHistoryEpisode(sourceID, itemID, episodeID string) (*model.WatchHistoryItem, error) {
+	query := `SELECT id, source_id, item_id, episode_id, season, episode, episode_title,
+		position_sec, duration_sec, completed, updated_at FROM watch_history WHERE source_id = ? AND item_id = ?`
+	args := []any{sourceID, itemID}
+	if episodeID != "" {
+		query += " AND episode_id = ?"
+		args = append(args, episodeID)
+	}
+	var h model.WatchHistoryItem
+	var completed int
+	err := s.readDB.QueryRowContext(context.Background(), query+" ORDER BY updated_at DESC, id DESC LIMIT 1", args...).Scan(
+		&h.ID, &h.SourceID, &h.ItemID, &h.EpisodeID, &h.Season, &h.Episode, &h.EpisodeTitle,
+		&h.PositionSec, &h.DurationSec, &completed, &h.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	return &model.WatchHistoryItem{
-		ID:          r.ID,
-		SourceID:    r.SourceID,
-		ItemID:      r.ItemID,
-		EpisodeID:   r.EpisodeID,
-		PositionSec: r.PositionSec,
-		DurationSec: r.DurationSec,
-		Completed:   r.Completed == 1,
-		UpdatedAt:   r.UpdatedAt,
-	}, nil
+	h.Completed = completed == 1
+	return &h, nil
 }
 
 // ListWatchHistory 返回本机记录的观看历史（支持按播放源筛选，兼容本地与远端源快照）。
@@ -1467,6 +1446,11 @@ func (s *Store) listWatchHistory(sourceID string, limit int, aggregate bool) ([]
 		return nil, err
 	}
 
+	return s.hydrateWatchHistory(rawList), nil
+}
+
+// hydrateWatchHistory 补齐记录页的作品和分集元数据。
+func (s *Store) hydrateWatchHistory(rawList []dbgen.WatchHistory) []model.ContinueWatchingItem {
 	out := make([]model.ContinueWatchingItem, 0, len(rawList))
 	localItemCache := make(map[string]*model.MediaItem, len(rawList))
 	localItemMissed := make(map[string]bool, len(rawList))
@@ -1567,7 +1551,7 @@ func (s *Store) listWatchHistory(sourceID string, limit int, aggregate bool) ([]
 		}
 		out = append(out, entry)
 	}
-	return out, nil
+	return out
 }
 
 // ListContinueWatchingForSource 按播放源先过滤再限制数量返回继续观看列表，

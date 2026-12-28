@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { stableHash } from '../utils/stableHash'
+import { computed, nextTick, onBeforeUnmount, ref, watch, type ObjectDirective } from 'vue'
 import { useIntervalFn, useStorage, useTimeoutFn } from '@vueuse/core'
 import { NButton, NCheckbox, NCheckboxGroup, NIcon, NModal, NProgress, NSelect, NTag, useMessage } from 'naive-ui'
 import SourceChoicePopover, { type SourceChoice } from '../components/common/SourceChoicePopover.vue'
@@ -83,6 +84,7 @@ const props = defineProps<{
   sources?: MediaSource[]
   aggregateSources?: boolean
   shelves: MediaShelf[]
+  aniRssHomeHero?: MediaItem[]
   schedule: ScheduleDay[]
   uiPrefs?: UIPreferences
   isDark: boolean
@@ -1210,15 +1212,6 @@ function toggleSortAsc() {
   storedSort.value = { by: sortBy.value, asc: sortAsc.value }
 }
 
-function stableHash(str: string, seed: number): number {
-  let h = seed ^ 0x811c9dc5
-  for (let i = 0; i < str.length; i++) {
-    h ^= str.charCodeAt(i)
-    h = Math.imul(h, 0x01000193)
-  }
-  return h >>> 0
-}
-
 // 原生随机查询和本机索引可以直接选片，其余来源需要确切的分页总数。
 const shelfRandomAvailable = computed(() => {
   if (!props.shelfId) return true
@@ -1601,10 +1594,85 @@ const visibleShelves = computed<MediaShelf[]>(() => {
     .map((entry) => entry.sh)
 })
 
-const heroSourceItems = computed<MediaItem[]>(() => {
-  if (props.items.some((it) => Boolean(it.backdropUrl || it.posterUrl))) {
-    return props.items
+const quarkPreviewItems = ref(new Map<string, MediaItem[]>())
+const quarkPreviewTargets = new Map<Element, MediaShelf>()
+const quarkPreviewVisible = new Map<Element, MediaShelf>()
+let quarkPreviewObserver: IntersectionObserver | undefined
+let quarkPreviewLoading = false
+let quarkPreviewRevision = 0
+
+// 只预取进到视口附近的夸克书架，一次读取一个目录。
+async function loadVisibleQuarkPreview() {
+  if (quarkPreviewLoading || props.visible === false) return
+  const shelf = [...quarkPreviewVisible.values()].find(sh => !quarkPreviewItems.value.has(shelfKey(sh)))
+  if (!shelf) return
+  const key = shelfKey(shelf)
+  const revision = quarkPreviewRevision
+  quarkPreviewLoading = true
+  try {
+    const page = await App.browseShelfFolder(shelf.sourceId, shelf.id, '', 0)
+    if (revision !== quarkPreviewRevision) return
+    const items = (page.entries ?? []).flatMap(entry => entry.item ? [entry.item] : [])
+    quarkPreviewItems.value.set(key, items.slice(0, 12))
+  } catch {
+    // 首页书架可继续打开，滚出视口后再进入时可重试预览。
+    for (const [el, sh] of quarkPreviewVisible) {
+      if (shelfKey(sh) === key) quarkPreviewVisible.delete(el)
+    }
+  } finally {
+    quarkPreviewLoading = false
+    void loadVisibleQuarkPreview()
   }
+}
+
+const vQuarkPreview: ObjectDirective<HTMLElement, MediaShelf> = {
+  mounted(el, { value: shelf }) {
+    if (shelf.sourceType !== 'quark' || shelf.items.length || typeof IntersectionObserver === 'undefined') return
+    quarkPreviewTargets.set(el, shelf)
+    quarkPreviewObserver ??= new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        const observedShelf = quarkPreviewTargets.get(entry.target)
+        if (entry.isIntersecting && observedShelf) quarkPreviewVisible.set(entry.target, observedShelf)
+        else quarkPreviewVisible.delete(entry.target)
+      }
+      void loadVisibleQuarkPreview()
+    }, { rootMargin: '160px 0px' })
+    quarkPreviewObserver.observe(el)
+  },
+  unmounted(el) {
+    quarkPreviewObserver?.unobserve(el)
+    quarkPreviewTargets.delete(el)
+    quarkPreviewVisible.delete(el)
+  },
+}
+
+watch(() => props.shelves, () => {
+  quarkPreviewRevision++
+  quarkPreviewItems.value.clear()
+  void loadVisibleQuarkPreview()
+})
+watch(() => props.visible, visible => {
+  if (visible !== false) void loadVisibleQuarkPreview()
+})
+onBeforeUnmount(() => {
+  quarkPreviewRevision++
+  quarkPreviewObserver?.disconnect()
+  quarkPreviewTargets.clear()
+  quarkPreviewVisible.clear()
+})
+
+function shelfPreviewItems(shelf: MediaShelf) {
+  return quarkPreviewItems.value.get(shelfKey(shelf)) ?? shelf.items
+}
+
+const heroSourceItems = computed<MediaItem[]>(() => {
+  const enriched = new Map((props.aniRssHomeHero ?? []).map(item => [JSON.stringify([item.sourceId, item.id]), item]))
+  const candidates = props.items.map(item => enriched.get(JSON.stringify([item.sourceId, item.id])) ?? item)
+  const known = new Set(candidates.map(item => JSON.stringify([item.sourceId, item.id])))
+  for (const [key, item] of enriched) {
+    if (!known.has(key)) candidates.push(item)
+  }
+  if (candidates.some(item => item.backdropUrl || item.posterUrl)) return candidates
   const seen = new Set<string>()
   const out: MediaItem[] = []
   for (const sh of visibleShelves.value.length > 0 ? visibleShelves.value : props.shelves) {
@@ -2323,6 +2391,7 @@ async function removeFavoriteFromSource(item: MediaItem) {
         <section
           v-for="(sh, shIdx) in visibleShelves"
           :key="shelfKey(sh)"
+          v-quark-preview="sh"
           class="shelf-section poster-shelf-section"
           :class="shIdx === 0 ? homeSectionTopClass('shelves') : undefined"
         >
@@ -2344,9 +2413,9 @@ async function removeFavoriteFromSource(item: MediaItem) {
               </span>
             </h3>
           </div>
-          <HorizontalShelf :item-count="sh.items.length">
+          <HorizontalShelf :item-count="shelfPreviewItems(sh).length">
             <PosterCard
-              v-for="item in sh.items"
+              v-for="item in shelfPreviewItems(sh)"
               :key="item.id"
               :item="item"
               variant="shelf"
@@ -2609,7 +2678,7 @@ async function removeFavoriteFromSource(item: MediaItem) {
         :show-poster-badges="prefs.showPosterBadges"
         :show-rating-badge="prefs.showRatingBadge"
         :show-original-title="prefs.showOriginalTitle"
-        @open-detail="(sid, iid) => emit('open-detail', sid, iid)"
+        @open-detail="(sid, iid, preview) => emit('open-detail', sid, iid, preview)"
         @item-contextmenu="(e, it) => openCoverMenu(e, it)"
       />
 

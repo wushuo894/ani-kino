@@ -1,14 +1,20 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { NIcon } from 'naive-ui'
+import { NButton, NButtonGroup, NIcon } from 'naive-ui'
+import { useStorage } from '@vueuse/core'
 import {
   ArrowBackOutline,
   ChevronForwardOutline,
   FolderOpenOutline,
   FolderOutline,
+  GridOutline,
+  ListOutline,
+  FilmOutline,
   RefreshOutline,
 } from '@vicons/ionicons5'
 import { App, type FolderEntry, type MediaItem } from '../../mygo'
+import { usePagedRequest } from '../../composables/usePagedRequest'
+import ShelfPageControls from './ShelfPageControls.vue'
 import PosterCard from '../common/PosterCard.vue'
 
 interface CrumbNode {
@@ -28,17 +34,37 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
-  'open-detail': [sourceId: string, itemId: string]
+  'open-detail': [sourceId: string, itemId: string, preview?: MediaItem]
   'item-contextmenu': [ev: MouseEvent, item: MediaItem]
 }>()
 
 const stack = ref<CrumbNode[]>([{ id: '', name: props.shelfTitle || '根目录' }])
 const entries = ref<FolderEntry[]>([])
-const loading = ref(false)
-const loadErr = ref('')
+const { loading, loadErr, load } = usePagedRequest()
 const folderStart = ref(0)
 const folderNext = ref(0)
-let fetchSeq = 0
+const folderView = useStorage<'grid' | 'list'>('anikino:shelf:folder-view', 'grid')
+const failedThumbnails = ref(new Set<string>())
+
+// 两种视图共用同一结果页，切换时不重新请求目录。
+const listEntries = computed(() => [
+  ...folderList.value,
+  ...filteredEntries.value.filter(entry => entry.kind === 'item' && entry.item),
+])
+
+function openEntry(entry: FolderEntry) {
+  if (entry.kind === 'folder') {
+    enterFolder(entry)
+  } else if (entry.item) {
+    emit('open-detail', entry.item.sourceId, entry.item.id, entry.item)
+  }
+}
+
+function openEntryMenu(event: MouseEvent, entry: FolderEntry) {
+  if (entry.kind !== 'item' || !entry.item) return
+  event.preventDefault()
+  emit('item-contextmenu', event, entry.item)
+}
 
 const currentCrumb = computed(() => stack.value[stack.value.length - 1] || { id: '', name: '根目录' })
 const canGoUp = computed(() => stack.value.length > 1)
@@ -48,23 +74,15 @@ async function loadFolder(folderId: string, start = 0) {
   folderStart.value = start
   folderNext.value = 0
   entries.value = []
-  const seq = ++fetchSeq
-  loading.value = true
-  loadErr.value = ''
-  try {
-    const res = await App.browseShelfFolder(props.sourceId, props.shelfId, folderId, start)
-    if (seq !== fetchSeq) return
-    entries.value = res.entries ?? []
-    folderNext.value = res.nextStart ?? 0
-  } catch (err: any) {
-    if (seq !== fetchSeq) return
-    loadErr.value = err?.message || '读取文件夹内容失败'
-    entries.value = []
-  } finally {
-    if (seq === fetchSeq) {
-      loading.value = false
-    }
-  }
+  failedThumbnails.value = new Set()
+  await load(
+    () => App.browseShelfFolder(props.sourceId, props.shelfId, folderId, start),
+    (page) => {
+      entries.value = page.entries ?? []
+      folderNext.value = page.nextStart ?? 0
+    },
+    '读取文件夹内容失败',
+  )
 }
 
 watch(
@@ -155,6 +173,16 @@ const itemList = computed(() =>
           <template v-if="itemList.length > 0">{{ itemList.length }} 部作品</template>
           <template v-if="!loading && folderList.length === 0 && itemList.length === 0">空文件夹</template>
         </span>
+        <NButtonGroup size="small" aria-label="文件夹视图">
+          <NButton secondary :type="folderView === 'grid' ? 'primary' : 'default'" :aria-pressed="folderView === 'grid'" title="网格视图" @click="folderView = 'grid'">
+            <template #icon><NIcon><GridOutline /></NIcon></template>
+            网格
+          </NButton>
+          <NButton secondary :type="folderView === 'list' ? 'primary' : 'default'" :aria-pressed="folderView === 'list'" title="列表视图" @click="folderView = 'list'">
+            <template #icon><NIcon><ListOutline /></NIcon></template>
+            列表
+          </NButton>
+        </NButtonGroup>
         <button
           type="button"
           class="fb-refresh-btn"
@@ -172,6 +200,32 @@ const itemList = computed(() =>
     <div v-else-if="folderList.length === 0 && itemList.length === 0" class="fb-state">
       当前目录下暂无子文件夹或可播放作品
     </div>
+
+    <ul v-else-if="folderView === 'list'" class="fb-list">
+      <li v-for="entry in listEntries" :key="`${entry.kind}:${entry.id}`">
+        <button type="button" class="fb-list-row" @click="openEntry(entry)" @contextmenu="openEntryMenu($event, entry)">
+          <span class="fb-list-thumb" :class="{ 'is-folder': entry.kind === 'folder' }">
+            <img
+              v-if="(entry.posterUrl || entry.item?.posterUrl) && !failedThumbnails.has(entry.id)"
+              :src="entry.posterUrl || entry.item?.posterUrl"
+              alt=""
+              loading="lazy"
+              @error="failedThumbnails.add(entry.id)"
+            />
+            <NIcon v-else :size="18"><FolderOutline v-if="entry.kind === 'folder'" /><FilmOutline v-else /></NIcon>
+          </span>
+          <span class="fb-list-label">
+            <strong :title="entry.name">{{ entry.name }}</strong>
+            <small v-if="showOriginalTitle && entry.item?.originalTitle && entry.item.originalTitle !== entry.name">
+              {{ entry.item.originalTitle }}
+            </small>
+          </span>
+          <span v-if="entry.kind === 'folder'" class="fb-list-meta">{{ entry.itemCount ? `${entry.itemCount} 个项目` : '文件夹' }}</span>
+          <span v-else class="fb-list-meta">{{ entry.item?.year || (entry.item?.mediaType === 'movie' ? '电影' : '剧集') }}</span>
+          <NIcon :size="14" class="fb-list-arrow" aria-hidden="true"><ChevronForwardOutline /></NIcon>
+        </button>
+      </li>
+    </ul>
 
     <template v-else>
       <!-- 子文件夹网格 -->
@@ -220,27 +274,104 @@ const itemList = computed(() =>
             :show-poster-badges="showPosterBadges"
             :show-rating-badge="showRatingBadge"
             :show-original-title="showOriginalTitle"
-            @select="(it) => emit('open-detail', it.sourceId, it.id)"
+            @select="(it) => emit('open-detail', it.sourceId, it.id, it)"
             @contextmenu="(e, it) => emit('item-contextmenu', e, it)"
           />
         </div>
       </div>
     </template>
-    <div v-if="folderStart || folderNext" class="fb-pages">
-      <button type="button" class="fb-up-btn" :disabled="!folderStart || loading"
-        @click="loadFolder(currentCrumb.id, Math.max(0, folderStart - 50))">上一页</button>
-      <button type="button" class="fb-up-btn" :disabled="!folderNext || loading"
-        @click="loadFolder(currentCrumb.id, folderNext)">下一页</button>
-    </div>
+    <ShelfPageControls
+      :has-previous="folderStart > 0"
+      :has-next="folderNext > 0"
+      :loading="loading"
+      @previous="loadFolder(currentCrumb.id, Math.max(0, folderStart - 50))"
+      @next="loadFolder(currentCrumb.id, folderNext)"
+    />
   </section>
 </template>
 
 <style scoped>
-.fb-pages {
-  display: flex;
-  justify-content: center;
+.fb-list {
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  background: var(--bg-surface);
+}
+
+.fb-list li + li {
+  border-top: 1px solid var(--border-subtle);
+}
+
+.fb-list-row {
+  display: grid;
+  width: 100%;
+  grid-template-columns: 41px minmax(0, 1fr) auto 14px;
+  align-items: center;
   gap: 12px;
-  margin-top: 20px;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink-primary);
+  text-align: left;
+  cursor: pointer;
+}
+
+.fb-list-row:hover,
+.fb-list-row:focus-visible {
+  background: var(--bg-nav-hover);
+}
+
+.fb-list-thumb {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 48px;
+  border-radius: 6px;
+  overflow: hidden;
+  color: var(--ink-muted);
+  background: var(--bg-nav-hover);
+}
+
+.fb-list-thumb.is-folder {
+  width: 41px;
+  height: 32px;
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.fb-list-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.fb-list-label {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.fb-list-label strong,
+.fb-list-label small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fb-list-label strong {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.fb-list-meta,
+.fb-list-label small,
+.fb-list-arrow {
+  color: var(--ink-muted);
+  font-size: 12px;
+  white-space: nowrap;
 }
 
 .folder-browser {

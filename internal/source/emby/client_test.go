@@ -8,52 +8,11 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/wushuo894/ani-kino/internal/model"
 )
-
-func TestListShelfItemsReadsPastFirst500(t *testing.T) {
-	const total = 502
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		query := r.URL.Query()
-		if query.Get("ParentId") != "library" || query.Get("Limit") != "500" ||
-			query.Get("SortBy") != "DateLastContentAdded,DateCreated,SortName" || query.Get("SortOrder") != "Descending" ||
-			query.Get("EnableImageTypes") != "Primary,Backdrop,Thumb,Logo,Banner" || query.Get("ImageTypeLimit") != "1" {
-			http.Error(w, "unexpected library request", http.StatusBadRequest)
-			return
-		}
-		start, err := strconv.Atoi(query.Get("StartIndex"))
-		if err != nil || (start != 0 && start != 500) {
-			http.Error(w, "unexpected page", http.StatusBadRequest)
-			return
-		}
-		// 每次只返回当前页，确认第二页使用正确的 StartIndex。
-		items := make([]embyItem, 0)
-		for i := start; i < min(start+500, total); i++ {
-			items = append(items, embyItem{
-				ID: fmt.Sprint(i), Name: fmt.Sprintf("作品 %d", i), Type: "Movie",
-				ImageTags: map[string]string{"Thumb": "thumb-tag", "Banner": "banner-tag"},
-			})
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"Items": items, "TotalRecordCount": total})
-	}))
-	defer srv.Close()
-
-	src := model.MediaSource{ID: "server", URL: srv.URL, Type: model.SourceEmby, UserID: "u", Token: "token"}
-	items, err := NewClient(nil).ListShelfItems(context.Background(), src, "library")
-	if err != nil || len(items) != total || items[500].ID != "500" || items[501].ID != "501" {
-		t.Fatalf("未完整读取媒体库：条数=%d，错误=%v", len(items), err)
-	}
-	if !strings.Contains(items[501].ThumbURL, "/Items/501/Images/Thumb?") || !strings.Contains(items[501].ThumbURL, "tag=thumb-tag") {
-		t.Fatalf("未保留 Emby 横版缩略图：%q", items[501].ThumbURL)
-	}
-	if !strings.Contains(items[501].BannerURL, "/Items/501/Images/Banner?") || !strings.Contains(items[501].BannerURL, "tag=banner-tag") {
-		t.Fatalf("未保留 Emby 横幅图：%q", items[501].BannerURL)
-	}
-}
 
 func TestListShelfItemsPageSortsBeforePaging(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -80,11 +39,11 @@ func TestListShelfItemsPageSortsBeforePaging(t *testing.T) {
 
 	src := model.MediaSource{URL: srv.URL, Type: model.SourceEmby, UserID: "u", Token: "token"}
 	c := NewClient(nil)
-	first, err := c.ListShelfItemsPage(context.Background(), src, "library", "lastEpisodeReleased", true, 0)
+	first, err := c.QueryShelfPage(context.Background(), src, "library", "lastEpisodeReleased", true, 0, model.ShelfFilter{})
 	if err != nil || len(first.Items) != 50 || first.Total != 51 || first.NextStart != 50 {
 		t.Fatalf("首屏分页不正确：%d, %d, %d, %v", len(first.Items), first.Total, first.NextStart, err)
 	}
-	last, err := c.ListShelfItemsPage(context.Background(), src, "library", "lastEpisodeReleased", true, first.NextStart)
+	last, err := c.QueryShelfPage(context.Background(), src, "library", "lastEpisodeReleased", true, first.NextStart, model.ShelfFilter{})
 	if err != nil || len(last.Items) != 1 || last.Items[0].ID != "50" || last.NextStart != 0 {
 		t.Fatalf("最后一页不正确：%+v, %v", last, err)
 	}
@@ -120,51 +79,7 @@ func TestShelfTitlePrefixesAndJump(t *testing.T) {
 	}
 }
 
-func TestListShelfEpisodeReleaseDatesKeepsLatestPublishedDate(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		query := r.URL.Query()
-		if query.Get("IncludeItemTypes") != "Episode" || query.Get("SortBy") != "PremiereDate,SortName" {
-			http.Error(w, "unexpected episode request", http.StatusBadRequest)
-			return
-		}
-		switch query.Get("StartIndex") {
-		case "0":
-			_, _ = io.WriteString(w, `{"TotalRecordCount":4,"Items":[{"Id":"future","SeriesId":"a","PremiereDate":"2027-01-03T00:00:00Z"},{"Id":"latest","SeriesId":"a","PremiereDate":"2026-12-20T00:00:00Z"}]}`)
-		case "2":
-			_, _ = io.WriteString(w, `{"TotalRecordCount":4,"Items":[{"Id":"earlier","SeriesId":"a","PremiereDate":"2026-12-13"},{"Id":"other","SeriesId":"b","PremiereDate":"2026-12-08"}]}`)
-		default:
-			http.Error(w, "unexpected page", http.StatusBadRequest)
-		}
-	}))
-	defer srv.Close()
-
-	src := model.MediaSource{URL: srv.URL, Type: model.SourceEmby, UserID: "u", Token: "token"}
-	dates, err := NewClient(nil).ListShelfEpisodeReleaseDates(context.Background(), src, "library", "2026-12-28")
-	if err != nil || len(dates) != 2 || dates["a"] != "2026-12-20" || dates["b"] != "2026-12-08" {
-		t.Fatalf("分集发布日期汇总错误：%v, %v", dates, err)
-	}
-}
-
-func TestListShelfEpisodeReleaseOrderUsesEmbySort(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		query := r.URL.Query()
-		if query.Get("IncludeItemTypes") != "Series,Movie" || query.Get("SortBy") != "LastContentPremiereDate,SortName" ||
-			query.Get("EnableImages") != "false" || query.Get("SortOrder") != "Descending" {
-			http.Error(w, "unexpected release order request", http.StatusBadRequest)
-			return
-		}
-		_, _ = io.WriteString(w, `{"TotalRecordCount":2,"Items":[{"Id":"newer"},{"Id":"older"}]}`)
-	}))
-	defer srv.Close()
-
-	src := model.MediaSource{URL: srv.URL, Type: model.SourceEmby, UserID: "u", Token: "token"}
-	order, err := NewClient(nil).ListShelfEpisodeReleaseOrder(context.Background(), src, "library")
-	if err != nil || len(order) != 2 || order[0] != "newer" || order[1] != "older" {
-		t.Fatalf("未保留 Emby 发布排序：%v, %v", order, err)
-	}
-}
-
-func TestEmbyClient_AuthListAndDetail(t *testing.T) {
+func TestEmbyClient_AuthSearchAndDetail(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/Users/AuthenticateByName":
@@ -225,9 +140,9 @@ func TestEmbyClient_AuthListAndDetail(t *testing.T) {
 		t.Fatalf("unexpected auth result: %+v", src)
 	}
 
-	items, err := client.ListItems(context.Background(), src)
+	items, err := client.SearchItems(context.Background(), src, "芙莉莲")
 	if err != nil || len(items) != 1 || items[0].Title != "葬送的芙莉莲" {
-		t.Fatalf("unexpected ListItems: err=%v items=%+v", err, items)
+		t.Fatalf("unexpected SearchItems: err=%v items=%+v", err, items)
 	}
 
 	detail, err := client.GetPlayDetail(context.Background(), src, "series-1")
@@ -655,5 +570,136 @@ func TestFindMatchingWorksByIDRejectsConflictingAndMissingIDs(t *testing.T) {
 	}, 12)
 	if err != nil || len(items) != 1 || items[0].ID != "other-title" {
 		t.Fatalf("unexpected external ID matches: %+v, %v", items, err)
+	}
+}
+
+// TestListHistoryKeepsEpisodes covers two episodes under one series and a duplicate resume record.
+func TestListHistoryKeepsEpisodes(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		episode := func(id string) map[string]any {
+			return map[string]any{"Id": id, "Name": id, "Type": "Episode", "SeriesId": "show", "SeriesName": "Show"}
+		}
+		var items []map[string]any
+		switch r.URL.Path {
+		case "/Users/user/Items/Resume":
+			items = []map[string]any{episode("ep-1")}
+		case "/Users/user/Items":
+			items = []map[string]any{episode("ep-1"), episode("ep-2")}
+		default:
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"Items": items})
+	}))
+	defer srv.Close()
+	src := model.MediaSource{ID: "source", Type: model.SourceEmby, URL: srv.URL, UserID: "user", Token: "token"}
+	items, err := NewClient(nil).ListHistory(context.Background(), src, 10)
+	if err != nil || len(items) != 2 || items[0].EpisodeID != "ep-1" || items[1].EpisodeID != "ep-2" {
+		t.Fatalf("unexpected episode history: %+v, err=%v", items, err)
+	}
+}
+
+// TestWorkCollectionValidatesMembership guards the bounded fallback on an older server.
+func TestWorkCollectionValidatesMembership(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/Items/current/Collections" {
+			http.NotFound(w, r)
+			return
+		}
+		if r.URL.Path != "/Users/user/Items" {
+			t.Errorf("unexpected collection endpoint: %s", r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		query := r.URL.Query()
+		var items []map[string]any
+		switch query.Get("ParentId") {
+		case "":
+			if query.Get("Limit") != "6" || query.Get("SearchTerm") != "Movie" {
+				t.Errorf("unbounded BoxSet lookup: %s", r.URL.RawQuery)
+			}
+			items = []map[string]any{
+				{"Id": "unrelated", "Name": "Movie lookalikes", "Type": "BoxSet"},
+				{"Id": "confirmed", "Name": "Movie series", "Type": "BoxSet"},
+			}
+		case "unrelated":
+			items = []map[string]any{
+				{"Id": "wrong-1", "Name": "Movie", "Type": "Movie"},
+				{"Id": "wrong-2", "Name": "Movie II", "Type": "Movie"},
+			}
+		case "confirmed":
+			items = []map[string]any{
+				{"Id": "current", "Name": "Movie", "Type": "Movie"},
+				{"Id": "sequel", "Name": "Movie II", "Type": "Movie"},
+			}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"Items": items, "TotalRecordCount": len(items)})
+	}))
+	defer srv.Close()
+	src := model.MediaSource{ID: "source", Type: model.SourceEmby, URL: srv.URL, UserID: "user", Token: "token"}
+	name, items, err := NewClient(nil).ListWorkCollection(context.Background(), src, model.MediaItem{ID: "current", Title: "Movie"}, 25)
+	if err != nil || name != "Movie series" || len(items) != 2 || items[1].ID != "sequel" {
+		t.Fatalf("unexpected collection: %q, %+v, %v", name, items, err)
+	}
+}
+
+// TestCollectionsAreScoped verifies BoxSets and children even when the server prioritizes Ids over ParentId.
+func TestCollectionsAreScoped(t *testing.T) {
+	movie := func(id, parent string) map[string]any {
+		return map[string]any{"Id": id, "Name": id, "Type": "Movie", "ParentId": parent}
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var items []map[string]any
+		q := r.URL.Query()
+		switch {
+		case r.URL.Path == "/Items/nested/Ancestors":
+			_ = json.NewEncoder(w).Encode([]map[string]any{{"Id": "main", "Type": "CollectionFolder"}})
+			return
+		case r.URL.Path == "/Items/foreign/Ancestors":
+			_ = json.NewEncoder(w).Encode([]map[string]any{{"Id": "other", "Type": "CollectionFolder"}})
+			return
+		case r.URL.Path != "/Users/user/Items":
+			t.Errorf("unexpected path: %s", r.URL.Path)
+			http.NotFound(w, r)
+			return
+		case q.Get("IncludeItemTypes") == "BoxSet":
+			items = []map[string]any{
+				{"Id": "mixed", "Name": "Mixed collection", "Type": "BoxSet"},
+				{"Id": "unrelated", "Name": "Foreign collection", "Type": "BoxSet"},
+			}
+		case q.Get("ParentId") == "mixed":
+			items = []map[string]any{movie("one", "main"), movie("two", "nested"), movie("not-here", "foreign")}
+		case q.Get("ParentId") == "unrelated":
+			items = []map[string]any{movie("not-here", "foreign")}
+		case q.Get("ParentId") == "main" && q.Get("Ids") != "":
+			for _, id := range strings.Split(q.Get("Ids"), ",") {
+				switch id {
+				case "one":
+					items = append(items, movie(id, "main"))
+				case "two":
+					items = append(items, movie(id, "nested"))
+				case "not-here":
+					items = append(items, movie(id, "foreign"))
+				}
+			}
+		default:
+			t.Errorf("unsafe collection request: %s", r.URL.RawQuery)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"Items": items, "TotalRecordCount": len(items)})
+	}))
+	defer srv.Close()
+	for _, sourceType := range []string{model.SourceEmby, model.SourceJellyfin} {
+		t.Run(sourceType, func(t *testing.T) {
+			client := NewClient(nil)
+			src := model.MediaSource{ID: "source", Type: sourceType, URL: srv.URL, UserID: "user", Token: "token"}
+			directory, err := client.ListCollections(context.Background(), src, "main", "", 0)
+			if err != nil || len(directory.Entries) != 1 || directory.Entries[0].ID != "mixed" || directory.Entries[0].ItemCount != 2 {
+				t.Fatalf("unexpected directory: %+v, %v", directory, err)
+			}
+			page, err := client.ListScopedCollectionPage(context.Background(), src, "main", "mixed", "", 0)
+			if err != nil || len(page.Items) != 2 || page.Items[1].ID != "two" || page.Items[1].LibraryID != "main" {
+				t.Fatalf("unexpected members: %+v, %v", page, err)
+			}
+		})
 	}
 }

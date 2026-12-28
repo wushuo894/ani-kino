@@ -91,3 +91,78 @@ func TestFindIndexedWorkMatches(t *testing.T) {
 		t.Fatalf("unexpected matches: %+v, %v", matches, err)
 	}
 }
+
+// TestShelfResumeFiltersBeforeLimit covers the target item falling outside the first 50 source records.
+func TestShelfResumeFiltersBeforeLimit(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "resume.db"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	saveHistorySource(t, st, "source", model.SourceAniRSS)
+	for i := 1; i <= 105; i++ {
+		id := fmt.Sprintf("%03d", i)
+		history := model.WatchHistoryItem{ID: id, SourceID: "source", SourceType: model.SourceAniRSS,
+			ItemID: id, EpisodeID: "ep-" + id, Title: id, PositionSec: 30, UpdatedAt: int64(i)}
+		if err := st.UpsertWatchHistory(history); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A completed newer episode cancels an older resumable record for the same work.
+	if err := st.UpsertWatchHistory(model.WatchHistoryItem{
+		ID: "completed", SourceID: "source", SourceType: model.SourceAniRSS, ItemID: "002",
+		EpisodeID: "second", Title: "002", Completed: true, UpdatedAt: 200,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	entries, next, err := st.ListShelfResumeHistory("source", map[string]bool{"001": true, "002": true}, "", 0)
+	if err != nil || len(entries) != 1 || entries[0].Item.ID != "001" || next != 0 {
+		t.Fatalf("unexpected scoped resume: %+v, next=%d, err=%v", entries, next, err)
+	}
+	first, next, err := st.ListShelfResumeHistory("source", nil, "", 0)
+	if err != nil || len(first) != 50 || next != 50 {
+		t.Fatalf("unexpected first resume page: %d items, next=%d, err=%v", len(first), next, err)
+	}
+	last, next, err := st.ListShelfResumeHistory("source", nil, "", 100)
+	if err != nil || len(last) != 4 || last[3].Item.ID != "001" || next != 0 {
+		t.Fatalf("unexpected last resume page: %+v, next=%d, err=%v", last, next, err)
+	}
+}
+
+// TestLocalCollectionScopeDoesNotFallBack verifies directory boundaries for all indexed sources.
+func TestLocalCollectionScopeDoesNotFallBack(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "collections.db"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	for _, sourceType := range []string{model.SourceLocal, model.SourceWebDAV, model.SourceSMB, model.SourceNFS, model.SourceOpenList} {
+		t.Run(sourceType, func(t *testing.T) {
+			src := model.MediaSource{ID: sourceType, Type: sourceType, LocalPaths: []string{"/movies", "/shows"}}
+			prefix := ""
+			if sourceType != model.SourceLocal {
+				prefix = sourceType + "://" + src.ID
+			}
+			if err := st.SaveSource(src); err != nil {
+				t.Fatal(err)
+			}
+			groups := []LocalItemWithEpisodes{
+				{Item: model.MediaItem{ID: sourceType + "-one", Title: "One", MediaType: model.MediaMovie,
+					DirPath: prefix + "/movies/one", Collection: "Movies"}},
+				{Item: model.MediaItem{ID: sourceType + "-two", Title: "Two", MediaType: model.MediaSeries,
+					DirPath: prefix + "/shows/two", Collection: "Shows"}},
+			}
+			if err := st.UpsertLocalItemsBatch(src.ID, groups); err != nil {
+				t.Fatal(err)
+			}
+			page, err := st.ListLocalShelfCollections(src, "local-dir:"+src.ID+":0", "", 0)
+			if err != nil || len(page.Entries) != 1 || page.Entries[0].Name != "Movies" {
+				t.Fatalf("unexpected scoped local collections: %+v, %v", page, err)
+			}
+			outside, err := st.ListLocalShelfCollections(src, "local-dir:foreign:0", "", 0)
+			if err != nil || len(outside.Entries) != 0 {
+				t.Fatalf("foreign shelf widened local scope: %+v, %v", outside, err)
+			}
+		})
+	}
+}

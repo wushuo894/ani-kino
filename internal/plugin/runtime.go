@@ -11,6 +11,7 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
+	_ "embed"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -89,6 +90,9 @@ func NewRuntime(manifest model.PluginManifest, pluginDir string, imageProxy Imag
 	return rt, nil
 }
 
+//go:embed shelf_pager.js
+var shelfPagerScript string
+
 func (r *Runtime) initVM(scriptSrc string) error {
 	vm := goja.New()
 	vm.SetFieldNameMapper(goja.TagFieldNameMapper("json", true))
@@ -116,8 +120,13 @@ func (r *Runtime) initVM(scriptSrc string) error {
 
 	r.callCtx = ctx
 	defer func() { r.callCtx = nil }()
+	defer close(done)
+	if r.manifest.SourceType != "" {
+		if _, err := vm.RunScript("shelf_pager.js", shelfPagerScript); err != nil {
+			return fmt.Errorf("初始化插件分页工具失败：%w", err)
+		}
+	}
 	_, err := vm.RunString(scriptSrc)
-	close(done)
 	if err != nil {
 		return fmt.Errorf("执行插件脚本失败：%w", err)
 	}
@@ -207,6 +216,9 @@ func (r *Runtime) Call(ctx context.Context, fnName string, out any, args ...any)
 	}
 	r.vm.ClearInterrupt()
 	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		return fmt.Errorf("插件 %s.%s 调用失败：%w", r.pluginID, fnName, err)
 	}
 	if out == nil || res == nil || goja.IsUndefined(res) || goja.IsNull(res) {
@@ -354,6 +366,10 @@ func (r *Runtime) injectBridge(vm *goja.Runtime) {
 			"body":     string(data),
 			"finalUrl": finalURL,
 		})
+	})
+	// 保留 HTTP 状态类型，宿主才能区分线路故障和登录或业务错误。
+	_ = httpObj.Set("failStatus", func(code int, message string) {
+		panic(vm.NewGoError(netproxy.HTTPStatusError{Code: code, Message: message}))
 	})
 	_ = anikinoObj.Set("http", httpObj)
 

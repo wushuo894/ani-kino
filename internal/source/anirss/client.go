@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -21,6 +22,7 @@ import (
 	"github.com/wushuo894/ani-kino/internal/model"
 	"github.com/wushuo894/ani-kino/internal/netproxy"
 	"github.com/wushuo894/ani-kino/internal/source/emby"
+	"golang.org/x/sync/singleflight"
 )
 
 // ImageURLBuilder 将远端图片地址包装为带本地磁盘缓存的代理 URL。
@@ -46,6 +48,7 @@ type Client struct {
 
 	browseMu    sync.Mutex
 	browseCache map[string]cachedSubscriptions
+	browseLoads singleflight.Group
 
 	artMu    sync.RWMutex
 	artCache map[string]cachedArtwork
@@ -130,6 +133,29 @@ func (c *Client) ListItems(ctx context.Context, src model.MediaSource) ([]model.
 	return items, nil
 }
 
+// ListHomeHero hydrates only the homepage banner candidates using the shared subscription snapshot.
+func (c *Client) ListHomeHero(ctx context.Context, src model.MediaSource, limit int) ([]model.MediaItem, error) {
+	list, err := c.subscriptionSnapshot(ctx, src)
+	if err != nil {
+		return nil, err
+	}
+	items := make([]model.MediaItem, 0)
+	for _, ani := range flattenAniList(list) {
+		items = append(items, c.convertAniItem(src, ani))
+	}
+	sort.SliceStable(items, func(i, j int) bool {
+		if items[i].UpdatedAt != items[j].UpdatedAt {
+			return items[i].UpdatedAt > items[j].UpdatedAt
+		}
+		return items[i].Title < items[j].Title
+	})
+	items = items[:min(len(items), limit)]
+	c.enrichTopHeroArtwork(ctx, src, items, limit)
+	return slices.DeleteFunc(items, func(item model.MediaItem) bool {
+		return item.PosterURL == "" && item.BackdropURL == ""
+	}), nil
+}
+
 // enrichTopHeroArtwork 并发拉取前 limit 部作品的 /api/playDetail，补齐高清横版剧照、Logo 与简介并带内存缓存。
 func (c *Client) enrichTopHeroArtwork(ctx context.Context, src model.MediaSource, items []model.MediaItem, limit int) {
 	if len(items) == 0 || limit <= 0 {
@@ -141,7 +167,7 @@ func (c *Client) enrichTopHeroArtwork(ctx context.Context, src model.MediaSource
 	now := time.Now()
 	need := make([]int, 0, limit)
 	for i := 0; i < limit; i++ {
-		if art, ok := c.getCachedArtwork(src.ID, items[i].ID, now); ok {
+		if art, ok := c.getCachedArtwork(artworkScope(src), items[i].ID, now); ok {
 			applyArtwork(&items[i], art)
 			continue
 		}
@@ -178,11 +204,16 @@ func (c *Client) enrichTopHeroArtwork(ctx context.Context, src model.MediaSource
 				Genres:      detail.Item.Genres,
 				ExpiresAt:   time.Now().Add(10 * time.Minute),
 			}
-			c.putCachedArtwork(src.ID, items[i].ID, art)
+			c.putCachedArtwork(artworkScope(src), items[i].ID, art)
 			applyArtwork(&items[i], art)
 		}(idx)
 	}
 	wg.Wait()
+}
+
+// artworkScope keeps cached image URLs tied to the active server endpoint.
+func artworkScope(src model.MediaSource) string {
+	return src.ID + "\x00" + src.URL
 }
 
 func (c *Client) getCachedArtwork(sourceID, itemID string, now time.Time) (cachedArtwork, bool) {
@@ -227,7 +258,7 @@ func (c *Client) ListShelves(ctx context.Context, src model.MediaSource, limit i
 	if limit <= 0 {
 		limit = 24
 	}
-	list, err := c.fetchListAni(ctx, src)
+	list, err := c.subscriptionSnapshot(ctx, src)
 	if err != nil {
 		return nil, err
 	}
@@ -334,32 +365,81 @@ func (c *Client) ListShelfItems(ctx context.Context, src model.MediaSource, shel
 	return out, nil
 }
 
-// QueryShelfPage pages the subscription snapshot locally. ANI-RSS listAni is unpaged.
-func (c *Client) QueryShelfPage(ctx context.Context, src model.MediaSource, shelfID, keyword string, ascending bool, start, limit int, random bool) (model.MediaShelfPage, error) {
-	out := model.MediaShelfPage{Start: start, Items: []model.MediaItem{}}
+// subscriptionSnapshot 供浏览、跨源匹配和推荐复用一分钟内的订阅响应。
+func (c *Client) subscriptionSnapshot(ctx context.Context, src model.MediaSource) (*listAniResp, error) {
 	key := strings.Join([]string{src.ID, src.URL, src.APIKey}, "\x00")
 	now := time.Now()
 	c.browseMu.Lock()
 	cached := c.browseCache[key]
 	c.browseMu.Unlock()
-	if cached.list == nil || !now.Before(cached.expires) {
-		list, err := c.fetchListAni(ctx, src)
-		if err != nil {
-			return out, err
-		}
-		cached = cachedSubscriptions{list: list, expires: time.Now().Add(time.Minute)}
+	if cached.list != nil && now.Before(cached.expires) {
+		return cached.list, nil
+	}
+	// 首页书架与轮播并行加载，只发送一次订阅请求。调用方可独立停止等待。
+	request := c.browseLoads.DoChan(key, func() (any, error) {
 		c.browseMu.Lock()
+		cached := c.browseCache[key]
+		c.browseMu.Unlock()
+		if cached.list != nil && time.Now().Before(cached.expires) {
+			return cached.list, nil
+		}
+		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 7*time.Second)
+		defer cancel()
+		list, err := c.fetchListAni(fetchCtx, src)
+		if err != nil {
+			return nil, err
+		}
+		c.browseMu.Lock()
+		defer c.browseMu.Unlock()
+		now := time.Now()
 		for cacheKey, entry := range c.browseCache {
 			if !now.Before(entry.expires) {
 				delete(c.browseCache, cacheKey)
 			}
 		}
-		c.browseCache[key] = cached
-		c.browseMu.Unlock()
+		c.browseCache[key] = cachedSubscriptions{list: list, expires: now.Add(time.Minute)}
+		return list, nil
+	})
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case result := <-request:
+		if result.Err != nil {
+			return nil, result.Err
+		}
+		return result.Val.(*listAniResp), nil
+	}
+}
+
+// RecommendationCandidates 只用订阅和已有元数据缓存，推荐查询不会补拉首页轮播所需的详情。
+func (c *Client) RecommendationCandidates(ctx context.Context, src model.MediaSource) ([]model.MediaItem, error) {
+	list, err := c.subscriptionSnapshot(ctx, src)
+	if err != nil {
+		return nil, err
+	}
+	items := make([]model.MediaItem, 0)
+	now := time.Now()
+	for _, ani := range flattenAniList(list) {
+		item := c.convertAniItem(src, ani)
+		item.Collection = ""
+		if art, ok := c.getCachedArtwork(artworkScope(src), item.ID, now); ok {
+			applyArtwork(&item, art)
+		}
+		items = append(items, item)
+	}
+	return items, nil
+}
+
+// QueryShelfPage pages the subscription snapshot locally. ANI-RSS listAni is unpaged.
+func (c *Client) QueryShelfPage(ctx context.Context, src model.MediaSource, shelfID, keyword string, ascending bool, start, limit int, random bool) (model.MediaShelfPage, error) {
+	out := model.MediaShelfPage{Start: start, Items: []model.MediaItem{}}
+	list, err := c.subscriptionSnapshot(ctx, src)
+	if err != nil {
+		return out, err
 	}
 	keyword = strings.ToLower(strings.TrimSpace(keyword))
 	matches := make([]aniItem, 0)
-	for _, ani := range flattenAniList(cached.list) {
+	for _, ani := range flattenAniList(list) {
 		if shelfID == "recent" && ani.LastDownloadTime <= 0 ||
 			shelfID == "watching" && (ani.Ova || !ani.Enable) || shelfID == "ova" && !ani.Ova {
 			continue
@@ -547,7 +627,7 @@ func weekdayFromDate(dateStr string) int {
 
 // FindMatchingWorks 在一次订阅响应中查找匹配项，仅转换命中的作品。
 func (c *Client) FindMatchingWorks(ctx context.Context, src model.MediaSource, work model.WorkIdentity, originalTitle string, limit int) ([]model.MediaItem, error) {
-	result, err := c.fetchListAni(ctx, src)
+	result, err := c.subscriptionSnapshot(ctx, src)
 	if err != nil {
 		return nil, err
 	}

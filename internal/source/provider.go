@@ -15,8 +15,6 @@ type Provider interface {
 	Types() []string
 	// TestConnection 验证连通性与认证凭据，返回补全元信息后的源配置。
 	TestConnection(ctx context.Context, src model.MediaSource) (model.MediaSource, error)
-	// ListItems 列出该播放源下的媒体条目。
-	ListItems(ctx context.Context, src model.MediaSource) ([]model.MediaItem, error)
 	// GetPlayDetail 获取指定作品的完整详情与剧集列表。
 	GetPlayDetail(ctx context.Context, src model.MediaSource, itemID string) (*model.PlayDetail, error)
 }
@@ -24,7 +22,6 @@ type Provider interface {
 // ShelfProvider 可选能力：支持首页分类书架与二级媒体库完整列表。
 type ShelfProvider interface {
 	ListHomeShelves(ctx context.Context, src model.MediaSource) ([]model.MediaShelf, error)
-	ListShelfItems(ctx context.Context, src model.MediaSource, shelfID string) ([]model.MediaItem, error)
 }
 
 // SearchProvider 可选能力：支持服务端全库关键字搜索。
@@ -135,16 +132,6 @@ func (r *Registry) Has(sourceType string) bool {
 	_, ok := r.providers[strings.ToLower(strings.TrimSpace(sourceType))]
 	r.mu.RUnlock()
 	return ok
-}
-
-// IsLocalBacked 判断该播放源是否依赖本地 SQLite 索引（本地目录及 WebDAV/OpenList/SMB/NFS）。
-func IsLocalBacked(sourceType string) bool {
-	switch strings.ToLower(strings.TrimSpace(sourceType)) {
-	case model.SourceLocal, model.SourceWebDAV, model.SourceOpenList, model.SourceSMB, model.SourceNFS:
-		return true
-	default:
-		return false
-	}
 }
 
 // Get 按播放源类型获取对应的适配器。

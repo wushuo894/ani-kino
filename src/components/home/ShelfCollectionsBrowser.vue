@@ -7,6 +7,8 @@ import {
   RefreshOutline,
 } from '@vicons/ionicons5'
 import { App, type FolderEntry, type MediaItem } from '../../mygo'
+import { usePagedRequest } from '../../composables/usePagedRequest'
+import ShelfPageControls from './ShelfPageControls.vue'
 import PosterCard from '../common/PosterCard.vue'
 
 const props = defineProps<{
@@ -28,38 +30,40 @@ const emit = defineEmits<{
 const collections = ref<FolderEntry[]>([])
 const activeCollection = ref<FolderEntry | null>(null)
 const collectionItems = ref<MediaItem[]>([])
-const loading = ref(false)
-const loadErr = ref('')
+const { loading, loadErr, load, invalidate } = usePagedRequest()
 const collectionStart = ref(0)
 const collectionNext = ref(0)
 const collectionPrevious = ref<number[]>([])
 const collectionTotal = ref(0)
 const directoryStart = ref(0)
 const directoryNext = ref(0)
-let fetchSeq = 0
+const directoryPrevious = ref<number[]>([])
 
 // 请求合集目录的一页，看片页保持独立的分页位置。
 async function loadCollections(start = 0) {
   directoryStart.value = start
   directoryNext.value = 0
   collections.value = []
-  const seq = ++fetchSeq
-  loading.value = true
-  loadErr.value = ''
-  try {
-    const res = await App.listShelfCollections(props.sourceId, props.shelfId, start, props.keyword?.trim() || '')
-    if (seq !== fetchSeq) return
-    collections.value = res.entries ?? []
-    directoryNext.value = res.nextStart ?? 0
-  } catch (err: any) {
-    if (seq !== fetchSeq) return
-    loadErr.value = err?.message || '读取合集列表失败'
-    collections.value = []
-  } finally {
-    if (seq === fetchSeq) {
-      loading.value = false
-    }
-  }
+  await load(
+    () => App.listShelfCollections(props.sourceId, props.shelfId, start, props.keyword?.trim() || ''),
+    (page) => {
+      collections.value = page.entries ?? []
+      directoryNext.value = page.nextStart ?? 0
+    },
+    '读取合集列表失败',
+  )
+}
+
+// 合集目录可能过滤掉整批远端记录，返回时使用实际走过的分页位置。
+function advanceDirectory() {
+  if (!directoryNext.value) return
+  directoryPrevious.value.push(directoryStart.value)
+  void loadCollections(directoryNext.value)
+}
+
+function rewindDirectory() {
+  const previous = directoryPrevious.value.pop()
+  if (previous !== undefined) void loadCollections(previous)
 }
 
 // 切换合集或翻页时保留同一个请求序号，迟到的结果不会覆盖当前页面。
@@ -69,20 +73,15 @@ async function openCollection(col: FolderEntry, start = 0) {
   collectionStart.value = start
   collectionNext.value = 0
   collectionItems.value = []
-  const seq = ++fetchSeq
-  loading.value = true
-  loadErr.value = ''
-  try {
-    const page = await App.listCollectionPage(props.sourceId, props.shelfId, col.id, start, props.keyword?.trim() || '')
-    if (seq !== fetchSeq) return
-    collectionItems.value = page.items ?? []
-    collectionTotal.value = page.total
-    collectionNext.value = page.nextStart
-  } catch (error) {
-    if (seq === fetchSeq) loadErr.value = error instanceof Error ? error.message : '读取合集内容失败'
-  } finally {
-    if (seq === fetchSeq) loading.value = false
-  }
+  await load(
+    () => App.listCollectionPage(props.sourceId, props.shelfId, col.id, start, props.keyword?.trim() || ''),
+    (page) => {
+      collectionItems.value = page.items ?? []
+      collectionTotal.value = page.total
+      collectionNext.value = page.nextStart
+    },
+    '读取合集内容失败',
+  )
 }
 
 // Plex can skip unmatched groups of results. Keep their real offsets for back navigation.
@@ -101,10 +100,8 @@ function rewindCollection() {
 }
 
 function backToCollections() {
-  fetchSeq++
-  loading.value = false
+  invalidate()
   activeCollection.value = null
-  loadErr.value = ''
   if (!collections.value.length) void loadCollections(directoryStart.value)
 }
 
@@ -121,6 +118,7 @@ watch(
   () => {
     activeCollection.value = null
     collectionItems.value = []
+    directoryPrevious.value = []
     void loadCollections()
   },
   { immediate: true },
@@ -131,6 +129,7 @@ watch(() => props.keyword, () => {
     collectionPrevious.value = []
     void openCollection(activeCollection.value)
   } else if (props.sourceType !== 'plex') {
+    directoryPrevious.value = []
     void loadCollections()
   }
 })
@@ -198,7 +197,7 @@ const filteredItems = computed(() => {
     <!-- 合集海报网格 -->
     <template v-else-if="!activeCollection">
       <div v-if="filteredCollections.length === 0" class="cb-state">
-        当前媒体库暂无合集
+        {{ directoryNext ? '这批没有本库合集，可继续浏览' : '当前媒体库暂无合集' }}
       </div>
       <div v-else class="col-poster-grid" :class="gridDensityClass">
         <button
@@ -220,18 +219,19 @@ const filteredItems = computed(() => {
           </div>
         </button>
       </div>
-      <div v-if="directoryStart || directoryNext" class="cb-pages">
-        <button type="button" class="cb-back-btn" :disabled="!directoryStart || loading"
-          @click="loadCollections(Math.max(0, directoryStart - 50))">上一页</button>
-        <button type="button" class="cb-back-btn" :disabled="!directoryNext || loading"
-          @click="loadCollections(directoryNext)">下一页</button>
-      </div>
+      <ShelfPageControls
+        :has-previous="directoryPrevious.length > 0"
+        :has-next="directoryNext > 0"
+        :loading="loading"
+        @previous="rewindDirectory"
+        @next="advanceDirectory"
+      />
     </template>
 
     <!-- 单个合集内部作品网格 -->
     <template v-else>
       <div v-if="filteredItems.length === 0" class="cb-state">
-        {{ keyword?.trim() && collectionNext ? '这批没有匹配作品，可继续搜索' : '该合集下暂无作品' }}
+        {{ collectionNext ? '这批没有本库匹配的作品，可继续浏览' : '该合集下暂无本库作品' }}
       </div>
       <div v-else class="poster-grid" :class="gridDensityClass">
         <PosterCard
@@ -246,24 +246,19 @@ const filteredItems = computed(() => {
           @contextmenu="(e, it) => emit('item-contextmenu', e, it)"
         />
       </div>
-      <div v-if="collectionPrevious.length || collectionNext" class="cb-pages">
-        <button type="button" class="cb-back-btn" :disabled="!collectionPrevious.length || loading"
-          @click="rewindCollection">上一页</button>
-        <button type="button" class="cb-back-btn" :disabled="!collectionNext || loading"
-          @click="advanceCollection">{{ keyword?.trim() ? '继续搜索' : '下一页' }}</button>
-      </div>
+      <ShelfPageControls
+        :has-previous="collectionPrevious.length > 0"
+        :has-next="collectionNext > 0"
+        :loading="loading"
+        :next-label="keyword?.trim() ? '继续搜索' : '下一页'"
+        @previous="rewindCollection"
+        @next="advanceCollection"
+      />
     </template>
   </section>
 </template>
 
 <style scoped>
-.cb-pages {
-  display: flex;
-  justify-content: center;
-  gap: 12px;
-  margin-top: 20px;
-}
-
 .col-browser {
   padding: 80px 36px 56px;
   display: flex;

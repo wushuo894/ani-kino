@@ -166,6 +166,8 @@ type App struct {
 	countMu      sync.RWMutex
 	remoteCounts map[string]remoteCountEntry
 
+	recommendations recommendationCache
+
 	detailCacheMu  sync.Mutex
 	detailCache    map[string]playDetailCacheEntry
 	detailFlights  map[string]*playDetailFlight

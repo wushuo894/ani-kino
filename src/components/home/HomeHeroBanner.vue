@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { stableHash } from '../../utils/stableHash'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useDocumentVisibility, useIntervalFn, usePreferredReducedMotion, useTimeoutFn } from '@vueuse/core'
 import { NIcon } from 'naive-ui'
@@ -24,15 +25,6 @@ const props = withDefaults(
 const emit = defineEmits<{
   'open-detail': [sourceId: string, itemId: string]
 }>()
-
-function stableHash(str: string, seed: number): number {
-  let h = 2166136261 ^ seed
-  for (let i = 0; i < str.length; i++) {
-    h ^= str.charCodeAt(i)
-    h = Math.imul(h, 16777619)
-  }
-  return h >>> 0
-}
 
 // 首页 Hero 独立随机种子：每次启动随机抽选 8 部不同作品，不受下方媒体库排序规则影响
 const heroRandomSeed = ref(Math.floor(Math.random() * 0x7fffffff) + 1)

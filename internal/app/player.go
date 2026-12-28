@@ -174,7 +174,7 @@ const resolveStreamCacheTTL = 30 * time.Second
 type streamKey struct {
 	source, item, episode string
 	line, endpoint, proxy string
-	skipTLS bool
+	skipTLS               bool
 }
 
 type streamFlight struct {
@@ -379,6 +379,25 @@ func (a *App) playEpisodeWithRecovery(seq uint64, sourceID, itemID, episodeID, p
 			break
 		}
 	}
+	if ep == nil && !offlineDetail && episodeID != "" && detail.EpisodeNextStart > 0 {
+		src, err := a.store.GetSource(sourceID)
+		if err != nil {
+			return err
+		}
+		if src != nil {
+			var title string
+			if hist, _ := a.store.GetWatchHistoryEpisode(sourceID, itemID, episodeID); hist != nil {
+				title = hist.EpisodeTitle
+			}
+			target, err := a.lookupPagedEpisode(*src, itemID, episodeID, title)
+			if err != nil {
+				return err
+			}
+			if target.ID != "" {
+				ep = &target
+			}
+		}
+	}
 	if ep == nil && len(detail.Episodes) > 0 {
 		ep = &detail.Episodes[0]
 	}
@@ -386,6 +405,9 @@ func (a *App) playEpisodeWithRecovery(seq uint64, sourceID, itemID, episodeID, p
 		return errors.New("未找到可播放的剧集")
 	}
 
+	if !a.player.IsCurrent(seq) {
+		return context.Canceled
+	}
 	item := detail.Item
 	cfg, err := a.store.GetSettings()
 	if err != nil {
@@ -584,7 +606,7 @@ func (a *App) playEpisodeWithRecovery(seq uint64, sourceID, itemID, episodeID, p
 			a.emitPlaybackFailure(model.PlaybackFailureNotice{
 				SourceID: sourceID, ItemID: itemID, EpisodeID: ep.ID, PresetID: presetID, PositionSec: position,
 				HasLocalCopy: offlineFile == "" && a.downloader != nil && a.downloader.FindCompletedFile(sourceID, itemID, ep.ID) != "",
-				Message: message,
+				Message:      message,
 			})
 		}
 	}
@@ -1759,7 +1781,7 @@ func (a *App) SearchRemoteItemsWithStatus(sourceID, keyword string) (model.Remot
 	targets = a.filterVisibleSources(targets)
 	type searchResult struct {
 		items []model.MediaItem
-		err error
+		err   error
 	}
 	results := make([]searchResult, len(targets))
 	var wg sync.WaitGroup

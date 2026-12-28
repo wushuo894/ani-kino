@@ -16,12 +16,14 @@ func shelfScope(src model.MediaSource, shelfID string) (string, []any) {
 	args := []any{src.ID}
 	prefix := "local-dir:" + src.ID + ":"
 	switch {
-	case strings.HasPrefix(shelfID, "local-movies-"):
+	case shelfID == "local-movies-"+src.ID:
 		return where + " AND media_type = 'movie'", args
-	case strings.HasPrefix(shelfID, "local-series-"):
+	case shelfID == "local-series-"+src.ID:
 		return where + " AND media_type = 'series'", args
-	case !strings.HasPrefix(shelfID, prefix) || shelfID == prefix+"all":
+	case shelfID == "" || shelfID == prefix+"all":
 		return where, args
+	case !strings.HasPrefix(shelfID, prefix):
+		return where + " AND 0", args
 	}
 	target := strings.TrimPrefix(shelfID, prefix)
 	roots := make([]string, len(src.LocalPaths))
@@ -92,7 +94,12 @@ func (s *Store) QueryLocalShelf(src model.MediaSource, shelfID, sortKey string, 
 		args = append(args, filter.Collection)
 	}
 	if filter.Resumable {
-		where += " AND EXISTS (SELECT 1 FROM watch_history h WHERE h.source_id = local_items.source_id AND h.item_id = local_items.id AND h.position_sec > 0 AND h.completed = 0)"
+		where += ` AND EXISTS (
+			SELECT 1 FROM watch_history h
+			WHERE h.id = (SELECT recent.id FROM watch_history recent
+				WHERE recent.source_id = local_items.source_id AND recent.item_id = local_items.id
+				ORDER BY recent.updated_at DESC, recent.id DESC LIMIT 1)
+			AND h.position_sec > 0 AND h.completed = 0)`
 	}
 	tx, err := s.readDB.BeginTx(ctx, nil)
 	if err != nil {
@@ -105,6 +112,7 @@ func (s *Store) QueryLocalShelf(src model.MediaSource, shelfID, sortKey string, 
 	orders := map[string]string{
 		"updated": "updated_at", "title": "title COLLATE NOCASE", "rating": "rating", "year": "year",
 		"premiered": "premiered", "runtime": "runtime", "random": "random()",
+		"resume":              "(SELECT max(h.updated_at) FROM watch_history h WHERE h.source_id = local_items.source_id AND h.item_id = local_items.id)",
 		"lastEpisodeReleased": "CASE WHEN media_type = 'movie' THEN premiered ELSE (SELECT max(e.aired) FROM local_episodes e WHERE e.item_id = local_items.id AND e.aired <= date('now', 'localtime')) END",
 	}
 	order := orders[sortKey]
@@ -329,8 +337,7 @@ func (s *Store) FindIndexedWorkMatches(src model.MediaSource, work model.WorkIde
 }
 
 // ListIndexedSimilarItems ranks matching genres and cast in SQLite and reads only the resulting works.
-func (s *Store) ListIndexedSimilarItems(src model.MediaSource, item model.MediaItem, limit int) ([]model.MediaItem, error) {
-	ctx := context.Background()
+func (s *Store) ListIndexedSimilarItems(ctx context.Context, src model.MediaSource, item model.MediaItem, limit int) ([]model.MediaItem, error) {
 	genres, err := json.Marshal(item.Genres)
 	if err != nil {
 		return nil, err

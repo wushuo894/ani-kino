@@ -86,8 +86,12 @@ func (a *SourceAdapter) Types() []string {
 // HasCapability 按 plugin.json 的 capabilities 声明校验能力；若 VM 已加载则进一步校验对应导出函数。
 func (a *SourceAdapter) HasCapability(cap string) bool {
 	k := strings.ToLower(strings.TrimSpace(cap))
-	if a.usesIPTVIndex() && (k == "shelfpaging" || k == "shelfkeyword" || k == "shelfrandom" || k == "worksummary") {
-		return true
+	if a.usesIPTVIndex() {
+		// 官方 IPTV 的目录、搜索和播放能力由宿主索引提供。
+		switch k {
+		case "shelf", "search", "count", "resolve", "shelfpaging", "shelfkeyword", "shelfrandom", "worksummary":
+			return true
+		}
 	}
 	if !a.caps[k] {
 		return false
@@ -102,6 +106,8 @@ func (a *SourceAdapter) HasCapability(cap string) bool {
 		return rt.HasFunction("listHomeShelves")
 	case "shelfpaging":
 		return rt.HasFunction("listShelfItemsPage")
+	case "shelfcollections":
+		return rt.HasFunction("listShelfCollections") && rt.HasFunction("listScopedCollectionPage")
 	case "shelffolders":
 		return rt.HasFunction("browseShelfFolder")
 	case "shelffilters", "shelfkeyword":
@@ -112,12 +118,16 @@ func (a *SourceAdapter) HasCapability(cap string) bool {
 		return rt.HasFunction("findWorksByID")
 	case "worksummary":
 		return rt.HasFunction("getWorkSummary")
+	case "workcollection":
+		return rt.HasFunction("listWorkCollection")
 	case "similaritems":
 		return rt.HasFunction("listSimilarItems")
-	case "search":
+	case "search", "boundedsearch":
 		return rt.HasFunction("searchItems")
 	case "favorite":
 		return rt.HasFunction("setFavorite")
+	case "shelfresume":
+		return rt.HasFunction("listShelfResumePage")
 	case "history":
 		return rt.HasFunction("listContinueWatching") || rt.HasFunction("listWatchHistory")
 	case "hidefromresume":
@@ -130,6 +140,8 @@ func (a *SourceAdapter) HasCapability(cap string) bool {
 		return rt.HasFunction("resolveStream")
 	case "imageheaders":
 		return rt.HasFunction("getImageHeaders")
+	case "episodepaging":
+		return rt.HasFunction("getEpisodePage") && rt.HasFunction("getEpisodeByID")
 	case "download":
 		return true
 	default:
@@ -203,23 +215,31 @@ func (a *SourceAdapter) TestConnection(ctx context.Context, src model.MediaSourc
 	return updated, nil
 }
 
-func (a *SourceAdapter) ListItems(ctx context.Context, src model.MediaSource) ([]model.MediaItem, error) {
-	if a.usesIPTVIndex() {
-		page, err := a.queryIPTVItems(ctx, src, "", "", 0, iptvPageSize, true, false)
-		return page.Items, err
-	}
+// GetEpisodePage 读取分页播放源的下一批分集。
+func (a *SourceAdapter) GetEpisodePage(ctx context.Context, src model.MediaSource, itemID string, start int) (model.EpisodePage, error) {
+	out := model.EpisodePage{Episodes: []model.EpisodeItem{}}
 	rt, err := a.ensureRuntime()
 	if err != nil {
-		return nil, err
+		return out, err
 	}
-	var items []model.MediaItem
-	if err := rt.Call(ctx, "listItems", &items, src); err != nil {
-		return nil, err
+	err = rt.Call(ctx, "getEpisodePage", &out, src, itemID, start)
+	for i := range out.Episodes {
+		if out.Episodes[i].Subtitles == nil {
+			out.Episodes[i].Subtitles = []model.SubtitleTrack{}
+		}
 	}
-	for i := range items {
-		a.normalizeItem(src, &items[i])
+	return out, err
+}
+
+// GetEpisodeByID 直接定位指定文件，无需遍历前面的分集页。
+func (a *SourceAdapter) GetEpisodeByID(ctx context.Context, src model.MediaSource, itemID, episodeID, title string) (model.EpisodeItem, error) {
+	out := model.EpisodeItem{Subtitles: []model.SubtitleTrack{}}
+	rt, err := a.ensureRuntime()
+	if err != nil {
+		return out, err
 	}
-	return items, nil
+	err = rt.Call(ctx, "getEpisodeByID", &out, src, itemID, episodeID, title)
+	return out, err
 }
 
 func (a *SourceAdapter) GetPlayDetail(ctx context.Context, src model.MediaSource, itemID string) (*model.PlayDetail, error) {
@@ -256,10 +276,16 @@ func (a *SourceAdapter) ListHomeShelves(ctx context.Context, src model.MediaSour
 		return nil, err
 	}
 	for i := range shelves {
+		shelves[i].SourceType = src.Type
+		if shelves[i].Items == nil {
+			shelves[i].Items = []model.MediaItem{}
+		}
 		shelves[i].NativePaging = a.HasCapability("shelfPaging")
 		shelves[i].NativeRandom = a.HasCapability("shelfRandom")
 		shelves[i].NativeFilters = a.HasCapability("shelfFilters")
 		shelves[i].NativeKeyword = a.HasCapability("shelfKeyword")
+		shelves[i].NativeCollections = a.HasCapability("shelfCollections")
+		shelves[i].NativeFolders = a.HasCapability("shelfFolders")
 		if shelves[i].SourceID == "" {
 			shelves[i].SourceID = src.ID
 		}
@@ -308,8 +334,41 @@ func (a *SourceAdapter) BrowseShelfFolder(ctx context.Context, src model.MediaSo
 	return out, nil
 }
 
+// ListShelfCollections loads only collections the plugin can verify against one media library.
+func (a *SourceAdapter) ListShelfCollections(ctx context.Context, src model.MediaSource, shelfID, keyword string, start int) (model.FolderBrowseResult, error) {
+	out := model.FolderBrowseResult{Entries: []model.FolderEntry{}}
+	rt, err := a.ensureRuntime()
+	if err != nil {
+		return out, err
+	}
+	err = rt.Call(ctx, "listShelfCollections", &out, src, shelfID, keyword, start)
+	return out, err
+}
+
+// ListScopedCollectionPage keeps the library scope explicit while browsing collection members.
+func (a *SourceAdapter) ListScopedCollectionPage(ctx context.Context, src model.MediaSource, shelfID, collectionID, keyword string, start int) (model.MediaShelfPage, error) {
+	out := model.MediaShelfPage{Start: start, Items: []model.MediaItem{}}
+	rt, err := a.ensureRuntime()
+	if err != nil {
+		return out, err
+	}
+	if err := rt.Call(ctx, "listScopedCollectionPage", &out, src, shelfID, collectionID, keyword, start); err != nil {
+		return out, err
+	}
+	for i := range out.Items {
+		a.normalizeItem(src, &out.Items[i])
+		out.Items[i].LibraryID = shelfID
+	}
+	return out, nil
+}
+
 // QueryShelfPage sends shelf filters to plugins that can apply them before pagination.
 func (a *SourceAdapter) QueryShelfPage(ctx context.Context, src model.MediaSource, shelfID string, ascending bool, start int, filter model.ShelfFilter) (model.MediaShelfPage, error) {
+	return a.QueryShelfBrowsePage(ctx, src, shelfID, ascending, start, filter, "")
+}
+
+// QueryShelfBrowsePage 向支持浏览会话的插件转发会话标识。
+func (a *SourceAdapter) QueryShelfBrowsePage(ctx context.Context, src model.MediaSource, shelfID string, ascending bool, start int, filter model.ShelfFilter, session string) (model.MediaShelfPage, error) {
 	if a.usesIPTVIndex() {
 		return a.queryIPTVItems(ctx, src, shelfID, filter.Keyword, start, iptvPageSize, ascending, false)
 	}
@@ -318,13 +377,29 @@ func (a *SourceAdapter) QueryShelfPage(ctx context.Context, src model.MediaSourc
 	if err != nil {
 		return page, err
 	}
-	if err := rt.Call(ctx, "queryShelfPage", &page, src, shelfID, ascending, start, filter); err != nil {
+	if err := rt.Call(ctx, "queryShelfPage", &page, src, shelfID, ascending, start, filter, session); err != nil {
 		return page, err
 	}
 	for i := range page.Items {
 		a.normalizeItem(src, &page.Items[i])
 	}
 	return page, nil
+}
+
+// ListShelfResumePage 读取插件的一页续播记录，偏移由插件维护。
+func (a *SourceAdapter) ListShelfResumePage(ctx context.Context, src model.MediaSource, shelfID, keyword string, start int) (model.MediaShelfPage, error) {
+	out := model.MediaShelfPage{Start: start, Items: []model.MediaItem{}}
+	rt, err := a.ensureRuntime()
+	if err != nil {
+		return out, err
+	}
+	if err := rt.Call(ctx, "listShelfResumePage", &out, src, shelfID, keyword, start); err != nil {
+		return out, err
+	}
+	for i := range out.Items {
+		a.normalizeItem(src, &out.Items[i])
+	}
+	return out, nil
 }
 
 // ListRandomShelfItems 调用插件的原生随机选片方法，并限制桥接返回条数。
@@ -342,25 +417,6 @@ func (a *SourceAdapter) ListRandomShelfItems(ctx context.Context, src model.Medi
 		return nil, err
 	}
 	items = items[:min(len(items), limit)]
-	for i := range items {
-		a.normalizeItem(src, &items[i])
-	}
-	return items, nil
-}
-
-func (a *SourceAdapter) ListShelfItems(ctx context.Context, src model.MediaSource, shelfID string) ([]model.MediaItem, error) {
-	if a.usesIPTVIndex() {
-		page, err := a.queryIPTVItems(ctx, src, shelfID, "", 0, iptvPageSize, true, false)
-		return page.Items, err
-	}
-	rt, err := a.ensureRuntime()
-	if err != nil {
-		return nil, err
-	}
-	var items []model.MediaItem
-	if err := rt.Call(ctx, "listShelfItems", &items, src, shelfID); err != nil {
-		return nil, err
-	}
 	for i := range items {
 		a.normalizeItem(src, &items[i])
 	}
@@ -386,6 +442,26 @@ func (a *SourceAdapter) ListSimilar(ctx context.Context, src model.MediaSource, 
 		a.normalizeItem(src, &items[i])
 	}
 	return items, nil
+}
+
+// ListWorkCollection loads confirmed collection members through an optional provider hook.
+func (a *SourceAdapter) ListWorkCollection(ctx context.Context, src model.MediaSource, item model.MediaItem, limit int) (string, []model.MediaItem, error) {
+	out := struct {
+		Name  string            `json:"name"`
+		Items []model.MediaItem `json:"items"`
+	}{}
+	rt, err := a.ensureRuntime()
+	if err != nil {
+		return "", nil, err
+	}
+	if err := rt.Call(ctx, "listWorkCollection", &out, src, item, limit); err != nil {
+		return "", nil, err
+	}
+	out.Items = out.Items[:min(len(out.Items), limit)]
+	for i := range out.Items {
+		a.normalizeItem(src, &out.Items[i])
+	}
+	return out.Name, out.Items, nil
 }
 
 // GetWorkSummary reads one metadata record without fetching playback lines or episodes.

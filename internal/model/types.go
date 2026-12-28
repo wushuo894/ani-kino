@@ -109,41 +109,41 @@ type SourceLineSwitchNotice struct {
 }
 
 type MediaSource struct {
-	ID            string   `json:"id"`
-	Name          string   `json:"name"`
-	Type          string   `json:"type"`
-	URL           string   `json:"url"`
-	Lines         []SourceLine `json:"lines,omitempty"`        // 多线路列表（空表示单线路）
-	ActiveLineID  string       `json:"activeLineId,omitempty"` // 当前激活线路 ID
-	AutoFailover  bool         `json:"autoFailover,omitempty"` // 开启后连接失败时自动测速切换至最快可用线路
-	Username      string   `json:"username"`
-	Password      string   `json:"password,omitempty"`
-	APIKey        string   `json:"apiKey,omitempty"`
-	Token         string   `json:"token,omitempty"`
-	UserID        string   `json:"userId,omitempty"`
-	AvatarTag     string   `json:"avatarTag,omitempty"`
-	AvatarURL     string   `json:"avatarUrl,omitempty"`
-	SkipTLSVerify bool     `json:"skipTlsVerify"`
-	ProxyURL      string   `json:"proxyUrl"`
+	ID                   string            `json:"id"`
+	Name                 string            `json:"name"`
+	Type                 string            `json:"type"`
+	URL                  string            `json:"url"`
+	Lines                []SourceLine      `json:"lines,omitempty"`        // 多线路列表（空表示单线路）
+	ActiveLineID         string            `json:"activeLineId,omitempty"` // 当前激活线路 ID
+	AutoFailover         bool              `json:"autoFailover,omitempty"` // 开启后连接失败时自动测速切换至最快可用线路
+	Username             string            `json:"username"`
+	Password             string            `json:"password,omitempty"`
+	APIKey               string            `json:"apiKey,omitempty"`
+	Token                string            `json:"token,omitempty"`
+	UserID               string            `json:"userId,omitempty"`
+	AvatarTag            string            `json:"avatarTag,omitempty"`
+	AvatarURL            string            `json:"avatarUrl,omitempty"`
+	SkipTLSVerify        bool              `json:"skipTlsVerify"`
+	ProxyURL             string            `json:"proxyUrl"`
 	LocalPaths           []string          `json:"localPaths"`
-	LocalPathTypes       map[string]string `json:"localPathTypes,omitempty"` // 按目录指定媒体类型（空=自动，movie=电影，series=剧集）
-	ScrapeEnabled        bool     `json:"scrapeEnabled"`                  // 是否对此播放源启用在线自动刮削（默认开启）
-	ScrapeProviders      []string `json:"scrapeProviders,omitempty"`      // 播放源独立刮削源与优先级（空=跟随全局；非空则仅按此顺序匹配与回退）
-	ScrapeLanguage       string   `json:"scrapeLanguage,omitempty"`       // 播放源独立刮削语言（空=跟随全局设置）
-	ScrapeThreads        int      `json:"scrapeThreads,omitempty"`        // 播放源独立刮削并发线程数（1~16，0=默认 4）
-	ScrapeDelayMs        int      `json:"scrapeDelayMs,omitempty"`        // 播放源独立请求间隔流控毫秒数（0=不限速，0~30000）
-	ScrapeSkipExisting   bool     `json:"scrapeSkipExisting"`             // 跳过已有元数据（增量扫描，默认开启）
-	ScrapeWriteNFO       bool     `json:"scrapeWriteNfo,omitempty"`       // 刮削后写入本地 .nfo（仅本地目录有效）
-	ScrapeDownloadImages bool     `json:"scrapeDownloadImages,omitempty"` // 预先下载海报、剧照与分集封面到本地目录（仅本地目录有效）
-	ScrapeMaxBackdrops   int      `json:"scrapeMaxBackdrops,omitempty"`   // 最多刮削背景图数量（1~10，0=默认 3）
-	Hidden        bool              `json:"hidden,omitempty"` // 是否隐藏该播放源（未解锁隐私锁时全局不可见）
-	Extra         map[string]string `json:"extra,omitempty"`  // 插件播放源扩展配置键值
-	SortOrder     int               `json:"sortOrder"`
-	Online        bool     `json:"online"`
-	Scanning      bool     `json:"scanning"`
-	ItemCount     int      `json:"itemCount"`
-	CreatedAt     int64    `json:"createdAt"`
-	UpdatedAt     int64    `json:"updatedAt"`
+	LocalPathTypes       map[string]string `json:"localPathTypes,omitempty"`       // 按目录指定媒体类型（空=自动，movie=电影，series=剧集）
+	ScrapeEnabled        bool              `json:"scrapeEnabled"`                  // 是否对此播放源启用在线自动刮削（默认开启）
+	ScrapeProviders      []string          `json:"scrapeProviders,omitempty"`      // 播放源独立刮削源与优先级（空=跟随全局；非空则仅按此顺序匹配与回退）
+	ScrapeLanguage       string            `json:"scrapeLanguage,omitempty"`       // 播放源独立刮削语言（空=跟随全局设置）
+	ScrapeThreads        int               `json:"scrapeThreads,omitempty"`        // 播放源独立刮削并发线程数（1~16，0=默认 4）
+	ScrapeDelayMs        int               `json:"scrapeDelayMs,omitempty"`        // 播放源独立请求间隔流控毫秒数（0=不限速，0~30000）
+	ScrapeSkipExisting   bool              `json:"scrapeSkipExisting"`             // 跳过已有元数据（增量扫描，默认开启）
+	ScrapeWriteNFO       bool              `json:"scrapeWriteNfo,omitempty"`       // 刮削后写入本地 .nfo（仅本地目录有效）
+	ScrapeDownloadImages bool              `json:"scrapeDownloadImages,omitempty"` // 预先下载海报、剧照与分集封面到本地目录（仅本地目录有效）
+	ScrapeMaxBackdrops   int               `json:"scrapeMaxBackdrops,omitempty"`   // 最多刮削背景图数量（1~10，0=默认 3）
+	Hidden               bool              `json:"hidden,omitempty"`               // 是否隐藏该播放源（未解锁隐私锁时全局不可见）
+	Extra                map[string]string `json:"extra,omitempty"`                // 插件播放源扩展配置键值
+	SortOrder            int               `json:"sortOrder"`
+	Online               bool              `json:"online"`
+	Scanning             bool              `json:"scanning"`
+	ItemCount            int               `json:"itemCount"`
+	CreatedAt            int64             `json:"createdAt"`
+	UpdatedAt            int64             `json:"updatedAt"`
 }
 
 // PrivacyStatus 描述当前隐藏播放源与隐私锁的运行时状态。
@@ -207,35 +207,35 @@ type MediaShelfPage struct {
 
 // MediaItem 媒体库主条目（番剧或电影）。
 type MediaItem struct {
-	ID            string   `json:"id"`
-	SourceID      string   `json:"sourceId"`
-	SourceType    string   `json:"sourceType"`
-	LibraryID     string   `json:"libraryId,omitempty"`
-	MediaType     string   `json:"mediaType"`
-	Title         string   `json:"title"`
+	ID                 string   `json:"id"`
+	SourceID           string   `json:"sourceId"`
+	SourceType         string   `json:"sourceType"`
+	LibraryID          string   `json:"libraryId,omitempty"`
+	MediaType          string   `json:"mediaType"`
+	Title              string   `json:"title"`
 	SortName           string   `json:"sortName,omitempty"`
-	OriginalTitle string   `json:"originalTitle"`
-	Plot          string   `json:"plot"`
-	Rating        float64  `json:"rating"`
-	Year          int      `json:"year"`
-	Premiered     string   `json:"premiered"`
-	Runtime       int      `json:"runtime"`
-	Genres        []string `json:"genres"`
-	Collection    string   `json:"collection"`
-	Actors        []Actor  `json:"actors"`
-	DirPath       string   `json:"dirPath"`
-	PosterPath    string   `json:"posterPath"`
-	BackdropPath  string   `json:"backdropPath"`
-	BackdropPaths []string `json:"backdropPaths,omitempty"` // 本地刮削得到的多张背景图路径（供详情页轮播）
-	LogoPath      string   `json:"logoPath"`
-	PosterURL     string   `json:"posterUrl"`
-	BackdropURL   string   `json:"backdropUrl"`
-	BackdropURLs  []string `json:"backdropUrls,omitempty"`
-	LogoURL       string   `json:"logoUrl"`
+	OriginalTitle      string   `json:"originalTitle"`
+	Plot               string   `json:"plot"`
+	Rating             float64  `json:"rating"`
+	Year               int      `json:"year"`
+	Premiered          string   `json:"premiered"`
+	Runtime            int      `json:"runtime"`
+	Genres             []string `json:"genres"`
+	Collection         string   `json:"collection"`
+	Actors             []Actor  `json:"actors"`
+	DirPath            string   `json:"dirPath"`
+	PosterPath         string   `json:"posterPath"`
+	BackdropPath       string   `json:"backdropPath"`
+	BackdropPaths      []string `json:"backdropPaths,omitempty"` // 本地刮削得到的多张背景图路径（供详情页轮播）
+	LogoPath           string   `json:"logoPath"`
+	PosterURL          string   `json:"posterUrl"`
+	BackdropURL        string   `json:"backdropUrl"`
+	BackdropURLs       []string `json:"backdropUrls,omitempty"`
+	LogoURL            string   `json:"logoUrl"`
 	ThumbURL           string   `json:"thumbUrl,omitempty"`
 	BannerURL          string   `json:"bannerUrl,omitempty"`
-	TotalEpisodes int      `json:"totalEpisodes"`
-	EpisodeCount  int      `json:"episodeCount"`
+	TotalEpisodes      int      `json:"totalEpisodes"`
+	EpisodeCount       int      `json:"episodeCount"`
 	Favorite           bool     `json:"favorite"`
 	Played             bool     `json:"played"`
 	UpdatedAt          int64    `json:"updatedAt"`
@@ -360,26 +360,33 @@ type DanmakuSearchEpisode struct {
 
 // ContinueWatchingItem 首页继续观看与观看历史列表项。
 type ContinueWatchingItem struct {
-	HistoryID     string    `json:"historyId"`
-	Item          MediaItem `json:"item"`
-	EpisodeID     string    `json:"episodeId"`
-	Season        int       `json:"season"`
-	Episode       float64   `json:"episode"`
-	EpisodeTitle  string    `json:"episodeTitle"`
-	PositionSec   float64   `json:"positionSec"`
-	DurationSec   float64   `json:"durationSec"`
-	ProgressPct   int       `json:"progressPct"`
-	Completed     bool      `json:"completed"`
-	UpdatedAt     int64     `json:"updatedAt"`
+	HistoryID    string    `json:"historyId"`
+	Item         MediaItem `json:"item"`
+	EpisodeID    string    `json:"episodeId"`
+	Season       int       `json:"season"`
+	Episode      float64   `json:"episode"`
+	EpisodeTitle string    `json:"episodeTitle"`
+	PositionSec  float64   `json:"positionSec"`
+	DurationSec  float64   `json:"durationSec"`
+	ProgressPct  int       `json:"progressPct"`
+	Completed    bool      `json:"completed"`
+	UpdatedAt    int64     `json:"updatedAt"`
 }
 
 // PlayDetail 剧场详情页完整聚合数据结构（与 ani-rss 详情页布局对齐）。
 type PlayDetail struct {
-	Item          MediaItem     `json:"item"`
-	Episodes      []EpisodeItem `json:"episodes"`
-	LastEpisodeID string        `json:"lastEpisodeId"`
-	LastPosition  float64       `json:"lastPosition"`
-	IsAdmin       bool          `json:"isAdmin"` // 当前播放源账号是否具备服务端管理员权限（本地源默认为 true）
+	Item             MediaItem     `json:"item"`
+	Episodes         []EpisodeItem `json:"episodes"`
+	EpisodeNextStart int           `json:"episodeNextStart,omitempty"`
+	LastEpisodeID    string        `json:"lastEpisodeId"`
+	LastPosition     float64       `json:"lastPosition"`
+	IsAdmin          bool          `json:"isAdmin"` // 当前播放源账号是否具备服务端管理员权限（本地源默认为 true）
+}
+
+// EpisodePage 是分页播放源返回的一批分集与后续目录偏移。
+type EpisodePage struct {
+	Episodes  []EpisodeItem `json:"episodes"`
+	NextStart int           `json:"nextStart"`
 }
 
 // EmbyEpisodeGroupInfo 描述 Emby 剧集的神医助手（StrmAssistant）剧集组检测结果与可选列表。
@@ -403,9 +410,9 @@ type FolderEntry struct {
 
 // FolderBrowseResult 表示二级媒体库「文件夹」视图单层目录的浏览结果。
 type FolderBrowseResult struct {
-	FolderID string        `json:"folderId"`
-	Title    string        `json:"title"`
-	Entries  []FolderEntry `json:"entries"`
+	FolderID  string        `json:"folderId"`
+	Title     string        `json:"title"`
+	Entries   []FolderEntry `json:"entries"`
 	NextStart int           `json:"nextStart,omitempty"`
 }
 
@@ -457,234 +464,234 @@ type DanmakuAPISource struct {
 
 // AppSettings 全局应用与播放器设置。
 type AppSettings struct {
-	Theme                string  `json:"theme"`                // system | dark | light
-	AccentColor          string  `json:"accentColor"`          // indigo | sakura | sky | amber | teal | violet
-	EnableMonetBg        bool    `json:"enableMonetBg"`        // 动态莫奈氛围高斯模糊底图
-	DefaultHomeSourceID  string  `json:"defaultHomeSourceId"`  // 默认首页播放源 ID（空字符串表示全部播放源聚合首页）
-	DefaultStartTab      string  `json:"defaultStartTab"`      // home | library | history | favorites
-	HomeShowHero         bool    `json:"homeShowHero"`         // 首页显示 Hero 大图轮播
-	HomeShowContinue     bool    `json:"homeShowContinue"`     // 首页显示「继续观看」
-	HomeShowSchedule     bool    `json:"homeShowSchedule"`     // 首页显示「追番时间表」
-	HomeShowMyMedia      bool     `json:"homeShowMyMedia"`      // 首页显示「我的媒体」
-	MyMediaCoverStyle    string   `json:"myMediaCoverStyle"`    // 我的媒体卡片封面样式（wall | slant | fan | strips | coverflow | filmstrip | bento | polaroid | vinyl | mosaic | spotlight | ticket | minimal）
-	HomeSectionOrder     []string `json:"homeSectionOrder"`     // 首页模块排序（continue | schedule | mymedia | shelves）
-	HomeShelfOrder       []string `json:"homeShelfOrder"`       // 首页媒体库自定义排序（key 为 sourceId:shelfId）
-	HomeHiddenShelves    []string `json:"homeHiddenShelves"`    // 首页隐藏的媒体库 key 列表（sourceId:shelfId）
-	HeroAutoPlay         bool    `json:"heroAutoPlay"`         // Hero 自动轮播
-	HeroAutoPlaySec      int     `json:"heroAutoPlaySec"`      // Hero 轮播间隔秒数
-	PosterDensity        string  `json:"posterDensity"`        // compact | normal | large
-	DefaultSortBy        string  `json:"defaultSortBy"`        // updated | rating | year | title
-	ShowPosterBadges     bool    `json:"showPosterBadges"`     // 封面显示未看集数圆点 / 已看对勾
-	ShowRatingBadge      bool    `json:"showRatingBadge"`      // 封面显示社区评分角标
-	ShowOriginalTitle    bool    `json:"showOriginalTitle"`    // 卡片与详情页显示日语原名 / 副标题
-	RememberWindowBounds bool    `json:"rememberWindowBounds"` // 记住上次窗口大小与位置
-	EnableTray           bool    `json:"enableTray"`           // 启用系统托盘图标
-	CloseToTray          bool    `json:"closeToTray"`          // 关闭主窗口时最小化到系统托盘
-	EnableSystemNotify   bool    `json:"enableSystemNotify"`   // 后台任务完成或异常时发送桌面系统通知
-	WindowWidth          int     `json:"windowWidth"`          // 上次窗口宽度
-	WindowHeight         int     `json:"windowHeight"`         // 上次窗口高度
-	WindowX              int     `json:"windowX"`              // 上次窗口 X 坐标（-1 表示默认居中）
-	WindowY              int     `json:"windowY"`              // 上次窗口 Y 坐标（-1 表示默认居中）
-	Anime4KMode          string  `json:"anime4kMode"`          // off | fast | hq
-	Deband               bool    `json:"deband"`               // 去色带（修复暗部断层）
-	HDRToneMapping       bool    `json:"hdrToneMapping"`       // HDR 动态色调映射优化
-	HighQualityScale     bool    `json:"highQualityScale"`     // 高质量缩放（ewa_lanczossharp）
-	HwdecMode            string  `json:"hwdecMode"`            // auto-safe | auto-copy | no
-	Interpolation        bool    `json:"interpolation"`        // 补帧平滑 / 防抖动（display-resample + oversample）
-	ICCProfileAuto       bool    `json:"iccProfileAuto"`       // ICC 广色域自动色彩管理
-	AspectMode           string  `json:"aspectMode"`           // auto | fill | stretch
-	VideoBrightness      int     `json:"videoBrightness"`      // 画面亮度微调（-50..50）
-	VideoContrast        int     `json:"videoContrast"`        // 画面对比度微调（-50..50）
-	VideoSaturation      int     `json:"videoSaturation"`      // 画面饱和度微调（-50..50）
-	VideoGamma           int     `json:"videoGamma"`           // 画面伽马微调（-50..50）
-	LibmpvPath           string  `json:"libmpvPath"`           // 自定义或自动下载的 libmpv 路径
-	AudioNormalize       bool    `json:"audioNormalize"`       // 多声道混音标准化
-	AudioPassthrough     bool    `json:"audioPassthrough"`     // 源码直通（TrueHD/DTS/AC3）
-	AudioPitchCorrection bool    `json:"audioPitchCorrection"` // 倍速播放保持原声调不变声
-	MaxVolume            int     `json:"maxVolume"`            // 最大音量上限（默认 150）
-	RememberVolume       bool    `json:"rememberVolume"`       // 记忆上次退出时的音量与静音状态
-	LastVolume           int     `json:"lastVolume"`           // 上次记忆音量（0..MaxVolume）
-	LastMuted            bool    `json:"lastMuted"`            // 上次记忆静音状态
-	DefaultSpeed         float64 `json:"defaultSpeed"`         // 默认播放倍速（0.5..2.0）
-	SeekStepSec          int     `json:"seekStepSec"`          // 方向键快进/快退步长（秒）
-	HoldSpeed            float64 `json:"holdSpeed"`            // 长按右方向键临时倍速（2.0 / 2.5 / 3.0）
-	ShowPlaybackSpeed    bool    `json:"showPlaybackSpeed"`    // 播放中常驻显示视频流实时加载速度（默认关闭；载入与缓冲阶段始终显示）
-	DemuxerCacheMB       int                `json:"demuxerCacheMb"`       // 高码率缓冲（MB）
-	CacheMode            string             `json:"cacheMode"`            // memory | disk（磁盘缓存适合 4K Remux）
-	CacheReadAheadSec    int                `json:"cacheReadAheadSec"`    // 前向预读秒数（60/120/300/600）
-	PrefetchNextEpisode  bool               `json:"prefetchNextEpisode"`  // 播放中后台静默预热下一集
-	MultiThreadStream    bool               `json:"multiThreadStream"`    // 本地 HTTP Range 多线程分片预读代理
-	MultiThreadConns     int                `json:"multiThreadConns"`     // 多线程分片预读并发数（2..8）
-	PreferAudioLang      string  `json:"preferAudioLang"`      // 首选音轨语言（默认 jpn,ja）
-	PreferSubtitleLang   string  `json:"preferSubtitleLang"`   // 首选字幕语言（默认 chs,sc...）
-	SubScale             float64 `json:"subScale"`             // 字幕缩放倍率（0.5..2.0）
-	SubPos               int     `json:"subPos"`               // 字幕垂直位置（0..100，默认 100 底部）
-	SubASSOverride       string  `json:"subAssOverride"`       // no | yes | force
-	SubUseMargins        bool    `json:"subUseMargins"`        // 字幕优先显示在黑边区域
-	AISubProvider        string  `json:"aiSubProvider"`        // AI 字幕引擎：openai | apple_translate（macOS 离线翻译）| apple（macOS 端侧 FoundationModels）
-	AISubBaseURL         string  `json:"aiSubBaseUrl"`         // OpenAI 兼容 API 地址（支持 DeepSeek / 通义千问 / 本机 Ollama / MLX）
-	AISubAPIKey          string  `json:"aiSubApiKey"`          // OpenAI 兼容 API Key（本机 Ollama 可留空）
-	AISubModel           string  `json:"aiSubModel"`           // 翻译模型名称（如 deepseek-chat / qwen2.5:7b）
-	AISubTargetLang      string  `json:"aiSubTargetLang"`      // AI 翻译目标语言（默认 简体中文）
-	AISubBilingual       bool    `json:"aiSubBilingual"`       // AI 翻译输出双语对照（译文在上、原文在下，默认开启）
-	AutoPlayNext         bool               `json:"autoPlayNext"`         // 播完自动连播下一集
-	SkipIntroEnabled     bool               `json:"skipIntroEnabled"`     // 自动/提示跳过 OP/ED
-	AutoSkipIntro        bool               `json:"autoSkipIntro"`        // 检测到片头时自动跳过
-	AutoSkipCredits      bool               `json:"autoSkipCredits"`      // 检测到片尾时自动跳过
+	Theme                  string             `json:"theme"`                  // system | dark | light
+	AccentColor            string             `json:"accentColor"`            // indigo | sakura | sky | amber | teal | violet
+	EnableMonetBg          bool               `json:"enableMonetBg"`          // 动态莫奈氛围高斯模糊底图
+	DefaultHomeSourceID    string             `json:"defaultHomeSourceId"`    // 默认首页播放源 ID（空字符串表示全部播放源聚合首页）
+	DefaultStartTab        string             `json:"defaultStartTab"`        // home | library | history | favorites
+	HomeShowHero           bool               `json:"homeShowHero"`           // 首页显示 Hero 大图轮播
+	HomeShowContinue       bool               `json:"homeShowContinue"`       // 首页显示「继续观看」
+	HomeShowSchedule       bool               `json:"homeShowSchedule"`       // 首页显示「追番时间表」
+	HomeShowMyMedia        bool               `json:"homeShowMyMedia"`        // 首页显示「我的媒体」
+	MyMediaCoverStyle      string             `json:"myMediaCoverStyle"`      // 我的媒体卡片封面样式（wall | slant | fan | strips | coverflow | filmstrip | bento | polaroid | vinyl | mosaic | spotlight | ticket | minimal）
+	HomeSectionOrder       []string           `json:"homeSectionOrder"`       // 首页模块排序（continue | schedule | mymedia | shelves）
+	HomeShelfOrder         []string           `json:"homeShelfOrder"`         // 首页媒体库自定义排序（key 为 sourceId:shelfId）
+	HomeHiddenShelves      []string           `json:"homeHiddenShelves"`      // 首页隐藏的媒体库 key 列表（sourceId:shelfId）
+	HeroAutoPlay           bool               `json:"heroAutoPlay"`           // Hero 自动轮播
+	HeroAutoPlaySec        int                `json:"heroAutoPlaySec"`        // Hero 轮播间隔秒数
+	PosterDensity          string             `json:"posterDensity"`          // compact | normal | large
+	DefaultSortBy          string             `json:"defaultSortBy"`          // updated | rating | year | title
+	ShowPosterBadges       bool               `json:"showPosterBadges"`       // 封面显示未看集数圆点 / 已看对勾
+	ShowRatingBadge        bool               `json:"showRatingBadge"`        // 封面显示社区评分角标
+	ShowOriginalTitle      bool               `json:"showOriginalTitle"`      // 卡片与详情页显示日语原名 / 副标题
+	RememberWindowBounds   bool               `json:"rememberWindowBounds"`   // 记住上次窗口大小与位置
+	EnableTray             bool               `json:"enableTray"`             // 启用系统托盘图标
+	CloseToTray            bool               `json:"closeToTray"`            // 关闭主窗口时最小化到系统托盘
+	EnableSystemNotify     bool               `json:"enableSystemNotify"`     // 后台任务完成或异常时发送桌面系统通知
+	WindowWidth            int                `json:"windowWidth"`            // 上次窗口宽度
+	WindowHeight           int                `json:"windowHeight"`           // 上次窗口高度
+	WindowX                int                `json:"windowX"`                // 上次窗口 X 坐标（-1 表示默认居中）
+	WindowY                int                `json:"windowY"`                // 上次窗口 Y 坐标（-1 表示默认居中）
+	Anime4KMode            string             `json:"anime4kMode"`            // off | fast | hq
+	Deband                 bool               `json:"deband"`                 // 去色带（修复暗部断层）
+	HDRToneMapping         bool               `json:"hdrToneMapping"`         // HDR 动态色调映射优化
+	HighQualityScale       bool               `json:"highQualityScale"`       // 高质量缩放（ewa_lanczossharp）
+	HwdecMode              string             `json:"hwdecMode"`              // auto-safe | auto-copy | no
+	Interpolation          bool               `json:"interpolation"`          // 补帧平滑 / 防抖动（display-resample + oversample）
+	ICCProfileAuto         bool               `json:"iccProfileAuto"`         // ICC 广色域自动色彩管理
+	AspectMode             string             `json:"aspectMode"`             // auto | fill | stretch
+	VideoBrightness        int                `json:"videoBrightness"`        // 画面亮度微调（-50..50）
+	VideoContrast          int                `json:"videoContrast"`          // 画面对比度微调（-50..50）
+	VideoSaturation        int                `json:"videoSaturation"`        // 画面饱和度微调（-50..50）
+	VideoGamma             int                `json:"videoGamma"`             // 画面伽马微调（-50..50）
+	LibmpvPath             string             `json:"libmpvPath"`             // 自定义或自动下载的 libmpv 路径
+	AudioNormalize         bool               `json:"audioNormalize"`         // 多声道混音标准化
+	AudioPassthrough       bool               `json:"audioPassthrough"`       // 源码直通（TrueHD/DTS/AC3）
+	AudioPitchCorrection   bool               `json:"audioPitchCorrection"`   // 倍速播放保持原声调不变声
+	MaxVolume              int                `json:"maxVolume"`              // 最大音量上限（默认 150）
+	RememberVolume         bool               `json:"rememberVolume"`         // 记忆上次退出时的音量与静音状态
+	LastVolume             int                `json:"lastVolume"`             // 上次记忆音量（0..MaxVolume）
+	LastMuted              bool               `json:"lastMuted"`              // 上次记忆静音状态
+	DefaultSpeed           float64            `json:"defaultSpeed"`           // 默认播放倍速（0.5..2.0）
+	SeekStepSec            int                `json:"seekStepSec"`            // 方向键快进/快退步长（秒）
+	HoldSpeed              float64            `json:"holdSpeed"`              // 长按右方向键临时倍速（2.0 / 2.5 / 3.0）
+	ShowPlaybackSpeed      bool               `json:"showPlaybackSpeed"`      // 播放中常驻显示视频流实时加载速度（默认关闭；载入与缓冲阶段始终显示）
+	DemuxerCacheMB         int                `json:"demuxerCacheMb"`         // 高码率缓冲（MB）
+	CacheMode              string             `json:"cacheMode"`              // memory | disk（磁盘缓存适合 4K Remux）
+	CacheReadAheadSec      int                `json:"cacheReadAheadSec"`      // 前向预读秒数（60/120/300/600）
+	PrefetchNextEpisode    bool               `json:"prefetchNextEpisode"`    // 播放中后台静默预热下一集
+	MultiThreadStream      bool               `json:"multiThreadStream"`      // 本地 HTTP Range 多线程分片预读代理
+	MultiThreadConns       int                `json:"multiThreadConns"`       // 多线程分片预读并发数（2..8）
+	PreferAudioLang        string             `json:"preferAudioLang"`        // 首选音轨语言（默认 jpn,ja）
+	PreferSubtitleLang     string             `json:"preferSubtitleLang"`     // 首选字幕语言（默认 chs,sc...）
+	SubScale               float64            `json:"subScale"`               // 字幕缩放倍率（0.5..2.0）
+	SubPos                 int                `json:"subPos"`                 // 字幕垂直位置（0..100，默认 100 底部）
+	SubASSOverride         string             `json:"subAssOverride"`         // no | yes | force
+	SubUseMargins          bool               `json:"subUseMargins"`          // 字幕优先显示在黑边区域
+	AISubProvider          string             `json:"aiSubProvider"`          // AI 字幕引擎：openai | apple_translate（macOS 离线翻译）| apple（macOS 端侧 FoundationModels）
+	AISubBaseURL           string             `json:"aiSubBaseUrl"`           // OpenAI 兼容 API 地址（支持 DeepSeek / 通义千问 / 本机 Ollama / MLX）
+	AISubAPIKey            string             `json:"aiSubApiKey"`            // OpenAI 兼容 API Key（本机 Ollama 可留空）
+	AISubModel             string             `json:"aiSubModel"`             // 翻译模型名称（如 deepseek-chat / qwen2.5:7b）
+	AISubTargetLang        string             `json:"aiSubTargetLang"`        // AI 翻译目标语言（默认 简体中文）
+	AISubBilingual         bool               `json:"aiSubBilingual"`         // AI 翻译输出双语对照（译文在上、原文在下，默认开启）
+	AutoPlayNext           bool               `json:"autoPlayNext"`           // 播完自动连播下一集
+	SkipIntroEnabled       bool               `json:"skipIntroEnabled"`       // 自动/提示跳过 OP/ED
+	AutoSkipIntro          bool               `json:"autoSkipIntro"`          // 检测到片头时自动跳过
+	AutoSkipCredits        bool               `json:"autoSkipCredits"`        // 检测到片尾时自动跳过
 	DanmakuEnabled         bool               `json:"danmakuEnabled"`         // 是否启用弹幕叠加
 	DanmakuHeatmap         bool               `json:"danmakuHeatmap"`         // 是否在播放器进度条上方显示弹幕热力图（默认关闭）
 	DanmakuDisabledShelves []string           `json:"danmakuDisabledShelves"` // 禁用自动弹幕的媒体库列表（格式：sourceId:shelfId）
 	DanmakuAPIEnabled      bool               `json:"danmakuApiEnabled"`      // 是否启用在线弹幕 API
-	DanmakuAPITimeoutSec int                `json:"danmakuApiTimeoutSec"` // 在线弹幕 API 请求超时秒数（3..60，默认 15）
-	DanmakuAPISources    []DanmakuAPISource `json:"danmakuApiSources"`    // 多个在线弹幕 API 源（按顺序优先匹配）
-	DanmakuOpacity       int                `json:"danmakuOpacity"`       // 弹幕不透明度（20-100）
-	DanmakuFontSize      int                `json:"danmakuFontSize"`      // 弹幕字号（24-60）
-	DanmakuAreaPct       int                `json:"danmakuAreaPct"`       // 弹幕显示区域百分比（25/50/75/100）
-	DanmakuSpeed         float64            `json:"danmakuSpeed"`         // 弹幕滚动速度倍率（0.5..2.0）
-	DanmakuBlockTop      bool               `json:"danmakuBlockTop"`      // 屏蔽顶部弹幕
-	DanmakuBlockBottom   bool               `json:"danmakuBlockBottom"`   // 屏蔽底部弹幕
-	DanmakuBlockScroll   bool               `json:"danmakuBlockScroll"`   // 屏蔽滚动弹幕
-	DanmakuBlockKeywords string             `json:"danmakuBlockKeywords"` // 弹幕屏蔽词（每行一个，支持 /regex/）
-	BangumiToken         string             `json:"bangumiToken"`         // Bangumi 个人 Access Token
-	BangumiAutoSync      bool               `json:"bangumiAutoSync"`      // 播完自动同步 Bangumi 进度点格子
-	Keybindings          map[string]string  `json:"keybindings"`          // 播放器自定义快捷键映射
-	ScreenshotDir        string             `json:"screenshotDir"`        // 截图保存目录（留空默认桌面）
-	ScreenshotFormat     string  `json:"screenshotFormat"`     // png | webp | jpg
-	ScreenshotIncludeSub bool    `json:"screenshotIncludeSub"` // 截图是否包含字幕与弹幕
-	ProxyEnabled         bool    `json:"proxyEnabled"`         // 启用程序全局代理
-	ProxyURL             string  `json:"proxyUrl"`             // 全局代理地址（支持 http:// / https:// / socks5://）
-	ProxyNoProxy         string  `json:"proxyNoProxy"`         // 不走代理的域名或网段列表（逗号/换行分隔，内置局域网直连）
-	ProxyForMPV          bool    `json:"proxyForMpv"`          // 视频播放（libmpv）也使用代理
-	EnableLocalScrape    bool     `json:"enableLocalScrape"`    // 本地目录扫描时自动在线刮削无 NFO 的影片
-	ScraperPriority      []string `json:"scraperPriority"`      // 刮削源优先级列表（"tmdb" 或刮削插件 ID，按顺序优先匹配与回退）
-	TMDBAPIKey           string   `json:"tmdbApiKey"`           // TMDB API Key（支持 v3 Key 或 v4 Read Access Token）
-	TMDBLanguage         string  `json:"tmdbLanguage"`         // TMDB 刮削首选语言（默认 zh-CN）
-	ScrapeThreads        int     `json:"scrapeThreads"`        // 本地刮削并发线程数（1..16，默认 4）
-	ScrapeSkipExisting   bool    `json:"scrapeSkipExisting"`   // 跳过已有 NFO 或已刮削的条目（增量扫描）
-	ScrapeWriteNFO       bool    `json:"scrapeWriteNfo"`       // 刮削成功后同时写入本地 .nfo 元数据
-	ScrapeDownloadImages bool    `json:"scrapeDownloadImages"` // 写入本地元数据时预先下载海报、剧照与分集封面到作品目录
-	ScrapeMaxBackdrops   int     `json:"scrapeMaxBackdrops"`   // 每部作品最多刮削的背景图数量（1..10，默认 3）
-	ImageCacheMaxMB      int     `json:"imageCacheMaxMb"`      // 图片与缩略图缓存上限（MB，0 表示不限制，默认 2048）
-	DownloadDir            string `json:"downloadDir"`            // 媒体下载根目录（留空默认 ~/Downloads/AniKino）
-	DownloadMovieTemplate  string `json:"downloadMovieTemplate"`  // 电影保存相对路径模板（支持 ${title} / ${year} / ${filename} 等占位符）
-	DownloadSeriesTemplate string `json:"downloadSeriesTemplate"` // 剧集保存相对路径模板（支持 ${title} / ${season00} / ${episode00} 等占位符）
-	DownloadMaxConcurrent  int    `json:"downloadMaxConcurrent"`  // 最大同时下载任务数（1..5，默认 2）
-	DownloadSpeedLimitMB   int    `json:"downloadSpeedLimitMb"`   // 下载限速上限（MB/s，0 表示不限速）
-	DownloadWithSubtitles  bool   `json:"downloadWithSubtitles"`  // 下载视频时同步下载匹配的外挂字幕（默认开启）
-	DownloadPauseOnPlay    bool   `json:"downloadPauseOnPlay"`    // 播放视频时自动暂停下载，退出播放后恢复（默认开启）
-	DownloadNotifyMode     string `json:"downloadNotifyMode"`     // 下载完成通知模式：batch（整部作品完成）| each（每项通知）| off（关闭）
-	DownloadAutoResume     bool   `json:"downloadAutoResume"`     // 启动应用时自动继续上次未完成任务（默认开启）
-	DownloadPreventSleep   bool   `json:"downloadPreventSleep"`   // 下载进行中阻止系统自动休眠（默认开启）
-	DownloadConflictPolicy string `json:"downloadConflictPolicy"` // 同名文件冲突策略：auto（大小一致跳过否则覆盖）| skip（跳过）| overwrite（覆盖）
-	DownloadMaxRetries     int    `json:"downloadMaxRetries"`     // 网络波动自动重试次数（0..5，默认 3）
-	DownloadCleanEmptyDirs bool   `json:"downloadCleanEmptyDirs"` // 删除本地文件时自动向上清理空文件夹（默认开启）
+	DanmakuAPITimeoutSec   int                `json:"danmakuApiTimeoutSec"`   // 在线弹幕 API 请求超时秒数（3..60，默认 15）
+	DanmakuAPISources      []DanmakuAPISource `json:"danmakuApiSources"`      // 多个在线弹幕 API 源（按顺序优先匹配）
+	DanmakuOpacity         int                `json:"danmakuOpacity"`         // 弹幕不透明度（20-100）
+	DanmakuFontSize        int                `json:"danmakuFontSize"`        // 弹幕字号（24-60）
+	DanmakuAreaPct         int                `json:"danmakuAreaPct"`         // 弹幕显示区域百分比（25/50/75/100）
+	DanmakuSpeed           float64            `json:"danmakuSpeed"`           // 弹幕滚动速度倍率（0.5..2.0）
+	DanmakuBlockTop        bool               `json:"danmakuBlockTop"`        // 屏蔽顶部弹幕
+	DanmakuBlockBottom     bool               `json:"danmakuBlockBottom"`     // 屏蔽底部弹幕
+	DanmakuBlockScroll     bool               `json:"danmakuBlockScroll"`     // 屏蔽滚动弹幕
+	DanmakuBlockKeywords   string             `json:"danmakuBlockKeywords"`   // 弹幕屏蔽词（每行一个，支持 /regex/）
+	BangumiToken           string             `json:"bangumiToken"`           // Bangumi 个人 Access Token
+	BangumiAutoSync        bool               `json:"bangumiAutoSync"`        // 播完自动同步 Bangumi 进度点格子
+	Keybindings            map[string]string  `json:"keybindings"`            // 播放器自定义快捷键映射
+	ScreenshotDir          string             `json:"screenshotDir"`          // 截图保存目录（留空默认桌面）
+	ScreenshotFormat       string             `json:"screenshotFormat"`       // png | webp | jpg
+	ScreenshotIncludeSub   bool               `json:"screenshotIncludeSub"`   // 截图是否包含字幕与弹幕
+	ProxyEnabled           bool               `json:"proxyEnabled"`           // 启用程序全局代理
+	ProxyURL               string             `json:"proxyUrl"`               // 全局代理地址（支持 http:// / https:// / socks5://）
+	ProxyNoProxy           string             `json:"proxyNoProxy"`           // 不走代理的域名或网段列表（逗号/换行分隔，内置局域网直连）
+	ProxyForMPV            bool               `json:"proxyForMpv"`            // 视频播放（libmpv）也使用代理
+	EnableLocalScrape      bool               `json:"enableLocalScrape"`      // 本地目录扫描时自动在线刮削无 NFO 的影片
+	ScraperPriority        []string           `json:"scraperPriority"`        // 刮削源优先级列表（"tmdb" 或刮削插件 ID，按顺序优先匹配与回退）
+	TMDBAPIKey             string             `json:"tmdbApiKey"`             // TMDB API Key（支持 v3 Key 或 v4 Read Access Token）
+	TMDBLanguage           string             `json:"tmdbLanguage"`           // TMDB 刮削首选语言（默认 zh-CN）
+	ScrapeThreads          int                `json:"scrapeThreads"`          // 本地刮削并发线程数（1..16，默认 4）
+	ScrapeSkipExisting     bool               `json:"scrapeSkipExisting"`     // 跳过已有 NFO 或已刮削的条目（增量扫描）
+	ScrapeWriteNFO         bool               `json:"scrapeWriteNfo"`         // 刮削成功后同时写入本地 .nfo 元数据
+	ScrapeDownloadImages   bool               `json:"scrapeDownloadImages"`   // 写入本地元数据时预先下载海报、剧照与分集封面到作品目录
+	ScrapeMaxBackdrops     int                `json:"scrapeMaxBackdrops"`     // 每部作品最多刮削的背景图数量（1..10，默认 3）
+	ImageCacheMaxMB        int                `json:"imageCacheMaxMb"`        // 图片与缩略图缓存上限（MB，0 表示不限制，默认 2048）
+	DownloadDir            string             `json:"downloadDir"`            // 媒体下载根目录（留空默认 ~/Downloads/AniKino）
+	DownloadMovieTemplate  string             `json:"downloadMovieTemplate"`  // 电影保存相对路径模板（支持 ${title} / ${year} / ${filename} 等占位符）
+	DownloadSeriesTemplate string             `json:"downloadSeriesTemplate"` // 剧集保存相对路径模板（支持 ${title} / ${season00} / ${episode00} 等占位符）
+	DownloadMaxConcurrent  int                `json:"downloadMaxConcurrent"`  // 最大同时下载任务数（1..5，默认 2）
+	DownloadSpeedLimitMB   int                `json:"downloadSpeedLimitMb"`   // 下载限速上限（MB/s，0 表示不限速）
+	DownloadWithSubtitles  bool               `json:"downloadWithSubtitles"`  // 下载视频时同步下载匹配的外挂字幕（默认开启）
+	DownloadPauseOnPlay    bool               `json:"downloadPauseOnPlay"`    // 播放视频时自动暂停下载，退出播放后恢复（默认开启）
+	DownloadNotifyMode     string             `json:"downloadNotifyMode"`     // 下载完成通知模式：batch（整部作品完成）| each（每项通知）| off（关闭）
+	DownloadAutoResume     bool               `json:"downloadAutoResume"`     // 启动应用时自动继续上次未完成任务（默认开启）
+	DownloadPreventSleep   bool               `json:"downloadPreventSleep"`   // 下载进行中阻止系统自动休眠（默认开启）
+	DownloadConflictPolicy string             `json:"downloadConflictPolicy"` // 同名文件冲突策略：auto（大小一致跳过否则覆盖）| skip（跳过）| overwrite（覆盖）
+	DownloadMaxRetries     int                `json:"downloadMaxRetries"`     // 网络波动自动重试次数（0..5，默认 3）
+	DownloadCleanEmptyDirs bool               `json:"downloadCleanEmptyDirs"` // 删除本地文件时自动向上清理空文件夹（默认开启）
 }
 
 // DefaultSettings 返回默认应用设置。
 func DefaultSettings() AppSettings {
 	return AppSettings{
-		Theme:                "system",
-		AccentColor:          "indigo",
-		EnableMonetBg:        true,
-		DefaultHomeSourceID:  "",
-		DefaultStartTab:      "home",
-		HomeShowHero:         true,
-		HomeShowContinue:     true,
-		HomeShowSchedule:     true,
-		HomeShowMyMedia:      true,
-		MyMediaCoverStyle:    "wall",
-		HomeSectionOrder:     []string{"continue", "schedule", "mymedia", "shelves"},
-		HomeShelfOrder:       []string{},
-		HomeHiddenShelves:    []string{},
-		HeroAutoPlay:         true,
-		HeroAutoPlaySec:      8,
-		PosterDensity:        "normal",
-		DefaultSortBy:        "updated",
-		ShowPosterBadges:     true,
-		ShowRatingBadge:      true,
-		ShowOriginalTitle:    false,
-		RememberWindowBounds: true,
-		EnableTray:           false,
-		CloseToTray:          true,
-		EnableSystemNotify:   true,
-		WindowWidth:          1280,
-		WindowHeight:         820,
-		WindowX:              -1,
-		WindowY:              -1,
-		Anime4KMode:          "off",
-		Deband:               false,
-		HDRToneMapping:       false,
-		HighQualityScale:     false,
-		HwdecMode:            "auto-safe",
-		Interpolation:        false,
-		ICCProfileAuto:       true,
-		AspectMode:           "auto",
-		VideoBrightness:      0,
-		VideoContrast:        0,
-		VideoSaturation:      0,
-		VideoGamma:           0,
-		AudioNormalize:       true,
-		AudioPassthrough:     false,
-		AudioPitchCorrection: true,
-		MaxVolume:            150,
-		RememberVolume:       true,
-		LastVolume:           100,
-		LastMuted:            false,
-		DefaultSpeed:         1.0,
-		SeekStepSec:          5,
-		HoldSpeed:            2.0,
-		ShowPlaybackSpeed:    false,
-		DemuxerCacheMB:       256,
-		CacheMode:            "memory",
-		CacheReadAheadSec:    120,
-		PrefetchNextEpisode:  true,
-		MultiThreadStream:    false,
-		MultiThreadConns:     4,
-		PreferAudioLang:      "jpn,ja,jp",
-		PreferSubtitleLang:   "chs,sc,zh-hans,zho,chi,zh",
-		SubScale:             1.0,
-		SubPos:               100,
-		SubASSOverride:       "no",
-		SubUseMargins:        false,
-		AISubProvider:        "openai",
-		AISubBaseURL:         "https://api.deepseek.com/v1",
-		AISubAPIKey:          "",
-		AISubModel:           "deepseek-chat",
-		AISubTargetLang:      "简体中文",
-		AISubBilingual:       true,
-		AutoPlayNext:         true,
-		SkipIntroEnabled:     true,
-		AutoSkipIntro:        false,
-		AutoSkipCredits:      false,
+		Theme:                  "system",
+		AccentColor:            "indigo",
+		EnableMonetBg:          true,
+		DefaultHomeSourceID:    "",
+		DefaultStartTab:        "home",
+		HomeShowHero:           true,
+		HomeShowContinue:       true,
+		HomeShowSchedule:       true,
+		HomeShowMyMedia:        true,
+		MyMediaCoverStyle:      "wall",
+		HomeSectionOrder:       []string{"continue", "schedule", "mymedia", "shelves"},
+		HomeShelfOrder:         []string{},
+		HomeHiddenShelves:      []string{},
+		HeroAutoPlay:           true,
+		HeroAutoPlaySec:        8,
+		PosterDensity:          "normal",
+		DefaultSortBy:          "updated",
+		ShowPosterBadges:       true,
+		ShowRatingBadge:        true,
+		ShowOriginalTitle:      false,
+		RememberWindowBounds:   true,
+		EnableTray:             false,
+		CloseToTray:            true,
+		EnableSystemNotify:     true,
+		WindowWidth:            1280,
+		WindowHeight:           820,
+		WindowX:                -1,
+		WindowY:                -1,
+		Anime4KMode:            "off",
+		Deband:                 false,
+		HDRToneMapping:         false,
+		HighQualityScale:       false,
+		HwdecMode:              "auto-safe",
+		Interpolation:          false,
+		ICCProfileAuto:         true,
+		AspectMode:             "auto",
+		VideoBrightness:        0,
+		VideoContrast:          0,
+		VideoSaturation:        0,
+		VideoGamma:             0,
+		AudioNormalize:         true,
+		AudioPassthrough:       false,
+		AudioPitchCorrection:   true,
+		MaxVolume:              150,
+		RememberVolume:         true,
+		LastVolume:             100,
+		LastMuted:              false,
+		DefaultSpeed:           1.0,
+		SeekStepSec:            5,
+		HoldSpeed:              2.0,
+		ShowPlaybackSpeed:      false,
+		DemuxerCacheMB:         256,
+		CacheMode:              "memory",
+		CacheReadAheadSec:      120,
+		PrefetchNextEpisode:    true,
+		MultiThreadStream:      false,
+		MultiThreadConns:       4,
+		PreferAudioLang:        "jpn,ja,jp",
+		PreferSubtitleLang:     "chs,sc,zh-hans,zho,chi,zh",
+		SubScale:               1.0,
+		SubPos:                 100,
+		SubASSOverride:         "no",
+		SubUseMargins:          false,
+		AISubProvider:          "openai",
+		AISubBaseURL:           "https://api.deepseek.com/v1",
+		AISubAPIKey:            "",
+		AISubModel:             "deepseek-chat",
+		AISubTargetLang:        "简体中文",
+		AISubBilingual:         true,
+		AutoPlayNext:           true,
+		SkipIntroEnabled:       true,
+		AutoSkipIntro:          false,
+		AutoSkipCredits:        false,
 		DanmakuEnabled:         true,
 		DanmakuHeatmap:         false,
 		DanmakuDisabledShelves: []string{},
 		DanmakuAPIEnabled:      false,
-		DanmakuAPITimeoutSec: 15,
-		DanmakuAPISources:    []DanmakuAPISource{},
-		DanmakuOpacity:       80,
-		DanmakuFontSize:      38,
-		DanmakuAreaPct:       50,
-		DanmakuSpeed:         1.0,
-		DanmakuBlockTop:      false,
-		DanmakuBlockBottom:   false,
-		DanmakuBlockScroll:   false,
-		DanmakuBlockKeywords: "",
-		BangumiToken:         "",
-		BangumiAutoSync:      false,
-		Keybindings:          DefaultKeybindings(),
-		ScreenshotDir:        "",
-		ScreenshotFormat:     "png",
-		ScreenshotIncludeSub: true,
-		EnableLocalScrape:    true,
-		TMDBAPIKey:           "",
-		TMDBLanguage:         "zh-CN",
-		ScrapeThreads:        4,
-		ScrapeSkipExisting:   true,
-		ScrapeWriteNFO:       false,
-		ScrapeDownloadImages: false,
-		ScrapeMaxBackdrops:   3,
-		ImageCacheMaxMB:      2048,
+		DanmakuAPITimeoutSec:   15,
+		DanmakuAPISources:      []DanmakuAPISource{},
+		DanmakuOpacity:         80,
+		DanmakuFontSize:        38,
+		DanmakuAreaPct:         50,
+		DanmakuSpeed:           1.0,
+		DanmakuBlockTop:        false,
+		DanmakuBlockBottom:     false,
+		DanmakuBlockScroll:     false,
+		DanmakuBlockKeywords:   "",
+		BangumiToken:           "",
+		BangumiAutoSync:        false,
+		Keybindings:            DefaultKeybindings(),
+		ScreenshotDir:          "",
+		ScreenshotFormat:       "png",
+		ScreenshotIncludeSub:   true,
+		EnableLocalScrape:      true,
+		TMDBAPIKey:             "",
+		TMDBLanguage:           "zh-CN",
+		ScrapeThreads:          4,
+		ScrapeSkipExisting:     true,
+		ScrapeWriteNFO:         false,
+		ScrapeDownloadImages:   false,
+		ScrapeMaxBackdrops:     3,
+		ImageCacheMaxMB:        2048,
 		DownloadDir:            "",
 		DownloadMovieTemplate:  "${initial}/${title} (${year})/${filename}",
 		DownloadSeriesTemplate: "${initial}/${title} (${year})/Season ${season00}/${filename}",
@@ -913,19 +920,21 @@ type ConfigBackup struct {
 
 // MediaShelf 首页按媒体库（电影 / 番剧 / 动画电影 / 电视剧等）分组的横向海报货架。
 type MediaShelf struct {
-	ID         string      `json:"id"`
-	SourceID   string      `json:"sourceId"`
-	SourceType string      `json:"sourceType,omitempty"`
-	Title      string      `json:"title"`
-	CoverURL   string      `json:"coverUrl"`
-	Collection string      `json:"collection"`
-	CanScan    bool        `json:"canScan"`
-	TotalCount int         `json:"totalCount,omitempty"`
-	NativePaging bool        `json:"nativePaging,omitempty"` // 播放源插件支持按加入日期分页。
-	NativeRandom bool        `json:"nativeRandom,omitempty"` // 播放源插件支持原生随机选片。
-	NativeFilters bool       `json:"nativeFilters,omitempty"` // 播放源插件支持先筛选再分页。
-	NativeKeyword bool       `json:"nativeKeyword,omitempty"` // 仅支持在媒体库内按关键词分页搜索。
-	Items      []MediaItem `json:"items"`
+	ID                string      `json:"id"`
+	SourceID          string      `json:"sourceId"`
+	SourceType        string      `json:"sourceType,omitempty"`
+	Title             string      `json:"title"`
+	CoverURL          string      `json:"coverUrl"`
+	Collection        string      `json:"collection"`
+	CanScan           bool        `json:"canScan"`
+	TotalCount        int         `json:"totalCount,omitempty"`
+	NativePaging      bool        `json:"nativePaging,omitempty"`      // 播放源插件支持按加入日期分页。
+	NativeRandom      bool        `json:"nativeRandom,omitempty"`      // 播放源插件支持原生随机选片。
+	NativeFilters     bool        `json:"nativeFilters,omitempty"`     // 播放源插件支持先筛选再分页。
+	NativeCollections bool        `json:"nativeCollections,omitempty"` // 播放源插件支持当前库的合集浏览。
+	NativeFolders     bool        `json:"nativeFolders,omitempty"`     // 播放源插件支持文件夹浏览。
+	NativeKeyword     bool        `json:"nativeKeyword,omitempty"`     // 仅支持在媒体库内按关键词分页搜索。
+	Items             []MediaItem `json:"items"`
 }
 
 // PlayerTrack 描述播放器当前媒体的音轨或字幕轨。
@@ -983,71 +992,71 @@ type SystemUsage struct {
 
 // PlayerPlaybackState 实时播放状态快照，供 Vue 自制播放页高频同步渲染。
 type PlayerPlaybackState struct {
-	Active        bool            `json:"active"`
-	PlaybackReady bool            `json:"playbackReady"` // 当前媒体已完成起播
-	Paused        bool            `json:"paused"`
-	Buffering     bool            `json:"buffering"`
-	Muted         bool            `json:"muted"`
-	Fullscreen    bool            `json:"fullscreen"`
-	OfflineLocal  bool            `json:"offlineLocal,omitempty"` // 当前是否命中本地已下载文件进行离线优先播放
-	SeekSerial        uint64          `json:"seekSerial"` // 仅在 mpv 完成一次跳转后递增。
-	PositionSec      float64         `json:"positionSec"`
-	DurationSec      float64         `json:"durationSec"`
-	CacheEndSec      float64         `json:"cacheEndSec"`
-	CacheDurationSec float64         `json:"cacheDurationSec"`
-	CacheSpeedBytes  int64           `json:"cacheSpeedBytes"`
-	VideoBitrate     float64         `json:"videoBitrate"`
-	AudioBitrate     float64         `json:"audioBitrate"`
-	AVSyncSec        float64         `json:"avSyncSec"`
-	ColorInfo        string          `json:"colorInfo"`
-	AudioInfo        string          `json:"audioInfo"`
-	Volume           int             `json:"volume"`
-	Speed            float64         `json:"speed"`
-	SubDelay         float64         `json:"subDelay"`
-	AudioDelay       float64         `json:"audioDelay"`
-	ABLoopA          float64         `json:"abLoopA"` // -1 表示未设置
-	ABLoopB          float64         `json:"abLoopB"` // -1 表示未设置
-	MiniMode         bool            `json:"miniMode"`
-	PresetID         string          `json:"presetId"`
-	Anime4KMode      string          `json:"anime4kMode"`
-	Deband           bool            `json:"deband"`
-	HDRToneMapping   bool            `json:"hdrToneMapping"`
-	HighQualityScale bool            `json:"highQualityScale"`
-	HwdecMode        string          `json:"hwdecMode"`
-	Interpolation    bool            `json:"interpolation"`
-	ICCProfileAuto   bool            `json:"iccProfileAuto"`
-	AspectMode       string          `json:"aspectMode"`
-	VideoBrightness  int             `json:"videoBrightness"`
-	VideoContrast    int             `json:"videoContrast"`
-	VideoSaturation  int             `json:"videoSaturation"`
-	VideoGamma       int             `json:"videoGamma"`
-	SubScale         float64         `json:"subScale"`
-	SubPos           int             `json:"subPos"`
-	SubASSOverride   string          `json:"subAssOverride"`
-	SubUseMargins    bool            `json:"subUseMargins"`
-	SecondarySubID   int             `json:"secondarySubId"`
-	SeekStepSec      int             `json:"seekStepSec"`
-	HoldSpeed        float64         `json:"holdSpeed"`
+	Active           bool              `json:"active"`
+	PlaybackReady    bool              `json:"playbackReady"` // 当前媒体已完成起播
+	Paused           bool              `json:"paused"`
+	Buffering        bool              `json:"buffering"`
+	Muted            bool              `json:"muted"`
+	Fullscreen       bool              `json:"fullscreen"`
+	OfflineLocal     bool              `json:"offlineLocal,omitempty"` // 当前是否命中本地已下载文件进行离线优先播放
+	SeekSerial       uint64            `json:"seekSerial"`             // 仅在 mpv 完成一次跳转后递增。
+	PositionSec      float64           `json:"positionSec"`
+	DurationSec      float64           `json:"durationSec"`
+	CacheEndSec      float64           `json:"cacheEndSec"`
+	CacheDurationSec float64           `json:"cacheDurationSec"`
+	CacheSpeedBytes  int64             `json:"cacheSpeedBytes"`
+	VideoBitrate     float64           `json:"videoBitrate"`
+	AudioBitrate     float64           `json:"audioBitrate"`
+	AVSyncSec        float64           `json:"avSyncSec"`
+	ColorInfo        string            `json:"colorInfo"`
+	AudioInfo        string            `json:"audioInfo"`
+	Volume           int               `json:"volume"`
+	Speed            float64           `json:"speed"`
+	SubDelay         float64           `json:"subDelay"`
+	AudioDelay       float64           `json:"audioDelay"`
+	ABLoopA          float64           `json:"abLoopA"` // -1 表示未设置
+	ABLoopB          float64           `json:"abLoopB"` // -1 表示未设置
+	MiniMode         bool              `json:"miniMode"`
+	PresetID         string            `json:"presetId"`
+	Anime4KMode      string            `json:"anime4kMode"`
+	Deband           bool              `json:"deband"`
+	HDRToneMapping   bool              `json:"hdrToneMapping"`
+	HighQualityScale bool              `json:"highQualityScale"`
+	HwdecMode        string            `json:"hwdecMode"`
+	Interpolation    bool              `json:"interpolation"`
+	ICCProfileAuto   bool              `json:"iccProfileAuto"`
+	AspectMode       string            `json:"aspectMode"`
+	VideoBrightness  int               `json:"videoBrightness"`
+	VideoContrast    int               `json:"videoContrast"`
+	VideoSaturation  int               `json:"videoSaturation"`
+	VideoGamma       int               `json:"videoGamma"`
+	SubScale         float64           `json:"subScale"`
+	SubPos           int               `json:"subPos"`
+	SubASSOverride   string            `json:"subAssOverride"`
+	SubUseMargins    bool              `json:"subUseMargins"`
+	SecondarySubID   int               `json:"secondarySubId"`
+	SeekStepSec      int               `json:"seekStepSec"`
+	HoldSpeed        float64           `json:"holdSpeed"`
 	DanmakuLoaded    bool              `json:"danmakuLoaded"`
 	DanmakuVisible   bool              `json:"danmakuVisible"`
 	DanmakuCount     int               `json:"danmakuCount"`
 	DanmakuStatus    string            `json:"danmakuStatus"` // "idle" | "loading" | "loaded" | "empty"
 	DanmakuVersion   int64             `json:"danmakuVersion"`
 	DanmakuMatch     *DanmakuMatchInfo `json:"danmakuMatch,omitempty"`
-	Title            string          `json:"title"`
-	SourceID      string          `json:"sourceId"`
-	ItemID        string          `json:"itemId"`
-	EpisodeID     string          `json:"episodeId"`
-	VideoCodec    string          `json:"videoCodec"`
-	HwdecCurrent  string          `json:"hwdecCurrent"`
-	VideoWidth    int             `json:"videoWidth"`
-	VideoHeight   int             `json:"videoHeight"`
-	FPS           float64         `json:"fps"`
-	Tracks        []PlayerTrack   `json:"tracks"`
-	Chapters      []PlayerChapter `json:"chapters"`
-	SkipKind      string          `json:"skipKind"`      // "" | "op" | "ed"
-	SkipLabel     string          `json:"skipLabel"`     // "跳过片头" | "跳过片尾"
-	SkipTargetSec float64         `json:"skipTargetSec"` // 跳转目标秒数（片尾无下一章时为 0）
+	Title            string            `json:"title"`
+	SourceID         string            `json:"sourceId"`
+	ItemID           string            `json:"itemId"`
+	EpisodeID        string            `json:"episodeId"`
+	VideoCodec       string            `json:"videoCodec"`
+	HwdecCurrent     string            `json:"hwdecCurrent"`
+	VideoWidth       int               `json:"videoWidth"`
+	VideoHeight      int               `json:"videoHeight"`
+	FPS              float64           `json:"fps"`
+	Tracks           []PlayerTrack     `json:"tracks"`
+	Chapters         []PlayerChapter   `json:"chapters"`
+	SkipKind         string            `json:"skipKind"`      // "" | "op" | "ed"
+	SkipLabel        string            `json:"skipLabel"`     // "跳过片头" | "跳过片尾"
+	SkipTargetSec    float64           `json:"skipTargetSec"` // 跳转目标秒数（片尾无下一章时为 0）
 }
 
 // DeepLinkAction 描述一次 anikino:// 自定义协议唤起动作。
@@ -1180,22 +1189,22 @@ type PlayedItemRecord struct {
 
 // WebDAVSyncConfig 持久化在本地 app_kv 的云同步配置（支持 WebDAV 与 iCloud Drive，不随同步包上传）。
 type WebDAVSyncConfig struct {
-	Provider            string `json:"provider"`                      // webdav | icloud（默认 webdav）
-	URL                 string `json:"url"`                           // WebDAV 服务根地址
-	Username            string `json:"username"`                      // WebDAV 用户名
-	Password            string `json:"password"`                      // WebDAV 密码（本地加密存储）
-	RemoteDir           string `json:"remoteDir"`                     // WebDAV 远端同步目录（默认 /AniKino）
-	ICloudSubDir        string `json:"icloudSubDir"`                  // iCloud Drive 子目录名（默认 AniKino）
-	SkipTLSVerify       bool   `json:"skipTlsVerify"`                 // 跳过 TLS 证书校验（自建 NAS 自签证书）
-	EncryptionPassword  string `json:"encryptionPassword"`            // 可选同步加密口令（留空表示明文传输）
-	AutoSyncEnabled     bool   `json:"autoSyncEnabled"`               // 启用自动同步（启动拉取 + 变更/观影后防抖上传）
-	MaxSnapshots        int    `json:"maxSnapshots"`                  // 远端保留的历史快照数量（默认 5）
-	LastSyncAt          int64  `json:"lastSyncAt"`                    // 上次同步时间戳（毫秒）
-	LastSyncAction      string `json:"lastSyncAction"`                // push | pull | restore | auto-push | auto-pull
-	LastSyncSummary     string `json:"lastSyncSummary"`               // 上次同步摘要
-	LastSyncError       string `json:"lastSyncError"`                 // 最近一次同步失败原因（成功时清空）
-	LastRemoteUpdatedAt int64  `json:"lastRemoteUpdatedAt"`           // 上次同步时远端文件的更新时间（毫秒）
-	LastSnapshotAt      int64  `json:"lastSnapshotAt"`                // 上次归档远端历史快照的时间戳（毫秒）
+	Provider            string `json:"provider"`            // webdav | icloud（默认 webdav）
+	URL                 string `json:"url"`                 // WebDAV 服务根地址
+	Username            string `json:"username"`            // WebDAV 用户名
+	Password            string `json:"password"`            // WebDAV 密码（本地加密存储）
+	RemoteDir           string `json:"remoteDir"`           // WebDAV 远端同步目录（默认 /AniKino）
+	ICloudSubDir        string `json:"icloudSubDir"`        // iCloud Drive 子目录名（默认 AniKino）
+	SkipTLSVerify       bool   `json:"skipTlsVerify"`       // 跳过 TLS 证书校验（自建 NAS 自签证书）
+	EncryptionPassword  string `json:"encryptionPassword"`  // 可选同步加密口令（留空表示明文传输）
+	AutoSyncEnabled     bool   `json:"autoSyncEnabled"`     // 启用自动同步（启动拉取 + 变更/观影后防抖上传）
+	MaxSnapshots        int    `json:"maxSnapshots"`        // 远端保留的历史快照数量（默认 5）
+	LastSyncAt          int64  `json:"lastSyncAt"`          // 上次同步时间戳（毫秒）
+	LastSyncAction      string `json:"lastSyncAction"`      // push | pull | restore | auto-push | auto-pull
+	LastSyncSummary     string `json:"lastSyncSummary"`     // 上次同步摘要
+	LastSyncError       string `json:"lastSyncError"`       // 最近一次同步失败原因（成功时清空）
+	LastRemoteUpdatedAt int64  `json:"lastRemoteUpdatedAt"` // 上次同步时远端文件的更新时间（毫秒）
+	LastSnapshotAt      int64  `json:"lastSnapshotAt"`      // 上次归档远端历史快照的时间戳（毫秒）
 }
 
 // DefaultWebDAVSyncConfig 返回云同步默认配置。
@@ -1262,7 +1271,7 @@ type WebDAVSyncResult struct {
 type PluginParamField struct {
 	Key         string   `json:"key"`
 	Label       string   `json:"label"`
-	Type        string   `json:"type"`                  // text | password | url | number | switch | select
+	Type        string   `json:"type"` // text | password | url | number | switch | select
 	Required    bool     `json:"required,omitempty"`
 	Placeholder string   `json:"placeholder,omitempty"`
 	Default     string   `json:"default,omitempty"`
@@ -1378,8 +1387,8 @@ type PluginScraperMeta struct {
 // AISubtitleCapability 描述当前设备对端侧 AI 字幕模型的支持状态。
 type AISubtitleCapability struct {
 	Platform                string `json:"platform"`
-	AppleSupported          bool   `json:"appleSupported"`          // 是否在 macOS 平台上支持检测 Apple 端侧能力
-	AppleAvailable          bool   `json:"appleAvailable"`          // Apple FoundationModels 当前是否就绪可用
+	AppleSupported          bool   `json:"appleSupported"` // 是否在 macOS 平台上支持检测 Apple 端侧能力
+	AppleAvailable          bool   `json:"appleAvailable"` // Apple FoundationModels 当前是否就绪可用
 	AppleReason             string `json:"appleReason,omitempty"`
 	AppleTranslateSupported bool   `json:"appleTranslateSupported"` // macOS 15+ 系统离线 Translation 框架是否支持
 	AppleTranslateHint      string `json:"appleTranslateHint,omitempty"`
@@ -1397,11 +1406,11 @@ type AISubtitleTranslateProgress struct {
 
 // OnlineSubtitleItem 表示在线字幕检索返回的单条候选字幕（兼容内置迅雷源与 subtitle 插件）。
 type OnlineSubtitleItem struct {
-	FileSize     int64             `json:"fileSize,omitempty"` // 字幕文件或压缩包大小（字节）
-	GroupName    string            `json:"groupName,omitempty"` // 字幕组
+	FileSize     int64             `json:"fileSize,omitempty"`    // 字幕文件或压缩包大小（字节）
+	GroupName    string            `json:"groupName,omitempty"`   // 字幕组
 	VideoSource  string            `json:"videoSource,omitempty"` // 适配的视频版本
-	Resolution   string            `json:"resolution,omitempty"` // 适配的分辨率
-	Scope        string            `json:"scope,omitempty"` // 单集、合集或全集
+	Resolution   string            `json:"resolution,omitempty"`  // 适配的分辨率
+	Scope        string            `json:"scope,omitempty"`       // 单集、合集或全集
 	PublishedAt  int64             `json:"publishedAt,omitempty"` // 发布时间（Unix 毫秒），未知时省略
 	ProviderID   string            `json:"providerId"`
 	ProviderName string            `json:"providerName"`

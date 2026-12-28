@@ -221,3 +221,61 @@ func TestAniRSSClient_ListAndPlayDetail(t *testing.T) {
 		t.Fatal("expected error when API Key is empty")
 	}
 }
+
+// TestRecommendationCandidatesSharesSnapshot verifies recommendations never request hero artwork.
+func TestRecommendationCandidatesSharesSnapshot(t *testing.T) {
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/listAni" {
+			t.Errorf("unexpected recommendation request: %s", r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		requests.Add(1)
+		_, _ = io.WriteString(w, `{"code":200,"data":{"weekList":[{"items":[{"id":"ani-1","title":"One","subgroup":"Subtitle group","weekLabel":"Friday"}]}]}}`)
+	}))
+	defer srv.Close()
+	client := NewClient(nil)
+	src := model.MediaSource{ID: "test", URL: srv.URL}
+	ctx := context.Background()
+	if _, err := client.QueryShelfPage(ctx, src, "", "", false, 0, 50, false); err != nil {
+		t.Fatal(err)
+	}
+	items, err := client.RecommendationCandidates(ctx, src)
+	if err != nil || len(items) != 1 || items[0].Collection != "" || requests.Load() != 1 {
+		t.Fatalf("unexpected recommendation snapshot: %+v, requests=%d, err=%v", items, requests.Load(), err)
+	}
+}
+
+// TestHomeHeroRestoresArtwork covers a subscription that supplies no list artwork.
+func TestHomeHeroRestoresArtwork(t *testing.T) {
+	var listCalls, detailCalls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/listAni":
+			listCalls.Add(1)
+			_, _ = io.WriteString(w, `{"code":200,"data":{"weekList":[{"items":[{"id":"ani-1","title":"One"}]}]}}`)
+		case "/api/playDetail":
+			detailCalls.Add(1)
+			_, _ = io.WriteString(w, `{"code":200,"data":{"ani":{"id":"ani-1"},"title":"One","backdrop":"hero.jpg"}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	client := NewClient(nil)
+	src := model.MediaSource{ID: "test", Type: model.SourceAniRSS, URL: srv.URL}
+	ctx := context.Background()
+	if shelves, err := client.ListShelves(ctx, src, 24); err != nil || len(shelves) == 0 || detailCalls.Load() != 0 {
+		t.Fatalf("shelves should not wait for hero art: %+v, %v", shelves, err)
+	}
+	for i := 0; i < 2; i++ {
+		items, err := client.ListHomeHero(ctx, src, 8)
+		if err != nil || len(items) != 1 || items[0].BackdropURL == "" {
+			t.Fatalf("missing home hero artwork: %+v, %v", items, err)
+		}
+	}
+	if listCalls.Load() != 1 || detailCalls.Load() != 1 {
+		t.Fatalf("unexpected requests: subscriptions=%d details=%d", listCalls.Load(), detailCalls.Load())
+	}
+}

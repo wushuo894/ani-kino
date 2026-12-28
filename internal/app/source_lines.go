@@ -477,6 +477,39 @@ func (a *App) emitSourceLineChange(src model.MediaSource, line model.SourceLineP
 	}
 }
 
+// readHistoryWithSourceLine reserves part of the overall history deadline for a standby line.
+func readHistoryWithSourceLine[T any](a *App, src model.MediaSource, timeout time.Duration, request func(context.Context, model.MediaSource) (T, error)) (T, model.MediaSource, error) {
+	return readWithinSourceLineBudget(context.Background(), a, src, timeout, request)
+}
+
+// readWithinSourceLineBudget shares one deadline between the active line and standby validation.
+func readWithinSourceLineBudget[T any](parent context.Context, a *App, src model.MediaSource, timeout time.Duration, request func(context.Context, model.MediaSource) (T, error)) (T, model.MediaSource, error) {
+	ctx, cancel := context.WithTimeout(parent, timeout)
+	defer cancel()
+	if !src.AutoFailover || len(src.Lines) < 2 {
+		value, err := request(ctx, src)
+		return value, src, err
+	}
+	deadline, _ := ctx.Deadline()
+	initial, stop := context.WithTimeout(ctx, time.Until(deadline)/2)
+	value, err := request(initial, src)
+	stop()
+	if err == nil {
+		return value, src, nil
+	}
+	var result T
+	var selected model.MediaSource
+	if a.recoverSourceLine(ctx, src, err, func(ctx context.Context, candidate model.MediaSource) error {
+		var retryErr error
+		result, retryErr = request(ctx, candidate)
+		selected = candidate
+		return retryErr
+	}) {
+		return result, selected, nil
+	}
+	return value, src, err
+}
+
 // requestWithSourceLine 执行只读操作，并在网络故障时用同一操作验证备用线路。
 func requestWithSourceLine[T any](a *App, src model.MediaSource, timeout time.Duration, request func(context.Context, model.MediaSource) (T, error)) (T, model.MediaSource, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)

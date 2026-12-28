@@ -219,6 +219,18 @@ func (a *App) downloadTargetOnLine(ctx context.Context, task model.DownloadTask,
 			break
 		}
 	}
+	if matched == nil && detail.EpisodeNextStart > 0 {
+		// 下载后续分集时也使用直接文件定位，避免回退到首屏的另一集。
+		if pager := a.episodePager(src.Type); pager != nil {
+			episode, err := pager.GetEpisodeByID(ctx, src, task.ItemID, task.EpisodeID, task.EpisodeTitle)
+			if err != nil {
+				return downloader.ResolvedTarget{}, err
+			}
+			if episode.ID != "" {
+				matched = &episode
+			}
+		}
+	}
 	if matched == nil && len(detail.Episodes) > 0 && task.MediaType == model.MediaMovie {
 		matched = &detail.Episodes[0]
 	}

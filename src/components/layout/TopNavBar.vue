@@ -38,6 +38,8 @@ const props = defineProps<{
   inSettings?: boolean
   shelfTitle?: string
   shelfSubTab?: ShelfSubTab
+  shelfCollections?: boolean
+  shelfFolders?: boolean
   canGoBack: boolean
   backLabel?: string
   sources: MediaSource[]
@@ -107,7 +109,7 @@ const centerTabs: { id: NavTab; label: string; icon: any }[] = [
   { id: 'history', label: '记录', icon: TimeOutline },
 ]
 
-const shelfSubTabs: { id: ShelfSubTab; label: string }[] = [
+const allShelfSubTabs: { id: ShelfSubTab; label: string }[] = [
   { id: 'all', label: '全部' },
   { id: 'continue', label: '继续观看' },
   { id: 'favorites', label: '收藏' },
@@ -115,6 +117,10 @@ const shelfSubTabs: { id: ShelfSubTab; label: string }[] = [
   { id: 'collections', label: '合集' },
   { id: 'folders', label: '文件夹' },
 ]
+
+const shelfSubTabs = computed(() => allShelfSubTabs.filter(tab =>
+  (tab.id !== 'collections' || props.shelfCollections) && (tab.id !== 'folders' || props.shelfFolders),
+))
 
 const inShelfView = computed(() => !props.inSettings && !props.inDetail && !!props.shelfTitle)
 

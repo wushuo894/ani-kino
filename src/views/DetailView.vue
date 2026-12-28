@@ -1,9 +1,11 @@
 <script setup lang="ts">
+import type { DetailNavigationState } from '../utils/detailNavigation'
 import { getEpisodeSeasons, groupEpisodeVersions } from '../utils/episodes'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { useDocumentVisibility, useIntervalFn, usePreferredReducedMotion, useStorage } from '@vueuse/core'
+import { useDocumentVisibility, useIntersectionObserver, useIntervalFn, usePreferredReducedMotion, useStorage } from '@vueuse/core'
+import { useCrossSourceGrouping } from '../composables/useCrossSourceGrouping'
 import { useCopy } from '../composables/useCopy'
-import { NDropdown, NIcon, NModal, NSkeleton, NSwitch, useMessage } from 'naive-ui'
+import { NButton, NDropdown, NIcon, NModal, NSkeleton, NSwitch, useMessage } from 'naive-ui'
 import AppPopover from '../components/common/AppPopover.vue'
 import ClickAwayBackdrop from '../components/common/ClickAwayBackdrop.vue'
 import {
@@ -57,6 +59,7 @@ const props = defineProps<{
   itemId: string
   visible?: boolean
   previewItem?: MediaItem
+  returnState?: DetailNavigationState
   defaultPresetId: string
   showOriginalTitle?: boolean
   downloadTasks?: DownloadTask[]
@@ -131,6 +134,15 @@ const currentPresetId = ref(props.defaultPresetId || 'anime4k')
 
 // 所属系列与相关推荐（异步加载，不阻塞首屏）
 const relatedMedia = ref<RelatedMedia | null>(null)
+const relatedTarget = ref<HTMLElement>()
+const relatedNearViewport = ref(false)
+const groupRelatedAcrossSources = useCrossSourceGrouping()
+let relatedSequence = 0
+let refreshRelatedOnEntry = false
+
+useIntersectionObserver(relatedTarget, ([entry]) => {
+  relatedNearViewport.value = Boolean(entry?.isIntersecting)
+}, { root: detailPageRef, rootMargin: '320px 0px' })
 
 // 本地媒体手动重新识别（TMDB）与维护剧集组弹窗状态
 const showIdentifyModal = ref(false)
@@ -145,7 +157,8 @@ function handleIdentifyApplied(updated: PlayDetail) {
   detail.value = updated
   applyMonetFromUrl(updated.item.backdropUrl || updated.item.posterUrl)
   emit('favorite-changed')
-  void loadRelated(loadSeq)
+  refreshRelatedOnEntry = true
+  if (relatedNearViewport.value) void loadRelated()
 }
 
 function openEpisodeGroupModal() {
@@ -218,18 +231,44 @@ function formatSubtitleChip(sub: { title?: string; language?: string; format?: s
 
 let loadSeq = 0
 
-async function loadRelated(seq: number) {
+// 先显示同源卡片，再补充系列关系及跨源候选，避免慢源挡住第一批。
+async function loadRelated() {
+  const refresh = refreshRelatedOnEntry
+  refreshRelatedOnEntry = false
+  const seq = ++relatedSequence
+  const sourceId = props.sourceId
+  const itemId = props.itemId
+  const isCurrent = () => seq === relatedSequence && sourceId === props.sourceId && itemId === props.itemId
   try {
-    const rel = await App.getRelatedItems(props.sourceId, props.itemId)
-    if (seq === loadSeq) {
-      relatedMedia.value = rel
-    }
+    const own = await App.getRelatedItems(sourceId, itemId, refresh)
+    if (!isCurrent()) return
+    const expand = groupRelatedAcrossSources.value || Boolean(detail.value?.item.bangumiId)
+    // 返回时先保留已显示的完整推荐行，避免同源结果更少导致滚动位置被压缩。
+    if (!relatedMedia.value || !expand) relatedMedia.value = own
+    if (!expand) return
+    const expanded = await App.getExpandedRelatedItems(sourceId, itemId, groupRelatedAcrossSources.value)
+    if (isCurrent()) relatedMedia.value = expanded
   } catch {
-    if (seq === loadSeq) {
-      relatedMedia.value = null
-    }
+    // 某个远程推荐失败时保留同源结果，让详情页本身继续使用。
   }
 }
+
+const relatedSourceState = computed(() => props.sources.map(source =>
+  JSON.stringify([source.id, source.activeLineId, source.updatedAt]),
+).join(','))
+
+watch([
+  () => props.sourceId, () => props.itemId, () => props.visible !== false, groupRelatedAcrossSources,
+  () => detail.value?.item.id, () => detail.value?.item.sourceId, relatedNearViewport, relatedSourceState,
+], ([sourceId, itemId, visible, crossSource, loadedItem, loadedSource, near, sourceState], previous) => {
+  relatedSequence++
+  if (!visible || (!crossSource && previous[3]) || previous[7] !== sourceState) relatedMedia.value = null
+  if (visible && near && loadedItem === itemId && loadedSource === sourceId) {
+    // 滚出再返回时利用后端短缓存，源列表变化时重新核对卡片。
+    void loadRelated()
+  }
+})
+onBeforeUnmount(() => { relatedSequence++ })
 
 function onDetailScroll() {
   if (detailPageRef.value) {
@@ -255,17 +294,74 @@ function alignInitialPeek(force = false) {
   }
 }
 
+const episodePageTarget = ref<HTMLElement>()
+const episodePageLoading = ref(false)
+const episodePageFailed = ref(false)
+
+// 只读取一个目录页，切换作品后丢弃迟到的结果。
+async function loadNextEpisodePage() {
+  const current = detail.value
+  const start = current?.episodeNextStart
+  if (!current || !start || loading.value || episodePageLoading.value) return
+  const seq = loadSeq
+  episodePageLoading.value = true
+  episodePageFailed.value = false
+  try {
+    const page = await App.getEpisodePage(props.sourceId, props.itemId, start)
+    if (seq !== loadSeq || detail.value !== current) return
+    const episodes = new Map(current.episodes.map(episode => [episode.id, episode]))
+    for (const episode of page.episodes ?? []) episodes.set(episode.id, episode)
+    current.episodes = [...episodes.values()]
+    current.episodeNextStart = page.nextStart > start ? page.nextStart : 0
+    if (!selectedEpisodeId.value && current.episodes.length) {
+      selectedEpisodeId.value = current.episodes[0].id
+      activeSeason.value = current.episodes[0].season
+    }
+  } catch {
+    if (seq === loadSeq) episodePageFailed.value = true
+  } finally {
+    if (seq === loadSeq) episodePageLoading.value = false
+  }
+}
+
+useIntersectionObserver(episodePageTarget, ([entry]) => {
+  if (entry?.isIntersecting && !episodePageFailed.value) void loadNextEpisodePage()
+})
+
 interface LoadDetailOptions {
   /** 保留当前已选集/季、展开状态与滚动位置（用于从播放页返回或手动刷新详情） */
   preserveState?: boolean
   /** 优先聚焦到指定剧集 ID（如播放页内切集后返回） */
   focusEpisodeId?: string
+  /** 主动刷新时，让推荐和影片详情一起更新。 */
+  refreshRecommendations?: boolean
 }
 
 async function loadDetail(options: LoadDetailOptions = {}) {
-  const preserveState = Boolean(options?.preserveState)
+  const restore = options.preserveState ? undefined : props.returnState
+  const preserveState = Boolean(options.preserveState || restore)
+  if (restore) {
+    savedDetailScrollTop = restore.scrollTop
+    selectedEpisodeId.value = restore.episodeId
+    activeSeason.value = restore.season
+    mediaInfoExpanded.value = restore.mediaInfoExpanded
+    const related = restore.relatedMedia
+    if (related) {
+      const visibleSources = new Set(props.sources.map(source => source.id))
+      const visible = (item: MediaItem) => visibleSources.has(item.sourceId) &&
+        (groupRelatedAcrossSources.value || item.sourceId === props.sourceId)
+      const collectionItems = related.collectionItems.filter(visible)
+      relatedMedia.value = {
+        collectionName: collectionItems.length === related.collectionItems.length ? related.collectionName : '',
+        collectionItems,
+        similarItems: related.similarItems.filter(visible),
+      }
+    }
+  }
   const focusEpisodeId = options?.focusEpisodeId?.trim() || ''
   const seq = ++loadSeq
+  episodePageLoading.value = false
+  episodePageFailed.value = false
   loading.value = true
   if (!preserveState) {
     mediaInfoExpanded.value = false
@@ -277,7 +373,18 @@ async function loadDetail(options: LoadDetailOptions = {}) {
   try {
     const res = await App.getPlayDetail(props.sourceId, props.itemId)
     if (seq !== loadSeq) return
+    if (restore && restore.episodes.length) {
+      // 后续分集页仍保留，刷新得到的首屏数据覆盖旧分集状态。
+      const episodes = new Map(restore.episodes.map(episode => [episode.id, episode]))
+      for (const episode of res.episodes) episodes.set(episode.id, episode)
+      res.episodes = [...episodes.values()]
+      res.episodeNextStart = restore.episodeNextStart
+    }
     detail.value = res
+    if (options.refreshRecommendations) {
+      refreshRelatedOnEntry = true
+      if (relatedNearViewport.value) void loadRelated()
+    }
     if (preserveState) {
       const targetEp =
         (focusEpisodeId ? res.episodes.find((ep) => ep.id === focusEpisodeId) : null) ??
@@ -290,9 +397,6 @@ async function loadDetail(options: LoadDetailOptions = {}) {
       if (targetEp) {
         selectedEpisodeId.value = targetEp.id
         activeSeason.value = targetEp.season
-      }
-      if (!relatedMedia.value) {
-        void loadRelated(seq)
       }
       if (savedDetailScrollTop > 0) {
         await nextTick()
@@ -311,7 +415,6 @@ async function loadDetail(options: LoadDetailOptions = {}) {
         null
       selectedEpisodeId.value = preferred?.id ?? ''
       activeSeason.value = preferred?.season ?? 1
-      void loadRelated(seq)
       // 若进入时缺少 previewItem 导致首帧未能定位，此处再做一次无动画兜底定位
       if (autoScrolledItemKey !== `${props.sourceId}:${props.itemId}`) {
         await nextTick()
@@ -337,7 +440,7 @@ watch(
     savedDetailScrollTop = 0
     if (detailPageRef.value) detailPageRef.value.scrollTop = 0
     await nextTick()
-    alignInitialPeek()
+    if (!props.returnState) alignInitialPeek()
     void loadDetail()
   },
 )
@@ -352,7 +455,20 @@ onMounted(() => {
   alignInitialPeek()
   void loadDetail()
 })
-defineExpose({ reload: loadDetail })
+// 保存推荐跳转前的垂直位置、已加载分集和推荐内容。
+function captureNavigationState(): DetailNavigationState {
+  return {
+    scrollTop: detailPageRef.value?.scrollTop ?? savedDetailScrollTop,
+    episodeId: selectedEpisodeId.value,
+    season: activeSeason.value,
+    episodes: detail.value?.episodes ?? [],
+    episodeNextStart: detail.value?.episodeNextStart,
+    relatedMedia: relatedMedia.value,
+    mediaInfoExpanded: mediaInfoExpanded.value,
+  }
+}
+
+defineExpose({ reload: loadDetail, captureNavigationState })
 
 const item = computed(() => detail.value?.item ?? props.previewItem ?? null)
 const isRemoteServer = computed(() => {
@@ -1812,14 +1928,22 @@ async function openExternal(playerUrl: string) {
               </div>
             </article>
           </component>
+          <div v-if="detail?.episodeNextStart" ref="episodePageTarget" class="episode-page-controls">
+            <NButton size="small" secondary :loading="episodePageLoading" @click="loadNextEpisodePage">
+              {{ episodePageFailed ? '重试加载分集' : '加载更多分集' }}
+            </NButton>
+          </div>
         </template>
 
-        <!-- 演职员、所属系列与相关推荐 -->
+        <!-- 接近推荐区时触发查询，给空区保留可观察的位置。 -->
+        <div ref="relatedTarget" class="related-target" aria-hidden="true" />
         <DetailRelatedSection
           :actors="item.actors"
           :related-media="relatedMedia"
+          :source-id="sourceId"
+          :sources="sources"
           @filter-actor="(name) => emit('filter-actor', name)"
-          @open-detail="(sid, iid) => emit('open-detail', sid, iid)"
+          @open-detail="(sid, iid, preview) => emit('open-detail', sid, iid, preview)"
         />
 
         <!-- 媒体信息折叠开关（位于页面最底部，默认折叠，居中展示） -->
@@ -2045,6 +2169,16 @@ async function openExternal(playerUrl: string) {
 </template>
 
 <style scoped>
+.related-target {
+  height: 1px;
+}
+
+.episode-page-controls {
+  display: flex;
+  justify-content: center;
+  margin-top: 16px;
+}
+
 .detail-page {
   /* 详情单页固定全屏剧照为深色剧场氛围，确保浅色/深色模式下前景文字与卡片均清晰高对比 */
   --ink-primary: #f1f5f9;

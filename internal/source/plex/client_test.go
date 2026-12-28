@@ -202,7 +202,7 @@ func TestListRandomShelfItemsRequestsBoundedRandomBatch(t *testing.T) {
 	}
 }
 
-func TestSearchCollectionPageStopsAtFirstMatch(t *testing.T) {
+func TestScopedCollectionPageStopsAtFirstMatch(t *testing.T) {
 	var requests atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
@@ -210,15 +210,43 @@ func TestSearchCollectionPageStopsAtFirstMatch(t *testing.T) {
 		case "0":
 			_, _ = w.Write([]byte(`{"MediaContainer":{"totalSize":3,"Metadata":[{"ratingKey":"1","title":"Other","type":"movie"}]}}`))
 		case "1":
-			_, _ = w.Write([]byte(`{"MediaContainer":{"totalSize":3,"Metadata":[{"ratingKey":"2","title":"Needle","type":"movie"}]}}`))
+			_, _ = w.Write([]byte(`{"MediaContainer":{"totalSize":3,"Metadata":[{"ratingKey":"2","title":"Needle","type":"movie","librarySectionID":7}]}}`))
 		default:
 			http.Error(w, "unexpected collection page", http.StatusBadRequest)
 		}
 	}))
 	defer srv.Close()
 	src := model.MediaSource{Type: model.SourcePlex, URL: srv.URL, Token: "test"}
-	page, err := NewClient(nil).SearchCollectionPage(context.Background(), src, "collection", "needle", 0)
+	page, err := NewClient(nil).ListScopedCollectionPage(context.Background(), src, "7", "collection", "needle", 0)
 	if err != nil || len(page.Items) != 1 || page.Items[0].ID != "2" || page.NextStart != 2 || requests.Load() != 2 {
 		t.Fatalf("unexpected collection search: %+v, %v, requests=%d", page, err, requests.Load())
+	}
+}
+
+// TestPlexCollectionKeepsItsSection covers a foreign entry and a child whose section needs a metadata lookup.
+func TestPlexCollectionKeepsItsSection(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/library/sections/7/collections":
+			_, _ = w.Write([]byte(`{"MediaContainer":{"totalSize":2,"Metadata":[{"ratingKey":"mixed","title":"Mixed","librarySectionID":7},{"ratingKey":"foreign","title":"Foreign","librarySectionID":8}]}}`))
+		case "/library/collections/mixed/children":
+			_, _ = w.Write([]byte(`{"MediaContainer":{"totalSize":3,"Metadata":[{"ratingKey":"one","title":"One","type":"movie","librarySectionID":7},{"ratingKey":"two","title":"Two","type":"movie"},{"ratingKey":"foreign","title":"Other","type":"movie","librarySectionID":8}]}}`))
+		case "/library/metadata/two":
+			_, _ = w.Write([]byte(`{"MediaContainer":{"librarySectionID":7,"Metadata":[{"ratingKey":"two","title":"Two","type":"movie"}]}}`))
+		default:
+			t.Errorf("unexpected Plex collection request: %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	src := model.MediaSource{Type: model.SourcePlex, URL: srv.URL, Token: "test"}
+	client := NewClient(nil)
+	directory, err := client.ListCollections(context.Background(), src, "7", 0)
+	if err != nil || len(directory.Entries) != 1 || directory.Entries[0].ID != "mixed" {
+		t.Fatalf("unexpected section directory: %+v, %v", directory, err)
+	}
+	page, err := client.ListScopedCollectionPage(context.Background(), src, "7", "mixed", "", 0)
+	if err != nil || len(page.Items) != 2 || page.Items[1].ID != "two" || page.Items[1].LibraryID != "7" {
+		t.Fatalf("unexpected section members: %+v, %v", page, err)
 	}
 }

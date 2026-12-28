@@ -4,10 +4,12 @@ import (
 	"archive/zip"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -157,7 +159,6 @@ func TestManagerLifecycleAndStoreCatalog(t *testing.T) {
 			module.exports = {
 				testConnection: function(src) { return Object.assign({}, src, { token: "ok" }); },
 				listHomeShelves: function() { return []; },
-				listItems: function() { return []; },
 				getPlayDetail: function(src, id) { return { item: { id: id, title: "Demo" }, episodes: [] }; }
 			};
 		`,
@@ -264,13 +265,13 @@ func TestFnosPluginEndToEndWithMockServer(t *testing.T) {
 					"total": 1,
 					"list": []map[string]any{
 						{
-							"guid":           "show-1",
-							"title":          "葬送的芙莉莲",
-							"type":           "tv",
-							"year":           2023,
-							"vote_average":   9.2,
-							"poster":         "/poster/frieren.jpg",
-							"overview":       "勇者一行打倒魔王之后的故事",
+							"guid":         "show-1",
+							"title":        "葬送的芙莉莲",
+							"type":         "tv",
+							"year":         2023,
+							"vote_average": 9.2,
+							"poster":       "/poster/frieren.jpg",
+							"overview":     "勇者一行打倒魔王之后的故事",
 						},
 					},
 				},
@@ -331,7 +332,7 @@ func TestFnosPluginEndToEndWithMockServer(t *testing.T) {
 	defer mockFnos.Close()
 
 	reg := source.NewRegistry()
-	mgr := NewManager(t.TempDir(), "1.0.0", reg, func(srcID, rawURL string) string {
+	mgr := NewManager(t.TempDir(), "1.0.4", reg, func(srcID, rawURL string) string {
 		return "http://127.0.0.1/proxy?src=" + srcID + "&u=" + rawURL
 	})
 	if _, err := mgr.InstallPackageFile(fnosPkg, "wushuo894/ani-kino-plugins"); err != nil {
@@ -381,6 +382,12 @@ func TestFnosPluginEndToEndWithMockServer(t *testing.T) {
 	}
 	if !strings.HasPrefix(shelves[0].Items[0].PosterURL, "http://127.0.0.1/proxy?") {
 		t.Fatalf("expected proxied poster url, got %q", shelves[0].Items[0].PosterURL)
+	}
+
+	// 库内关键词查询通过宿主的增量分页工具返回匹配作品。
+	page, err := provider.(*SourceAdapter).QueryShelfPage(context.Background(), tested, "lib-anime", false, 0, model.ShelfFilter{Keyword: "芙莉莲"})
+	if err != nil || len(page.Items) != 1 || page.Items[0].ID != "show-1" || page.Total != 1 || page.NextStart != 0 {
+		t.Fatalf("unexpected filtered fnOS page: %+v, err=%v", page, err)
 	}
 
 	// 3. 详情与分集
@@ -447,6 +454,25 @@ func TestZSpacePluginEndToEndWithMockServer(t *testing.T) {
 					{"Id": "view-movies", "Name": "电影库"},
 				},
 			})
+		case r.URL.Path == "/Users/uid-1/Items" && r.URL.Query().Get("IncludeItemTypes") == "BoxSet":
+			_ = json.NewEncoder(w).Encode(map[string]any{"TotalRecordCount": 2, "Items": []map[string]any{
+				{"Id": "mixed", "Name": "Mixed", "Type": "BoxSet"}, {"Id": "foreign", "Name": "Foreign", "Type": "BoxSet"},
+			}})
+		case r.URL.Path == "/Users/uid-1/Items" && r.URL.Query().Get("ParentId") == "mixed":
+			_ = json.NewEncoder(w).Encode(map[string]any{"TotalRecordCount": 2, "Items": []map[string]any{
+				{"Id": "mov-1", "Name": "Movie", "Type": "Movie", "ParentId": "view-movies"},
+				{"Id": "not-here", "Name": "Not here", "Type": "Movie", "ParentId": "other"},
+			}})
+		case r.URL.Path == "/Users/uid-1/Items" && r.URL.Query().Get("ParentId") == "foreign":
+			_ = json.NewEncoder(w).Encode(map[string]any{"TotalRecordCount": 1, "Items": []map[string]any{
+				{"Id": "not-here", "Name": "Not here", "Type": "Movie", "ParentId": "other"},
+			}})
+		case r.URL.Path == "/Users/uid-1/Items" && r.URL.Query().Get("Ids") != "":
+			_ = json.NewEncoder(w).Encode(map[string]any{"Items": []map[string]any{
+				{"Id": "mov-1", "ParentId": "view-movies"}, {"Id": "not-here", "ParentId": "other"},
+			}})
+		case r.URL.Path == "/Items/other/Ancestors":
+			_ = json.NewEncoder(w).Encode([]map[string]any{{"Id": "foreign-library", "Type": "CollectionFolder"}})
 		case r.URL.Path == "/Users/uid-1/Items":
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"TotalRecordCount": 3,
@@ -498,7 +524,7 @@ func TestZSpacePluginEndToEndWithMockServer(t *testing.T) {
 	defer mockZSpace.Close()
 
 	reg := source.NewRegistry()
-	mgr := NewManager(t.TempDir(), "1.0.0", reg, func(srcID, rawURL string) string {
+	mgr := NewManager(t.TempDir(), "1.0.4", reg, func(srcID, rawURL string) string {
 		return "http://127.0.0.1/proxy?src=" + srcID + "&u=" + rawURL
 	})
 	if _, err := mgr.InstallPackageFile(zspacePkg, "wushuo894/ani-kino-plugins"); err != nil {
@@ -536,6 +562,17 @@ func TestZSpacePluginEndToEndWithMockServer(t *testing.T) {
 	shelves, err := sp.ListHomeShelves(context.Background(), tested)
 	if err != nil || len(shelves) != 1 || len(shelves[0].Items) != 1 {
 		t.Fatalf("unexpected shelves: %+v, err=%v", shelves, err)
+	}
+
+	// 目录与成员只能展示当前电影库的作品。
+	adapter := provider.(*SourceAdapter)
+	boxes, err := adapter.ListShelfCollections(context.Background(), tested, "view-movies", "", 0)
+	if err != nil || !shelves[0].NativeCollections || len(boxes.Entries) != 1 || boxes.Entries[0].ID != "mixed" {
+		t.Fatalf("unexpected scoped shelves: %+v, %v", boxes, err)
+	}
+	members, err := adapter.ListScopedCollectionPage(context.Background(), tested, "view-movies", "mixed", "", 0)
+	if err != nil || len(members.Items) != 1 || members.Items[0].ID != "mov-1" {
+		t.Fatalf("unexpected scoped members: %+v, %v", members, err)
 	}
 
 	detail, err := provider.GetPlayDetail(context.Background(), tested, "mov-1")
@@ -629,7 +666,7 @@ http://live.test/anime.m3u8
 	defer srv.Close()
 
 	reg := source.NewRegistry()
-	mgr := NewManager(t.TempDir(), "1.0.0", reg, nil)
+	mgr := NewManager(t.TempDir(), "1.0.4", reg, nil)
 	if _, err := mgr.InstallPackageFile(iptvPkg, ""); err != nil {
 		t.Fatalf("install iptv failed: %v", err)
 	}
@@ -702,12 +739,43 @@ func TestQuarkPluginEndToEndWithMockServer(t *testing.T) {
 						},
 					},
 				})
+			} else if pdir == "dir-long" {
+				page, _ := strconv.Atoi(r.URL.Query().Get("_page"))
+				if page < 1 || page > 5 || r.URL.Query().Get("_size") != "50" {
+					t.Errorf("unexpected large directory request: %s", r.URL.RawQuery)
+					http.Error(w, "invalid pagination", http.StatusBadRequest)
+					return
+				}
+				count := 50
+				if page == 5 {
+					count = 5
+				}
+				entries := make([]map[string]any, 0, count)
+				for i := 1; i <= count; i++ {
+					number := 50*(page-1) + i
+					entries = append(entries, map[string]any{
+						"fid": fmt.Sprintf("long-%d", number), "file_name": fmt.Sprintf("Long.S01E%03d.mkv", number),
+					})
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"list": entries}})
+
 			}
+		case "/1/clouddrive/file/search":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0,
+				"data": map[string]any{"list": []map[string]any{
+					{"fid": "sub-205", "pdir_fid": "dir-long", "file_name": "Long.S01E205.chs.ass"},
+					{"fid": "other", "pdir_fid": "other-dir", "file_name": "Long.S01E205.chs.ass"},
+				}},
+			})
+
 		case "/1/clouddrive/file/v2/download":
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"code": 0,
 				"data": []map[string]any{
 					{"fid": "vid-1", "download_url": "https://cdn.quark.test/vid-1.mkv"},
+					{"fid": "long-205", "download_url": "https://cdn.quark.test/long-205.mkv"},
+					{"fid": "sub-205", "download_url": "https://cdn.quark.test/sub-205.ass"},
 				},
 			})
 		default:
@@ -717,7 +785,7 @@ func TestQuarkPluginEndToEndWithMockServer(t *testing.T) {
 	defer srv.Close()
 
 	reg := source.NewRegistry()
-	mgr := NewManager(t.TempDir(), "1.0.0", reg, nil)
+	mgr := NewManager(t.TempDir(), "1.0.4", reg, nil)
 	if _, err := mgr.InstallPackageFile(quarkPkg, ""); err != nil {
 		t.Fatalf("install quark failed: %v", err)
 	}
@@ -729,8 +797,14 @@ func TestQuarkPluginEndToEndWithMockServer(t *testing.T) {
 	}
 	sp, _ := reg.AsShelf("quark")
 	shelves, err := sp.ListHomeShelves(context.Background(), src)
-	if err != nil || len(shelves) != 1 || len(shelves[0].Items) != 1 {
+	if err != nil || len(shelves) != 2 || shelves[1].ID != "dir-anime" || len(shelves[1].Items) != 0 {
 		t.Fatalf("unexpected quark shelves: %+v, err=%v", shelves, err)
+	}
+
+	// 网盘分页过滤同目录的字幕文件，只返回可用的影片条目。
+	page, err := p.(*SourceAdapter).QueryShelfPage(context.Background(), src, "dir-frieren", false, 0, model.ShelfFilter{Keyword: "frieren"})
+	if err != nil || len(page.Items) != 1 || page.Total != 1 || page.NextStart != 0 {
+		t.Fatalf("unexpected filtered Quark page: %+v, err=%v", page, err)
 	}
 
 	detail, err := p.GetPlayDetail(context.Background(), src, "dir:dir-frieren")
@@ -746,6 +820,26 @@ func TestQuarkPluginEndToEndWithMockServer(t *testing.T) {
 	if err != nil || resolved.URL != "https://cdn.quark.test/vid-1.mkv" || resolved.Headers["Referer"] != "https://pan.quark.cn/" {
 		t.Fatalf("unexpected resolved quark stream: %+v, err=%v", resolved, err)
 	}
+	// 目录首屏只读 50 个文件。已保存的 FID 可以直接播放并补查同目录字幕。
+	long, err := p.GetPlayDetail(context.Background(), src, "dir:dir-long")
+	if err != nil || len(long.Episodes) != 50 || long.EpisodeNextStart != 50 {
+		t.Fatalf("unexpected first episode page: %+v, err=%v", long, err)
+	}
+	adapter := p.(*SourceAdapter)
+	ep, err := adapter.GetEpisodeByID(context.Background(), src, "dir:dir-long", "long-205", "Long.S01E205")
+	if err != nil || ep.ID != "long-205" || ep.Episode != 205 {
+		t.Fatalf("unexpected restored episode: %+v, err=%v", ep, err)
+	}
+	restored, err := mp.ResolveStream(context.Background(), src, "dir:dir-long", ep.ID)
+	if err != nil || restored.URL != "https://cdn.quark.test/long-205.mkv" || len(restored.Subtitles) != 1 ||
+		restored.Subtitles[0].URL != "https://cdn.quark.test/sub-205.ass" {
+		t.Fatalf("unexpected restored stream: %+v, err=%v", restored, err)
+	}
+	last, err := adapter.GetEpisodePage(context.Background(), src, "dir:dir-long", 200)
+	if err != nil || len(last.Episodes) != 5 || last.Episodes[4].ID != ep.ID || last.NextStart != 0 {
+		t.Fatalf("unexpected last episode page: %+v, err=%v", last, err)
+	}
+
 }
 
 func TestBangumiScraperPluginEndToEnd(t *testing.T) {
