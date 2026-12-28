@@ -17,6 +17,7 @@ import (
 	"github.com/wushuo894/ani-kino/internal/bluray"
 	"github.com/wushuo894/ani-kino/internal/mediafs"
 	"github.com/wushuo894/ani-kino/internal/model"
+	"github.com/wushuo894/ani-kino/internal/netproxy"
 )
 
 // BlurayISOURL 将本地或远程蓝光 .iso 路径包装为本机可任意 Range 拖动的视频流 URL。
@@ -132,14 +133,14 @@ func (s *Server) openRemoteBlurayISO(remotePath string) (*bluray.Stream, error) 
 	case model.SourceWebDAV:
 		r := &httpRangeReaderAt{
 			fetch: func(ctx context.Context, rangeHdr string) (*http.Response, error) {
-				return cli.webdav.DoRangeRequest(ctx, remotePath, rangeHdr)
+				return cli.webdav.DoRangeRequest(netproxy.PlaybackContext(ctx), remotePath, rangeHdr)
 			},
 		}
 		return bluray.OpenISO(r, nil)
 	case model.SourceOpenList:
 		r := &httpRangeReaderAt{
 			fetch: func(ctx context.Context, rangeHdr string) (*http.Response, error) {
-				return cli.openlist.OpenStream(ctx, remotePath, rangeHdr)
+				return cli.openlist.OpenStream(netproxy.PlaybackContext(ctx), remotePath, rangeHdr)
 			},
 		}
 		return bluray.OpenISO(r, nil)

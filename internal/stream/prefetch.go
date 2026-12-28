@@ -2,6 +2,8 @@ package stream
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -38,17 +40,19 @@ type inflightChunk struct {
 }
 
 type rangeProxySession struct {
-	id          string
-	rawURL      string
-	resolvedURL string
-	contentType string
-	size        int64
-	rangeOK     bool
-	conns         int
-	client        *http.Client
-	headers       map[string]string
-	useDownloadUA bool
-	lastAccess    int64
+	id             string
+	playlistSecret string
+	localBaseURL   string
+	rawURL         string
+	resolvedURL    string
+	contentType    string
+	size           int64
+	rangeOK        bool
+	conns          int
+	client         *http.Client
+	headers        map[string]string
+	useDownloadUA  bool
+	lastAccess     int64
 
 	probeMu  sync.Mutex
 	probed   bool
@@ -75,15 +79,19 @@ func (s *Server) RegisterDownloadProxyWithHeaders(rawURL string, conns int, src 
 	return s.registerRangeProxy(rawURL, conns, src, headers, true)
 }
 
+// registerRangeProxy 为直通及多线程预读共用同一个回源会话。
 func (s *Server) registerRangeProxy(rawURL string, conns int, src model.MediaSource, headers map[string]string, useDownloadUA bool) string {
 	target := strings.TrimSpace(rawURL)
 	if !strings.HasPrefix(target, "http://") && !strings.HasPrefix(target, "https://") {
 		return rawURL
 	}
-	if strings.HasPrefix(target, s.baseURL) {
+	if strings.HasPrefix(target, s.baseURL+"/") {
 		return rawURL
 	}
-	if conns < 1 {
+	// 已知 MPD 直接走清单转发，避免预读时把 XML 当成视频首分片。
+	if parsed, err := url.Parse(target); err == nil && !useDownloadUA && isDASHURL(parsed) {
+		conns = 1
+	} else if conns < 1 {
 		conns = 2
 	}
 	if conns > 8 {
@@ -100,9 +108,9 @@ func (s *Server) registerRangeProxy(rawURL string, conns int, src model.MediaSou
 		}
 	}
 
-	// 相同直链可能通过不同线路使用不同代理或证书策略。
-	proxyURL, skipTLS := src.ActiveLineNetworkOptions()
-	hashInput := fmt.Sprintf("%q|%q|%t|%d", target, proxyURL, skipTLS, conns)
+	// 相同直链可能需要不同的证书校验策略。
+	skipTLS := src.SkipTLSVerifyForActiveLine()
+	hashInput := fmt.Sprintf("%q|%t|%d", target, skipTLS, conns)
 	if useDownloadUA {
 		hashInput = "dl|" + hashInput
 	}
@@ -138,16 +146,18 @@ func (s *Server) registerRangeProxy(rawURL string, conns int, src model.MediaSou
 	httpClient := emby.BuildHTTPClient(src)
 	httpClient.Timeout = 30 * time.Second
 	sess := &rangeProxySession{
-		id:            id,
-		rawURL:        target,
-		conns:         conns,
-		client:        httpClient,
-		headers:       hdrCopy,
-		useDownloadUA: useDownloadUA,
-		lastAccess:    time.Now().UnixNano(),
-		chunks:        make(map[int64]*cachedChunk),
-		inflight:      make(map[int64]*inflightChunk),
-		sem:           make(chan struct{}, conns),
+		id:             id,
+		playlistSecret: rand.Text(),
+		localBaseURL:   s.baseURL,
+		rawURL:         target,
+		conns:          conns,
+		client:         httpClient,
+		headers:        hdrCopy,
+		useDownloadUA:  useDownloadUA,
+		lastAccess:     time.Now().UnixNano(),
+		chunks:         make(map[int64]*cachedChunk),
+		inflight:       make(map[int64]*inflightChunk),
+		sem:            make(chan struct{}, conns),
 	}
 	s.proxySessions[id] = sess
 	s.proxyMu.Unlock()
@@ -155,19 +165,31 @@ func (s *Server) registerRangeProxy(rawURL string, conns int, src model.MediaSou
 	return fmt.Sprintf("%s/stream/proxy-range?id=%s", s.baseURL, url.QueryEscape(id))
 }
 
+// applyHeaders 转发播放头，并选用应用统一的播放或下载 User-Agent。
 func (sess *rangeProxySession) applyHeaders(req *http.Request) {
 	for k, v := range sess.headers {
-		if strings.EqualFold(strings.TrimSpace(k), "User-Agent") {
-			continue
+		if !strings.EqualFold(strings.TrimSpace(k), "User-Agent") {
+			req.Header.Set(k, v)
 		}
-		req.Header.Set(k, v)
 	}
-	// 强制锁定宿主 User-Agent（下载通道使用独立 DownloadUserAgent），禁止插件自定义请求头覆盖 UA
+	sess.applyUserAgent(req)
+}
+
+// applyUserAgent 避免插件自定义头覆盖应用的 User-Agent。
+func (sess *rangeProxySession) applyUserAgent(req *http.Request) {
 	if sess.useDownloadUA {
 		req.Header.Set("User-Agent", model.DownloadUserAgent())
 	} else {
 		req.Header.Set("User-Agent", model.UserAgent())
 	}
+}
+
+// upstreamContext 让视频、清单子资源和外挂字幕跟随播放器开关，下载仍按全局设置回源。
+func (sess *rangeProxySession) upstreamContext(ctx context.Context) context.Context {
+	if sess.useDownloadUA {
+		return ctx
+	}
+	return netproxy.PlaybackContext(ctx)
 }
 
 // ClearProxySessions 释放全部 Range 预读代理会话及其分片内存缓存（用于停止播放后主动归还内存）。
@@ -198,7 +220,7 @@ func (s *Server) WarmupRangeProxy(proxyURL string) {
 	s.proxyMu.RLock()
 	sess := s.proxySessions[id]
 	s.proxyMu.RUnlock()
-	if sess == nil {
+	if sess == nil || sess.conns == 1 {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -212,22 +234,31 @@ func (s *Server) WarmupRangeProxy(proxyURL string) {
 	}
 }
 
+// handleProxyRange 处理播放地址及该会话签发的 HLS 子资源。
 func (s *Server) handleProxyRange(w http.ResponseWriter, r *http.Request) {
-	id := r.URL.Query().Get("id")
-	if id == "" {
-		http.NotFound(w, r)
-		return
-	}
-	s.proxyMu.RLock()
-	sess := s.proxySessions[id]
-	s.proxyMu.RUnlock()
+	sess := s.rangeProxySession(r.URL.Query().Get("id"))
 	if sess == nil {
 		http.NotFound(w, r)
 		return
 	}
-	s.proxyMu.Lock()
-	sess.lastAccess = time.Now().UnixNano()
-	s.proxyMu.Unlock()
+
+	// HLS 子资源独立回源，每个地址和重定向都按全局代理规则判断。
+	if r.URL.Path != "/stream/proxy-range" {
+		target := r.URL.Query().Get("url")
+		sig, err := hex.DecodeString(r.URL.Query().Get("sig"))
+		if target == "" || err != nil || !hmac.Equal(sig, sess.signHLSURL(target)) {
+			http.NotFound(w, r)
+			return
+		}
+		sess.passthrough(w, r, target)
+		return
+	}
+
+	// 关闭多线程预读时，直接转发播放器的请求和 Range。
+	if sess.conns == 1 {
+		sess.passthrough(w, r, sess.rawURL)
+		return
+	}
 
 	if err := sess.ensureProbed(r.Context()); err != nil {
 		http.Error(w, "upstream probe failed", http.StatusBadGateway)
@@ -236,7 +267,7 @@ func (s *Server) handleProxyRange(w http.ResponseWriter, r *http.Request) {
 
 	// 若远端不支持 Range 或未知长度，透明透传
 	if !sess.rangeOK || sess.size <= 0 {
-		sess.passthrough(w, r)
+		sess.passthrough(w, r, sess.rawURL)
 		return
 	}
 
@@ -314,6 +345,17 @@ func (s *Server) handleProxyRange(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// rangeProxySession 查找有效播放会话，并刷新本机代理会话的访问时间。
+func (s *Server) rangeProxySession(id string) *rangeProxySession {
+	s.proxyMu.Lock()
+	defer s.proxyMu.Unlock()
+	sess := s.proxySessions[id]
+	if sess != nil {
+		sess.lastAccess = time.Now().UnixNano()
+	}
+	return sess
+}
+
 // ensureProbed 只复用成功结果。取消、超时或临时 HTTP 错误允许后续请求重新探测。
 func (sess *rangeProxySession) ensureProbed(ctx context.Context) error {
 	sess.probeMu.Lock()
@@ -322,7 +364,7 @@ func (sess *rangeProxySession) ensureProbed(ctx context.Context) error {
 		return nil
 	}
 	probeStarted := time.Now()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, sess.rawURL, nil)
+	req, err := http.NewRequestWithContext(sess.upstreamContext(ctx), http.MethodGet, sess.rawURL, nil)
 	if err != nil {
 		return err
 	}
@@ -337,7 +379,7 @@ func (sess *rangeProxySession) ensureProbed(ctx context.Context) error {
 		return fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
 	// 部分服务器声明支持 Range 却始终返回完整文件，只对实际返回起始于 0 的合法前缀区间开启预读。
-	if resp.StatusCode == http.StatusPartialContent {
+	if resp.StatusCode == http.StatusPartialContent && !isHLSPlaylist(resp) && !isDASHManifest(resp) {
 		header := resp.Header.Get("Content-Range")
 		gotStart, gotEnd, total, ok := netproxy.ParseContentRange(header)
 		wantEnd := probeHeadSize - 1
@@ -465,7 +507,7 @@ func (sess *rangeProxySession) fetchChunk(ctx context.Context, idx int64) ([]byt
 	if target == "" {
 		target = sess.rawURL
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	req, err := http.NewRequestWithContext(sess.upstreamContext(ctx), http.MethodGet, target, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -511,13 +553,20 @@ func (sess *rangeProxySession) evictIfNeededLocked() {
 	}
 }
 
-func (sess *rangeProxySession) passthrough(w http.ResponseWriter, r *http.Request) {
-	req, err := http.NewRequestWithContext(r.Context(), r.Method, sess.rawURL, nil)
+// passthrough 保留播放器的 Range 请求，并将播放清单中的子地址导回本地代理。
+func (sess *rangeProxySession) passthrough(w http.ResponseWriter, r *http.Request, target string) {
+	req, err := http.NewRequestWithContext(sess.upstreamContext(r.Context()), r.Method, target, nil)
 	if err != nil {
 		http.Error(w, "bad url", http.StatusBadGateway)
 		return
 	}
-	sess.applyHeaders(req)
+	// 播放清单可以引用第三方服务，只向同源地址发送播放鉴权头。
+	origin, _ := url.Parse(sess.rawURL)
+	if origin != nil && origin.Scheme == req.URL.Scheme && strings.EqualFold(origin.Host, req.URL.Host) {
+		sess.applyHeaders(req)
+	} else {
+		sess.applyUserAgent(req)
+	}
 	if rng := r.Header.Get("Range"); rng != "" {
 		req.Header.Set("Range", rng)
 	}
@@ -536,6 +585,45 @@ func (sess *rangeProxySession) passthrough(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	defer resp.Body.Close()
+	dash := isDASHManifest(resp)
+	if sess.playlistSecret != "" && !sess.useDownloadUA &&
+		(resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusPartialContent) &&
+		((r.Method == http.MethodGet && (isHLSPlaylist(resp) || dash)) || (r.Method == http.MethodHead && dash)) {
+		if r.Method == http.MethodHead {
+			// 清单重写会改变长度，不向播放器提供上游清单的字节数。
+			w.Header().Set("Content-Type", dashContentType)
+			return
+		}
+		// 对清单读取完整响应，改写后以新的长度返回。
+		if resp.StatusCode == http.StatusPartialContent {
+			_ = resp.Body.Close()
+			req.Header.Del("Range")
+			resp, err = client.Do(req)
+			if err != nil {
+				http.Error(w, "upstream playlist failed", http.StatusBadGateway)
+				return
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				w.WriteHeader(resp.StatusCode)
+				return
+			}
+		}
+		contentType := "application/vnd.apple.mpegurl"
+		rewrite := sess.rewriteHLSPlaylist
+		if isDASHManifest(resp) {
+			contentType = dashContentType
+			rewrite = sess.rewriteDASHManifest
+		}
+		playlist, err := rewrite(resp)
+		if err != nil {
+			http.Error(w, "upstream playlist failed", http.StatusBadGateway)
+			return
+		}
+		w.Header().Set("Content-Type", contentType)
+		_, _ = w.Write(playlist)
+		return
+	}
 	for _, h := range []string{"Content-Type", "Content-Length", "Content-Range", "Accept-Ranges"} {
 		if v := resp.Header.Get(h); v != "" {
 			w.Header().Set(h, v)

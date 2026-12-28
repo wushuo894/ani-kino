@@ -4,7 +4,7 @@ import { NButton, NIcon, NInput, NSelect, useMessage } from 'naive-ui'
 import { confirmAction } from '../../composables/useConfirmDialog'
 import { SettingsOutline, SparklesOutline, TrashOutline } from '@vicons/ionicons5'
 import { App, type AppSettings, type ImageCacheStats, type PluginScraperMeta } from '../../mygo'
-import { formatFileSize } from '../../utils/externalPlayer'
+import { formatFileSize } from '../../utils/format'
 import PluginConfigModal from '../plugins/PluginConfigModal.vue'
 
 const props = defineProps<{

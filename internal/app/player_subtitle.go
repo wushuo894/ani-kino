@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/wushuo894/ani-kino/internal/model"
-	"github.com/wushuo894/ani-kino/internal/netproxy"
 	"github.com/wushuo894/ani-kino/internal/subtitle"
 )
 
@@ -36,34 +35,23 @@ func (a *App) CheckAISubtitleCapability() model.AISubtitleCapability {
 
 // ListAISubtitleModels 从 OpenAI 官方或自定义中转站拉取可用模型列表，供设置页一键选择。
 func (a *App) ListAISubtitleModels(baseURL, apiKey string) ([]string, error) {
-	cfg, _ := a.store.GetSettings()
-	proxyURL := ""
-	if cfg.ProxyEnabled && strings.TrimSpace(cfg.ProxyURL) != "" {
-		proxyURL = strings.TrimSpace(cfg.ProxyURL)
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	return subtitle.ListOpenAIModels(ctx, baseURL, apiKey, proxyURL)
+	return subtitle.ListOpenAIModels(ctx, baseURL, apiKey)
 }
 
 // TestAISubtitleConfig 使用指定参数（支持测试尚未保存的表单值）试译一句日语台词，验证 AI 字幕配置是否可用。
 func (a *App) TestAISubtitleConfig(provider, baseURL, apiKey, modelName, targetLang string) (string, error) {
-	cfg, _ := a.store.GetSettings()
-	proxyURL := ""
-	if cfg.ProxyEnabled && strings.TrimSpace(cfg.ProxyURL) != "" {
-		proxyURL = strings.TrimSpace(cfg.ProxyURL)
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 	return subtitle.TestTranslate(ctx, subtitle.TranslateConfig{
-		Provider:      strings.TrimSpace(provider),
-		BaseURL:       strings.TrimSpace(baseURL),
-		APIKey:        strings.TrimSpace(apiKey),
-		Model:         strings.TrimSpace(modelName),
-		TargetLang:    strings.TrimSpace(targetLang),
-		ProxyURL:      proxyURL,
-		DownloadProxy: netproxy.EffectiveDownloadProxy(cfg),
-		CacheDir:      a.paths.CacheDir,
+		Provider:   strings.TrimSpace(provider),
+		BaseURL:    strings.TrimSpace(baseURL),
+		APIKey:     strings.TrimSpace(apiKey),
+		Model:      strings.TrimSpace(modelName),
+		TargetLang: strings.TrimSpace(targetLang),
+
+		CacheDir: a.paths.CacheDir,
 	})
 }
 
@@ -102,24 +90,19 @@ func (a *App) PlayerTranslateSubtitleAI() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	proxyURL := ""
-	if cfg.ProxyEnabled && strings.TrimSpace(cfg.ProxyURL) != "" {
-		proxyURL = strings.TrimSpace(cfg.ProxyURL)
-	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 
 	outPath, err := subtitle.TranslateFile(ctx, subPath, subtitle.TranslateConfig{
-		Provider:      cfg.AISubProvider,
-		BaseURL:       cfg.AISubBaseURL,
-		APIKey:        cfg.AISubAPIKey,
-		Model:         cfg.AISubModel,
-		TargetLang:    cfg.AISubTargetLang,
-		Bilingual:     cfg.AISubBilingual,
-		ProxyURL:      proxyURL,
-		DownloadProxy: netproxy.EffectiveDownloadProxy(cfg),
-		CacheDir:      a.paths.CacheDir,
+		Provider:   cfg.AISubProvider,
+		BaseURL:    cfg.AISubBaseURL,
+		APIKey:     cfg.AISubAPIKey,
+		Model:      cfg.AISubModel,
+		TargetLang: cfg.AISubTargetLang,
+		Bilingual:  cfg.AISubBilingual,
+
+		CacheDir: a.paths.CacheDir,
 	}, func(done, total int, stage string) {
 		pct := 0
 		if total > 0 {
@@ -188,11 +171,11 @@ func (a *App) ListOnlineSubtitleProviders() []model.PluginSubtitleMeta {
 
 // subtitleSearch 统一控制一次搜索内两批关键词及所有字幕源的生命周期。
 type subtitleSearch struct {
-	once               sync.Once
-	language, proxyURL string
-	providers          []subtitle.OnlineProvider
-	ctx                context.Context
-	cancel             context.CancelFunc
+	once      sync.Once
+	language  string
+	providers []subtitle.OnlineProvider
+	ctx       context.Context
+	cancel    context.CancelFunc
 }
 
 // BeginSubtitleSearch 创建有时限的搜索会话，页面异常退出也能自动释放。
@@ -230,9 +213,6 @@ func (a *App) SearchSubtitleTerm(id, providerID, query string, season int, episo
 	session.once.Do(func() {
 		cfg, _ := a.store.GetSettings()
 		session.language = cfg.TMDBLanguage
-		if cfg.ProxyEnabled {
-			session.proxyURL = strings.TrimSpace(cfg.ProxyURL)
-		}
 		session.providers = a.allOnlineSubtitleProviders()
 	})
 	req := subtitle.OnlineSearchRequest{
@@ -242,7 +222,6 @@ func (a *App) SearchSubtitleTerm(id, providerID, query string, season int, episo
 		TMDBID:    tmdbID,
 		MediaType: mediaType,
 		Language:  session.language,
-		ProxyURL:  session.proxyURL,
 	}
 
 	providers := session.providers
@@ -292,11 +271,6 @@ func (a *App) SearchSubtitleTerm(id, providerID, query string, season int, episo
 
 // PlayerDownloadAndLoadSubtitle 下载（并自动解压 ZIP）选中的在线字幕文件，立即热挂载到当前播放器。
 func (a *App) PlayerDownloadAndLoadSubtitle(item model.OnlineSubtitleItem) (string, error) {
-	cfg, _ := a.store.GetSettings()
-	proxyURL := ""
-	if cfg.ProxyEnabled && strings.TrimSpace(cfg.ProxyURL) != "" {
-		proxyURL = strings.TrimSpace(cfg.ProxyURL)
-	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -315,7 +289,7 @@ func (a *App) PlayerDownloadAndLoadSubtitle(item model.OnlineSubtitleItem) (stri
 			return "", errors.New("未找到对应的在线字幕源")
 		}
 		var err error
-		dlURL, headers, err = prov.ResolveDownload(ctx, item, proxyURL)
+		dlURL, headers, err = prov.ResolveDownload(ctx, item)
 		if err != nil {
 			return "", err
 		}
@@ -328,7 +302,7 @@ func (a *App) PlayerDownloadAndLoadSubtitle(item model.OnlineSubtitleItem) (stri
 	}
 	a.dmMu.Unlock()
 
-	outPath, err := subtitle.DownloadOnlineSubtitle(ctx, dlURL, headers, item.Format, a.paths.CacheDir, proxyURL, dlHint)
+	outPath, err := subtitle.DownloadOnlineSubtitle(ctx, dlURL, headers, item.Format, a.paths.CacheDir, dlHint)
 	if err != nil {
 		return "", err
 	}

@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue'
 import { LayersOutline } from '@vicons/ionicons5'
 import { getPluginIcon } from '../../composables/usePluginIcons'
+import { imageURL } from '../../utils/imageURL'
 
 const props = withDefaults(
   defineProps<{
@@ -33,7 +34,7 @@ const accentColor = computed(() => COLOR_MAP[props.type] || '#6366f1')
 const boxRadius = computed(() => (props.radius > 0 ? props.radius : Math.round(props.size * 0.3)))
 const iconPx = computed(() => Math.round(props.size * 0.56))
 // 普通播放源优先使用显式图标，其次读取插件图标。
-const resolvedIcon = computed(() => props.type === 'all' ? '' : props.iconUrl || getPluginIcon(props.type))
+const resolvedIcon = computed(() => props.type === 'all' ? '' : imageURL(props.iconUrl || getPluginIcon(props.type)) || '')
 const failedIcon = ref('')
 </script>
 

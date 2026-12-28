@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { imageURL } from '../utils/imageURL'
 import type { DetailNavigationState } from '../utils/detailNavigation'
 import { getEpisodeSeasons, groupEpisodeVersions } from '../utils/episodes'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
@@ -12,25 +13,27 @@ import {
   CheckmarkCircle,
   CheckmarkCircleOutline,
   CheckmarkOutline,
-  ChevronDownCircleOutline,
   ChevronDownOutline,
   CloseCircleOutline,
   CloudDownloadOutline,
   CopyOutline,
   DocumentTextOutline,
   EllipsisHorizontal,
+  FilmOutline,
   GlobeOutline,
   GridOutline,
   Heart,
   HeartOutline,
   LayersOutline,
   ListOutline,
+  LogoClosedCaptioning,
   LockClosed,
   LockOpenOutline,
   OpenOutline,
   OptionsOutline,
   Play,
   PlayOutline,
+  PulseOutline,
   RefreshOutline,
   SearchOutline,
   ShareSocialOutline,
@@ -48,11 +51,10 @@ import EpisodeGroupModal from '../components/detail/EpisodeGroupModal.vue'
 import HorizontalShelf from '../components/common/HorizontalShelf.vue'
 import ShareLinkModal from '../components/common/ShareLinkModal.vue'
 import TmdbRematchModal from '../components/detail/TmdbRematchModal.vue'
-import { App, type DownloadTask, type EpisodeItem, type MediaItem, type MediaSource, type PlayDetail, type RelatedMedia } from '../mygo'
+import { App, type DownloadTask, type EpisodeItem, type MediaItem, type MediaTrack, type MediaSource, type PlayDetail, type RelatedMedia } from '../mygo'
 import { applyMonetFromUrl } from '../composables/useMonetColor'
 import { confirmAction } from '../composables/useConfirmDialog'
-import { EXTERNAL_PLAYERS, formatDateCN, formatFileSize } from '../utils/externalPlayer'
-import { formatClock } from '../utils/format'
+import { formatClock, formatDateCN, formatFileSize } from '../utils/format'
 
 const props = defineProps<{
   sourceId: string
@@ -129,7 +131,6 @@ const epCardFields = useStorage(
   { mergeDefaults: true },
 )
 const showPlotModal = ref(false)
-const mediaInfoExpanded = ref(false)
 const currentPresetId = ref(props.defaultPresetId || 'anime4k')
 
 // 所属系列与相关推荐（异步加载，不阻塞首屏）
@@ -219,15 +220,6 @@ const epMenuShow = ref(false)
 const epMenuX = ref(0)
 const epMenuY = ref(0)
 const epMenuTarget = ref<EpisodeItem | null>(null)
-
-// 格式化字幕芯片文案，避免标题已含格式后缀时重复拼出 "(ASS) (ASS)"
-function formatSubtitleChip(sub: { title?: string; language?: string; format?: string }): string {
-  const base = (sub.title || sub.language || '未知').trim()
-  const fmt = (sub.format || '').trim().toUpperCase()
-  if (!fmt) return base
-  if (base.toUpperCase().includes(fmt)) return base
-  return `${base} · ${fmt}`
-}
 
 let loadSeq = 0
 
@@ -344,7 +336,6 @@ async function loadDetail(options: LoadDetailOptions = {}) {
     savedDetailScrollTop = restore.scrollTop
     selectedEpisodeId.value = restore.episodeId
     activeSeason.value = restore.season
-    mediaInfoExpanded.value = restore.mediaInfoExpanded
     const related = restore.relatedMedia
     if (related) {
       const visibleSources = new Set(props.sources.map(source => source.id))
@@ -364,7 +355,6 @@ async function loadDetail(options: LoadDetailOptions = {}) {
   episodePageFailed.value = false
   loading.value = true
   if (!preserveState) {
-    mediaInfoExpanded.value = false
     relatedMedia.value = null
   } else if (detailPageRef.value && savedDetailScrollTop > 0) {
     // 从播放页 v-show 恢复显示时，部分 WebView 会重置 scrollTop，这里立即还原
@@ -464,7 +454,6 @@ function captureNavigationState(): DetailNavigationState {
     episodes: detail.value?.episodes ?? [],
     episodeNextStart: detail.value?.episodeNextStart,
     relatedMedia: relatedMedia.value,
-    mediaInfoExpanded: mediaInfoExpanded.value,
   }
 }
 
@@ -735,6 +724,9 @@ function advanceBackdrop() {
   const nextSrc = list[nextIdx]
   if (!nextSrc || nextSrc === backdropSlots.value[activeBackdropSlot.value]) return
 
+  const requestURL = imageURL(nextSrc)
+  if (!requestURL) return
+
   const seq = ++backdropSwitchSeq
   const preloader = new Image()
   preloader.onload = () => {
@@ -755,7 +747,7 @@ function advanceBackdrop() {
     if (seq !== backdropSwitchSeq) return
     backdropIndex = nextIdx
   }
-  preloader.src = nextSrc
+  preloader.src = requestURL
 }
 
 function startBackdropCarousel() {
@@ -892,6 +884,66 @@ const selectedGroupVersions = computed<EpisodeItem[]>(() => {
   const key = `${selectedEpisode.value.season}:${selectedEpisode.value.episode}`
   return episodeGroups.value.find((g) => g.key === key)?.versions ?? [selectedEpisode.value]
 })
+
+const mediaTrackKinds = new Map([
+  ['video', { label: '视频', icon: FilmOutline }],
+  ['audio', { label: '音频', icon: PulseOutline }],
+  ['subtitle', { label: '字幕', icon: LogoClosedCaptioning }],
+])
+
+// 优先展示服务端轨道，缺少轨道列表时用分集规格与现有字幕作为回退。
+const mediaTrackCards = computed(() => {
+  const episode = selectedEpisode.value
+  if (!episode) return []
+
+  const tracks = [...(episode.mediaTracks ?? [])]
+  if (!tracks.some(track => track.type === 'video') &&
+      (episode.videoResolution || episode.videoCodec || episode.videoRange || (episode.videoWidth && episode.videoHeight))) {
+    tracks.unshift({ type: 'video' })
+  }
+  if (!tracks.some(track => track.type === 'subtitle')) {
+    for (const subtitle of episode.subtitles ?? []) {
+      tracks.push({
+        type: 'subtitle',
+        title: subtitle.title,
+        language: subtitle.language,
+        codec: subtitle.format,
+        external: Boolean(subtitle.filePath || subtitle.url),
+      })
+    }
+  }
+
+  const primaryVideo = tracks.find(track => track.type === 'video')
+  return tracks.flatMap(track => {
+    const kind = mediaTrackKinds.get(track.type)
+    const rows = mediaTrackRows(track, track === primaryVideo ? episode : undefined)
+    return kind && rows.length ? [{ ...kind, type: track.type, rows }] : []
+  })
+})
+
+// 只展示来源提供的数值。分集级的动态范围和分辨率只补到主视频轨。
+function mediaTrackRows(track: MediaTrack, episode?: EpisodeItem) {
+  const width = track.width || episode?.videoWidth
+  const height = track.height || episode?.videoHeight
+  const rows = [
+    { label: '标题', value: track.title },
+    { label: '语言', value: track.language },
+    { label: '编解码器', value: (track.codec || episode?.videoCodec)?.toUpperCase() },
+    { label: '配置', value: track.profile },
+    { label: '分辨率', value: width && height ? `${width} × ${height}` : episode?.videoResolution },
+    { label: '动态范围', value: episode?.videoRange ? formatVideoRangeLabel(episode.videoRange) : '' },
+    { label: '帧率', value: track.frameRate ? `${Number(track.frameRate.toFixed(3))} fps` : '' },
+    { label: '码率', value: track.bitrate ? formatBitrate(track.bitrate) : '' },
+    { label: '声道布局', value: track.layout },
+    { label: '声道数', value: track.channels ? `${track.channels} ch` : '' },
+    { label: '采样率', value: track.sampleRate ? `${track.sampleRate.toLocaleString()} Hz` : '' },
+    { label: '位深度', value: track.bitDepth ? `${track.bitDepth} bit` : '' },
+    { label: '默认', value: track.isDefault === undefined ? '' : track.isDefault ? '是' : '否' },
+    { label: '强制', value: track.isForced === undefined ? '' : track.isForced ? '是' : '否' },
+    { label: '来源', value: track.type === 'subtitle' || track.type === 'audio' ? (track.external ? '外挂' : '内封') : '' },
+  ]
+  return rows.filter(row => row.value)
+}
 
 const displayEpisodeTotal = computed(() => {
   if (!item.value) return 0
@@ -1198,13 +1250,6 @@ function handleShareEpisode(ep: EpisodeItem) {
   shareModalShow.value = true
 }
 
-async function openExternal(playerUrl: string) {
-  try {
-    await App.openExternalURL(playerUrl)
-  } catch (err: any) {
-    message.error(err?.message || '唤起外部播放器失败')
-  }
-}
 </script>
 
 <template>
@@ -1234,7 +1279,7 @@ async function openExternal(playerUrl: string) {
           v-if="backdropSlots[0]"
           class="cinema-backdrop"
           :class="{ 'is-active': activeBackdropSlot === 0, 'is-ambient': backdropLowRes }"
-          :src="backdropSlots[0]"
+          :src="imageURL(backdropSlots[0])"
           :alt="item.title"
           @load="handleDetailBackdropLoad($event, 0)"
         />
@@ -1242,7 +1287,7 @@ async function openExternal(playerUrl: string) {
           v-if="backdropSlots[1]"
           class="cinema-backdrop"
           :class="{ 'is-active': activeBackdropSlot === 1, 'is-ambient': backdropLowRes }"
-          :src="backdropSlots[1]"
+          :src="imageURL(backdropSlots[1])"
           :alt="item.title"
           @load="handleDetailBackdropLoad($event, 1)"
         />
@@ -1262,7 +1307,7 @@ async function openExternal(playerUrl: string) {
           <!-- 左下栏：居中 ClearLogo + 3 工具按钮 + 全宽主播放按钮 -->
           <div class="hero-left-col">
             <div class="logo-box">
-              <img v-if="item.logoUrl" class="clear-logo" data-image-fallback="title" :src="item.logoUrl" :alt="item.title" />
+              <img v-if="imageURL(item.logoUrl)" class="clear-logo" data-image-fallback="title" :src="imageURL(item.logoUrl)" :alt="item.title" />
               <h1 class="fallback-title">{{ item.title }}</h1>
               <div
                 v-if="showOriginalTitle && item.originalTitle && item.originalTitle !== item.title"
@@ -1820,7 +1865,7 @@ async function openExternal(playerUrl: string) {
               <div class="ep-thumb">
                 <img
                   v-if="grp.primary.thumbUrl || item.backdropUrl || item.posterUrl"
-                  :src="grp.primary.thumbUrl || item.backdropUrl || item.posterUrl"
+                  :src="imageURL(grp.primary.thumbUrl || item.backdropUrl || item.posterUrl)"
                   :alt="grp.primary.episodeTitle || item.title"
                   loading="lazy"
                 />
@@ -1946,145 +1991,125 @@ async function openExternal(playerUrl: string) {
           @open-detail="(sid, iid, preview) => emit('open-detail', sid, iid, preview)"
         />
 
-        <!-- 媒体信息折叠开关（位于页面最底部，默认折叠，居中展示） -->
-        <div v-if="selectedEpisode" class="media-info-wrap">
-          <div class="media-info-toggle-row">
+        <!-- 页底常驻信息，文件摘要在前，轨道卡片沿用详情页横向列表。 -->
+        <section v-if="selectedEpisode" class="media-info" aria-label="其他信息">
+          <h2 class="media-info-title">其他信息</h2>
+
+          <dl v-if="item.genres?.length || item.tmdbId || item.bangumiId" class="media-info-overview">
+            <div v-if="item.genres?.length">
+              <dt>类型</dt>
+              <dd>{{ item.genres.join('、') }}</dd>
+            </div>
+            <div v-if="item.tmdbId || item.bangumiId">
+              <dt>数据库链接</dt>
+              <dd class="media-info-row">
+                <button v-if="item.tmdbId" type="button" class="media-info-link" @click="openTMDBPage">
+                  TMDB <NIcon :size="12" aria-hidden="true"><OpenOutline /></NIcon>
+                </button>
+                <button
+                  v-if="item.bangumiId"
+                  type="button"
+                  class="media-info-link"
+                  @click="App.openExternalURL(`https://bgm.tv/subject/${item.bangumiId}`)"
+                >
+                  Bangumi <NIcon :size="12" aria-hidden="true"><OpenOutline /></NIcon>
+                </button>
+              </dd>
+            </div>
+          </dl>
+
+          <div class="media-info-summary">
+            <div class="media-info-file">
+              <h3>媒体信息</h3>
+              <p v-if="item.mediaType !== 'movie'" class="media-info-episode">
+                第 {{ selectedEpisode.episode }} 集<span v-if="selectedEpisode.episodeTitle"> · {{ selectedEpisode.episodeTitle }}</span>
+              </p>
+              <p v-if="selectedEpisode.filePath || selectedEpisode.fileName" class="media-info-path selectable-text">
+                {{ selectedEpisode.filePath || selectedEpisode.fileName }}
+              </p>
+              <p
+                v-if="selectedEpisode.extName || selectedEpisode.fileSize || selectedEpisode.runtime
+                  || selectedEpisode.bitrate || selectedEpisode.danmakuPath || (item.mediaType === 'movie' && item.dateAdded)"
+                class="media-info-row media-info-facts"
+              >
+                <span v-if="selectedEpisode.extName" class="media-info-format">{{ selectedEpisode.extName }}</span>
+                <span v-if="selectedEpisode.fileSize">{{ formatFileSize(selectedEpisode.fileSize) }}</span>
+                <span v-if="selectedEpisode.runtime">{{ selectedEpisode.runtime }}</span>
+                <span v-if="selectedEpisode.bitrate">{{ formatBitrate(selectedEpisode.bitrate) }}</span>
+                <span v-if="item.mediaType === 'movie' && item.dateAdded">
+                  添加于 {{ new Date(item.dateAdded).toLocaleString('zh-CN', { hour12: false }) }}
+                </span>
+                <span v-if="selectedEpisode.danmakuPath" class="media-info-danmaku">已匹配本地 XML 弹幕</span>
+              </p>
+            </div>
+            <div v-if="selectedEpisode.filePath || selectedEpisode.streamUrl" class="media-info-row">
+              <button
+                v-if="selectedEpisode.filePath"
+                type="button"
+                class="media-info-button"
+                @click="handleCopy(selectedEpisode.filePath, '本地路径')"
+              >
+                <NIcon :size="14" aria-hidden="true"><CopyOutline /></NIcon>
+                复制路径
+              </button>
+              <button
+                v-if="selectedEpisode.streamUrl"
+                type="button"
+                class="media-info-button"
+                @click="handleCopy(selectedEpisode.streamUrl, '播放链接')"
+              >
+                <NIcon :size="14" aria-hidden="true"><CopyOutline /></NIcon>
+                复制直链
+              </button>
+            </div>
+          </div>
+
+          <!-- 多版本切换与当前分集共享选中状态。 -->
+          <div v-if="selectedGroupVersions.length > 1" class="media-info-row" role="group" aria-label="版本切换">
+            <span class="media-info-muted" aria-hidden="true">版本切换</span>
             <button
+              v-for="ver in selectedGroupVersions"
+              :key="ver.id"
               type="button"
-              class="media-info-toggle"
-              :class="{ expanded: mediaInfoExpanded }"
-              @click="mediaInfoExpanded = !mediaInfoExpanded"
+              class="media-info-button"
+              :aria-pressed="ver.id === selectedEpisode.id"
+              @click="selectedEpisodeId = ver.id"
             >
-              <NIcon class="media-toggle-icon" :size="18"><ChevronDownCircleOutline /></NIcon>
-              <span>{{ mediaInfoExpanded ? '收起媒体信息' : '展开媒体信息' }}</span>
+              {{ ver.versionLabel || ver.extName || '默认版本' }}
+              <span v-if="ver.fileSize" class="media-info-muted">· {{ formatFileSize(ver.fileSize) }}</span>
             </button>
           </div>
+          <p v-else-if="selectedEpisode.versionLabel && selectedEpisode.versionLabel !== selectedEpisode.fileName" class="media-info-muted">
+            {{ selectedEpisode.versionLabel }}
+          </p>
 
-          <!-- 展开后的暗色毛玻璃「媒体信息」规格卡 + 多版本切换 + 外部播放器栏 -->
-          <div v-if="mediaInfoExpanded" class="media-info-card">
-            <div class="media-info-head">
-              <div class="media-info-title">
-                {{
-                  item.mediaType === 'movie'
-                    ? `媒体信息 · ${item.title}`
-                    : `媒体信息 · 第 ${selectedEpisode.episode} 集（${selectedEpisode.episodeTitle}）`
-                }}
-              </div>
-              <div class="media-info-actions">
-                <button
-                  type="button"
-                  class="ghost-btn"
-                  @click="handleCopy(selectedEpisode.filePath, '本地路径')"
-                >
-                  <NIcon :size="13"><CopyOutline /></NIcon>
-                  <span>复制路径</span>
-                </button>
-                <button
-                  type="button"
-                  class="ghost-btn"
-                  @click="handleCopy(selectedEpisode.streamUrl, '播放链接')"
-                >
-                  <NIcon :size="13"><CopyOutline /></NIcon>
-                  <span>复制直链</span>
-                </button>
-              </div>
-            </div>
-
-            <div v-if="selectedEpisode.filePath" class="media-info-path selectable-text">
-              {{ selectedEpisode.filePath }}
-            </div>
-
-            <!-- 多版本切换条（同集存在多个视频文件时展示） -->
-            <div v-if="selectedGroupVersions.length > 1" class="version-bar">
-              <span class="external-label">版本切换</span>
-              <button
-                v-for="ver in selectedGroupVersions"
-                :key="ver.id"
-                type="button"
-                class="ext-pill"
-                :class="{ active: ver.id === selectedEpisode.id }"
-                @click="selectedEpisodeId = ver.id"
-              >
-                {{ ver.versionLabel || ver.extName }} · {{ formatFileSize(ver.fileSize) }}
-              </button>
-            </div>
-
-            <div class="media-info-tags">
-              <span v-if="selectedEpisode.versionLabel" class="mi-chip accent">
-                {{ selectedEpisode.versionLabel }}
-              </span>
-              <span
-                v-if="selectedEpisode.videoResolution"
-                class="spec-badge"
-                :class="{ 'is-uhd': selectedEpisode.videoResolution === '4K' || selectedEpisode.videoResolution === '8K' }"
-              >
-                {{ selectedEpisode.videoResolution }}
-              </span>
-              <span
-                v-if="selectedEpisode.videoRange"
-                class="spec-badge"
-                :class="videoRangeBadgeClass(selectedEpisode.videoRange)"
-              >
-                <svg
-                  v-if="selectedEpisode.videoRange === 'DV'"
-                  class="dolby-dd-icon"
-                  viewBox="0 0 24 14"
-                  fill="currentColor"
-                  aria-hidden="true"
-                >
-                  <path d="M1 1.5h4.2C8.7 1.5 11 3.9 11 7s-2.3 5.5-5.8 5.5H1V1.5zm3 2.4v6.2h1.2c1.8 0 2.9-1.2 2.9-3.1s-1.1-3.1-2.9-3.1H4z" />
-                  <path d="M23 1.5h-4.2C15.3 1.5 13 3.9 13 7s2.3 5.5 5.8 5.5H23V1.5zm-3 2.4v6.2h-1.2c-1.8 0-2.9-1.2-2.9-3.1s1.1-3.1 2.9-3.1H20z" />
-                </svg>
-                <span>{{ formatVideoRangeLabel(selectedEpisode.videoRange) }}</span>
-              </span>
-              <span v-if="selectedEpisode.videoCodec" class="mi-chip">
-                <span class="mi-k">编码</span>
-                <span class="mi-v">{{ selectedEpisode.videoCodec }}</span>
-              </span>
-              <span v-if="selectedEpisode.bitrate" class="mi-chip">
-                <span class="mi-k">码率</span>
-                <span class="mi-v">{{ formatBitrate(selectedEpisode.bitrate) }}</span>
-              </span>
-              <span v-if="selectedEpisode.extName" class="mi-chip">
-                <span class="mi-k">容器</span>
-                <span class="mi-v">{{ selectedEpisode.extName }}</span>
-              </span>
-              <span v-if="selectedEpisode.fileSize" class="mi-chip">
-                <span class="mi-k">大小</span>
-                <span class="mi-v">{{ formatFileSize(selectedEpisode.fileSize) }}</span>
-              </span>
-              <span v-if="selectedEpisode.runtime" class="mi-chip">
-                <span class="mi-k">时长</span>
-                <span class="mi-v">{{ selectedEpisode.runtime }}</span>
-              </span>
-              <span v-if="selectedEpisode.danmakuPath" class="mi-chip ok">
-                <span class="mi-v">已匹配本地 XML 弹幕</span>
-              </span>
-              <span
-                v-for="(sub, idx) in selectedEpisode.subtitles"
-                :key="`${sub.filePath || sub.url || sub.title}-${idx}`"
-                class="mi-chip"
-                :class="{ sub: !!(sub.filePath || sub.url) }"
-              >
-                <span class="mi-k">{{ sub.filePath || sub.url ? '外挂字幕' : '内封字幕' }}</span>
-                <span class="mi-v">{{ formatSubtitleChip(sub) }}</span>
-              </span>
-            </div>
-
-            <div class="external-bar">
-              <span class="external-label">外部播放器</span>
-              <button
-                v-for="p in EXTERNAL_PLAYERS"
-                :key="p.id"
-                type="button"
-                class="ext-pill"
-                @click="openExternal(p.buildUrl(selectedEpisode.streamUrl, selectedEpisode.episodeTitle))"
-              >
-                {{ p.name }}
-              </button>
-            </div>
-          </div>
-        </div>
+          <HorizontalShelf
+            v-if="mediaTrackCards.length"
+            :key="selectedEpisode.id"
+            :item-count="mediaTrackCards.length"
+            class="media-track-shelf"
+          >
+            <article
+              v-for="(card, index) in mediaTrackCards"
+              :key="index"
+              class="media-track-card"
+              :data-track-type="card.type"
+            >
+              <h4>
+                <span class="media-track-icon">
+                  <NIcon :size="18" aria-hidden="true"><component :is="card.icon" /></NIcon>
+                </span>
+                {{ card.label }}
+              </h4>
+              <dl class="media-track-rows">
+                <div v-for="row in card.rows" :key="row.label">
+                  <dt>{{ row.label }}</dt>
+                  <dd class="selectable-text">{{ row.value }}</dd>
+                </div>
+              </dl>
+            </article>
+          </HorizontalShelf>
+        </section>
       </section>
       </div>
 
@@ -2094,7 +2119,7 @@ async function openExternal(playerUrl: string) {
           <img
             v-if="item.posterUrl"
             class="plot-modal-poster"
-            :src="item.posterUrl"
+            :src="imageURL(item.posterUrl)"
             :alt="item.title"
           />
           <div class="plot-modal-text selectable-text">
@@ -2819,266 +2844,6 @@ async function openExternal(playerUrl: string) {
   -webkit-backdrop-filter: blur(6px);
 }
 
-.batch-dl-seasons {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  overflow-x: auto;
-  padding-bottom: 10px;
-  margin-bottom: 10px;
-  border-bottom: 1px solid rgba(148, 163, 184, 0.12);
-  scrollbar-width: none;
-}
-
-.batch-dl-seasons::-webkit-scrollbar {
-  display: none;
-}
-
-.batch-season-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 4px 12px;
-  border-radius: 999px;
-  border: none;
-  background: rgba(148, 163, 184, 0.1);
-  color: var(--text-secondary, #94a3b8);
-  font-size: 12px;
-  font-weight: 500;
-  white-space: nowrap;
-  cursor: pointer;
-  flex-shrink: 0;
-  transition: all 0.15s ease;
-}
-
-.batch-season-pill:hover:not(.active) {
-  color: var(--text-primary);
-  background: rgba(148, 163, 184, 0.16);
-}
-
-.batch-season-pill.active {
-  background: var(--accent, #6366f1);
-  color: #ffffff;
-  font-weight: 600;
-}
-
-.batch-season-cnt {
-  font-size: 10.5px;
-  font-weight: 700;
-  padding: 0 5px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.22);
-}
-
-.batch-dl-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 10px;
-}
-
-.batch-dl-quick {
-  display: flex;
-  gap: 6px;
-}
-
-.batch-dl-count {
-  font-size: 12px;
-  color: var(--text-tertiary, #94a3b8);
-}
-
-.batch-dl-right {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.batch-view-toggle {
-  display: inline-flex;
-  padding: 2px;
-  border-radius: 8px;
-  background: rgba(148, 163, 184, 0.12);
-  gap: 2px;
-}
-
-.batch-view-btn {
-  width: 24px;
-  height: 24px;
-  border-radius: 6px;
-  border: none;
-  background: transparent;
-  color: var(--text-secondary, #94a3b8);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  transition: all 0.15s ease;
-}
-
-.batch-view-btn.active {
-  background: var(--accent, #6366f1);
-  color: #ffffff;
-}
-
-.batch-dl-scroll {
-  max-height: 52vh;
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-  padding-right: 2px;
-}
-
-.batch-dl-section {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.batch-section-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 2px 2px 4px;
-  border-bottom: 1px solid rgba(148, 163, 184, 0.12);
-}
-
-.batch-section-title {
-  font-size: 12.5px;
-  font-weight: 700;
-  color: var(--text-primary);
-}
-
-.batch-section-meta {
-  font-size: 11.5px;
-  color: var(--text-tertiary, #94a3b8);
-  font-variant-numeric: tabular-nums;
-}
-
-.batch-dl-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(84px, 1fr));
-  gap: 8px;
-  padding: 2px;
-}
-
-.batch-grid-cell {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 3px;
-  padding: 10px 6px;
-  border-radius: 10px;
-  border: 1px solid transparent;
-  background: rgba(148, 163, 184, 0.09);
-  color: var(--text-primary);
-  cursor: pointer;
-  transition: all 0.15s ease;
-}
-
-.batch-grid-cell:hover:not(.disabled) {
-  background: rgba(148, 163, 184, 0.16);
-}
-
-.batch-grid-cell.selected {
-  background: var(--accent-soft, rgba(99, 102, 241, 0.18));
-  border-color: var(--accent, #6366f1);
-  color: var(--accent, #a5b4fc);
-}
-
-.batch-grid-cell.downloaded:not(.selected) {
-  background: rgba(16, 185, 129, 0.1);
-}
-
-.batch-grid-cell.disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
-}
-
-.batch-grid-ep {
-  font-size: 12.5px;
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-}
-
-.batch-grid-sub {
-  font-size: 10.5px;
-  color: var(--text-tertiary, #94a3b8);
-  font-variant-numeric: tabular-nums;
-}
-
-.batch-grid-sub.is-done {
-  color: #34d399;
-  font-weight: 600;
-}
-
-.batch-grid-check {
-  position: absolute;
-  top: 4px;
-  right: 4px;
-  width: 15px;
-  height: 15px;
-  border-radius: 999px;
-  background: var(--accent, #6366f1);
-  color: #ffffff;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.batch-dl-list {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.batch-dl-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 7px 10px;
-  border-radius: 8px;
-  background: rgba(148, 163, 184, 0.08);
-  cursor: pointer;
-  user-select: none;
-  font-size: 12.5px;
-}
-
-.batch-dl-row.disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-
-.batch-dl-ep {
-  font-weight: 700;
-  color: var(--accent, #818cf8);
-  min-width: 44px;
-  flex-shrink: 0;
-}
-
-.batch-dl-title {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.batch-dl-size {
-  font-size: 11.5px;
-  color: var(--text-tertiary, #94a3b8);
-  flex-shrink: 0;
-}
-
-.batch-dl-done {
-  font-size: 11px;
-  font-weight: 600;
-  color: #34d399;
-  flex-shrink: 0;
-}
-
 .episodes-section {
   position: relative;
   z-index: 2;
@@ -3486,285 +3251,227 @@ async function openExternal(playerUrl: string) {
   width: 46%;
 }
 
-.media-info-wrap {
-  margin-top: 22px;
-}
-
-.media-info-toggle-row {
-  display: flex;
-  justify-content: center;
-}
-
-.media-info-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 2px;
-  border: none;
-  background: transparent;
-  color: var(--ink-secondary);
-  font-size: 13.5px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: color 0.18s ease;
-}
-
-.media-info-toggle:hover {
+/* 信息区靠留白和背景区分内容，操作控件用底色反馈状态。 */
+.media-info {
+  display: grid;
+  gap: 20px;
+  min-width: 0;
+  margin-top: 36px;
   color: var(--ink-primary);
-}
-
-.media-toggle-icon {
-  opacity: 0.78;
-  transition: transform 0.22s ease, opacity 0.18s ease;
-}
-
-.media-info-toggle:hover .media-toggle-icon {
-  opacity: 1;
-}
-
-.media-info-toggle.expanded .media-toggle-icon {
-  transform: rotate(180deg);
-}
-
-.media-info-card {
-  margin-top: 12px;
-  padding: 20px 22px;
-  border-radius: 16px;
-  background: rgba(14, 18, 28, 0.56);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  backdrop-filter: blur(24px) saturate(150%);
-  -webkit-backdrop-filter: blur(24px) saturate(150%);
-  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.28);
-}
-
-.media-info-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
+  font-size: 13px;
+  line-height: 1.55;
 }
 
 .media-info-title {
-  font-size: 14.5px;
-  font-weight: 600;
-  color: #f8fafc;
-  letter-spacing: -0.01em;
+  margin: 0;
+  font-size: 21px;
+  font-weight: 700;
+  line-height: 1.3;
 }
 
-.media-info-path {
-  margin-top: 10px;
-  padding: 8px 12px;
-  border-radius: 10px;
-  background: rgba(0, 0, 0, 0.24);
-  border: 1px solid rgba(255, 255, 255, 0.06);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+.media-info-overview {
+  display: grid;
+  gap: 14px;
+  margin: 0;
+}
+
+.media-info-overview dt {
+  margin-bottom: 4px;
+  color: var(--ink-muted);
   font-size: 12px;
-  line-height: 1.5;
-  color: rgba(226, 232, 240, 0.72);
-  word-break: break-all;
+  font-weight: 600;
 }
 
-.media-info-actions {
-  display: flex;
-  gap: 8px;
-  flex-shrink: 0;
+.media-info-summary h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 650;
 }
 
-.ghost-btn {
+.media-info-overview dd,
+.media-info p,
+.media-track-rows dd {
+  margin: 0;
+  color: var(--ink-secondary);
+  overflow-wrap: anywhere;
+}
+
+.media-info-link {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 6px 12px;
-  border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  background: rgba(255, 255, 255, 0.06);
-  color: rgba(241, 245, 249, 0.88);
+  padding: 2px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.045);
+  color: var(--ink-secondary);
+  font: inherit;
   font-size: 12px;
-  font-weight: 500;
   cursor: pointer;
-  transition: all 0.16s ease;
 }
 
-.ghost-btn:hover {
-  color: #ffffff;
-  border-color: rgba(255, 255, 255, 0.26);
-  background: rgba(255, 255, 255, 0.13);
+.media-info-link:hover {
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--ink-primary);
 }
 
-.media-info-tags {
-  margin-top: 14px;
+.media-info-summary {
   display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 12px 24px;
+  padding: 16px 18px;
+  border-radius: 14px;
+  background: rgba(15, 20, 30, 0.72);
 }
 
-.mi-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 28px;
-  padding: 0 11px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.07);
-  border: 1px solid rgba(255, 255, 255, 0.1);
+.media-info-file {
+  display: grid;
+  flex: 1 1 320px;
+  gap: 5px;
+  min-width: 0;
+}
+
+.media-info .media-info-episode {
+  color: var(--ink-primary);
+  font-weight: 550;
+}
+
+.media-info .media-info-path {
+  color: var(--ink-muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 12px;
-  line-height: 1;
-  color: #f1f5f9;
+  line-height: 1.6;
 }
 
-.mi-chip .mi-k {
-  color: rgba(203, 213, 225, 0.66);
-  font-weight: 500;
+.media-info-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  min-width: 0;
 }
 
-.mi-chip .mi-v {
-  color: #f8fafc;
-  font-weight: 600;
+.media-info .media-info-facts {
+  margin-top: 4px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }
 
-.mi-chip.accent {
-  background: color-mix(in srgb, var(--accent) 24%, rgba(255, 255, 255, 0.04));
-  border-color: color-mix(in srgb, var(--accent) 44%, rgba(255, 255, 255, 0.1));
-  color: #eef2ff;
-  font-weight: 600;
+.media-info-format {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.09);
+  color: var(--ink-primary);
+  font-weight: 650;
 }
 
-.mi-chip.ok {
-  background: rgba(16, 185, 129, 0.16);
-  border-color: rgba(52, 211, 153, 0.28);
+.media-info .media-info-muted {
+  color: var(--ink-muted);
+  font-size: 12px;
 }
 
-.mi-chip.ok .mi-v {
+.media-info-danmaku {
   color: #a7f3d0;
 }
 
-.mi-chip.sub {
-  background: rgba(56, 189, 248, 0.14);
-  border-color: rgba(56, 189, 248, 0.26);
-}
-
-.mi-chip.sub .mi-k {
-  color: rgba(186, 230, 253, 0.78);
-}
-
-.mi-chip.sub .mi-v {
-  color: #e0f2fe;
-}
-
-.external-bar {
-  margin-top: 16px;
-  padding-top: 14px;
-  border-top: 1px solid rgba(255, 255, 255, 0.08);
-  display: flex;
+.media-info-button {
+  display: inline-flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.external-label {
-  font-size: 12px;
-  font-weight: 500;
-  color: rgba(203, 213, 225, 0.62);
-  margin-right: 2px;
-}
-
-.ext-pill {
-  padding: 5px 12px;
-  border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  background: rgba(255, 255, 255, 0.05);
-  color: rgba(241, 245, 249, 0.86);
-  font-size: 12px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: all 0.16s ease;
-}
-
-.ext-pill:hover,
-.ext-pill.active {
-  color: #ffffff;
-  border-color: color-mix(in srgb, var(--accent) 55%, rgba(255, 255, 255, 0.2));
-  background: color-mix(in srgb, var(--accent) 26%, rgba(255, 255, 255, 0.06));
-}
-
-.version-bar {
-  margin-top: 12px;
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.actors-section {
-  margin-top: 28px;
-}
-
-.actors-row {
-  display: flex;
-  gap: 14px;
-  overflow-x: auto;
-  padding-top: 8px;
-  padding-bottom: 10px;
-  margin-top: -8px;
-}
-
-.actor-card {
-  flex: 0 0 100px;
-  width: 100px;
-  max-width: 100px;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  text-align: center;
-  cursor: pointer;
-  transition: transform 0.16s ease;
-}
-
-.actor-card:hover {
-  transform: translateY(-2px);
-}
-
-.actor-avatar {
-  width: 68px;
-  height: 68px;
-  border-radius: 999px;
-  overflow: hidden;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-subtle);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 20px;
-  font-weight: 700;
-  color: var(--ink-muted);
-}
-
-.actor-avatar img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-}
-
-.actor-name {
-  margin-top: 8px;
-  width: 100%;
-  font-size: 12.5px;
-  font-weight: 600;
+  gap: 6px;
+  max-width: 100%;
+  padding: 5px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.045);
   color: var(--ink-primary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  font: inherit;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  cursor: pointer;
 }
 
-.actor-role {
-  margin-top: 2px;
-  width: 100%;
-  font-size: 11px;
+.media-info-button:hover,
+.media-info-button[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--accent) 22%, rgba(255, 255, 255, 0.06));
+}
+
+.media-info-button:focus-visible,
+.media-info-link:focus-visible {
+  outline: 2px solid var(--ink-primary);
+  outline-offset: 2px;
+}
+
+/* 用图标色调区分视频、音频和字幕，参数继续采用标签和值两列。 */
+.media-track-shelf {
+  min-width: 0;
+}
+
+.media-track-shelf :deep(.shelf-nav-btn) {
+  border: 0;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
+}
+
+.media-track-card {
+  --track-tint: #a5b4fc;
+  box-sizing: border-box;
+  flex: 0 0 min(288px, 100%);
+  align-self: stretch;
+  min-width: 0;
+  padding: 15px 16px 16px;
+  border-radius: 14px;
+  background: rgba(15, 20, 30, 0.86);
+}
+
+.media-track-card[data-track-type="audio"] {
+  --track-tint: #99e2cc;
+}
+
+.media-track-card[data-track-type="subtitle"] {
+  --track-tint: #f0c995;
+}
+
+.media-track-card h4 {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin: 0 0 14px;
+  font-size: 15px;
+  font-weight: 650;
+}
+
+.media-track-icon {
+  display: grid;
+  flex: 0 0 32px;
+  place-items: center;
+  height: 32px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--track-tint) 14%, transparent);
+  color: var(--track-tint);
+}
+
+.media-track-rows {
+  /* 参数行以间距和对齐区分，减少卡片内的分割线。 */
+  display: grid;
+  row-gap: 8px;
+  margin: 0;
+}
+
+.media-track-rows > div {
+  display: grid;
+  grid-template-columns: 5em minmax(0, 1fr);
+  gap: 8px;
+  font-size: 12px;
+}
+
+.media-track-rows dt {
   color: var(--ink-muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+}
+
+.media-track-rows dd {
+  color: var(--ink-primary);
+  font-variant-numeric: tabular-nums;
 }
 
 .plot-modal-body {
@@ -3808,7 +3515,7 @@ async function openExternal(playerUrl: string) {
   color: #fecaca;
 }
 
-/* 所属系列徽章与相关推荐横排海报栏 */
+/* 所属系列徽章 */
 .collection-pill {
   display: inline-flex;
   align-items: center;
@@ -3825,95 +3532,4 @@ async function openExternal(playerUrl: string) {
   white-space: nowrap;
 }
 
-.related-section {
-  margin-top: 26px;
-}
-
-.related-head {
-  display: flex;
-  align-items: baseline;
-  gap: 10px;
-  margin-bottom: 12px;
-}
-
-.related-title {
-  font-size: 16px;
-  font-weight: 700;
-  color: rgba(248, 250, 252, 0.94);
-  letter-spacing: -0.01em;
-}
-
-.related-count {
-  font-size: 12px;
-  color: rgba(203, 213, 225, 0.68);
-}
-
-.related-card {
-  width: 142px;
-  flex-shrink: 0;
-  cursor: pointer;
-  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.related-card:hover {
-  transform: translateY(-4px);
-}
-
-.related-poster {
-  position: relative;
-  width: 142px;
-  aspect-ratio: 2 / 3;
-  border-radius: 12px;
-  overflow: hidden;
-  background: rgba(255, 255, 255, 0.08);
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.32);
-}
-
-.related-poster img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  display: block;
-}
-
-.related-poster-empty {
-  width: 100%;
-  height: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 20px;
-  font-weight: 700;
-  color: rgba(226, 232, 240, 0.6);
-}
-
-.related-rating {
-  position: absolute;
-  left: 7px;
-  bottom: 7px;
-  padding: 2px 7px;
-  border-radius: 999px;
-  background: rgba(15, 23, 42, 0.78);
-  backdrop-filter: blur(8px);
-  color: #fbbf24;
-  font-size: 11px;
-  font-weight: 700;
-}
-
-.related-card-title {
-  margin-top: 8px;
-  font-size: 13px;
-  font-weight: 600;
-  color: #f1f5f9;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.related-card-year {
-  margin-top: 2px;
-  font-size: 11.5px;
-  color: rgba(203, 213, 225, 0.68);
-}
 </style>

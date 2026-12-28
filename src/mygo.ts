@@ -237,10 +237,12 @@ export interface AppSettings {
   proxyEnabled: boolean;
   /** 全局代理地址（支持 http:// / https:// / socks5://） */
   proxyUrl: string;
-  /** 不走代理的域名或网段列表（逗号/换行分隔，内置局域网直连） */
+  /** 不走代理的 IP、网段或域名列表（逗号/换行分隔） */
   proxyNoProxy: string;
-  /** 视频播放（libmpv）也使用代理 */
-  proxyForMpv: boolean;
+  /** 允许局域网走全局代理，旧配置缺省时保持局域网直连 */
+  proxyAllowLan: boolean;
+  /** 播放器回源直连，缺省时跟随全局代理 */
+  proxyBypassPlayer: boolean;
   /** 本地目录扫描时自动在线刮削无 NFO 的影片 */
   enableLocalScrape: boolean;
   /** 刮削源优先级列表（"tmdb" 或刮削插件 ID，按顺序优先匹配与回退） */
@@ -557,6 +559,7 @@ export interface EpisodeItem {
   canDownload?: boolean;
   danmakuPath: string;
   subtitles: SubtitleTrack[];
+  mediaTracks?: MediaTrack[];
   markers?: EpisodeMarker[];
   played: boolean;
   positionSec: number;
@@ -611,6 +614,13 @@ export interface ForceScrapeOptions {
   overwriteImages: boolean;
   /** 批量刮削时是否包含已手动锁定的条目 */
   includeLocked: boolean;
+}
+
+/** HomeShelfSourceResult 描述单个可见播放源的首页货架与刷新结果。 */
+export interface HomeShelfSourceResult {
+  sourceId: string;
+  shelves?: MediaShelf[];
+  unavailable?: boolean;
 }
 
 /** ICloudDriveStatus 描述当前设备 iCloud Drive 本地同步目录的可用状态。 */
@@ -794,8 +804,31 @@ export interface MediaSource {
   online: boolean;
   scanning: boolean;
   itemCount: number;
+  /** 远端作品数尚未成功读取 */
+  itemCountUnknown?: boolean;
   createdAt: number;
   updatedAt: number;
+}
+
+/** MediaTrack 保存详情页展示的媒体轨道信息，与播放时使用的外挂字幕地址独立。 */
+export interface MediaTrack {
+  /** video | audio | subtitle */
+  type: string;
+  title?: string;
+  language?: string;
+  codec?: string;
+  profile?: string;
+  width?: number;
+  height?: number;
+  frameRate?: number;
+  bitrate?: number;
+  bitDepth?: number;
+  channels?: number;
+  layout?: string;
+  sampleRate?: number;
+  isDefault?: boolean;
+  isForced?: boolean;
+  external?: boolean;
 }
 
 /** OnlineSubtitleItem 表示在线字幕检索返回的单条候选字幕（兼容内置迅雷源与 subtitle 插件）。 */
@@ -1221,7 +1254,7 @@ export interface SourceLine {
   id: string;
   name: string;
   url: string;
-  /** 线路独立代理（空=跟随源默认设置，"direct"=强制直连） */
+  /** 旧版线路代理字段，仅供旧配置读取 */
   proxyUrl?: string;
   /** 线路独立忽略 TLS 证书校验 */
   skipTlsVerify?: boolean;
@@ -1617,8 +1650,10 @@ export const App = {
   listContinueWatching: bind<[string, number], ContinueWatchingItem[]>("App.ListContinueWatching", (sourceID: string, limit: number) => [sourceID, limit]),
   /** ListDownloadTasks 返回当前隐私锁状态下可见的全部下载任务列表。 */
   listDownloadTasks: bind<[], DownloadTask[]>("App.ListDownloadTasks", () => []),
-  /** ListHomeShelves 返回首页按媒体库分排展示的横向海报货架（Emby/Jellyfin/Plex 真实媒体库 + 本地源按添加的目录拆分媒体库）。 */
+  /** ListHomeShelves 返回可用的媒体库列表，供首页排序设置等只需要列表的调用方使用。 */
   listHomeShelves: bind<[string], MediaShelf[]>("App.ListHomeShelves", (sourceID: string) => [sourceID]),
+  /** ListHomeShelvesBySource 按播放源返回结果，区分刷新失败和成功返回空列表。 */
+  listHomeShelvesBySource: bind<[string], HomeShelfSourceResult[]>("App.ListHomeShelvesBySource", (sourceID: string) => [sourceID]),
   /** ListInstalledPlugins 返回所有已安装的插件列表与运行状态。 */
   listInstalledPlugins: bind<[], InstalledPlugin[]>("App.ListInstalledPlugins", () => []),
   /** ListOnlineSubtitleProviders 返回内置迅雷字幕与所有已启用的在线字幕插件列表。 */
@@ -1642,7 +1677,7 @@ export const App = {
   listShelfPlaybackPage: bind<[string, string, string, string, number], MediaShelfPage>("App.ListShelfPlaybackPage", (sourceID: string, shelfID: string, mode: string, keyword: string, start: number) => [sourceID, shelfID, mode, keyword, start]),
   /** ListShelfTitlePrefixes 返回 Emby 标题排序可用的索引字母。 */
   listShelfTitlePrefixes: bind<[string, string, boolean], string[]>("App.ListShelfTitlePrefixes", (sourceID: string, shelfID: string, ascending: boolean) => [sourceID, shelfID, ascending]),
-  /** ListSources 返回当前隐私锁状态下可见的播放源并附加扫描状态；未解锁时隐藏源直接过滤且不触发远端网络计数刷新。 */
+  /** ListSources 仅读取本地数据与已完成的统计。在线校验和远端计数均按播放源后台执行。 */
   listSources: bind<[], MediaSource[]>("App.ListSources", () => []),
   /** ListTMDBEpisodeGroups 查询指定 TMDB 剧集的可用剧集组列表（如 TV 顺序 / DVD 顺序 / 绝对集数 / 篇章分季）。 */
   listTMDBEpisodeGroups: bind<[number], TMDBEpisodeGroup[]>("App.ListTMDBEpisodeGroups", (tmdbID: number) => [tmdbID]),
@@ -1911,4 +1946,6 @@ export const events = {
   downloadProgress: event<DownloadSummaryEvent>("downloadProgress"),
   /** sourceLineSwitchedEvent 在后台自动故障回退切换线路时向前端广播，供提示与刷新顶栏状态。 */
   sourceLineSwitched: event<SourceLineSwitchNotice>("source-line-switched"),
+  /** sourceStatsUpdatedEvent 通知前端有单个播放源的后台统计变更。 */
+  sourceStatsUpdated: event<boolean>("source-stats-updated"),
 } as const;

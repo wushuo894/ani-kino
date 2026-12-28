@@ -1,3 +1,5 @@
+import { imageURL } from './imageURL'
+
 // 将「我的媒体」12 款艺术封面样式高清渲染到 16:9 Canvas，用于直接上传替换 Emby / Jellyfin 媒体库封面。
 
 export interface CoverStyleOption {
@@ -41,7 +43,7 @@ const FONT_FAMILY =
 const imageCache = new Map<string, Promise<HTMLImageElement | null>>()
 
 function loadImage(url: string): Promise<HTMLImageElement | null> {
-  const clean = (url || '').trim()
+  const clean = imageURL(url)
   if (!clean) return Promise.resolve(null)
   const cached = imageCache.get(clean)
   if (cached) return cached
@@ -944,3 +946,4 @@ export async function renderLibraryCoverToCanvas(
 export function exportCanvasDataURL(canvas: HTMLCanvasElement, quality = 0.92): string {
   return canvas.toDataURL('image/jpeg', quality)
 }
+

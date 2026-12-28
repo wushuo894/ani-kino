@@ -53,13 +53,29 @@ type Runtime struct {
 	vm      *goja.Runtime
 	exports *goja.Object
 
-	kvMu   sync.RWMutex
-	kvPath string
-	kvData map[string]string
+	kv *runtimeKV
+}
+
+// runtimeKV 在同一插件的多个 VM 之间共享文件缓存及写锁。
+type runtimeKV struct {
+	mu   sync.RWMutex
+	once sync.Once
+	path string
+	data map[string]string
+}
+
+// newRuntimeKV 创建延迟读取的插件 KV。
+func newRuntimeKV(pluginDir string) *runtimeKV {
+	return &runtimeKV{path: filepath.Join(pluginDir, ".kv.json"), data: make(map[string]string)}
 }
 
 // NewRuntime 创建并初始化插件 JS 沙箱，加载入口脚本并解析 module.exports。
 func NewRuntime(manifest model.PluginManifest, pluginDir string, imageProxy ImageProxyFunc) (*Runtime, error) {
+	return newRuntime(context.Background(), manifest, pluginDir, imageProxy, newRuntimeKV(pluginDir))
+}
+
+// newRuntime 创建独立 VM，可复用同一插件的 KV，也可在调用取消时停止初始化。
+func newRuntime(ctx context.Context, manifest model.PluginManifest, pluginDir string, imageProxy ImageProxyFunc, kv *runtimeKV) (*Runtime, error) {
 	entry := strings.TrimSpace(manifest.Entry)
 	if entry == "" {
 		entry = "index.js"
@@ -79,12 +95,11 @@ func NewRuntime(manifest model.PluginManifest, pluginDir string, imageProxy Imag
 		pluginDir:  pluginDir,
 		manifest:   manifest,
 		imageProxy: imageProxy,
-		kvPath:     filepath.Join(pluginDir, ".kv.json"),
-		kvData:     make(map[string]string),
+		kv:         kv,
 	}
-	rt.loadKV()
+	kv.once.Do(kv.load)
 
-	if err := rt.initVM(string(raw)); err != nil {
+	if err := rt.initVM(ctx, string(raw)); err != nil {
 		return nil, err
 	}
 	return rt, nil
@@ -93,7 +108,7 @@ func NewRuntime(manifest model.PluginManifest, pluginDir string, imageProxy Imag
 //go:embed shelf_pager.js
 var shelfPagerScript string
 
-func (r *Runtime) initVM(scriptSrc string) error {
+func (r *Runtime) initVM(parent context.Context, scriptSrc string) error {
 	vm := goja.New()
 	vm.SetFieldNameMapper(goja.TagFieldNameMapper("json", true))
 
@@ -107,7 +122,7 @@ func (r *Runtime) initVM(scriptSrc string) error {
 	// 注入受控宿主 Bridge：anikino 与 console
 	r.injectBridge(vm)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 	defer cancel()
 	done := make(chan struct{})
 	go func() {
@@ -282,7 +297,6 @@ func (r *Runtime) injectBridge(vm *goja.Runtime) {
 			Body           string            `json:"body"`
 			TimeoutMs      int               `json:"timeoutMs"`
 			SkipTLSVerify  bool              `json:"skipTlsVerify"`
-			ProxyURL       string            `json:"proxyUrl"`
 			FollowRedirect *bool             `json:"followRedirect"`
 		}
 		if err := json.Unmarshal(b, &reqOpts); err != nil {
@@ -304,7 +318,7 @@ func (r *Runtime) injectBridge(vm *goja.Runtime) {
 			timeout = time.Duration(reqOpts.TimeoutMs) * time.Millisecond
 		}
 
-		transport := netproxy.SharedTransport(reqOpts.ProxyURL, reqOpts.SkipTLSVerify)
+		transport := netproxy.SharedTransport(reqOpts.SkipTLSVerify)
 		client := &http.Client{
 			Transport: transport,
 			Timeout:   timeout,
@@ -470,21 +484,21 @@ func (r *Runtime) injectBridge(vm *goja.Runtime) {
 	// 4. 插件隔离 KV 缓存 bridge
 	kvObj := vm.NewObject()
 	_ = kvObj.Set("get", func(key string) string {
-		r.kvMu.RLock()
-		defer r.kvMu.RUnlock()
-		return r.kvData[key]
+		r.kv.mu.RLock()
+		defer r.kv.mu.RUnlock()
+		return r.kv.data[key]
 	})
 	_ = kvObj.Set("set", func(key, val string) {
-		r.kvMu.Lock()
-		r.kvData[key] = val
-		r.saveKVLocked()
-		r.kvMu.Unlock()
+		r.kv.mu.Lock()
+		r.kv.data[key] = val
+		r.kv.saveLocked()
+		r.kv.mu.Unlock()
 	})
 	_ = kvObj.Set("delete", func(key string) {
-		r.kvMu.Lock()
-		delete(r.kvData, key)
-		r.saveKVLocked()
-		r.kvMu.Unlock()
+		r.kv.mu.Lock()
+		delete(r.kv.data, key)
+		r.kv.saveLocked()
+		r.kv.mu.Unlock()
 	})
 	_ = anikinoObj.Set("kv", kvObj)
 
@@ -508,23 +522,25 @@ func (r *Runtime) hasPermission(perm string) bool {
 	return false
 }
 
-func (r *Runtime) loadKV() {
-	raw, err := os.ReadFile(r.kvPath)
+// load 由 sync.Once 在第一个 VM 启动时读取持久化 KV。
+func (kv *runtimeKV) load() {
+	raw, err := os.ReadFile(kv.path)
 	if err != nil {
 		return
 	}
 	var m map[string]string
 	if json.Unmarshal(raw, &m) == nil && m != nil {
-		r.kvData = m
+		kv.data = m
 	}
 }
 
-func (r *Runtime) saveKVLocked() {
-	b, err := json.MarshalIndent(r.kvData, "", "  ")
+// saveLocked 在持有写锁时写入共享 KV 快照。
+func (kv *runtimeKV) saveLocked() {
+	b, err := json.MarshalIndent(kv.data, "", "  ")
 	if err != nil {
 		return
 	}
-	_ = os.WriteFile(r.kvPath, b, 0o600)
+	_ = os.WriteFile(kv.path, b, 0o600)
 }
 
 func formatJSArgs(args []goja.Value) string {

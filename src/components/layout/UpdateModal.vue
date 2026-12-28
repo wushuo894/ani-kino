@@ -12,7 +12,7 @@ import {
   WarningOutline,
 } from '@vicons/ionicons5'
 import { App as Backend, type AppUpdateStatus } from '../../mygo'
-import { formatFileSize } from '../../utils/externalPlayer'
+import { formatFileSize } from '../../utils/format'
 import ReleaseNotesMarkdown from './ReleaseNotesMarkdown.vue'
 
 const props = defineProps<{

@@ -60,7 +60,6 @@ const emit = defineEmits<{
 
 const message = useMessage()
 
-type SourceProxyMode = 'global' | 'direct' | 'custom'
 
 const sourceTypeGroups: { id: SourceTypeGroup; label: string }[] = [
   { id: 'server', label: '媒体服务器' },
@@ -111,9 +110,6 @@ const saving = ref(false)
 const testing = ref(false)
 const authMode = ref<'password' | 'apikey'>('password')
 const showAdvanced = ref(false)
-const proxyMode = ref<SourceProxyMode>('global')
-const customProxyUrl = ref('')
-const globalProxyInfo = ref<{ enabled: boolean; url: string }>({ enabled: false, url: '' })
 const globalTMDBLanguage = ref('zh-CN')
 const plexPinCode = ref('')
 const plexPinPolling = ref(false)
@@ -339,49 +335,11 @@ function moveCustomScraper(id: string, delta: -1 | 1) {
   form.value.scrapeProviders = cur
 }
 
-async function refreshGlobalProxyInfo() {
-  try {
-    const cfg = await App.getSettings()
-    globalProxyInfo.value = {
-      enabled: Boolean(cfg?.proxyEnabled && cfg?.proxyUrl?.trim()),
-      url: (cfg?.proxyUrl || '').trim(),
-    }
-    globalTMDBLanguage.value = (cfg?.tmdbLanguage || 'zh-CN').trim() || 'zh-CN'
-  } catch {
-    globalProxyInfo.value = { enabled: false, url: '' }
-  }
+// 读取全局 TMDB 语言作为播放源的默认刮削语言。
+async function refreshGlobalTMDBLanguage() {
+  const cfg = await App.getSettings().catch(() => undefined)
+  globalTMDBLanguage.value = (cfg?.tmdbLanguage || 'zh-CN').trim() || 'zh-CN'
 }
-
-function initProxyModeFromForm(rawProxy?: string) {
-  const trimmed = (rawProxy || '').trim()
-  if (trimmed.toLowerCase() === 'direct') {
-    proxyMode.value = 'direct'
-    customProxyUrl.value = ''
-  } else if (trimmed !== '') {
-    proxyMode.value = 'custom'
-    customProxyUrl.value = trimmed
-  } else {
-    proxyMode.value = 'global'
-    customProxyUrl.value = ''
-  }
-}
-
-function setProxyMode(mode: SourceProxyMode) {
-  proxyMode.value = mode
-  if (mode === 'global') {
-    form.value.proxyUrl = ''
-  } else if (mode === 'direct') {
-    form.value.proxyUrl = 'direct'
-  } else {
-    form.value.proxyUrl = customProxyUrl.value.trim()
-  }
-}
-
-watch(customProxyUrl, (val) => {
-  if (proxyMode.value === 'custom') {
-    form.value.proxyUrl = val.trim()
-  }
-})
 
 function switchTypeGroup(group: SourceTypeGroup) {
   activeTypeGroup.value = group
@@ -571,8 +529,7 @@ watch(
       }
       activeTypeGroup.value = getTypeMeta(src.type).group
       authMode.value = src.apiKey && !src.username ? 'apikey' : 'password'
-      initProxyModeFromForm(src.proxyUrl)
-      showAdvanced.value = Boolean(src.proxyUrl || src.skipTlsVerify)
+      showAdvanced.value = Boolean(src.skipTlsVerify)
     } else {
       form.value = emptyForm()
       if (props.prefill) {
@@ -597,10 +554,9 @@ watch(
       // 普通添加始终从媒体服务器开始，深链接按预填类型选择分组。
       activeTypeGroup.value = props.prefill?.type ? getTypeMeta(props.prefill.type).group : 'server'
       authMode.value = form.value.apiKey ? 'apikey' : 'password'
-      initProxyModeFromForm('')
       showAdvanced.value = false
     }
-    void refreshGlobalProxyInfo()
+    void refreshGlobalTMDBLanguage()
     void refreshPluginSources().then(() => {
       if (!props.editingSource && props.prefill?.type) {
         activeTypeGroup.value = getTypeMeta(form.value.type).group
@@ -1215,67 +1171,11 @@ async function handleSave() {
               :class="{ open: showAdvanced }"
               @click="showAdvanced = !showAdvanced"
             >
-              <span>高级网络选项（代理策略 / 自签名证书）</span>
+              <span>高级网络选项（自签名证书）</span>
               <NIcon :size="14" class="adv-arrow"><ChevronDownOutline /></NIcon>
             </button>
 
             <div v-if="showAdvanced" class="advanced-body">
-              <div class="field-group">
-                <div class="auth-head">
-                  <label class="field-label" style="margin: 0">网络代理策略</label>
-                  <div class="auth-segment">
-                    <button
-                      type="button"
-                      class="auth-seg-btn"
-                      :class="{ active: proxyMode === 'global' }"
-                      @click="setProxyMode('global')"
-                    >
-                      跟随全局
-                    </button>
-                    <button
-                      type="button"
-                      class="auth-seg-btn"
-                      :class="{ active: proxyMode === 'direct' }"
-                      @click="setProxyMode('direct')"
-                    >
-                      强制直连
-                    </button>
-                    <button
-                      type="button"
-                      class="auth-seg-btn"
-                      :class="{ active: proxyMode === 'custom' }"
-                      @click="setProxyMode('custom')"
-                    >
-                      自定义
-                    </button>
-                  </div>
-                </div>
-
-                <div v-if="proxyMode === 'global'" class="proxy-policy-note">
-                  <template v-if="globalProxyInfo.enabled">
-                    当前已在「设置 → 网络与系统」开启全局代理（{{ globalProxyInfo.url }}），局域网与 NoProxy 地址将自动直连。
-                  </template>
-                  <template v-else>
-                    当前全局代理未开启，将直接连接；若后续在「设置 → 网络与系统」开启全局代理，此源会自动跟随生效。
-                  </template>
-                </div>
-
-                <div v-else-if="proxyMode === 'direct'" class="proxy-policy-note">
-                  忽略程序全局代理与系统代理，此播放源的接口与视频流均强制直连（适合公网自建 NAS/DDNS）。
-                </div>
-
-                <template v-else>
-                  <NInput
-                    v-model:value="customProxyUrl"
-                    placeholder="http://127.0.0.1:7890 或 socks5://127.0.0.1:7891"
-                    style="margin-top: 6px"
-                  />
-                  <div class="proxy-policy-note">
-                    独立代理优先级高于全局代理，同时作用于该播放源的接口请求与视频播放流。
-                  </div>
-                </template>
-              </div>
-
               <div class="tls-row">
                 <div>
                   <div class="tls-title">允许自签名 HTTPS 证书</div>
@@ -1480,13 +1380,6 @@ async function handleSave() {
 .scrape-switch-sub {
   font-size: 11.5px;
   line-height: 1.45;
-  color: var(--ink-muted);
-}
-
-.proxy-policy-note {
-  margin-top: 6px;
-  font-size: 11.5px;
-  line-height: 1.5;
   color: var(--ink-muted);
 }
 

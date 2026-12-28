@@ -50,7 +50,7 @@ func (a *SourceAdapter) openIPTVIndex(ctx context.Context, src model.MediaSource
 	if err != nil || target == nil || target.Host == "" || target.Scheme != "http" && target.Scheme != "https" {
 		return nil, "", errors.New("请填写 HTTP 或 HTTPS 格式的 IPTV 订阅地址")
 	}
-	digest := sha256.Sum256([]byte(fmt.Sprintf("%s\x00%s\x00%t", target.String(), src.ProxyURL, src.SkipTLSVerify)))
+	digest := sha256.Sum256([]byte(fmt.Sprintf("%s\x00%t", target.String(), src.SkipTLSVerify)))
 	key := hex.EncodeToString(digest[:])
 	indexPath := url.URL{Scheme: "file", Path: filepath.Join(a.pluginDir, "playlist-index.sqlite"), RawQuery: "_pragma=busy_timeout(5000)"}
 	db, err := sql.Open("sqlite", indexPath.String())
@@ -129,7 +129,7 @@ func importIPTVPlaylist(ctx context.Context, db *sql.DB, src model.MediaSource, 
 		return err
 	}
 	request.Header.Set("User-Agent", model.UserAgent())
-	client := &http.Client{Transport: netproxy.SharedTransport(src.ProxyURL, src.SkipTLSVerify), Timeout: 20 * time.Second}
+	client := &http.Client{Transport: netproxy.SharedTransport(src.SkipTLSVerify), Timeout: 20 * time.Second}
 	response, err := client.Do(request)
 	if err != nil {
 		return err

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -33,10 +34,10 @@ func NewClient(rewriter ImageURLRewriter) *Client {
 	return &Client{rewriteImage: rewriter}
 }
 
-// BuildHTTPClient 构造复用共享连接池、支持自签名证书放行与全局/单源代理的 HTTP 客户端。
+// BuildHTTPClient 构造复用共享连接池、支持自签名证书放行与全局代理的 HTTP 客户端。
 func BuildHTTPClient(src model.MediaSource) *http.Client {
-	proxyURL, skipTLS := src.ActiveLineNetworkOptions()
-	return netproxy.SharedHTTPClient(proxyURL, skipTLS, 20*time.Second)
+	skipTLS := src.SkipTLSVerifyForActiveLine()
+	return netproxy.SharedHTTPClient(skipTLS, 20*time.Second)
 }
 
 func effectiveToken(src model.MediaSource) string {
@@ -1286,22 +1287,63 @@ type plexPart struct {
 }
 
 type plexStream struct {
-	ID                   int64  `json:"id"`
-	StreamType           int    `json:"streamType"` // 1=video, 2=audio, 3=subtitle
-	Language             string `json:"language"`
-	LanguageCode         string `json:"languageCode"`
-	Title                string `json:"title"`
-	DisplayTitle         string `json:"displayTitle"`
-	ExtendedDisplayTitle string `json:"extendedDisplayTitle"`
-	Codec                string `json:"codec"`
-	Width                int    `json:"width"`
-	Height               int    `json:"height"`
-	Bitrate              int64  `json:"bitrate"` // Plex 单位为 kbps
-	ColorTrc             string `json:"colorTrc"`
-	DOVIPresent          bool   `json:"DOVIPresent"`
-	DOVIProfile          int    `json:"DOVIProfile"`
-	Key                  string `json:"key"`
-	Selected             bool   `json:"selected"`
+	ID                   int64           `json:"id"`
+	StreamType           int             `json:"streamType"` // 1=video, 2=audio, 3=subtitle
+	Language             string          `json:"language"`
+	LanguageCode         string          `json:"languageCode"`
+	Title                string          `json:"title"`
+	DisplayTitle         string          `json:"displayTitle"`
+	ExtendedDisplayTitle string          `json:"extendedDisplayTitle"`
+	Codec                string          `json:"codec"`
+	Width                int             `json:"width"`
+	Height               int             `json:"height"`
+	Bitrate              int64           `json:"bitrate"` // Plex 单位为 kbps
+	ColorTrc             string          `json:"colorTrc"`
+	DOVIPresent          bool            `json:"DOVIPresent"`
+	DOVIProfile          int             `json:"DOVIProfile"`
+	Key                  string          `json:"key"`
+	Selected             bool            `json:"selected"`
+	Profile              string          `json:"profile"`
+	FrameRate            json.RawMessage `json:"frameRate"`
+	BitDepth             int             `json:"bitDepth"`
+	Channels             int             `json:"channels"`
+	AudioChannelLayout   string          `json:"audioChannelLayout"`
+	SamplingRate         int             `json:"samplingRate"`
+	Default              json.RawMessage `json:"default"`
+	Forced               json.RawMessage `json:"forced"`
+}
+
+// detailTrack 转换 Plex 的轨道类型和码率单位，供详情页按原始轨道顺序展示。
+func (st plexStream) detailTrack() (model.MediaTrack, bool) {
+	var kind string
+	switch st.StreamType {
+	case 1:
+		kind = "video"
+	case 2:
+		kind = "audio"
+	case 3:
+		kind = "subtitle"
+	default:
+		return model.MediaTrack{}, false
+	}
+	// Plex 可能以字符串或数字返回帧率与布尔标识。
+	frameRate, _ := strconv.ParseFloat(strings.Trim(string(st.FrameRate), `"`), 64)
+	return model.MediaTrack{
+		Type: kind, Title: firstNonEmpty(st.Title, st.DisplayTitle),
+		Language: firstNonEmpty(st.Language, st.LanguageCode), Codec: st.Codec, Profile: st.Profile,
+		Width: st.Width, Height: st.Height, FrameRate: frameRate, Bitrate: st.Bitrate * 1000, BitDepth: st.BitDepth,
+		Channels: st.Channels, Layout: st.AudioChannelLayout, SampleRate: st.SamplingRate,
+		IsDefault: plexTrackFlag(st.Default), IsForced: plexTrackFlag(st.Forced), External: st.Key != "",
+	}, true
+}
+
+// plexTrackFlag 保留未提供状态，兼容 Plex 的布尔值与 0/1 标识。
+func plexTrackFlag(raw json.RawMessage) *bool {
+	flag, err := strconv.ParseBool(strings.Trim(string(raw), `"`))
+	if err != nil {
+		return nil
+	}
+	return &flag
 }
 
 // plexProviderIDs 读取新旧 Plex 代理的外部 GUID，忽略 Plex 自己的条目标识。
@@ -1448,7 +1490,11 @@ func (c *Client) expandMediaVersions(src model.MediaSource, itemID string, m ple
 		}
 
 		subs := make([]model.SubtitleTrack, 0)
+		tracks := make([]model.MediaTrack, 0, len(part.Stream))
 		for _, st := range part.Stream {
+			if track, ok := st.detailTrack(); ok {
+				tracks = append(tracks, track)
+			}
 			if st.StreamType != 3 || st.Key == "" {
 				continue
 			}
@@ -1462,6 +1508,10 @@ func (c *Client) expandMediaVersions(src model.MediaSource, itemID string, m ple
 				Format:   st.Codec,
 				URL:      fmt.Sprintf("%s%s%sX-Plex-Token=%s", src.URL, st.Key, sep, token),
 			})
+		}
+
+		if !slices.ContainsFunc(tracks, func(track model.MediaTrack) bool { return track.Type == "audio" }) && media.AudioCodec != "" {
+			tracks = append(tracks, model.MediaTrack{Type: "audio", Codec: media.AudioCodec})
 		}
 
 		epID := m.RatingKey
@@ -1518,6 +1568,7 @@ func (c *Client) expandMediaVersions(src model.MediaSource, itemID string, m ple
 			VideoRange:        videoRange,
 			Bitrate:           bitrate,
 			Subtitles:         subs,
+			MediaTracks:       tracks,
 			Markers:           markers,
 			Played:            played,
 			PositionSec:       posSec,

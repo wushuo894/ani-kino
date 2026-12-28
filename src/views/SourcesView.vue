@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { imageURL } from '../utils/imageURL'
 import { applySortMove, useSortableList } from '../composables/useSortableList'
 import { onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { NButton, NIcon, useMessage } from 'naive-ui'
@@ -458,7 +459,7 @@ defineExpose({ openCreate })
               <div class="card-avatar-wrap">
                 <img
                   v-if="src.avatarUrl && !failedAvatars[src.id]"
-                  :src="src.avatarUrl"
+                  :src="imageURL(src.avatarUrl)"
                   :alt="src.name"
                   class="card-avatar-img"
                   @error="failedAvatars[src.id] = true"
@@ -474,7 +475,7 @@ defineExpose({ openCreate })
                 <div class="card-sub-meta">
                   <span class="card-type-chip">{{ getTypeMeta(src.type).label }}</span>
                   <span class="card-sub-dot">·</span>
-                  <span>{{ src.itemCount }} 部作品</span>
+                  <span>{{ src.itemCountUnknown ? '数量未知' : `${src.itemCount} 部作品` }}</span>
                   <template v-if="isIndexedSourceType(src.type) && src.scrapeThreads">
                     <span class="card-sub-dot">·</span>
                     <span>{{ src.scrapeThreads }} 线程</span>

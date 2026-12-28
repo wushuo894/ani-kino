@@ -734,7 +734,7 @@ func (m *Manager) FetchStoreCatalog(ctx context.Context, sourceURL string) (mode
 	if targetURL == "" {
 		targetURL = DefaultStoreURL
 	}
-	client := netproxy.SharedHTTPClient("", false, 20*time.Second)
+	client := netproxy.SharedHTTPClient(false, 20*time.Second)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
 	if err != nil {
 		return model.PluginStoreCatalog{}, err
@@ -821,7 +821,7 @@ func (m *Manager) InstallFromStore(ctx context.Context, sourceURL, pluginID stri
 	}
 
 	// 保留 GitHub 下载地址，由共享 HTTP 客户端应用全局网络代理。
-	client := netproxy.SharedHTTPClient("", false, 90*time.Second)
+	client := netproxy.SharedHTTPClient(false, 90*time.Second)
 	var (
 		resp    *http.Response
 		lastErr error
@@ -889,7 +889,7 @@ func (m *Manager) InstallFromURL(ctx context.Context, rawURL string) (model.Inst
 	}
 
 	// 直链保留原始地址，和商店下载共用网络代理规则。
-	client := netproxy.SharedHTTPClient("", false, 90*time.Second)
+	client := netproxy.SharedHTTPClient(false, 90*time.Second)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, trimmed, nil)
 	if err != nil {
 		return model.InstalledPlugin{}, fmt.Errorf("构造插件下载请求失败：%w", err)

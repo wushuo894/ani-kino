@@ -127,7 +127,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   demuxerCacheMb: 256,
   cacheMode: 'memory',
   cacheReadAheadSec: 120,
-  prefetchNextEpisode: true,
+  prefetchNextEpisode: false,
   multiThreadStream: false,
   multiThreadConns: 4,
   preferAudioLang: 'jpn,ja,jp',
@@ -169,7 +169,8 @@ const DEFAULT_SETTINGS: AppSettings = {
   proxyEnabled: false,
   proxyUrl: '',
   proxyNoProxy: '',
-  proxyForMpv: false,
+  proxyAllowLan: false,
+  proxyBypassPlayer: false,
   enableLocalScrape: true,
   scraperPriority: [],
   tmdbApiKey: '',
@@ -863,87 +864,6 @@ onMounted(() => {
   grid-template-columns: 196px minmax(0, 1fr);
   gap: 28px;
   align-items: start;
-}
-
-.setting-row-stack {
-  flex-direction: column;
-  align-items: stretch !important;
-  gap: 10px !important;
-}
-
-.dl-tmpl-editor {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  width: 100%;
-}
-
-.dl-tmpl-input-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.dl-token-popover {
-  width: 340px;
-  max-width: 82vw;
-  padding: 4px 2px;
-}
-
-.dl-token-pop-title {
-  font-size: 11.5px;
-  font-weight: 600;
-  color: var(--text-tertiary, #94a3b8);
-  margin-bottom: 8px;
-}
-
-.dl-token-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 6px;
-}
-
-.dl-token-chip {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  padding: 5px 8px;
-  border-radius: 7px;
-  border: none;
-  background: rgba(148, 163, 184, 0.1);
-  color: var(--text-primary);
-  font-size: 11px;
-  cursor: pointer;
-  transition: background-color 0.14s ease, color 0.14s ease;
-}
-
-.dl-token-chip:hover {
-  color: var(--accent, #818cf8);
-  background: var(--accent-soft, rgba(99, 102, 241, 0.16));
-}
-
-.dl-tk-code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-weight: 600;
-}
-
-.dl-tk-desc {
-  font-size: 10.5px;
-  color: var(--text-tertiary, #94a3b8);
-  flex-shrink: 0;
-}
-
-.dl-preview-line {
-  font-size: 11.5px;
-  line-height: 1.5;
-  color: var(--text-tertiary, #94a3b8);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  white-space: normal;
-  word-break: break-all;
-  padding: 5px 9px;
-  border-radius: 7px;
-  background: rgba(148, 163, 184, 0.07);
 }
 
 .settings-nav {

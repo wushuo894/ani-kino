@@ -82,7 +82,7 @@ func isValidMachO(head []byte) bool {
 }
 
 // ensureAppleHelper 优先复用本地缓存，不存在时按精确版本 tag 从 GitHub Release 自动下载并缓存。
-func ensureAppleHelper(ctx context.Context, cacheDir, proxyURL, downloadProxy string) (string, error) {
+func ensureAppleHelper(ctx context.Context, cacheDir string) (string, error) {
 	if existing := findLocalAppleHelper(cacheDir); existing != "" {
 		return existing, nil
 	}
@@ -103,15 +103,10 @@ func ensureAppleHelper(ctx context.Context, cacheDir, proxyURL, downloadProxy st
 		return binPath, nil
 	}
 
-	effectiveProxy := strings.TrimSpace(downloadProxy)
-	if effectiveProxy == "" {
-		effectiveProxy = strings.TrimSpace(proxyURL)
-	}
 	dlCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
-
 	client := &http.Client{
-		Transport: netproxy.SharedTransport(effectiveProxy, false),
+		Transport: netproxy.SharedTransport(false),
 		Timeout:   45 * time.Second,
 	}
 	req, err := http.NewRequestWithContext(dlCtx, http.MethodGet, appleHelperReleaseURL, nil)
@@ -205,8 +200,8 @@ func CheckAISubtitleCapability(cacheDir string) model.AISubtitleCapability {
 	return out
 }
 
-func translateWithAppleAI(ctx context.Context, cacheDir, proxyURL, downloadProxy, targetLang string, lines []string) ([]string, error) {
-	bin, err := ensureAppleHelper(ctx, cacheDir, proxyURL, downloadProxy)
+func translateWithAppleAI(ctx context.Context, cacheDir, targetLang string, lines []string) ([]string, error) {
+	bin, err := ensureAppleHelper(ctx, cacheDir)
 	if err != nil {
 		return nil, err
 	}
@@ -241,8 +236,8 @@ func translateWithAppleAI(ctx context.Context, cacheDir, proxyURL, downloadProxy
 	return parseNumberedResponse(res.Content, lines), nil
 }
 
-func translateWithAppleOffline(ctx context.Context, cacheDir, proxyURL, downloadProxy, targetLang string, lines []string) ([]string, error) {
-	bin, err := ensureAppleHelper(ctx, cacheDir, proxyURL, downloadProxy)
+func translateWithAppleOffline(ctx context.Context, cacheDir, targetLang string, lines []string) ([]string, error) {
+	bin, err := ensureAppleHelper(ctx, cacheDir)
 	if err != nil {
 		return nil, err
 	}

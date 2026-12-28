@@ -7,9 +7,7 @@ import {
   CheckmarkOutline,
   CreateOutline,
   EllipsisHorizontal,
-  FlashOutline,
   GitBranchOutline,
-  GlobeOutline,
   RadioButtonOffOutline,
   ShieldCheckmarkOutline,
   SpeedometerOutline,
@@ -34,10 +32,6 @@ const probeMap = ref<Record<string, SourceLineProbeResult>>({})
 const editingLineId = ref<string>('')
 
 const lines = computed(() => props.source.lines || [])
-
-function isDirectLine(line: SourceLine): boolean {
-  return (line.proxyUrl || '').trim().toLowerCase() === 'direct'
-}
 
 function normalizeLineURL(raw?: string): string {
   const address = (raw || '').trim().replace(/\/+$/, '')
@@ -286,10 +280,6 @@ function latencyClass(r?: SourceLineProbeResult): string {
             <div class="line-preview-title-row">
               <span class="line-name-text">{{ line.name.trim() || `线路 ${idx + 1}` }}</span>
               <span v-if="line.id === source.activeLineId" class="line-badge is-active">使用中</span>
-              <span v-if="isDirectLine(line)" class="line-badge is-direct">
-                <NIcon :size="10"><FlashOutline /></NIcon>
-                直连
-              </span>
               <span
                 v-if="duplicateLineIds.has(line.id)"
                 class="line-badge is-warn"
@@ -343,7 +333,7 @@ function latencyClass(r?: SourceLineProbeResult): string {
           </div>
         </div>
 
-        <!-- 专注编辑态：干净舒展，使用分段胶囊切代理策略，无拥挤感 -->
+        <!-- 线路编辑区 -->
         <div v-else class="line-editor">
           <div class="line-editor-grid">
             <label class="line-field">
@@ -375,27 +365,6 @@ function latencyClass(r?: SourceLineProbeResult): string {
           </div>
 
           <div class="line-editor-foot">
-            <div class="proxy-segment" role="radiogroup" aria-label="线路代理策略">
-              <button
-                type="button"
-                class="proxy-seg-btn"
-                :class="{ active: !isDirectLine(line) }"
-                @click="updateLine(idx, { proxyUrl: '' })"
-              >
-                <NIcon :size="12"><GlobeOutline /></NIcon>
-                <span>跟随默认代理</span>
-              </button>
-              <button
-                type="button"
-                class="proxy-seg-btn is-direct"
-                :class="{ active: isDirectLine(line) }"
-                @click="updateLine(idx, { proxyUrl: 'direct' })"
-              >
-                <NIcon :size="12"><FlashOutline /></NIcon>
-                <span>强制直连</span>
-              </button>
-            </div>
-
             <div class="line-editor-actions">
               <button
                 v-if="line.id !== source.activeLineId && line.url.trim()"
@@ -697,11 +666,6 @@ function latencyClass(r?: SourceLineProbeResult): string {
   color: var(--accent);
 }
 
-.line-badge.is-direct {
-  background: rgba(34, 183, 132, 0.14);
-  color: #22b784;
-}
-
 .line-badge.is-warn {
   background: rgba(234, 179, 8, 0.15);
   color: #eab308;
@@ -858,45 +822,9 @@ function latencyClass(r?: SourceLineProbeResult): string {
 .line-editor-foot {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   gap: 8px;
   flex-wrap: wrap;
-}
-
-.proxy-segment {
-  display: inline-flex;
-  padding: 2px;
-  border-radius: 999px;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-subtle);
-}
-
-.proxy-seg-btn {
-  height: 24px;
-  padding: 0 9px;
-  border-radius: 999px;
-  border: none;
-  background: transparent;
-  color: var(--ink-muted);
-  font-family: inherit;
-  font-size: 11px;
-  font-weight: 500;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  cursor: pointer;
-  transition: background-color 0.14s ease, color 0.14s ease;
-}
-
-.proxy-seg-btn.active {
-  background: var(--bg-surface-strong);
-  color: var(--ink-primary);
-  font-weight: 600;
-}
-
-.proxy-seg-btn.is-direct.active {
-  background: rgba(34, 183, 132, 0.16);
-  color: #22b784;
 }
 
 .line-editor-actions {

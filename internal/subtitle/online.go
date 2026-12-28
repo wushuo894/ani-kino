@@ -34,7 +34,6 @@ type OnlineSearchRequest struct {
 	TMDBID    int
 	MediaType string
 	Language  string
-	ProxyURL  string
 }
 
 // OnlineProvider 是所有在线字幕源（内置迅雷与 type=="subtitle" 插件）的统一抽象接口。
@@ -42,7 +41,7 @@ type OnlineProvider interface {
 	ID() string
 	Name() string
 	Search(ctx context.Context, req OnlineSearchRequest) ([]model.OnlineSubtitleItem, error)
-	ResolveDownload(ctx context.Context, item model.OnlineSubtitleItem, proxyURL string) (string, map[string]string, error)
+	ResolveDownload(ctx context.Context, item model.OnlineSubtitleItem) (string, map[string]string, error)
 }
 
 // ResultCount 兼容字幕源返回的整数和十进制字符串，忽略未知值和带单位的模糊数字。
@@ -87,7 +86,7 @@ func (x *XunleiProvider) Search(ctx context.Context, req OnlineSearchRequest) ([
 	endpoint := base + "/oracle/subtitle?name=" + url.QueryEscape(q)
 
 	client := &http.Client{
-		Transport: netproxy.SharedTransport(req.ProxyURL, false),
+		Transport: netproxy.SharedTransport(false),
 		Timeout:   15 * time.Second,
 	}
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
@@ -174,7 +173,8 @@ func (x *XunleiProvider) Search(ctx context.Context, req OnlineSearchRequest) ([
 	return out, nil
 }
 
-func (x *XunleiProvider) ResolveDownload(_ context.Context, item model.OnlineSubtitleItem, _ string) (string, map[string]string, error) {
+// ResolveDownload 返回搜索结果附带的迅雷字幕下载地址和请求头。
+func (x *XunleiProvider) ResolveDownload(_ context.Context, item model.OnlineSubtitleItem) (string, map[string]string, error) {
 	if strings.TrimSpace(item.DownloadURL) == "" {
 		return "", nil, errors.New("该字幕缺少下载链接")
 	}
@@ -208,7 +208,6 @@ func DownloadOnlineSubtitle(
 	headers map[string]string,
 	formatHint string,
 	cacheDir string,
-	proxyURL string,
 	hints ...OnlineDownloadHint,
 ) (string, error) {
 	rawURL := strings.TrimSpace(downloadURL)
@@ -220,7 +219,7 @@ func DownloadOnlineSubtitle(
 	}
 
 	client := &http.Client{
-		Transport: netproxy.SharedTransport(proxyURL, false),
+		Transport: netproxy.SharedTransport(false),
 		Timeout:   25 * time.Second,
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)

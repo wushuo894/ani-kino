@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { imageURL } from '../../utils/imageURL'
 import { computed } from 'vue'
 import HorizontalShelf from '../common/HorizontalShelf.vue'
 import RelatedPosterCard from './RelatedPosterCard.vue'
@@ -42,7 +43,7 @@ const rows = computed(() => {
         @click="emit('filter-actor', actor.name)"
       >
         <div class="actor-avatar">
-          <img v-if="actor.thumb" :src="actor.thumb" :alt="actor.name" loading="lazy" />
+          <img v-if="actor.thumb" :src="imageURL(actor.thumb)" :alt="actor.name" loading="lazy" />
           <span v-else>{{ actor.name.slice(0, 1) }}</span>
         </div>
         <div class="actor-name" :title="actor.name">{{ actor.name }}</div>

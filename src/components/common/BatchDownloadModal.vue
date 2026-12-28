@@ -5,7 +5,7 @@ import { useStorage } from '@vueuse/core'
 import { NButton, NCheckbox, NIcon, NModal, NSpin, useMessage } from 'naive-ui'
 import { CheckmarkOutline, GridOutline, ListOutline } from '@vicons/ionicons5'
 import { App, type DownloadTask, type EpisodeItem } from '../../mygo'
-import { formatFileSize } from '../../utils/externalPlayer'
+import { formatFileSize } from '../../utils/format'
 
 const props = defineProps<{
   show: boolean

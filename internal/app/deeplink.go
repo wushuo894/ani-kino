@@ -349,7 +349,8 @@ func (a *App) PlayDirectURL(rawURL, title, subURL string, startSec float64, pres
 		subs = append(subs, model.SubtitleTrack{URL: s, Title: filepath.Base(s)})
 	}
 
-	target, mpvHTTPProxy := a.resolvePlayTargetAndProxy(target, cfg, model.MediaSource{})
+	target = a.resolvePlayTarget(target, cfg, model.MediaSource{}, nil)
+	a.proxyPlaybackSubtitles(subs, cfg, model.MediaSource{})
 
 	return a.player.Play(player.PlayRequest{
 		Session:    seq,
@@ -374,7 +375,6 @@ func (a *App) PlayDirectURL(rawURL, title, subURL string, startSec float64, pres
 		ItemID:       "direct",
 		EpisodeID:    "direct",
 		TargetURL:    target,
-		HTTPProxy:    mpvHTTPProxy,
 		Subtitles:    subs,
 		StartSec:     startSec,
 		PresetID:     presetID,

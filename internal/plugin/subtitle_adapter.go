@@ -71,7 +71,7 @@ func (a *SubtitleAdapter) Search(ctx context.Context, req subtitle.OnlineSearchR
 		"tmdbId":    req.TMDBID,
 		"mediaType": req.MediaType,
 		"language":  req.Language,
-		"proxyUrl":  req.ProxyURL,
+		"proxyUrl":  "", // 兼容旧插件请求字段。网络请求遵循宿主代理规则。
 		"config":    a.currentConfig(),
 	}
 	// 显式接收多种时间格式，避免字符串时间导致整个插件结果反序列化失败。
@@ -119,7 +119,8 @@ func (a *SubtitleAdapter) Search(ctx context.Context, req subtitle.OnlineSearchR
 	return out, nil
 }
 
-func (a *SubtitleAdapter) ResolveDownload(ctx context.Context, item model.OnlineSubtitleItem, proxyURL string) (string, map[string]string, error) {
+// ResolveDownload 返回现有下载地址，或调用插件解析地址与下载鉴权头。
+func (a *SubtitleAdapter) ResolveDownload(ctx context.Context, item model.OnlineSubtitleItem) (string, map[string]string, error) {
 	if strings.TrimSpace(item.DownloadURL) != "" {
 		return item.DownloadURL, item.Headers, nil
 	}
@@ -133,7 +134,7 @@ func (a *SubtitleAdapter) ResolveDownload(ctx context.Context, item model.Online
 	payload := map[string]any{
 		"id":       item.ID,
 		"title":    item.Title,
-		"proxyUrl": proxyURL,
+		"proxyUrl": "", // 兼容旧插件请求字段。
 		"config":   a.currentConfig(),
 	}
 	var res struct {

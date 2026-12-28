@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { imageURL } from '../../utils/imageURL'
 import { computed, ref, watch } from 'vue'
 import { NIcon } from 'naive-ui'
 import {
@@ -208,7 +209,7 @@ const filteredItems = computed(() => {
           @click="openCollection(c)"
         >
           <div class="col-poster-frame">
-            <img v-if="c.posterUrl" :src="c.posterUrl" :alt="c.name" loading="lazy" />
+            <img v-if="c.posterUrl" :src="imageURL(c.posterUrl)" :alt="c.name" loading="lazy" />
             <div v-else class="col-poster-fallback">
               <NIcon :size="30"><AlbumsOutline /></NIcon>
             </div>

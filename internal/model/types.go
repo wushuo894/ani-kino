@@ -4,7 +4,6 @@ import (
 	_ "embed"
 	"encoding/json"
 	"maps"
-	"strings"
 )
 
 // SourceType 播放源类型。
@@ -46,7 +45,7 @@ type SourceLine struct {
 	ID            string `json:"id"`
 	Name          string `json:"name"`
 	URL           string `json:"url"`
-	ProxyURL      string `json:"proxyUrl,omitempty"`      // 线路独立代理（空=跟随源默认设置，"direct"=强制直连）
+	ProxyURL      string `json:"proxyUrl,omitempty"`      // 旧版线路代理字段，仅供旧配置读取
 	SkipTLSVerify bool   `json:"skipTlsVerify,omitempty"` // 线路独立忽略 TLS 证书校验
 }
 
@@ -60,23 +59,19 @@ func SupportsSourceLines(srcType string) bool {
 	}
 }
 
-// LineNetworkOptions 根据指定线路解析网络策略，保留播放源保存的默认值。
-func (src MediaSource) LineNetworkOptions(line SourceLine) (proxyURL string, skipTLS bool) {
-	proxyURL = strings.TrimSpace(line.ProxyURL)
-	if proxyURL == "" {
-		proxyURL = strings.TrimSpace(src.ProxyURL)
-	}
-	return proxyURL, src.SkipTLSVerify || line.SkipTLSVerify
+// SkipTLSVerifyForLine 在播放源或指定线路允许自签名证书时跳过 TLS 证书校验。
+func (src MediaSource) SkipTLSVerifyForLine(line SourceLine) bool {
+	return src.SkipTLSVerify || line.SkipTLSVerify
 }
 
-// ActiveLineNetworkOptions 供实际网络请求使用，单线路直接使用播放源配置。
-func (src MediaSource) ActiveLineNetworkOptions() (proxyURL string, skipTLS bool) {
+// SkipTLSVerifyForActiveLine 返回当前线路的证书校验策略。没有激活线路时使用播放源配置。
+func (src MediaSource) SkipTLSVerifyForActiveLine() bool {
 	for _, line := range src.Lines {
 		if line.ID == src.ActiveLineID {
-			return src.LineNetworkOptions(line)
+			return src.SkipTLSVerifyForLine(line)
 		}
 	}
-	return src.LineNetworkOptions(SourceLine{})
+	return src.SkipTLSVerify
 }
 
 // SourceLineProbeResult 描述单条播放源线路的连通性与延迟测速结果。
@@ -150,6 +145,7 @@ type MediaSource struct {
 	Online               bool              `json:"online"`
 	Scanning             bool              `json:"scanning"`
 	ItemCount            int               `json:"itemCount"`
+	ItemCountUnknown     bool              `json:"itemCountUnknown,omitempty"` // 远端作品数尚未成功读取
 	CreatedAt            int64             `json:"createdAt"`
 	UpdatedAt            int64             `json:"updatedAt"`
 }
@@ -304,6 +300,26 @@ type SubtitleTrack struct {
 	URL      string `json:"url"`
 }
 
+// MediaTrack 保存详情页展示的媒体轨道信息，与播放时使用的外挂字幕地址独立。
+type MediaTrack struct {
+	Type       string  `json:"type"` // video | audio | subtitle
+	Title      string  `json:"title,omitempty"`
+	Language   string  `json:"language,omitempty"`
+	Codec      string  `json:"codec,omitempty"`
+	Profile    string  `json:"profile,omitempty"`
+	Width      int     `json:"width,omitempty"`
+	Height     int     `json:"height,omitempty"`
+	FrameRate  float64 `json:"frameRate,omitempty"`
+	Bitrate    int64   `json:"bitrate,omitempty"`
+	BitDepth   int     `json:"bitDepth,omitempty"`
+	Channels   int     `json:"channels,omitempty"`
+	Layout     string  `json:"layout,omitempty"`
+	SampleRate int     `json:"sampleRate,omitempty"`
+	IsDefault  *bool   `json:"isDefault,omitempty"`
+	IsForced   *bool   `json:"isForced,omitempty"`
+	External   bool    `json:"external,omitempty"`
+}
+
 // EpisodeMarker 描述单集片头/片尾跳过时间段（来自 Plex Marker 或 Emby/Jellyfin Intro Skipper）。
 type EpisodeMarker struct {
 	Type     string  `json:"type"`     // intro | credits
@@ -340,6 +356,7 @@ type EpisodeItem struct {
 	CanDownload       *bool             `json:"canDownload,omitempty"`     // 服务端条目级下载权限（nil 表示跟随播放源权限）
 	DanmakuPath       string            `json:"danmakuPath"`
 	Subtitles         []SubtitleTrack   `json:"subtitles"`
+	MediaTracks       []MediaTrack      `json:"mediaTracks,omitempty"`
 	Markers           []EpisodeMarker   `json:"markers,omitempty"`
 	Played            bool              `json:"played"`
 	PositionSec       float64           `json:"positionSec"`
@@ -582,8 +599,9 @@ type AppSettings struct {
 	ScreenshotIncludeSub   bool               `json:"screenshotIncludeSub"`   // 截图是否包含字幕与弹幕
 	ProxyEnabled           bool               `json:"proxyEnabled"`           // 启用程序全局代理
 	ProxyURL               string             `json:"proxyUrl"`               // 全局代理地址（支持 http:// / https:// / socks5://）
-	ProxyNoProxy           string             `json:"proxyNoProxy"`           // 不走代理的域名或网段列表（逗号/换行分隔，内置局域网直连）
-	ProxyForMPV            bool               `json:"proxyForMpv"`            // 视频播放（libmpv）也使用代理
+	ProxyNoProxy           string             `json:"proxyNoProxy"`           // 不走代理的 IP、网段或域名列表（逗号/换行分隔）
+	ProxyAllowLAN          bool               `json:"proxyAllowLan"`          // 允许局域网走全局代理，旧配置缺省时保持局域网直连
+	ProxyBypassPlayer      bool               `json:"proxyBypassPlayer"`      // 播放器回源直连，缺省时跟随全局代理
 	EnableLocalScrape      bool               `json:"enableLocalScrape"`      // 本地目录扫描时自动在线刮削无 NFO 的影片
 	ScraperPriority        []string           `json:"scraperPriority"`        // 刮削源优先级列表（"tmdb" 或刮削插件 ID，按顺序优先匹配与回退）
 	TMDBAPIKey             string             `json:"tmdbApiKey"`             // TMDB API Key（支持 v3 Key 或 v4 Read Access Token）
@@ -666,7 +684,7 @@ func DefaultSettings() AppSettings {
 		DemuxerCacheMB:         256,
 		CacheMode:              "memory",
 		CacheReadAheadSec:      120,
-		PrefetchNextEpisode:    true,
+		PrefetchNextEpisode:    false, // 用户可在设置中手动启用下一集预热
 		MultiThreadStream:      false,
 		MultiThreadConns:       4,
 		PreferAudioLang:        "jpn,ja,jp",
@@ -957,6 +975,13 @@ type MediaShelf struct {
 	NativeFolders     bool        `json:"nativeFolders,omitempty"`     // 播放源插件支持文件夹浏览。
 	NativeKeyword     bool        `json:"nativeKeyword,omitempty"`     // 仅支持在媒体库内按关键词分页搜索。
 	Items             []MediaItem `json:"items"`
+}
+
+// HomeShelfSourceResult 描述单个可见播放源的首页货架与刷新结果。
+type HomeShelfSourceResult struct {
+	SourceID    string       `json:"sourceId"`
+	Shelves     []MediaShelf `json:"shelves,omitempty"`
+	Unavailable bool         `json:"unavailable,omitempty"`
 }
 
 // PlayerTrack 描述播放器当前媒体的音轨或字幕轨。

@@ -63,8 +63,8 @@ func NewOpenListFS(src model.MediaSource) (*OpenListFS, error) {
 	}
 	u.Path = strings.TrimRight(u.Path, "/")
 
-	proxyURL, skipTLS := src.ActiveLineNetworkOptions()
-	tr := netproxy.SharedTransport(proxyURL, skipTLS)
+	skipTLS := src.SkipTLSVerifyForActiveLine()
+	tr := netproxy.SharedTransport(skipTLS)
 	client := &http.Client{
 		Transport: tr,
 		Timeout:   45 * time.Second,

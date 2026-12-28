@@ -142,7 +142,7 @@ func (p *boundScraperProvider) SearchMedia(ctx context.Context, query, mediaType
 		"mediaType": strings.ToLower(strings.TrimSpace(mediaType)),
 		"year":      year,
 		"language":  p.opts.Language,
-		"proxyUrl":  p.opts.ProxyURL,
+		"proxyUrl":  "", // 兼容旧插件请求字段。网络请求遵循宿主代理规则。
 		"config":    p.adapter.currentConfig(),
 	}
 	var raw []pluginSearchItem
@@ -237,7 +237,7 @@ func (p *boundScraperProvider) ScrapeOne(ctx context.Context, task scraper.Scrap
 		"externalId": extID,
 		"mediaType":  mediaType,
 		"language":   p.opts.Language,
-		"proxyUrl":   p.opts.ProxyURL,
+		"proxyUrl":   "", // 兼容旧插件请求字段。
 		"cleanTitle": task.CleanTitle,
 		"hintYear":   task.HintYear,
 		"episodes":   epHints,

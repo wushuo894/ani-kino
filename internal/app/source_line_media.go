@@ -41,8 +41,8 @@ func (a *App) verifyLineMedia(ctx context.Context, src model.MediaSource, itemID
 			req.Header.Set(key, value)
 		}
 		req.Header.Set("Range", "bytes=0-0")
-		proxy, skipTLS := src.ActiveLineNetworkOptions()
-		resp, err = netproxy.SharedHTTPClient(proxy, skipTLS, 0).Do(req)
+		skipTLS := src.SkipTLSVerifyForActiveLine()
+		resp, err = netproxy.SharedHTTPClient(skipTLS, 0).Do(req)
 	}
 	if err != nil {
 		return err

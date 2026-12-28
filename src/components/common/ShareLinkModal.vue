@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { imageURL } from '../../utils/imageURL'
 import { computed, ref, watch } from 'vue'
 import { refAutoReset } from '@vueuse/core'
 import { NIcon, NModal, NSwitch, useMessage } from 'naive-ui'
@@ -164,7 +165,7 @@ const socialChannels: { id: SocialSharePlatform; label: string; color: string }[
 
       <!-- 作品摘要卡 -->
       <div class="share-hero">
-        <img v-if="displayPoster" class="share-poster" :src="displayPoster" :alt="displayTitle" />
+        <img v-if="displayPoster" class="share-poster" :src="imageURL(displayPoster)" :alt="displayTitle" />
         <div v-else class="share-poster share-poster-fallback">
           <NIcon :size="20"><LinkOutline /></NIcon>
         </div>

@@ -1,10 +1,13 @@
 package stream
 
 import (
+	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
@@ -38,9 +41,9 @@ const (
 	defaultMaxCacheMB    = 2048
 	preferredListenAddr  = "127.0.0.1:47621" // 优先固定高位回环端口，使 WebView HTTP 磁盘缓存跨重启持续命中
 	cacheEvictLowRatio   = 0.85              // 超限时一次清理至上限的 85%，避免边界频繁扫描
-	cachePruneWriteStep  = 16 << 20        // 每累计写入 16 MB 触发一次后台上限检查
-	cachePruneMinElapsed = 5 * time.Minute // 或距上次检查满 5 分钟且有新写入时触发
-	cacheTouchInterval   = 1 * time.Hour   // 命中缓存时按 1 小时节流刷新 ModTime 维持近似 LRU
+	cachePruneWriteStep  = 16 << 20          // 每累计写入 16 MB 触发一次后台上限检查
+	cachePruneMinElapsed = 5 * time.Minute   // 或距上次检查满 5 分钟且有新写入时触发
+	cacheTouchInterval   = 1 * time.Hour     // 命中缓存时按 1 小时节流刷新 ModTime 维持近似 LRU
 )
 
 // Server 提供本地回环 HTTP Range 视频流、本地文件与远端图片磁盘缓存代理服务。
@@ -52,8 +55,9 @@ type Server struct {
 	httpSrv       *http.Server
 	baseURL       string
 
-	proxyMu       sync.RWMutex
-	proxySessions map[string]*rangeProxySession
+	proxyMu          sync.RWMutex
+	proxySessions    map[string]*rangeProxySession
+	subtitleProxyKey string
 
 	allowedMu     sync.RWMutex
 	allowedRoots  []string
@@ -91,12 +95,12 @@ type remoteImageResult struct {
 }
 
 type cachedRemoteClient struct {
-	source   model.MediaSource
-	scheme   string
-	webdav   *mediafs.WebDAVFS
-	openlist *mediafs.OpenListFS
-	smb      *mediafs.SMBFS
-	nfs      *mediafs.NFSFS
+	source           model.MediaSource
+	scheme           string
+	webdav           *mediafs.WebDAVFS
+	openlist         *mediafs.OpenListFS
+	smb              *mediafs.SMBFS
+	nfs              *mediafs.NFSFS
 	lastVideoErrUnix atomic.Int64
 }
 
@@ -111,12 +115,13 @@ func Start(st *store.Store, cacheDir string) (*Server, error) {
 	}
 	_ = os.MkdirAll(cacheDir, 0o700)
 	s := &Server{
-		store:         st,
-		cacheDir:      cacheDir,
-		tmdbImageBase: defaultTMDBImageBase,
-		ln:            ln,
-		baseURL:       "http://" + ln.Addr().String(),
-		thumbSem:      make(chan struct{}, 2),
+		store:            st,
+		cacheDir:         cacheDir,
+		tmdbImageBase:    defaultTMDBImageBase,
+		ln:               ln,
+		baseURL:          "http://" + ln.Addr().String(),
+		thumbSem:         make(chan struct{}, 2),
+		subtitleProxyKey: rand.Text(),
 	}
 	s.SetMaxCacheMB(defaultMaxCacheMB)
 
@@ -126,6 +131,9 @@ func Start(st *store.Store, cacheDir string) (*Server, error) {
 	mux.HandleFunc("/stream/remote-image", s.handleRemoteImage)
 	mux.HandleFunc("/stream/seek-thumb", s.handleSeekThumb)
 	mux.HandleFunc("/stream/proxy-range", s.handleProxyRange)
+	mux.HandleFunc("/stream/proxy-range/", s.handleProxyRange)
+	mux.HandleFunc(dashProxyPath, s.handleDASHProxy)
+	mux.HandleFunc("/stream/proxy-subtitle/", s.handleProxySubtitle)
 	mux.HandleFunc("/stream/bluray-iso", s.handleBlurayISO)
 
 	s.httpSrv = &http.Server{Handler: withCORS(mux)}
@@ -357,7 +365,7 @@ func (s *Server) restoreTMDBImage(ctx context.Context, dstPath, rawURL string) (
 	if err := os.MkdirAll(filepath.Dir(dstPath), 0o700); err != nil {
 		return nil, "", err
 	}
-	client := netproxy.SharedHTTPClient("", false, 20*time.Second)
+	client := netproxy.SharedHTTPClient(false, 20*time.Second)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return nil, "", err
@@ -534,6 +542,8 @@ func (s *Server) ClearCache() error {
 }
 
 func (s *Server) handleRemoteImage(w http.ResponseWriter, r *http.Request) {
+	// 远端内容仅作为图片使用，直接打开回环地址时也不执行其中的脚本。
+	w.Header().Set("Content-Security-Policy", "sandbox")
 	srcID := r.URL.Query().Get("src")
 	encoded := r.URL.Query().Get("u")
 	if encoded == "" {
@@ -655,7 +665,12 @@ func (s *Server) fetchRemoteImage(cachePath, srcID, targetURL string) ([]byte, s
 			_ = os.Remove(tmp)
 		}
 	}
-	return data, resp.Header.Get("Content-Type"), http.StatusOK, nil
+	contentType := resp.Header.Get("Content-Type")
+	// 部分代码托管站点的 SVG 图标会以 text/plain 返回。
+	if isSVGImage(data) {
+		contentType = "image/svg+xml"
+	}
+	return data, contentType, http.StatusOK, nil
 }
 
 func (s *Server) handleVideo(w http.ResponseWriter, r *http.Request) {
@@ -854,8 +869,12 @@ func (s *Server) serveRemoteVideo(w http.ResponseWriter, r *http.Request, remote
 	}
 	switch scheme {
 	case model.SourceWebDAV, model.SourceOpenList:
-		resp, err := s.openHTTPRemoteVideo(r.Context(), cli, remotePath, r.Header.Get("Range"),
-			r.UserAgent() != model.DownloadUserAgent())
+		ctx := r.Context()
+		isPlayback := r.UserAgent() != model.DownloadUserAgent()
+		if isPlayback {
+			ctx = netproxy.PlaybackContext(ctx)
+		}
+		resp, err := s.openHTTPRemoteVideo(ctx, cli, remotePath, r.Header.Get("Range"), isPlayback)
 		if err != nil {
 			cli.logVideoOriginError(r.Context(), 0, err)
 			http.Error(w, "fetch remote stream failed", http.StatusBadGateway)
@@ -924,6 +943,10 @@ func (s *Server) handleFile(w http.ResponseWriter, r *http.Request) {
 	}
 	rawStr := string(rawPath)
 	if mediafs.IsRemotePath(rawStr) {
+		// 只有播放器挂载的外挂字幕使用播放回源策略，其他远程文件仍走全局代理。
+		if r.URL.Query().Get("playback") == "1" {
+			r = r.WithContext(netproxy.PlaybackContext(r.Context()))
+		}
 		s.serveRemoteFile(w, r, rawStr)
 		return
 	}
@@ -1074,13 +1097,16 @@ func (s *Server) getAllowedRoots() []string {
 }
 
 func detectCachedImageContentType(f *os.File) string {
-	var head [512]byte
+	var head [4096]byte
 	n, _ := f.Read(head[:])
 	_, _ = f.Seek(0, io.SeekStart)
 	if n <= 0 {
 		return ""
 	}
 	b := head[:n]
+	if isSVGImage(b) {
+		return "image/svg+xml"
+	}
 	// 显式识别 WebP（RIFF....WEBP）与 AVIF，防止部分环境 DetectContentType 回落为 application/octet-stream
 	if n >= 12 && string(b[0:4]) == "RIFF" && string(b[8:12]) == "WEBP" {
 		return "image/webp"
@@ -1089,6 +1115,25 @@ func detectCachedImageContentType(f *os.File) string {
 		return "image/avif"
 	}
 	return http.DetectContentType(b)
+}
+
+// isSVGImage 通过 XML 根元素识别 SVG，让缓存命中与首次回源返回相同的图片类型。
+func isSVGImage(data []byte) bool {
+	head := data[:min(len(data), 4096)]
+	head = bytes.TrimSpace(bytes.TrimPrefix(head, []byte{0xef, 0xbb, 0xbf}))
+	if len(head) == 0 || head[0] != '<' {
+		return false
+	}
+	decoder := xml.NewDecoder(bytes.NewReader(head))
+	for {
+		token, err := decoder.Token()
+		if err != nil {
+			return false
+		}
+		if root, ok := token.(xml.StartElement); ok {
+			return root.Name.Local == "svg"
+		}
+	}
 }
 
 func serveLocalFile(w http.ResponseWriter, r *http.Request, filePath string) {

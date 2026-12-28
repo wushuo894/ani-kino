@@ -7,6 +7,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/wushuo894/ani-kino/internal/danmaku"
 	"github.com/wushuo894/ani-kino/internal/downloader"
+	"github.com/wushuo894/ani-kino/internal/mediafs"
 	"github.com/wushuo894/ani-kino/internal/model"
 	"github.com/wushuo894/ani-kino/internal/netproxy"
 	"github.com/wushuo894/ani-kino/internal/player"
@@ -47,7 +48,7 @@ func (a *App) GetPlayerStatus() model.PlayerRuntimeStatus {
 // DownloadPlayerAssets 一键下载 Anime4K 超分着色器包、内置 libmpv 内核与兜底字体。
 func (a *App) DownloadPlayerAssets() error {
 	cfg, _ := a.store.GetSettings()
-	if err := a.player.DownloadAssets(netproxy.EffectiveDownloadProxy(cfg)); err != nil {
+	if err := a.player.DownloadAssets(); err != nil {
 		return err
 	}
 	go func(libPath string) {
@@ -173,7 +174,7 @@ const resolveStreamCacheTTL = 30 * time.Second
 // streamKey 按源、作品和剧集隔离缓存，避免标识中含分隔符时发生冲突。
 type streamKey struct {
 	source, item, episode string
-	line, endpoint, proxy string
+	line, endpoint        string
 	skipTLS               bool
 }
 
@@ -227,15 +228,52 @@ func (a *App) resolveStreamCached(ctx context.Context, src model.MediaSource, it
 	return resolved, err
 }
 
+// resolvePlayTarget 让远端 HTTP 播放经 Go 回源，使每次请求和重定向都遵循全局代理策略。
+func (a *App) resolvePlayTarget(target string, cfg model.AppSettings, src model.MediaSource, headers map[string]string) string {
+	if a.stream == nil || (!strings.HasPrefix(target, "http://") && !strings.HasPrefix(target, "https://")) {
+		return target
+	}
+	// 远程文件系统已有本地流入口，沿用各自的回源传输。
+	if isRemoteFSSource(src.Type) {
+		return target
+	}
+	if cfg.MultiThreadStream {
+		return a.stream.RegisterRangeProxyWithHeaders(target, cfg.MultiThreadConns, src, headers)
+	}
+	skipTLS := src.SkipTLSVerifyForActiveLine()
+	if cfg.ProxyEnabled || skipTLS || len(headers) != 0 {
+		return a.stream.RegisterRangeProxyWithHeaders(target, 1, src, headers)
+	}
+	return target
+}
+
+// proxyPlaybackSubtitles 让 libmpv 加载的远端字幕也使用应用代理。
+func (a *App) proxyPlaybackSubtitles(subs []model.SubtitleTrack, cfg model.AppSettings, src model.MediaSource) {
+	if a.stream == nil || !cfg.ProxyEnabled {
+		return
+	}
+	skipTLS := src.SkipTLSVerifyForActiveLine()
+	for i := range subs {
+		// 远程文件系统路径优先转换成播放器可访问的本机 HTTP 地址。
+		if mediafs.IsRemotePath(subs[i].FilePath) {
+			subs[i].URL = a.stream.FileURL(subs[i].FilePath)
+			subs[i].FilePath = ""
+		}
+		if subs[i].FilePath == "" {
+			subs[i].URL = a.stream.ProxySubtitleURL(subs[i].URL, skipTLS)
+		}
+	}
+}
+
 // resolveStreamWithCacheStatus 报告使用缓存、等待已有请求或发起新解析。
 func (a *App) resolveStreamWithCacheStatus(ctx context.Context, src model.MediaSource, itemID, episodeID string) (*model.ResolvedStream, string, error) {
 	mp, ok := a.registry.AsMediaResolve(src.Type)
 	if !ok {
 		return nil, "unsupported", nil
 	}
-	proxyURL, skipTLS := src.ActiveLineNetworkOptions()
+	skipTLS := src.SkipTLSVerifyForActiveLine()
 	key := streamKey{source: src.ID, item: itemID, episode: episodeID,
-		line: src.ActiveLineID, endpoint: src.URL, proxy: proxyURL, skipTLS: skipTLS}
+		line: src.ActiveLineID, endpoint: src.URL, skipTLS: skipTLS}
 	a.resolveCacheMu.Lock()
 	if entry, hit := a.resolveCache[key]; hit && time.Now().Before(entry.expiresAt) {
 		a.resolveCacheMu.Unlock()
@@ -441,7 +479,6 @@ func (a *App) playEpisodeWithRecovery(seq uint64, sourceID, itemID, episodeID, p
 
 	stage = "resolve_target"
 	target := ep.FilePath
-	var mpvHTTPProxy string
 	offlineFile := ""
 	if item.SourceType != model.SourceLocal && a.downloader != nil {
 		offlineFile = a.downloader.FindCompletedFile(item.SourceID, item.ID, ep.ID)
@@ -492,16 +529,7 @@ func (a *App) playEpisodeWithRecovery(seq uint64, sourceID, itemID, episodeID, p
 			// 本地蓝光 ISO 经由本机 UDF 2.50 / MPLS 拼接流提供给 libmpv
 			target = a.stream.BlurayISOURL(target)
 		}
-		if len(ep.StreamHeaders) > 0 && a.stream != nil && (strings.HasPrefix(target, "http://") || strings.HasPrefix(target, "https://")) {
-			conns := cfg.MultiThreadConns
-			if !cfg.MultiThreadStream || conns <= 0 {
-				conns = 2
-			}
-			target = a.stream.RegisterRangeProxyWithHeaders(target, conns, playSrc, ep.StreamHeaders)
-			mpvHTTPProxy = ""
-		} else {
-			target, mpvHTTPProxy = a.resolvePlayTargetAndProxy(target, cfg, playSrc)
-		}
+		target = a.resolvePlayTarget(target, cfg, playSrc, ep.StreamHeaders)
 		// 若走了本地 Range 预读代理，立刻后台并发拉取前 256 KiB 首块，与 libmpv 初始化及原生视图挂载并行
 		if a.stream != nil && strings.Contains(target, "/stream/proxy-range?id=") {
 			go a.stream.WarmupRangeProxy(target)
@@ -511,6 +539,7 @@ func (a *App) playEpisodeWithRecovery(seq uint64, sourceID, itemID, episodeID, p
 		target = a.stream.BlurayISOURL(target)
 	}
 
+	a.proxyPlaybackSubtitles(subs, cfg, playSrc)
 	title := item.Title
 	if ep.EpisodeTitle != "" && ep.EpisodeTitle != item.Title {
 		title = fmt.Sprintf("%s · %s", item.Title, ep.EpisodeTitle)
@@ -659,7 +688,6 @@ func (a *App) playEpisodeWithRecovery(seq uint64, sourceID, itemID, episodeID, p
 		EpisodeID:        ep.ID,
 		SourceType:       item.SourceType,
 		TargetURL:        target,
-		HTTPProxy:        mpvHTTPProxy,
 		Subtitles:        subs,
 		Markers:          ep.Markers,
 		StartSec:         startSec,

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { imageURL } from '../../utils/imageURL'
 import { computed, ref, watch } from 'vue'
 import { NIcon, NModal, useMessage } from 'naive-ui'
 import {
@@ -575,7 +576,7 @@ async function confirmClearCompleted() {
                 :class="`is-${entry.task.status}`"
               >
                 <div class="dl-thumb">
-                  <img v-if="entry.task.posterUrl" :src="entry.task.posterUrl" :alt="entry.task.title" />
+                  <img v-if="entry.task.posterUrl" :src="imageURL(entry.task.posterUrl)" :alt="entry.task.title" />
                   <div v-else class="dl-thumb-fallback">
                     <NIcon :size="18"><CloudDownloadOutline /></NIcon>
                   </div>
@@ -664,7 +665,7 @@ async function confirmClearCompleted() {
                   @click="toggleGroupExpanded(entry.key)"
                 >
                   <div class="dl-thumb">
-                    <img v-if="entry.posterUrl" :src="entry.posterUrl" :alt="entry.title" />
+                    <img v-if="entry.posterUrl" :src="imageURL(entry.posterUrl)" :alt="entry.title" />
                     <div v-else class="dl-thumb-fallback">
                       <NIcon :size="18"><CloudDownloadOutline /></NIcon>
                     </div>
@@ -816,7 +817,7 @@ async function confirmClearCompleted() {
                 class="dl-row is-completed"
               >
                 <div class="dl-thumb">
-                  <img v-if="entry.task.posterUrl" :src="entry.task.posterUrl" :alt="entry.task.title" />
+                  <img v-if="entry.task.posterUrl" :src="imageURL(entry.task.posterUrl)" :alt="entry.task.title" />
                   <div v-else class="dl-thumb-fallback">
                     <NIcon :size="18"><CheckmarkCircleOutline /></NIcon>
                   </div>
@@ -887,7 +888,7 @@ async function confirmClearCompleted() {
                   @click="toggleGroupExpanded(entry.key)"
                 >
                   <div class="dl-thumb">
-                    <img v-if="entry.posterUrl" :src="entry.posterUrl" :alt="entry.title" />
+                    <img v-if="entry.posterUrl" :src="imageURL(entry.posterUrl)" :alt="entry.title" />
                     <div v-else class="dl-thumb-fallback">
                       <NIcon :size="18"><CheckmarkCircleOutline /></NIcon>
                     </div>

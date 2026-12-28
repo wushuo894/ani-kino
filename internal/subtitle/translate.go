@@ -26,15 +26,13 @@ import (
 
 // TranslateConfig 描述 AI 字幕翻译运行参数。
 type TranslateConfig struct {
-	Provider      string // openai | apple_translate | apple
-	BaseURL       string // OpenAI 兼容接口地址（如 https://api.deepseek.com/v1 或 http://127.0.0.1:11434/v1）
-	APIKey        string // 可选（本机 Ollama / MLX 可留空）
-	Model         string // 模型名称
-	TargetLang    string // 目标语言（默认 简体中文）
-	Bilingual     bool   // 是否输出双语对照（译文在上、原文在下）
-	ProxyURL      string // 全局代理（对 localhost / 127.0.0.1 自动直连）
-	DownloadProxy string // GitHub 下载代理（用于按需拉取 anikino-apple-ai Release）
-	CacheDir      string // 字幕缓存目录（同时用于缓存 macOS 端侧桥接程序）
+	Provider   string // openai | apple_translate | apple
+	BaseURL    string // OpenAI 兼容接口地址（如 https://api.deepseek.com/v1 或 http://127.0.0.1:11434/v1）
+	APIKey     string // 可选（本机 Ollama / MLX 可留空）
+	Model      string // 模型名称
+	TargetLang string // 目标语言（默认 简体中文）
+	Bilingual  bool   // 是否输出双语对照（译文在上、原文在下）
+	CacheDir   string // 字幕缓存目录（同时用于缓存 macOS 端侧桥接程序）
 }
 
 // BatchTranslator 是所有 AI 字幕翻译后端的统一接口（OpenAI 兼容 API / macOS Apple 端侧模型）。
@@ -59,9 +57,9 @@ func NewBatchTranslator(cfg TranslateConfig) (BatchTranslator, error) {
 	}
 	switch prov {
 	case "apple":
-		return &appleBatchTranslator{cacheDir: cfg.CacheDir, proxyURL: cfg.ProxyURL, downloadProxy: cfg.DownloadProxy}, nil
+		return &appleBatchTranslator{cacheDir: cfg.CacheDir}, nil
 	case "apple_translate":
-		return &appleOfflineTranslator{cacheDir: cfg.CacheDir, proxyURL: cfg.ProxyURL, downloadProxy: cfg.DownloadProxy}, nil
+		return &appleOfflineTranslator{cacheDir: cfg.CacheDir}, nil
 	case "openai":
 		base := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
 		if base == "" {
@@ -72,10 +70,9 @@ func NewBatchTranslator(cfg TranslateConfig) (BatchTranslator, error) {
 			return nil, errors.New("请先在「设置 → 播放与字幕」中填写翻译模型名称")
 		}
 		return &openAIBatchTranslator{
-			baseURL:  base,
-			apiKey:   strings.TrimSpace(cfg.APIKey),
-			model:    modelName,
-			proxyURL: strings.TrimSpace(cfg.ProxyURL),
+			baseURL: base,
+			apiKey:  strings.TrimSpace(cfg.APIKey),
+			model:   modelName,
 		}, nil
 	default:
 		return nil, fmt.Errorf("不支持的 AI 字幕引擎：%s", cfg.Provider)
@@ -122,7 +119,7 @@ func TranslateFile(
 		return "", errors.New("缺少字幕缓存目录")
 	}
 
-	raw, ext, err := readSubtitleSource(ctx, src, cfg.ProxyURL)
+	raw, ext, err := readSubtitleSource(ctx, src)
 	if err != nil {
 		return "", err
 	}
@@ -179,10 +176,10 @@ func TranslateFile(
 	return outPath, nil
 }
 
-func readSubtitleSource(ctx context.Context, src, proxyURL string) ([]byte, string, error) {
+func readSubtitleSource(ctx context.Context, src string) ([]byte, string, error) {
 	if strings.HasPrefix(src, "http://") || strings.HasPrefix(src, "https://") {
 		client := &http.Client{
-			Transport: netproxy.SharedTransport(proxyURL, false),
+			Transport: netproxy.SharedTransport(false),
 			Timeout:   20 * time.Second,
 		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, src, nil)
@@ -525,19 +522,9 @@ func parseNumberedResponse(raw string, orig []string) []string {
 }
 
 type openAIBatchTranslator struct {
-	baseURL  string
-	apiKey   string
-	model    string
-	proxyURL string
-}
-
-func isLocalEndpoint(rawURL string) bool {
-	u, err := url.Parse(rawURL)
-	if err != nil {
-		return false
-	}
-	host := strings.ToLower(u.Hostname())
-	return host == "localhost" || host == "127.0.0.1" || host == "::1"
+	baseURL string
+	apiKey  string
+	model   string
 }
 
 func resolveOpenAIEndpoint(rawBase, suffix string) string {
@@ -561,17 +548,13 @@ func resolveOpenAIEndpoint(rawBase, suffix string) string {
 }
 
 // ListOpenAIModels 从 OpenAI 官方或任意兼容中转站（OneAPI / NewAPI / OpenRouter / Ollama 等）拉取可用模型列表。
-func ListOpenAIModels(ctx context.Context, baseURL, apiKey, proxyURL string) ([]string, error) {
+func ListOpenAIModels(ctx context.Context, baseURL, apiKey string) ([]string, error) {
 	endpoint := resolveOpenAIEndpoint(baseURL, "/models")
 	if endpoint == "" {
 		return nil, errors.New("请先填写 API 地址或中转站域名")
 	}
-	proxy := strings.TrimSpace(proxyURL)
-	if isLocalEndpoint(endpoint) {
-		proxy = ""
-	}
 	client := &http.Client{
-		Transport: netproxy.SharedTransport(proxy, false),
+		Transport: netproxy.SharedTransport(false),
 		Timeout:   20 * time.Second,
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
@@ -637,12 +620,8 @@ func (o *openAIBatchTranslator) TranslateBatch(ctx context.Context, targetLang s
 		return nil, err
 	}
 
-	proxy := o.proxyURL
-	if isLocalEndpoint(endpoint) {
-		proxy = ""
-	}
 	client := &http.Client{
-		Transport: netproxy.SharedTransport(proxy, false),
+		Transport: netproxy.SharedTransport(false),
 		Timeout:   90 * time.Second,
 	}
 
@@ -698,21 +677,17 @@ func (o *openAIBatchTranslator) TranslateBatch(ctx context.Context, targetLang s
 }
 
 type appleBatchTranslator struct {
-	cacheDir      string
-	proxyURL      string
-	downloadProxy string
+	cacheDir string
 }
 
 func (a *appleBatchTranslator) TranslateBatch(ctx context.Context, targetLang string, lines []string) ([]string, error) {
-	return translateWithAppleAI(ctx, a.cacheDir, a.proxyURL, a.downloadProxy, targetLang, lines)
+	return translateWithAppleAI(ctx, a.cacheDir, targetLang, lines)
 }
 
 type appleOfflineTranslator struct {
-	cacheDir      string
-	proxyURL      string
-	downloadProxy string
+	cacheDir string
 }
 
 func (a *appleOfflineTranslator) TranslateBatch(ctx context.Context, targetLang string, lines []string) ([]string, error) {
-	return translateWithAppleOffline(ctx, a.cacheDir, a.proxyURL, a.downloadProxy, targetLang, lines)
+	return translateWithAppleOffline(ctx, a.cacheDir, targetLang, lines)
 }

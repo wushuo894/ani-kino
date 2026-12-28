@@ -64,7 +64,7 @@ func TestProbeSourceLine_EmbyPublicInfo(t *testing.T) {
 	}
 }
 
-// TestSourceLineSwitchKeepsDefaults 覆盖直连与 TLS 覆盖切回时对源级配置的隔离。
+// TestSourceLineSwitchKeepsDefaults 验证切换线路时独立应用 TLS 策略，并保留旧版代理字段。
 func TestSourceLineSwitchKeepsDefaults(t *testing.T) {
 	a := openLineTestApp(t)
 	src := model.MediaSource{
@@ -81,18 +81,21 @@ func TestSourceLineSwitchKeepsDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if proxy, skipTLS := direct.ActiveLineNetworkOptions(); proxy != "direct" || !skipTLS {
-		t.Fatalf("直连线路策略错误：%q, %t", proxy, skipTLS)
+	if !direct.SkipTLSVerifyForActiveLine() {
+		t.Fatal("激活线路的 TLS 策略未生效")
 	}
-	if proxy, skipTLS := direct.LineNetworkOptions(direct.Lines[0]); proxy != src.ProxyURL || skipTLS {
-		t.Fatalf("备用线路继承了激活线路的覆盖：%q, %t", proxy, skipTLS)
+	if len(direct.Lines) != 2 || direct.ProxyURL != src.ProxyURL || direct.Lines[1].ProxyURL != "direct" {
+		t.Fatal("切换线路时丢失了旧版代理字段")
+	}
+	if direct.SkipTLSVerifyForLine(direct.Lines[0]) {
+		t.Fatal("备用线路继承了激活线路的 TLS 策略")
 	}
 	restored, err := a.SwitchSourceLine(src.ID, "default")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if proxy, skipTLS := restored.ActiveLineNetworkOptions(); proxy != src.ProxyURL || skipTLS {
-		t.Fatalf("恢复默认线路后的策略错误：%q, %t", proxy, skipTLS)
+	if restored.SkipTLSVerifyForActiveLine() {
+		t.Fatal("恢复默认线路后仍在跳过 TLS 证书校验")
 	}
 }
 

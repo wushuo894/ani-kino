@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { imageURL } from '../../utils/imageURL'
 import { stableHash } from '../../utils/stableHash'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useDocumentVisibility, useIntervalFn, usePreferredReducedMotion, useTimeoutFn } from '@vueuse/core'
@@ -133,6 +134,11 @@ function setHeroBackdrop(src: string, fallbackLowRes: boolean) {
     })
   }
 
+  const requestURL = imageURL(src)
+  if (!requestURL) {
+    commit(fallbackLowRes)
+    return
+  }
   const preloader = new Image()
   preloader.onload = () => {
     const low =
@@ -142,7 +148,7 @@ function setHeroBackdrop(src: string, fallbackLowRes: boolean) {
     commit(low)
   }
   preloader.onerror = () => commit(fallbackLowRes)
-  preloader.src = src
+  preloader.src = requestURL
 }
 
 watch(
@@ -203,8 +209,8 @@ const { start: startPrewarmTimer, stop: stopPrewarmTimer } = useTimeoutFn(
     let idx = 0
     const next = () => {
       if (token !== prewarmToken || !heroEffectsActive.value || idx >= queue.length) return
-      const url = queue[idx++]
-      if (prewarmedUrls.has(url)) {
+      const url = imageURL(queue[idx++])
+      if (!url || prewarmedUrls.has(url)) {
         next()
         return
       }
@@ -297,7 +303,7 @@ onBeforeUnmount(() => {
       v-if="heroBgSlots[0]"
       class="hero-backdrop"
       :class="{ 'is-active': activeHeroBgSlot === 0, 'is-ambient': heroBgLowRes[0] }"
-      :src="heroBgSlots[0]"
+      :src="imageURL(heroBgSlots[0])"
       alt=""
       fetchpriority="high"
       @load="handleHeroBackdropLoad($event, 0)"
@@ -306,7 +312,7 @@ onBeforeUnmount(() => {
       v-if="heroBgSlots[1]"
       class="hero-backdrop"
       :class="{ 'is-active': activeHeroBgSlot === 1, 'is-ambient': heroBgLowRes[1] }"
-      :src="heroBgSlots[1]"
+      :src="imageURL(heroBgSlots[1])"
       alt=""
       fetchpriority="high"
       @load="handleHeroBackdropLoad($event, 1)"
@@ -319,7 +325,7 @@ onBeforeUnmount(() => {
       class="hero-poster-showcase"
       @click="emit('open-detail', currentHero.sourceId, currentHero.id)"
     >
-      <img :src="currentHero.posterUrl" :alt="currentHero.title" />
+      <img :src="imageURL(currentHero.posterUrl)" :alt="currentHero.title" />
     </div>
 
     <button v-if="heroCandidates.length > 1" type="button" class="hero-arrow left" @click="stepHero(-1)">
@@ -331,7 +337,7 @@ onBeforeUnmount(() => {
 
     <Transition name="hero-content-fade" mode="out-in">
       <div :key="currentHero.sourceId + ':' + currentHero.id" class="hero-content">
-        <img v-if="currentHero.logoUrl" class="hero-logo" data-image-fallback="title" :src="currentHero.logoUrl" :alt="currentHero.title" fetchpriority="high" />
+        <img v-if="imageURL(currentHero.logoUrl)" class="hero-logo" data-image-fallback="title" :src="imageURL(currentHero.logoUrl)" :alt="currentHero.title" fetchpriority="high" />
         <h1 class="hero-title">{{ currentHero.title }}</h1>
 
         <div class="hero-meta">

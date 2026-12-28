@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { imageURL } from '../../utils/imageURL'
 import { computed, ref, watch } from 'vue'
 import { NIcon } from 'naive-ui'
 import { CheckmarkOutline, Star } from '@vicons/ionicons5'
@@ -39,7 +40,7 @@ const imageChoices = computed(() => {
     : mode.value === 'logo' ? [backdropUrl, thumbUrl]
       : mode.value === 'banner' ? [bannerUrl, backdropUrl, thumbUrl, posterUrl]
         : [posterUrl || backdropUrl]
-  return [...new Set(urls.filter((url): url is string => Boolean(url)))]
+  return [...new Set(urls.map(imageURL).filter((url): url is string => Boolean(url)))]
 })
 const remainingArtwork = computed(() => imageChoices.value.filter(url => !failedArtwork.value.includes(url)))
 const coverUrl = computed(() => remainingArtwork.value[0])
@@ -98,7 +99,7 @@ const emit = defineEmits<{
       <PosterPlaceholder v-if="variant === 'grid' && coverUrl && coverUrl !== settledCover" />
 
       <div v-if="mode === 'logo'" class="poster-logo-label">
-        <img v-if="item.logoUrl" :key="item.logoUrl" :src="item.logoUrl" :alt="item.title" loading="lazy" decoding="async" class="poster-logo-image" />
+        <img v-if="imageURL(item.logoUrl)" :key="item.logoUrl" :src="imageURL(item.logoUrl)" :alt="item.title" loading="lazy" decoding="async" class="poster-logo-image" />
         <span class="poster-logo-title" :title="item.title">{{ item.title }}</span>
       </div>
 

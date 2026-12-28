@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { imageURL } from '../../utils/imageURL'
 import { computed, ref, watch } from 'vue'
 import { useMessage } from 'naive-ui'
 import {
@@ -381,7 +382,7 @@ async function handleApplyIdentify(providerId: string, externalId: string, media
           :disabled="identifyApplying"
           @click="handlePickCandidate(cand)"
         >
-          <img v-if="cand.posterUrl" :src="cand.posterUrl" :alt="cand.title" class="identify-poster" />
+          <img v-if="cand.posterUrl" :src="imageURL(cand.posterUrl)" :alt="cand.title" class="identify-poster" />
           <div v-else class="identify-poster placeholder">无图</div>
           <div class="identify-meta">
             <div class="identify-item-title">

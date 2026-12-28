@@ -1,7 +1,6 @@
 package app
 
 import (
-	"context"
 	"log"
 	"os"
 	"path/filepath"
@@ -41,7 +40,7 @@ func (a *App) SetWebViewHardwareAcceleration(enabled bool) error {
 		choice = "dmabuf\n"
 	}
 	// 复用本地文件的原子写入，避免启动过程读到写了一半的值。
-	return mediafs.NewLocal().WriteFile(context.Background(), filepath.Join(a.paths.ConfigDir, "webkit-renderer"), []byte(choice))
+	return mediafs.WriteLocalFile(filepath.Join(a.paths.ConfigDir, "webkit-renderer"), []byte(choice))
 }
 
 // configureWebViewRenderer 在 GTK 初始化前应用显式偏好，优先于继承的会话环境。

@@ -58,9 +58,12 @@ var windowFrameChangedEvent = mygo.NewEvent[model.WindowFrameState]("windowFrame
 var downloadProgressEvent = mygo.NewEvent[model.DownloadSummaryEvent]("downloadProgress")
 
 type remoteCountEntry struct {
-	count     int
-	expiresAt time.Time
-	fetching  bool
+	count       int
+	countKnown  bool
+	online      bool
+	onlineKnown bool
+	expiresAt   time.Time
+	fetching    bool
 }
 
 type playDetailCacheEntry struct {
@@ -87,15 +90,15 @@ type resolvedStreamCacheEntry struct {
 
 // App 是通过 MyGo 绑定暴露给 Vue 前端的本机服务。
 type App struct {
-	paths    *paths.AppPaths
-	logger   *logger.FileLogger
-	store    *store.Store
-	stream   *stream.Server
-	player   *player.Manager
+	paths      *paths.AppPaths
+	logger     *logger.FileLogger
+	store      *store.Store
+	stream     *stream.Server
+	player     *player.Manager
 	registry   *source.Registry
 	plugins    *plugin.Manager
 	emby       *emby.Client
-	plex     *plex.Client
+	plex       *plex.Client
 	anirss     *anirss.Client
 	bangumi    *bangumi.Client
 	downloader *downloader.Manager
@@ -113,25 +116,25 @@ type App struct {
 	aiSubMu   sync.RWMutex
 	aiSubProg model.AISubtitleTranslateProgress
 
-	winMu         sync.RWMutex
-	mainWin       *mygo.Window
-	trayMu        sync.Mutex
-	tray          *mygo.Tray
-	forceQuitting atomic.Bool
-	quitPrompting atomic.Bool
-	isFullscreen  atomic.Bool
+	winMu           sync.RWMutex
+	mainWin         *mygo.Window
+	trayMu          sync.Mutex
+	tray            *mygo.Tray
+	forceQuitting   atomic.Bool
+	quitPrompting   atomic.Bool
+	isFullscreen    atomic.Bool
 	alwaysOnTop     atomic.Bool
 	miniMode        atomic.Bool
 	privacyUnlocked atomic.Bool // 当前会话是否已解锁隐私锁（显示隐藏播放源，重启默认锁定）
-	miniPrevW     int
-	miniPrevH     int
-	miniPrevX     int
-	miniPrevY     int
-	miniPrevTop   bool
+	miniPrevW       int
+	miniPrevH       int
+	miniPrevX       int
+	miniPrevY       int
+	miniPrevTop     bool
 
-	windowFrameRevision uint64 // 只在 UI 线程读写。
-	linuxWindowMaximized bool // GTK 事件先于 GtkWindow 属性更新，以事件值为准。
-	windowCornerClip    windowCornerClip
+	windowFrameRevision  uint64 // 只在 UI 线程读写。
+	linuxWindowMaximized bool   // GTK 事件先于 GtkWindow 属性更新，以事件值为准。
+	windowCornerClip     windowCornerClip
 
 	// 退出与关闭状态只在主线程的窗口和应用回调中读写。
 	windowClosePending bool
@@ -174,7 +177,7 @@ type App struct {
 	scanCancels  map[string]context.CancelFunc
 	scanEmitAt   map[string]time.Time
 	countMu      sync.RWMutex
-	remoteCounts map[string]remoteCountEntry
+	remoteCounts map[string]*remoteCountEntry
 
 	recommendations recommendationCache
 
@@ -189,10 +192,10 @@ type App struct {
 	resolveCache   map[streamKey]resolvedStreamCacheEntry
 	resolveFlights map[streamKey]*streamFlight
 
-	npMu              sync.Mutex
-	npMeta            nowPlayingMeta
-	npLastSyncAt      time.Time
-	dbCleanupRunning  atomic.Bool
+	npMu                 sync.Mutex
+	npMeta               nowPlayingMeta
+	npLastSyncAt         time.Time
+	dbCleanupRunning     atomic.Bool
 	webdavSyncRunning    atomic.Bool
 	webdavAutoMu         sync.Mutex
 	webdavLastPullAt     time.Time
@@ -370,6 +373,9 @@ func New(iconPNG []byte) (*App, error) {
 		srv.EnforceCacheLimitAsync()
 	}
 
+	// 内置更新器和应用 API 共用代理及直连名单。
+	mygo.Updater.SetHTTPClient(netproxy.SharedHTTPClient(false, 0))
+
 	embyCli := emby.NewClient(srv.RemoteImageURL)
 	plexCli := plex.NewClient(srv.RemoteImageURL)
 	aniCli := anirss.NewClient(srv.RemoteImageURL)
@@ -388,7 +394,7 @@ func New(iconPNG []byte) (*App, error) {
 		scanProgress:  make(map[string]model.ScanProgress),
 		scanCancels:   make(map[string]context.CancelFunc),
 		scanEmitAt:    make(map[string]time.Time),
-		remoteCounts:  make(map[string]remoteCountEntry),
+		remoteCounts:  make(map[string]*remoteCountEntry),
 		detailCache:   make(map[string]playDetailCacheEntry),
 		detailFlights: make(map[string]*playDetailFlight),
 		adminCache:    make(map[string]adminCacheEntry),

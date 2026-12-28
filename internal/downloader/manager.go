@@ -59,17 +59,17 @@ type Manager struct {
 	onProgress ProgressCallback
 	onComplete CompleteCallback
 
-	mu            sync.Mutex
-	tasks         map[string]*model.DownloadTask
-	order         []string // 按入队顺序记录排队任务 ID
-	running       map[string]*runningEntry
-	maxConcurrent  int
-	speedLimitBps  int64 // 0 表示不限速
-	rootDir        string
-	maxRetries     int
-	cleanEmptyDirs bool
-	conflictPolicy string // overwrite | skip | rename
-	closed         bool
+	mu               sync.Mutex
+	tasks            map[string]*model.DownloadTask
+	order            []string // 按入队顺序记录排队任务 ID
+	running          map[string]*runningEntry
+	maxConcurrent    int
+	speedLimitBps    int64 // 0 表示不限速
+	rootDir          string
+	maxRetries       int
+	cleanEmptyDirs   bool
+	conflictPolicy   string // overwrite | skip | rename
+	closed           bool
 	lastPersistError time.Time
 }
 
@@ -101,10 +101,10 @@ var retryBackoffDelays = []time.Duration{
 // NewManager 初始化下载管理器，加载历史持久化任务并将上次未完成的任务自动置为已暂停，同时按本地 .part 文件真实大小校准进度。
 func NewManager(st TaskStore, resolver ResolverFunc, onProgress ProgressCallback, onComplete CompleteCallback) *Manager {
 	m := &Manager{
-		store:         st,
-		resolver:      resolver,
-		onProgress:    onProgress,
-		onComplete:    onComplete,
+		store:          st,
+		resolver:       resolver,
+		onProgress:     onProgress,
+		onComplete:     onComplete,
 		tasks:          make(map[string]*model.DownloadTask),
 		running:        make(map[string]*runningEntry),
 		maxConcurrent:  2,
@@ -965,8 +965,8 @@ func (m *Manager) downloadTarget(ctx context.Context, snap model.DownloadTask, t
 	}
 
 	// 下载属于长连接流传输，Timeout 设为 0，由 ctx 控制取消与暂停
-	proxyURL, skipTLS := target.Source.ActiveLineNetworkOptions()
-	httpClient := netproxy.SharedHTTPClient(proxyURL, skipTLS, 0)
+	skipTLS := target.Source.SkipTLSVerifyForActiveLine()
+	httpClient := netproxy.SharedHTTPClient(skipTLS, 0)
 	resp, err := httpClient.Do(req)
 	if err != nil {
 		return fmt.Errorf("下载连接失败：%w", err)

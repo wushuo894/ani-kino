@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { imageURL } from '../../utils/imageURL'
 import { computed, ref, watch } from 'vue'
 import { NButton, NButtonGroup, NIcon } from 'naive-ui'
 import { useStorage } from '@vueuse/core'
@@ -207,7 +208,7 @@ const itemList = computed(() =>
           <span class="fb-list-thumb" :class="{ 'is-folder': entry.kind === 'folder' }">
             <img
               v-if="(entry.posterUrl || entry.item?.posterUrl) && !failedThumbnails.has(entry.id)"
-              :src="entry.posterUrl || entry.item?.posterUrl"
+              :src="imageURL(entry.posterUrl || entry.item?.posterUrl)"
               alt=""
               loading="lazy"
               @error="failedThumbnails.add(entry.id)"
@@ -243,7 +244,7 @@ const itemList = computed(() =>
             @click="enterFolder(f)"
           >
             <div class="folder-thumb">
-              <img v-if="f.posterUrl" :src="f.posterUrl" :alt="f.name" loading="lazy" />
+              <img v-if="f.posterUrl" :src="imageURL(f.posterUrl)" :alt="f.name" loading="lazy" />
               <div v-else class="folder-icon-wrap">
                 <NIcon :size="26"><FolderOutline /></NIcon>
               </div>

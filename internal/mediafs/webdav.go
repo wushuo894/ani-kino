@@ -63,8 +63,8 @@ func NewWebDAV(src model.MediaSource) (*WebDAVFS, error) {
 		basePath = strings.TrimRight(basePath, "/")
 	}
 
-	proxyURL, skipTLS := src.ActiveLineNetworkOptions()
-	tr := netproxy.SharedTransport(proxyURL, skipTLS)
+	skipTLS := src.SkipTLSVerifyForActiveLine()
+	tr := netproxy.SharedTransport(skipTLS)
 
 	originHost := strings.ToLower(u.Host)
 	client := &http.Client{

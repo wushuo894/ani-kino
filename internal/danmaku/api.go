@@ -124,12 +124,6 @@ type MatchResult struct {
 	MatchMode    string // "title" | "file"
 }
 
-// FetchCommentsWithID 自动匹配剧集并拉取弹幕列表，同时返回命中的弹幕分集 ID（epid）。
-func (c *Client) FetchCommentsWithID(ctx context.Context, q FetchQuery) ([]Comment, int64, error) {
-	comments, matched, err := c.FetchCommentsWithMatch(ctx, q)
-	return comments, matched.EpisodeID, err
-}
-
 // FetchCommentsWithMatch 自动匹配剧集并拉取弹幕列表，返回完整的匹配元数据（番剧名、分集名、分集 ID 与匹配方式）。
 func (c *Client) FetchCommentsWithMatch(ctx context.Context, q FetchQuery) ([]Comment, MatchResult, error) {
 	if c.BaseURL == "" {

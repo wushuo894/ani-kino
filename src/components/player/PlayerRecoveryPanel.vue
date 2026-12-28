@@ -107,7 +107,6 @@ function pingClass(res?: SourceLineProbeResult): string {
               <span class="recovery-line-main">
                 <span class="recovery-line-top">
                   <span class="recovery-line-name">{{ line.name || '备用线路' }}</span>
-                  <span v-if="line.proxyUrl === 'direct'" class="recovery-line-tag">直连</span>
                 </span>
                 <span v-if="line.url" class="recovery-line-url">{{ shortHost(line.url) }}</span>
               </span>
@@ -401,15 +400,6 @@ function pingClass(res?: SourceLineProbeResult): string {
   white-space: nowrap;
 }
 
-.recovery-line-tag {
-  flex-shrink: 0;
-  padding: 1px 6px;
-  border-radius: 999px;
-  font-size: 10px;
-  font-weight: 600;
-  color: #34d399;
-  background: rgba(16, 185, 129, 0.16);
-}
 
 .recovery-line-url {
   font-size: 11px;

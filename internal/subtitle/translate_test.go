@@ -124,7 +124,7 @@ func TestResolveOpenAIEndpointAndListModels(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	models, err := ListOpenAIModels(context.Background(), srv.URL, "sk-test", "")
+	models, err := ListOpenAIModels(context.Background(), srv.URL, "sk-test")
 	if err != nil || len(models) != 2 || models[0] != "gpt-4o-mini" {
 		t.Fatalf("unexpected models: %+v err=%v", models, err)
 	}

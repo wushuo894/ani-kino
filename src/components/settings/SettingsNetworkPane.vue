@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { NButton, NInput, NInputNumber, NSelect, NSpace, NSwitch, useMessage } from 'naive-ui'
 import { App, type AppSettings } from '../../mygo'
 
@@ -9,6 +9,18 @@ const props = defineProps<{
 
 const message = useMessage()
 const testingProxy = ref(false)
+
+// 缺省配置保留局域网直连，界面用正向开关表达直连状态。
+const bypassLAN = computed({
+  get: () => !props.settings.proxyAllowLan,
+  set: (enabled: boolean) => { props.settings.proxyAllowLan = !enabled },
+})
+
+// 缺省配置让播放器跟随全局代理。
+const playerUsesProxy = computed({
+  get: () => !props.settings.proxyBypassPlayer,
+  set: (enabled: boolean) => { props.settings.proxyBypassPlayer = !enabled },
+})
 
 const cacheModeOptions = [
   { id: 'memory', label: '内存缓存' },
@@ -29,6 +41,7 @@ const multiThreadConnsOptions = [
   { label: '8 线程', value: 8 },
 ]
 
+// 测试表单中的代理地址，方便保存前确认可用。
 async function handleTestProxy() {
   const addr = (props.settings.proxyUrl || '').trim()
   if (!addr) {
@@ -54,12 +67,12 @@ async function handleTestProxy() {
       <p>配置全局网络代理、播放缓存与多线程流加速</p>
     </div>
 
-    <div class="sub-heading">网络代理</div>
+    <div class="sub-heading">代理设置</div>
     <div class="group-box">
       <div class="setting-row">
         <div class="row-text">
           <div class="row-title">全局代理</div>
-          <div class="row-sub">默认作用于所有网络请求，单个播放源可单独覆盖或设为直连</div>
+          <div class="row-sub">开启后，应用联网默认使用代理。</div>
         </div>
         <NSwitch v-model:value="settings.proxyEnabled" />
       </div>
@@ -84,29 +97,39 @@ async function handleTestProxy() {
             :disabled="!settings.proxyUrl?.trim()"
             @click="handleTestProxy"
           >
-            测试
+            测试连接
           </NButton>
         </div>
       </div>
 
       <div class="setting-row">
         <div class="row-text">
-          <div class="row-title">播放器走代理</div>
-          <div class="row-sub">将视频流一并经代理转发，局域网地址默认直连</div>
+          <div class="row-title">播放器使用代理</div>
+          <div class="row-sub">开启后，视频流和远端外挂字幕仍遵循直连规则。</div>
         </div>
-        <NSwitch v-model:value="settings.proxyForMpv" :disabled="!settings.proxyEnabled" />
+        <NSwitch v-model:value="playerUsesProxy" :disabled="!settings.proxyEnabled" aria-label="播放器使用代理" />
+      </div>
+
+      <div class="setting-row">
+        <div class="row-text">
+          <div class="row-title">局域网直连</div>
+          <div class="row-sub">开启后，访问局域网时跳过代理。</div>
+        </div>
+        <NSwitch v-model:value="bypassLAN" aria-label="局域网直连" />
       </div>
 
       <div class="setting-row">
         <div class="row-text">
           <div class="row-title">直连名单</div>
-          <div class="row-sub">逗号分隔，已内置常见局域网段自动直连</div>
+          <div class="row-sub">填写需要直连的 IP、CIDR 网段或域名，用逗号或换行分隔。域名也匹配其子域名。</div>
         </div>
         <div class="row-control wide">
           <NInput
             v-model:value="settings.proxyNoProxy"
             size="small"
-            placeholder=".local, my-nas.org, 100.64.0.0/10"
+            type="textarea"
+            :autosize="{ minRows: 2, maxRows: 6 }"
+            placeholder="203.0.113.8, 100.64.0.0/10, nas.example.com"
           />
         </div>
       </div>

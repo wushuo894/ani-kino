@@ -16,7 +16,7 @@ type Entry struct {
 	ModTime time.Time
 }
 
-// FS 定义统一的媒体文件系统接口，供本地目录与 WebDAV / SMB / NFS 复用同一套扫描、解析与刮削逻辑。
+// FS 定义远程媒体文件系统接口，供 WebDAV、OpenList、SMB 和 NFS 共用扫描与刮削逻辑。
 type FS interface {
 	Scheme() string
 	Stat(ctx context.Context, p string) (Entry, error)

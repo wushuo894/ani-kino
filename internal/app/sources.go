@@ -7,6 +7,7 @@ import (
 	"github.com/wushuo894/ani-kino/internal/mediafs"
 	"github.com/wushuo894/ani-kino/internal/model"
 	"github.com/wushuo894/ani-kino/internal/netproxy"
+	"github.com/wushuo894/ani-kino/internal/source"
 	"log"
 	"strings"
 	"time"
@@ -17,7 +18,10 @@ const (
 	remoteCountFailureTTL = 60 * time.Second
 )
 
-// ListSources 返回当前隐私锁状态下可见的播放源并附加扫描状态；未解锁时隐藏源直接过滤且不触发远端网络计数刷新。
+// sourceStatsUpdatedEvent 通知前端有单个播放源的后台统计变更。
+var sourceStatsUpdatedEvent = mygo.NewEvent[bool]("source-stats-updated")
+
+// ListSources 仅读取本地数据与已完成的统计。在线校验和远端计数均按播放源后台执行。
 func (a *App) ListSources() ([]model.MediaSource, error) {
 	rawList, err := a.store.ListSources()
 	if err != nil {
@@ -25,7 +29,6 @@ func (a *App) ListSources() ([]model.MediaSource, error) {
 	}
 	list := a.filterVisibleSources(rawList)
 
-	// 仅在极短临界区内读取扫描状态，绝不在 scanMu 锁内执行网络 IO
 	a.scanMu.Lock()
 	for i := range list {
 		if prog, ok := a.scanProgress[list[i].ID]; ok && prog.Running {
@@ -35,71 +38,115 @@ func (a *App) ListSources() ([]model.MediaSource, error) {
 	a.scanMu.Unlock()
 
 	now := time.Now()
-	var toRefresh []model.MediaSource
 	for i := range list {
-		if !isLocalIndexedSource(list[i].Type) {
-			if checker, ok := a.registry.AsOnlineChecker(list[i].Type); ok {
-				list[i].Online = checker.IsOnline(list[i])
-			} else if list[i].Type == model.SourceAniRSS {
-				list[i].Online = strings.TrimSpace(list[i].APIKey) != ""
-			} else {
-				list[i].Online = list[i].Token != "" || list[i].APIKey != "" || strings.TrimSpace(list[i].URL) != ""
-			}
-			if list[i].Type == model.SourceEmby || list[i].Type == model.SourceJellyfin {
-				list[i].AvatarURL = a.emby.BuildAvatarURL(list[i])
-			}
-
-			if _, hasCount := a.registry.AsCount(list[i].Type); hasCount {
-				a.countMu.Lock()
-				entry, ok := a.remoteCounts[list[i].ID]
-				cnt := entry.count
-				if list[i].Online && (!ok || now.After(entry.expiresAt)) && !entry.fetching {
-					entry.fetching = true
-					a.remoteCounts[list[i].ID] = entry
-					toRefresh = append(toRefresh, list[i])
-				}
-				a.countMu.Unlock()
-
-				list[i].ItemCount = cnt
-			}
+		src := &list[i]
+		if isLocalIndexedSource(src.Type) {
+			continue
 		}
-	}
-
-	if len(toRefresh) > 0 {
-		for _, src := range toRefresh {
-			go a.refreshRemoteSourceCount(src)
+		src.ItemCountUnknown = src.ItemCount == 0
+		if src.Type == model.SourceAniRSS {
+			src.Online = strings.TrimSpace(src.APIKey) != ""
+		} else {
+			src.Online = src.Token != "" || src.APIKey != "" || strings.TrimSpace(src.URL) != ""
 		}
+		if src.Type == model.SourceEmby || src.Type == model.SourceJellyfin {
+			src.AvatarURL = a.emby.BuildAvatarURL(*src)
+		}
+		a.applyRemoteSourceStats(src, now)
 	}
 	return list, nil
 }
 
-// refreshRemoteSourceCount 在后台异步拉取单个远端播放源的作品总数并更新 TTL 缓存（含失败负缓存）。
-func (a *App) refreshRemoteSourceCount(src model.MediaSource) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	var (
-		fetched  int
-		fetchErr error
-	)
-	if cp, ok := a.registry.AsCount(src.Type); ok {
-		fetched, fetchErr = cp.CountItems(ctx, src)
-	} else {
+// applyRemoteSourceStats 只做类型判断和缓存读写，避免获取插件 VM 锁阻塞源列表。
+func (a *App) applyRemoteSourceStats(src *model.MediaSource, now time.Time) {
+	provider, err := a.registry.Get(src.Type)
+	if err != nil {
+		return
+	}
+	_, hasCount := provider.(source.CountProvider)
+	checker, hasChecker := provider.(source.OnlineChecker)
+	if !hasCount && !hasChecker {
 		return
 	}
 
-	now := time.Now()
 	a.countMu.Lock()
 	entry := a.remoteCounts[src.ID]
-	entry.fetching = false
-	if fetchErr == nil {
-		entry.count = fetched
-		entry.expiresAt = now.Add(remoteCountSuccessTTL)
-	} else {
-		entry.expiresAt = now.Add(remoteCountFailureTTL)
+	if entry == nil {
+		if a.remoteCounts == nil {
+			a.remoteCounts = make(map[string]*remoteCountEntry)
+		}
+		entry = &remoteCountEntry{}
+		a.remoteCounts[src.ID] = entry
 	}
-	a.remoteCounts[src.ID] = entry
+	if entry.onlineKnown {
+		src.Online = entry.online
+	}
+	if entry.countKnown {
+		src.ItemCount = entry.count
+	}
+	src.ItemCountUnknown = !entry.countKnown && src.ItemCount == 0
+	shouldRefresh := (src.Online || hasChecker) && !entry.fetching && !now.Before(entry.expiresAt)
+	if shouldRefresh {
+		entry.fetching = true
+	}
 	a.countMu.Unlock()
+	if shouldRefresh {
+		go a.refreshRemoteSourceStats(*src, provider, checker, entry)
+	}
+}
+
+// refreshRemoteSourceStats 独立请求该源的统计，失败时保留最后一次成功计数。
+func (a *App) refreshRemoteSourceStats(src model.MediaSource, provider source.Provider, checker source.OnlineChecker, entry *remoteCountEntry) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	online := src.Online
+	var count *int
+	var fetchErr error
+	if stats, ok := provider.(source.StatisticsProvider); ok {
+		online, count, fetchErr = stats.ReadSourceStatistics(ctx, src)
+	} else {
+		if checker != nil {
+			online = checker.IsOnline(src)
+		}
+		if online {
+			if counter, ok := a.registry.AsCount(src.Type); ok {
+				fetched, err := counter.CountItems(ctx, src)
+				fetchErr = err
+				if err == nil {
+					count = &fetched
+				}
+			}
+		}
+	}
+
+	a.countMu.Lock()
+	// 编辑、切线或删除会作废旧任务，迟到的结果不能覆盖新配置。
+	if a.remoteCounts[src.ID] != entry {
+		a.countMu.Unlock()
+		return
+	}
+	changed := (checker != nil && online != src.Online) || (count != nil && (!entry.countKnown || *count != entry.count))
+	entry.fetching = false
+	entry.onlineKnown, entry.online = checker != nil, online
+	if count != nil {
+		entry.countKnown, entry.count = true, *count
+	}
+	ttl := remoteCountSuccessTTL
+	if fetchErr != nil || !online {
+		ttl = remoteCountFailureTTL
+	}
+	entry.expiresAt = time.Now().Add(ttl)
+	a.countMu.Unlock()
+
+	if changed {
+		a.winMu.RLock()
+		w := a.mainWin
+		a.winMu.RUnlock()
+		if w != nil && !w.IsDestroyed() {
+			sourceStatsUpdatedEvent.Emit(w, true)
+		}
+	}
 }
 
 // SaveSource 新增或更新播放源，返回保存后的实体；未填写名称时自动按地址或目录推导默认名称。

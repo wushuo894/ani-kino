@@ -6,91 +6,82 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/wushuo894/ani-kino/internal/model"
 )
 
 type runtimeConfig struct {
-	enabled  bool
-	proxyURL string
-	noProxy  []string
-	forMPV   bool
+	proxy        *url.URL
+	err          error
+	noProxy      []string
+	allowLAN     bool
+	bypassPlayer bool
 }
 
-type transportKey struct {
-	proxyOverride string
-	skipTLSVerify bool
+type playbackContextKey struct{}
+
+// PlaybackContext 标记播放器回源请求，重定向时会沿用这一策略。
+func PlaybackContext(ctx context.Context) context.Context {
+	return context.WithValue(ctx, playbackContextKey{}, true)
 }
 
 var (
-	mu            sync.RWMutex
-	cfg           runtimeConfig
-	transportMu   sync.RWMutex
-	transportPool = make(map[transportKey]*http.Transport)
+	mu               sync.RWMutex
+	cfg              runtimeConfig
+	defaultTransport = http.DefaultTransport.(*http.Transport)
+	sharedTransports = map[bool]*http.Transport{
+		false: newTransport(false),
+		true:  newTransport(true),
+	}
 )
 
-// Configure 根据应用设置更新全局运行时代理状态。
-func Configure(s model.AppSettings) {
-	proxyStr := strings.TrimSpace(s.ProxyURL)
-	enabled := s.ProxyEnabled && proxyStr != ""
-	// 全局代理配置变更时刷新运行期代理状态
-	rules := parseNoProxyList(s.ProxyNoProxy)
-
-	mu.Lock()
-	cfg = runtimeConfig{
-		enabled:  enabled,
-		proxyURL: proxyStr,
-		noProxy:  rules,
-		forMPV:   s.ProxyForMPV,
-	}
-	mu.Unlock()
-
-	// 同步刷新 Go 默认 HTTP Transport，覆盖未自定义 Transport 的网络请求
-	if dt, ok := http.DefaultTransport.(*http.Transport); ok {
-		dt.Proxy = ProxyFunc("")
-		dt.CloseIdleConnections()
-	}
-
-	// 全局代理变更后关闭共享池中的旧空闲连接，确保后续请求立即按新代理策略建连
-	transportMu.RLock()
-	for _, tr := range transportPool {
-		tr.CloseIdleConnections()
-	}
-	transportMu.RUnlock()
+// init 为使用 Go 默认客户端的请求安装动态代理策略，避免在保存设置时改写正在使用的 Transport。
+func init() {
+	defaultTransport.Proxy = Proxy
 }
 
-// SharedTransport 按 (代理覆盖地址, 是否跳过 TLS 校验) 复用全局 *http.Transport 连接池，
-// 避免每次 API 或图片请求都新建连接池导致 TCP/TLS 反复握手与 goroutine/FD 暴涨。
-func SharedTransport(proxyOverride string, skipTLSVerify bool) *http.Transport {
-	key := transportKey{
-		proxyOverride: strings.TrimSpace(proxyOverride),
-		skipTLSVerify: skipTLSVerify,
+// ValidateSettings 校验启用时所需的代理地址。
+func ValidateSettings(s model.AppSettings) error {
+	if !s.ProxyEnabled {
+		return nil
 	}
-	transportMu.RLock()
-	if tr, ok := transportPool[key]; ok {
-		transportMu.RUnlock()
-		return tr
+	_, err := parseProxyURL(s.ProxyURL)
+	if err != nil {
+		return fmt.Errorf("代理地址格式无效：%w", err)
 	}
-	transportMu.RUnlock()
+	return nil
+}
 
-	transportMu.Lock()
-	defer transportMu.Unlock()
-	if tr, ok := transportPool[key]; ok {
-		return tr
+// Configure 发布全局代理配置，已有客户端的后续请求也会读取新规则。
+func Configure(s model.AppSettings) {
+	next := runtimeConfig{
+		noProxy:      parseNoProxyList(s.ProxyNoProxy),
+		allowLAN:     s.ProxyAllowLAN,
+		bypassPlayer: s.ProxyBypassPlayer,
 	}
-	// 防止极端情况下不同代理字符串堆积导致池无限增长
-	if len(transportPool) >= 32 {
-		for k, old := range transportPool {
-			old.CloseIdleConnections()
-			delete(transportPool, k)
-		}
+	if s.ProxyEnabled {
+		next.proxy, next.err = parseProxyURL(s.ProxyURL)
 	}
-	tr := &http.Transport{
-		Proxy: ProxyFunc(key.proxyOverride),
+	mu.Lock()
+	cfg = next
+	mu.Unlock()
+
+	defaultTransport.CloseIdleConnections()
+	for _, tr := range sharedTransports {
+		tr.CloseIdleConnections()
+	}
+}
+
+// newTransport 创建共享连接池，按证书校验策略隔离连接。
+func newTransport(skipTLSVerify bool) *http.Transport {
+	return &http.Transport{
+		Proxy: Proxy,
 		DialContext: (&net.Dialer{
 			Timeout:   15 * time.Second,
 			KeepAlive: 30 * time.Second,
@@ -102,124 +93,38 @@ func SharedTransport(proxyOverride string, skipTLSVerify bool) *http.Transport {
 		TLSHandshakeTimeout:   10 * time.Second,
 		ExpectContinueTimeout: 1 * time.Second,
 		TLSClientConfig: &tls.Config{
-			InsecureSkipVerify: key.skipTLSVerify, //nolint:gosec // 仅在用户显式勾选允许内网自签名证书时生效
+			InsecureSkipVerify: skipTLSVerify, //nolint:gosec // 仅在用户显式允许自签名证书时生效
 		},
 	}
-	transportPool[key] = tr
-	return tr
 }
 
-// SharedHTTPClient 构造复用全局共享 Transport 的轻量 *http.Client。
-func SharedHTTPClient(proxyOverride string, skipTLSVerify bool, timeout time.Duration) *http.Client {
-	return &http.Client{
-		Transport: SharedTransport(proxyOverride, skipTLSVerify),
-		Timeout:   timeout,
-	}
+// SharedTransport 返回采用全局代理策略的共享连接池。
+func SharedTransport(skipTLSVerify bool) *http.Transport {
+	return sharedTransports[skipTLSVerify]
 }
 
-// EffectiveDownloadProxy 返回资源下载（libmpv/着色器/字体）应使用的代理地址（仅在启用全局代理时生效）。
-func EffectiveDownloadProxy(s model.AppSettings) string {
-	if s.ProxyEnabled && strings.TrimSpace(s.ProxyURL) != "" {
-		return strings.TrimSpace(s.ProxyURL)
-	}
-	return ""
+// SharedHTTPClient 构造复用共享连接池的轻量 HTTP 客户端。
+func SharedHTTPClient(skipTLSVerify bool, timeout time.Duration) *http.Client {
+	return &http.Client{Transport: SharedTransport(skipTLSVerify), Timeout: timeout}
 }
 
-// DirectSentinel 表示单播放源显式配置的「强制直连」标记，用于绕过全局代理与系统环境变量代理。
-const DirectSentinel = "direct"
-
-// IsDirectProxy 判断代理配置是否为「强制直连」哨兵值。
-func IsDirectProxy(raw string) bool {
-	return strings.EqualFold(strings.TrimSpace(raw), DirectSentinel)
-}
-
-// ProxyFunc 返回带局域网自动直连与自定义 NoProxy 绕过的标准 http.Transport.Proxy 函数。
-// 当 overrideURL 为 "direct" 时强制直连；当 overrideURL 为其他非空地址时优先使用该独立代理；否则遵循全局代理或系统环境变量。
-func ProxyFunc(overrideURL string) func(*http.Request) (*url.URL, error) {
-	overrideURL = strings.TrimSpace(overrideURL)
-	return func(req *http.Request) (*url.URL, error) {
-		if req == nil || req.URL == nil {
-			return nil, nil
-		}
-		if IsDirectProxy(overrideURL) {
-			return nil, nil
-		}
-		host := req.URL.Hostname()
-		if overrideURL != "" {
-			if isLoopbackHost(host) {
-				return nil, nil
-			}
-			u, err := parseProxyURL(overrideURL)
-			if err != nil {
-				return nil, nil
-			}
-			return u, nil
-		}
-
-		mu.RLock()
-		c := cfg
-		mu.RUnlock()
-
-		if c.enabled && c.proxyURL != "" {
-			if shouldBypassWithRules(host, c.noProxy) {
-				return nil, nil
-			}
-			u, err := parseProxyURL(c.proxyURL)
-			if err != nil {
-				return nil, nil
-			}
-			return u, nil
-		}
-		return http.ProxyFromEnvironment(req)
+// Proxy 针对每个 HTTP 请求（含重定向）应用统一的代理与直连规则。
+func Proxy(req *http.Request) (*url.URL, error) {
+	if req == nil || req.URL == nil {
+		return nil, nil
 	}
-}
-
-// ResolveForStream 为视频播放流解析应使用的代理地址及协议类型。
-// 当 sourceProxy 非空时优先遵循单源配置；否则仅在开启全局代理与「mpv 使用代理」开关且目标不在绕过列表时生效。
-func ResolveForStream(rawURL, sourceProxy string) (proxyURL string, isSocks bool) {
-	u, err := url.Parse(strings.TrimSpace(rawURL))
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
-		return "", false
-	}
-	host := u.Hostname()
-	if isLoopbackHost(host) {
-		return "", false
-	}
-
-	sourceProxy = strings.TrimSpace(sourceProxy)
-	if IsDirectProxy(sourceProxy) {
-		return "", false
-	}
-	if sourceProxy != "" {
-		if parsed, pErr := parseProxyURL(sourceProxy); pErr == nil {
-			return parsed.String(), isSocksScheme(parsed.Scheme)
-		}
-		return "", false
-	}
-
 	mu.RLock()
 	c := cfg
 	mu.RUnlock()
 
-	if !c.enabled || !c.forMPV || c.proxyURL == "" {
-		return "", false
+	// 先按本次请求的目标判断直连名单，播放器开关只影响其余地址。
+	if shouldBypassWithRules(req.URL.Hostname(), c.noProxy, c.allowLAN) {
+		return nil, nil
 	}
-	if shouldBypassWithRules(host, c.noProxy) {
-		return "", false
+	if c.bypassPlayer && req.Context().Value(playbackContextKey{}) == true {
+		return nil, nil
 	}
-	parsed, err := parseProxyURL(c.proxyURL)
-	if err != nil {
-		return "", false
-	}
-	return parsed.String(), isSocksScheme(parsed.Scheme)
-}
-
-// ShouldBypass 判断给定主机名或 IP 是否应直连绕过全局代理（内置局域网/回环地址 + 自定义规则）。
-func ShouldBypass(host string) bool {
-	mu.RLock()
-	rules := cfg.noProxy
-	mu.RUnlock()
-	return shouldBypassWithRules(host, rules)
+	return c.proxy, c.err
 }
 
 // TestConnectivity 测试指定代理地址的连通性并返回耗时（毫秒）。
@@ -258,10 +163,11 @@ func parseProxyURL(raw string) (*url.URL, error) {
 		raw = "http://" + raw
 	}
 	u, err := url.Parse(raw)
-	if err != nil || u.Host == "" {
-		return nil, fmt.Errorf("无法解析代理地址 %q", raw)
+	if err != nil || u.Hostname() == "" || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
+		return nil, fmt.Errorf("请填写代理服务器的主机和端口")
 	}
-	switch strings.ToLower(u.Scheme) {
+	u.Scheme = strings.ToLower(u.Scheme)
+	switch u.Scheme {
 	case "http", "https", "socks5", "socks5h":
 		return u, nil
 	default:
@@ -269,74 +175,45 @@ func parseProxyURL(raw string) (*url.URL, error) {
 	}
 }
 
-func isSocksScheme(scheme string) bool {
-	s := strings.ToLower(scheme)
-	return s == "socks5" || s == "socks5h"
-}
-
+// parseNoProxyList 接受逗号、分号或空白分隔的直连名单。
 func parseNoProxyList(raw string) []string {
-	raw = strings.ReplaceAll(raw, "\r\n", "\n")
-	raw = strings.ReplaceAll(raw, ";", ",")
-	raw = strings.ReplaceAll(raw, "\n", ",")
-	parts := strings.Split(raw, ",")
-	out := make([]string, 0, len(parts))
-	for _, p := range parts {
-		p = strings.ToLower(strings.TrimSpace(p))
-		if p != "" {
-			out = append(out, p)
-		}
-	}
-	return out
+	return strings.FieldsFunc(strings.ToLower(raw), func(r rune) bool {
+		return unicode.IsSpace(r) || strings.ContainsRune(",;，；、", r)
+	})
 }
 
-func isLoopbackHost(host string) bool {
-	h := strings.ToLower(strings.TrimSpace(host))
+// shouldBypassWithRules 先判断回环和局域网，再匹配自定义 IP、CIDR 与域名规则。
+func shouldBypassWithRules(host string, rules []string, allowLAN bool) bool {
+	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
 	if h == "" || h == "localhost" || strings.HasSuffix(h, ".localhost") {
 		return true
 	}
-	if ip := net.ParseIP(h); ip != nil && ip.IsLoopback() {
+	if !allowLAN && (strings.HasSuffix(h, ".local") || strings.HasSuffix(h, ".lan")) {
 		return true
 	}
-	return false
-}
-
-func shouldBypassWithRules(host string, rules []string) bool {
-	h := strings.ToLower(strings.TrimSpace(host))
-	if h == "" {
-		return true
-	}
-	if isLoopbackHost(h) || strings.HasSuffix(h, ".local") || strings.HasSuffix(h, ".lan") {
-		return true
-	}
-	if ip := net.ParseIP(h); ip != nil {
-		if ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
+	ip, _ := netip.ParseAddr(strings.Trim(h, "[]"))
+	if ip.IsValid() {
+		ip = ip.WithZone("").Unmap()
+		// 回环始终直连。私网和链路本地地址受局域网开关控制。
+		if ip.IsLoopback() || (!allowLAN && (ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast())) {
 			return true
 		}
-		for _, r := range rules {
-			if r == "*" {
-				return true
-			}
-			if strings.Contains(r, "/") {
-				if _, ipNet, err := net.ParseCIDR(r); err == nil && ipNet.Contains(ip) {
-					return true
-				}
-			} else if r == h {
-				return true
-			}
-		}
-		return false
 	}
-
-	for _, r := range rules {
-		if r == "*" {
+	for _, rule := range rules {
+		if rule == "*" {
 			return true
 		}
-		clean := strings.TrimPrefix(r, "*.")
-		clean = strings.TrimPrefix(clean, ".")
-		if clean == "" {
+		if ip.IsValid() {
+			if exact, err := netip.ParseAddr(strings.Trim(rule, "[]")); err == nil && exact.WithZone("").Unmap() == ip {
+				return true
+			}
+			if prefix, err := netip.ParsePrefix(rule); err == nil && prefix.Contains(ip) {
+				return true
+			}
 			continue
 		}
-		if h == clean || strings.HasSuffix(h, "."+clean) {
+		domain := strings.Trim(strings.TrimPrefix(rule, "*."), ".")
+		if domain != "" && (h == domain || strings.HasSuffix(h, "."+domain)) {
 			return true
 		}
 	}

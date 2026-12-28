@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { imageURL } from '../../utils/imageURL'
 import { computed, ref, watch } from 'vue'
 import { NIcon, useMessage } from 'naive-ui'
 import AppPopover from '../common/AppPopover.vue'
@@ -148,7 +149,7 @@ function handleAddSource() {
       >
         <img
           v-if="currentSource?.avatarUrl && !avatarFailed"
-          :src="currentSource.avatarUrl"
+          :src="imageURL(currentSource.avatarUrl)"
           :alt="currentSource.name"
           class="src-avatar"
           @error="avatarFailed = true"
@@ -206,7 +207,7 @@ function handleAddSource() {
         >
           <img
             v-if="src.avatarUrl && !listAvatarFailed[src.id]"
-            :src="src.avatarUrl"
+            :src="imageURL(src.avatarUrl)"
             :alt="src.name"
             class="pop-avatar"
             @error="listAvatarFailed[src.id] = true"
@@ -215,7 +216,7 @@ function handleAddSource() {
           <div class="pop-item-info">
             <span class="pop-item-name">{{ src.name }}</span>
             <span class="pop-item-sub">
-              {{ sourceBadgeMeta(src.type).typeName }}<template v-if="activeLineLabel(src)"> · {{ activeLineLabel(src) }}</template> · {{ src.itemCount }} 部
+              {{ sourceBadgeMeta(src.type).typeName }}<template v-if="activeLineLabel(src)"> · {{ activeLineLabel(src) }}</template> · {{ src.itemCountUnknown ? '数量未知' : `${src.itemCount} 部` }}
             </span>
           </div>
           <NIcon v-if="activeSourceId === src.id" class="pop-check" :size="15">

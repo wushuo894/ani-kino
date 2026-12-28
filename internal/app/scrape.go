@@ -1301,10 +1301,6 @@ func (a *App) newScraperEngine(cfg model.AppSettings) *scraper.Engine {
 
 func (a *App) newScraperEngineForSource(cfg model.AppSettings, src *model.MediaSource) *scraper.Engine {
 	opts := resolveSourceScrapeOptions(cfg, src)
-	proxyURL := ""
-	if cfg.ProxyEnabled && strings.TrimSpace(cfg.ProxyURL) != "" {
-		proxyURL = strings.TrimSpace(cfg.ProxyURL)
-	}
 
 	available := make(map[string]scraper.MetadataProvider)
 	defaultOrder := make([]string, 0, 4)
@@ -1313,7 +1309,6 @@ func (a *App) newScraperEngineForSource(cfg model.AppSettings, src *model.MediaS
 		tmdbCli := scraper.NewClient(scraper.Config{
 			APIKey:         cfg.TMDBAPIKey,
 			Language:       opts.language,
-			ProxyURL:       proxyURL,
 			CacheDir:       a.paths.CacheDir,
 			WriteNFO:       opts.writeNFO,
 			DownloadImages: opts.downloadImages,
@@ -1328,7 +1323,6 @@ func (a *App) newScraperEngineForSource(cfg model.AppSettings, src *model.MediaS
 	if a.plugins != nil {
 		applyOpts := scraper.ApplyOptions{
 			Language:       opts.language,
-			ProxyURL:       proxyURL,
 			CacheDir:       a.paths.CacheDir,
 			WriteNFO:       opts.writeNFO,
 			DownloadImages: opts.downloadImages,
@@ -1559,14 +1553,9 @@ func (a *App) ListTMDBEpisodeGroups(tmdbID int) ([]model.TMDBEpisodeGroup, error
 	if strings.TrimSpace(cfg.TMDBAPIKey) == "" {
 		return []model.TMDBEpisodeGroup{}, nil
 	}
-	proxyURL := ""
-	if cfg.ProxyEnabled && strings.TrimSpace(cfg.ProxyURL) != "" {
-		proxyURL = strings.TrimSpace(cfg.ProxyURL)
-	}
 	cli := scraper.NewClient(scraper.Config{
 		APIKey:   cfg.TMDBAPIKey,
 		Language: cfg.TMDBLanguage,
-		ProxyURL: proxyURL,
 		CacheDir: a.paths.CacheDir,
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -1665,8 +1654,6 @@ func (a *App) ManualScrapeLocalItemWithProvider(sourceID, itemID, providerID, ex
 	}
 	return a.GetPlayDetail(sourceID, itemID)
 }
-
-
 
 // checkScannedRoots 拒绝用空结果覆盖曾经有作品的根目录。
 func (a *App) checkScannedRoots(sourceID string, roots []string, items []model.MediaItem) error {

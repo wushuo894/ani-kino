@@ -55,7 +55,7 @@ func NewClient(cfg model.WebDAVSyncConfig) (*Client, error) {
 	remoteDir := normalizeRemoteDir(cfg.RemoteDir)
 
 	transport := &http.Transport{
-		Proxy:                 netproxy.ProxyFunc(""),
+		Proxy:                 netproxy.Proxy,
 		ForceAttemptHTTP2:     true,
 		MaxIdleConns:          8,
 		IdleConnTimeout:       60 * time.Second,

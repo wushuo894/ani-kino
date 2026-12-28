@@ -11,6 +11,9 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/wushuo894/ani-kino/internal/model"
+	"github.com/wushuo894/ani-kino/internal/netproxy"
 )
 
 func TestCacheStatsAndClearCoversAllCacheSubdirs(t *testing.T) {
@@ -43,6 +46,46 @@ func TestCacheStatsAndClearCoversAllCacheSubdirs(t *testing.T) {
 	cnt, total = s.CacheStats()
 	if cnt != 0 || total != 0 {
 		t.Fatalf("after ClearCache() = (%d, %d), want (0, 0)", cnt, total)
+	}
+}
+
+// 远端商店图标经全局代理下载，首次响应和磁盘命中都能按 SVG 渲染。
+func TestRemoteSVGIconUsesGlobalProxyAndCache(t *testing.T) {
+	const svg = `<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0h1"/></svg>`
+	var hits atomic.Int32
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Host != "icons.example.com" || r.URL.Path != "/plugin.svg" {
+			http.NotFound(w, r)
+			return
+		}
+		hits.Add(1)
+		w.Header().Set("Content-Type", "text/plain")
+		_, _ = io.WriteString(w, svg)
+	}))
+	defer proxy.Close()
+	netproxy.Configure(model.AppSettings{ProxyEnabled: true, ProxyURL: proxy.URL})
+	defer netproxy.Configure(model.AppSettings{})
+
+	srv, err := Start(nil, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	target := srv.RemoteImageURL("", "http://icons.example.com/plugin.svg")
+	for i := 0; i < 2; i++ {
+		resp, err := http.Get(target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if err != nil || resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "image/svg+xml" || string(body) != svg {
+			t.Fatalf("icon request %d returned status=%d type=%q body=%q err=%v",
+				i, resp.StatusCode, resp.Header.Get("Content-Type"), body, err)
+		}
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("proxy received %d requests, want one upstream fetch and one cache hit", hits.Load())
 	}
 }
 

@@ -33,7 +33,7 @@ const (
 )
 
 // DownloadMPVRuntime 自动下载对应平台的同进程 libmpv 动态库并解压到 runtimeDir/libmpv。
-func DownloadMPVRuntime(ctx context.Context, runtimeDir, proxyURL string, onProgress func(stage string, pct int)) error {
+func DownloadMPVRuntime(ctx context.Context, runtimeDir string, onProgress func(stage string, pct int)) error {
 	if runtime.GOOS == "linux" {
 		return installLinuxLibmpv(ctx, onProgress)
 	}
@@ -45,7 +45,7 @@ func DownloadMPVRuntime(ctx context.Context, runtimeDir, proxyURL string, onProg
 		onProgress("正在获取 libmpv 动态库发布信息...", 3)
 	}
 
-	client := buildHTTPClient(proxyURL)
+	client := netproxy.SharedHTTPClient(false, 5*time.Minute)
 	assetName, downloadURL, err := resolveMPVAssetURL(ctx, client)
 	if err != nil {
 		return err
@@ -396,7 +396,7 @@ func isFontFileName(name string) bool {
 }
 
 // DownloadFallbackFont 自动下载开源思源黑体作为 ASS 字幕缺字兜底字体（含实时进度与自动重试）。
-func DownloadFallbackFont(ctx context.Context, fontDir, proxyURL string, onProgress func(stage string, pct int)) error {
+func DownloadFallbackFont(ctx context.Context, fontDir string, onProgress func(stage string, pct int)) error {
 	if HasFallbackFont(fontDir) {
 		return nil
 	}
@@ -419,7 +419,7 @@ func DownloadFallbackFont(ctx context.Context, fontDir, proxyURL string, onProgr
 				return ctx.Err()
 			}
 		}
-		if err := downloadFallbackFontOnce(ctx, fontDir, proxyURL, onProgress); err == nil {
+		if err := downloadFallbackFontOnce(ctx, fontDir, onProgress); err == nil {
 			return nil
 		} else {
 			lastErr = err
@@ -428,11 +428,11 @@ func DownloadFallbackFont(ctx context.Context, fontDir, proxyURL string, onProgr
 	return lastErr
 }
 
-func downloadFallbackFontOnce(ctx context.Context, fontDir, proxyURL string, onProgress func(stage string, pct int)) error {
+func downloadFallbackFontOnce(ctx context.Context, fontDir string, onProgress func(stage string, pct int)) error {
 	if onProgress != nil {
 		onProgress("正在下载思源黑体兜底字体...", 5)
 	}
-	client := buildHTTPClient(proxyURL)
+	client := netproxy.SharedHTTPClient(false, 5*time.Minute)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, notoFontURL, nil)
 	if err != nil {
 		return err
@@ -501,11 +501,11 @@ func downloadFallbackFontOnce(ctx context.Context, fontDir, proxyURL string, onP
 }
 
 // DownloadShaders 自动下载并解压 Anime4K GLSL 超分着色器包到指定目录。
-func DownloadShaders(ctx context.Context, shaderDir, proxyURL string, onProgress func(stage string, pct int)) (int, error) {
+func DownloadShaders(ctx context.Context, shaderDir string, onProgress func(stage string, pct int)) (int, error) {
 	if onProgress != nil {
 		onProgress("正在下载 Anime4K 超分着色器包...", 10)
 	}
-	client := buildHTTPClient(proxyURL)
+	client := netproxy.SharedHTTPClient(false, 5*time.Minute)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, anime4kReleaseURL, nil)
 	if err != nil {
 		return 0, err
@@ -609,16 +609,6 @@ func extractGLSLFromZip(zipPath, targetDir string) (int, error) {
 		}
 	}
 	return count, nil
-}
-
-func buildHTTPClient(proxyURL string) *http.Client {
-	tr := &http.Transport{
-		Proxy: netproxy.ProxyFunc(proxyURL),
-	}
-	return &http.Client{
-		Transport: tr,
-		Timeout:   5 * time.Minute,
-	}
 }
 
 // installLinuxLibmpv 在 Linux 桌面环境下通过 pkexec 调用发行版包管理器一键安装 libmpv。

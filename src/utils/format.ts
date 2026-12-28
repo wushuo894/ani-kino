@@ -12,3 +12,24 @@ export function formatClock(sec: number): string {
 export function formatShelfTitle(title: string, sourceName?: string): string {
   return sourceName ? `${sourceName} · ${title}` : title
 }
+
+/** 按二进制单位格式化文件大小。 */
+export function formatFileSize(bytes: number): string {
+  if (!bytes || bytes <= 0) return ''
+  const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB']
+  let size = bytes
+  let idx = 0
+  while (size >= 1024 && idx < units.length - 1) {
+    size /= 1024
+    idx++
+  }
+  return `${size.toFixed(idx === 0 ? 0 : 2)} ${units[idx]}`
+}
+
+/** 提取日期开头的年月日并转换为中文显示。 */
+export function formatDateCN(raw: string): string {
+  if (!raw) return ''
+  const match = raw.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/)
+  if (!match) return raw
+  return `${match[1]}年${Number(match[2])}月${Number(match[3])}日`
+}

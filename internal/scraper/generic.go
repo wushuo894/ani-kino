@@ -24,7 +24,6 @@ import (
 type ApplyOptions struct {
 	ProviderID     string
 	Language       string
-	ProxyURL       string
 	CacheDir       string
 	WriteNFO       bool
 	DownloadImages bool
@@ -199,7 +198,7 @@ func ApplyScrapedMetadata(ctx context.Context, opts ApplyOptions, task ScrapeTas
 	}
 
 	httpClient := &http.Client{
-		Transport: netproxy.SharedTransport(opts.ProxyURL, false),
+		Transport: netproxy.SharedTransport(false),
 		Timeout:   20 * time.Second,
 	}
 	providerTag := sanitizeProviderDir(opts.ProviderID)

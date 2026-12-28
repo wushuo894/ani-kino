@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { usePluginStoreUpdates } from '../../composables/usePluginStoreUpdates'
 import { isPluginUpdatable } from '../../utils/pluginUpdatePolicy'
+import { imageURL } from '../../utils/imageURL'
 import { computed, onMounted, ref, watch } from 'vue'
 import { NButton, NIcon, NInput, NSwitch, NTooltip, useMessage } from 'naive-ui'
 import {
@@ -112,7 +113,8 @@ function pluginFallbackIcon(type: string) {
   }
 }
 
-const filteredStorePlugins = computed<PluginStoreEntry[]>(() => {
+// 只改写展示用图标。旧商店缓存里的原始 URL 可以直接复用。
+const filteredStorePlugins = computed<(PluginStoreEntry & { iconURL?: string })[]>(() => {
   const list = catalog.value?.plugins ?? []
   const kw = keyword.value.trim().toLowerCase()
   return list
@@ -130,7 +132,14 @@ const filteredStorePlugins = computed<PluginStoreEntry[]>(() => {
       )
     })
     .sort((a, b) => Number(isPluginUpdatable(b)) - Number(isPluginUpdatable(a)))
+    .map((entry) => ({ ...entry, iconURL: imageURL(entry.icon) }))
 })
+
+// 按实际请求地址记住失败，换图或流服务端口变化时可重新加载。
+function markStoreIconBroken(event: Event) {
+  const url = (event.currentTarget as HTMLImageElement).getAttribute('src')
+  if (url) brokenStoreIcons.value[url] = true
+}
 
 const updatableCount = computed(() => (catalog.value?.plugins ?? []).filter(isPluginUpdatable).length)
 
@@ -571,13 +580,13 @@ onMounted(() => {
           <div class="card-top">
             <div
               class="card-icon"
-              :class="entry.icon && !brokenStoreIcons[entry.id] ? 'has-img' : pluginAccentClass(entry.type)"
+              :class="entry.iconURL && !brokenStoreIcons[entry.iconURL] ? 'has-img' : pluginAccentClass(entry.type)"
             >
               <img
-                v-if="entry.icon && !brokenStoreIcons[entry.id]"
-                :src="entry.icon"
+                v-if="entry.iconURL && !brokenStoreIcons[entry.iconURL]"
+                :src="entry.iconURL"
                 :alt="entry.name"
-                @error="brokenStoreIcons[entry.id] = true"
+                @error="markStoreIconBroken"
               />
               <NIcon v-else :size="21">
                 <component :is="pluginFallbackIcon(entry.type)" />

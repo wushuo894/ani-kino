@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { imageURL } from '../utils/imageURL'
 import { stableHash } from '../utils/stableHash'
 import { computed, nextTick, onBeforeUnmount, ref, watch, type ObjectDirective } from 'vue'
 import { useIntervalFn, useStorage, useTimeoutFn } from '@vueuse/core'
@@ -2262,7 +2263,7 @@ async function removeFavoriteFromSource(item: MediaItem) {
             <div class="continue-thumb">
               <img
                 v-if="cw.item.backdropUrl || cw.item.posterUrl"
-                :src="cw.item.backdropUrl || cw.item.posterUrl"
+                :src="imageURL(cw.item.backdropUrl || cw.item.posterUrl)"
                 :alt="cw.item.title"
                 loading="lazy"
                 decoding="async"

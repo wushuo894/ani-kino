@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { imageURL } from '../utils/imageURL'
 import { computed, ref, watch } from 'vue'
 import { NButton, NIcon, NProgress, NTag, useMessage } from 'naive-ui'
 import { ChevronDownOutline, PlayOutline, TrashOutline } from '@vicons/ionicons5'
@@ -247,7 +248,7 @@ async function handleClearAll(sourceId: string, remoteIds: string[]) {
         <div class="thumb-box" @click="emit('open-detail', rec.item.sourceId, rec.item.id)">
           <img
             v-if="rec.item.backdropUrl || rec.item.posterUrl"
-            :src="rec.item.backdropUrl || rec.item.posterUrl"
+            :src="imageURL(rec.item.backdropUrl || rec.item.posterUrl)"
             :alt="rec.item.title"
             loading="lazy"
             decoding="async"

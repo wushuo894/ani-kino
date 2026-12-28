@@ -58,6 +58,11 @@ type CountProvider interface {
 	CountItems(ctx context.Context, src model.MediaSource) (int, error)
 }
 
+// StatisticsProvider 可选能力：在独立执行环境中校验凭据并读取单个播放源的作品数。
+type StatisticsProvider interface {
+	ReadSourceStatistics(ctx context.Context, src model.MediaSource) (online bool, count *int, err error)
+}
+
 // MediaResolveProvider 可选能力：支持在播放或下载前按需解析实时直链、自定义请求头与外挂字幕。
 type MediaResolveProvider interface {
 	ResolveStream(ctx context.Context, src model.MediaSource, itemID, episodeID string) (*model.ResolvedStream, error)

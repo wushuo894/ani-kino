@@ -25,6 +25,7 @@ type SourceAdapter struct {
 	imageProxy ImageProxyFunc
 	sourceType string
 	caps       map[string]bool
+	kv         *runtimeKV
 
 	playlistMu      sync.Mutex
 	playlistRefresh map[string]time.Time
@@ -54,6 +55,7 @@ func NewSourceAdapter(manifest model.PluginManifest, pluginDir string, imageProx
 		imageProxy: imageProxy,
 		sourceType: st,
 		caps:       caps,
+		kv:         newRuntimeKV(pluginDir),
 		hdrCache:   make(map[string]cachedImageHeader),
 	}
 }
@@ -64,7 +66,7 @@ func (a *SourceAdapter) ensureRuntime() (*Runtime, error) {
 	if a.runtime != nil {
 		return a.runtime, nil
 	}
-	rt, err := NewRuntime(a.manifest, a.pluginDir, a.imageProxy)
+	rt, err := newRuntime(context.Background(), a.manifest, a.pluginDir, a.imageProxy, a.kv)
 	if err != nil {
 		return nil, err
 	}
@@ -162,7 +164,50 @@ func (a *SourceAdapter) IsOnline(src model.MediaSource) bool {
 			return ok
 		}
 	}
+	return hasSourceCredentials(src)
+}
+
+// hasSourceCredentials 在没有自定义校验结果时使用本机保存的登录信息。
+func hasSourceCredentials(src model.MediaSource) bool {
 	return strings.TrimSpace(src.URL) != "" && (src.Token != "" || src.APIKey != "" || src.Username != "")
+}
+
+// ReadSourceStatistics 为单次统计使用独立 VM，避免同类插件中离线的来源占用其他来源的统计队列。
+func (a *SourceAdapter) ReadSourceStatistics(ctx context.Context, src model.MediaSource) (bool, *int, error) {
+	if a.usesIPTVIndex() {
+		if strings.TrimSpace(src.URL) == "" {
+			return false, nil, nil
+		}
+		count, err := a.CountItems(ctx, src)
+		if err != nil {
+			return true, nil, err
+		}
+		return true, &count, nil
+	}
+	if !a.caps["count"] {
+		return a.IsOnline(src), nil, nil
+	}
+
+	online := hasSourceCredentials(src)
+	rt, err := newRuntime(ctx, a.manifest, a.pluginDir, a.imageProxy, a.kv)
+	if err != nil {
+		return online, nil, err
+	}
+	if rt.HasFunction("isOnline") {
+		var verified bool
+		if err := rt.Call(ctx, "isOnline", &verified, src); err == nil {
+			online = verified
+		}
+	}
+	if !online || !rt.HasFunction("countItems") {
+		return online, nil, ctx.Err()
+	}
+
+	var count int
+	if err := rt.Call(ctx, "countItems", &count, src); err != nil {
+		return online, nil, err
+	}
+	return online, &count, nil
 }
 
 func (a *SourceAdapter) TestConnection(ctx context.Context, src model.MediaSource) (model.MediaSource, error) {

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { imageURL, remapStreamImageURL, streamBaseURL } from './utils/imageURL'
 import { applyWindowFrame, startWindowFrameTracking, windowFrame } from './composables/useWindowFrame'
 import { usePluginStoreUpdates } from './composables/usePluginStoreUpdates'
 import { isIndexedSourceType } from './utils/sourceTypes'
@@ -43,6 +44,7 @@ import { useTheme, type ThemeMode } from './composables/useTheme'
 import { useAccent, applyAccentCssVars } from './composables/useAccent'
 import { useMonetColor } from './composables/useMonetColor'
 import { formatShelfTitle } from './utils/format'
+import { mergeHomeShelves } from './utils/homeShelves'
 import { SHELF_PAGE_SIZE, shelfPageStart, supportsShelfFilters, supportsShelfPaging, type ShelfPageOrder, type ShelfRange } from './utils/shelfPaging'
 import {
   App as Backend,
@@ -332,11 +334,9 @@ const animeSchedule = ref<ScheduleDay[]>([])
 // 初始置为加载中，避免冷启动首帧尚未完成 bootstrap/读缓存前闪现「添加播放源」空态页
 const loadingItems = ref(true)
 const loadError = ref('')
-const streamBaseURL = ref('')
 
 const HOME_CACHE_PREFIX = 'anikino:home-cache:v1:'
 const LAST_BOOT_KEY = 'anikino:last-boot:v1'
-const LOOPBACK_ORIGIN_RE = /^http:\/\/127\.0\.0\.1:\d+/
 
 interface LastBootHints {
   streamBaseURL: string
@@ -379,21 +379,28 @@ interface HomeCacheSnapshot {
   homeShelves: MediaShelf[]
   aniRSSHomeHero?: MediaItem[]
   animeSchedule?: ScheduleDay[]
-  savedAt: number
 }
 
-function remapLocalURL(raw: string, base: string): string {
-  if (!raw || !base) return raw
-  return LOOPBACK_ORIGIN_RE.test(raw) ? raw.replace(LOOPBACK_ORIGIN_RE, base) : raw
+// 只要有任一首页分区可展示，就能复用快照或保持当前内容。
+function hasHomeContent(snapshot: Partial<HomeCacheSnapshot>): boolean {
+  return Boolean(snapshot.items?.length || snapshot.homeShelves?.length || snapshot.continueWatching?.length ||
+    snapshot.aniRSSHomeHero?.length || snapshot.animeSchedule?.some(day => day.items?.length))
+}
+
+function hasCurrentHomeContent(): boolean {
+  return hasHomeContent({
+    items: items.value, homeShelves: homeShelves.value, continueWatching: continueWatching.value,
+    aniRSSHomeHero: aniRSSHomeHero.value, animeSchedule: animeSchedule.value,
+  })
 }
 
 function remapMediaItem(it: MediaItem, base: string): MediaItem {
   if (!base) return it
   return {
     ...it,
-    posterUrl: remapLocalURL(it.posterUrl, base),
-    backdropUrl: remapLocalURL(it.backdropUrl, base),
-    logoUrl: remapLocalURL(it.logoUrl, base),
+    posterUrl: remapStreamImageURL(it.posterUrl, base),
+    backdropUrl: remapStreamImageURL(it.backdropUrl, base),
+    logoUrl: remapStreamImageURL(it.logoUrl, base),
   }
 }
 
@@ -402,7 +409,7 @@ function readHomeCache(sourceId: string): HomeCacheSnapshot | null {
     const raw = localStorage.getItem(HOME_CACHE_PREFIX + (sourceId || 'all'))
     if (!raw) return null
     const parsed = JSON.parse(raw) as HomeCacheSnapshot
-    if (!parsed || (!parsed.items?.length && !parsed.homeShelves?.length)) return null
+    if (!parsed || !hasHomeContent(parsed)) return null
     const base = streamBaseURL.value
     return {
       items: (parsed.items || []).map((it) => remapMediaItem(it, base)),
@@ -413,7 +420,7 @@ function readHomeCache(sourceId: string): HomeCacheSnapshot | null {
       })),
       homeShelves: (parsed.homeShelves || []).map((sh) => ({
         ...sh,
-        coverUrl: remapLocalURL(sh.coverUrl, base),
+        coverUrl: remapStreamImageURL(sh.coverUrl, base),
         items: (sh.items || []).map((it) => remapMediaItem(it, base)),
       })),
       animeSchedule: (parsed.animeSchedule || []).map((day) => ({
@@ -423,7 +430,6 @@ function readHomeCache(sourceId: string): HomeCacheSnapshot | null {
           item: remapMediaItem(si.item, base),
         })),
       })),
-      savedAt: parsed.savedAt || 0,
     }
   } catch {
     return null
@@ -439,17 +445,16 @@ function writeHomeCache(
 ) {
   const key = HOME_CACHE_PREFIX + (sourceId || 'all')
   try {
-    if (list.length === 0 && shelves.length === 0) {
-      localStorage.removeItem(key)
-      return
-    }
     const payload: HomeCacheSnapshot = {
       items: list.slice(0, 60),
       continueWatching: cw.slice(0, 24),
       homeShelves: shelves,
       aniRSSHomeHero: aniRSSHomeHero.value,
       animeSchedule: schedule,
-      savedAt: Date.now(),
+    }
+    if (!hasHomeContent(payload)) {
+      localStorage.removeItem(key)
+      return
     }
     localStorage.setItem(key, JSON.stringify(payload))
   } catch {
@@ -479,6 +484,15 @@ function applyHomeCache(sourceId: string): boolean {
   aniRSSHomeHero.value = cached.aniRSSHomeHero ?? []
   animeSchedule.value = cached.animeSchedule || []
   return true
+}
+
+// 切到另一来源且无对应快照时，避免在新来源下显示旧来源的数据。
+function resetHomeSections() {
+  items.value = []
+  continueWatching.value = []
+  homeShelves.value = []
+  aniRSSHomeHero.value = []
+  animeSchedule.value = []
 }
 
 // 挂载前同步利用上次启动记录的固定流端口与默认源恢复首页快照，消灭窗口弹出瞬间的骨架屏闪烁
@@ -728,14 +742,37 @@ function handleOpenPrivacyUnlock() {
 
 const detailSources = computed(() => sources.value.filter(source => privacyStatus.value.unlocked || !source.hidden))
 
+let sourceListRequest = 0
+let sourceListReady = false
+let sourceStatsPending = false
+let sourceStatsRefreshTimer: ReturnType<typeof setTimeout> | undefined
+
+// 合并同时完成的统计通知，新一批快照不必等待其余播放源完成远端计数。
+function scheduleSourceStatsRefresh() {
+  if (!sourceListReady) {
+    sourceStatsPending = true
+    return
+  }
+  if (sourceStatsRefreshTimer !== undefined) return
+  sourceStatsRefreshTimer = setTimeout(() => {
+    sourceStatsRefreshTimer = undefined
+    void refreshSources()
+  }, 30)
+}
+
+// 只接受最新的源列表快照，避免先发出的请求覆盖刚完成的统计。
 async function refreshSources() {
+  const request = ++sourceListRequest
   try {
-    sources.value = await Backend.listSources()
+    const list = await Backend.listSources()
+    if (request !== sourceListRequest) return
+    sources.value = list
     // 若当前选中的播放源已被删除或隐藏，自动回退到全部播放源
     if (activeSourceId.value && !sources.value.some((s) => s.id === activeSourceId.value)) {
       activeSourceId.value = ''
     }
   } catch {
+    if (request !== sourceListRequest) return
     sources.value = []
     activeSourceId.value = ''
   }
@@ -820,12 +857,26 @@ watchDebounced([activeTab, activeSourceId, searchKeyword], ([tab]) => {
 }, { debounce: 250 })
 
 let homeRefreshRevision = 0
+let homeShelvesRevision = 0
+
+// 同时用于普通刷新和刮削进度刷新。只提交当前范围内最新一次货架请求。
+async function refreshHomeShelves(sourceId: string) {
+  const homeRevision = homeRefreshRevision
+  const revision = ++homeShelvesRevision
+  const results = await Backend.listHomeShelvesBySource(sourceId)
+  if (revision !== homeShelvesRevision || homeRevision !== homeRefreshRevision || sourceId !== activeSourceId.value) return
+
+  const shelves = mergeHomeShelves(results, homeShelves.value, (id) => readHomeCache(id)?.homeShelves ?? [])
+  homeShelves.value = shelves
+  items.value = shelfPreviewItems(shelves)
+  return { unavailable: results.some(source => source.unavailable) }
+}
 
 // 各首页分区独立提交，失败只影响对应区域；快照仍按同一次刷新保存。
 async function refreshItems(silent = false) {
   const sid = activeSourceId.value
   const revision = ++homeRefreshRevision
-  if (!silent && !activeShelf.value) loadingItems.value = true
+  if (!activeShelf.value) loadingItems.value = !silent && !hasCurrentHomeContent()
   const isCurrent = () => revision === homeRefreshRevision && sid === activeSourceId.value
   let shelfError: unknown = null
   let anySuccess = false
@@ -850,9 +901,9 @@ async function refreshItems(silent = false) {
       continueWatching.value = list ?? []
       showReadySection(continueWatching.value.length > 0)
     }).catch(() => {}),
-    Backend.listHomeShelves(sid).then(list => {
-      if (!isCurrent()) return
-      homeShelves.value = list ?? []
+    refreshHomeShelves(sid).then(result => {
+      if (!result || !isCurrent()) return
+      if (result.unavailable) shelfError = '暂时无法刷新部分播放源，请稍后重试。'
       showReadySection(homeShelves.value.length > 0)
     }).catch(error => { shelfError = error }),
     Backend.listAnimeSchedule(sid).then(list => {
@@ -862,7 +913,6 @@ async function refreshItems(silent = false) {
     }).catch(() => {}),
   ])
   if (!isCurrent()) return
-  if (!shelfError) items.value = shelfPreviewItems(homeShelves.value)
   loadError.value = shelfError && items.value.length === 0 && homeShelves.value.length === 0
     ? formatLoadError(shelfError)
     : ''
@@ -873,7 +923,7 @@ async function refreshItems(silent = false) {
 
 async function bootstrap() {
   // 若同步阶段已通过快照渲染出首屏，则保持静默，不再把 loadingItems 置回 true 触发骨架屏
-  const hadPreloadedCache = items.value.length > 0 || homeShelves.value.length > 0
+  const hadPreloadedCache = hasCurrentHomeContent()
   if (!hadPreloadedCache) {
     loadingItems.value = true
   }
@@ -894,6 +944,11 @@ async function bootstrap() {
     const portChanged = Boolean(baseUrl && streamBaseURL.value && baseUrl !== streamBaseURL.value)
     streamBaseURL.value = baseUrl
     sources.value = srcList
+    sourceListReady = true
+    if (sourceStatsPending) {
+      sourceStatsPending = false
+      scheduleSourceStatsRefresh()
+    }
     if (cfg?.theme === 'system' || cfg?.theme === 'dark' || cfg?.theme === 'light') {
       setThemeMode(cfg.theme as ThemeMode)
     }
@@ -930,6 +985,7 @@ async function bootstrap() {
     let hasCache = hadPreloadedCache && !portChanged && !sourceChanged
     if (!hasCache) {
       hasCache = applyHomeCache(preferredSourceId)
+      if (!hasCache && sourceChanged) resetHomeSections()
     }
     if (hasCache) {
       loadingItems.value = false
@@ -981,6 +1037,7 @@ function handleSelectTab(tab: NavTab) {
 
 function handleSelectSource(sourceId: string) {
   guardSettingsLeave(() => {
+    const sameSource = activeSourceId.value === sourceId
     settingsOpen.value = false
     clearDetailNavigation()
     activeShelf.value = null
@@ -993,14 +1050,9 @@ function handleSelectSource(sourceId: string) {
       activeTab.value = 'home'
     }
     // 切换源时优先恢复该源缓存，无缓存时清空旧源内容展示骨架屏
-    if (!applyHomeCache(sourceId)) {
-      items.value = []
-      continueWatching.value = []
-      homeShelves.value = []
-      aniRSSHomeHero.value = []
-      animeSchedule.value = []
-    }
-    refreshItems()
+    const hasCache = (sameSource && hasCurrentHomeContent()) || applyHomeCache(sourceId)
+    if (!hasCache) resetHomeSections()
+    void refreshItems(hasCache)
     if (activeTab.value === 'history') {
       refreshWatchHistory()
     }
@@ -1835,6 +1887,7 @@ let stopWebDAVSyncListener: (() => void) | null = null
 let stopPlaybackProgressListener: (() => void) | null = null
 let stopPlaybackFailureListener: (() => void) | null = null
 let stopSourceLineSwitchedListener: (() => void) | null = null
+let stopSourceStatsListener: (() => void) | null = null
 let stopWindowFrameListener: (() => void) | undefined
 const scanTasks = ref<ScanProgress[]>([])
 const scanLiveRefreshAt = new Map<string, number>()
@@ -1842,7 +1895,6 @@ let scanLiveRefreshInFlight = false
 const SCAN_LIVE_REFRESH_INTERVAL_MS = 15000
 
 async function refreshAfterScanProgress(sourceId: string, isFinal = false) {
-  clearAllHomeCache()
   // 刮削途中若上一次静默刷新尚未返回，跳过本次避免请求堆积；终态（完成/中止）则始终执行
   if (!isFinal && scanLiveRefreshInFlight) return
 
@@ -1870,12 +1922,8 @@ async function refreshAfterScanProgress(sourceId: string, isFinal = false) {
     }
     // 刮削途中的静默增量刷新：只刷新 items 与 homeShelves，不重拉继续观看和追番时间表，避免页面抖动
     const sid = activeSourceId.value
-    const shelves = await Backend.listHomeShelves(sid)
-    if (sid !== activeSourceId.value) return
-    const list = shelfPreviewItems(shelves)
-    items.value = list
-    homeShelves.value = shelves
-    writeHomeCache(sid, list, continueWatching.value, shelves, animeSchedule.value)
+    if (!await refreshHomeShelves(sid)) return
+    writeHomeCache(sid, items.value, continueWatching.value, homeShelves.value, animeSchedule.value)
   } catch {
     // 忽略刮削中途静默刷新偶发错误
   } finally {
@@ -1972,6 +2020,7 @@ onMounted(async () => {
   stopScanProgressListener = events.scanProgress.on((prog) => {
     upsertScanTask(prog)
   })
+  stopSourceStatsListener = events.sourceStatsUpdated.on(scheduleSourceStatsRefresh)
   // 后台事件和页面操作共用同一个消息队列，避免同时出现时互相遮挡。
   const appMessage = appMessageProvider.value
   notifyAppError = (msg: string) => {
@@ -2093,6 +2142,8 @@ onBeforeUnmount(() => {
     stopSourceLineSwitchedListener()
     stopSourceLineSwitchedListener = null
   }
+  stopSourceStatsListener?.()
+  clearTimeout(sourceStatsRefreshTimer)
   if (stopDownloadListener) {
     stopDownloadListener()
     stopDownloadListener = null
@@ -2150,7 +2201,7 @@ onBeforeUnmount(() => {
             :class="isDark ? 'is-dark' : 'is-light'"
             aria-hidden="true"
           >
-            <img :src="ambientImageUrl" alt="" class="ambient-blur-img" />
+            <img :src="imageURL(ambientImageUrl)" alt="" class="ambient-blur-img" />
             <div class="ambient-blur-veil" />
           </div>
 

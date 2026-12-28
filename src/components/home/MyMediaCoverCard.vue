@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { imageURL } from '../../utils/imageURL'
 import { computed } from 'vue'
 import { NIcon } from 'naive-ui'
 import {
@@ -78,7 +79,9 @@ const isArtEligibleShelf = computed(
 
 const hasArtPosters = computed(() => isArtEligibleShelf.value && props.posters.length >= 2)
 
-const ambientUrl = computed(() => props.ambient || props.posters[0] || '')
+// 各种封面布局复用同一批代理地址，保留原始海报在布局中的位置。
+const displayedPosters = computed(() => props.posters.map(imageURL))
+const ambientUrl = computed(() => imageURL(props.ambient || props.posters[0]))
 
 const slantSubLabel = computed(() => {
   if (props.customSubtitle !== undefined) {
@@ -104,9 +107,9 @@ const slantSubLabel = computed(() => {
   return 'LIBRARY'
 })
 
-function posterAt(idx: number): string {
-  if (!props.posters.length) return ''
-  return props.posters[idx % props.posters.length]
+function posterAt(idx: number): string | undefined {
+  const urls = displayedPosters.value
+  return urls.length ? urls[idx % urls.length] : undefined
 }
 
 const iconCardMeta = computed(() => {
@@ -143,16 +146,16 @@ const iconCardMeta = computed(() => {
     <div v-if="normalizedStyle === 'wall' && hasArtPosters" class="mm-wall-card">
       <div class="mm-wall-grid" aria-hidden="true">
         <div class="mm-wall-col col-0">
-          <img :src="posters[0]" alt="" loading="lazy" decoding="async" />
-          <img :src="posters[3]" alt="" loading="lazy" decoding="async" />
+          <img :src="displayedPosters[0]" alt="" loading="lazy" decoding="async" />
+          <img :src="displayedPosters[3]" alt="" loading="lazy" decoding="async" />
         </div>
         <div class="mm-wall-col col-1">
-          <img :src="posters[1]" alt="" loading="lazy" decoding="async" />
-          <img :src="posters[4]" alt="" loading="lazy" decoding="async" />
+          <img :src="displayedPosters[1]" alt="" loading="lazy" decoding="async" />
+          <img :src="displayedPosters[4]" alt="" loading="lazy" decoding="async" />
         </div>
         <div class="mm-wall-col col-2">
-          <img :src="posters[2]" alt="" loading="lazy" decoding="async" />
-          <img :src="posters[5]" alt="" loading="lazy" decoding="async" />
+          <img :src="displayedPosters[2]" alt="" loading="lazy" decoding="async" />
+          <img :src="displayedPosters[5]" alt="" loading="lazy" decoding="async" />
         </div>
       </div>
       <div class="mm-scrim" aria-hidden="true" />
@@ -201,7 +204,7 @@ const iconCardMeta = computed(() => {
       </div>
       <div class="mm-fan-stack" aria-hidden="true">
         <img
-          v-for="(poster, pIdx) in posters.slice(0, 3)"
+          v-for="(poster, pIdx) in displayedPosters.slice(0, 3)"
           :key="poster + '-' + pIdx"
           :src="poster"
           alt=""
@@ -216,7 +219,7 @@ const iconCardMeta = computed(() => {
     <div v-else-if="normalizedStyle === 'strips' && hasArtPosters" class="mm-strips-card">
       <div class="mm-strips-row" aria-hidden="true">
         <div
-          v-for="(poster, pIdx) in posters.slice(0, 4)"
+          v-for="(poster, pIdx) in displayedPosters.slice(0, 4)"
           :key="poster + '-strip-' + pIdx"
           class="mm-strip-cell"
           :class="`strip-${pIdx}`"
@@ -235,9 +238,9 @@ const iconCardMeta = computed(() => {
     <div v-else-if="normalizedStyle === 'coverflow' && hasArtPosters" class="mm-flow-card">
       <img v-if="ambientUrl" :src="ambientUrl" alt="" class="mm-ambient-bg" loading="lazy" decoding="async" aria-hidden="true" />
       <div class="mm-flow-stage" aria-hidden="true">
-        <img :src="posters[1]" alt="" class="mm-flow-poster flow-left" loading="lazy" decoding="async" />
-        <img :src="posters[0]" alt="" class="mm-flow-poster flow-center" loading="lazy" decoding="async" />
-        <img :src="posters[2]" alt="" class="mm-flow-poster flow-right" loading="lazy" decoding="async" />
+        <img :src="displayedPosters[1]" alt="" class="mm-flow-poster flow-left" loading="lazy" decoding="async" />
+        <img :src="displayedPosters[0]" alt="" class="mm-flow-poster flow-center" loading="lazy" decoding="async" />
+        <img :src="displayedPosters[2]" alt="" class="mm-flow-poster flow-right" loading="lazy" decoding="async" />
       </div>
       <div class="mm-scrim" aria-hidden="true" />
       <div v-if="showTitle" class="mm-copy">
@@ -251,7 +254,7 @@ const iconCardMeta = computed(() => {
       <div class="mm-film-sprockets" aria-hidden="true" />
       <div class="mm-film-frames" aria-hidden="true">
         <img
-          v-for="(poster, pIdx) in posters.slice(0, 3)"
+          v-for="(poster, pIdx) in displayedPosters.slice(0, 3)"
           :key="poster + '-film-' + pIdx"
           :src="poster"
           alt=""
@@ -270,14 +273,14 @@ const iconCardMeta = computed(() => {
     <div v-else-if="normalizedStyle === 'bento' && hasArtPosters" class="mm-bento-card">
       <div class="mm-bento-grid" aria-hidden="true">
         <div class="mm-bento-main">
-          <img :src="posters[0]" alt="" loading="lazy" decoding="async" />
+          <img :src="displayedPosters[0]" alt="" loading="lazy" decoding="async" />
         </div>
         <div class="mm-bento-side">
           <div class="mm-bento-sub">
-            <img :src="posters[1]" alt="" loading="lazy" decoding="async" />
+            <img :src="displayedPosters[1]" alt="" loading="lazy" decoding="async" />
           </div>
           <div class="mm-bento-sub">
-            <img :src="posters[2]" alt="" loading="lazy" decoding="async" />
+            <img :src="displayedPosters[2]" alt="" loading="lazy" decoding="async" />
           </div>
         </div>
       </div>
@@ -293,13 +296,13 @@ const iconCardMeta = computed(() => {
       <img v-if="ambientUrl" :src="ambientUrl" alt="" class="mm-ambient-bg" loading="lazy" decoding="async" aria-hidden="true" />
       <div class="mm-polaroid-stage" aria-hidden="true">
         <div class="mm-polaroid-frame pol-2">
-          <img :src="posters[2]" alt="" loading="lazy" decoding="async" />
+          <img :src="displayedPosters[2]" alt="" loading="lazy" decoding="async" />
         </div>
         <div class="mm-polaroid-frame pol-1">
-          <img :src="posters[1]" alt="" loading="lazy" decoding="async" />
+          <img :src="displayedPosters[1]" alt="" loading="lazy" decoding="async" />
         </div>
         <div class="mm-polaroid-frame pol-0">
-          <img :src="posters[0]" alt="" loading="lazy" decoding="async" />
+          <img :src="displayedPosters[0]" alt="" loading="lazy" decoding="async" />
         </div>
       </div>
       <div class="mm-scrim" aria-hidden="true" />
@@ -319,11 +322,11 @@ const iconCardMeta = computed(() => {
       </div>
       <div class="mm-vinyl-rig" aria-hidden="true">
         <div class="mm-vinyl-disc">
-          <img :src="posters[1]" alt="" class="mm-vinyl-label" loading="lazy" decoding="async" />
+          <img :src="displayedPosters[1]" alt="" class="mm-vinyl-label" loading="lazy" decoding="async" />
           <span class="mm-vinyl-hole" />
         </div>
         <div class="mm-vinyl-sleeve">
-          <img :src="posters[0]" alt="" loading="lazy" decoding="async" />
+          <img :src="displayedPosters[0]" alt="" loading="lazy" decoding="async" />
         </div>
       </div>
     </div>
@@ -332,7 +335,7 @@ const iconCardMeta = computed(() => {
     <div v-else-if="normalizedStyle === 'mosaic' && hasArtPosters" class="mm-mosaic-card">
       <div class="mm-mosaic-grid" aria-hidden="true">
         <img
-          v-for="(poster, pIdx) in posters.slice(0, 6)"
+          v-for="(poster, pIdx) in displayedPosters.slice(0, 6)"
           :key="poster + '-mosaic-' + pIdx"
           :src="poster"
           alt=""
@@ -355,9 +358,9 @@ const iconCardMeta = computed(() => {
         <span v-if="displayCount > 0" class="mm-fan-count">{{ displayCount }} 部作品</span>
       </div>
       <div class="mm-spot-deck" aria-hidden="true">
-        <img :src="posters[2]" alt="" class="mm-spot-card-item deck-2" loading="lazy" decoding="async" />
-        <img :src="posters[1]" alt="" class="mm-spot-card-item deck-1" loading="lazy" decoding="async" />
-        <img :src="posters[0]" alt="" class="mm-spot-card-item deck-0" loading="lazy" decoding="async" />
+        <img :src="displayedPosters[2]" alt="" class="mm-spot-card-item deck-2" loading="lazy" decoding="async" />
+        <img :src="displayedPosters[1]" alt="" class="mm-spot-card-item deck-1" loading="lazy" decoding="async" />
+        <img :src="displayedPosters[0]" alt="" class="mm-spot-card-item deck-0" loading="lazy" decoding="async" />
       </div>
     </div>
 
@@ -365,8 +368,8 @@ const iconCardMeta = computed(() => {
     <div v-else-if="normalizedStyle === 'ticket' && hasArtPosters" class="mm-ticket-card">
       <div class="mm-ticket-main">
         <div class="mm-ticket-posters" aria-hidden="true">
-          <img :src="posters[0]" alt="" loading="lazy" decoding="async" />
-          <img :src="posters[1]" alt="" loading="lazy" decoding="async" />
+          <img :src="displayedPosters[0]" alt="" loading="lazy" decoding="async" />
+          <img :src="displayedPosters[1]" alt="" loading="lazy" decoding="async" />
         </div>
         <div class="mm-scrim" aria-hidden="true" />
         <div v-if="showTitle" class="mm-copy mm-ticket-copy">
@@ -403,7 +406,7 @@ const iconCardMeta = computed(() => {
     </div>
 
     <!-- Emby / Jellyfin / Plex 服务端自带封面兜底 -->
-    <img v-else-if="shelf.coverUrl" :src="shelf.coverUrl" :alt="shelf.title" class="mm-single-img" loading="lazy" decoding="async" />
+    <img v-else-if="shelf.coverUrl" :src="imageURL(shelf.coverUrl)" :alt="shelf.title" class="mm-single-img" loading="lazy" decoding="async" />
     <div v-else class="mm-fallback">{{ shelf.title }}</div>
   </div>
 </template>

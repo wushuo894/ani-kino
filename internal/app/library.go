@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"database/sql"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -311,88 +312,102 @@ func (a *App) ListAniRSSHomeHero(sourceID string) ([]model.MediaItem, error) {
 	return items, nil
 }
 
-// ListHomeShelves 返回首页按媒体库分排展示的横向海报货架（Emby/Jellyfin/Plex 真实媒体库 + 本地源按添加的目录拆分媒体库）。
+// ListHomeShelves 返回可用的媒体库列表，供首页排序设置等只需要列表的调用方使用。
 func (a *App) ListHomeShelves(sourceID string) ([]model.MediaShelf, error) {
+	results, err := a.ListHomeShelvesBySource(sourceID)
 	shelves := make([]model.MediaShelf, 0)
+	for _, result := range results {
+		if !result.Unavailable || sourceID != "" {
+			shelves = append(shelves, result.Shelves...)
+		}
+	}
+	return shelves, err
+}
 
-	buildLocalSourceShelves := func(src model.MediaSource) []model.MediaShelf {
-		loadShelf := func(key, title string) *model.MediaShelf {
-			id := fmt.Sprintf("local-dir:%s:%s", src.ID, key)
-			page, err := a.store.QueryLocalShelf(src, id, "updated", false, 0, 24, model.ShelfFilter{})
-			if err != nil || len(page.Items) == 0 {
-				return nil
+// ListHomeShelvesBySource 按播放源返回结果，区分刷新失败和成功返回空列表。
+func (a *App) ListHomeShelvesBySource(sourceID string) ([]model.HomeShelfSourceResult, error) {
+	if sourceID != "" {
+		src, err := a.store.GetSource(sourceID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return []model.HomeShelfSourceResult{}, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		if src == nil || !a.isSourceVisible(*src) {
+			return []model.HomeShelfSourceResult{}, nil
+		}
+		shelves, err := a.loadSourceHomeShelves(*src, 20*time.Second)
+		return []model.HomeShelfSourceResult{{SourceID: src.ID, Shelves: shelves, Unavailable: err != nil}}, err
+	}
+
+	rawSources, err := a.store.ListSources()
+	if err != nil {
+		return nil, err
+	}
+	sources := a.filterVisibleSources(rawSources)
+	results := make([]model.HomeShelfSourceResult, len(sources))
+	var wg sync.WaitGroup
+	for i, src := range sources {
+		load := func() {
+			shelves, err := a.loadSourceHomeShelves(src, 15*time.Second)
+			results[i] = model.HomeShelfSourceResult{
+				SourceID: src.ID, Shelves: shelves, Unavailable: err != nil,
 			}
+		}
+		if _, remote := a.registry.AsShelf(src.Type); remote {
+			wg.Go(load)
+		} else {
+			load()
+		}
+	}
+	wg.Wait()
+	return results, nil
+}
+
+// loadSourceHomeShelves 复用远程货架和本地索引的查询逻辑，查询失败时由首页保留旧结果。
+func (a *App) loadSourceHomeShelves(src model.MediaSource, timeout time.Duration) ([]model.MediaShelf, error) {
+	if provider, ok := a.registry.AsShelf(src.Type); ok {
+		shelves, _, err := requestWithSourceLine(a, src, timeout, provider.ListHomeShelves)
+		if err != nil {
+			log.Printf("[AniKino][Library] ListHomeShelves(%s/%s) 失败：%v", src.Type, src.Name, err)
+		}
+		return shelves, err
+	}
+	shelves := make([]model.MediaShelf, 0, len(src.LocalPaths)+1)
+	if !isLocalIndexedSource(src.Type) {
+		return shelves, nil
+	}
+
+	loadShelf := func(key, title string) error {
+		id := fmt.Sprintf("local-dir:%s:%s", src.ID, key)
+		page, err := a.store.QueryLocalShelf(src, id, "updated", false, 0, 24, model.ShelfFilter{})
+		if err != nil {
+			return err
+		}
+		if len(page.Items) > 0 {
 			shelf := a.buildLocalDirShelf(id, src.ID, title, page.Items)
 			shelf.TotalCount = page.Total
 			shelf.SourceType = src.Type
-			return &shelf
+			shelves = append(shelves, shelf)
 		}
-		if len(src.LocalPaths) == 0 {
-			if shelf := loadShelf("all", src.Name); shelf != nil {
-				return []model.MediaShelf{*shelf}
-			}
-			return nil
-		}
-		out := make([]model.MediaShelf, 0, len(src.LocalPaths)+1)
-		for index, root := range src.LocalPaths {
-			title := filepath.Base(filepath.Clean(root))
-			if title == "" || title == "." || title == string(filepath.Separator) {
-				title = src.Name
-			}
-			if shelf := loadShelf(strconv.Itoa(index), title); shelf != nil {
-				out = append(out, *shelf)
-			}
-		}
-		if shelf := loadShelf("other", src.Name); shelf != nil {
-			out = append(out, *shelf)
-		}
-		return out
+		return nil
 	}
-
-	if sourceID != "" {
-		src, err := a.store.GetSource(sourceID)
-		if err != nil || !a.isSourceVisible(*src) {
-			return shelves, nil
-		}
-		if sp, ok := a.registry.AsShelf(src.Type); ok {
-			out, _, err := requestWithSourceLine(a, *src, 20*time.Second, sp.ListHomeShelves)
-			if err != nil {
-				log.Printf("[AniKino][Library] ListHomeShelves(%s/%s) 失败：%v", src.Type, src.Name, err)
-			}
-			return out, err
-		}
-		return append(shelves, buildLocalSourceShelves(*src)...), nil
+	if len(src.LocalPaths) == 0 {
+		err := loadShelf("all", src.Name)
+		return shelves, err
 	}
-
-	rawShelfSources, _ := a.store.ListSources()
-	sources := a.filterVisibleSources(rawShelfSources)
-	if len(sources) > 0 {
-		results := make([][]model.MediaShelf, len(sources))
-		var wg sync.WaitGroup
-		for idx, src := range sources {
-			if sp, ok := a.registry.AsShelf(src.Type); ok {
-				wg.Add(1)
-				go func(i int, s model.MediaSource, provider interface {
-					ListHomeShelves(context.Context, model.MediaSource) ([]model.MediaShelf, error)
-				}) {
-					defer wg.Done()
-					remoteShelves, _, err := requestWithSourceLine(a, s, 15*time.Second, provider.ListHomeShelves)
-					if err == nil {
-						results[i] = remoteShelves
-					} else {
-						log.Printf("[AniKino][Library] ListHomeShelves(%s/%s) 失败：%v", s.Type, s.Name, err)
-					}
-				}(idx, src, sp)
-			} else if isLocalIndexedSource(src.Type) {
-				results[idx] = buildLocalSourceShelves(src)
-			}
+	for index, root := range src.LocalPaths {
+		title := filepath.Base(filepath.Clean(root))
+		if title == "" || title == "." || title == string(filepath.Separator) {
+			title = src.Name
 		}
-		wg.Wait()
-		for _, batch := range results {
-			if len(batch) > 0 {
-				shelves = append(shelves, batch...)
-			}
+		if err := loadShelf(strconv.Itoa(index), title); err != nil {
+			return nil, err
 		}
+	}
+	if err := loadShelf("other", src.Name); err != nil {
+		return nil, err
 	}
 	return shelves, nil
 }
@@ -906,6 +921,8 @@ func clonePlayDetail(src model.PlayDetail) model.PlayDetail {
 		out.Episodes = make([]model.EpisodeItem, len(src.Episodes))
 		copy(out.Episodes, src.Episodes)
 		for i := range out.Episodes {
+			// 复制详情轨道列表，保持缓存与调用方的切片独立。
+			out.Episodes[i].MediaTracks = append([]model.MediaTrack(nil), src.Episodes[i].MediaTracks...)
 			if len(src.Episodes[i].Subtitles) > 0 {
 				out.Episodes[i].Subtitles = make([]model.SubtitleTrack, len(src.Episodes[i].Subtitles))
 				copy(out.Episodes[i].Subtitles, src.Episodes[i].Subtitles)

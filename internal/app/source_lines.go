@@ -86,8 +86,8 @@ func probeSourceLine(ctx context.Context, src model.MediaSource, line model.Sour
 		res.Error = "线路地址无效"
 		return res
 	}
-	proxyURL, skipTLS := src.LineNetworkOptions(line)
-	cli := netproxy.SharedHTTPClient(proxyURL, skipTLS, 5*time.Second)
+	skipTLS := src.SkipTLSVerifyForLine(line)
+	cli := netproxy.SharedHTTPClient(skipTLS, 5*time.Second)
 	method, endpoint := probeEndpointForSource(src.Type, res.URL)
 
 	start := time.Now()

@@ -35,10 +35,10 @@ func NewClient(rewriteImg ImageURLRewriter) *Client {
 	return &Client{rewriteImg: rewriteImg}
 }
 
-// BuildHTTPClient 构造复用共享连接池、支持自签名 HTTPS 放行与全局/单源代理的客户端。
+// BuildHTTPClient 构造复用共享连接池、支持自签名 HTTPS 放行与全局代理的客户端。
 func BuildHTTPClient(src model.MediaSource) *http.Client {
-	proxyURL, skipTLS := src.ActiveLineNetworkOptions()
-	return netproxy.SharedHTTPClient(proxyURL, skipTLS, 20*time.Second)
+	skipTLS := src.SkipTLSVerifyForActiveLine()
+	return netproxy.SharedHTTPClient(skipTLS, 20*time.Second)
 }
 
 // Authenticate 执行登录或校验 API Key，补齐 Token 与 UserID。
@@ -2386,7 +2386,11 @@ func (c *Client) expandEpisodeVersions(src model.MediaSource, itemID string, ep 
 			src.URL, url.PathEscape(ep.ID), url.QueryEscape(ms.ID), authQuery)
 
 		subs := make([]model.SubtitleTrack, 0)
+		tracks := make([]model.MediaTrack, 0, len(ms.MediaStreams))
 		for _, st := range ms.MediaStreams {
+			if track, ok := st.detailTrack(); ok {
+				tracks = append(tracks, track)
+			}
 			if !strings.EqualFold(st.Type, "Subtitle") {
 				continue
 			}
@@ -2435,6 +2439,7 @@ func (c *Client) expandEpisodeVersions(src model.MediaSource, itemID string, ep 
 			Bitrate:           bitrate,
 			CanDownload:       ep.CanDownload,
 			Subtitles:         subs,
+			MediaTracks:       tracks,
 			Played:            ep.UserData.Played,
 			PositionSec:       posSec,
 			DurationSec:       durSec,
@@ -2446,22 +2451,53 @@ func (c *Client) expandEpisodeVersions(src model.MediaSource, itemID string, ep 
 
 // embyMediaStream 描述 Emby / Jellyfin 单个音视频或字幕流字段。
 type embyMediaStream struct {
-	Index                int    `json:"Index"`
-	Type                 string `json:"Type"`
-	Codec                string `json:"Codec"`
-	Title                string `json:"Title"`
-	Language             string `json:"Language"`
-	DisplayTitle         string `json:"DisplayTitle"`
-	IsExternal           bool   `json:"IsExternal"`
-	Width                int    `json:"Width"`
-	Height               int    `json:"Height"`
-	BitRate              int64  `json:"BitRate"`
-	VideoRange           string `json:"VideoRange"`
-	VideoRangeType       string `json:"VideoRangeType"`
-	ExtendedVideoType    string `json:"ExtendedVideoType"`
-	ExtendedVideoSubType string `json:"ExtendedVideoSubType"`
-	ColorTransfer        string `json:"ColorTransfer"`
-	ColorPrimaries       string `json:"ColorPrimaries"`
+	Index                int     `json:"Index"`
+	Type                 string  `json:"Type"`
+	Codec                string  `json:"Codec"`
+	Title                string  `json:"Title"`
+	Language             string  `json:"Language"`
+	DisplayTitle         string  `json:"DisplayTitle"`
+	IsExternal           bool    `json:"IsExternal"`
+	Width                int     `json:"Width"`
+	Height               int     `json:"Height"`
+	BitRate              int64   `json:"BitRate"`
+	VideoRange           string  `json:"VideoRange"`
+	VideoRangeType       string  `json:"VideoRangeType"`
+	ExtendedVideoType    string  `json:"ExtendedVideoType"`
+	ExtendedVideoSubType string  `json:"ExtendedVideoSubType"`
+	ColorTransfer        string  `json:"ColorTransfer"`
+	ColorPrimaries       string  `json:"ColorPrimaries"`
+	Profile              string  `json:"Profile"`
+	AverageFrameRate     float64 `json:"AverageFrameRate"`
+	RealFrameRate        float64 `json:"RealFrameRate"`
+	BitDepth             int     `json:"BitDepth"`
+	Channels             int     `json:"Channels"`
+	ChannelLayout        string  `json:"ChannelLayout"`
+	SampleRate           int     `json:"SampleRate"`
+	IsDefault            *bool   `json:"IsDefault"`
+	IsForced             *bool   `json:"IsForced"`
+}
+
+// detailTrack 将服务端轨道字段转换为详情数据，排除附件等非播放轨道。
+func (st embyMediaStream) detailTrack() (model.MediaTrack, bool) {
+	kind := strings.ToLower(st.Type)
+	if kind != "video" && kind != "audio" && kind != "subtitle" {
+		return model.MediaTrack{}, false
+	}
+	title := st.Title
+	if title == "" {
+		title = st.DisplayTitle
+	}
+	frameRate := st.AverageFrameRate
+	if frameRate <= 0 {
+		frameRate = st.RealFrameRate
+	}
+	return model.MediaTrack{
+		Type: kind, Title: title, Language: st.Language, Codec: st.Codec, Profile: st.Profile,
+		Width: st.Width, Height: st.Height, FrameRate: frameRate, Bitrate: st.BitRate, BitDepth: st.BitDepth,
+		Channels: st.Channels, Layout: st.ChannelLayout, SampleRate: st.SampleRate,
+		IsDefault: st.IsDefault, IsForced: st.IsForced, External: st.IsExternal,
+	}, true
 }
 
 // detectEmbyVideoSpecs 从 Emby/Jellyfin MediaSource 与主视频流中精准解析分辨率、动态范围（含 DV/HDR10+/HDR Vivid/HDR10/HLG/HDR/SDR）、编码与码率。

@@ -48,14 +48,17 @@ func logDiagnosticSettings(reason string, cfg model.AppSettings) {
 	log.Printf("[AniKino][Config] %s version=%q platform=%s/%s libmpvConfigured=%t hwdec=%q anime4k=%q hdrToneMapping=%t interpolation=%t audioPassthrough=%t",
 		reason, model.CurrentAppVersion(), runtime.GOOS, runtime.GOARCH, cfg.LibmpvPath != "", cfg.HwdecMode,
 		cfg.Anime4KMode, cfg.HDRToneMapping, cfg.Interpolation, cfg.AudioPassthrough)
-	log.Printf("[AniKino][Config] %s cacheMode=%q demuxerCacheMB=%d multiThread=%t streamConns=%d proxyEnabled=%t proxyForMPV=%t seekStepSec=%d autoPlayNext=%t danmaku=%t onlineDanmaku=%t enabledDanmakuSources=%d",
+	log.Printf("[AniKino][Config] %s cacheMode=%q demuxerCacheMB=%d multiThread=%t streamConns=%d proxyEnabled=%t seekStepSec=%d autoPlayNext=%t danmaku=%t onlineDanmaku=%t enabledDanmakuSources=%d",
 		reason, cfg.CacheMode, cfg.DemuxerCacheMB, cfg.MultiThreadStream, cfg.MultiThreadConns,
-		cfg.ProxyEnabled, cfg.ProxyForMPV, cfg.SeekStepSec, cfg.AutoPlayNext, cfg.DanmakuEnabled,
+		cfg.ProxyEnabled, cfg.SeekStepSec, cfg.AutoPlayNext, cfg.DanmakuEnabled,
 		cfg.DanmakuAPIEnabled, len(collectEnabledDanmakuSources(cfg)))
 }
 
 // SaveSettings 保存全局应用与播放器设置。
 func (a *App) SaveSettings(cfg model.AppSettings) error {
+	if err := netproxy.ValidateSettings(cfg); err != nil {
+		return err
+	}
 	if err := a.store.SaveSettings(cfg); err != nil {
 		return err
 	}
@@ -82,28 +85,6 @@ func (a *App) TestProxy(proxyURL string) (int64, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	defer cancel()
 	return netproxy.TestConnectivity(ctx, proxyURL)
-}
-
-// resolvePlayTargetAndProxy 根据多线程预读与代理配置，决定直连透传 http-proxy 给 libmpv 还是经本地代理转发（支持 SOCKS5）。
-func (a *App) resolvePlayTargetAndProxy(target string, cfg model.AppSettings, src model.MediaSource) (string, string) {
-	isHTTP := strings.HasPrefix(target, "http://") || strings.HasPrefix(target, "https://")
-	if !isHTTP {
-		return target, ""
-	}
-	// WebDAV / SMB / NFS 经由本机回环 /stream/video 单路透传，禁止再套多线程分片并发连接，避免触发网盘风控
-	if isRemoteFSSource(src.Type) {
-		return target, ""
-	}
-	if cfg.MultiThreadStream {
-		return a.stream.RegisterRangeProxy(target, cfg.MultiThreadConns, src), ""
-	}
-	lineProxy, skipTLS := src.ActiveLineNetworkOptions()
-	proxyURL, isSocks := netproxy.ResolveForStream(target, lineProxy)
-	if isSocks || skipTLS || netproxy.IsDirectProxy(lineProxy) {
-		// Go 本地代理执行 SOCKS5、线路 TLS 和强制直连策略。
-		return a.stream.RegisterRangeProxy(target, 1, src), ""
-	}
-	return target, proxyURL
 }
 
 // OpenLogDirectory 打开日志目录。
@@ -467,6 +448,8 @@ func (a *App) restoreBackup(backup model.ConfigBackup) (model.ImportResult, erro
 				firstErr = fmt.Errorf("恢复全局设置失败：%w", err)
 			}
 			log.Printf("[AniKino] 导入全局设置失败：%v", err)
+		} else {
+			netproxy.Configure(backup.Settings)
 		}
 	}
 	importedFavs := 0

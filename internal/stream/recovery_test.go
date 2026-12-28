@@ -114,7 +114,7 @@ func TestLongPassthrough(t *testing.T) {
 	s := &rangeProxySession{rawURL: srv.URL, client: srv.Client()}
 	s.client.Timeout = 30 * time.Millisecond
 	w := httptest.NewRecorder()
-	s.passthrough(w, httptest.NewRequest("GET", "/", nil))
+	s.passthrough(w, httptest.NewRequest("GET", "/", nil), s.rawURL)
 	if w.Body.String() != "ab" {
 		t.Fatal(w.Body.String())
 	}

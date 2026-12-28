@@ -84,7 +84,6 @@ type PlayRequest struct {
 	ItemID           string
 	EpisodeID        string
 	TargetURL        string                // 本地文件路径或直链 URL
-	HTTPProxy        string                // 可选 HTTP/HTTPS 代理地址（透传给 libmpv http-proxy）
 	Subtitles        []model.SubtitleTrack // 外挂字幕列表（保留标题与语言元数据）
 	Markers          []model.EpisodeMarker // 服务端片头/片尾跳过时间段（Plex Marker / Intro Skipper）
 	DanmakuCount     int                   // 本地弹幕条数（可选）
@@ -237,7 +236,7 @@ func (m *Manager) Status(customPath string) model.PlayerRuntimeStatus {
 }
 
 // DownloadAssets 一键下载应用内置同进程 libmpv 动态库、Anime4K 超分着色器包与思源黑体兜底字体。
-func (m *Manager) DownloadAssets(proxyURL string) error {
+func (m *Manager) DownloadAssets() error {
 	m.mu.Lock()
 	if m.downloading {
 		m.mu.Unlock()
@@ -260,7 +259,7 @@ func (m *Manager) DownloadAssets(proxyURL string) error {
 		}()
 
 		if m.discoverLibmpv("") == "" {
-			if err := DownloadMPVRuntime(ctx, m.runtimeDir, proxyURL, func(stage string, pct int) {
+			if err := DownloadMPVRuntime(ctx, m.runtimeDir, func(stage string, pct int) {
 				m.mu.Lock()
 				m.downloadStage = stage
 				m.downloadPct = pct
@@ -280,7 +279,7 @@ func (m *Manager) DownloadAssets(proxyURL string) error {
 		}
 
 		if CountInstalledShaders(m.shaderDir) == 0 {
-			if _, err := DownloadShaders(ctx, m.shaderDir, proxyURL, func(stage string, pct int) {
+			if _, err := DownloadShaders(ctx, m.shaderDir, func(stage string, pct int) {
 				m.mu.Lock()
 				m.downloadStage = stage
 				m.downloadPct = 65 + pct*20/100
@@ -294,7 +293,7 @@ func (m *Manager) DownloadAssets(proxyURL string) error {
 		}
 
 		if !HasFallbackFont(m.fontDir) {
-			if err := DownloadFallbackFont(ctx, m.fontDir, proxyURL, func(stage string, pct int) {
+			if err := DownloadFallbackFont(ctx, m.fontDir, func(stage string, pct int) {
 				m.mu.Lock()
 				m.downloadStage = stage
 				m.downloadPct = 85 + pct*15/100
@@ -416,8 +415,6 @@ func logPlaybackConfiguration(req PlayRequest, presetID string, video model.Vide
 			transport = "local-range-proxy"
 		case strings.HasPrefix(req.TargetURL, "http://127.0.0.1:"):
 			transport = "local-http"
-		case req.HTTPProxy != "":
-			transport = "mpv-http-proxy"
 		}
 	}
 	log.Printf("[AniKino][Player] 起播配置：session=%d source=%s sourceType=%q transport=%s preset=%q hwdec=%q anime4k=%q hdrToneMapping=%t deband=%t highQualityScale=%t interpolation=%t cacheMode=%q demuxerCacheMB=%d startSec=%.2f subtitles=%d danmakuCount=%d",
@@ -662,7 +659,6 @@ func (m *Manager) tryReuseActiveInstance(
 	setProp := func(k, v string) {
 		_ = api.setPropertyString(ctx, k, v)
 	}
-	setProp("http-proxy", strings.TrimSpace(req.HTTPProxy))
 	if req.StartSec > 5 {
 		setProp("start", fmt.Sprintf("%.1f", req.StartSec))
 	} else {
@@ -968,10 +964,6 @@ func (m *Manager) applyOptions(api *libmpvAPI, ctx uintptr, req PlayRequest, opt
 			setOpt("icc-cache", "yes")
 			setOpt("icc-cache-dir", iccCacheDir)
 		}
-	}
-	if hp := strings.TrimSpace(req.HTTPProxy); hp != "" {
-		setOpt("http-proxy", hp)
-		log.Printf("[AniKino][Player] 已启用 libmpv HTTP 代理")
 	}
 
 	// 首次起播与实时热切共用画质属性映射。

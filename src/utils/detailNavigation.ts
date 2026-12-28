@@ -7,5 +7,4 @@ export interface DetailNavigationState {
   episodes: EpisodeItem[]
   episodeNextStart?: number
   relatedMedia: RelatedMedia | null
-  mediaInfoExpanded: boolean
 }

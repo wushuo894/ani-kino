@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { formatFileSize } from '../../utils/externalPlayer'
+import { formatFileSize } from '../../utils/format'
 import { subtitleMetadata, matchLabels, searchSubtitleBatches, subtitleKey, subtitleQueries, type RankedSubtitle, type SubtitleContext } from '../../utils/subtitleSearch'
 import { onKeyStroke } from '@vueuse/core'
 import { NButton, NIcon, NInput, useMessage } from 'naive-ui'

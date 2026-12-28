@@ -36,7 +36,6 @@ var ErrInvalidAPIKey = errors.New("TMDB API Key 无效或已过期")
 type Config struct {
 	APIKey         string
 	Language       string
-	ProxyURL       string
 	CacheDir       string
 	WriteNFO       bool
 	DownloadImages bool // 仅在 WriteNFO 为 true 时生效：刮削时预先下载海报/剧照/分集封面到作品目录
@@ -80,7 +79,7 @@ func NewClient(cfg Config) *Client {
 		imgBase = defaultTMDBImageBase
 	}
 	tr := &http.Transport{
-		Proxy:               netproxy.ProxyFunc(cfg.ProxyURL),
+		Proxy:               netproxy.Proxy,
 		MaxIdleConns:        32,
 		MaxIdleConnsPerHost: 16,
 		IdleConnTimeout:     60 * time.Second,

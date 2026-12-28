@@ -1912,7 +1912,6 @@ onBeforeUnmount(() => {
                   <span class="plp-row-top">
                     <span class="plp-row-name">{{ line.name }}</span>
                     <span v-if="line.id === activeSourceLineId" class="plp-badge is-active">使用中</span>
-                    <span v-if="line.proxyUrl === 'direct'" class="plp-badge is-direct">直连</span>
                   </span>
                   <span v-if="line.url" class="plp-row-url">{{ shortLineHost(line.url) }}</span>
                 </span>
@@ -3644,10 +3643,6 @@ onBeforeUnmount(() => {
   background: color-mix(in srgb, var(--accent, #818cf8) 26%, transparent);
 }
 
-.plp-badge.is-direct {
-  color: #34d399;
-  background: rgba(16, 185, 129, 0.16);
-}
 
 .plp-row-url {
   font-size: 11px;
