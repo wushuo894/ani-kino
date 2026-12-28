@@ -35,6 +35,7 @@ func Run(iconPNG []byte) error {
 		})
 		return mygo.App.Run()
 	}
+	svc.configureWebViewRenderer()
 	mygo.Bind(svc)
 
 	// 注册 anikino:// 自定义协议，支持从 ANI-RSS 或浏览器一键唤起播放

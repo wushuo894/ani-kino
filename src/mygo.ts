@@ -1546,6 +1546,8 @@ export const App = {
   getUpdateStatus: bind<[], AppUpdateStatus>("App.GetUpdateStatus", () => []),
   /** GetWebDAVSyncConfig 读取本地云同步配置（支持 WebDAV 与 iCloud Drive，不随同步包上传）。 */
   getWebDAVSyncConfig: bind<[], WebDAVSyncConfig>("App.GetWebDAVSyncConfig", () => []),
+  /** GetWebViewHardwareAcceleration 返回下次启动时界面硬件加速的配置状态。 */
+  getWebViewHardwareAcceleration: bind<[], boolean>("App.GetWebViewHardwareAcceleration", () => []),
   /** GetWorkSummary fetches one work for favorites and cross-source checks without prefetching streams. */
   getWorkSummary: bind<[string, string], MediaItem>("App.GetWorkSummary", (sourceID: string, itemID: string) => [sourceID, itemID]),
   /** HandleDeepLink 处理来自系统的 anikino:// 唤起请求，将主窗口前置并通知前端执行。 */
@@ -1815,6 +1817,8 @@ export const App = {
   setPrivacyPin: bind<[string, string], PrivacyStatus>("App.SetPrivacyPin", (oldPin: string, newPin: string) => [oldPin, newPin]),
   /** SetSourceHidden 切换单个播放源的隐藏状态；取消隐藏时若开启了隐私锁需处于已解锁状态。 */
   setSourceHidden: bind<[string, boolean], PrivacyStatus>("App.SetSourceHidden", (sourceID: string, hidden: boolean) => [sourceID, hidden]),
+  /** SetWebViewHardwareAcceleration 保存本机偏好，重启应用后生效。 */
+  setWebViewHardwareAcceleration: bind<[boolean], void>("App.SetWebViewHardwareAcceleration", (enabled: boolean) => [enabled]),
   /** Shutdown 释放流服务、播放器与数据库连接。 */
   shutdown: bind<[], void>("App.Shutdown", () => []),
   /** StopPlayback 停止当前播放并卸载主窗口底层视频层，同时释放预读分片内存缓存。 */

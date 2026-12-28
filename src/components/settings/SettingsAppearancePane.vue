@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { applySortMove, useSortableList } from '../../composables/useSortableList'
-import { computed, ref } from 'vue'
-import { NButton, NIcon, NModal, NSelect, NSpace, NSwitch } from 'naive-ui'
+import { computed, onMounted, ref } from 'vue'
+import { NButton, NIcon, NModal, NSelect, NSpace, NSwitch, useMessage } from 'naive-ui'
+import { isMyGo, runtime } from 'mygo-runtime'
 import {
   CheckmarkCircleOutline,
   DesktopOutline,
@@ -13,7 +14,7 @@ import { useTheme, type ThemeMode } from '../../composables/useTheme'
 import { useAccent, ACCENT_PRESETS } from '../../composables/useAccent'
 import { useCrossSourceGrouping } from '../../composables/useCrossSourceGrouping'
 import MyMediaCoverCard from '../home/MyMediaCoverCard.vue'
-import type { AppSettings, MediaShelf } from '../../mygo'
+import { App, type AppSettings, type MediaShelf } from '../../mygo'
 
 const props = defineProps<{
   settings: AppSettings
@@ -28,6 +29,33 @@ const emit = defineEmits<{
 const { themeMode, isDark, setThemeMode } = useTheme()
 const { setAccentColor } = useAccent()
 const groupAcrossSources = useCrossSourceGrouping()
+const message = useMessage()
+const linuxDesktop = isMyGo() && runtime().platform === 'linux'
+const webViewAcceleration = ref<boolean | null>(null)
+const savingWebViewAcceleration = ref(false)
+
+onMounted(async () => {
+  if (!linuxDesktop) return
+  try {
+    webViewAcceleration.value = await App.getWebViewHardwareAcceleration()
+  } catch {
+    message.error('读取界面硬件加速设置失败')
+  }
+})
+
+// 硬件加速是本机启动选项，切换时单独保存，避免随其他设置同步到其他设备。
+async function setWebViewAcceleration(enabled: boolean) {
+  savingWebViewAcceleration.value = true
+  try {
+    await App.setWebViewHardwareAcceleration(enabled)
+    webViewAcceleration.value = enabled
+    message.success('已保存。完全退出 AniKino 后重新打开即可生效。')
+  } catch {
+    message.error('保存界面硬件加速设置失败')
+  } finally {
+    savingWebViewAcceleration.value = false
+  }
+}
 
 const themeOptions: { id: ThemeMode; label: string; desc: string; icon: any }[] = [
   { id: 'system', label: '跟随系统', desc: '自动匹配 macOS / Windows 系统浅色与深色模式', icon: DesktopOutline },
@@ -279,6 +307,20 @@ function resetHomeSectionOrder() {
           <div class="row-sub">在首页与详情页底层叠加随剧照变化的柔和模糊光晕，关闭后更省电纯粹</div>
         </div>
         <NSwitch v-model:value="settings.enableMonetBg" />
+      </div>
+
+      <div v-if="linuxDesktop" class="setting-row">
+        <div class="row-text">
+          <div class="row-title">界面硬件加速</div>
+          <div class="row-sub">强制使用 GPU 渲染界面。更改会自动保存，重启应用后生效。</div>
+        </div>
+        <NSwitch
+          :value="webViewAcceleration ?? false"
+          :disabled="webViewAcceleration === null"
+          :loading="savingWebViewAcceleration"
+          aria-label="界面硬件加速"
+          @update:value="setWebViewAcceleration"
+        />
       </div>
     </div>
 
