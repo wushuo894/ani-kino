@@ -64,7 +64,6 @@ var (
 	gtkGLAreaQueueRender    func(area uintptr)
 	gtkGLAreaMakeCurrent    func(area uintptr)
 	gtkWidgetShowAll        func(widget uintptr)
-	gtkWidgetDestroy        func(widget uintptr)
 	gtkWidgetSetHexpand     func(widget uintptr, expand bool)
 	gtkWidgetSetVexpand     func(widget uintptr, expand bool)
 	gtkWidgetGetAllocWidth  func(widget uintptr) int32
@@ -162,7 +161,6 @@ func initLinuxGTKRuntime() error {
 		purego.RegisterLibFunc(&gtkGLAreaQueueRender, gtkLib, "gtk_gl_area_queue_render")
 		purego.RegisterLibFunc(&gtkGLAreaMakeCurrent, gtkLib, "gtk_gl_area_make_current")
 		purego.RegisterLibFunc(&gtkWidgetShowAll, gtkLib, "gtk_widget_show_all")
-		purego.RegisterLibFunc(&gtkWidgetDestroy, gtkLib, "gtk_widget_destroy")
 		purego.RegisterLibFunc(&gtkWidgetSetHexpand, gtkLib, "gtk_widget_set_hexpand")
 		purego.RegisterLibFunc(&gtkWidgetSetVexpand, gtkLib, "gtk_widget_set_vexpand")
 		purego.RegisterLibFunc(&gtkWidgetGetAllocWidth, gtkLib, "gtk_widget_get_allocated_width")
@@ -484,11 +482,11 @@ func (s *embeddedSurface) Detach() {
 		if s.win != 0 && s.overlay != 0 && s.origChild != 0 {
 			gObjectRef(s.origChild)
 			gtkContainerRemove(s.overlay, s.origChild)
+			// 父容器持有 overlay 的最后一个引用，移除后不能再使用该指针。
 			gtkContainerRemove(s.win, s.overlay)
 			gtkContainerAdd(s.win, s.origChild)
 			gObjectUnref(s.origChild)
-			gtkWidgetDestroy(s.overlay)
-			gtkWidgetShowAll(s.win)
+			gtkWidgetShowAll(s.origChild)
 			s.overlay = 0
 			s.glArea = 0
 			s.origChild = 0

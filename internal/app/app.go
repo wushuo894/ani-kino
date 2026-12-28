@@ -26,6 +26,7 @@ import (
 	"log"
 	"net/url"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -127,6 +128,11 @@ type App struct {
 	miniPrevX     int
 	miniPrevY     int
 	miniPrevTop   bool
+
+	// 退出与关闭状态只在主线程的窗口和应用回调中读写。
+	windowClosePending bool
+	quitRequested      bool
+	sessionEnding      bool
 
 	dmMu          sync.Mutex
 	dmRequest     danmakuRequest
@@ -381,12 +387,23 @@ func InitWindowLifecycle(a *App, w *mygo.Window) {
 // HandleBeforeQuit 处理应用退出前确认逻辑（系统关机强制放行，后台刮削中弹出确认）。
 func HandleBeforeQuit(a *App, e *mygo.QuitEvent) {
 	if e != nil && e.SessionEnding {
+		a.sessionEnding = true
 		a.forceQuitting.Store(true)
 		return
 	}
-	if !a.confirmQuitIfScraping() && e != nil {
-		e.PreventDefault()
+	if !a.confirmQuitIfScraping() {
+		if e != nil {
+			e.PreventDefault()
+		}
+		return
 	}
+	// 应用退出（如 ⌘Q）应关闭窗口，只有单独关闭窗口才适用最小化到托盘。
+	a.quitRequested = stopsPlaybackBeforeWindowClose()
+}
+
+// stopsPlaybackBeforeWindowClose 判断视频层是否依赖窗口和原生主线程来释放。
+func stopsPlaybackBeforeWindowClose() bool {
+	return runtime.GOOS == "linux" || runtime.GOOS == "darwin"
 }
 
 // HandleWindowClose 处理主窗口关闭事件（保存窗口几何尺寸、最小化到托盘或刮削退出确认）。
@@ -394,21 +411,44 @@ func HandleWindowClose(a *App, w *mygo.Window, e *mygo.CloseEvent) {
 	width, height := w.Size()
 	x, y := w.Position()
 	a.SaveWindowBounds(width, height, x, y)
-	if a.forceQuitting.Load() {
-		return
-	}
-	if cfg, err := a.GetSettings(); err == nil && cfg.EnableTray && cfg.CloseToTray {
-		if e != nil {
-			e.PreventDefault()
+	if !a.forceQuitting.Load() && !a.quitRequested {
+		if cfg, err := a.GetSettings(); err == nil && cfg.EnableTray && cfg.CloseToTray {
+			if e != nil {
+				e.PreventDefault()
+			}
+			w.Hide()
+			return
 		}
-		w.Hide()
-		return
-	}
-	if !a.confirmQuitIfScraping() {
-		if e != nil {
+		if !a.confirmQuitIfScraping() && e != nil {
 			e.PreventDefault()
+			return
 		}
 	}
+	if stopsPlaybackBeforeWindowClose() && !a.sessionEnding && a.player != nil && e != nil {
+		e.PreventDefault()
+		a.closeWindowAfterPlayback(w)
+	}
+}
+
+// closeWindowAfterPlayback 保持 GTK 或 AppKit 事件循环活跃，直到 libmpv 卸载视频层。
+func (a *App) closeWindowAfterPlayback(w *mygo.Window) {
+	if a.windowClosePending {
+		return
+	}
+	a.windowClosePending = true
+	go func() {
+		err := a.player.StopForWindowClose()
+		mygo.RunOnMain(func() {
+			a.windowClosePending = false
+			if err != nil {
+				log.Printf("[AniKino] 关闭窗口前停止播放失败：%v", err)
+				return
+			}
+			a.forceQuitting.Store(true)
+			// 本次关闭已经通过确认。销毁最后一个窗口后由 MyGo 发起退出。
+			w.Destroy()
+		})
+	}()
 }
 
 // Shutdown 释放流服务、播放器与数据库连接。

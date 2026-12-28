@@ -115,6 +115,9 @@ type Manager struct {
 	cacheDir   string
 	logDir     string
 
+	starting      chan struct{} // 起播完成或已清理尚未注册的视频层，受 mu 保护。
+	windowClosing bool          // 关闭窗口期间阻止新的原生视频层挂载，受 mu 保护。
+
 	session                uint64     // 受 mu 保护，与实例注册、停止操作同步。
 	playMu                 sync.Mutex // 串行化 Play 生命周期，杜绝并发起播导致渲染层重叠
 	mu                     sync.Mutex
@@ -428,9 +431,19 @@ func (m *Manager) Play(req PlayRequest) error {
 	m.playMu.Lock()
 	defer m.playMu.Unlock()
 	// 排队期间可能已退出或切换到了其他播放请求。
-	if !m.IsCurrent(req.Session) {
+	m.mu.Lock()
+	if m.windowClosing || m.session != req.Session {
+		m.mu.Unlock()
 		return context.Canceled
 	}
+	m.starting = make(chan struct{})
+	m.mu.Unlock()
+	defer func() {
+		m.mu.Lock()
+		close(m.starting)
+		m.starting = nil
+		m.mu.Unlock()
+	}()
 
 	preset := ResolvePreset(req.PresetID)
 	hwMode := normalizeHwdecMode(req.Settings.HwdecMode)
@@ -840,6 +853,36 @@ func (m *Manager) Stop() error {
 	done := m.markStoppedLocked()
 	m.mu.Unlock()
 	return m.waitForStop(done, 6*time.Second)
+}
+
+// StopForWindowClose 在窗口仍能处理原生事件时停止播放，并等待在途起播完成清理。
+func (m *Manager) StopForWindowClose() error {
+	const timeout = 6 * time.Second
+	deadline := time.Now().Add(timeout)
+	m.mu.Lock()
+	m.windowClosing = true
+	m.session++
+	m.transitioning = false
+	done, starting := m.markStoppedLocked(), m.starting
+	m.mu.Unlock()
+
+	err := m.waitForStop(done, timeout)
+	if err == nil && starting != nil {
+		timer := time.NewTimer(time.Until(deadline))
+		defer timer.Stop()
+		select {
+		case <-starting:
+		case <-timer.C:
+			err = errors.New("等待起播清理超时，请稍后重试")
+		}
+	}
+	if err != nil {
+		// 释放失败时保留窗口，允许用户稍后重试关闭。
+		m.mu.Lock()
+		m.windowClosing = false
+		m.mu.Unlock()
+	}
+	return err
 }
 
 // markStoppedLocked 在持有 mu 时标记主动停止，保留结束回调的完成信号。

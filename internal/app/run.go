@@ -65,6 +65,7 @@ func Run(iconPNG []byte) error {
 	mygo.App.OnBeforeQuit(func(e *mygo.QuitEvent) {
 		HandleBeforeQuit(svc, e)
 	})
+	mygo.App.OnQuitCanceled(func() { svc.quitRequested = false })
 
 	mygo.App.WhenReady(func() {
 		if runtime.GOOS == "darwin" {
@@ -81,7 +82,9 @@ func Run(iconPNG []byte) error {
 		window.OnClose(func(e *mygo.CloseEvent) {
 			HandleWindowClose(svc, window, e)
 		})
-		window.OnClosed(func() { go svc.StopPlayback() })
+		if !stopsPlaybackBeforeWindowClose() {
+			window.OnClosed(func() { go svc.StopPlayback() })
+		}
 	})
 
 	runErr := mygo.App.Run()
