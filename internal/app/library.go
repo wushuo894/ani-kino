@@ -2059,7 +2059,7 @@ func (a *App) externalWorkTitles(ctx context.Context, work model.WorkIdentity) [
 	return titles
 }
 
-// ResolveMediaByExternalID 按 TMDB ID 或 Bangumi ID 在所有可见播放源（本地库 + Emby/Jellyfin）中定位作品。
+// ResolveMediaByExternalID 按 TMDB ID 或 Bangumi ID 在所有可见播放源（本地库 + Emby/Jellyfin/Plex）中定位作品。
 func (a *App) ResolveMediaByExternalID(tmdbID, bangumiID int, mediaType string) (*model.MediaItem, error) {
 	if tmdbID <= 0 && bangumiID <= 0 {
 		return nil, errors.New("缺少 tmdbId 或 bangumiId")
@@ -2073,21 +2073,22 @@ func (a *App) ResolveMediaByExternalID(tmdbID, bangumiID int, mediaType string) 
 		}
 	}
 
-	// 2. 并发查询可见源，只有 Jellyfin 需要先解析片名。
+	// 2. 并发查询可见源，Jellyfin 和 Plex 按需共用片名解析。
 	sources, err := a.store.ListSources()
 	if err != nil {
 		return nil, err
 	}
-	var embySources []model.MediaSource
+	var remoteSources []model.MediaSource
 	for _, s := range sources {
 		if !a.isSourceVisible(s) {
 			continue
 		}
-		if s.Type == model.SourceEmby || s.Type == model.SourceJellyfin {
-			embySources = append(embySources, s)
+		if (s.Type == model.SourceEmby || s.Type == model.SourceJellyfin) && a.emby != nil ||
+			s.Type == model.SourcePlex && a.plex != nil {
+			remoteSources = append(remoteSources, s)
 		}
 	}
-	if len(embySources) > 0 && a.emby != nil {
+	if len(remoteSources) > 0 {
 		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 		defer cancel()
 		work := model.WorkIdentity{MediaType: mediaType, TMDBID: tmdbID, BangumiID: bangumiID}
@@ -2096,17 +2097,23 @@ func (a *App) ResolveMediaByExternalID(tmdbID, bangumiID int, mediaType string) 
 			defer cancelMetadata()
 			return a.externalWorkTitles(metadataCtx, work)
 		})
-		resCh := make(chan *model.MediaItem, len(embySources))
+		resCh := make(chan *model.MediaItem, len(remoteSources))
 		var wg sync.WaitGroup
-		for _, src := range embySources {
+		for _, src := range remoteSources {
 			wg.Add(1)
 			go func(s model.MediaSource) {
 				defer wg.Done()
-				var titles []string
-				if s.Type == model.SourceJellyfin {
-					titles = getTitles()
+				var found *model.MediaItem
+				var lookupErr error
+				switch s.Type {
+				case model.SourcePlex:
+					found, lookupErr = a.plex.FindByExternalID(ctx, s, work, getTitles)
+				case model.SourceJellyfin:
+					found, lookupErr = a.emby.FindByExternalID(ctx, s, work, getTitles())
+				case model.SourceEmby:
+					found, lookupErr = a.emby.FindByExternalID(ctx, s, work, nil)
 				}
-				if found, fErr := a.emby.FindByExternalID(ctx, s, work, titles); fErr == nil && found != nil {
+				if lookupErr == nil && found != nil {
 					select {
 					case resCh <- found:
 					default:

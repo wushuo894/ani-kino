@@ -1846,11 +1846,29 @@ func (a *App) PlexRequestPIN() (model.PlexPINInfo, error) {
 	return info, nil
 }
 
-// PlexPollPIN 轮询检查 Plex PIN 授权是否完成，完成时返回 authToken。
-func (a *App) PlexPollPIN(pinID int64, code string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+// PlexPollPIN 获取授权账号的服务器清单，空结果表示用户尚未确认网页授权。
+func (a *App) PlexPollPIN(pinID int64, code string) (*model.PlexPINResult, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	defer cancel()
-	return plex.PollPIN(ctx, pinID, code)
+	token, err := plex.PollPIN(ctx, pinID, code)
+	if err != nil || token == "" {
+		return nil, err
+	}
+	servers, err := plex.FetchServerResources(ctx, token)
+	if err != nil {
+		return nil, err
+	}
+	return &model.PlexPINResult{Servers: servers}, nil
+}
+
+// PlexConnectServer 验证所选服务器的地址、身份和媒体库权限，只返回预填用的配置。
+func (a *App) PlexConnectServer(src model.MediaSource, server model.PlexServerResource) (model.MediaSource, error) {
+	if a.plex == nil {
+		return model.MediaSource{}, errors.New("Plex 播放源未初始化")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	return a.plex.ConnectServer(ctx, src, server)
 }
 
 // TestDanmakuAPI 检测在线弹幕 API 地址与密钥的连通性。

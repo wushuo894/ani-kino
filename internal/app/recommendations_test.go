@@ -11,6 +11,7 @@ import (
 	"github.com/wushuo894/ani-kino/internal/model"
 	"github.com/wushuo894/ani-kino/internal/source"
 	"github.com/wushuo894/ani-kino/internal/source/emby"
+	"github.com/wushuo894/ani-kino/internal/source/plex"
 )
 
 // TestDetailRecommendations verifies early same-source results, strict cross-source identity and hidden source filtering.
@@ -114,5 +115,33 @@ func TestDetailRecommendations(t *testing.T) {
 		return item.SourceID != "current"
 	}) {
 		t.Fatalf("hidden source remained in recommendations: %+v, %v", locked, err)
+	}
+}
+
+// TestResolveExternalIDFromPlex covers the deep-link resolver with no Emby or Jellyfin client.
+func TestResolveExternalIDFromPlex(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/library/sections":
+			_, _ = w.Write([]byte(`{"MediaContainer":{"Directory":[{"key":"1","type":"movie"}]}}`))
+		case "/library/sections/1/all":
+			_, _ = w.Write([]byte(`{"MediaContainer":{"Metadata":[{"ratingKey":"movie","title":"Movie","type":"movie","Guid":[{"id":"tmdb://42"}]}]}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	app := openLineTestApp(t)
+	app.plex = plex.NewClient(nil)
+	src := model.MediaSource{ID: "plex", Type: model.SourcePlex, URL: server.URL, Token: "token"}
+	if err := app.store.SaveSource(src); err != nil {
+		t.Fatal(err)
+	}
+	found, err := app.ResolveMediaByExternalID(42, 0, model.MediaMovie)
+	if err != nil || found == nil || found.SourceID != src.ID || found.ID != "movie" {
+		t.Fatalf("Plex deep-link lookup: %+v, %v", found, err)
+	}
+	if item, err := app.ResolveMediaByExternalID(999, 0, model.MediaMovie); err == nil || item != nil {
+		t.Fatalf("ignored GUID filter produced a false match: %+v, %v", item, err)
 	}
 }

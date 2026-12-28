@@ -340,6 +340,20 @@ type EpisodeItem struct {
 	LastModify        int64             `json:"lastModify"`
 }
 
+// PlexServerResource 是网页登录后账号可访问的一台媒体服务器。
+type PlexServerResource struct {
+	ID          string   `json:"id"`
+	Name        string   `json:"name"`
+	Owned       bool     `json:"owned"`
+	AccessToken string   `json:"accessToken"`
+	URLs        []string `json:"urls"`
+}
+
+// PlexPINResult 只返回媒体服务器专用凭据，账号 Token 留在后端。
+type PlexPINResult struct {
+	Servers []PlexServerResource `json:"servers"`
+}
+
 // PlexPINInfo 表示 Plex 官方网页 PIN 授权会话。
 type PlexPINInfo struct {
 	ID      int64  `json:"id"`

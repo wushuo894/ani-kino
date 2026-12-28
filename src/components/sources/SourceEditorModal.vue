@@ -19,10 +19,12 @@ import {
 import {
   App,
   type MediaSource,
+  type PlexServerResource,
   type PluginParamField,
   type PluginScraperMeta,
   type PluginSourceMeta,
 } from '../../mygo'
+import { defaultPlexServer } from '../../utils/plexServers'
 import RemoteDirBrowserModal from './RemoteDirBrowserModal.vue'
 import SourceLinesEditor from './SourceLinesEditor.vue'
 import SourceTypeIcon from '../common/SourceTypeIcon.vue'
@@ -116,7 +118,12 @@ const globalTMDBLanguage = ref('zh-CN')
 const plexPinCode = ref('')
 const plexPinPolling = ref(false)
 const plexPinInfo = ref<{ id: number; code: string } | null>(null)
+const plexServers = ref<PlexServerResource[]>([])
+const selectingPlexServer = ref(false)
+const plexBusy = computed(() => plexPinPolling.value || selectingPlexServer.value)
 let plexPinAttempts = 0
+let plexRequest = 0
+let plexPollInFlight = false
 
 const activeTypeGroup = ref<SourceTypeGroup>('server')
 const showRemoteBrowser = ref(false)
@@ -386,6 +393,7 @@ function switchTypeGroup(group: SourceTypeGroup) {
 }
 
 function selectSourceType(type: string) {
+  if (form.value.type === 'plex' && type !== 'plex') resetPlexAuthorization()
   form.value.type = type
   if (type === 'openlist') {
     form.value.username = ''
@@ -465,33 +473,74 @@ function handleAddRemotePath(clean: string) {
 
 const { resume: startPlexPinTimer, pause: pausePlexPinTimer } = useIntervalFn(
   async () => {
-    plexPinAttempts++
     const info = plexPinInfo.value
-    if (!info || plexPinAttempts > 45 || !props.show) {
-      stopPlexPinPoll()
+    if (!info || plexPollInFlight) return
+    if (++plexPinAttempts > 45) {
+      resetPlexAuthorization()
+      message.warning('Plex 网页授权或服务器查询超时，请重试')
       return
     }
+    const request = plexRequest
+    plexPollInFlight = true
     try {
-      const token = await App.plexPollPIN(info.id, info.code)
-      if (token) {
-        form.value.token = token
-        stopPlexPinPoll()
-        message.success('已成功获取 Plex Token')
+      const result = await App.plexPollPIN(info.id, info.code)
+      if (!result || request !== plexRequest) return
+      pausePlexPinTimer()
+      plexPinInfo.value = null
+      plexPinPolling.value = false
+      plexPinCode.value = ''
+      plexServers.value = result.servers
+      if (result.servers.length === 0) {
+        message.warning('当前账号没有可连接的 Plex 服务器')
+        return
       }
+      const serverId = defaultPlexServer(result.servers, form.value.url)
+      if (serverId) await handleSelectPlexServer(serverId)
     } catch {
-      // 忽略单次轮询网络抖动
+      // 单次请求失败时等待下个轮询，窗口关闭或换源后旧请求结果直接丢弃。
+    } finally {
+      if (request === plexRequest) plexPollInFlight = false
     }
   },
   2500,
   { immediate: false },
 )
 
-function stopPlexPinPoll() {
+// 关闭弹窗或更换类型后使尚未返回的授权、连通性检查失效。
+function resetPlexAuthorization() {
+  plexRequest++
   pausePlexPinTimer()
   plexPinInfo.value = null
   plexPinAttempts = 0
   plexPinPolling.value = false
   plexPinCode.value = ''
+  plexServers.value = []
+  plexPollInFlight = false
+  selectingPlexServer.value = false
+}
+
+// 只在媒体库访问验证成功后，将服务器专用凭据写入待保存的表单。
+async function handleSelectPlexServer(id: string) {
+  const server = plexServers.value.find(item => item.id === id)
+  if (!server || selectingPlexServer.value) return
+  const request = plexRequest
+  selectingPlexServer.value = true
+  try {
+    const connected = await App.plexConnectServer({ ...form.value }, server)
+    if (request !== plexRequest) return
+    form.value.url = connected.url
+    form.value.token = connected.token || ''
+    form.value.userId = connected.userId || ''
+    if (!form.value.name.trim()) form.value.name = connected.name
+    plexServers.value = []
+    message.success('已验证 Plex 服务器，请确认并保存')
+  } catch (err) {
+    if (request === plexRequest) {
+      message.error(err instanceof Error ? err.message : '无法连接所选 Plex 服务器')
+    }
+  } finally {
+    if (request === plexRequest) selectingPlexServer.value = false
+  }
 }
 
 // 立即监听可能需要停止 Plex 轮询，先初始化定时器再注册。
@@ -499,7 +548,7 @@ watch(
   () => props.show,
   (vis) => {
     if (!vis) {
-      stopPlexPinPoll()
+      resetPlexAuthorization()
       showRemoteBrowser.value = false
       return
     }
@@ -563,17 +612,20 @@ watch(
 )
 
 async function handleStartPlexPin() {
-  stopPlexPinPoll()
+  resetPlexAuthorization()
+  const request = plexRequest
   plexPinPolling.value = true
   try {
     const info = await App.plexRequestPIN()
+    if (request !== plexRequest) return
     plexPinInfo.value = { id: info.id, code: info.code }
     plexPinCode.value = info.code
     plexPinAttempts = 0
-    message.info(`已在浏览器打开 Plex 授权页（PIN：${info.code}），完成后将自动填入 Token`)
+    message.info(`已在浏览器打开 Plex 授权页（PIN：${info.code}），完成后请选择要连接的服务器`)
     startPlexPinTimer()
   } catch (err: any) {
-    stopPlexPinPoll()
+    if (request !== plexRequest) return
+    resetPlexAuthorization()
     message.error(err?.message || '发起 Plex PIN 授权失败')
   }
 }
@@ -837,7 +889,7 @@ async function handleSave() {
           <div v-else-if="form.type === 'plex'" class="field-group">
             <div class="auth-head">
               <label class="field-label" style="margin: 0">Plex Token（X-Plex-Token）</label>
-              <NButton size="tiny" secondary :loading="plexPinPolling" @click="handleStartPlexPin">
+              <NButton size="tiny" secondary :loading="plexPinPolling" :disabled="selectingPlexServer" @click="handleStartPlexPin">
                 {{ plexPinCode ? `等待授权 · ${plexPinCode}` : '网页 PIN 授权获取' }}
               </NButton>
             </div>
@@ -847,6 +899,17 @@ async function handleSave() {
               show-password-on="click"
               placeholder="手动输入或点击右上角通过网页 PIN 自动获取"
               style="margin-top: 8px"
+            />
+            <NSelect
+              v-if="plexServers.length > 0"
+              :value="null"
+              :options="plexServers.map(server => ({ value: server.id, label: `${server.name} · ${server.owned ? '自有' : '共享'}` }))"
+              :loading="selectingPlexServer"
+              :disabled="selectingPlexServer"
+              placeholder="选择要连接的 Plex 服务器"
+              aria-label="选择 Plex 服务器"
+              style="margin-top: 8px"
+              @update:value="handleSelectPlexServer"
             />
           </div>
 
@@ -1225,7 +1288,7 @@ async function handleSave() {
         </div>
 
         <div class="src-modal-foot">
-          <NButton secondary round :loading="testing" @click="handleTestConnection">
+          <NButton secondary round :loading="testing" :disabled="plexBusy" @click="handleTestConnection">
             <template #icon>
               <NIcon><WifiOutline /></NIcon>
             </template>
@@ -1233,7 +1296,7 @@ async function handleSave() {
           </NButton>
           <div class="foot-right">
             <NButton quaternary round @click="emit('update:show', false)">取消</NButton>
-            <NButton type="primary" round :loading="saving" @click="handleSave">
+            <NButton type="primary" round :loading="saving" :disabled="plexBusy" @click="handleSave">
               {{ form.id ? '保存修改' : '添加播放源' }}
             </NButton>
           </div>

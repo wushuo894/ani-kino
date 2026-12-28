@@ -756,7 +756,7 @@ func (c *Client) GetUserPolicy(ctx context.Context, src model.MediaSource) (isAd
 	req.Header.Set("X-Plex-Token", effectiveToken(src))
 	req.Header.Set("X-Plex-Product", model.AppName)
 	req.Header.Set("X-Plex-Version", model.CurrentAppVersion())
-	req.Header.Set("X-Plex-Client-Identifier", "anikino-desktop")
+	req.Header.Set("X-Plex-Client-Identifier", plexClientIdentifier)
 
 	resp, err := httpClient.Do(req)
 	if err != nil {
@@ -1133,7 +1133,7 @@ func (c *Client) ReportTimeline(ctx context.Context, src model.MediaSource, rati
 	req.Header.Set("X-Plex-Version", model.CurrentAppVersion())
 	req.Header.Set("X-Plex-Platform", model.PlatformLabel())
 	req.Header.Set("X-Plex-Device", model.PlatformLabel())
-	req.Header.Set("X-Plex-Client-Identifier", "anikino-desktop")
+	req.Header.Set("X-Plex-Client-Identifier", plexClientIdentifier)
 	if strings.TrimSpace(playSessionID) != "" {
 		req.Header.Set("X-Plex-Session-Identifier", strings.TrimSpace(playSessionID))
 	}
@@ -1668,7 +1668,7 @@ func (c *Client) getJSON(ctx context.Context, httpClient *http.Client, src model
 	req.Header.Set("X-Plex-Version", model.CurrentAppVersion())
 	req.Header.Set("X-Plex-Platform", model.PlatformLabel())
 	req.Header.Set("X-Plex-Device", model.PlatformLabel())
-	req.Header.Set("X-Plex-Client-Identifier", "anikino-desktop")
+	req.Header.Set("X-Plex-Client-Identifier", plexClientIdentifier)
 
 	resp, err := httpClient.Do(req)
 	if err != nil {
@@ -1694,7 +1694,7 @@ func (c *Client) doRequest(ctx context.Context, httpClient *http.Client, src mod
 	req.Header.Set("X-Plex-Version", model.CurrentAppVersion())
 	req.Header.Set("X-Plex-Platform", model.PlatformLabel())
 	req.Header.Set("X-Plex-Device", model.PlatformLabel())
-	req.Header.Set("X-Plex-Client-Identifier", "anikino-desktop")
+	req.Header.Set("X-Plex-Client-Identifier", plexClientIdentifier)
 
 	resp, err := httpClient.Do(req)
 	if err != nil {
@@ -1717,14 +1717,17 @@ func (c *Client) FindMatchingWorksByID(ctx context.Context, src model.MediaSourc
 	if err != nil {
 		return nil, err
 	}
-	sectionType := "show"
-	if work.MediaType == model.MediaMovie {
+	sectionType := ""
+	switch work.MediaType {
+	case model.MediaMovie:
 		sectionType = "movie"
+	case model.MediaSeries:
+		sectionType = "show"
 	}
 	work.Title = ""
 	guid := url.QueryEscape(fmt.Sprintf("tmdb://%d", work.TMDBID))
 	for _, section := range sections {
-		if section.Type != sectionType {
+		if sectionType != "" && section.Type != sectionType {
 			continue
 		}
 		path := fmt.Sprintf("/library/sections/%s/all?guid=%s&includeGuids=1&X-Plex-Container-Start=0&X-Plex-Container-Size=%d",
@@ -1734,7 +1737,7 @@ func (c *Client) FindMatchingWorksByID(ctx context.Context, src model.MediaSourc
 			continue
 		}
 		for _, item := range page.Items {
-			if work.MatchesWork(item.MediaType, item.Title, item.Year, item.TMDBID, item.BangumiID) {
+			if matchesExternalID(work, item) {
 				out = append(out, item)
 				if len(out) == limit {
 					return out, nil
@@ -1743,6 +1746,45 @@ func (c *Client) FindMatchingWorksByID(ctx context.Context, src model.MediaSourc
 		}
 	}
 	return out, ctx.Err()
+}
+
+// matchesExternalID only trusts provider IDs present on the returned movie or series.
+func matchesExternalID(work model.WorkIdentity, item model.MediaItem) bool {
+	if item.ID == "" || (item.MediaType != model.MediaMovie && item.MediaType != model.MediaSeries) {
+		return false
+	}
+	work.Title = ""
+	if work.MediaType == "" {
+		work.MediaType = item.MediaType
+	}
+	return work.MatchesWork(item.MediaType, item.Title, item.Year, item.TMDBID, item.BangumiID)
+}
+
+// FindByExternalID tries GUID filtering first and uses bounded title searches if Plex cannot filter it.
+func (c *Client) FindByExternalID(ctx context.Context, src model.MediaSource, work model.WorkIdentity, titles func() []string) (*model.MediaItem, error) {
+	if work.TMDBID <= 0 && work.BangumiID <= 0 {
+		return nil, nil
+	}
+	items, err := c.FindMatchingWorksByID(ctx, src, work, 1)
+	if len(items) > 0 {
+		return &items[0], nil
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	for _, title := range titles() {
+		candidates, searchErr := c.SearchItemsLimited(ctx, src, title, 20)
+		if searchErr != nil {
+			err = searchErr
+			continue
+		}
+		for _, item := range candidates {
+			if matchesExternalID(work, item) {
+				return &item, nil
+			}
+		}
+	}
+	return nil, err
 }
 
 // SearchItems 调用 Plex 全库搜索接口（/hubs/search）。
@@ -1796,7 +1838,7 @@ func RequestPIN(ctx context.Context) (model.PlexPINInfo, error) {
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", model.UserAgent())
 	req.Header.Set("X-Plex-Product", "AniKino")
-	req.Header.Set("X-Plex-Client-Identifier", "anikino-desktop")
+	req.Header.Set("X-Plex-Client-Identifier", plexClientIdentifier)
 
 	cli := &http.Client{Timeout: 12 * time.Second}
 	resp, err := cli.Do(req)
@@ -1817,8 +1859,8 @@ func RequestPIN(ctx context.Context) (model.PlexPINInfo, error) {
 	out.ID = payload.ID
 	out.Code = payload.Code
 	out.AuthURL = fmt.Sprintf(
-		"https://app.plex.tv/auth#?clientID=anikino-desktop&code=%s&context%%5Bdevice%%5D%%5Bproduct%%5D=AniKino",
-		url.QueryEscape(payload.Code),
+		"https://app.plex.tv/auth#?clientID=%s&code=%s&context%%5Bdevice%%5D%%5Bproduct%%5D=AniKino",
+		plexClientIdentifier, url.QueryEscape(payload.Code),
 	)
 	return out, nil
 }
@@ -1833,7 +1875,7 @@ func PollPIN(ctx context.Context, pinID int64, code string) (string, error) {
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", model.UserAgent())
 	req.Header.Set("X-Plex-Product", "AniKino")
-	req.Header.Set("X-Plex-Client-Identifier", "anikino-desktop")
+	req.Header.Set("X-Plex-Client-Identifier", plexClientIdentifier)
 
 	cli := &http.Client{Timeout: 10 * time.Second}
 	resp, err := cli.Do(req)

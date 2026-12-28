@@ -1004,6 +1004,20 @@ export interface PlexPINInfo {
   token?: string;
 }
 
+/** PlexPINResult 只返回媒体服务器专用凭据，账号 Token 留在后端。 */
+export interface PlexPINResult {
+  servers: PlexServerResource[];
+}
+
+/** PlexServerResource 是网页登录后账号可访问的一台媒体服务器。 */
+export interface PlexServerResource {
+  id: string;
+  name: string;
+  owned: boolean;
+  accessToken: string;
+  urls: string[];
+}
+
 /** PluginManifest 是 .akpkg 插件包根目录 plugin.json 的标准清单结构。 */
 export interface PluginManifest {
   id: string;
@@ -1735,8 +1749,10 @@ export const App = {
   playerTogglePause: bind<[], void>("App.PlayerTogglePause", () => []),
   /** PlayerTranslateSubtitleAI 使用配置的 AI 翻译引擎（OpenAI 兼容 API 或 macOS 端侧模型）翻译当前外挂字幕并热挂载。 */
   playerTranslateSubtitleAI: bind<[], string>("App.PlayerTranslateSubtitleAI", () => []),
-  /** PlexPollPIN 轮询检查 Plex PIN 授权是否完成，完成时返回 authToken。 */
-  plexPollPIN: bind<[number, string], string>("App.PlexPollPIN", (pinID: number, code: string) => [pinID, code]),
+  /** PlexConnectServer 验证所选服务器的地址、身份和媒体库权限，只返回预填用的配置。 */
+  plexConnectServer: bind<[MediaSource, PlexServerResource], MediaSource>("App.PlexConnectServer", (src: MediaSource, server: PlexServerResource) => [src, server]),
+  /** PlexPollPIN 获取授权账号的服务器清单，空结果表示用户尚未确认网页授权。 */
+  plexPollPIN: bind<[number, string], PlexPINResult | null>("App.PlexPollPIN", (pinID: number, code: string) => [pinID, code]),
   /** PlexRequestPIN 申请 Plex 官方网页 PIN 授权码并自动打开浏览器登录页。 */
   plexRequestPIN: bind<[], PlexPINInfo>("App.PlexRequestPIN", () => []),
   /** PreviewDownloadPath 根据给定的根目录与 ${} 模板实时渲染示例保存路径，供设置页预览。 */
@@ -1774,7 +1790,7 @@ export const App = {
   removeFavorite: bind<[string, string], void>("App.RemoveFavorite", (sourceID: string, itemID: string) => [sourceID, itemID]),
   /** ReorderSources 按前端拖拽或微调后的顺序持久化播放源排序权重。 */
   reorderSources: bind<[string[]], void>("App.ReorderSources", (sourceIDs: string[]) => [sourceIDs]),
-  /** ResolveMediaByExternalID 按 TMDB ID 或 Bangumi ID 在所有可见播放源（本地库 + Emby/Jellyfin）中定位作品。 */
+  /** ResolveMediaByExternalID 按 TMDB ID 或 Bangumi ID 在所有可见播放源（本地库 + Emby/Jellyfin/Plex）中定位作品。 */
   resolveMediaByExternalID: bind<[number, number, string], MediaItem | null>("App.ResolveMediaByExternalID", (tmdbID: number, bangumiID: number, mediaType: string) => [tmdbID, bangumiID, mediaType]),
   /** RestoreWebDAVSnapshot 从指定的远端历史快照恢复数据到本地。 */
   restoreWebDAVSnapshot: bind<[string], WebDAVSyncResult>("App.RestoreWebDAVSnapshot", (snapshotName: string) => [snapshotName]),

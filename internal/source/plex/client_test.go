@@ -250,3 +250,55 @@ func TestPlexCollectionKeepsItsSection(t *testing.T) {
 		t.Fatalf("unexpected section members: %+v, %v", page, err)
 	}
 }
+
+// TestFindByExternalID verifies that ignored GUID filters and title matches cannot cause misplays.
+func TestFindByExternalID(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/library/sections":
+			_, _ = w.Write([]byte(`{"MediaContainer":{"Directory":[{"key":"1","type":"movie"},{"key":"2","type":"show"}]}}`))
+		case "/library/sections/1/all":
+			// A server can ignore an unsupported filter and return another work.
+			_, _ = w.Write([]byte(`{"MediaContainer":{"Metadata":[{"ratingKey":"wrong","title":"Same title","type":"movie","Guid":[{"id":"tmdb://9"}]}]}}`))
+		case "/library/sections/2/all":
+			got := r.URL.Query().Get("guid")
+			if got == "tmdb://7" {
+				_, _ = w.Write([]byte(`{"MediaContainer":{"Metadata":[{"ratingKey":"series","title":"Series","type":"show","Guid":[{"id":"tmdb://7"}]}]}}`))
+			}
+		case "/hubs/search":
+			if got := r.URL.Query().Get("limit"); got != "20" {
+				t.Errorf("unbounded Plex search: limit=%q", got)
+			}
+			_, _ = w.Write([]byte(`{"MediaContainer":{"Hub":[{"type":"movie","Metadata":[
+				{"ratingKey":"wrong","title":"Same title","type":"movie","Guid":[{"id":"tmdb://9"}]},
+				{"ratingKey":"right","title":"Same title","type":"movie","Guid":[{"id":"tmdb://42"},{"id":"bangumi://55"}]},
+				{"ratingKey":"unmapped","title":"Same title","type":"movie"}
+			]}]}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	src := model.MediaSource{Type: model.SourcePlex, URL: srv.URL, Token: "test"}
+	c := NewClient(nil)
+	for _, tc := range []struct {
+		work   model.WorkIdentity
+		want   string
+		direct bool
+	}{
+		{work: model.WorkIdentity{TMDBID: 7}, want: "series", direct: true},
+		{work: model.WorkIdentity{TMDBID: 42, MediaType: model.MediaMovie}, want: "right"},
+		{work: model.WorkIdentity{BangumiID: 55}, want: "right"},
+		{work: model.WorkIdentity{BangumiID: 99}},
+	} {
+		item, err := c.FindByExternalID(context.Background(), src, tc.work, func() []string {
+			if tc.direct {
+				t.Error("direct GUID lookup should not resolve titles")
+			}
+			return []string{"Same title"}
+		})
+		if err != nil || (item == nil && tc.want != "") || (item != nil && item.ID != tc.want) {
+			t.Fatalf("lookup %+v: result=%+v err=%v", tc.work, item, err)
+		}
+	}
+}
