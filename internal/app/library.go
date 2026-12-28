@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"github.com/wushuo894/ani-kino/internal/mediafs"
 	"github.com/wushuo894/ani-kino/internal/model"
+	"github.com/wushuo894/ani-kino/internal/scraper"
 	"log"
 	"math/rand/v2"
 	"net/url"
@@ -2025,6 +2026,39 @@ func (a *App) SearchAlternateSourceCandidates(sourceID, title string) ([]model.M
 	return items, nil
 }
 
+// externalWorkTitles resolves shared metadata once when a Jellyfin source needs search hints.
+func (a *App) externalWorkTitles(ctx context.Context, work model.WorkIdentity) []string {
+	var bangumiTitles, tmdbTitles []string
+	var jobs sync.WaitGroup
+	if work.BangumiID > 0 && a.bangumi != nil {
+		jobs.Go(func() {
+			bangumiTitles, _ = a.bangumi.SubjectTitles(ctx, work.BangumiID)
+		})
+	}
+	if cfg, err := a.store.GetSettings(); work.TMDBID > 0 && err == nil && strings.TrimSpace(cfg.TMDBAPIKey) != "" {
+		jobs.Go(func() {
+			client := scraper.NewClient(scraper.Config{APIKey: cfg.TMDBAPIKey, Language: cfg.TMDBLanguage})
+			types := []string{work.MediaType}
+			if work.MediaType == "" {
+				types = []string{model.MediaSeries, model.MediaMovie}
+			}
+			for _, mediaType := range types {
+				titles, _ := client.MediaTitles(ctx, work.TMDBID, mediaType)
+				tmdbTitles = append(tmdbTitles, titles...)
+			}
+		})
+	}
+	jobs.Wait()
+	var titles []string
+	for _, title := range append(bangumiTitles, tmdbTitles...) {
+		title = strings.TrimSpace(title)
+		if title != "" && !slices.Contains(titles, title) {
+			titles = append(titles, title)
+		}
+	}
+	return titles
+}
+
 // ResolveMediaByExternalID 按 TMDB ID 或 Bangumi ID 在所有可见播放源（本地库 + Emby/Jellyfin）中定位作品。
 func (a *App) ResolveMediaByExternalID(tmdbID, bangumiID int, mediaType string) (*model.MediaItem, error) {
 	if tmdbID <= 0 && bangumiID <= 0 {
@@ -2039,7 +2073,7 @@ func (a *App) ResolveMediaByExternalID(tmdbID, bangumiID int, mediaType string) 
 		}
 	}
 
-	// 2. 并发查询所有可见的 Emby / Jellyfin 播放源（利用原生 AnyProviderIdEquals 参数）
+	// 2. 并发查询可见源，只有 Jellyfin 需要先解析片名。
 	sources, err := a.store.ListSources()
 	if err != nil {
 		return nil, err
@@ -2056,13 +2090,23 @@ func (a *App) ResolveMediaByExternalID(tmdbID, bangumiID int, mediaType string) 
 	if len(embySources) > 0 && a.emby != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 		defer cancel()
+		work := model.WorkIdentity{MediaType: mediaType, TMDBID: tmdbID, BangumiID: bangumiID}
+		getTitles := sync.OnceValue(func() []string {
+			metadataCtx, cancelMetadata := context.WithTimeout(ctx, 3*time.Second)
+			defer cancelMetadata()
+			return a.externalWorkTitles(metadataCtx, work)
+		})
 		resCh := make(chan *model.MediaItem, len(embySources))
 		var wg sync.WaitGroup
 		for _, src := range embySources {
 			wg.Add(1)
 			go func(s model.MediaSource) {
 				defer wg.Done()
-				if found, fErr := a.emby.FindByExternalID(ctx, s, tmdbID, bangumiID, mediaType); fErr == nil && found != nil {
+				var titles []string
+				if s.Type == model.SourceJellyfin {
+					titles = getTitles()
+				}
+				if found, fErr := a.emby.FindByExternalID(ctx, s, work, titles); fErr == nil && found != nil {
 					select {
 					case resCh <- found:
 					default:

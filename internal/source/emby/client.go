@@ -63,7 +63,7 @@ func (c *Client) Authenticate(ctx context.Context, src *model.MediaSource) error
 		}
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("User-Agent", model.UserAgent())
-		req.Header.Set("X-Emby-Authorization", authHeader(src.Type, ""))
+		setRequestAuth(req, src.Type, "")
 
 		resp, err := httpClient.Do(req)
 		if err != nil {
@@ -159,8 +159,8 @@ func (c *Client) BuildAvatarURL(src model.MediaSource) string {
 	if base == "" || src.UserID == "" || token == "" {
 		return ""
 	}
-	raw := fmt.Sprintf("%s/Users/%s/Images/Primary?maxWidth=96&quality=90&api_key=%s",
-		base, url.PathEscape(src.UserID), url.QueryEscape(token))
+	raw := fmt.Sprintf("%s/Users/%s/Images/Primary?maxWidth=96&quality=90&%s",
+		base, url.PathEscape(src.UserID), mediaAuthQuery(src))
 	if src.AvatarTag != "" {
 		raw += "&tag=" + url.QueryEscape(src.AvatarTag)
 	}
@@ -330,7 +330,7 @@ func (c *Client) ListResume(ctx context.Context, src model.MediaSource, limit in
 		limit = 20
 	}
 	httpClient := BuildHTTPClient(src)
-	token := url.QueryEscape(effectiveToken(src))
+	authQuery := mediaAuthQuery(src)
 
 	var resumeResp struct {
 		Items []embyItem `json:"Items"`
@@ -355,7 +355,7 @@ func (c *Client) ListResume(ctx context.Context, src model.MediaSource, limit in
 	seen := map[string]bool{}
 
 	for _, it := range combined {
-		cw, ok := c.convertContinueItem(src, token, it, seen, false)
+		cw, ok := c.convertContinueItem(src, authQuery, it, seen, false)
 		if !ok {
 			continue
 		}
@@ -376,7 +376,7 @@ func (c *Client) ListHistory(ctx context.Context, src model.MediaSource, limit i
 		limit = 60
 	}
 	httpClient := BuildHTTPClient(src)
-	token := url.QueryEscape(effectiveToken(src))
+	authQuery := mediaAuthQuery(src)
 
 	var resumeResp struct {
 		Items []embyItem `json:"Items"`
@@ -400,7 +400,7 @@ func (c *Client) ListHistory(ctx context.Context, src model.MediaSource, limit i
 	out := make([]model.ContinueWatchingItem, 0, len(combined))
 	seen := map[string]bool{}
 	for _, it := range combined {
-		cw, ok := c.convertContinueItem(src, token, it, seen, true)
+		cw, ok := c.convertContinueItem(src, authQuery, it, seen, true)
 		if !ok {
 			continue
 		}
@@ -419,7 +419,7 @@ func (c *Client) ListHistory(ctx context.Context, src model.MediaSource, limit i
 	return out, secondErr
 }
 
-func (c *Client) convertContinueItem(src model.MediaSource, token string, it embyItem, seen map[string]bool, history bool) (model.ContinueWatchingItem, bool) {
+func (c *Client) convertContinueItem(src model.MediaSource, authQuery string, it embyItem, seen map[string]bool, history bool) (model.ContinueWatchingItem, bool) {
 	targetItemID := it.ID
 	title := it.Name
 	mediaType := model.MediaMovie
@@ -442,17 +442,17 @@ func (c *Client) convertContinueItem(src model.MediaSource, token string, it emb
 
 	thumbURL := ""
 	if len(it.ParentBackdropImageTags) > 0 && it.ParentBackdropItemID != "" {
-		thumbURL = c.wrapImage(src, fmt.Sprintf("%s/Items/%s/Images/Backdrop/0?maxWidth=520&quality=90&tag=%s&api_key=%s",
-			src.URL, url.PathEscape(it.ParentBackdropItemID), url.QueryEscape(it.ParentBackdropImageTags[0]), token))
+		thumbURL = c.wrapImage(src, fmt.Sprintf("%s/Items/%s/Images/Backdrop/0?maxWidth=520&quality=90&tag=%s&%s",
+			src.URL, url.PathEscape(it.ParentBackdropItemID), url.QueryEscape(it.ParentBackdropImageTags[0]), authQuery))
 	} else if len(it.BackdropImageTags) > 0 {
-		thumbURL = c.wrapImage(src, fmt.Sprintf("%s/Items/%s/Images/Backdrop/0?maxWidth=520&quality=90&tag=%s&api_key=%s",
-			src.URL, url.PathEscape(it.ID), url.QueryEscape(it.BackdropImageTags[0]), token))
+		thumbURL = c.wrapImage(src, fmt.Sprintf("%s/Items/%s/Images/Backdrop/0?maxWidth=520&quality=90&tag=%s&%s",
+			src.URL, url.PathEscape(it.ID), url.QueryEscape(it.BackdropImageTags[0]), authQuery))
 	} else if tag := it.ImageTags["Primary"]; tag != "" {
-		thumbURL = c.wrapImage(src, fmt.Sprintf("%s/Items/%s/Images/Primary?maxWidth=520&quality=90&tag=%s&api_key=%s",
-			src.URL, url.PathEscape(it.ID), url.QueryEscape(tag), token))
+		thumbURL = c.wrapImage(src, fmt.Sprintf("%s/Items/%s/Images/Primary?maxWidth=520&quality=90&tag=%s&%s",
+			src.URL, url.PathEscape(it.ID), url.QueryEscape(tag), authQuery))
 	} else if it.SeriesID != "" && it.SeriesPrimaryImageTag != "" {
-		thumbURL = c.wrapImage(src, fmt.Sprintf("%s/Items/%s/Images/Primary?maxWidth=520&quality=90&tag=%s&api_key=%s",
-			src.URL, url.PathEscape(it.SeriesID), url.QueryEscape(it.SeriesPrimaryImageTag), token))
+		thumbURL = c.wrapImage(src, fmt.Sprintf("%s/Items/%s/Images/Primary?maxWidth=520&quality=90&tag=%s&%s",
+			src.URL, url.PathEscape(it.SeriesID), url.QueryEscape(it.SeriesPrimaryImageTag), authQuery))
 	}
 
 	durSec := float64(it.RunTimeTicks) / 10_000_000.0
@@ -528,7 +528,7 @@ func (c *Client) ListShelves(ctx context.Context, src model.MediaSource, perShel
 		perShelfLimit = 24
 	}
 	httpClient := BuildHTTPClient(src)
-	token := url.QueryEscape(effectiveToken(src))
+	authQuery := mediaAuthQuery(src)
 
 	// 并发拉取管理员状态与媒体库视图列表，减少首屏串行 RTT
 	var (
@@ -578,8 +578,8 @@ func (c *Client) ListShelves(ctx context.Context, src model.MediaSource, perShel
 
 			coverURL := ""
 			if primaryTag != "" {
-				coverURL = c.wrapImage(src, fmt.Sprintf("%s/Items/%s/Images/Primary?maxWidth=560&quality=90&tag=%s&api_key=%s",
-					src.URL, url.PathEscape(viewID), url.QueryEscape(primaryTag), token))
+				coverURL = c.wrapImage(src, fmt.Sprintf("%s/Items/%s/Images/Primary?maxWidth=560&quality=90&tag=%s&%s",
+					src.URL, url.PathEscape(viewID), url.QueryEscape(primaryTag), authQuery))
 			}
 
 			// 优先使用 Emby / Jellyfin 官方 /Items/Latest?GroupItems=true，按「最新一集更新/入库时间」自动把追更番剧顶到最前
@@ -849,7 +849,7 @@ func (c *Client) ListFolderEntries(ctx context.Context, src model.MediaSource, p
 		out.NextStart = end
 	}
 
-	token := url.QueryEscape(effectiveToken(src))
+	authQuery := mediaAuthQuery(src)
 	folders := make([]model.FolderEntry, 0)
 	items := make([]model.FolderEntry, 0)
 
@@ -860,8 +860,8 @@ func (c *Client) ListFolderEntries(ctx context.Context, src model.MediaSource, p
 		if raw.IsFolder && !isPlayableItem {
 			posterURL := ""
 			if tag := raw.ImageTags["Primary"]; tag != "" {
-				posterURL = c.wrapImage(src, fmt.Sprintf("%s/Items/%s/Images/Primary?maxWidth=420&quality=90&tag=%s&api_key=%s",
-					src.URL, url.PathEscape(raw.ID), url.QueryEscape(tag), token))
+				posterURL = c.wrapImage(src, fmt.Sprintf("%s/Items/%s/Images/Primary?maxWidth=420&quality=90&tag=%s&%s",
+					src.URL, url.PathEscape(raw.ID), url.QueryEscape(tag), authQuery))
 			}
 			cnt := raw.ChildCount
 			if cnt <= 0 {
@@ -1245,14 +1245,10 @@ func (c *Client) IsAdministrator(ctx context.Context, src model.MediaSource) boo
 	return err == nil && isAdmin
 }
 
-// DownloadAuthHeader 构造下载通道专用的 X-Emby-Authorization 请求头（客户端名标识为 AniKino-Download）。
-func DownloadAuthHeader(srcType, token string) string {
-	scheme := "MediaBrowser"
-	if srcType == model.SourceJellyfin {
-		scheme = "MediaBrowser"
-	}
+// downloadAuthHeader uses an independent client identity for download traffic.
+func downloadAuthHeader(token string) string {
 	header := fmt.Sprintf(`%s Client="%s", Device="%s", DeviceId="anikino-dl-desktop", Version="%s"`,
-		scheme, model.DownloadClientName, model.PlatformLabel(), model.CurrentAppVersion())
+		"MediaBrowser", model.DownloadClientName, model.PlatformLabel(), model.CurrentAppVersion())
 	if token != "" {
 		header += fmt.Sprintf(`, Token="%s"`, token)
 	}
@@ -1541,17 +1537,12 @@ func (c *Client) postJSONDecode(ctx context.Context, httpClient *http.Client, sr
 		}
 		bodyReader = bytes.NewReader(raw)
 	}
-	fullURL := normalizeBaseURL(src.URL) + reqPath
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, fullURL, bodyReader)
+	req, err := newAPIRequest(ctx, http.MethodPost, src, reqPath, bodyReader)
 	if err != nil {
 		return err
 	}
-	token := effectiveToken(src)
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", model.UserAgent())
-	req.Header.Set("X-Emby-Token", token)
-	req.Header.Set("X-Emby-Authorization", authHeader(src.Type, token))
 
 	resp, err := httpClient.Do(req)
 	if err != nil {
@@ -1598,16 +1589,12 @@ func (c *Client) UploadLibraryPrimaryImage(ctx context.Context, src model.MediaS
 	}
 
 	encoded := base64.StdEncoding.EncodeToString(imageBytes)
-	fullURL := normalizeBaseURL(src.URL) + fmt.Sprintf("/Items/%s/Images/Primary", url.PathEscape(libID))
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, fullURL, strings.NewReader(encoded))
+	path := fmt.Sprintf("/Items/%s/Images/Primary", url.PathEscape(libID))
+	req, err := newAPIRequest(ctx, http.MethodPost, src, path, strings.NewReader(encoded))
 	if err != nil {
 		return err
 	}
-	token := effectiveToken(src)
 	req.Header.Set("Content-Type", ct)
-	req.Header.Set("User-Agent", model.UserAgent())
-	req.Header.Set("X-Emby-Token", token)
-	req.Header.Set("X-Emby-Authorization", authHeader(src.Type, token))
 
 	httpClient := BuildHTTPClient(src)
 	httpClient.Timeout = 30 * time.Second
@@ -1982,20 +1969,15 @@ func (c *Client) postJSON(ctx context.Context, httpClient *http.Client, src mode
 	if err != nil {
 		return err
 	}
-	fullURL := normalizeBaseURL(src.URL) + reqPath
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, fullURL, bytes.NewReader(body))
+	req, err := newAPIRequest(ctx, http.MethodPost, src, reqPath, bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	token := effectiveToken(src)
-	if token != "" {
-		req.Header.Set("X-Emby-Token", token)
+	// 保留 Emby 播放上报原有的标准头与旧头。
+	if src.Type == model.SourceEmby {
+		req.Header.Set("Authorization", req.Header.Get("X-Emby-Authorization"))
 	}
-	auth := authHeader(src.Type, token)
-	req.Header.Set("X-Emby-Authorization", auth)
-	req.Header.Set("Authorization", auth)
-	req.Header.Set("User-Agent", model.UserAgent())
 	resp, err := httpClient.Do(req)
 	if err != nil {
 		return err
@@ -2045,15 +2027,10 @@ func (c *Client) ensureReady(ctx context.Context, src *model.MediaSource) error 
 }
 
 func (c *Client) getJSON(ctx context.Context, httpClient *http.Client, src model.MediaSource, reqPath string, out any) error {
-	fullURL := normalizeBaseURL(src.URL) + reqPath
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fullURL, nil)
+	req, err := newAPIRequest(ctx, http.MethodGet, src, reqPath, nil)
 	if err != nil {
 		return err
 	}
-	token := effectiveToken(src)
-	req.Header.Set("User-Agent", model.UserAgent())
-	req.Header.Set("X-Emby-Token", token)
-	req.Header.Set("X-Emby-Authorization", authHeader(src.Type, token))
 
 	resp, err := httpClient.Do(req)
 	if err != nil {
@@ -2068,15 +2045,10 @@ func (c *Client) getJSON(ctx context.Context, httpClient *http.Client, src model
 }
 
 func (c *Client) doRequest(ctx context.Context, httpClient *http.Client, src model.MediaSource, method, reqPath string) error {
-	fullURL := normalizeBaseURL(src.URL) + reqPath
-	req, err := http.NewRequestWithContext(ctx, method, fullURL, nil)
+	req, err := newAPIRequest(ctx, method, src, reqPath, nil)
 	if err != nil {
 		return err
 	}
-	token := effectiveToken(src)
-	req.Header.Set("User-Agent", model.UserAgent())
-	req.Header.Set("X-Emby-Token", token)
-	req.Header.Set("X-Emby-Authorization", authHeader(src.Type, token))
 
 	resp, err := httpClient.Do(req)
 	if err != nil {
@@ -2112,8 +2084,8 @@ func (c *Client) convertMediaItem(src model.MediaSource, it embyItem) model.Medi
 		}
 		thumb := ""
 		if p.PrimaryImageTag != "" && p.ID != "" {
-			thumb = c.wrapImage(src, fmt.Sprintf("%s/Items/%s/Images/Primary?maxWidth=180&tag=%s&api_key=%s",
-				src.URL, url.PathEscape(p.ID), url.QueryEscape(p.PrimaryImageTag), url.QueryEscape(effectiveToken(src))))
+			thumb = c.wrapImage(src, fmt.Sprintf("%s/Items/%s/Images/Primary?maxWidth=180&tag=%s&%s",
+				src.URL, url.PathEscape(p.ID), url.QueryEscape(p.PrimaryImageTag), mediaAuthQuery(src)))
 		}
 		actors = append(actors, model.Actor{
 			Name:  p.Name,
@@ -2126,11 +2098,11 @@ func (c *Client) convertMediaItem(src model.MediaSource, it embyItem) model.Medi
 		}
 	}
 
-	token := url.QueryEscape(effectiveToken(src))
+	authQuery := mediaAuthQuery(src)
 	posterURL := ""
 	if tag := it.ImageTags["Primary"]; tag != "" {
-		posterURL = c.wrapImage(src, fmt.Sprintf("%s/Items/%s/Images/Primary?maxWidth=420&quality=90&tag=%s&api_key=%s",
-			src.URL, url.PathEscape(it.ID), url.QueryEscape(tag), token))
+		posterURL = c.wrapImage(src, fmt.Sprintf("%s/Items/%s/Images/Primary?maxWidth=420&quality=90&tag=%s&%s",
+			src.URL, url.PathEscape(it.ID), url.QueryEscape(tag), authQuery))
 	}
 	backdropURL := ""
 	var backdropURLs []string
@@ -2142,8 +2114,8 @@ func (c *Client) convertMediaItem(src model.MediaSource, it embyItem) model.Medi
 		backdropURLs = make([]string, 0, limit)
 		for i := 0; i < limit; i++ {
 			tag := it.BackdropImageTags[i]
-			u := c.wrapImage(src, fmt.Sprintf("%s/Items/%s/Images/Backdrop/%d?maxWidth=1440&quality=90&tag=%s&api_key=%s",
-				src.URL, url.PathEscape(it.ID), i, url.QueryEscape(tag), token))
+			u := c.wrapImage(src, fmt.Sprintf("%s/Items/%s/Images/Backdrop/%d?maxWidth=1440&quality=90&tag=%s&%s",
+				src.URL, url.PathEscape(it.ID), i, url.QueryEscape(tag), authQuery))
 			if u != "" {
 				backdropURLs = append(backdropURLs, u)
 			}
@@ -2154,20 +2126,20 @@ func (c *Client) convertMediaItem(src model.MediaSource, it embyItem) model.Medi
 	}
 	logoURL := ""
 	if tag := it.ImageTags["Logo"]; tag != "" {
-		logoURL = c.wrapImage(src, fmt.Sprintf("%s/Items/%s/Images/Logo?maxWidth=520&tag=%s&api_key=%s",
-			src.URL, url.PathEscape(it.ID), url.QueryEscape(tag), token))
+		logoURL = c.wrapImage(src, fmt.Sprintf("%s/Items/%s/Images/Logo?maxWidth=520&tag=%s&%s",
+			src.URL, url.PathEscape(it.ID), url.QueryEscape(tag), authQuery))
 	}
 	// 单独保留横版缩略图，避免缩略图视图误用竖版封面。
 	thumbURL := ""
 	if tag := it.ImageTags["Thumb"]; tag != "" {
-		thumbURL = c.wrapImage(src, fmt.Sprintf("%s/Items/%s/Images/Thumb?maxWidth=640&quality=90&tag=%s&api_key=%s",
-			src.URL, url.PathEscape(it.ID), url.QueryEscape(tag), token))
+		thumbURL = c.wrapImage(src, fmt.Sprintf("%s/Items/%s/Images/Thumb?maxWidth=640&quality=90&tag=%s&%s",
+			src.URL, url.PathEscape(it.ID), url.QueryEscape(tag), authQuery))
 	}
 	// 横幅是独立的图片类型，只为服务端标记存在的横幅构建地址。
 	bannerURL := ""
 	if tag := it.ImageTags["Banner"]; tag != "" {
-		bannerURL = c.wrapImage(src, fmt.Sprintf("%s/Items/%s/Images/Banner?maxWidth=960&quality=90&tag=%s&api_key=%s",
-			src.URL, url.PathEscape(it.ID), url.QueryEscape(tag), token))
+		bannerURL = c.wrapImage(src, fmt.Sprintf("%s/Items/%s/Images/Banner?maxWidth=960&quality=90&tag=%s&%s",
+			src.URL, url.PathEscape(it.ID), url.QueryEscape(tag), authQuery))
 	}
 
 	dateAdded := parseEmbyTimestamp(it.DateCreated)
@@ -2243,6 +2215,26 @@ func extractProviderIDs(pids map[string]string) (tmdbID int, bangumiID int) {
 
 // FindMatchingWorksByID 查询真实元数据 ID，只接受结果中能核实的同类型作品。
 func (c *Client) FindMatchingWorksByID(ctx context.Context, src model.MediaSource, work model.WorkIdentity, limit int) ([]model.MediaItem, error) {
+	if src.Type == model.SourceJellyfin {
+		// Jellyfin 的列表接口没有外部 ID 筛选，只用标题缩小候选范围。
+		if work.Title == "" || (work.TMDBID <= 0 && work.BangumiID <= 0) {
+			return nil, nil
+		}
+		candidates, err := c.SearchItemsLimited(ctx, src, work.Title, 20)
+		if err != nil {
+			return nil, err
+		}
+		items := make([]model.MediaItem, 0, limit)
+		for _, item := range candidates {
+			if matchesExternalID(work, item) {
+				items = append(items, item)
+				if len(items) == limit {
+					break
+				}
+			}
+		}
+		return items, nil
+	}
 	providerIDs := make([]string, 0, 3)
 	if work.TMDBID > 0 {
 		providerIDs = append(providerIDs, fmt.Sprintf("tmdb.%d", work.TMDBID))
@@ -2256,8 +2248,11 @@ func (c *Client) FindMatchingWorksByID(ctx context.Context, src model.MediaSourc
 	if err := c.ensureReady(ctx, &src); err != nil {
 		return nil, err
 	}
-	itemType := "Series"
-	if work.MediaType == model.MediaMovie {
+	itemType := "Series,Movie"
+	switch work.MediaType {
+	case model.MediaSeries:
+		itemType = "Series"
+	case model.MediaMovie:
 		itemType = "Movie"
 	}
 	path := fmt.Sprintf("/Users/%s/Items?IncludeItemTypes=%s&Recursive=true&AnyProviderIdEquals=%s&Fields=ProviderIds,ProductionYear,OriginalTitle,RecursiveItemCount&Limit=%d",
@@ -2268,12 +2263,10 @@ func (c *Client) FindMatchingWorksByID(ctx context.Context, src model.MediaSourc
 	if err := c.getJSON(ctx, BuildHTTPClient(src), src, path, &response); err != nil {
 		return nil, err
 	}
-	// 不使用标题兜底来验证 ID 接口的结果，防止不支持该参数的服务器误返回。
-	work.Title = ""
 	items := make([]model.MediaItem, 0, limit)
 	for _, entry := range response.Items {
 		item := c.convertMediaItem(src, entry)
-		if work.MatchesWork(item.MediaType, item.Title, item.Year, item.TMDBID, item.BangumiID) {
+		if matchesExternalID(work, item) {
 			items = append(items, item)
 			if len(items) == limit {
 				break
@@ -2283,66 +2276,35 @@ func (c *Client) FindMatchingWorksByID(ctx context.Context, src model.MediaSourc
 	return items, nil
 }
 
-// FindByExternalID 利用 Emby/Jellyfin 原生 AnyProviderIdEquals 参数按 TMDB ID 或 Bangumi ID 精准定位作品。
-func (c *Client) FindByExternalID(ctx context.Context, src model.MediaSource, tmdbID, bangumiID int, mediaType string) (*model.MediaItem, error) {
-	if src.UserID == "" {
-		return nil, errors.New("未获取 Emby UserID")
+// matchesExternalID requires a provider ID actually returned by the server.
+func matchesExternalID(work model.WorkIdentity, item model.MediaItem) bool {
+	work.Title = ""
+	if work.MediaType == "" {
+		work.MediaType = item.MediaType
 	}
-	var providerQueries []string
-	if tmdbID > 0 {
-		providerQueries = append(providerQueries, fmt.Sprintf("tmdb.%d", tmdbID))
-	}
-	if bangumiID > 0 {
-		providerQueries = append(providerQueries,
-			fmt.Sprintf("bangumi.%d", bangumiID),
-			fmt.Sprintf("bgm.%d", bangumiID),
-		)
-	}
-	if len(providerQueries) == 0 {
-		return nil, errors.New("缺少外部 ID")
-	}
+	return work.MatchesWork(item.MediaType, item.Title, item.Year, item.TMDBID, item.BangumiID)
+}
 
-	includeTypes := "Series,Movie"
-	switch strings.ToLower(strings.TrimSpace(mediaType)) {
-	case model.MediaMovie:
-		includeTypes = "Movie"
-	case model.MediaSeries:
-		includeTypes = "Series"
+// FindByExternalID resolves an ID-only link. Jellyfin uses metadata titles as search hints.
+func (c *Client) FindByExternalID(ctx context.Context, src model.MediaSource, work model.WorkIdentity, titles []string) (*model.MediaItem, error) {
+	if src.Type == model.SourceJellyfin {
+		for _, title := range titles {
+			work.Title = title
+			items, err := c.FindMatchingWorksByID(ctx, src, work, 1)
+			if err != nil {
+				return nil, err
+			}
+			if len(items) > 0 {
+				return &items[0], nil
+			}
+		}
+		return nil, nil
 	}
-
-	queryOnce := func(types string) (*model.MediaItem, error) {
-		path := fmt.Sprintf(
-			"/Users/%s/Items?IncludeItemTypes=%s&Recursive=true&AnyProviderIdEquals=%s&Fields=Overview,Genres,ProductionYear,PremiereDate,RunTimeTicks,CommunityRating,OriginalTitle,RecursiveItemCount,UserData,ProviderIds&Limit=5",
-			url.PathEscape(src.UserID),
-			url.QueryEscape(types),
-			url.QueryEscape(strings.Join(providerQueries, ",")),
-		)
-		var resp struct {
-			Items []embyItem `json:"Items"`
-		}
-		if err := c.getJSON(ctx, BuildHTTPClient(src), src, path, &resp); err != nil {
-			return nil, err
-		}
-		if len(resp.Items) == 0 {
-			return nil, nil
-		}
-		item := c.convertMediaItem(src, resp.Items[0])
-		if item.TMDBID == 0 && tmdbID > 0 {
-			item.TMDBID = tmdbID
-		}
-		if item.BangumiID == 0 && bangumiID > 0 {
-			item.BangumiID = bangumiID
-		}
-		return &item, nil
+	items, err := c.FindMatchingWorksByID(ctx, src, work, 5)
+	if err != nil || len(items) == 0 {
+		return nil, err
 	}
-
-	if item, err := queryOnce(includeTypes); err == nil && item != nil {
-		return item, nil
-	}
-	if includeTypes != "Series,Movie" {
-		return queryOnce("Series,Movie")
-	}
-	return nil, nil
+	return &items[0], nil
 }
 
 func (c *Client) expandEpisodeVersions(src model.MediaSource, itemID string, ep embyItem) []model.EpisodeItem {
@@ -2370,11 +2332,11 @@ func (c *Client) expandEpisodeVersions(src model.MediaSource, itemID string, ep 
 	if mins := int(ep.RunTimeTicks / 600_000_000); mins > 0 {
 		runtimeStr = fmt.Sprintf("%d 分钟", mins)
 	}
-	token := url.QueryEscape(effectiveToken(src))
+	authQuery := mediaAuthQuery(src)
 	thumbURL := ""
 	if tag := ep.ImageTags["Primary"]; tag != "" {
-		thumbURL = c.wrapImage(src, fmt.Sprintf("%s/Items/%s/Images/Primary?maxWidth=480&quality=90&tag=%s&api_key=%s",
-			src.URL, url.PathEscape(ep.ID), url.QueryEscape(tag), token))
+		thumbURL = c.wrapImage(src, fmt.Sprintf("%s/Items/%s/Images/Primary?maxWidth=480&quality=90&tag=%s&%s",
+			src.URL, url.PathEscape(ep.ID), url.QueryEscape(tag), authQuery))
 	}
 	seasonTitle := ep.SeasonName
 	if seasonTitle == "" {
@@ -2391,7 +2353,7 @@ func (c *Client) expandEpisodeVersions(src model.MediaSource, itemID string, ep 
 	durSec := float64(ep.RunTimeTicks) / 10_000_000.0
 
 	if len(ep.MediaSources) == 0 {
-		streamURL := fmt.Sprintf("%s/Videos/%s/stream?static=true&api_key=%s", src.URL, url.PathEscape(ep.ID), token)
+		streamURL := fmt.Sprintf("%s/Videos/%s/stream?static=true&%s", src.URL, url.PathEscape(ep.ID), authQuery)
 		return []model.EpisodeItem{{
 			ID:                ep.ID,
 			ItemID:            itemID,
@@ -2420,8 +2382,8 @@ func (c *Client) expandEpisodeVersions(src model.MediaSource, itemID string, ep 
 		if idx > 0 {
 			epID = ep.ID + "::" + ms.ID
 		}
-		streamURL := fmt.Sprintf("%s/Videos/%s/stream?static=true&MediaSourceId=%s&api_key=%s",
-			src.URL, url.PathEscape(ep.ID), url.QueryEscape(ms.ID), token)
+		streamURL := fmt.Sprintf("%s/Videos/%s/stream?static=true&MediaSourceId=%s&%s",
+			src.URL, url.PathEscape(ep.ID), url.QueryEscape(ms.ID), authQuery)
 
 		subs := make([]model.SubtitleTrack, 0)
 		for _, st := range ms.MediaStreams {
@@ -2435,8 +2397,8 @@ func (c *Client) expandEpisodeVersions(src model.MediaSource, itemID string, ep 
 			subURL := ""
 			if st.IsExternal {
 				ext := normalizeSubtitleExt(st.Codec)
-				subURL = fmt.Sprintf("%s/Videos/%s/%s/Subtitles/%d/Stream.%s?api_key=%s",
-					src.URL, url.PathEscape(ep.ID), url.PathEscape(ms.ID), st.Index, url.PathEscape(ext), token)
+				subURL = fmt.Sprintf("%s/Videos/%s/%s/Subtitles/%d/Stream.%s?%s",
+					src.URL, url.PathEscape(ep.ID), url.PathEscape(ms.ID), st.Index, url.PathEscape(ext), authQuery)
 			}
 			subs = append(subs, model.SubtitleTrack{
 				Title:    title,

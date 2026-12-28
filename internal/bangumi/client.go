@@ -69,6 +69,16 @@ type AnimeRelation struct {
 	Relation string `json:"relation"`
 }
 
+// SubjectTitles 读取 ID 对应的中文和原始标题，用作媒体库搜索候选。
+func (c *Client) SubjectTitles(ctx context.Context, id int) ([]string, error) {
+	var subject AnimeRelation
+	err := c.doJSON(ctx, http.MethodGet, fmt.Sprintf("%s/v0/subjects/%d", apiBase, id), "", nil, &subject)
+	if err != nil {
+		return nil, err
+	}
+	return []string{subject.NameCN, subject.Name}, nil
+}
+
 // ListAnimeRelations 读取一个动画条目的前传、续作和外传关系。
 func (c *Client) ListAnimeRelations(ctx context.Context, id int) ([]AnimeRelation, error) {
 	var raw []AnimeRelation

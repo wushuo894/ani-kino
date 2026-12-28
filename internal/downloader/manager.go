@@ -955,14 +955,7 @@ func (m *Manager) downloadTarget(ctx context.Context, snap model.DownloadTask, t
 	// 使用独立下载 User-Agent 与客户端标识，便于服务端/反代精细控制下载流量
 	req.Header.Set("User-Agent", model.DownloadUserAgent())
 	if target.Source.Type == model.SourceEmby || target.Source.Type == model.SourceJellyfin {
-		tok := target.Source.Token
-		if tok == "" {
-			tok = target.Source.APIKey
-		}
-		req.Header.Set("X-Emby-Authorization", emby.DownloadAuthHeader(target.Source.Type, tok))
-		if tok != "" {
-			req.Header.Set("X-Emby-Token", tok)
-		}
+		emby.ApplyDownloadAuth(req, target.Source, false)
 	} else if target.Source.Type == model.SourcePlex {
 		req.Header.Set("X-Plex-Product", model.DownloadClientName)
 		req.Header.Set("X-Plex-Version", model.CurrentAppVersion())
@@ -1254,13 +1247,7 @@ func (m *Manager) downloadSubtitles(ctx context.Context, httpClient *http.Client
 		}
 		req.Header.Set("User-Agent", model.DownloadUserAgent())
 		if src.Type == model.SourceEmby || src.Type == model.SourceJellyfin {
-			tok := src.Token
-			if tok == "" {
-				tok = src.APIKey
-			}
-			if tok != "" {
-				req.Header.Set("X-Emby-Token", tok)
-			}
+			emby.ApplyDownloadAuth(req, src, true)
 		} else if src.Type == model.SourcePlex && src.Token != "" {
 			req.Header.Set("X-Plex-Token", src.Token)
 		}

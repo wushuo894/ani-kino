@@ -270,7 +270,7 @@ func TestRefreshLibrary(t *testing.T) {
 			gotMethod = r.Method
 			gotPath = r.URL.Path
 			gotQuery = r.URL.RawQuery
-			gotToken = r.Header.Get("X-Emby-Token")
+			gotToken = r.Header.Get("Authorization")
 			w.WriteHeader(http.StatusNoContent)
 		}
 	}))
@@ -286,7 +286,7 @@ func TestRefreshLibrary(t *testing.T) {
 	if err := c.RefreshLibrary(context.Background(), src, "lib-anime-1"); err != nil {
 		t.Fatalf("RefreshLibrary failed: %v", err)
 	}
-	if gotMethod != http.MethodPost || gotPath != "/Items/lib-anime-1/Refresh" || gotToken != "jf-key" {
+	if gotMethod != http.MethodPost || gotPath != "/Items/lib-anime-1/Refresh" || !strings.Contains(gotToken, `Token="jf-key"`) {
 		t.Fatalf("unexpected request: method=%q path=%q token=%q", gotMethod, gotPath, gotToken)
 	}
 	if !strings.Contains(gotQuery, "Recursive=true") {
@@ -658,7 +658,7 @@ func TestCollectionsAreScoped(t *testing.T) {
 		case r.URL.Path == "/Items/foreign/Ancestors":
 			_ = json.NewEncoder(w).Encode([]map[string]any{{"Id": "other", "Type": "CollectionFolder"}})
 			return
-		case r.URL.Path != "/Users/user/Items":
+		case r.URL.Path != "/Users/user/Items" && (r.URL.Path != "/Items" || q.Get("userId") != "user"):
 			t.Errorf("unexpected path: %s", r.URL.Path)
 			http.NotFound(w, r)
 			return

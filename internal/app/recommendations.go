@@ -480,6 +480,15 @@ func (a *App) findRelatedWork(ctx context.Context, src model.MediaSource, target
 		items, _ = a.store.FindIndexedWorkMatches(src, work, 4)
 	case src.Type == model.SourceAniRSS:
 		items, _ = a.anirss.FindMatchingWorks(ctx, src, work, target.OriginalTitle, 4)
+	case src.Type == model.SourceJellyfin:
+		// 只搜索一次，优先使用候选中实际返回的外部 ID。
+		items = a.limitedRelatedSearch(ctx, src, target.Title)
+		work.Title = ""
+		for _, item := range items {
+			if work.MatchesWork(item.MediaType, item.Title, item.Year, item.TMDBID, item.BangumiID) {
+				return item
+			}
+		}
 	default:
 		items = a.lookupRelatedByID(ctx, src, work)
 		for _, item := range items {
@@ -503,7 +512,7 @@ func (a *App) lookupRelatedByID(ctx context.Context, src model.MediaSource, work
 	}
 	var items []model.MediaItem
 	switch src.Type {
-	case model.SourceEmby, model.SourceJellyfin:
+	case model.SourceEmby:
 		items, _ = a.emby.FindMatchingWorksByID(ctx, src, work, 4)
 	case model.SourcePlex:
 		items, _ = a.plex.FindMatchingWorksByID(ctx, src, work, 4)

@@ -257,6 +257,24 @@ func (c *Client) getJSON(ctx context.Context, reqPath string, query url.Values, 
 	return errors.New("TMDB 请求过于频繁，请适当调低刮削并发线程数")
 }
 
+// MediaTitles 按已知 TMDB ID 读取本地化与原始片名，不下载图片。
+func (c *Client) MediaTitles(ctx context.Context, id int, mediaType string) ([]string, error) {
+	path := "tv"
+	if mediaType == model.MediaMovie {
+		path = "movie"
+	}
+	var details struct {
+		Name          string `json:"name"`
+		OriginalName  string `json:"original_name"`
+		Title         string `json:"title"`
+		OriginalTitle string `json:"original_title"`
+	}
+	if err := c.getJSON(ctx, fmt.Sprintf("/%s/%d", path, id), nil, &details); err != nil {
+		return nil, err
+	}
+	return []string{firstNonEmpty(details.Title, details.Name), firstNonEmpty(details.OriginalTitle, details.OriginalName)}, nil
+}
+
 // SearchMedia 在 TMDB 搜索电影或剧集并返回按匹配度排序的候选列表。
 func (c *Client) SearchMedia(ctx context.Context, query, mediaType string, year int) ([]model.TMDBSearchResult, error) {
 	q := strings.TrimSpace(query)
