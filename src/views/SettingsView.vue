@@ -53,6 +53,7 @@ type SettingGroup = 'appearance' | 'engine' | 'playback' | 'subtitle' | 'danmaku
 const props = defineProps<{
   sources: MediaSource[]
   privacyStatus?: PrivacyStatus
+  openPluginUpdates?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -194,7 +195,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   downloadCleanEmptyDirs: true,
 }
 
-const activeGroup = ref<SettingGroup>('appearance')
+const activeGroup = ref<SettingGroup>(props.openPluginUpdates ? 'plugins' : 'appearance')
 const viewportRef = ref<HTMLElement | null>(null)
 
 watch(activeGroup, () => {
@@ -494,11 +495,19 @@ function handleDiscard() {
   }
 }
 
+const openPluginUpdatesOnly = ref(Boolean(props.openPluginUpdates))
+
+// 离开插件页后恢复常规插件入口。
+watch(activeGroup, group => {
+  if (group !== 'plugins') openPluginUpdatesOnly.value = false
+})
+
 defineExpose({
   isDirty,
   save: handleSave,
   discard: handleDiscard,
   selectGroup: (group: SettingGroup) => {
+    openPluginUpdatesOnly.value = false
     activeGroup.value = group
   },
 })
@@ -647,6 +656,7 @@ onMounted(() => {
         <!-- 6.5 插件与商店 -->
         <SettingsPluginsPane
           v-else-if="activeGroup === 'plugins'"
+          :open-updates-only="openPluginUpdatesOnly"
           @plugins-changed="emit('sources-changed')"
         />
 

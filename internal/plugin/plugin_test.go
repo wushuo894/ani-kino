@@ -1202,3 +1202,33 @@ func TestOfficialScraperPluginsSuiteEndToEnd(t *testing.T) {
 		})
 	}
 }
+
+// TestRefreshCatalogStatus uses cached catalogue versions to reflect local install and uninstall operations.
+func TestRefreshCatalogStatus(t *testing.T) {
+	manager := &Manager{
+		appVersion: "1.0.4",
+		plugins: map[string]*loadedPlugin{
+			"source": {info: model.InstalledPlugin{Manifest: model.PluginManifest{Version: "1.0.9"}}},
+		},
+	}
+	cached := model.PluginStoreCatalog{
+		AppVersion: "1.0.3",
+		Plugins: []model.PluginStoreEntry{
+			{ID: "source", Version: "1.0.10", MinVersion: "1.0.4"},
+			{ID: "removed", Version: "2.0.0", Installed: true, InstalledVersion: "1.0.0", HasUpdate: true},
+		},
+	}
+	result := manager.RefreshCatalogStatus(cached)
+	source, removed := result.Plugins[0], result.Plugins[1]
+	if result.AppVersion != "1.0.4" || !source.Installed || !source.Compatible || !source.HasUpdate {
+		t.Fatalf("unexpected compatible update: %+v", result)
+	}
+	if removed.Installed || removed.HasUpdate || removed.InstalledVersion != "" {
+		t.Fatalf("uninstalled plugin remained in the cache: %+v", removed)
+	}
+
+	manager.plugins["source"].info.Manifest.Version = "1.0.10"
+	if afterInstall := manager.RefreshCatalogStatus(result).Plugins[0]; afterInstall.HasUpdate {
+		t.Fatalf("already installed update remained in the cache: %+v", afterInstall)
+	}
+}

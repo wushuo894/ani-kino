@@ -1742,6 +1742,8 @@ export const App = {
   recordDonatePromptAction: bind<[string], void>("App.RecordDonatePromptAction", (action: string) => [action]),
   /** RefreshAniRSSItem 在详情页一键触发 ANI-RSS 刷新指定订阅。 */
   refreshAniRSSItem: bind<[string, string], void>("App.RefreshAniRSSItem", (sourceID: string, itemID: string) => [sourceID, itemID]),
+  /** RefreshPluginStoreStatus updates local versions and compatibility without contacting the store. */
+  refreshPluginStoreStatus: bind<[PluginStoreCatalog], PluginStoreCatalog>("App.RefreshPluginStoreStatus", (catalog: PluginStoreCatalog) => [catalog]),
   /**
    * RefreshRemoteTarget 触发 Emby / Jellyfin / Plex 服务端对指定媒体库、作品或单集执行普通刮削或强制刮削（需管理员权限）。
    * targetKind: "library" | "item" | "episode"；force=true 表示覆盖全部元数据与图片。

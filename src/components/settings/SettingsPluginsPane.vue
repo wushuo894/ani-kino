@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { usePluginStoreUpdates } from '../../composables/usePluginStoreUpdates'
+import { isPluginUpdatable } from '../../utils/pluginUpdatePolicy'
+import { computed, onMounted, ref, watch } from 'vue'
 import { NButton, NIcon, NInput, NSwitch, NTooltip, useMessage } from 'naive-ui'
 import {
   ArrowUpOutline,
@@ -24,9 +26,10 @@ import PluginConfigModal from '../plugins/PluginConfigModal.vue'
 import {
   App,
   type InstalledPlugin,
-  type PluginStoreCatalog,
   type PluginStoreEntry,
 } from '../../mygo'
+
+const props = defineProps<{ openUpdatesOnly?: boolean }>()
 
 const emit = defineEmits<{
   'plugins-changed': []
@@ -40,8 +43,8 @@ const activeTab = ref<PluginTab>('installed')
 const installed = ref<InstalledPlugin[]>([])
 const loadingInstalled = ref(false)
 
-const catalog = ref<PluginStoreCatalog | null>(null)
-const loadingStore = ref(false)
+const { catalog, loading: loadingStore, refresh: refreshStore, reconcileInstalled } = usePluginStoreUpdates()
+const onlyUpdates = ref(false)
 const storeError = ref('')
 const selectedTag = ref('')
 const keyword = ref('')
@@ -114,6 +117,7 @@ const filteredStorePlugins = computed<PluginStoreEntry[]>(() => {
   const kw = keyword.value.trim().toLowerCase()
   return list
     .filter((p) => {
+      if (onlyUpdates.value && !isPluginUpdatable(p)) return false
       if (selectedTag.value && !(p.tags || []).includes(selectedTag.value)) {
         return false
       }
@@ -125,10 +129,10 @@ const filteredStorePlugins = computed<PluginStoreEntry[]>(() => {
         (p.author || '').toLowerCase().includes(kw)
       )
     })
-    .sort((a, b) => Number(Boolean(b.hasUpdate)) - Number(Boolean(a.hasUpdate)))
+    .sort((a, b) => Number(isPluginUpdatable(b)) - Number(isPluginUpdatable(a)))
 })
 
-const updatableCount = computed(() => (catalog.value?.plugins ?? []).filter((p) => p.hasUpdate).length)
+const updatableCount = computed(() => (catalog.value?.plugins ?? []).filter(isPluginUpdatable).length)
 
 const enabledCount = computed(() => installed.value.filter((p) => p.enabled && p.loaded).length)
 
@@ -143,26 +147,31 @@ async function loadInstalled() {
   }
 }
 
-async function loadStore(silent = false) {
-  loadingStore.value = true
+// 手动刷新使用网络索引，首次进入商店可以复用首页的检查结果。
+async function loadStore(force = false) {
   storeError.value = ''
   try {
-    catalog.value = await App.fetchPluginStore()
-  } catch (err: any) {
-    const msg = err?.message || '拉取插件商店列表失败'
-    storeError.value = msg
-    if (!silent) message.error(msg)
-  } finally {
-    loadingStore.value = false
+    await refreshStore(force)
+  } catch (error) {
+    const text = error instanceof Error ? error.message : '拉取插件商店列表失败'
+    storeError.value = text
+    if (catalog.value) message.error(text)
   }
 }
 
 function switchTab(tab: PluginTab) {
   activeTab.value = tab
-  if (tab === 'store' && !catalog.value && !loadingStore.value) {
-    void loadStore()
-  }
+  if (tab === 'store') void loadStore()
 }
+
+// 首页入口直接显示可更新项，并清除之前的分类与搜索。
+watch(() => props.openUpdatesOnly, (open) => {
+  if (!open) return
+  onlyUpdates.value = true
+  selectedTag.value = ''
+  keyword.value = ''
+  switchTab('store')
+}, { immediate: true })
 
 async function handleToggleEnabled(item: InstalledPlugin, enabled: boolean) {
   busyPluginId.value = item.manifest.id
@@ -187,6 +196,7 @@ async function handleReload(item: InstalledPlugin) {
     const updated = await App.reloadPlugin(item.manifest.id)
     const idx = installed.value.findIndex((p) => p.manifest.id === item.manifest.id)
     if (idx >= 0) installed.value[idx] = updated
+    await reconcileInstalled()
     emit('plugins-changed')
     void refreshPluginIcons()
     void applyActivePluginTheme()
@@ -214,7 +224,7 @@ async function handleUninstall(item: InstalledPlugin) {
   try {
     await App.uninstallPlugin(item.manifest.id)
     await loadInstalled()
-    if (catalog.value) await loadStore(true)
+    await reconcileInstalled()
     emit('plugins-changed')
     void refreshPluginIcons()
     void applyActivePluginTheme()
@@ -232,7 +242,7 @@ async function handleImportPackage() {
     const res = await App.installPluginPackage()
     if (!res?.manifest?.id) return
     await loadInstalled()
-    if (catalog.value) await loadStore(true)
+    await reconcileInstalled()
     emit('plugins-changed')
     void refreshPluginIcons()
     void applyActivePluginTheme()
@@ -249,7 +259,7 @@ async function handleInstallFromStore(entry: PluginStoreEntry) {
   try {
     const res = await App.installPluginFromStore(entry.id)
     await loadInstalled()
-    await loadStore(true)
+    await reconcileInstalled()
     emit('plugins-changed')
     void refreshPluginIcons()
     void applyActivePluginTheme()
@@ -337,7 +347,7 @@ onMounted(() => {
       <div v-else class="store-bar-ops">
         <NTooltip trigger="hover">
           <template #trigger>
-            <NButton size="small" quaternary circle :loading="loadingStore" @click="loadStore(false)">
+            <NButton size="small" quaternary circle :loading="loadingStore" @click="loadStore(true)">
               <template #icon><NIcon><RefreshOutline /></NIcon></template>
             </NButton>
           </template>
@@ -472,18 +482,28 @@ onMounted(() => {
           <button
             type="button"
             class="tag-pill"
-            :class="{ active: selectedTag === '' }"
-            @click="selectedTag = ''"
+            :class="{ active: !onlyUpdates && selectedTag === '' }"
+            @click="onlyUpdates = false; selectedTag = ''"
           >
             全部
+          </button>
+          <button
+            v-if="updatableCount || onlyUpdates"
+            type="button"
+            class="tag-pill"
+            :class="{ active: onlyUpdates }"
+            :aria-pressed="onlyUpdates"
+            @click="onlyUpdates = true; selectedTag = ''"
+          >
+            可更新{{ updatableCount ? ` · ${updatableCount}` : '' }}
           </button>
           <button
             v-for="tag in catalog?.tags || []"
             :key="tag"
             type="button"
             class="tag-pill"
-            :class="{ active: selectedTag === tag }"
-            @click="selectedTag = tag"
+            :class="{ active: !onlyUpdates && selectedTag === tag }"
+            @click="onlyUpdates = false; selectedTag = tag"
           >
             {{ tag }}
           </button>
@@ -520,14 +540,14 @@ onMounted(() => {
       </div>
 
       <!-- 错误态 -->
-      <div v-else-if="storeError" class="empty-panel">
+      <div v-else-if="storeError && !catalog" class="empty-panel">
         <div class="empty-badge warn">
           <NIcon :size="26"><WarningOutline /></NIcon>
         </div>
         <div class="empty-title">无法连接插件商店</div>
         <div class="empty-sub">{{ storeError }}</div>
         <div class="empty-actions">
-          <NButton size="small" type="primary" @click="loadStore(false)">重试</NButton>
+          <NButton size="small" type="primary" @click="loadStore(true)">重试</NButton>
         </div>
       </div>
 
@@ -536,8 +556,8 @@ onMounted(() => {
         <div class="empty-badge">
           <NIcon :size="26"><SearchOutline /></NIcon>
         </div>
-        <div class="empty-title">未找到相关插件</div>
-        <div class="empty-sub">换个关键词或切换分类试试</div>
+        <div class="empty-title">{{ onlyUpdates && !keyword.trim() ? '暂无可更新插件' : '未找到相关插件' }}</div>
+        <div v-if="!onlyUpdates || keyword.trim()" class="empty-sub">换个关键词或切换分类试试</div>
       </div>
 
       <!-- 商店卡片网格 -->

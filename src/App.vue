@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { usePluginStoreUpdates } from './composables/usePluginStoreUpdates'
 import { isIndexedSourceType } from './utils/sourceTypes'
 import type { DetailNavigationState } from './utils/detailNavigation'
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
@@ -243,7 +244,13 @@ watch(
 )
 
 const activeTab = ref<NavTab>('home')
+const { updateCount: pluginUpdateCount, startAutomaticChecks: startPluginUpdateChecks } = usePluginStoreUpdates()
+let stopPluginUpdateChecks: (() => void) | undefined
 const settingsOpen = ref(false)
+const settingsPluginUpdates = ref(false)
+watch(settingsOpen, open => {
+  if (!open) settingsPluginUpdates.value = false
+})
 const activeSourceId = ref('')
 interface DetailRoute {
   sourceId: string
@@ -966,6 +973,12 @@ async function bootstrap() {
   } finally {
     loadingItems.value = false
   }
+}
+
+// 首页的徽标直接打开插件商店的待更新筛选。
+function handleOpenPluginUpdates() {
+  settingsPluginUpdates.value = true
+  settingsOpen.value = true
 }
 
 function handleSelectTab(tab: NavTab) {
@@ -1958,6 +1971,7 @@ watch([activeTab, shelfSubTab], ([tab, subTab]) => {
 })
 
 onMounted(async () => {
+  stopPluginUpdateChecks = startPluginUpdateChecks()
   void applyActivePluginTheme()
   watch(isDark, () => {
     setTimeout(syncPluginThemeTokens, 0)
@@ -2079,6 +2093,7 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  stopPluginUpdateChecks?.()
   if (stopDeepLinkListener) {
     stopDeepLinkListener()
     stopDeepLinkListener = null
@@ -2187,6 +2202,7 @@ onBeforeUnmount(() => {
             :download-active-count="downloadActiveCount"
             :download-total-speed="downloadTotalSpeed"
             :download-task-count="downloadTasks.length"
+            :plugin-update-count="pluginUpdateCount"
             @select-tab="handleSelectTab"
             @select-source="handleSelectSource"
             @update:shelf-sub-tab="(t) => (shelfSubTab = t)"
@@ -2200,6 +2216,7 @@ onBeforeUnmount(() => {
             @clear-finished-scans="handleClearFinishedScans"
             @lock-privacy="handleLockPrivacy"
             @open-downloads="downloadModalShow = true"
+            @open-plugin-updates="handleOpenPluginUpdates"
             @sources-updated="clearAllHomeCache(); refreshPrivacyStatus(); refreshSources().then(() => refreshItems())"
           />
 
@@ -2370,6 +2387,7 @@ onBeforeUnmount(() => {
                   ref="settingsViewRef"
                   :sources="sources"
                   :privacy-status="privacyStatus"
+                  :open-plugin-updates="settingsPluginUpdates"
                   @settings-saved="handleSettingsSaved"
                   @status-updated="(st) => (playerStatus = st)"
                   @check-updates="handleCheckUpdates(false)"

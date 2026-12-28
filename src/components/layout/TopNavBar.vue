@@ -9,6 +9,7 @@ import {
   ChevronDownOutline,
   CloseOutline,
   CloudDownloadOutline,
+  CubeOutline,
   GlobeOutline,
   HeartOutline,
   HomeOutline,
@@ -53,6 +54,7 @@ const props = defineProps<{
   downloadActiveCount?: number
   downloadTotalSpeed?: number
   downloadTaskCount?: number
+  pluginUpdateCount?: number
 }>()
 
 const emit = defineEmits<{
@@ -69,6 +71,7 @@ const emit = defineEmits<{
   'clear-finished-scans': []
   'lock-privacy': []
   'open-downloads': []
+  'open-plugin-updates': []
   'sources-updated': []
 }>()
 
@@ -448,6 +451,25 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
           {{ refreshing ? '正在刷新...' : '刷新媒体库' }}
         </NTooltip>
 
+        <NTooltip
+          v-if="activeTab === 'home' && !inDetail && !inSettings && !searchKeyword.trim() && (pluginUpdateCount || 0) > 0"
+          placement="bottom"
+        >
+          <template #trigger>
+            <button
+              type="button"
+              class="circle-capsule plugin-update-capsule"
+              :aria-label="`查看 ${pluginUpdateCount} 个可更新插件`"
+              @click="emit('open-plugin-updates')"
+            >
+              <NIcon :size="15" aria-hidden="true"><CubeOutline /></NIcon>
+              <span class="plugin-update-label">插件更新</span>
+              <span class="plugin-update-count" aria-hidden="true">{{ pluginUpdateCount }}</span>
+            </button>
+          </template>
+          {{ pluginUpdateCount }} 个插件可更新
+        </NTooltip>
+
         <NTooltip placement="bottom">
           <template #trigger>
             <button
@@ -688,6 +710,42 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
   color: #ffffff;
   background: rgba(15, 20, 30, 0.68);
   border-color: rgba(255, 255, 255, 0.28);
+}
+
+.circle-capsule.plugin-update-capsule {
+  width: auto;
+  min-width: 36px;
+  padding: 0 9px;
+  gap: 5px;
+  color: var(--accent);
+  white-space: nowrap;
+}
+
+.plugin-update-label,
+.plugin-update-count {
+  font-size: 11px;
+  line-height: 17px;
+  font-weight: 600;
+}
+
+.plugin-update-count {
+  min-width: 17px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 1120px) {
+  .plugin-update-label {
+    display: none;
+  }
+
+  .circle-capsule.plugin-update-capsule {
+    padding: 0 6px;
+    gap: 3px;
+  }
 }
 
 .circle-capsule.privacy-unlocked-btn {

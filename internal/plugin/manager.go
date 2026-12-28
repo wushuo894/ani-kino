@@ -760,29 +760,32 @@ func (m *Manager) FetchStoreCatalog(ctx context.Context, sourceURL string) (mode
 		return model.PluginStoreCatalog{}, fmt.Errorf("解析插件源索引失败：%w", err)
 	}
 
+	return m.RefreshCatalogStatus(model.PluginStoreCatalog{
+		SourceURL: targetURL,
+		Tags:      raw.Tags,
+		Plugins:   raw.Plugins,
+	}), nil
+}
+
+// RefreshCatalogStatus matches a cached catalogue against the current local installations and app version.
+func (m *Manager) RefreshCatalogStatus(catalog model.PluginStoreCatalog) model.PluginStoreCatalog {
 	m.mu.RLock()
-	installedMap := make(map[string]string, len(m.plugins))
+	installed := make(map[string]string, len(m.plugins))
 	for id, lp := range m.plugins {
-		installedMap[id] = lp.info.Manifest.Version
+		installed[id] = lp.info.Manifest.Version
 	}
 	m.mu.RUnlock()
 
-	for i := range raw.Plugins {
-		p := &raw.Plugins[i]
-		p.Compatible = IsCompatible(m.appVersion, p.MinVersion)
-		if instVer, ok := installedMap[p.ID]; ok {
-			p.Installed = true
-			p.InstalledVersion = instVer
-			p.HasUpdate = CompareVersion(p.Version, instVer) > 0
-		}
+	catalog.AppVersion = m.appVersion
+	for i := range catalog.Plugins {
+		entry := &catalog.Plugins[i]
+		version, ok := installed[entry.ID]
+		entry.Compatible = IsCompatible(m.appVersion, entry.MinVersion)
+		entry.Installed = ok
+		entry.InstalledVersion = version
+		entry.HasUpdate = ok && CompareVersion(entry.Version, version) > 0
 	}
-
-	return model.PluginStoreCatalog{
-		SourceURL:  targetURL,
-		AppVersion: m.appVersion,
-		Tags:       raw.Tags,
-		Plugins:    raw.Plugins,
-	}, nil
+	return catalog
 }
 
 // InstallFromStore 从插件源查找指定插件并从 GitHub Release 下载 .akpkg 安装或升级。

@@ -1,4 +1,5 @@
 import { nextTick, type Ref } from 'vue'
+import { usePluginStoreUpdates } from './usePluginStoreUpdates'
 import {
   App as Backend,
   type DeepLinkAction,
@@ -50,6 +51,7 @@ export interface DeepLinkContext {
 
 /** 创建 anikino:// 自定义协议动作分发器，解耦 App.vue 中的协议路由逻辑。 */
 export function useDeepLinkHandler(ctx: DeepLinkContext) {
+  const { reconcileInstalled } = usePluginStoreUpdates()
   async function handleDeepLinkAction(act: DeepLinkAction | null) {
     if (!act) return
 
@@ -158,6 +160,7 @@ export function useDeepLinkHandler(ctx: DeepLinkContext) {
         const installed = isStore
           ? await Backend.installPluginFromStore(act.pluginId!)
           : await Backend.installPluginFromURL(act.pluginUrl!)
+        void reconcileInstalled()
         await ctx.refreshSources()
         void ctx.applyActivePluginTheme()
         ctx.notifyInfo(`插件「${installed.manifest?.name || installed.manifest?.id || act.pluginId || '已安装'}」安装成功`)

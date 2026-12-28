@@ -46,6 +46,14 @@ func (a *App) FetchPluginStore() (model.PluginStoreCatalog, error) {
 	return a.plugins.FetchStoreCatalog(ctx, plugin.DefaultStoreURL)
 }
 
+// RefreshPluginStoreStatus updates local versions and compatibility without contacting the store.
+func (a *App) RefreshPluginStoreStatus(catalog model.PluginStoreCatalog) (model.PluginStoreCatalog, error) {
+	if a.plugins == nil {
+		return model.PluginStoreCatalog{}, errors.New("插件管理器未初始化")
+	}
+	return a.plugins.RefreshCatalogStatus(catalog), nil
+}
+
 // InstallPluginFromStore 从官方插件商店一键下载并安装/升级指定插件。
 func (a *App) InstallPluginFromStore(pluginID string) (model.InstalledPlugin, error) {
 	if a.plugins == nil {
