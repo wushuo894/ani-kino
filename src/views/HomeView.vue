@@ -2785,7 +2785,7 @@ async function removeFavoriteFromSource(item: MediaItem) {
           v-else
           ref="posterGridRef"
           class="poster-grid poster-grid-ready"
-          :class="[artworkGridClass, { 'is-virtual': useVirtualPosters }]"
+          :class="[artworkGridClass, { 'is-virtual': useVirtualPosters, 'is-favorites': isFavoritesView }]"
           :style="posterGridStyle"
         >
           <template v-for="({ key, item, alternatives }, offset) in visiblePosterCards" :key="key">
@@ -4575,7 +4575,8 @@ button.card-source-badge:focus-visible {
   overflow-anchor: none;
 }
 
-.poster-grid.is-virtual :deep(.poster-card) {
+/* 收藏海报的阴影需要越过卡片边缘，避免被 content-visibility 的绘制边界截成直线。 */
+.poster-grid:is(.is-virtual, .is-favorites) :deep(.poster-card) {
   content-visibility: visible;
 }
 
