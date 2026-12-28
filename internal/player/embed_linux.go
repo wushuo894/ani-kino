@@ -5,6 +5,7 @@ package player
 import (
 	"fmt"
 	"image"
+	"math"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -16,6 +17,13 @@ import (
 // Linux 原生单窗口视频渲染层（零 cgo，纯 Go purego 调用 GTK3 GtkOverlay + GtkGLArea，同时兼容 X11 与 Wayland）。
 const (
 	linuxGLFBOBinding             uint32 = 0x8CA6
+	linuxGLColorBuffer            uint32 = 0x4000
+	linuxGLScissorBox             uint32 = 0x0C10
+	linuxGLScissorTest            uint32 = 0x0C11
+	linuxGLClearColor             uint32 = 0x0C22
+	linuxGLColorWriteMask         uint32 = 0x0C23
+	linuxGDKMaximized             uint32 = 1 << 2
+	linuxGDKFullscreen            uint32 = 1 << 4
 	linuxMPVParamInvalid          int32  = 0
 	linuxMPVParamAPI              int32  = 1
 	linuxMPVParamGLInit           int32  = 2
@@ -60,6 +68,8 @@ var (
 	gtkOverlayAddOverlay    func(overlay, widget uintptr)
 	gtkOverlaySetPassThru   func(overlay, widget uintptr, pass bool)
 	gtkGLAreaNew            func() uintptr
+	gtkGLAreaSetHasAlpha    func(area uintptr, hasAlpha bool)
+	gtkGLAreaAttachBuffers  func(area uintptr)
 	gtkGLAreaSetAutoRender  func(area uintptr, auto bool)
 	gtkGLAreaQueueRender    func(area uintptr)
 	gtkGLAreaMakeCurrent    func(area uintptr)
@@ -69,7 +79,18 @@ var (
 	gtkWidgetGetAllocWidth  func(widget uintptr) int32
 	gtkWidgetGetAllocHeight func(widget uintptr) int32
 	gtkWidgetGetScaleFactor func(widget uintptr) int32
+	gtkWidgetGetWindow      func(widget uintptr) uintptr
+	gdkWindowGetState       func(window uintptr) uint32
 	linuxGlGetIntegerv      func(pname uint32, data *int32)
+	linuxGlGetFloatv        func(pname uint32, data *float32)
+	linuxGlGetBooleanv      func(pname uint32, data *uint8)
+	linuxGlIsEnabled        func(cap uint32) uint8
+	linuxGlEnable           func(cap uint32)
+	linuxGlDisable          func(cap uint32)
+	linuxGlScissor          func(x, y, w, h int32)
+	linuxGlClearColor       func(r, g, b, a float32)
+	linuxGlColorMask        func(r, g, b, a uint8)
+	linuxGlClear            func(mask uint32)
 	eglGetProcAddress       func(name *byte) uintptr
 	glxGetProcAddressARB    func(name *byte) uintptr
 	linuxGLHandle           uintptr
@@ -103,6 +124,7 @@ type embeddedSurface struct {
 	reportSwapFn   func(ctx uintptr)
 	freeFn         func(ctx uintptr)
 	pendingRender  atomic.Bool
+	forceRender    atomic.Bool // 窗口状态改变后，即使没有新视频帧也要重新绘制。
 	suspendUntilMs atomic.Int64
 	tornDown       atomic.Bool
 }
@@ -133,17 +155,25 @@ func initLinuxGTKRuntime() error {
 		}
 		if glLib, gErr := purego.Dlopen("libGL.so.1", purego.RTLD_NOW|purego.RTLD_GLOBAL); gErr == nil {
 			linuxGLHandle = glLib
-			purego.RegisterLibFunc(&linuxGlGetIntegerv, glLib, "glGetIntegerv")
 			if _, symErr := purego.Dlsym(glLib, "glXGetProcAddressARB"); symErr == nil {
 				purego.RegisterLibFunc(&glxGetProcAddressARB, glLib, "glXGetProcAddressARB")
 			}
 		} else if glesLib, gErr2 := purego.Dlopen("libGLESv2.so.2", purego.RTLD_NOW|purego.RTLD_GLOBAL); gErr2 == nil {
 			linuxGLHandle = glesLib
-			purego.RegisterLibFunc(&linuxGlGetIntegerv, glesLib, "glGetIntegerv")
 		} else {
 			linuxInitErr = fmt.Errorf("未找到系统 OpenGL/GLES 运行库（libGL.so.1 / libGLESv2.so.2）")
 			return
 		}
+		purego.RegisterLibFunc(&linuxGlGetIntegerv, linuxGLHandle, "glGetIntegerv")
+		purego.RegisterLibFunc(&linuxGlGetFloatv, linuxGLHandle, "glGetFloatv")
+		purego.RegisterLibFunc(&linuxGlGetBooleanv, linuxGLHandle, "glGetBooleanv")
+		purego.RegisterLibFunc(&linuxGlIsEnabled, linuxGLHandle, "glIsEnabled")
+		purego.RegisterLibFunc(&linuxGlEnable, linuxGLHandle, "glEnable")
+		purego.RegisterLibFunc(&linuxGlDisable, linuxGLHandle, "glDisable")
+		purego.RegisterLibFunc(&linuxGlScissor, linuxGLHandle, "glScissor")
+		purego.RegisterLibFunc(&linuxGlClearColor, linuxGLHandle, "glClearColor")
+		purego.RegisterLibFunc(&linuxGlColorMask, linuxGLHandle, "glColorMask")
+		purego.RegisterLibFunc(&linuxGlClear, linuxGLHandle, "glClear")
 
 		purego.RegisterLibFunc(&gIdleAdd, glibLib, "g_idle_add")
 		purego.RegisterLibFunc(&gObjectRef, gobjLib, "g_object_ref")
@@ -157,6 +187,8 @@ func initLinuxGTKRuntime() error {
 		purego.RegisterLibFunc(&gtkOverlayAddOverlay, gtkLib, "gtk_overlay_add_overlay")
 		purego.RegisterLibFunc(&gtkOverlaySetPassThru, gtkLib, "gtk_overlay_set_overlay_pass_through")
 		purego.RegisterLibFunc(&gtkGLAreaNew, gtkLib, "gtk_gl_area_new")
+		purego.RegisterLibFunc(&gtkGLAreaSetHasAlpha, gtkLib, "gtk_gl_area_set_has_alpha")
+		purego.RegisterLibFunc(&gtkGLAreaAttachBuffers, gtkLib, "gtk_gl_area_attach_buffers")
 		purego.RegisterLibFunc(&gtkGLAreaSetAutoRender, gtkLib, "gtk_gl_area_set_auto_render")
 		purego.RegisterLibFunc(&gtkGLAreaQueueRender, gtkLib, "gtk_gl_area_queue_render")
 		purego.RegisterLibFunc(&gtkGLAreaMakeCurrent, gtkLib, "gtk_gl_area_make_current")
@@ -166,6 +198,8 @@ func initLinuxGTKRuntime() error {
 		purego.RegisterLibFunc(&gtkWidgetGetAllocWidth, gtkLib, "gtk_widget_get_allocated_width")
 		purego.RegisterLibFunc(&gtkWidgetGetAllocHeight, gtkLib, "gtk_widget_get_allocated_height")
 		purego.RegisterLibFunc(&gtkWidgetGetScaleFactor, gtkLib, "gtk_widget_get_scale_factor")
+		purego.RegisterLibFunc(&gtkWidgetGetWindow, gtkLib, "gtk_widget_get_window")
+		purego.RegisterLibFunc(&gdkWindowGetState, gtkLib, "gdk_window_get_state")
 
 		linuxGLProcCb = purego.NewCallback(func(_ uintptr, namePtr *byte) uintptr {
 			name := goStringFromPtr(namePtr)
@@ -214,12 +248,14 @@ func initLinuxGTKRuntime() error {
 			if s != nil {
 				s.pendingRender.Store(false)
 				if !s.tornDown.Load() && s.glArea != 0 && !s.isSuspended() {
-					// 若已初始化 renderCtx，先调用 mpv_render_context_update 推进内部状态机，仅当存在新帧时请求重绘
+					// 全屏或窗口状态变化时可使用当前帧重绘，不必等待 libmpv 送出下一帧。
+					redraw := s.forceRender.Swap(false)
 					if s.renderCtx != 0 && s.updateFn != nil {
-						if s.updateFn(s.renderCtx)&linuxMPVRenderUpdateFrameFlag != 0 {
-							gtkGLAreaQueueRender(s.glArea)
-						}
+						redraw = s.updateFn(s.renderCtx)&linuxMPVRenderUpdateFrameFlag != 0 || redraw
 					} else {
+						redraw = true
+					}
+					if redraw {
 						gtkGLAreaQueueRender(s.glArea)
 					}
 				}
@@ -272,6 +308,7 @@ func initLinuxGTKRuntime() error {
 				{Type: linuxMPVParamInvalid},
 			}
 			s.renderFn(s.renderCtx, &params[0])
+			clipLinuxVideoCorners(s.win, area, w, h, scale)
 			if s.reportSwapFn != nil {
 				s.reportSwapFn(s.renderCtx)
 			}
@@ -279,6 +316,54 @@ func initLinuxGTKRuntime() error {
 		})
 	})
 	return linuxInitErr
+}
+
+// clipLinuxVideoCorners 清除底层视频四角的像素，与透明 WebView 的 10px 圆角对齐。
+func clipLinuxVideoCorners(window, area uintptr, width, height, scale int32) {
+	gdkWindow := gtkWidgetGetWindow(window)
+	if gdkWindow == 0 || gdkWindowGetState(gdkWindow)&(linuxGDKMaximized|linuxGDKFullscreen) != 0 {
+		return
+	}
+	radius := min(10*scale, width/2, height/2)
+	if radius == 0 {
+		return
+	}
+
+	// libmpv 绘制后重新绑定 GtkGLArea 的缓冲区。清除操作只写圆弧外侧，结束时还原 GL 状态。
+	gtkGLAreaAttachBuffers(area)
+	var scissor [4]int32
+	var clearColor [4]float32
+	var colorMask [4]uint8
+	linuxGlGetIntegerv(linuxGLScissorBox, &scissor[0])
+	linuxGlGetFloatv(linuxGLClearColor, &clearColor[0])
+	linuxGlGetBooleanv(linuxGLColorWriteMask, &colorMask[0])
+	scissorEnabled := linuxGlIsEnabled(linuxGLScissorTest) != 0
+	linuxGlEnable(linuxGLScissorTest)
+	linuxGlColorMask(1, 1, 1, 1)
+	linuxGlClearColor(0, 0, 0, 0)
+
+	// 按像素中心计算每行的裁切宽度，上下与左右四角对称。
+	r := float64(radius)
+	for y := int32(0); y < radius; y++ {
+		distance := r - float64(y) - 0.5
+		span := int32(math.Ceil(r - math.Sqrt(r*r-distance*distance) - 0.5))
+		if span <= 0 {
+			break
+		}
+		for _, row := range [2]int32{y, height - 1 - y} {
+			linuxGlScissor(0, row, span, 1)
+			linuxGlClear(linuxGLColorBuffer)
+			linuxGlScissor(width-span, row, span, 1)
+			linuxGlClear(linuxGLColorBuffer)
+		}
+	}
+
+	linuxGlClearColor(clearColor[0], clearColor[1], clearColor[2], clearColor[3])
+	linuxGlColorMask(colorMask[0], colorMask[1], colorMask[2], colorMask[3])
+	linuxGlScissor(scissor[0], scissor[1], scissor[2], scissor[3])
+	if !scissorEnabled {
+		linuxGlDisable(linuxGLScissorTest)
+	}
 }
 
 func runOnGTKMainSync(fn func()) {
@@ -370,6 +455,7 @@ func attachEmbeddedSurface(windowHandle uintptr, libmpvPath string, mpvCtx uintp
 
 		overlay := gtkOverlayNew()
 		glArea := gtkGLAreaNew()
+		gtkGLAreaSetHasAlpha(glArea, true)
 		gtkGLAreaSetAutoRender(glArea, false)
 		gtkWidgetSetHexpand(glArea, true)
 		gtkWidgetSetVexpand(glArea, true)
@@ -433,7 +519,7 @@ func (s *embeddedSurface) BeginTransition(maxDur time.Duration) {
 	go func(expected int64) {
 		time.Sleep(maxDur + 30*time.Millisecond)
 		if s.suspendUntilMs.CompareAndSwap(expected, 0) {
-			s.signalRender()
+			s.requestWindowRedraw()
 		}
 	}(until)
 }
@@ -443,6 +529,12 @@ func (s *embeddedSurface) EndTransition() {
 		return
 	}
 	s.suspendUntilMs.Store(0)
+	s.requestWindowRedraw()
+}
+
+// requestWindowRedraw 在切换窗口状态后刷新旧帧上的圆角裁切。
+func (s *embeddedSurface) requestWindowRedraw() {
+	s.forceRender.Store(true)
 	s.signalRender()
 }
 

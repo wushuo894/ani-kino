@@ -130,6 +130,7 @@ type App struct {
 	miniPrevTop   bool
 
 	windowFrameRevision uint64 // 只在 UI 线程读写。
+	linuxWindowMaximized bool // GTK 事件先于 GtkWindow 属性更新，以事件值为准。
 	windowCornerClip    windowCornerClip
 
 	// 退出与关闭状态只在主线程的窗口和应用回调中读写。
@@ -227,6 +228,9 @@ func (a *App) SetMainWindow(w *mygo.Window) {
 	if w == nil {
 		return
 	}
+	if runtime.GOOS == "linux" {
+		mygo.RunOnMain(func() { a.linuxWindowMaximized = w.IsMaximized() })
+	}
 	if usesWindowsWebViewCorners() {
 		syncCorners := func() { a.windowCornerClip.sync(w, false) }
 		w.OnShow(syncCorners)
@@ -238,8 +242,18 @@ func (a *App) SetMainWindow(w *mygo.Window) {
 		mygo.RunOnMain(syncCorners)
 	}
 	emitFrame := func() { _ = windowFrameChangedEvent.Emit(w, a.readWindowFrameState(w)) }
-	w.OnMaximize(emitFrame)
-	w.OnUnmaximize(emitFrame)
+	syncMaximizedFrame := func(maximized bool) {
+		if runtime.GOOS == "linux" {
+			a.linuxWindowMaximized = maximized
+		}
+		emitFrame()
+		// GTK 视频层在暂停时也需要按新的最大化状态重新裁切。
+		if runtime.GOOS == "linux" && a.player != nil {
+			a.player.EndWindowTransition()
+		}
+	}
+	w.OnMaximize(func() { syncMaximizedFrame(true) })
+	w.OnUnmaximize(func() { syncMaximizedFrame(false) })
 	// 从最小化恢复时，系统可能回到普通窗口，也可能回到最大化窗口。
 	w.OnRestore(emitFrame)
 	w.OnEnterFullScreen(func() {
@@ -272,10 +286,15 @@ func (a *App) readWindowFrameState(w *mygo.Window) (state model.WindowFrameState
 		if w == nil || w.IsDestroyed() {
 			return
 		}
+		// GTK 信号回调里查询 IsMaximized 会得到变更前的值。
+		maximized := a.linuxWindowMaximized
+		if runtime.GOOS != "linux" {
+			maximized = w.IsMaximized()
+		}
 		a.windowFrameRevision++
 		state = model.WindowFrameState{
 			Revision:       a.windowFrameRevision,
-			Maximized:      w.IsMaximized(),
+			Maximized:      maximized,
 			Fullscreen:     w.IsFullScreen(),
 			WebViewCorners: runtime.GOOS == "linux" || usesWindowsWebViewCorners(),
 		}
