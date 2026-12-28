@@ -1053,7 +1053,7 @@ async function confirmClearCompleted() {
   box-shadow: 0 24px 64px rgba(15, 23, 42, 0.16);
 }
 
-:global(:root[data-appearance="dark"]) .dl-shell {
+:root[data-appearance="dark"] .dl-shell {
   border-color: rgba(255, 255, 255, 0.08);
   box-shadow: 0 28px 70px rgba(0, 0, 0, 0.45);
 }
@@ -1092,7 +1092,7 @@ async function confirmClearCompleted() {
   background: rgba(16, 185, 129, 0.12);
 }
 
-:global(:root[data-appearance="dark"]) .dl-live-chip {
+:root[data-appearance="dark"] .dl-live-chip {
   color: #34d399;
   background: rgba(16, 185, 129, 0.14);
 }
@@ -1118,7 +1118,7 @@ async function confirmClearCompleted() {
   gap: 2px;
 }
 
-:global(:root[data-appearance="dark"]) .dl-segmented {
+:root[data-appearance="dark"] .dl-segmented {
   background: rgba(148, 163, 184, 0.12);
 }
 
@@ -1173,7 +1173,7 @@ async function confirmClearCompleted() {
   color: var(--ink-primary);
 }
 
-:global(:root[data-appearance="dark"]) .dl-close-btn:hover {
+:root[data-appearance="dark"] .dl-close-btn:hover {
   background: rgba(148, 163, 184, 0.16);
 }
 
@@ -1212,7 +1212,7 @@ async function confirmClearCompleted() {
   color: #10b981;
 }
 
-:global(:root[data-appearance="dark"]) .dl-empty-glow.is-done {
+:root[data-appearance="dark"] .dl-empty-glow.is-done {
   color: #34d399;
 }
 
@@ -1246,7 +1246,7 @@ async function confirmClearCompleted() {
   background: rgba(15, 23, 42, 0.045);
 }
 
-:global(:root[data-appearance="dark"]) .dl-row:hover {
+:root[data-appearance="dark"] .dl-row:hover {
   background: rgba(148, 163, 184, 0.09);
 }
 
@@ -1264,7 +1264,7 @@ async function confirmClearCompleted() {
   box-shadow: 0 4px 12px rgba(15, 23, 42, 0.12);
 }
 
-:global(:root[data-appearance="dark"]) .dl-thumb {
+:root[data-appearance="dark"] .dl-thumb {
   background: rgba(148, 163, 184, 0.12);
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.24);
 }
@@ -1533,7 +1533,7 @@ async function confirmClearCompleted() {
   background: rgba(15, 23, 42, 0.025);
 }
 
-:global(:root[data-appearance="dark"]) .dl-footer {
+:root[data-appearance="dark"] .dl-footer {
   background: rgba(148, 163, 184, 0.04);
 }
 
@@ -1570,7 +1570,7 @@ async function confirmClearCompleted() {
   color: var(--ink-primary);
 }
 
-:global(:root[data-appearance="dark"]) .dl-text-btn:hover {
+:root[data-appearance="dark"] .dl-text-btn:hover {
   background: rgba(148, 163, 184, 0.14);
 }
 
@@ -1594,7 +1594,7 @@ async function confirmClearCompleted() {
   border-color: var(--border-subtle, rgba(15, 23, 42, 0.08));
 }
 
-:global(:root[data-appearance="dark"]) .dl-group.is-expanded {
+:root[data-appearance="dark"] .dl-group.is-expanded {
   background: rgba(255, 255, 255, 0.025);
   border-color: rgba(255, 255, 255, 0.07);
 }
@@ -1642,7 +1642,7 @@ async function confirmClearCompleted() {
   transition: all 0.15s ease;
 }
 
-:global(:root[data-appearance="dark"]) .dl-season-pill {
+:root[data-appearance="dark"] .dl-season-pill {
   background: rgba(148, 163, 184, 0.09);
   border-color: rgba(148, 163, 184, 0.12);
 }
@@ -1652,7 +1652,7 @@ async function confirmClearCompleted() {
   background: rgba(15, 23, 42, 0.08);
 }
 
-:global(:root[data-appearance="dark"]) .dl-season-pill:hover:not(.active) {
+:root[data-appearance="dark"] .dl-season-pill:hover:not(.active) {
   background: rgba(148, 163, 184, 0.16);
 }
 
@@ -1814,7 +1814,7 @@ async function confirmClearCompleted() {
   border: 1px solid var(--border-subtle, rgba(15, 23, 42, 0.08));
 }
 
-:global(:root[data-appearance="dark"]) .dl-search-bar {
+:root[data-appearance="dark"] .dl-search-bar {
   background: rgba(148, 163, 184, 0.09);
   border-color: rgba(148, 163, 184, 0.12);
 }

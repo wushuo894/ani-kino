@@ -243,7 +243,8 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
   -webkit-backdrop-filter: blur(12px);
 }
 
-:global(:root[data-appearance="dark"]) .privacy-mask {
+/* 保留弹窗目标的 scoped 限定，避免深色样式被编译到页面根元素。 */
+:root[data-appearance="dark"] .privacy-mask {
   background: rgba(5, 8, 16, 0.62);
 }
 
@@ -265,7 +266,7 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
     0 4px 16px rgba(15, 23, 42, 0.06);
 }
 
-:global(:root[data-appearance="dark"]) .privacy-card {
+:root[data-appearance="dark"] .privacy-card {
   border-color: rgba(255, 255, 255, 0.08);
   box-shadow:
     0 32px 80px rgba(0, 0, 0, 0.52),
@@ -299,11 +300,11 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
   color: var(--ink-primary);
 }
 
-:global(:root[data-appearance="dark"]) .privacy-close {
+:root[data-appearance="dark"] .privacy-close {
   background: rgba(148, 163, 184, 0.08);
 }
 
-:global(:root[data-appearance="dark"]) .privacy-close:hover {
+:root[data-appearance="dark"] .privacy-close:hover {
   background: rgba(148, 163, 184, 0.18);
 }
 
@@ -352,7 +353,7 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
     0 8px 20px rgba(79, 70, 229, 0.14);
 }
 
-:global(:root[data-appearance="dark"]) .privacy-emblem-core {
+:root[data-appearance="dark"] .privacy-emblem-core {
   color: var(--accent, #a5b4fc);
   background: linear-gradient(
     145deg,
@@ -389,7 +390,7 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
   border: 1px solid var(--border-subtle);
 }
 
-:global(:root[data-appearance="dark"]) .privacy-meta-pill {
+:root[data-appearance="dark"] .privacy-meta-pill {
   background: rgba(148, 163, 184, 0.1);
   border-color: rgba(148, 163, 184, 0.12);
 }
@@ -436,7 +437,7 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
   font-weight: 500;
 }
 
-:global(:root[data-appearance="dark"]) .privacy-err {
+:root[data-appearance="dark"] .privacy-err {
   color: #f87171;
 }
 
@@ -515,12 +516,12 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
   color: var(--ink-primary);
 }
 
-:global(:root[data-appearance="dark"]) .privacy-btn.ghost {
+:root[data-appearance="dark"] .privacy-btn.ghost {
   background: rgba(148, 163, 184, 0.12);
   border-color: rgba(148, 163, 184, 0.1);
 }
 
-:global(:root[data-appearance="dark"]) .privacy-btn.ghost:hover {
+:root[data-appearance="dark"] .privacy-btn.ghost:hover {
   background: rgba(148, 163, 184, 0.2);
 }
 

@@ -149,7 +149,7 @@ defineExpose({ focus })
   transition: border-color 0.16s ease, background-color 0.16s ease, box-shadow 0.16s ease, transform 0.14s ease;
 }
 
-:global(:root[data-appearance="dark"]) .pin-slot {
+:root[data-appearance="dark"] .pin-slot {
   background: rgba(148, 163, 184, 0.1);
   border-color: rgba(148, 163, 184, 0.16);
 }
@@ -176,7 +176,7 @@ defineExpose({ focus })
   animation: pin-pop 0.14s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-:global(:root[data-appearance="dark"]) .pin-dot {
+:root[data-appearance="dark"] .pin-dot {
   box-shadow: 0 0 10px rgba(129, 140, 248, 0.55);
 }
 

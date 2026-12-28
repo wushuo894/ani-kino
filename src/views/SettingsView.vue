@@ -1104,7 +1104,7 @@ onMounted(() => {
   -webkit-backdrop-filter: blur(12px);
 }
 
-:global(:root[data-appearance="dark"]) .pin-modal-mask {
+:root[data-appearance="dark"] .pin-modal-mask {
   background: rgba(5, 8, 16, 0.62);
 }
 
@@ -1125,7 +1125,7 @@ onMounted(() => {
     0 4px 16px rgba(15, 23, 42, 0.06);
 }
 
-:global(:root[data-appearance="dark"]) .pin-modal-card {
+:root[data-appearance="dark"] .pin-modal-card {
   border-color: rgba(255, 255, 255, 0.08);
   box-shadow:
     0 32px 80px rgba(0, 0, 0, 0.52),
@@ -1154,11 +1154,11 @@ onMounted(() => {
   color: var(--ink-primary);
 }
 
-:global(:root[data-appearance="dark"]) .pin-modal-close {
+:root[data-appearance="dark"] .pin-modal-close {
   background: rgba(148, 163, 184, 0.08);
 }
 
-:global(:root[data-appearance="dark"]) .pin-modal-close:hover {
+:root[data-appearance="dark"] .pin-modal-close:hover {
   background: rgba(148, 163, 184, 0.18);
 }
 
@@ -1197,7 +1197,7 @@ onMounted(() => {
   box-shadow: 0 6px 16px rgba(79, 70, 229, 0.14);
 }
 
-:global(:root[data-appearance="dark"]) .pin-modal-emblem-core {
+:root[data-appearance="dark"] .pin-modal-emblem-core {
   color: var(--accent, #a5b4fc);
   background: linear-gradient(145deg, var(--accent-soft, rgba(129, 140, 248, 0.28)), rgba(99, 102, 241, 0.08));
 }
@@ -1254,7 +1254,7 @@ onMounted(() => {
   color: #ef4444;
 }
 
-:global(:root[data-appearance="dark"]) .pin-modal-err {
+:root[data-appearance="dark"] .pin-modal-err {
   color: #f87171;
 }
 
@@ -1296,12 +1296,12 @@ onMounted(() => {
   color: var(--ink-primary);
 }
 
-:global(:root[data-appearance="dark"]) .pin-modal-btn.ghost {
+:root[data-appearance="dark"] .pin-modal-btn.ghost {
   background: rgba(148, 163, 184, 0.12);
   border-color: rgba(148, 163, 184, 0.1);
 }
 
-:global(:root[data-appearance="dark"]) .pin-modal-btn.ghost:hover {
+:root[data-appearance="dark"] .pin-modal-btn.ghost:hover {
   background: rgba(148, 163, 184, 0.2);
 }
 

@@ -98,7 +98,7 @@ function handleLater() {
   -webkit-backdrop-filter: blur(8px);
 }
 
-:global(:root[data-appearance='dark']) .donate-backdrop {
+:root[data-appearance='dark'] .donate-backdrop {
   background: rgba(6, 8, 16, 0.56);
 }
 
@@ -120,7 +120,7 @@ function handleLater() {
   gap: 20px;
 }
 
-:global(:root[data-appearance='dark']) .donate-modal {
+:root[data-appearance='dark'] .donate-modal {
   box-shadow: 0 24px 64px rgba(0, 0, 0, 0.48);
 }
 

@@ -882,7 +882,7 @@ onMounted(() => {
   flex-shrink: 0;
 }
 
-:global(:root[data-appearance="dark"]) .update-ver-pill {
+:root[data-appearance="dark"] .update-ver-pill {
   color: #fbbf24;
   background: rgba(245, 158, 11, 0.16);
   border-color: rgba(251, 191, 36, 0.32);
@@ -1019,7 +1019,7 @@ onMounted(() => {
   color: #16a34a;
 }
 
-:global(:root[data-appearance="dark"]) .status-pill.ok {
+:root[data-appearance="dark"] .status-pill.ok {
   color: #4ade80;
 }
 

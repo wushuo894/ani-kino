@@ -138,7 +138,7 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
   -webkit-backdrop-filter: blur(8px);
 }
 
-:global(:root[data-appearance="dark"]) .ak-confirm-mask {
+:root[data-appearance="dark"] .ak-confirm-mask {
   background: rgba(6, 10, 18, 0.56);
 }
 
@@ -155,7 +155,7 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
   box-shadow: 0 24px 60px rgba(15, 23, 42, 0.16);
 }
 
-:global(:root[data-appearance="dark"]) .ak-confirm-card {
+:root[data-appearance="dark"] .ak-confirm-card {
   border-color: rgba(255, 255, 255, 0.08);
   box-shadow: 0 24px 64px rgba(0, 0, 0, 0.48);
 }
@@ -246,7 +246,7 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
   transition: background-color 0.15s ease, border-color 0.15s ease;
 }
 
-:global(:root[data-appearance="dark"]) .ak-confirm-check-box {
+:root[data-appearance="dark"] .ak-confirm-check-box {
   border-color: rgba(148, 163, 184, 0.35);
   background: rgba(148, 163, 184, 0.08);
 }
@@ -300,11 +300,11 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
   color: var(--ink-primary);
 }
 
-:global(:root[data-appearance="dark"]) .ak-cbtn.ghost {
+:root[data-appearance="dark"] .ak-cbtn.ghost {
   background: rgba(148, 163, 184, 0.12);
 }
 
-:global(:root[data-appearance="dark"]) .ak-cbtn.ghost:hover {
+:root[data-appearance="dark"] .ak-cbtn.ghost:hover {
   background: rgba(148, 163, 184, 0.2);
 }
 
@@ -327,12 +327,12 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
   color: #b91c1c;
 }
 
-:global(:root[data-appearance="dark"]) .ak-cbtn.danger-soft {
+:root[data-appearance="dark"] .ak-cbtn.danger-soft {
   background: rgba(248, 113, 113, 0.15);
   color: #fca5a5;
 }
 
-:global(:root[data-appearance="dark"]) .ak-cbtn.danger-soft:hover {
+:root[data-appearance="dark"] .ak-cbtn.danger-soft:hover {
   background: rgba(248, 113, 113, 0.25);
   color: #fecaca;
 }
