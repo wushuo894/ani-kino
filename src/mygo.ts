@@ -1263,6 +1263,18 @@ export interface PluginManifest {
   params?: PluginParams;
 }
 
+/** PluginPackagePreview 描述本地 .akpkg 插件包安装前的只读预检信息（用于二次确认弹窗展示）。 */
+export interface PluginPackagePreview {
+  manifest: PluginManifest;
+  iconDataUrl?: string;
+  fileName: string;
+  fileSize: number;
+  installed: boolean;
+  installedVersion?: string;
+  compatible: boolean;
+  incompatibleReason?: string;
+}
+
 /** PluginParamField 描述插件在前端动态表单中声明的单个配置字段（对齐 ani-rss params.fields 规范）。 */
 export interface PluginParamField {
   key: string;
@@ -1838,6 +1850,8 @@ export const App = {
   importPlayerLibmpv: bind<[], string>("App.ImportPlayerLibmpv", () => []),
   /** ImportPlayerShaders 弹出文件选择器，将用户手动下载的 Anime4K 压缩包或 GLSL 着色器导入到内置目录。 */
   importPlayerShaders: bind<[], number>("App.ImportPlayerShaders", () => []),
+  /** InspectLocalPluginPackage 只读解析经系统文件关联或拖入的本地 .akpkg 插件包元信息（用于安装确认弹窗展示）。 */
+  inspectLocalPluginPackage: bind<[string], PluginPackagePreview>("App.InspectLocalPluginPackage", (filePath: string) => [filePath]),
   /** InstallAppUpdate 异步下载并安装 mygo.Updater 发现的新版本，实时更新下载进度。 */
   installAppUpdate: bind<[], void>("App.InstallAppUpdate", () => []),
   /** InstallLocalPluginPackage 安装经系统文件关联或拖入的本地 .akpkg 插件包（由前端二次确认后调用）。 */

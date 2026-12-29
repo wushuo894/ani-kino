@@ -107,6 +107,18 @@ func (a *App) InstallPluginPackage() (model.InstalledPlugin, error) {
 	return info, err
 }
 
+// InspectLocalPluginPackage 只读解析经系统文件关联或拖入的本地 .akpkg 插件包元信息（用于安装确认弹窗展示）。
+func (a *App) InspectLocalPluginPackage(filePath string) (model.PluginPackagePreview, error) {
+	if a.plugins == nil {
+		return model.PluginPackagePreview{}, errors.New("插件管理器未初始化")
+	}
+	clean := strings.TrimSpace(filePath)
+	if clean == "" || !filepath.IsAbs(clean) || !strings.EqualFold(filepath.Ext(clean), ".akpkg") {
+		return model.PluginPackagePreview{}, errors.New("无效的本地 .akpkg 插件包路径")
+	}
+	return a.plugins.InspectPackageFile(clean)
+}
+
 // InstallLocalPluginPackage 安装经系统文件关联或拖入的本地 .akpkg 插件包（由前端二次确认后调用）。
 func (a *App) InstallLocalPluginPackage(filePath string) (model.InstalledPlugin, error) {
 	if a.plugins == nil {

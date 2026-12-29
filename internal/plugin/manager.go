@@ -587,6 +587,68 @@ func (m *Manager) Uninstall(pluginID string) error {
 	return os.RemoveAll(dir)
 }
 
+// InspectPackageFile 只读解析本地 .akpkg（或 .zip）中的 plugin.json 清单，返回插件信息、已安装状态与版本兼容性，不解压落盘。
+func (m *Manager) InspectPackageFile(pkgPath string) (model.PluginPackagePreview, error) {
+	info, err := os.Stat(pkgPath)
+	if err != nil {
+		return model.PluginPackagePreview{}, fmt.Errorf("无法读取插件包：%w", err)
+	}
+	if info.IsDir() {
+		return model.PluginPackagePreview{}, errors.New("插件包路径不能是目录")
+	}
+
+	zr, err := zip.OpenReader(pkgPath)
+	if err != nil {
+		return model.PluginPackagePreview{}, fmt.Errorf("无法打开插件包：%w", err)
+	}
+	defer zr.Close()
+
+	var manifestBytes []byte
+	for _, f := range zr.File {
+		name := filepath.ToSlash(strings.TrimPrefix(filepath.Clean(f.Name), "./"))
+		if name == "plugin.json" {
+			rc, oErr := f.Open()
+			if oErr != nil {
+				return model.PluginPackagePreview{}, oErr
+			}
+			manifestBytes, err = io.ReadAll(io.LimitReader(rc, 1<<20))
+			_ = rc.Close()
+			if err != nil {
+				return model.PluginPackagePreview{}, err
+			}
+			break
+		}
+	}
+	if len(manifestBytes) == 0 {
+		return model.PluginPackagePreview{}, errors.New("插件包根目录缺少 plugin.json")
+	}
+
+	manifest, err := parseManifestBytes(manifestBytes)
+	if err != nil {
+		return model.PluginPackagePreview{}, err
+	}
+
+	preview := model.PluginPackagePreview{
+		Manifest:    manifest,
+		IconDataURL: readZipIconDataURL(zr.File, manifest.Icon),
+		FileName:    filepath.Base(pkgPath),
+		FileSize:    info.Size(),
+		Compatible:  IsCompatible(m.appVersion, manifest.MinVersion),
+	}
+	if !preview.Compatible {
+		preview.IncompatibleReason = fmt.Sprintf("插件「%s」需要 AniKino %s 或更高版本（当前 %s）", manifest.Name, manifest.MinVersion, m.appVersion)
+	}
+
+	m.mu.RLock()
+	if existing, ok := m.plugins[manifest.ID]; ok && existing != nil {
+		preview.Installed = true
+		preview.InstalledVersion = existing.info.Manifest.Version
+	}
+	m.mu.RUnlock()
+
+	return preview, nil
+}
+
 // InstallPackageFile 从本地 .akpkg（或 .zip）文件安全解压并安装/更新插件。
 func (m *Manager) InstallPackageFile(pkgPath, sourceRepo string) (model.InstalledPlugin, error) {
 	zr, err := zip.OpenReader(pkgPath)
@@ -974,6 +1036,46 @@ func parseManifestBytes(raw []byte) (model.PluginManifest, error) {
 		return model.PluginManifest{}, errors.New("plugin.json 缺少 type 字段")
 	}
 	return mf, nil
+}
+
+// readZipIconDataURL 从 .akpkg 压缩包内读取插件图标并编码为 data URL（上限 256 KB）。
+func readZipIconDataURL(files []*zip.File, iconRel string) string {
+	candidates := make([]string, 0, 3)
+	if cleaned := filepath.ToSlash(strings.TrimPrefix(filepath.Clean(strings.TrimSpace(iconRel)), "./")); cleaned != "" && cleaned != "." && !strings.HasPrefix(cleaned, "..") {
+		candidates = append(candidates, cleaned)
+	}
+	candidates = append(candidates, "icon.svg", "icon.png")
+
+	for _, want := range candidates {
+		for _, f := range files {
+			if f.FileInfo().IsDir() {
+				continue
+			}
+			name := filepath.ToSlash(strings.TrimPrefix(filepath.Clean(f.Name), "./"))
+			if !strings.EqualFold(name, want) {
+				continue
+			}
+			rc, err := f.Open()
+			if err != nil {
+				continue
+			}
+			raw, readErr := io.ReadAll(io.LimitReader(rc, (256<<10)+1))
+			_ = rc.Close()
+			if readErr != nil || len(raw) == 0 || len(raw) > 256<<10 {
+				continue
+			}
+			mt := mime.TypeByExtension(strings.ToLower(filepath.Ext(name)))
+			if mt == "" {
+				if strings.HasSuffix(strings.ToLower(name), ".svg") {
+					mt = "image/svg+xml"
+				} else {
+					mt = "image/png"
+				}
+			}
+			return "data:" + mt + ";base64," + base64.StdEncoding.EncodeToString(raw)
+		}
+	}
+	return ""
 }
 
 func readIconDataURL(pluginDir, iconRel string) string {

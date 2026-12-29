@@ -6,8 +6,10 @@ import {
   type EpisodeItem,
   type MediaItem,
   type MediaSource,
+  type PluginPackagePreview,
 } from '../mygo'
 import { confirmAction } from './useConfirmDialog'
+import { confirmLocalPluginInstall } from './usePluginInstallDialog'
 import type { SourcePrefill } from '../components/sources/SourceEditorModal.vue'
 
 interface ActiveDetailState {
@@ -120,22 +122,41 @@ export function useDeepLinkHandler(ctx: DeepLinkContext) {
       const isStore = Boolean(act.pluginId)
       const isLocal = Boolean(act.pluginPath)
       const localName = isLocal ? act.pluginPath!.split(/[/\\]/).pop() || act.pluginPath! : ''
-      const targetLabel = isStore
-        ? `官方插件商店：${act.pluginId}`
-        : isLocal
-          ? `本地插件包：${localName}`
+
+      let localPreview: PluginPackagePreview | null = null
+      if (isLocal) {
+        try {
+          localPreview = await Backend.inspectLocalPluginPackage(act.pluginPath!)
+        } catch (err: any) {
+          ctx.notifyError(err?.message || `无法读取插件包「${localName}」`)
+          return
+        }
+        if (!localPreview.compatible) {
+          ctx.notifyError(
+            localPreview.incompatibleReason ||
+              `插件「${localPreview.manifest?.name || localName}」不兼容当前 AniKino 版本`,
+          )
+          return
+        }
+      }
+
+      let ok = false
+      if (isLocal && localPreview) {
+        ok = await confirmLocalPluginInstall(localPreview)
+      } else {
+        const targetLabel = isStore
+          ? `官方插件商店：${act.pluginId}`
           : `外部链接：${act.pluginUrl}`
-      const ok = await confirmAction({
-        title: isStore ? '确认安装插件' : isLocal ? '确认安装本地插件包' : '确认从外部链接安装插件',
-        content: isStore
-          ? `外部链接请求安装以下插件，确认后将从官方插件商店下载并安装：\n${targetLabel}`
-          : isLocal
-            ? `确认安装以下本地插件包？请仅安装来源可信的插件：\n${targetLabel}`
+        ok = await confirmAction({
+          title: isStore ? '确认安装插件' : '确认从外部链接安装插件',
+          content: isStore
+            ? `外部链接请求安装以下插件，确认后将从官方插件商店下载并安装：\n${targetLabel}`
             : `外部链接请求从第三方地址下载并安装插件包，请仅安装来源可信的插件：\n${targetLabel}`,
-        tone: isStore ? 'info' : 'warning',
-        confirmText: '确认安装',
-        cancelText: '取消',
-      })
+          tone: isStore ? 'info' : 'warning',
+          confirmText: '确认安装',
+          cancelText: '取消',
+        })
+      }
       if (!ok) return
       try {
         ctx.notifyInfo(isLocal ? '正在安装本地插件包...' : '正在下载并安装插件...')

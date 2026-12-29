@@ -12,6 +12,7 @@ import { isMyGo, runtime } from 'mygo-runtime'
 import { version as bundledAppVersion } from '../mygo.json'
 import TopNavBar, { type NavTab, type ShelfSubTab } from './components/layout/TopNavBar.vue'
 import AppConfirmModal from './components/common/AppConfirmModal.vue'
+import PluginInstallModal from './components/common/PluginInstallModal.vue'
 import AppToastDetails from './components/common/AppToastDetails.vue'
 import { useDeepLinkHandler } from './composables/useDeepLink'
 import type { SourcePrefill } from './components/sources/SourceEditorModal.vue'
@@ -2935,6 +2936,7 @@ onBeforeUnmount(() => {
           @ready="handlePlayerAssetsReady"
         />
         <AppConfirmModal />
+        <PluginInstallModal />
 
         <!-- 离开设置页未保存确认弹窗（无动画居中毛玻璃风格） -->
         <div

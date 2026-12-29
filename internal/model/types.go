@@ -1596,6 +1596,18 @@ type PluginStoreCatalog struct {
 	Plugins    []PluginStoreEntry `json:"plugins"`
 }
 
+// PluginPackagePreview 描述本地 .akpkg 插件包安装前的只读预检信息（用于二次确认弹窗展示）。
+type PluginPackagePreview struct {
+	Manifest           PluginManifest `json:"manifest"`
+	IconDataURL        string         `json:"iconDataUrl,omitempty"`
+	FileName           string         `json:"fileName"`
+	FileSize           int64          `json:"fileSize"`
+	Installed          bool           `json:"installed"`
+	InstalledVersion   string         `json:"installedVersion,omitempty"`
+	Compatible         bool           `json:"compatible"`
+	IncompatibleReason string         `json:"incompatibleReason,omitempty"`
+}
+
 // PluginSourceMeta 描述已启用且可被添加的插件媒体源元信息，供前端动态渲染添加源表单。
 type PluginSourceMeta struct {
 	PluginID     string             `json:"pluginId"`
