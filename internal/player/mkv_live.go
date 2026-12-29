@@ -143,6 +143,9 @@ func startMKVLive(ctx context.Context, ffmpeg, ffprobe string, input []string, t
 	}
 	worker, cancel := context.WithCancel(context.Background())
 	cmd := exec.CommandContext(worker, ffmpeg, args...)
+	var stderrBuf limitedBytesBuffer
+	stderrBuf.limit = 4096
+	cmd.Stderr = &stderrBuf
 	if err := cmd.Start(); err != nil {
 		cancel()
 		return mkvPlaybackFiles{}, errors.New("无法启动视频分片转封装")
@@ -172,6 +175,13 @@ func startMKVLive(ctx context.Context, ffmpeg, ffprobe string, input []string, t
 	files.live = live
 	go func() {
 		live.err = cmd.Wait()
+		if live.err != nil && worker.Err() == nil {
+			if msg := strings.TrimSpace(stderrBuf.String()); msg != "" {
+				log.Printf("[AniKino][Player] FFmpeg 分片转封装异常退出：%v | %s", live.err, strings.ReplaceAll(msg, "\n", " ; "))
+			} else {
+				log.Printf("[AniKino][Player] FFmpeg 分片转封装异常退出：%v", live.err)
+			}
+		}
 		close(live.done)
 	}()
 	if remote {
@@ -260,6 +270,8 @@ func mkvLiveArgs(files *mkvPlaybackFiles, input []string, tracks []mkvTrack, sha
 	if len(remuxOpts) > 0 {
 		opts = remuxOpts[0]
 	}
+	isBlurayInput := isBlurayStreamInput(input)
+	opts.mpegTSInput = opts.mpegTSInput || isBlurayInput
 	audiovisual := make([]mkvTrack, 0, len(tracks))
 	var audioTracks []mkvTrack
 	hasStreamSubs := false
@@ -288,8 +300,12 @@ func mkvLiveArgs(files *mkvPlaybackFiles, input []string, tracks []mkvTrack, sha
 	if err != nil {
 		return nil, false, err
 	}
-	// 轨道信息已在前置探测阶段确认，收紧 probesize / analyzeduration 避免 FFmpeg 默认缓冲 5MB/5s 才吐首帧。
-	args := []string{"-nostdin", "-v", "error", "-y", "-copyts", "-probesize", "262144", "-analyzeduration", "200000"}
+	// MKV 轨道信息集中在文件头且已在前置探测确认，收紧 probesize / analyzeduration 避免默认缓冲 5MB/5s 才吐首帧；
+	// 蓝光 MPEG-TS / concat 流无集中轨头，256KB 常不足以读出高码率音视频参数，保留 FFmpeg 默认探测窗口。
+	args := []string{"-nostdin", "-v", "error", "-y", "-copyts"}
+	if !isBlurayInput {
+		args = append(args, "-probesize", "262144", "-analyzeduration", "200000")
+	}
 	if remote {
 		// 远端拉流允许前 8 秒全速突发以秒出首片，随后按 8 倍速拉取以覆盖最高 8.0x 倍速播放。
 		args = append(args, "-readrate", "8")
@@ -534,4 +550,39 @@ func (s *mkvLivePlayback) seekable(position float64) bool {
 	duration, _, _ := s.available()
 	minPos := max(s.origin, s.evictedUntil())
 	return position >= minPos && position <= s.origin+duration
+}
+
+// isBlurayStreamInput 判断输入参数是否来自蓝光 MPEG-TS 或 concat 播放列表。
+func isBlurayStreamInput(input []string) bool {
+	for i := 0; i+1 < len(input); i++ {
+		if input[i] == "-f" && (input[i+1] == "mpegts" || input[i+1] == "concat") {
+			return true
+		}
+	}
+	return false
+}
+
+// limitedBytesBuffer 限制 FFmpeg stderr 缓冲上限，避免异常刷屏占满内存。
+type limitedBytesBuffer struct {
+	buf   []byte
+	limit int
+}
+
+func (b *limitedBytesBuffer) Write(p []byte) (int, error) {
+	if b.limit <= 0 {
+		return len(p), nil
+	}
+	if len(b.buf) < b.limit {
+		remain := b.limit - len(b.buf)
+		if len(p) > remain {
+			b.buf = append(b.buf, p[:remain]...)
+		} else {
+			b.buf = append(b.buf, p...)
+		}
+	}
+	return len(p), nil
+}
+
+func (b *limitedBytesBuffer) String() string {
+	return string(b.buf)
 }

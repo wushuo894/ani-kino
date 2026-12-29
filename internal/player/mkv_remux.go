@@ -73,14 +73,18 @@ func putCachedMKVManifest(key string, manifest mkvManifest) {
 }
 
 type mkvTrack struct {
-	Index       int    `json:"index"`
-	Type        string `json:"codec_type"`
-	Codec       string `json:"codec_name"`
-	PixelFormat string `json:"pix_fmt"`
-	Channels    int    `json:"channels"`
-	DVProfile   int    `json:"-"` // 杜比视界 Profile（如 5 / 7 / 8 / 10；0 表示非杜比视界）
-	DVCompatID  int    `json:"-"` // 杜比视界基础层兼容信号 ID（如 8.1 -> 1，8.4 -> 4）
-	SideData    []struct {
+	Index          int    `json:"index"`
+	Type           string `json:"codec_type"`
+	Codec          string `json:"codec_name"`
+	CodecTag       string `json:"codec_tag_string"`
+	PixelFormat    string `json:"pix_fmt"`
+	ColorTransfer  string `json:"color_transfer"`
+	ColorPrimaries string `json:"color_primaries"`
+	ColorSpace     string `json:"color_space"`
+	Channels       int    `json:"channels"`
+	DVProfile      int    `json:"-"` // 杜比视界 Profile（如 5 / 7 / 8 / 10；0 表示非杜比视界）
+	DVCompatID     int    `json:"-"` // 杜比视界基础层兼容信号 ID（如 8.1 -> 1，8.4 -> 4）
+	SideData       []struct {
 		Type       string `json:"side_data_type"`
 		DVProfile  int    `json:"dv_profile"`
 		DVCompatID int    `json:"dv_bl_signal_compatibility_id"`
@@ -105,13 +109,15 @@ type mkvPlaybackFiles struct {
 }
 
 type mkvRemuxOptions struct {
-	dolbyVisionMode   string // auto | hdr10
-	multiAudioMode    string // auto | single
-	surroundMode      string // spatial | stereo
-	flacMode          string // alac | aac
-	liveCacheMaxBytes int64
-	bluraySelect      string // 按 MPLS 区间排除解码预卷。
-	blurayPTS         string // 把裁剪后的帧映射回正片时间轴。
+	dolbyMP4Compatibility bool   // 用源 MP4 的 HDR10 或 HLG 基础层输出兼容分片。
+	mpegTSInput           bool   // MPEG-TS 的 AAC 直拷贝需要转换 ADTS 封装。
+	dolbyVisionMode       string // auto | hdr10
+	multiAudioMode        string // auto | single
+	surroundMode          string // spatial | stereo
+	flacMode              string // alac | aac
+	liveCacheMaxBytes     int64
+	bluraySelect          string // 按 MPLS 区间排除解码预卷。
+	blurayPTS             string // 把裁剪后的帧映射回正片时间轴。
 }
 
 func mkvRemuxOptionsFromSettings(cfg model.AppSettings) mkvRemuxOptions {
@@ -287,8 +293,8 @@ func (m *Manager) WarmupMediaProbe(ctx context.Context, target, formatHint strin
 	}
 }
 
-// remuxMKV 按片源能力选择分片式起播或可任意拖动的临时 MP4。
-func remuxMKV(ctx context.Context, target, cacheDir, assPath string, startSec float64,
+// remuxMKV 按片源能力选择分片式起播或可任意拖动的临时 MP4，兼容 MKV 与 MPEG-TS（.m2ts / .ts）。
+func remuxMKV(ctx context.Context, target string, format AVPlayerFormat, cacheDir, assPath string, startSec float64,
 	preferAudioLang string, selection *model.PlaybackTrackSelection, opts mkvRemuxOptions,
 	mount func(string) (string, func()), onSpeedReady func(func() int64),
 	onProgress func(stage string, pct int), onPlaylistReady func(string, *mkvLivePlayback) error,
@@ -297,9 +303,11 @@ func remuxMKV(ctx context.Context, target, cacheDir, assPath string, startSec fl
 	if err != nil {
 		return mkvPlaybackFiles{}, err
 	}
+	isMPEGTS := format == AVPlayerMPEGTS
+	opts.mpegTSInput = isMPEGTS
 	ffmpeg, ffprobe := findMKVTool("ffmpeg"), findMKVTool("ffprobe")
 	if ffmpeg == "" || ffprobe == "" {
-		return mkvPlaybackFiles{}, fmt.Errorf("%w：MKV 转封装需要安装 FFmpeg（含 ffprobe）", errAVPlayerUnsupported)
+		return mkvPlaybackFiles{}, fmt.Errorf("%w：视频流转封装需要安装 FFmpeg（含 ffprobe）", errAVPlayerUnsupported)
 	}
 
 	// 临时 MP4 完成后才向 AVPlayer 发布，以便从任意位置续播。准备时间过长时交给 libmpv。
@@ -311,14 +319,27 @@ func remuxMKV(ctx context.Context, target, cacheDir, assPath string, startSec fl
 	}
 	prepare, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
-	inputArgs = append(inputArgs, "-f", "matroska", "-i", input)
+	demuxer := "matroska"
+	if isMPEGTS {
+		demuxer = "mpegts"
+	}
+	inputArgs = append(inputArgs, "-f", demuxer, "-i", input)
 
 	sharedFonts := mkvSharedFontDir(cacheDir, target)
 	if onProgress != nil {
 		onProgress("正在解析视频轨道", 20)
 	}
 	probeStarted := time.Now()
-	manifest, probeSrc, err := probeMKVManifest(ctx, prepare, ffprobe, input, inputArgs, remote, sharedFonts)
+	var (
+		manifest mkvManifest
+		probeSrc string
+	)
+	if isMPEGTS {
+		manifest, err = probeRemuxManifest(ctx, prepare, ffprobe, inputArgs, false)
+		probeSrc = "ffprobe"
+	} else {
+		manifest, probeSrc, err = probeMKVManifest(ctx, prepare, ffprobe, input, inputArgs, remote, sharedFonts)
+	}
 	if err != nil {
 		return mkvPlaybackFiles{}, err
 	}
@@ -458,7 +479,7 @@ func probeRemuxManifest(ctx, prepare context.Context, ffprobe string, inputArgs 
 			probeArgs = append(probeArgs, "-rw_timeout", "12000000")
 		}
 		probeArgs = append(probeArgs, "-show_chapters", "-show_entries",
-			"format=start_time,duration:stream=index,codec_type,codec_name,pix_fmt,channels:stream_disposition=attached_pic:stream_tags=title,language,filename:stream_side_data=side_data_type,dv_profile,dv_bl_signal_compatibility_id:chapter=start_time:chapter_tags=title",
+			"format=start_time,duration:stream=index,codec_type,codec_name,codec_tag_string,pix_fmt,color_transfer,color_primaries,color_space,channels:stream_disposition=attached_pic:stream_tags=title,language,filename:stream_side_data=side_data_type,dv_profile,dv_bl_signal_compatibility_id:chapter=start_time:chapter_tags=title",
 			"-of", "json")
 		probeArgs = append(probeArgs, inputArgs...)
 		info, err := exec.CommandContext(prepare, ffprobe, probeArgs...).Output()
@@ -585,6 +606,10 @@ func mkvEffectArgs(files *mkvPlaybackFiles, tracks []mkvTrack, sharedFontDir str
 
 // mkvAudioCodecArgs 按音轨原编码、声道数及用户 AVPlayer 音频偏好选择最优封装/转码参数。
 func mkvAudioCodecArgs(specifier string, track mkvTrack, opts mkvRemuxOptions) []string {
+	if opts.mpegTSInput && track.Codec == "aac" {
+		// 从 TS 复制 AAC 到 fMP4 时显式去除 ADTS 帧头，保留原始音频编码。
+		return []string{"-bsf" + specifier, "aac_adtstoasc"}
+	}
 	switch track.Codec {
 	case "aac", "alac", "ac3", "eac3":
 		// 系统原生支持硬解/多声道空间音频的格式直接零拷贝封装。
@@ -640,37 +665,9 @@ func mkvOutputArgs(tracks []mkvTrack, extractASS bool, selectedAudioIdx int, all
 			}
 			hasVideo = true
 			args = append(args, "-map", index)
-			switch track.Codec {
-			case "hevc":
-				switch track.DVProfile {
-				case 5:
-					// Profile 5 无 HDR10 基础层，必须保持 dvh1 防止偏紫/偏绿。
-					args = append(args, "-tag:v:0", "dvh1")
-					hasDolbyVision = true
-				case 8:
-					if opts.dolbyVisionMode == "hdr10" {
-						// 用户主动要求降级为 HDR10 输出时，使用 hvc1 走标准 HDR10 EDR。
-						args = append(args, "-tag:v:0", "hvc1")
-					} else {
-						// Profile 8.1 / 8.4 使用 dvh1 + -strict unofficial 保留 dvcC/dvvC 盒与逐帧 RPU，点亮真杜比视界。
-						args = append(args, "-tag:v:0", "dvh1")
-						hasDolbyVision = true
-					}
-				case 7:
-					// macOS AVPlayer 原生不支持 Profile 7 双层 EL，剥离 EL 后稳定以 HDR10 EDR 播放。
-					args = append(args, "-tag:v:0", "hvc1")
-					if allowDoviSplit {
-						args = append(args, "-bsf:v:0", "dovi_split=mode=bl")
-					}
-				default:
-					args = append(args, "-tag:v:0", "hvc1")
-				}
-			case "av1":
-				args = append(args, "-tag:v:0", "av01")
-				if track.DVProfile > 0 && opts.dolbyVisionMode != "hdr10" {
-					hasDolbyVision = true
-				}
-			}
+			output := avPlayerVideoPolicy(track, opts.dolbyVisionMode, opts.dolbyMP4Compatibility, allowDoviSplit)
+			args = output.appendArgs(args)
+			hasDolbyVision = output.dolbyVision
 		case "audio":
 			if selectedAudioIdx >= 0 && track.Index != selectedAudioIdx {
 				continue

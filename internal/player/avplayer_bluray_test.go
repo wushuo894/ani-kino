@@ -24,7 +24,8 @@ func TestRemuxBlurayResume(t *testing.T) {
 	defer cancel()
 	file := filepath.Join(t.TempDir(), "clip.m2ts")
 	cmd := exec.CommandContext(ctx, ffmpeg, "-v", "error", "-f", "lavfi", "-i", "color=s=128x72:r=24:d=18",
-		"-c:v", "libx264", "-g", "24", "-pix_fmt", "yuv420p", "-mpegts_m2ts_mode", "1", file)
+		"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-t", "18",
+		"-c:v", "libx264", "-g", "24", "-pix_fmt", "yuv420p", "-c:a", "aac", "-mpegts_m2ts_mode", "1", file)
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("生成合成 M2TS 失败：%v %s", err, output)
 	}
@@ -54,6 +55,10 @@ func TestRemuxBlurayResume(t *testing.T) {
 	}
 	if len(files.chapters) != 2 || files.chapters[1].Time != 9 {
 		t.Fatalf("章节未保留：%+v", files.chapters)
+	}
+	// 单片段 AAC 直拷贝生成的 HLS 必须能由解码器读出音频。
+	if out, err := exec.CommandContext(ctx, ffmpeg, "-v", "error", "-i", files.video, "-map", "0:a:0", "-t", "1", "-f", "null", "-").CombinedOutput(); err != nil {
+		t.Fatalf("解码蓝光 HLS 音频失败：%v %s", err, out)
 	}
 }
 

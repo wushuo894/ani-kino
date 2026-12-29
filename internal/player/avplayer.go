@@ -212,11 +212,8 @@ func requiresMPV(req PlayRequest) bool {
 	if ext == "" {
 		ext = req.FormatHint
 	}
-	switch strings.ToLower(ext) {
-	case ".mk3d", ".iso", ".avi", ".flv", ".wmv", ".rmvb", ".webm", ".mpd":
-		return true
-	}
-	return false
+	format := ClassifyAVPlayerFormat(ext)
+	return format == AVPlayerISO || format == AVPlayerRequiresMPV
 }
 
 // TargetFormatHint 优先使用视频地址里的扩展名，给隐藏文件名的代理入口保留容器线索。
@@ -281,8 +278,8 @@ func (m *Manager) playAVPlayer(ctx context.Context, req PlayRequest) error {
 	startAt := time.Now()
 	var remuxMs, itemMs, firstFrameMs int64
 	isBluray := isBlurayPlaybackURL(req.TargetURL)
-	needsRemux := isBluray || strings.EqualFold(TargetFormatHint(req.TargetURL, req.FormatHint), ".mkv")
-	if needsRemux {
+	format := ClassifyAVPlayerFormat(TargetFormatHint(req.TargetURL, req.FormatHint))
+	if isBluray || format.UsesRangeProxy() {
 		remuxStarted := time.Now()
 		m.mu.Lock()
 		mount := m.mountPlaybackHLS
@@ -301,23 +298,28 @@ func (m *Manager) playAVPlayer(ctx context.Context, req PlayRequest) error {
 			driver, openErr = openAVPlayer(nativeReq)
 			return openErr
 		}
-		if isBluray {
+		switch {
+		case isBluray:
 			mkv, err = remuxBluray(ctx, req, m.cacheDir, readPlaylist, mount, m.setStartupProgress, openPlaylist)
-		} else {
-			mkv, err = remuxMKV(ctx, req.TargetURL, m.cacheDir, assPath, req.StartSec,
+		case format == AVPlayerMP4:
+			mkv, err = prepareAVPlayerDolbyMP4(ctx, req, m.cacheDir, mount, onMKVSpeed, m.setStartupProgress, openPlaylist)
+		default:
+			mkv, err = remuxMKV(ctx, req.TargetURL, format, m.cacheDir, assPath, req.StartSec,
 				req.Settings.PreferAudioLang, req.TrackSelection, mkvRemuxOptionsFromSettings(req.Settings), mount, onMKVSpeed, m.setStartupProgress, openPlaylist)
 		}
 		if err != nil {
 			return &avPlayerStartError{stage: "remux", cause: err}
 		}
-		remuxMs = time.Since(remuxStarted).Milliseconds()
-		nativeReq.TargetURL = mkv.video
-		nativeReq.streamTimeline = mkv.live
+		if mkv.video != "" {
+			nativeReq.TargetURL = mkv.video
+			nativeReq.streamTimeline = mkv.live
+			remuxMs = time.Since(remuxStarted).Milliseconds()
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if needsRemux {
+	if mkv.video != "" {
 		m.setStartupProgress("正在加载媒体信息", 80)
 	} else {
 		m.setStartupProgress("正在加载媒体信息", 35)
@@ -356,7 +358,7 @@ func (m *Manager) playAVPlayer(ctx context.Context, req PlayRequest) error {
 	if !m.IsCurrent(req.Session) {
 		return context.Canceled
 	}
-	if needsRemux {
+	if mkv.video != "" {
 		m.setStartupProgress("正在解码首帧画面", 92)
 	} else {
 		m.setStartupProgress("正在解码首帧画面", 75)

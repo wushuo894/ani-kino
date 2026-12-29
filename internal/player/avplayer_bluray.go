@@ -2,10 +2,14 @@ package player
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
 	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -46,6 +50,7 @@ func remuxBluray(ctx context.Context, req PlayRequest, cacheDir string,
 	opts := mkvRemuxOptionsFromSettings(req.Settings)
 	opts.multiAudioMode = "single"
 	timed := len(playlist.Items) != 1
+	clipInput := input
 	if !timed {
 		manifest, err = probeRemuxManifest(ctx, prepare, ffprobe, input, false)
 		if err != nil {
@@ -75,13 +80,15 @@ func remuxBluray(ctx context.Context, req PlayRequest, cacheDir string,
 			query.Del("concat")
 			query.Set("clip", strconv.Itoa(windows[0].Clip))
 			target.RawQuery = query.Encode()
-			manifest, err = probeRemuxManifest(ctx, prepare, ffprobe, []string{"-f", "mpegts", "-i", target.String()}, false)
+			clipInput = []string{"-f", "mpegts", "-i", target.String()}
+			manifest, err = probeRemuxManifest(ctx, prepare, ffprobe, clipInput, false)
 			if err != nil {
 				return mkvPlaybackFiles{}, err
 			}
 		}
 		// concat 根据各 PlayItem 的时长从零累计，探测读到的首个包可能仍是入点前用于解码的帧。
 		manifest.Duration, manifest.SourceStart = playlist.DurationSec, 0
+		probeBlurayFrameDolby(prepare, ffprobe, clipInput, manifest.Tracks)
 	}
 	var tracks []mkvTrack
 	for _, track := range manifest.Tracks {
@@ -90,7 +97,23 @@ func remuxBluray(ctx context.Context, req PlayRequest, cacheDir string,
 		}
 	}
 	selected, ordinal, audioTracks := selectMKVAudioTrack(tracks, req.Settings.PreferAudioLang, req.TrackSelection)
-	files, err := startMKVLive(prepare, ffmpeg, ffprobe, input, tracks, cacheDir, "", req.StartSec,
+	startup := prepare
+	if timed {
+		for _, track := range tracks {
+			if track.Type != "video" || track.Disposition.AttachedPicture != 0 || track.PixelFormat != "yuv420p10le" {
+				continue
+			}
+			// UHD 转码仍以约 10 秒可播内容为门槛，给 CPU 编码预留独立的准备时间。
+			var cancelStartup context.CancelFunc
+			startup, cancelStartup = context.WithTimeout(ctx, 90*time.Second)
+			defer cancelStartup()
+			if track.DVProfile == 5 {
+				onPlaylistReady = verifyBlurayDolbyPlaylist(onPlaylistReady)
+			}
+			break
+		}
+	}
+	files, err := startMKVLive(startup, ffmpeg, ffprobe, input, tracks, cacheDir, "", req.StartSec,
 		manifest.Duration, manifest.SourceStart, selected, ordinal, false, opts, mount, nil, onProgress, onPlaylistReady)
 	if err != nil {
 		return mkvPlaybackFiles{}, err
@@ -100,6 +123,71 @@ func remuxBluray(ctx context.Context, req PlayRequest, cacheDir string,
 		files.chapters = append(files.chapters, model.PlayerChapter{Title: fmt.Sprintf("第 %d 章", i+1), Time: seconds})
 	}
 	return files, nil
+}
+
+// verifyBlurayDolbyPlaylist 确认初始化片实际声明了带 RPU 的 P5，再发布给 AVPlayer。
+func verifyBlurayDolbyPlaylist(next func(string, *mkvLivePlayback) error) func(string, *mkvLivePlayback) error {
+	return func(target string, live *mkvLivePlayback) error {
+		init, err := os.ReadFile(filepath.Join(filepath.Dir(live.playlist), "init.mp4"))
+		if err != nil {
+			return err
+		}
+		for _, kind := range []string{"dvcC", "dvvC"} {
+			path, ok := hevcSampleBoxPath(init, kind)
+			if ok {
+				box := path[len(path)-1]
+				record := init[box[0]+8 : box[0]+box[1]]
+				profile, _, valid := parseDOVIConfigRecord(record)
+				// 配置记录的第四字节 bit 2 表示 RPU。
+				if valid && profile == 5 && record[3]&4 != 0 {
+					if next != nil {
+						return next(target, live)
+					}
+					return nil
+				}
+			}
+		}
+		return errors.New("蓝光裁剪输出缺少杜比视界 P5 动态元数据配置")
+	}
+}
+
+// probeBlurayFrameDolby 补查 TS 容器可能缺少的杜比视界信令，从解码帧识别 P5 的全范围基础层。
+func probeBlurayFrameDolby(ctx context.Context, ffprobe string, input []string, tracks []mkvTrack) {
+	for i := range tracks {
+		track := &tracks[i]
+		if track.Type != "video" || track.Codec != "hevc" || track.PixelFormat != "yuv420p10le" || track.DVProfile != 0 ||
+			track.ColorTransfer == "smpte2084" || track.ColorTransfer == "arib-std-b67" {
+			continue
+		}
+		args := []string{"-v", "error", "-select_streams", strconv.Itoa(track.Index), "-read_intervals", "%+#12",
+			"-show_entries", "frame_side_data=side_data_type,vdr_rpu_profile,bl_video_full_range_flag,disable_residual_flag", "-of", "json"}
+		raw, err := exec.CommandContext(ctx, ffprobe, append(args, input...)...).Output()
+		if err != nil {
+			return
+		}
+		var decoded struct {
+			Frames []struct {
+				Data []struct {
+					Type       string `json:"side_data_type"`
+					Profile    *int   `json:"vdr_rpu_profile"`
+					FullRange  int    `json:"bl_video_full_range_flag"`
+					NoResidual int    `json:"disable_residual_flag"`
+				} `json:"side_data_list"`
+			} `json:"frames"`
+		}
+		if json.Unmarshal(raw, &decoded) != nil {
+			return
+		}
+		for _, frame := range decoded.Frames {
+			for _, data := range frame.Data {
+				if data.Type == "Dolby Vision Metadata" && data.Profile != nil && *data.Profile == 0 &&
+					data.FullRange == 1 && data.NoResidual == 1 {
+					track.DVProfile = 5
+					return
+				}
+			}
+		}
+	}
 }
 
 // blurayTrimFilters 丢弃每段的解码预卷，再扣除累积预卷时长并还原正片时间戳。
@@ -124,13 +212,33 @@ func timedBlurayOutputArgs(tracks []mkvTrack, selectedAudio int, opts mkvRemuxOp
 		if track.Type != "video" || track.Disposition.AttachedPicture != 0 {
 			continue
 		}
-		if track.DVProfile != 0 || (track.PixelFormat != "yuv420p" && track.PixelFormat != "yuvj420p") {
-			return nil, errors.New("此蓝光正片的裁剪转码暂不支持高位深或杜比视界视频")
-		}
 		args = []string{"-map", "0:" + strconv.Itoa(track.Index),
 			"-vf", "select='" + opts.bluraySelect + "',setpts='" + opts.blurayPTS + "'",
-			"-fps_mode", "passthrough", "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
+			"-fps_mode", "passthrough",
 			"-force_key_frames", "expr:if(isnan(prev_forced_t),1,gte(t,prev_forced_t+1))"}
+		switch {
+		case track.DVProfile == 5 && track.PixelFormat == "yuv420p10le":
+			// libx265 从滤镜保留的帧侧数据重新写入 RPU，VBV 是 P5 编码的必要条件。
+			args = append(args, "-c:v", "libx265", "-preset", "ultrafast", "-crf", "18", "-pix_fmt", "yuv420p10le",
+				"-x265-params", "vbv-maxrate=40000:vbv-bufsize=40000:open-gop=0:log-level=error",
+				"-dolbyvision", "1", "-strict", "unofficial")
+			args = avPlayerVideoPolicy(track, "", false, false).appendArgs(args)
+		case track.DVProfile == 0 && track.PixelFormat == "yuv420p10le" &&
+			(track.ColorTransfer == "smpte2084" || track.ColorTransfer == "arib-std-b67"):
+			// 保留原始 HDR 传递函数和色彩标记，沿用编码器对静态 HDR 元数据的传递。
+			args = append(args, "-c:v", "libx265", "-preset", "ultrafast", "-crf", "18", "-pix_fmt", "yuv420p10le",
+				"-x265-params", "open-gop=0:log-level=error", "-tag:v", "hvc1", "-color_trc", track.ColorTransfer)
+			if track.ColorPrimaries != "" && track.ColorPrimaries != "unknown" {
+				args = append(args, "-color_primaries", track.ColorPrimaries)
+			}
+			if track.ColorSpace != "" && track.ColorSpace != "unknown" {
+				args = append(args, "-colorspace", track.ColorSpace)
+			}
+		case track.DVProfile == 0 && (track.PixelFormat == "yuv420p" || track.PixelFormat == "yuvj420p"):
+			args = append(args, "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p")
+		default:
+			return nil, errors.New("此蓝光正片的裁剪转码需要 8 位 SDR、10 位 HDR10/HLG 或杜比视界 P5")
+		}
 		break
 	}
 	if len(args) == 0 {

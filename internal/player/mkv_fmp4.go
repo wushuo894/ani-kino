@@ -53,28 +53,40 @@ func parseFMP4FirstVideoPTS(dir string) (float64, bool) {
 	return pts, true
 }
 
-func iterMP4Boxes(data []byte, fn func(boxType string, payload []byte) bool) {
-	for offset := 0; offset+8 <= len(data); {
-		size := uint64(binary.BigEndian.Uint32(data[offset : offset+4]))
-		boxType := string(data[offset+4 : offset+8])
-		header := 8
-		if size == 1 {
-			if offset+16 > len(data) {
-				return
-			}
-			size = binary.BigEndian.Uint64(data[offset+8 : offset+16])
-			header = 16
-		} else if size == 0 {
-			size = uint64(len(data) - offset)
+// readMP4BoxHeader 解析普通长度、扩展长度和延伸到父盒末尾的 MP4 盒。
+func readMP4BoxHeader(data []byte) (kind string, size, header int, ok bool) {
+	if len(data) < 8 {
+		return "", 0, 0, false
+	}
+	length := uint64(binary.BigEndian.Uint32(data[:4]))
+	header = 8
+	switch length {
+	case 0:
+		length = uint64(len(data))
+	case 1:
+		if len(data) < 16 {
+			return "", 0, 0, false
 		}
-		if size < uint64(header) || uint64(offset)+size > uint64(len(data)) {
+		length, header = binary.BigEndian.Uint64(data[8:16]), 16
+	}
+	if length < uint64(header) || length > uint64(len(data)) {
+		return "", 0, 0, false
+	}
+	return string(data[4:8]), int(length), header, true
+}
+
+// iterMP4Boxes 按顺序读取盒载荷，遇到无效边界或回调要求停止时结束。
+func iterMP4Boxes(data []byte, fn func(boxType string, payload []byte) bool) {
+	for offset := 0; offset < len(data); {
+		boxType, size, header, ok := readMP4BoxHeader(data[offset:])
+		if !ok {
 			return
 		}
-		payload := data[offset+header : offset+int(size)]
+		payload := data[offset+header : offset+size]
 		if !fn(boxType, payload) {
 			return
 		}
-		offset += int(size)
+		offset += size
 	}
 }
 

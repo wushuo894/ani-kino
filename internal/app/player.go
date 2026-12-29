@@ -288,7 +288,7 @@ func episodeFormatHint(target string, ep model.EpisodeItem) string {
 }
 
 // resolvePlayTarget 让远端 HTTP 播放经 Go 回源，使每次请求和重定向都遵循全局代理策略，
-// 并为 AVPlayer 远端 MKV 提供持久 Keep-Alive 连接池与首尾元数据块内存缓存加速起播和 Seek。
+// 需要探测或转封装的 AVPlayer 片源复用 Range 代理的连接池及首尾缓存。
 func (a *App) resolvePlayTarget(target, formatHint string, cfg model.AppSettings, src model.MediaSource, headers map[string]string) string {
 	if a.stream == nil {
 		return target
@@ -305,9 +305,10 @@ func (a *App) resolvePlayTarget(target, formatHint string, cfg model.AppSettings
 	if isRemoteFSSource(src.Type) {
 		return target
 	}
+	avPlayer := player.PreferredEngine(cfg.PlaybackEngine) == model.PlaybackEngineAVPlayer
+	format := player.ClassifyAVPlayerFormat(player.TargetFormatHint(target, formatHint))
 	// 远程 HTTP ISO 借用现有回源会话，传给 AVPlayer 的仍是可定位的蓝光正片。
-	if player.PreferredEngine(cfg.PlaybackEngine) == model.PlaybackEngineAVPlayer &&
-		(strings.EqualFold(formatHint, ".iso") || strings.EqualFold(player.TargetFormatHint(target, ""), ".iso")) {
+	if avPlayer && (format == player.AVPlayerISO || player.ClassifyAVPlayerFormat(formatHint) == player.AVPlayerISO) {
 		proxy := a.stream.RegisterRangeProxyWithHeaders(target, 1, src, headers)
 		return a.stream.BlurayISOURL(proxy)
 	}
@@ -315,9 +316,7 @@ func (a *App) resolvePlayTarget(target, formatHint string, cfg model.AppSettings
 		return a.stream.RegisterRangeProxyWithHeaders(target, cfg.MultiThreadConns, src, headers)
 	}
 	skipTLS := src.SkipTLSVerifyForActiveLine()
-	isAVPlayerMKV := player.PreferredEngine(cfg.PlaybackEngine) == model.PlaybackEngineAVPlayer &&
-		strings.EqualFold(player.TargetFormatHint(target, formatHint), ".mkv")
-	if cfg.ProxyEnabled || skipTLS || len(headers) != 0 || isAVPlayerMKV {
+	if cfg.ProxyEnabled || skipTLS || len(headers) != 0 || (avPlayer && format.UsesRangeProxy()) {
 		return a.stream.RegisterRangeProxyWithHeaders(target, 1, src, headers)
 	}
 	return target

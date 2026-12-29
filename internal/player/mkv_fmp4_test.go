@@ -182,6 +182,17 @@ func TestMKVLiveArgsStartupAcceleration(t *testing.T) {
 	if slices.Contains(localArgs, "-readrate") {
 		t.Fatalf("local args should not throttle with -readrate: %v", localArgs)
 	}
+	if !slices.Contains(localArgs, "-probesize") {
+		t.Fatalf("mkv args should keep -probesize acceleration: %v", localArgs)
+	}
+
+	blurayArgs, _, err := mkvLiveArgs(&files, []string{"-protocol_whitelist", "http,tcp", "-f", "mpegts", "-i", "http://127.0.0.1:9999/stream/bluray-iso"}, tracks, "", 0, 1, 1, false, false, false)
+	if err != nil {
+		t.Fatalf("bluray mkvLiveArgs failed: %v", err)
+	}
+	if slices.Contains(blurayArgs, "-probesize") || slices.Contains(blurayArgs, "-analyzeduration") {
+		t.Fatalf("bluray mpegts args must not clamp probesize/analyzeduration: %v", blurayArgs)
+	}
 
 	// 验证多音轨（含 7.1 DTS 多声道与内封 SRT 字幕）自动生成 HLS 多音频变体组、EAC3 5.1 640k 与增量 WebVTT
 	var multiTracks []mkvTrack
@@ -255,5 +266,25 @@ func TestDolbyVisionConfigAndRemuxArgs(t *testing.T) {
 	}
 	if got := formatMKVDolbyVisionLabel(p7Tracks); got != "Dolby Vision P7 → HDR10" {
 		t.Fatalf("p7 label = %q", got)
+	}
+
+	// 同一输出规则保留 MP4 的 Annex B 转换、P8.4 HLG 兼容以及 P5 的强制杜比视界信令。
+	for _, tt := range []struct {
+		name    string
+		profile int
+		compat  int
+		mp4     bool
+		want    avPlayerVideoOutput
+	}{
+		{"P7 MP4", 7, 6, true, avPlayerVideoOutput{tag: "hvc1", filter: "hevc_mp4toannexb,dovi_split=mode=bl"}},
+		{"P8.4 MP4", 8, 4, true, avPlayerVideoOutput{tag: "hvc1", filter: "filter_units=remove_types=62|63"}},
+		{"P5 HDR10 setting", 5, 0, true, avPlayerVideoOutput{tag: "dvh1", dolbyVision: true}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			track := mkvTrack{Codec: "hevc", CodecTag: "hev1", DVProfile: tt.profile, DVCompatID: tt.compat}
+			if got := avPlayerVideoPolicy(track, "hdr10", tt.mp4, true); got != tt.want {
+				t.Fatalf("video policy = %+v, want %+v", got, tt.want)
+			}
+		})
 	}
 }
