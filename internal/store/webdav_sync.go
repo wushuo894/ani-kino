@@ -305,6 +305,7 @@ func (s *Store) MergeWatchHistoryBatch(items []model.WatchHistoryItem) (int, err
 		if it.Completed {
 			completed = 1
 		}
+		// 同步包省略仅本机可用的图片，更新进度时保留本机已有的图片快照。
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO watch_history (
 				id, source_id, source_type, item_id, episode_id, media_type,
@@ -316,8 +317,8 @@ func (s *Store) MergeWatchHistoryBatch(items []model.WatchHistoryItem) (int, err
 				episode_id = excluded.episode_id,
 				media_type = excluded.media_type,
 				title = excluded.title,
-				poster_url = excluded.poster_url,
-				backdrop_url = excluded.backdrop_url,
+				poster_url = COALESCE(NULLIF(excluded.poster_url, ''), watch_history.poster_url),
+				backdrop_url = COALESCE(NULLIF(excluded.backdrop_url, ''), watch_history.backdrop_url),
 				season = excluded.season,
 				episode = excluded.episode,
 				episode_title = excluded.episode_title,

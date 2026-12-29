@@ -4,6 +4,8 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -56,6 +58,12 @@ func TestDecodeReleasedHDRSettings(t *testing.T) {
 }
 
 func TestEncodeDecodeEnvelopePlainAndEncrypted(t *testing.T) {
+	// 模拟 Windows 发出的 TMDB 缓存链接，以及只能在发送设备读取的文件。
+	tmdbFile := base64.RawURLEncoding.EncodeToString([]byte(`C:\Users\me\AniKino\tmdb\w500_poster.jpg`))
+	localFile := base64.RawURLEncoding.EncodeToString([]byte(`C:\Users\me\Videos\backdrop.jpg`))
+	localTMDBURL := "http://127.0.0.1:50444/stream/file?p=" + tmdbFile + "&v=123"
+	localBackdropURL := "http://127.0.0.1:50444/stream/file?p=" + localFile
+	wantPoster := model.HistoryTMDBImagePrefix + "w500_poster.jpg"
 	payload := SyncPayload{
 		SchemaVersion: CurrentSchemaVersion,
 		AppVersion:    "1.0.0",
@@ -67,7 +75,9 @@ func TestEncodeDecodeEnvelopePlainAndEncrypted(t *testing.T) {
 			{SourceID: "src-emby", ItemID: "item-1", CreatedAt: 1700000000000},
 		},
 		WatchHistory: []model.WatchHistoryItem{
-			{ID: "src-emby:item-1", SourceID: "src-emby", ItemID: "item-1", Title: "葬送的芙莉莲", PositionSec: 420, DurationSec: 1440, UpdatedAt: 1700000005000},
+			{ID: "src-emby:item-1", SourceID: "src-emby", ItemID: "item-1", Title: "葬送的芙莉莲",
+				PositionSec: 420, DurationSec: 1440, UpdatedAt: 1700000005000,
+				PosterURL: localTMDBURL, BackdropURL: localBackdropURL},
 		},
 		PlayedItems: []model.PlayedItemRecord{
 			{ID: "src-emby:item-1:ep-1", SourceID: "src-emby", ItemID: "item-1", EpisodeID: "ep-1", Played: true, UpdatedAt: 1700000006000},
@@ -76,6 +86,15 @@ func TestEncodeDecodeEnvelopePlainAndEncrypted(t *testing.T) {
 			{SourceID: "src-emby", ItemID: "item-2", DeletedAt: 1700000007000},
 		},
 	}
+
+	payload.Settings.LibmpvPath = "/other-device/libmpv.dylib"
+	payload.Settings.HDRTargetPeak = 1500
+	payload.Settings.AVForwardBufferSec = 60
+	payload.Settings.PreferAudioLang = "eng"
+	payload.Settings.DownloadDir = "/other-device/downloads"
+	payload.Settings.EnableTray = true
+	payload.Settings.CloseToTray = false
+	payload.Settings.EnableSystemNotify = false
 
 	// 1. 明文模式（空密码）：验证标准 ZIP 内包含 manifest.json 与各模块 JSON 文件
 	rawPlain, envPlain, err := EncodeEnvelope(payload, "1.0.0", "")
@@ -98,6 +117,23 @@ func TestEncodeDecodeEnvelopePlainAndEncrypted(t *testing.T) {
 			t.Fatalf("明文 ZIP 缺少条目 %s", must)
 		}
 	}
+	// 检查 ZIP 中实际保存的字段，区分完全省略和写入默认值。
+	rawSettings, err := readZipEntry(zrPlain, zipSettingsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var settings map[string]json.RawMessage
+	if err := json.Unmarshal(rawSettings, &settings); err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{
+		"playbackEngine", "libmpvPath", "hdrTargetPeak", "avForwardBufferSec",
+		"downloadDir", "enableTray", "closeToTray", "enableSystemNotify",
+	} {
+		if _, ok := settings[field]; ok {
+			t.Errorf("明文同步包包含本机字段 %q", field)
+		}
+	}
 	decodedPlain, _, err := DecodeEnvelope(rawPlain, "")
 	if err != nil {
 		t.Fatalf("明文解包失败：%v", err)
@@ -110,6 +146,22 @@ func TestEncodeDecodeEnvelopePlainAndEncrypted(t *testing.T) {
 	}
 	if len(decodedPlain.HistoryDeletions) != 1 || decodedPlain.HistoryDeletions[0] != payload.HistoryDeletions[0] {
 		t.Fatalf("明文解包删除记录不匹配：%+v", decodedPlain.HistoryDeletions)
+	}
+	if decodedPlain.Settings.PreferAudioLang != "eng" {
+		t.Fatal("明文同步包未保留首选音轨语言")
+	}
+	// 直接检查归档里的数据，避免解包时的旧格式转换掩盖上传端的问题。
+	rawHistory, err := readZipEntry(zrPlain, zipHistoryFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var archivedHistory []model.WatchHistoryItem
+	if err := json.Unmarshal(rawHistory, &archivedHistory); err != nil ||
+		len(archivedHistory) != 1 || archivedHistory[0].PosterURL != wantPoster || archivedHistory[0].BackdropURL != "" {
+		t.Fatalf("明文同步包历史图片引用有误：%s (%v)", rawHistory, err)
+	}
+	if payload.WatchHistory[0].PosterURL != localTMDBURL || payload.WatchHistory[0].BackdropURL != localBackdropURL {
+		t.Fatal("打包修改了调用方的本机历史图片")
 	}
 
 	// 2. 加密模式（AES-256-GCM + PBKDF2-SHA256）：ZIP 仅包含 manifest.json 与 payload.enc
@@ -149,6 +201,22 @@ func TestEncodeDecodeEnvelopePlainAndEncrypted(t *testing.T) {
 	if len(decodedEnc.HistoryDeletions) != 1 || decodedEnc.HistoryDeletions[0] != payload.HistoryDeletions[0] {
 		t.Fatalf("加密解包删除记录不匹配：%+v", decodedEnc.HistoryDeletions)
 	}
+	if len(decodedEnc.WatchHistory) != 1 || decodedEnc.WatchHistory[0].PosterURL != wantPoster || decodedEnc.WatchHistory[0].BackdropURL != "" {
+		t.Fatalf("加密同步包历史图片引用有误：%+v", decodedEnc.WatchHistory)
+	}
+	defaults := model.DefaultSettings()
+	if decodedEnc.Settings.LibmpvPath != defaults.LibmpvPath ||
+		decodedEnc.Settings.HDRTargetPeak != defaults.HDRTargetPeak ||
+		decodedEnc.Settings.AVForwardBufferSec != defaults.AVForwardBufferSec ||
+		decodedEnc.Settings.PreferAudioLang != "eng" {
+		t.Fatal("加密同步包的本机字段或通用设置不正确")
+	}
+	if decodedEnc.Settings.DownloadDir != defaults.DownloadDir ||
+		decodedEnc.Settings.EnableTray != defaults.EnableTray ||
+		decodedEnc.Settings.CloseToTray != defaults.CloseToTray ||
+		decodedEnc.Settings.EnableSystemNotify != defaults.EnableSystemNotify {
+		t.Fatal("加密同步包包含本机下载目录或桌面设置")
+	}
 }
 
 func TestMergeDeviceLocalSettingsPreservesDeviceFields(t *testing.T) {
@@ -158,6 +226,16 @@ func TestMergeDeviceLocalSettingsPreservesDeviceFields(t *testing.T) {
 	local.HwdecMode = "auto-copy"
 	local.ScreenshotDir = "/Users/me/Desktop"
 	local.ImageCacheMaxMB = 4096
+	local.PlaybackEngine = model.PlaybackEngineAVPlayer
+	local.LibmpvPath = ""
+	local.AVMetalFXUpscale = true
+	local.AVForwardBufferSec = 0
+	local.HDRTargetPeak = 600
+	local.AudioPassthrough = false
+	local.DownloadDir = "/Users/me/Downloads/Anime"
+	local.EnableTray = true
+	local.CloseToTray = false
+	local.EnableSystemNotify = false
 
 	remote := model.DefaultSettings()
 	remote.Theme = "dark"
@@ -167,6 +245,17 @@ func TestMergeDeviceLocalSettingsPreservesDeviceFields(t *testing.T) {
 	remote.HwdecMode = "no"
 	remote.ScreenshotDir = `C:\Users\win\Pictures`
 	remote.ImageCacheMaxMB = 512
+	// 模拟旧同步包仍携带其他设备的内核参数。
+	remote.PlaybackEngine = model.PlaybackEngineMPV
+	remote.LibmpvPath = "/other-device/libmpv.dylib"
+	remote.AVMetalFXUpscale = false
+	remote.AVForwardBufferSec = 60
+	remote.HDRTargetPeak = 1500
+	remote.AudioPassthrough = true
+	remote.DownloadDir = `C:\Users\win\Downloads`
+	remote.EnableTray = false
+	remote.CloseToTray = true
+	remote.EnableSystemNotify = true
 
 	merged := MergeDeviceLocalSettings(local, remote)
 	if merged.Theme != "dark" || merged.AccentColor != "sakura" || merged.TMDBAPIKey != "remote-tmdb-key" {
@@ -174,6 +263,15 @@ func TestMergeDeviceLocalSettingsPreservesDeviceFields(t *testing.T) {
 	}
 	if merged.WindowWidth != 1600 || merged.HwdecMode != "auto-copy" || merged.ScreenshotDir != "/Users/me/Desktop" || merged.ImageCacheMaxMB != 4096 {
 		t.Fatalf("本机设备专属设置被误覆盖：%+v", merged)
+	}
+	if merged.PlaybackEngine != model.PlaybackEngineAVPlayer || merged.LibmpvPath != "" ||
+		!merged.AVMetalFXUpscale || merged.AVForwardBufferSec != 0 ||
+		merged.HDRTargetPeak != 600 || merged.AudioPassthrough {
+		t.Fatal("旧同步包覆盖了本机播放内核配置")
+	}
+	if merged.DownloadDir != local.DownloadDir || merged.EnableTray != local.EnableTray ||
+		merged.CloseToTray != local.CloseToTray || merged.EnableSystemNotify != local.EnableSystemNotify {
+		t.Fatal("旧同步包覆盖了本机下载目录或桌面设置")
 	}
 }
 

@@ -153,6 +153,11 @@ func TestRemapStreamURLAndHydrateHistoryItemMedia(t *testing.T) {
 	if gotRemoteImg != wantRemoteImg {
 		t.Fatalf("remote-image 端口重映射失败:\ngot:  %s\nwant: %s", gotRemoteImg, wantRemoteImg)
 	}
+	// 新版同步包只携带相对引用，打开历史时由本机流服务生成地址。
+	remoteRef := model.PortableHistoryImageURL(oldRemoteImg)
+	if remoteRef == oldRemoteImg || app.remapStreamURL(remoteRef) != wantRemoteImg {
+		t.Fatalf("远端图片引用未使用本机代理：%q", remoteRef)
+	}
 
 	// 2. 其他设备（如 Windows）同步过来的 TMDB 本地缓存路径应重定位到本机 CacheDir/tmdb/<file>
 	winTMDBPath := `C:\Users\Alice\AppData\Local\AniKino\images\tmdb\w500_poster123.jpg`
@@ -173,6 +178,10 @@ func TestRemapStreamURLAndHydrateHistoryItemMedia(t *testing.T) {
 	}
 	if !strings.HasPrefix(gotTMDBURL, srv.BaseURL()+"/stream/file?") {
 		t.Fatalf("未重映射为当前流服务地址: %s", gotTMDBURL)
+	}
+	tmdbRef := model.PortableHistoryImageURL(oldWinURL)
+	if tmdbRef == oldWinURL || app.remapStreamURL(tmdbRef) != gotTMDBURL {
+		t.Fatalf("TMDB 图片引用未指向本机缓存：%q", tmdbRef)
 	}
 
 	// 3. 同步后的 WebDAV 源在未扫描 local_items（PosterPath 为空）时，不应清空 watch_history 的 PosterURL

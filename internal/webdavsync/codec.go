@@ -15,6 +15,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -82,6 +84,11 @@ type Envelope struct {
 // - 明文模式：ZIP 内含 manifest.json 及按模块拆分的 sources/settings/favorites/watch_history/played_items.json（Deflate 压缩）。
 // - 加密模式：ZIP 内含明文 manifest.json 与经 gzip + AES-256-GCM 加密的 payload.enc。
 func EncodeEnvelope(payload SyncPayload, appVersion, encryptionPassword string) ([]byte, Envelope, error) {
+	payload.WatchHistory = portableWatchHistory(payload.WatchHistory)
+	settings, err := marshalCloudSettings(payload.Settings)
+	if err != nil {
+		return nil, Envelope{}, fmt.Errorf("序列化同步设置失败：%w", err)
+	}
 	now := time.Now().UnixMilli()
 	if payload.SchemaVersion <= 0 {
 		payload.SchemaVersion = CurrentSchemaVersion
@@ -117,7 +124,11 @@ func EncodeEnvelope(payload SyncPayload, appVersion, encryptionPassword string) 
 
 	pwd := strings.TrimSpace(encryptionPassword)
 	if pwd != "" {
-		rawJSON, err := json.Marshal(payload)
+		// 加密和明文归档使用同一份剔除设备字段的设置 JSON。
+		rawJSON, err := json.Marshal(struct {
+			SyncPayload
+			Settings json.RawMessage `json:"settings"`
+		}{SyncPayload: payload, Settings: settings})
 		if err != nil {
 			_ = zw.Close()
 			return nil, Envelope{}, fmt.Errorf("序列化同步数据失败：%w", err)
@@ -182,7 +193,7 @@ func EncodeEnvelope(payload SyncPayload, appVersion, encryptionPassword string) 
 			_ = zw.Close()
 			return nil, Envelope{}, err
 		}
-		if err := writeZipJSON(zw, zipSettingsFile, payload.Settings); err != nil {
+		if err := writeZipJSON(zw, zipSettingsFile, settings); err != nil {
 			_ = zw.Close()
 			return nil, Envelope{}, err
 		}
@@ -357,24 +368,58 @@ func validateSyncPayload(payload SyncPayload, env Envelope) (SyncPayload, Envelo
 		return SyncPayload{}, env, errors.New("同步包内容与清单不一致")
 	}
 	payload.Settings.HDRMode = model.NormalizeHDRMode(payload.Settings.HDRMode)
+	payload.WatchHistory = portableWatchHistory(payload.WatchHistory)
 	return payload, env, nil
 }
 
-// MergeDeviceLocalSettings 将远端通用设置应用到本机，但保留本机硬件、窗口与本地路径专属字段。
+// portableWatchHistory 统一新旧同步包的图片引用，保留调用方的本机历史快照。
+func portableWatchHistory(history []model.WatchHistoryItem) []model.WatchHistoryItem {
+	result := slices.Clone(history)
+	for i := range result {
+		result[i].PosterURL = model.PortableHistoryImageURL(result[i].PosterURL)
+		result[i].BackdropURL = model.PortableHistoryImageURL(result[i].BackdropURL)
+	}
+	return result
+}
+
+// deviceSettingsFields 通过同一份字段声明控制上传和恢复，避免两边的设备配置范围不一致。
+var deviceSettingsFields = func() map[string]int {
+	settingsType := reflect.TypeFor[model.AppSettings]()
+	fields := make(map[string]int)
+	for i := range settingsType.NumField() {
+		field := settingsType.Field(i)
+		if field.Tag.Get("cloud") == "local" {
+			name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+			fields[name] = i
+		}
+	}
+	return fields
+}()
+
+// marshalCloudSettings 省略本机字段，普通本机设置和 JSON 配置备份继续使用完整的结构。
+func marshalCloudSettings(settings model.AppSettings) (json.RawMessage, error) {
+	raw, err := json.Marshal(settings)
+	if err != nil {
+		return nil, err
+	}
+	var shared map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &shared); err != nil {
+		return nil, err
+	}
+	for name := range deviceSettingsFields {
+		delete(shared, name)
+	}
+	return json.Marshal(shared)
+}
+
+// MergeDeviceLocalSettings 应用远端通用设置，旧快照里的设备专属字段也以本机配置为准。
 func MergeDeviceLocalSettings(local, remote model.AppSettings) model.AppSettings {
 	merged := remote
-	// 保留本机窗口布局与系统托盘相关状态
-	merged.WindowWidth = local.WindowWidth
-	merged.WindowHeight = local.WindowHeight
-	merged.WindowX = local.WindowX
-	merged.WindowY = local.WindowY
-	merged.RememberWindowBounds = local.RememberWindowBounds
-	// 保留本机硬件解码与本地路径/缓存专属配置
-	merged.HwdecMode = local.HwdecMode
-	merged.CacheMode = local.CacheMode
-	merged.DemuxerCacheMB = local.DemuxerCacheMB
-	merged.ScreenshotDir = local.ScreenshotDir
-	merged.ImageCacheMaxMB = local.ImageCacheMaxMB
+	localFields := reflect.ValueOf(local)
+	mergedFields := reflect.ValueOf(&merged).Elem()
+	for _, index := range deviceSettingsFields {
+		mergedFields.Field(index).Set(localFields.Field(index))
+	}
 	// 若远端未配置主题（例如旧版空白字段），保留本机设置
 	if strings.TrimSpace(merged.Theme) == "" {
 		merged.Theme = local.Theme

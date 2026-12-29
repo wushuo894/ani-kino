@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"database/sql"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"github.com/wushuo894/ani-kino/internal/mediafs"
@@ -12,7 +11,6 @@ import (
 	"github.com/wushuo894/ani-kino/internal/source"
 	"log"
 	"math/rand/v2"
-	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -1544,6 +1542,9 @@ func (a *App) listContinueWatching(sourceID string, limit int) ([]model.Continue
 			return hp.ListContinueWatching(ctx, candidate, limit)
 		})
 		local, _ := a.store.ListContinueWatchingForSource(sourceID, limit)
+		for i := range local {
+			a.hydrateHistoryItemMedia(&local[i].Item)
+		}
 		list := a.withPendingPlayback(mergePlaybackLists(remote, local, limit, true), sourceID, limit, true)
 		if len(list) > 0 {
 			remoteErr = nil
@@ -1591,6 +1592,9 @@ func (a *App) listWatchHistory(sourceID string, limit int) ([]model.ContinueWatc
 					return hp.ListWatchHistory(ctx, candidate, limit)
 				})
 				local, _ := a.store.ListWatchHistory(sourceID, limit)
+				for i := range local {
+					a.hydrateHistoryItemMedia(&local[i].Item)
+				}
 				list := a.withPendingPlayback(mergePlaybackLists(remote, local, limit, false), sourceID, limit, false)
 				if len(list) > 0 {
 					remoteErr = nil
@@ -2006,7 +2010,7 @@ func (a *App) collectLocalBackdropURLs(item *model.MediaItem) []string {
 
 // hydrateHistoryItemMedia 统一修复观看历史与继续观看条目的封面/剧照 URL：
 // 1) 本地或已在本机扫描的远程文件系统源优先用本机 PosterPath/BackdropPath；
-// 2) 若本机尚未扫描（例如跨设备云同步刚拉取完），保留快照 URL 并自动重映射旧端口与跨设备 TMDB 缓存路径。
+// 2) 本机索引没有图片时，用历史快照中的同步引用或旧地址恢复。
 func (a *App) hydrateHistoryItemMedia(item *model.MediaItem) {
 	if item == nil {
 		return
@@ -2034,45 +2038,28 @@ func (a *App) hydrateHistoryItemMedia(item *model.MediaItem) {
 	item.LogoURL = a.remapStreamURL(item.LogoURL)
 }
 
-// remapStreamURL 将历史快照中可能残留的旧随机端口（http://127.0.0.1:<oldPort>）重映射为当前流服务地址，
-// 并将跨设备同步过来的 TMDB 缓存图片路径重定位到本机缓存目录（支持缺失时自动回源下载）。
+// remapStreamURL 从同步图片引用生成访问地址，旧版保存在本机的快照也可在重启后继续使用。
 func (a *App) remapStreamURL(raw string) string {
-	if raw == "" || !strings.HasPrefix(raw, "http://127.0.0.1:") {
+	if raw == "" || a.stream == nil {
 		return raw
 	}
-	rest := strings.TrimPrefix(raw, "http://127.0.0.1:")
-	slashIdx := strings.IndexByte(rest, '/')
-	if slashIdx <= 0 {
-		return raw
+	if strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, "http://127.0.0.1:") {
+		ref := model.PortableHistoryImageURL(raw)
+		if name, ok := strings.CutPrefix(ref, model.HistoryTMDBImagePrefix); ok && a.paths != nil && a.paths.CacheDir != "" {
+			return a.stream.FileURL(filepath.Join(a.paths.CacheDir, "tmdb", name))
+		}
+		if strings.HasPrefix(ref, model.HistoryRemoteImagePath+"?") {
+			return a.stream.BaseURL() + ref
+		}
+		// 旧的本机快照仍可能指向当前设备的文件，只替换监听地址。
+		if rest, ok := strings.CutPrefix(raw, "http://127.0.0.1:"); ok {
+			if i := strings.IndexByte(rest, '/'); i > 0 {
+				return a.stream.BaseURL() + rest[i:]
+			}
+		}
+		return ""
 	}
-	remapped := a.stream.BaseURL() + rest[slashIdx:]
-	if a.paths == nil || a.paths.CacheDir == "" || !strings.HasPrefix(rest[slashIdx:], "/stream/file?") {
-		return remapped
-	}
-	u, err := url.Parse(remapped)
-	if err != nil {
-		return remapped
-	}
-	encoded := u.Query().Get("p")
-	if encoded == "" {
-		return remapped
-	}
-	decodedBytes, err := base64.RawURLEncoding.DecodeString(encoded)
-	if err != nil {
-		return remapped
-	}
-	normalized := strings.ReplaceAll(string(decodedBytes), "\\", "/")
-	const tmdbMarker = "/tmdb/"
-	idx := strings.LastIndex(normalized, tmdbMarker)
-	if idx < 0 {
-		return remapped
-	}
-	fileName := normalized[idx+len(tmdbMarker):]
-	if fileName == "" || strings.Contains(fileName, "/") || strings.Contains(fileName, "..") {
-		return remapped
-	}
-	localTMDBPath := filepath.Join(a.paths.CacheDir, "tmdb", fileName)
-	return a.stream.FileURL(localTMDBPath)
+	return raw
 }
 
 const alternateCandidateLimit = 12

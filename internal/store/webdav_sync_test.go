@@ -51,7 +51,7 @@ func TestWebDAVSyncConfigAndHistoryMerge(t *testing.T) {
 	// 3. 本地先写入一条较新的 emby-1 历史，以及一条较旧的 emby-1 历史
 	if _, err := st.MergeWatchHistoryBatch([]model.WatchHistoryItem{
 		{ID: "emby-1:new-local", SourceID: "emby-1", SourceType: "emby", ItemID: "new-local", Title: "本地较新", PositionSec: 900, DurationSec: 1400, UpdatedAt: 2000},
-		{ID: "emby-1:old-local", SourceID: "emby-1", SourceType: "emby", ItemID: "old-local", Title: "本地较旧", PositionSec: 100, DurationSec: 1400, UpdatedAt: 1000},
+		{ID: "emby-1:old-local", SourceID: "emby-1", SourceType: "emby", ItemID: "old-local", Title: "本地较旧", PositionSec: 100, DurationSec: 1400, UpdatedAt: 1000, PosterURL: "https://e.test/poster.jpg"},
 	}); err != nil {
 		t.Fatalf("初始化历史失败：%v", err)
 	}
@@ -81,6 +81,10 @@ func TestWebDAVSyncConfigAndHistoryMerge(t *testing.T) {
 	hOld, err := st.GetWatchHistory("emby-1", "old-local")
 	if err != nil || hOld == nil || hOld.PositionSec != 800 {
 		t.Fatalf("远端较新记录未更新：%+v err=%v", hOld, err)
+	}
+	history, err := st.ListWatchHistory("emby-1", 1)
+	if err != nil || len(history) != 1 || history[0].Item.PosterURL != "https://e.test/poster.jpg" {
+		t.Fatalf("同步进度时丢失了本机已有封面：%+v (%v)", history, err)
 	}
 
 	// 5. 验证已看标记合并与本地源隔离
