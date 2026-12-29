@@ -3,6 +3,7 @@ package player
 import (
 	"context"
 	"errors"
+	"log"
 	"math"
 	"os"
 	"os/exec"
@@ -46,6 +47,10 @@ func ffmpegSupportsDoviSplit(ffmpeg string) bool {
 }
 
 const maxLiveMultiAudioTracks = 4 // 2..4 条音轨启用 HLS 多音频变体组原生秒切；超多配音轨保持按需单轨映射节省 CPU
+
+// 转封装仍在原始关键帧处切片。缩短目标间隔可提前发布首批分片，无需重编码视频。
+const mkvLiveSegmentTime = "1"
+const mkvStartupBufferSeconds = 10.0
 
 type mkvLivePlayback struct {
 	playlist                      string
@@ -122,6 +127,7 @@ func startMKVLive(ctx context.Context, ffmpeg, ffprobe string, input []string, t
 	cacheDir, sharedFontDir string, startSec, duration, sourceStart float64, selectedAudioIdx, chosenAudioID int,
 	remote bool, opts mkvRemuxOptions, mount func(string) (string, func()),
 	onSpeedReady func(func() int64), onProgress func(stage string, pct int),
+	onPlaylistReady func(string, *mkvLivePlayback) error,
 ) (mkvPlaybackFiles, error) {
 	if startSec < 0 || math.IsNaN(startSec) || math.IsInf(startSec, 0) {
 		startSec = 0
@@ -141,7 +147,7 @@ func startMKVLive(ctx context.Context, ffmpeg, ffprobe string, input []string, t
 		}
 	}()
 	burst := remote && ffmpegSupportsReadrateBurst(ffmpeg)
-	doviSplit := ffmpegSupportsDoviSplit(ffmpeg)
+	doviSplit := mkvNeedsDoviSplit(tracks) && ffmpegSupportsDoviSplit(ffmpeg)
 	args, multiAudio, err := mkvLiveArgs(&files, input, tracks, sharedFontDir, startSec, selectedAudioIdx, chosenAudioID, remote, burst, doviSplit, opts)
 	if err != nil {
 		return mkvPlaybackFiles{}, err
@@ -185,11 +191,16 @@ func startMKVLive(ctx context.Context, ffmpeg, ffprobe string, input []string, t
 	if onProgress != nil {
 		onProgress("正在准备视频分片", 35)
 	}
-	if err := live.waitForStartup(ctx, ffprobe, startSec, sourceStart, onProgress); err != nil {
+	files.video, live.unmount = mount(dir)
+	if err := live.waitForStartup(ctx, ffprobe, startSec, sourceStart, onProgress, func() error {
+		if onPlaylistReady == nil {
+			return nil
+		}
+		return onPlaylistReady(files.video, live)
+	}); err != nil {
 		return mkvPlaybackFiles{}, err
 	}
 	go live.maintainDiskWindow(dir)
-	files.video, live.unmount = mount(dir)
 	ready = true
 	return files, nil
 }
@@ -326,14 +337,14 @@ func mkvLiveArgs(files *mkvPlaybackFiles, input []string, tracks []mkvTrack, sha
 		args = append(args,
 			"-var_stream_map", strings.Join(streamMaps, " "),
 			"-master_pl_name", "index.m3u8",
-			"-f", "hls", "-hls_time", "2", "-hls_segment_type", "fmp4",
+			"-f", "hls", "-hls_time", mkvLiveSegmentTime, "-hls_segment_type", "fmp4",
 			"-hls_playlist_type", "event", "-hls_flags", "temp_file+independent_segments",
 			"-hls_fmp4_init_filename", "init-%v.mp4",
 			"-hls_segment_filename", filepath.Join(files.dir, "part-%v-%06d.m4s"),
 			filepath.Join(files.dir, "stream-%v.m3u8"),
 		)
 	} else {
-		args = append(args, "-f", "hls", "-hls_time", "2", "-hls_segment_type", "fmp4",
+		args = append(args, "-f", "hls", "-hls_time", mkvLiveSegmentTime, "-hls_segment_type", "fmp4",
 			"-hls_playlist_type", "event", "-hls_flags", "temp_file+independent_segments",
 			"-hls_segment_filename", filepath.Join(files.dir, "part-%06d.m4s"), filepath.Join(files.dir, "index.m3u8"))
 	}
@@ -342,11 +353,14 @@ func mkvLiveArgs(files *mkvPlaybackFiles, input []string, tracks []mkvTrack, sha
 
 // waitForStartup 等到包含续播位置的初始分片，并从实际首分片得到源时间轴原点。
 func (s *mkvLivePlayback) waitForStartup(ctx context.Context, ffprobe string, startSec, sourceStart float64,
-	onProgress func(stage string, pct int),
+	onProgress func(stage string, pct int), onPlaylistReady func() error,
 ) error {
 	ticker := time.NewTicker(20 * time.Millisecond)
 	defer ticker.Stop()
 	originReady := false
+	playlistOpened := false
+	waitStarted := time.Now()
+	var firstPublished time.Time
 	lastPct := 35
 	for {
 		if err := ctx.Err(); err != nil {
@@ -364,6 +378,7 @@ func (s *mkvLivePlayback) waitForStartup(ctx context.Context, ffprobe string, st
 			}
 		}
 		if generated > 0 && !originReady {
+			firstPublished = time.Now()
 			origin, err := mkvFragmentOrigin(ctx, ffprobe, filepath.Dir(s.playlist))
 			if err != nil {
 				return err
@@ -371,10 +386,14 @@ func (s *mkvLivePlayback) waitForStartup(ctx context.Context, ffprobe string, st
 			s.origin = max(0, origin-sourceStart)
 			originReady = true
 		}
-		needed := max(2, startSec-s.origin+0.5)
+		// 首片覆盖续播位置时允许提前打开媒体，起播门槛按实际可播秒数和分片数判断。
+		offset := max(0, startSec-s.origin)
+		seekBuffer := offset + 0.5
+		needed := offset + mkvStartupBufferSeconds
+		bufferReady := s.startupBufferReady(generated, segCount, ended, startSec)
 		if onProgress != nil && needed > 0 {
 			ratio := min(1.0, max(0.0, generated/needed))
-			if !ended && segCount < 2 && ratio > 0.85 {
+			if !bufferReady && ratio > 0.85 {
 				ratio = 0.85
 			}
 			pct := 35 + int(math.Round(ratio*38))
@@ -383,13 +402,21 @@ func (s *mkvLivePlayback) waitForStartup(ctx context.Context, ffprobe string, st
 				onProgress("正在准备视频分片", pct)
 			}
 		}
-		// 确保 HLS Event 清单在未结束前至少包含 2 个分片（多音轨时 Master 清单也已落盘），防止 AVPlayer 仅见单分片触发 2s 轮询休眠。
+		// 多音轨播放需要先有主清单，才能加载正确的音频变体。
 		masterReady := true
 		if s.multiAudio && s.masterPlaylist != "" {
 			info, statErr := os.Stat(s.masterPlaylist)
 			masterReady = statErr == nil && info.Size() > 0
 		}
-		if originReady && masterReady && ((segCount >= 2 && generated >= needed) || ended) {
+		if originReady && masterReady && !playlistOpened && (generated >= seekBuffer || ended) {
+			if err := onPlaylistReady(); err != nil {
+				return err
+			}
+			playlistOpened = true
+		}
+		if playlistOpened && bufferReady {
+			log.Printf("[AniKino][Player] MKV 分片就绪：firstMs=%d additionalMs=%d segments=%d bufferedSec=%.2f resumeOffsetSec=%.2f",
+				firstPublished.Sub(waitStarted).Milliseconds(), time.Since(firstPublished).Milliseconds(), segCount, generated, max(0, startSec-s.origin))
 			if onProgress != nil && lastPct < 75 {
 				onProgress("正在准备视频分片", 75)
 			}
@@ -401,6 +428,13 @@ func (s *mkvLivePlayback) waitForStartup(ctx context.Context, ffprobe string, st
 		case <-ticker.C:
 		}
 	}
+}
+
+// startupBufferReady 按起播位置之后的可播时长放行，片尾不足阈值时允许完整清单起播。
+func (s *mkvLivePlayback) startupBufferReady(generated float64, segments int, ended bool, startSec float64) bool {
+	offset := max(0, startSec-s.origin)
+	return ended || (generated-offset >= mkvStartupBufferSeconds &&
+		(segments >= 2 || (!s.multiAudio && segments == 1)))
 }
 
 // mkvFragmentOrigin 读取首视频包的 PTS，优先使用纯 Go 解析 fMP4 盒子，失败时回退 ffprobe。

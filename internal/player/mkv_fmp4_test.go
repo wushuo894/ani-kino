@@ -3,13 +3,75 @@ package player
 import (
 	"context"
 	"math"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
+
+// TestMKVPlaylistOpensBeforePlaybackGate 覆盖首片触发预加载、累计十秒才放行的顺序。
+func TestMKVPlaylistOpensBeforePlaybackGate(t *testing.T) {
+	ffmpeg, ffprobe := findMKVTool("ffmpeg"), findMKVTool("ffprobe")
+	if ffmpeg == "" || ffprobe == "" {
+		t.Skip("本机未安装 ffmpeg/ffprobe")
+	}
+	dir := t.TempDir()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, ffmpeg, "-v", "error", "-f", "lavfi", "-i",
+		"testsrc2=duration=10:size=160x90:rate=24", "-c:v", "libx264", "-g", "24",
+		"-f", "hls", "-hls_time", "1", "-hls_segment_type", "fmp4", "-hls_playlist_type", "event",
+		"-hls_segment_filename", "part-%06d.m4s", "index.m3u8")
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("生成分片失败：%v (%s)", err, out)
+	}
+	live := &mkvLivePlayback{playlist: filepath.Join(dir, "index.m3u8"), done: make(chan struct{})}
+	complete, err := os.ReadFile(live.playlist)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := "#EXTM3U\n#EXTINF:1.0,\npart-000000.m4s\n"
+	if err := os.WriteFile(live.playlist, []byte(first), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	opened := 0
+	err = live.waitForStartup(ctx, ffprobe, 0, 0, nil, func() error {
+		opened++
+		if _, segments, _ := live.available(); segments != 1 {
+			t.Fatalf("预加载时应只有一个分片，实际为 %d", segments)
+		}
+		return os.WriteFile(live.playlist, []byte(strings.ReplaceAll(string(complete), "#EXT-X-ENDLIST", "")), 0o600)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, segments, _ := live.available(); opened != 1 || segments != 10 {
+		t.Fatalf("预加载次数=%d，放行时分片数=%d", opened, segments)
+	}
+}
+
+// TestMKVLongFirstSegmentStartsWithoutWaiting 验证长分片按续播点后的缓冲放行。
+func TestMKVLongFirstSegmentStartsWithoutWaiting(t *testing.T) {
+	live := &mkvLivePlayback{origin: 20}
+	if !live.startupBufferReady(15, 1, false, 25) {
+		t.Fatal("续播点后已有 10 秒，首片应允许起播")
+	}
+	if live.startupBufferReady(15, 2, false, 26) {
+		t.Fatal("续播点后只有 9 秒，即使已有两片也应继续等待")
+	}
+	if !live.startupBufferReady(8, 1, true, 25) {
+		t.Fatal("片尾剩余不足 10 秒且全部生成时应允许起播")
+	}
+	live.multiAudio = true
+	if live.startupBufferReady(15, 1, false, 25) {
+		t.Fatal("独立音频变体应保留双分片门槛")
+	}
+}
 
 func TestParseFMP4FirstVideoPTSMatchesFFprobe(t *testing.T) {
 	ffmpeg := findMKVTool("ffmpeg")

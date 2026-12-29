@@ -68,13 +68,21 @@ func TestRangeProxy_SingleConnEdgeCache(t *testing.T) {
 		payload[i] = byte((i*7 + 3) % 253)
 	}
 	var headHits, tailHits atomic.Int32
+	var rejectContinuation atomic.Bool
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rng := r.Header.Get("Range")
 		if rng == "bytes=0-524287" || rng == "bytes=0-262143" {
 			headHits.Add(1)
 		}
-		if rng == "bytes=2097152-3145727" {
+		if rng == "bytes=3129344-3145727" {
 			tailHits.Add(1)
+		}
+		if rng == "bytes=2097152-3145727" {
+			t.Error("读取 16 KiB 索引时不应拉取整个 1 MiB 尾块")
+		}
+		if rng == "bytes=524288-1048575" && rejectContinuation.Load() {
+			w.WriteHeader(http.StatusBadGateway)
+			return
 		}
 		http.ServeContent(w, r, "episode.mkv", time.Unix(1700000000, 0), bytes.NewReader(payload))
 	}))
@@ -136,5 +144,15 @@ func TestRangeProxy_SingleConnEdgeCache(t *testing.T) {
 	// 验证从 0 开始跨过 512 KiB 首块边界的流式无缝拼接
 	if got := fetchRange("bytes=0-1048575"); !bytes.Equal(got, payload[:1048576]) {
 		t.Fatalf("stitched prefix+stream bytes mismatch")
+	}
+	// 上游拒绝续传时应重新取完整请求区间，不能返回只有缓存头块的 206。
+	rejectContinuation.Store(true)
+	if got := fetchRange("bytes=0-1048575"); !bytes.Equal(got, payload[:1048576]) {
+		t.Fatal("fallback range bytes mismatch")
+	}
+	// 多线程模式也要直接取精确的尾部索引区间。
+	proxyURL = srv.RegisterRangeProxy(upstream.URL+"/episode.mkv", 8, model.MediaSource{})
+	if got := fetchRange("bytes=3129344-"); !bytes.Equal(got, payload[tailStart:]) || tailHits.Load() != 2 {
+		t.Fatal("multi-thread tail range should hit the exact upstream index")
 	}
 }

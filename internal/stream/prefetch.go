@@ -41,14 +41,14 @@ type inflightChunk struct {
 }
 
 type rangeProxySession struct {
-	id             string
-	playlistSecret string
-	localBaseURL   string
-	rawURL         string
-	resolvedURL    string
-	contentType    string
-	size           int64
-	rangeOK        bool
+	id                string
+	playlistSecret    string
+	localBaseURL      string
+	rawURL            string
+	resolvedURL       string
+	contentType       string
+	size              int64
+	rangeOK           bool
 	conns             int
 	client            *http.Client
 	passthroughClient *http.Client
@@ -341,6 +341,14 @@ func (s *Server) handleProxyRange(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 容器探测与 Cues 索引只需要小区间，不应排在整块视频预读后面。
+	if isRange && end-start+1 <= probeHeadSize {
+		if !sess.tryServeEdgeCache(w, r) {
+			sess.passthrough(w, r, sess.rawURL)
+		}
+		return
+	}
+
 	// 若命中探测阶段已缓存的前 256 KiB 首块数据，则零等待立刻发响应头并秒吐给 libmpv，
 	// 避免首帧出画被整片 2 MiB 阻塞；未命中首块时再等待对应分片就绪。
 	headLen := int64(len(sess.headData))
@@ -390,7 +398,7 @@ func (s *Server) handleProxyRange(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// 当前片已就绪，再发起后续预读，避免抢占首片连接。
-		sess.prefetchAhead(chunkIdx)
+		sess.prefetchAhead(chunkIdx, end/prefetchChunkSize)
 		offsetInChunk := pos - chunkIdx*prefetchChunkSize
 		if offsetInChunk >= int64(len(data)) {
 			return
@@ -482,8 +490,9 @@ func validContentRange(header string, start, end, total int64) bool {
 	return ok && gotStart == start && gotEnd == end && gotTotal == total
 }
 
-func (sess *rangeProxySession) prefetchAhead(currentIdx int64) {
-	maxIdx := (sess.size - 1) / prefetchChunkSize
+// prefetchAhead 在当前 HTTP 请求范围内预读，避免索引请求触发后续大块下载。
+func (sess *rangeProxySession) prefetchAhead(currentIdx, lastRequestedIdx int64) {
+	maxIdx := min((sess.size-1)/prefetchChunkSize, lastRequestedIdx)
 	for i := int64(1); i <= int64(sess.conns); i++ {
 		nextIdx := currentIdx + i
 		if nextIdx > maxIdx {
@@ -567,7 +576,7 @@ func (sess *rangeProxySession) fetchChunk(ctx context.Context, idx int64) ([]byt
 		}
 	}
 	target := sess.resolvedURL
-	if target == "" {
+	if target == "" || !samePlaybackOrigin(sess.rawURL, target) {
 		target = sess.rawURL
 	}
 	req, err := http.NewRequestWithContext(sess.upstreamContext(ctx), http.MethodGet, target, nil)
@@ -707,28 +716,24 @@ func isManifestURLPath(rawURL string) bool {
 	return strings.HasSuffix(lower, ".m3u8") || strings.HasSuffix(lower, ".mpd") || isDASHURL(u)
 }
 
-// ensureTailCached 拉取并缓存文件末尾最多 1 MiB 的元数据块（如 MKV Cues / MP4 moov）。
-func (sess *rangeProxySession) ensureTailCached(ctx context.Context) ([]byte, int64, bool) {
+// ensureTailCached 只拉取播放器实际请求的尾部区间，避免读取索引前多等整块 1 MiB。
+func (sess *rangeProxySession) ensureTailCached(ctx context.Context, start, end int64) ([]byte, int64, bool) {
 	if !sess.rangeOK || sess.size <= 0 {
 		return nil, 0, false
 	}
 	sess.tailMu.Lock()
 	defer sess.tailMu.Unlock()
-	if len(sess.tailData) > 0 {
+	if len(sess.tailData) > 0 && start >= sess.tailOffset && end < sess.tailOffset+int64(len(sess.tailData)) {
 		return sess.tailData, sess.tailOffset, true
 	}
-	tailStart := sess.size - tailCacheSize
-	if tailStart < 0 {
-		tailStart = 0
-	}
 	headLen := int64(len(sess.headData))
-	if tailStart < headLen && sess.size <= headLen {
+	if sess.size <= headLen {
 		sess.tailOffset = 0
 		sess.tailData = sess.headData
 		return sess.tailData, 0, true
 	}
 	target := sess.resolvedURL
-	if target == "" {
+	if target == "" || !samePlaybackOrigin(sess.rawURL, target) {
 		target = sess.rawURL
 	}
 	req, err := http.NewRequestWithContext(sess.upstreamContext(ctx), http.MethodGet, target, nil)
@@ -736,28 +741,31 @@ func (sess *rangeProxySession) ensureTailCached(ctx context.Context) ([]byte, in
 		return nil, 0, false
 	}
 	sess.applyHeaders(req)
-	wantEnd := sess.size - 1
-	req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", tailStart, wantEnd))
+	req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", start, end))
+	started := time.Now()
 	resp, err := sess.client.Do(req)
 	if err != nil {
 		return nil, 0, false
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusPartialContent || !validContentRange(resp.Header.Get("Content-Range"), tailStart, wantEnd, sess.size) {
+	if resp.StatusCode != http.StatusPartialContent || !validContentRange(resp.Header.Get("Content-Range"), start, end, sess.size) {
 		return nil, 0, false
 	}
-	wantLen := wantEnd - tailStart + 1
+	wantLen := end - start + 1
 	buf := make([]byte, wantLen)
 	if _, err := io.ReadFull(sess.wrapPlaybackReader(resp.Body), buf); err != nil {
 		return nil, 0, false
 	}
-	sess.tailOffset = tailStart
+	if elapsed := time.Since(started); elapsed >= 250*time.Millisecond {
+		log.Printf("[AniKino][Stream] 读取尾部索引区间：bytes=%d elapsedMs=%d", wantLen, elapsed.Milliseconds())
+	}
+	sess.tailOffset = start
 	sess.tailData = buf
 	return sess.tailData, sess.tailOffset, true
 }
 
 // tryServeEdgeCache 在单连接模式下为容器首块（512 KiB）与尾块（1 MiB）提供零 RTT 内存直出，
-// 对从头开始的开放式流请求先秒吐内存首块再无缝衔接上游 Keep-Alive 流，使 FFmpeg 首次起播与任意跳转均零握手命中头尾索引。
+// 跨越缓存的请求先验证上游续传区间，再合并响应，避免播放器收到截断的 206。
 func (sess *rangeProxySession) tryServeEdgeCache(w http.ResponseWriter, r *http.Request) bool {
 	if sess.useDownloadUA || (r.Method != http.MethodGet && r.Method != http.MethodHead) {
 		return false
@@ -798,7 +806,16 @@ func (sess *rangeProxySession) tryServeEdgeCache(w http.ResponseWriter, r *http.
 		tailWindowStart = 0
 	}
 	if start >= tailWindowStart {
-		if tailBuf, tailOff, tOK := sess.ensureTailCached(r.Context()); tOK && start >= tailOff && end < tailOff+int64(len(tailBuf)) {
+		if r.Method == http.MethodHead {
+			// 大小已由前置探测确认，HEAD 无需回源读取尾块正文。
+			w.Header().Set("Content-Type", ct)
+			w.Header().Set("Accept-Ranges", "bytes")
+			w.Header().Set("Content-Length", strconv.FormatInt(end-start+1, 10))
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, sess.size))
+			w.WriteHeader(http.StatusPartialContent)
+			return true
+		}
+		if tailBuf, tailOff, tOK := sess.ensureTailCached(r.Context(), start, end); tOK {
 			w.Header().Set("Content-Type", ct)
 			w.Header().Set("Accept-Ranges", "bytes")
 			w.Header().Set("Content-Length", strconv.FormatInt(end-start+1, 10))
@@ -811,8 +828,7 @@ func (sess *rangeProxySession) tryServeEdgeCache(w http.ResponseWriter, r *http.
 		}
 	}
 
-	// 3. 请求从首块内一直延伸到文件后部（如 FFmpeg 发起 Range: bytes=0-）：
-	// 先立即写出 206 响应头与内存首块，让 FFmpeg 0ms 解析完文件头，再从 headLen 处无缝续流。
+	// 3. 缓存只覆盖请求的一部分时，确认余段可用后才承诺完整的 Content-Length。
 	if headLen > 0 && start < headLen && end >= headLen {
 		if r.Method == http.MethodHead {
 			w.Header().Set("Content-Type", ct)
@@ -822,27 +838,16 @@ func (sess *rangeProxySession) tryServeEdgeCache(w http.ResponseWriter, r *http.
 			w.WriteHeader(http.StatusPartialContent)
 			return true
 		}
-		w.Header().Set("Content-Type", ct)
-		w.Header().Set("Accept-Ranges", "bytes")
-		w.Header().Set("Content-Length", strconv.FormatInt(end-start+1, 10))
-		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, sess.size))
-		w.WriteHeader(http.StatusPartialContent)
-		if _, err := w.Write(sess.headData[start:headLen]); err != nil {
-			return true
-		}
-		if flusher, ok := w.(http.Flusher); ok {
-			flusher.Flush()
-		}
 		if r.Context().Err() != nil {
 			return true
 		}
 		target := sess.resolvedURL
-		if target == "" {
+		if target == "" || !samePlaybackOrigin(sess.rawURL, target) {
 			target = sess.rawURL
 		}
 		req, err := http.NewRequestWithContext(sess.upstreamContext(r.Context()), http.MethodGet, target, nil)
 		if err != nil {
-			return true
+			return false
 		}
 		sess.applyHeaders(req)
 		req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", headLen, end))
@@ -852,16 +857,38 @@ func (sess *rangeProxySession) tryServeEdgeCache(w http.ResponseWriter, r *http.
 		}
 		resp, err := client.Do(req)
 		if err != nil {
-			return true
+			if r.Context().Err() != nil {
+				return true
+			}
+			log.Printf("[AniKino][Stream] 缓存续传请求失败，重新请求原区间：cause=%s", netproxy.DiagnosticError(err))
+			return false
 		}
 		defer resp.Body.Close()
-		if resp.StatusCode == http.StatusPartialContent {
-			_, _ = io.Copy(w, sess.wrapPlaybackReader(resp.Body))
+		if resp.StatusCode != http.StatusPartialContent || !validContentRange(resp.Header.Get("Content-Range"), headLen, end, sess.size) {
+			log.Printf("[AniKino][Stream] 缓存续传区间不匹配，重新请求原区间：status=%d", resp.StatusCode)
+			return false
+		}
+		w.Header().Set("Content-Type", ct)
+		w.Header().Set("Accept-Ranges", "bytes")
+		w.Header().Set("Content-Length", strconv.FormatInt(end-start+1, 10))
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, sess.size))
+		w.WriteHeader(http.StatusPartialContent)
+		if _, err := w.Write(sess.headData[start:headLen]); err == nil {
+			if _, err := io.CopyN(w, sess.wrapPlaybackReader(resp.Body), end-headLen+1); err != nil && r.Context().Err() == nil {
+				log.Printf("[AniKino][Stream] 缓存续传中断：cause=%s", netproxy.DiagnosticError(err))
+			}
 		}
 		return true
 	}
 
 	return false
+}
+
+// samePlaybackOrigin 防止把原站鉴权头主动发送到探测得到的跨站跳转地址。
+func samePlaybackOrigin(first, second string) bool {
+	a, errA := url.Parse(first)
+	b, errB := url.Parse(second)
+	return errA == nil && errB == nil && a.Scheme == b.Scheme && strings.EqualFold(a.Host, b.Host)
 }
 
 func parseByteRange(header string, size int64) (start, end int64, isRange, ok bool) {

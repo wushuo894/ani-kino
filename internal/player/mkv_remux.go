@@ -288,7 +288,7 @@ func (m *Manager) WarmupMediaProbe(ctx context.Context, target, formatHint strin
 func remuxMKV(ctx context.Context, target, cacheDir, assPath string, startSec float64,
 	preferAudioLang string, selection *model.PlaybackTrackSelection, opts mkvRemuxOptions,
 	mount func(string) (string, func()), onSpeedReady func(func() int64),
-	onProgress func(stage string, pct int),
+	onProgress func(stage string, pct int), onPlaylistReady func(string, *mkvLivePlayback) error,
 ) (mkvPlaybackFiles, error) {
 	input, remote, err := mkvInput(target)
 	if err != nil {
@@ -333,7 +333,7 @@ func remuxMKV(ctx context.Context, target, cacheDir, assPath string, startSec fl
 		}
 	}
 	selectedAudioIdx, chosenAudioID, audioTracks := selectMKVAudioTrack(manifest.Tracks, preferAudioLang, selection)
-	doviSplit := ffmpegSupportsDoviSplit(ffmpeg)
+	doviSplit := mkvNeedsDoviSplit(manifest.Tracks) && ffmpegSupportsDoviSplit(ffmpeg)
 	trackArgs, err := mkvOutputArgs(manifest.Tracks, hasASS && canRenderASS(assPath), selectedAudioIdx, doviSplit, opts)
 	if err != nil {
 		return mkvPlaybackFiles{}, err
@@ -343,7 +343,7 @@ func remuxMKV(ctx context.Context, target, cacheDir, assPath string, startSec fl
 	sourceStart := manifest.SourceStart
 	if mount != nil && duration > 0 && streamableMKVTracks(manifest.Tracks) {
 		liveStarted := time.Now()
-		files, err := startMKVLive(prepare, ffmpeg, ffprobe, inputArgs, manifest.Tracks, cacheDir, sharedFonts, startSec, duration, sourceStart, selectedAudioIdx, chosenAudioID, remote, opts, mount, onSpeedReady, onProgress)
+		files, err := startMKVLive(prepare, ffmpeg, ffprobe, inputArgs, manifest.Tracks, cacheDir, sharedFonts, startSec, duration, sourceStart, selectedAudioIdx, chosenAudioID, remote, opts, mount, onSpeedReady, onProgress, onPlaylistReady)
 		if err == nil {
 			files.chapters = append([]model.PlayerChapter(nil), manifest.Chapters...)
 			files.audioTracks = audioTracks
@@ -397,6 +397,16 @@ func remuxMKV(ctx context.Context, target, cacheDir, assPath string, startSec fl
 	}
 	ready = true
 	return files, nil
+}
+
+// mkvNeedsDoviSplit 只对需要剥离增强层的杜比视界 Profile 7 查询 FFmpeg 滤镜能力。
+func mkvNeedsDoviSplit(tracks []mkvTrack) bool {
+	for _, track := range tracks {
+		if track.Type == "video" && track.Codec == "hevc" && track.DVProfile == 7 {
+			return true
+		}
+	}
+	return false
 }
 
 // probeMKVManifest 依次尝试内存缓存、纯 Go EBML 头部解析和紧凑 ffprobe，最大限度压缩探测耗时。

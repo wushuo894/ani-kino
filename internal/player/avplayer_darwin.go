@@ -53,6 +53,7 @@ type darwinAVPlayer struct {
 	window                    objc.ID
 	startSec, speed           float64
 	paused, startingSeek      bool
+	startupMayPlayImmediately bool // 本地转封装 HLS 首次定位后可以使用已读入的缓冲起播。
 	controlRevision           uint64
 	pendingSeek               *avSeek
 	ended, failed             atomic.Bool
@@ -85,6 +86,17 @@ type darwinAVPlayer struct {
 }
 
 // initAVRuntime 加载系统框架和原生宿主视图，通知常量直接取自 AVFoundation。
+// PrewarmAVPlayer 提前装载播放器框架，实际起播复用同一份初始化结果。
+func PrewarmAVPlayer(metalFX bool) error {
+	if err := initAVRuntime(); err != nil {
+		return err
+	}
+	if metalFX {
+		initAVMetalFXRuntime()
+	}
+	return nil
+}
+
 func initAVRuntime() error {
 	avRuntime.once.Do(func() {
 		avRuntime.err = initDarwinMainQueue()
@@ -352,6 +364,7 @@ func (p *darwinAVPlayer) snapshot() (s nativePlaybackSnapshot) {
 				p.pendingSeek = nil
 				if p.startingSeek {
 					p.startingSeek = false
+					p.startupMayPlayImmediately = s.seeked && p.streamTimeline != nil
 				}
 				// 跳转完成后按用户真实的暂停意图恢复播放或保持暂停。
 				p.applyRate()
@@ -366,10 +379,13 @@ func (p *darwinAVPlayer) snapshot() (s nativePlaybackSnapshot) {
 		s.duration = avSend[avTime](p.item, "duration").seconds()
 		s.ready = !p.startingSeek && avSend[bool](p.layer, "isReadyForDisplay")
 		s.nativeControlState = p.controlState()
-		s.buffering = !p.paused && (p.pendingSeek != nil || avSend[int](p.player, "timeControlStatus") == 1)
 		size := avSend[nsSize](p.item, "presentationSize")
 		s.width, s.height = int(size.Width), int(size.Height)
 		s.cacheEnd = p.loadedRangeEnd(s.position)
+		status := avSend[int](p.player, "timeControlStatus")
+		p.startBufferedResume(s.ready, s.cacheEnd-s.position, status)
+		status = avSend[int](p.player, "timeControlStatus")
+		s.buffering = !p.paused && (p.pendingSeek != nil || status == 1)
 		if p.useAccessLogSpeed {
 			s.cacheSpeedBytes = p.sampleAccessLogSpeed()
 		}
@@ -390,6 +406,23 @@ func (p *darwinAVPlayer) snapshot() (s nativePlaybackSnapshot) {
 		s.pipActive = p.pipActiveLocked()
 	})
 	return s
+}
+
+// startBufferedResume 在续播已经出帧且 AVPlayer 自己读入足够数据时，跳过首次自动等待。
+// 只尝试一次，后续缓冲继续交由 AVPlayer 管理。
+func (p *darwinAVPlayer) startBufferedResume(ready bool, buffered float64, status int) {
+	if !p.startupMayPlayImmediately {
+		return
+	}
+	if p.paused || p.pendingSeek != nil || status == 2 {
+		p.startupMayPlayImmediately = false
+		return
+	}
+	if !ready || status != 1 || buffered < max(2, 1.5*p.speed) {
+		return
+	}
+	p.startupMayPlayImmediately = false
+	avSend[struct{}](p.player, "playImmediatelyAtRate:", float32(p.speed))
 }
 
 // networkSpeed 返回直连远端流当前的平滑拉流速度（bytes/s），供起播阶段无锁读取。

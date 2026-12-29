@@ -269,9 +269,13 @@ func (m *Manager) playAVPlayer(ctx context.Context, req PlayRequest) error {
 		m.mu.Unlock()
 	}
 	var mkv mkvPlaybackFiles
+	var driver nativePlayer
 	published := false
 	defer func() {
 		if !published {
+			if driver != nil {
+				driver.close()
+			}
 			mkv.close()
 		}
 	}()
@@ -299,8 +303,16 @@ func (m *Manager) playAVPlayer(ctx context.Context, req PlayRequest) error {
 			onMKVSpeed = m.setStartingSpeed
 		}
 		var err error
+		// AVPlayerItem 自行异步加载清单与初始化片，和 FFmpeg 生成后续分片重叠。
+		openPlaylist := func(target string, timeline *mkvLivePlayback) error {
+			nativeReq.TargetURL = target
+			nativeReq.streamTimeline = timeline
+			var openErr error
+			driver, openErr = openAVPlayer(nativeReq)
+			return openErr
+		}
 		mkv, err = remuxMKV(ctx, req.TargetURL, m.cacheDir, assPath, req.StartSec,
-			req.Settings.PreferAudioLang, req.TrackSelection, mkvRemuxOptionsFromSettings(req.Settings), mount, onMKVSpeed, m.setStartupProgress)
+			req.Settings.PreferAudioLang, req.TrackSelection, mkvRemuxOptionsFromSettings(req.Settings), mount, onMKVSpeed, m.setStartupProgress, openPlaylist)
 		if err != nil {
 			return &avPlayerStartError{stage: "remux", cause: err}
 		}
@@ -316,15 +328,13 @@ func (m *Manager) playAVPlayer(ctx context.Context, req PlayRequest) error {
 	} else {
 		m.setStartupProgress("正在加载媒体信息", 35)
 	}
-	driver, err := openAVPlayer(nativeReq)
-	if err != nil {
-		return &avPlayerStartError{stage: "create", cause: err}
-	}
-	defer func() {
-		if !published {
-			driver.close()
+	if driver == nil {
+		var err error
+		driver, err = openAVPlayer(nativeReq)
+		if err != nil {
+			return &avPlayerStartError{stage: "create", cause: err}
 		}
-	}()
+	}
 	if isRemote && !viaStreamProxy && mkv.live == nil {
 		m.setStartingSpeed(driver.networkSpeed)
 	}
@@ -502,6 +512,8 @@ func (m *Manager) runAVPlayer(active *nativePlayback, done chan struct{}, req Pl
 	defer ticker.Stop()
 	var lastSample time.Time
 	var lastABJump time.Time
+	var waitingSince time.Time
+	bufferLogged := false
 	for {
 		select {
 		case <-active.stop:
@@ -521,6 +533,28 @@ func (m *Manager) runAVPlayer(active *nativePlayback, done chan struct{}, req Pl
 			m.mu.Unlock()
 			if active.files.live != nil && s.ready {
 				active.files.live.updatePlaybackPosition(s.position)
+			}
+			// 只记录持续缓冲，区分分片未生成与 AVPlayer 尚未读到已生成的分片。
+			if active.remote && s.ready && s.buffering && !s.paused && !s.ended && !s.failed {
+				if waitingSince.IsZero() {
+					waitingSince = now
+				}
+				if !bufferLogged && now.Sub(waitingSince) >= time.Second {
+					bufferLogged = true
+					generatedAhead := -1.0
+					if live := active.files.live; live != nil {
+						duration, _, _ := live.available()
+						generatedAhead = max(0, live.origin+duration-s.position)
+					}
+					log.Printf("[AniKino][Player] AVPlayer 持续缓冲：session=%d positionSec=%.2f loadedAheadSec=%.2f generatedAheadSec=%.2f",
+						req.Session, s.position, max(0, s.cacheEnd-s.position), generatedAhead)
+				}
+			} else if !waitingSince.IsZero() {
+				if bufferLogged && !s.failed && !s.ended && !s.paused {
+					log.Printf("[AniKino][Player] AVPlayer 缓冲结束：session=%d elapsedMs=%d", req.Session, now.Sub(waitingSince).Milliseconds())
+				}
+				waitingSince = time.Time{}
+				bufferLogged = false
 			}
 			if s.ended || s.failed {
 				m.finishAVPlayer(active, done, req, s)

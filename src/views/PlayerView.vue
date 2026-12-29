@@ -1348,6 +1348,13 @@ async function handleSelectDanmakuArea(pct: number) {
 }
 
 const playbackSpeedText = computed(() => formatSpeed(state.value.cacheSpeedBytes || 0))
+// 缓冲充足时没有新回源流量属于正常空闲，与缓冲中等数据分开显示。
+const playbackSpeedHUDText = computed(() => {
+  if (!state.value.cacheSpeedBytes && state.value.cacheDurationSec > 0) {
+    return `已缓冲 ${Math.ceil(state.value.cacheDurationSec)} 秒`
+  }
+  return playbackSpeedText.value
+})
 // 视频和弹幕共用起播状态，切集期间立即隐藏旧弹幕，新弹幕数据仍可提前取得。
 const isVideoReady = computed(() => !props.launching && state.value.playbackReady)
 const waitingForLocalVideo = computed(() =>
@@ -1490,7 +1497,7 @@ onBeforeUnmount(() => {
       :class="{ 'controls-open': topControlsVisible }"
     >
       <span class="speed-dot" :class="{ active: state.cacheSpeedBytes > 0 }" />
-      <span>{{ playbackSpeedText }}</span>
+      <span>{{ playbackSpeedHUDText }}</span>
     </div>
 
     <!-- 独立 Canvas 弹幕渲染层：与 mpv 主/副字幕彻底隔离，支持 60fps 滚动、彩色、顶部/底部、缓冲冻结与实时偏移 -->

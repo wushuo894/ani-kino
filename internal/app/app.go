@@ -442,7 +442,7 @@ func InitWindowLifecycle(a *App, w *mygo.Window) {
 	if cfg, err := a.GetSettings(); err == nil && cfg.EnableTray {
 		a.syncTray(true)
 	}
-	// 首页首屏渲染完毕后在后台静默预加载 libmpv 动态库，消除首次点击播放时的 dlopen 耗时
+	// 首页首屏渲染后预热首选播放内核，把框架和动态库加载移出首次起播路径。
 	go func() {
 		time.Sleep(1500 * time.Millisecond)
 		if a.forceQuitting.Load() || a.player == nil || a.store == nil {
@@ -450,8 +450,10 @@ func InitWindowLifecycle(a *App, w *mygo.Window) {
 		}
 		customPath := ""
 		if cfg, err := a.store.GetSettings(); err == nil {
-			// 系统内核起播无需加载 libmpv，兼容性回退时再按需加载。
 			if player.PreferredEngine(cfg.PlaybackEngine) == model.PlaybackEngineAVPlayer {
+				if err := player.PrewarmAVPlayer(cfg.AVMetalFXUpscale); err != nil {
+					log.Printf("[AniKino][Player] AVPlayer 框架预热失败：%v", err)
+				}
 				return
 			}
 			customPath = cfg.LibmpvPath
