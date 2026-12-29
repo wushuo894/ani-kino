@@ -6,11 +6,20 @@ export interface EpisodeGroup {
   versions: EpisodeItem[]
 }
 
+// 格式化单集或多集单文件的集号（如 "1" 或 "1-2"）。
+export function formatEpisodeNumber(ep: Pick<EpisodeItem, 'episode' | 'episodeEnd'>): string {
+  if (ep.episodeEnd && ep.episodeEnd > ep.episode) {
+    return `${ep.episode}-${ep.episodeEnd}`
+  }
+  return String(ep.episode)
+}
+
 // 保持输入顺序和同集首个版本，让调用方保留各自的排序与默认选择。
 export function groupEpisodeVersions(episodes: readonly EpisodeItem[]): EpisodeGroup[] {
   const groups = new Map<string, EpisodeGroup>()
   for (const episode of episodes) {
-    const key = `${episode.season}:${episode.episode}`
+    const end = episode.episodeEnd && episode.episodeEnd > episode.episode ? episode.episodeEnd : 0
+    const key = `${episode.season}:${episode.episode}:${end}`
     const group = groups.get(key)
     if (group) {
       group.versions.push(episode)

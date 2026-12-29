@@ -1122,6 +1122,43 @@ func (c *Client) applyTVDetail(ctx context.Context, item model.MediaItem, eps []
 			}
 		}
 		if ok {
+			// 多集单文件（如 S01E01-E02）：合并同季连续分集的标题、简介与总时长。
+			if endInt := int(math.Round(eps[i].EpisodeEnd)); endInt > epInt {
+				limit := endInt
+				if limit > epInt+12 {
+					limit = epInt + 12
+				}
+				var titles, overviews []string
+				if t := strings.TrimSpace(meta.Name); t != "" {
+					titles = append(titles, t)
+				}
+				if ov := strings.TrimSpace(meta.Overview); ov != "" {
+					overviews = append(overviews, ov)
+				}
+				totalRuntime := meta.Runtime
+				for n := epInt + 1; n <= limit; n++ {
+					nextMeta, found := epMap[fmt.Sprintf("%d:%d", eps[i].Season, n)]
+					if !found {
+						continue
+					}
+					if t := strings.TrimSpace(nextMeta.Name); t != "" && (len(titles) == 0 || titles[len(titles)-1] != t) {
+						titles = append(titles, t)
+					}
+					if ov := strings.TrimSpace(nextMeta.Overview); ov != "" {
+						overviews = append(overviews, ov)
+					}
+					if nextMeta.Runtime > 0 {
+						totalRuntime += nextMeta.Runtime
+					}
+				}
+				if len(titles) > 0 {
+					meta.Name = strings.Join(titles, " / ")
+				}
+				if len(overviews) > 0 {
+					meta.Overview = strings.Join(overviews, "\n\n")
+				}
+				meta.Runtime = totalRuntime
+			}
 			if meta.Name != "" {
 				eps[i].EpisodeTitle = meta.Name
 			}

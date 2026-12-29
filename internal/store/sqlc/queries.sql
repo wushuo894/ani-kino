@@ -80,10 +80,10 @@ DELETE FROM local_episodes WHERE item_id = ?;
 
 -- name: InsertLocalEpisode :exec
 INSERT INTO local_episodes (
-	id, item_id, season, season_title, episode, episode_title, overview,
+	id, item_id, season, season_title, episode, episode_end, episode_title, overview,
 	aired, runtime, file_path, file_name, ext_name, file_size, thumb_path,
 	version_label, danmaku_path, subtitles_json, last_modify
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 -- name: ListLocalItemsAll :many
 SELECT li.id, li.source_id, li.media_type, li.title, li.original_title, li.plot, li.tagline, li.director,
@@ -135,7 +135,7 @@ FROM local_items li
 WHERE li.id = ?;
 
 -- name: ListLocalEpisodes :many
-SELECT le.id, le.item_id, le.season, le.season_title, le.episode, le.episode_title, le.overview,
+SELECT le.id, le.item_id, le.season, le.season_title, le.episode, le.episode_end, le.episode_title, le.overview,
        le.aired, le.runtime, le.file_path, le.file_name, le.ext_name, le.file_size, le.thumb_path,
        le.version_label, le.danmaku_path, le.subtitles_json, le.last_modify,
        CAST(EXISTS(SELECT 1 FROM played_items p WHERE p.item_id = le.item_id AND p.episode_id = le.id AND p.played = 1) AS INTEGER) AS played,
@@ -147,7 +147,7 @@ WHERE le.item_id = ?
 ORDER BY le.season ASC, le.episode ASC, le.file_name ASC;
 
 -- name: GetLocalEpisode :one
-SELECT id, item_id, season, season_title, episode, episode_title, overview,
+SELECT id, item_id, season, season_title, episode, episode_end, episode_title, overview,
        aired, runtime, file_path, file_name, ext_name, file_size, thumb_path,
        version_label, danmaku_path, subtitles_json, last_modify
 FROM local_episodes

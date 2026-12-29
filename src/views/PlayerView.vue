@@ -305,12 +305,15 @@ const currentSeasonEpisodeCode = computed(() => {
     return ''
   }
   const sStr = String(Math.trunc(ep.season)).padStart(2, '0')
-  const epInt = Math.trunc(ep.episode)
-  const epFrac = Number((ep.episode - epInt).toFixed(2))
-  const eStr =
-    epFrac > 0
-      ? `${String(epInt).padStart(2, '0')}${String(epFrac).slice(1)}`
-      : String(epInt).padStart(2, '0')
+  const formatEpPart = (val: number) => {
+    const i = Math.trunc(val)
+    const frac = Number((val - i).toFixed(2))
+    return frac > 0 ? `${String(i).padStart(2, '0')}${String(frac).slice(1)}` : String(i).padStart(2, '0')
+  }
+  const eStr = formatEpPart(ep.episode)
+  if (ep.episodeEnd && ep.episodeEnd > ep.episode) {
+    return `S${sStr}E${eStr}-E${formatEpPart(ep.episodeEnd)}`
+  }
   return `S${sStr}E${eStr}`
 })
 
@@ -422,7 +425,9 @@ async function handleJumpChapter(timeSec: number, title: string, idx: number) {
 const currentVersions = computed<EpisodeItem[]>(() => {
   const cur = props.episodes.find((e) => e.id === props.episodeId)
   if (!cur) return []
-  return props.episodes.filter((e) => e.season === cur.season && e.episode === cur.episode)
+  return props.episodes.filter(
+    (e) => e.season === cur.season && e.episode === cur.episode && (e.episodeEnd || 0) === (cur.episodeEnd || 0),
+  )
 })
 
 const versionDropdownOptions = computed(() =>

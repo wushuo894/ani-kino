@@ -369,6 +369,7 @@ type EpisodeItem struct {
 	Season            int               `json:"season"`
 	SeasonTitle       string            `json:"seasonTitle"`
 	Episode           float64           `json:"episode"`
+	EpisodeEnd        float64           `json:"episodeEnd,omitempty"` // 多集单文件的结束集号（> Episode 时生效，如 S01E01-E02）
 	EpisodeTitle      string            `json:"episodeTitle"`
 	Overview          string            `json:"overview"`
 	Aired             string            `json:"aired"`

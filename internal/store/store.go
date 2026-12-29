@@ -101,6 +101,7 @@ const createEpisodesSQL = `CREATE TABLE IF NOT EXISTS local_episodes (
 			season INTEGER DEFAULT 1,
 			season_title TEXT DEFAULT '',
 			episode REAL DEFAULT 1,
+			episode_end REAL NOT NULL DEFAULT 0,
 			episode_title TEXT DEFAULT '',
 			overview TEXT DEFAULT '',
 			aired TEXT DEFAULT '',
@@ -260,6 +261,16 @@ func (s *Store) migrate() error {
 			if _, err := s.db.Exec(`ALTER TABLE local_items ADD COLUMN ` + column + ` TEXT NOT NULL DEFAULT ''`); err != nil {
 				return fmt.Errorf("添加作品字段 %s 失败：%w", column, err)
 			}
+		}
+	}
+	// 兼容已有媒体库，为 local_episodes 补齐多集单文件结束集号字段。
+	var hasEpEnd bool
+	if err := s.db.QueryRow(`SELECT EXISTS (SELECT 1 FROM pragma_table_info('local_episodes') WHERE name = 'episode_end')`).Scan(&hasEpEnd); err != nil {
+		return fmt.Errorf("检查分集字段 episode_end 失败：%w", err)
+	}
+	if !hasEpEnd {
+		if _, err := s.db.Exec(`ALTER TABLE local_episodes ADD COLUMN episode_end REAL NOT NULL DEFAULT 0`); err != nil {
+			return fmt.Errorf("添加分集字段 episode_end 失败：%w", err)
 		}
 	}
 	return s.migratePlaybackOutbox()
@@ -779,6 +790,7 @@ func (s *Store) ReplaceLocalLibrary(sourceID string, items []model.MediaItem, ep
 				Season:        int64(ep.Season),
 				SeasonTitle:   ep.SeasonTitle,
 				Episode:       ep.Episode,
+				EpisodeEnd:    ep.EpisodeEnd,
 				EpisodeTitle:  ep.EpisodeTitle,
 				Overview:      ep.Overview,
 				Aired:         ep.Aired,
@@ -904,6 +916,7 @@ func upsertLocalItemInTx(ctx context.Context, tx *sql.Tx, qtx *dbgen.Queries, so
 				Season:        int64(ep.Season),
 				SeasonTitle:   ep.SeasonTitle,
 				Episode:       ep.Episode,
+				EpisodeEnd:    ep.EpisodeEnd,
 				EpisodeTitle:  ep.EpisodeTitle,
 				Overview:      ep.Overview,
 				Aired:         ep.Aired,
@@ -1214,7 +1227,7 @@ func (s *Store) GetLocalItem(itemID string) (*model.MediaItem, error) {
 func (s *Store) ListLocalEpisodesBySource(sourceID string) (map[string][]model.EpisodeItem, error) {
 	ctx := context.Background()
 	rows, err := s.readDB.QueryContext(ctx, `
-		SELECT e.id, e.item_id, e.season, e.season_title, e.episode, e.episode_title,
+		SELECT e.id, e.item_id, e.season, e.season_title, e.episode, e.episode_end, e.episode_title,
 		       e.overview, e.aired, e.runtime, e.file_path, e.file_name, e.ext_name,
 		       e.file_size, e.thumb_path, e.version_label, e.danmaku_path, e.subtitles_json, e.last_modify
 		FROM local_episodes e
@@ -1234,7 +1247,7 @@ func (s *Store) ListLocalEpisodesBySource(sourceID string) (map[string][]model.E
 			subJSON string
 		)
 		if err := rows.Scan(
-			&ep.ID, &ep.ItemID, &ep.Season, &ep.SeasonTitle, &ep.Episode, &ep.EpisodeTitle,
+			&ep.ID, &ep.ItemID, &ep.Season, &ep.SeasonTitle, &ep.Episode, &ep.EpisodeEnd, &ep.EpisodeTitle,
 			&ep.Overview, &ep.Aired, &ep.Runtime, &ep.FilePath, &ep.FileName, &ep.ExtName,
 			&ep.FileSize, &ep.ThumbPath, &ep.VersionLabel, &ep.DanmakuPath, &subJSON, &ep.LastModify,
 		); err != nil {
@@ -1261,6 +1274,7 @@ func (s *Store) ListLocalEpisodes(itemID string) ([]model.EpisodeItem, error) {
 			Season:       int(r.Season),
 			SeasonTitle:  r.SeasonTitle,
 			Episode:      r.Episode,
+			EpisodeEnd:   r.EpisodeEnd,
 			EpisodeTitle: r.EpisodeTitle,
 			Overview:     r.Overview,
 			Aired:        r.Aired,
@@ -1296,6 +1310,7 @@ func (s *Store) GetLocalEpisode(episodeID string) (*model.EpisodeItem, error) {
 		Season:       int(r.Season),
 		SeasonTitle:  r.SeasonTitle,
 		Episode:      r.Episode,
+		EpisodeEnd:   r.EpisodeEnd,
 		EpisodeTitle: r.EpisodeTitle,
 		Overview:     r.Overview,
 		Aired:        r.Aired,

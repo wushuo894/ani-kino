@@ -23,6 +23,7 @@ type LocalEpisode struct {
 	Season        int64
 	SeasonTitle   string
 	Episode       float64
+	EpisodeEnd    float64
 	EpisodeTitle  string
 	Overview      string
 	Aired         string

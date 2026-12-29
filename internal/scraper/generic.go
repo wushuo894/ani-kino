@@ -295,11 +295,49 @@ func ApplyScrapedMetadata(ctx context.Context, opts ApplyOptions, task ScrapeTas
 				continue
 			}
 			if !task.ImagesOnly {
-				if t := strings.TrimSpace(matched.Title); t != "" {
-					eps[i].EpisodeTitle = t
+				mergedTitle := strings.TrimSpace(matched.Title)
+				mergedOverview := strings.TrimSpace(matched.Overview)
+				epStart := int(math.Round(eps[i].Episode))
+				if epEnd := int(math.Round(eps[i].EpisodeEnd)); epEnd > epStart {
+					limit := epEnd
+					if limit > epStart+12 {
+						limit = epStart + 12
+					}
+					var titles, overviews []string
+					if mergedTitle != "" {
+						titles = append(titles, mergedTitle)
+					}
+					if mergedOverview != "" {
+						overviews = append(overviews, mergedOverview)
+					}
+					for n := epStart + 1; n <= limit; n++ {
+						nextKey := fmt.Sprintf("%d:%.2f", eps[i].Season, float64(n))
+						nextEp, found := bySeasonEp[nextKey]
+						if !found {
+							nextEp, found = byEpOnly[n]
+						}
+						if !found {
+							continue
+						}
+						if t := strings.TrimSpace(nextEp.Title); t != "" && (len(titles) == 0 || titles[len(titles)-1] != t) {
+							titles = append(titles, t)
+						}
+						if ov := strings.TrimSpace(nextEp.Overview); ov != "" {
+							overviews = append(overviews, ov)
+						}
+					}
+					if len(titles) > 0 {
+						mergedTitle = strings.Join(titles, " / ")
+					}
+					if len(overviews) > 0 {
+						mergedOverview = strings.Join(overviews, "\n\n")
+					}
 				}
-				if ov := strings.TrimSpace(matched.Overview); ov != "" {
-					eps[i].Overview = ov
+				if mergedTitle != "" {
+					eps[i].EpisodeTitle = mergedTitle
+				}
+				if mergedOverview != "" {
+					eps[i].Overview = mergedOverview
 				}
 				if aired := strings.TrimSpace(matched.Aired); aired != "" {
 					eps[i].Aired = aired

@@ -524,6 +524,7 @@ func buildRemoteEpisode(
 		Season:       season,
 		SeasonTitle:  seasonTitle,
 		Episode:      episode,
+		EpisodeEnd:   parsed.EpisodeEnd,
 		EpisodeTitle: epTitle,
 		Overview:     overview,
 		Aired:        aired,

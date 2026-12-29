@@ -591,6 +591,8 @@ export interface EpisodeItem {
   season: number;
   seasonTitle: string;
   episode: number;
+  /** 多集单文件的结束集号（> Episode 时生效，如 S01E01-E02） */
+  episodeEnd?: number;
   episodeTitle: string;
   overview: string;
   aired: string;

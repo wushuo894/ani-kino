@@ -105,7 +105,7 @@ func (q *Queries) GetAppKV(ctx context.Context, key string) (string, error) {
 }
 
 const getLocalEpisode = `-- name: GetLocalEpisode :one
-SELECT id, item_id, season, season_title, episode, episode_title, overview,
+SELECT id, item_id, season, season_title, episode, episode_end, episode_title, overview,
        aired, runtime, file_path, file_name, ext_name, file_size, thumb_path,
        version_label, danmaku_path, subtitles_json, last_modify
 FROM local_episodes
@@ -121,6 +121,7 @@ func (q *Queries) GetLocalEpisode(ctx context.Context, id string) (LocalEpisode,
 		&i.Season,
 		&i.SeasonTitle,
 		&i.Episode,
+		&i.EpisodeEnd,
 		&i.EpisodeTitle,
 		&i.Overview,
 		&i.Aired,
@@ -337,10 +338,10 @@ func (q *Queries) InsertFavorite(ctx context.Context, arg InsertFavoriteParams) 
 
 const insertLocalEpisode = `-- name: InsertLocalEpisode :exec
 INSERT INTO local_episodes (
-	id, item_id, season, season_title, episode, episode_title, overview,
+	id, item_id, season, season_title, episode, episode_end, episode_title, overview,
 	aired, runtime, file_path, file_name, ext_name, file_size, thumb_path,
 	version_label, danmaku_path, subtitles_json, last_modify
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 `
 
 type InsertLocalEpisodeParams struct {
@@ -349,6 +350,7 @@ type InsertLocalEpisodeParams struct {
 	Season        int64
 	SeasonTitle   string
 	Episode       float64
+	EpisodeEnd    float64
 	EpisodeTitle  string
 	Overview      string
 	Aired         string
@@ -371,6 +373,7 @@ func (q *Queries) InsertLocalEpisode(ctx context.Context, arg InsertLocalEpisode
 		arg.Season,
 		arg.SeasonTitle,
 		arg.Episode,
+		arg.EpisodeEnd,
 		arg.EpisodeTitle,
 		arg.Overview,
 		arg.Aired,
@@ -492,7 +495,7 @@ func (q *Queries) ListFavorites(ctx context.Context) ([]ListFavoritesRow, error)
 }
 
 const listLocalEpisodes = `-- name: ListLocalEpisodes :many
-SELECT le.id, le.item_id, le.season, le.season_title, le.episode, le.episode_title, le.overview,
+SELECT le.id, le.item_id, le.season, le.season_title, le.episode, le.episode_end, le.episode_title, le.overview,
        le.aired, le.runtime, le.file_path, le.file_name, le.ext_name, le.file_size, le.thumb_path,
        le.version_label, le.danmaku_path, le.subtitles_json, le.last_modify,
        CAST(EXISTS(SELECT 1 FROM played_items p WHERE p.item_id = le.item_id AND p.episode_id = le.id AND p.played = 1) AS INTEGER) AS played,
@@ -510,6 +513,7 @@ type ListLocalEpisodesRow struct {
 	Season        int64
 	SeasonTitle   string
 	Episode       float64
+	EpisodeEnd    float64
 	EpisodeTitle  string
 	Overview      string
 	Aired         string
@@ -543,6 +547,7 @@ func (q *Queries) ListLocalEpisodes(ctx context.Context, itemID string) ([]ListL
 			&i.Season,
 			&i.SeasonTitle,
 			&i.Episode,
+			&i.EpisodeEnd,
 			&i.EpisodeTitle,
 			&i.Overview,
 			&i.Aired,

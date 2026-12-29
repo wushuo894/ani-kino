@@ -24,6 +24,7 @@ type ParsedMediaInfo struct {
 	BangumiID   int
 	Season      int     // -1 表示未显式指定
 	Episode     float64 // < 0 表示未显式指定
+	EpisodeEnd  float64 // > Episode 表示多集单文件结束集号（如 S01E01-E02）
 	HasSeasonEp bool    // 是否命中明确季/集标记
 	IsSpecial   bool    // 是否命中 SP/OVA/OAD/NCOP/NCED 等特别篇标记
 }
@@ -40,14 +41,14 @@ var (
 	reSeasonDirNum  = regexp.MustCompile(`(?i)^(?:season[\s._\-]*(\d{1,2})|s(\d{1,2})|第\s*(\d{1,2})\s*季)$`)
 	reSeasonDirSpec = regexp.MustCompile(`(?i)^(?:specials?|sp|ova|oad|extras?|bonus|特典|特别篇|番外)$`)
 
-	// 文件名季集提取
-	reParseSxxExx = regexp.MustCompile(`(?i)(?:^|[\s._\-\[\(])S(\d{1,2})[\s._\-]?E(\d{1,3}(?:\.\d)?)(?:v\d)?(?:$|[\s._\-\]\)])`)
-	reNumXNum     = regexp.MustCompile(`(?i)(?:^|[\s._\-\[\(])(\d{1,2})x(\d{1,3})(?:$|[\s._\-\]\)])`)
-	reEPOnly      = regexp.MustCompile(`(?i)(?:^|[\s._\-\[\(])(?:EP|E)[\s._\-]?(\d{1,3}(?:\.\d)?)(?:v\d)?(?:$|[\s._\-\]\)])`)
+	// 文件名季集提取（均支持多集单文件范围，如 S01E01-E02 / S01E01E02 / 1x01-02 / EP01-02 / 第01-02集 / [01-02]）
+	reParseSxxExx = regexp.MustCompile(`(?i)(?:^|[\s._\-\[\(])S(\d{1,2})[\s._\-]?E(\d{1,3}(?:\.\d)?)(?:v\d)?(?:(?:[\s._\-~]+E?|E)(\d{1,3}(?:\.\d)?)(?:v\d)?)?(?:$|[\s._\-\]\)])`)
+	reNumXNum     = regexp.MustCompile(`(?i)(?:^|[\s._\-\[\(])(\d{1,2})x(\d{1,3})(?:[\s\-~]+(?:\d{1,2}x)?(\d{1,3}))?(?:$|[\s._\-\]\)])`)
+	reEPOnly      = regexp.MustCompile(`(?i)(?:^|[\s._\-\[\(])(?:EP|E)[\s._\-]?(\d{1,3}(?:\.\d)?)(?:v\d)?(?:[\s\-~]+(?:EP|E)?[\s._\-]?(\d{1,3}(?:\.\d)?)(?:v\d)?)?(?:$|[\s._\-\]\)])`)
 	reCNSeason    = regexp.MustCompile(`第\s*(\d{1,2})\s*季`)
-	reCNEpisode   = regexp.MustCompile(`第\s*(\d{1,3}(?:\.\d)?)\s*[集话話回]`)
-	reBracketEp   = regexp.MustCompile(`[\[\(【](\d{1,3}(?:\.\d)?)(?:v\d)?[\]\)】]`)
-	reDashEp      = regexp.MustCompile(`\s-\s*(\d{1,3}(?:\.\d)?)(?:v\d)?(?:$|[\s.\[\(])`)
+	reCNEpisode   = regexp.MustCompile(`第\s*(\d{1,3}(?:\.\d)?)(?:\s*[\-~至到]\s*(\d{1,3}(?:\.\d)?))?\s*[集话話回]`)
+	reBracketEp   = regexp.MustCompile(`[\[\(【](\d{1,3}(?:\.\d)?)(?:v\d)?(?:[\-~](\d{1,3}(?:\.\d)?)(?:v\d)?)?[\]\)】]`)
+	reDashEp      = regexp.MustCompile(`\s-\s*(\d{1,3}(?:\.\d)?)(?:v\d)?(?:[\-~](\d{1,3}(?:\.\d)?)(?:v\d)?)?(?:$|[\s.\[\(])`)
 	reSpecialTag  = regexp.MustCompile(`(?i)(?:^|[\s._\-\[\(])(?:sp|ova|oad|ncop|nced|pv|cm|menu|special|特典|番外)\d*(?:$|[\s._\-\]\)])`)
 
 	// 字幕组前缀（方括号/中文方括号包裹在最开头）
@@ -96,6 +97,14 @@ func IsGroupingDirName(name string) bool {
 	return false
 }
 
+// validEpisodeRange 校验多集单文件的起止集号，仅允许严格递增且跨度不超过 24 集，防止误把年份或编码参数当集号。
+func validEpisodeRange(start, end float64) float64 {
+	if start >= 0 && end > start && end-start <= 24 {
+		return end
+	}
+	return 0
+}
+
 // ParseMediaName 从目录名或视频文件名解析显式 ID、发行年份、季/集号与清洗后的干净片名。
 func ParseMediaName(raw string) ParsedMediaInfo {
 	info := ParsedMediaInfo{
@@ -125,34 +134,64 @@ func ParseMediaName(raw string) ParsedMediaInfo {
 		s = reBGMID.ReplaceAllString(s, " ")
 	}
 
-	// 2. 识别季/集号与特别篇标记
-	if m := reParseSxxExx.FindStringSubmatch(s); len(m) == 3 {
+	// 2. 识别季/集号与特别篇标记（含多集单文件范围）
+	if m := reParseSxxExx.FindStringSubmatch(s); len(m) >= 3 {
 		info.Season, _ = strconv.Atoi(m[1])
 		info.Episode, _ = strconv.ParseFloat(m[2], 64)
+		if len(m) >= 4 && m[3] != "" {
+			if end, err := strconv.ParseFloat(m[3], 64); err == nil {
+				info.EpisodeEnd = validEpisodeRange(info.Episode, end)
+			}
+		}
 		info.HasSeasonEp = true
 		if info.Season == 0 {
 			info.IsSpecial = true
 		}
-	} else if m := reNumXNum.FindStringSubmatch(s); len(m) == 3 {
+	} else if m := reNumXNum.FindStringSubmatch(s); len(m) >= 3 {
 		info.Season, _ = strconv.Atoi(m[1])
 		info.Episode, _ = strconv.ParseFloat(m[2], 64)
+		if len(m) >= 4 && m[3] != "" {
+			if end, err := strconv.ParseFloat(m[3], 64); err == nil {
+				info.EpisodeEnd = validEpisodeRange(info.Episode, end)
+			}
+		}
 		info.HasSeasonEp = true
-	} else if m := reCNEpisode.FindStringSubmatch(s); len(m) == 2 {
+	} else if m := reCNEpisode.FindStringSubmatch(s); len(m) >= 2 {
 		info.Episode, _ = strconv.ParseFloat(m[1], 64)
+		if len(m) >= 3 && m[2] != "" {
+			if end, err := strconv.ParseFloat(m[2], 64); err == nil {
+				info.EpisodeEnd = validEpisodeRange(info.Episode, end)
+			}
+		}
 		info.HasSeasonEp = true
-	} else if m := reEPOnly.FindStringSubmatch(s); len(m) == 2 {
+	} else if m := reEPOnly.FindStringSubmatch(s); len(m) >= 2 {
 		info.Episode, _ = strconv.ParseFloat(m[1], 64)
+		if len(m) >= 3 && m[2] != "" {
+			if end, err := strconv.ParseFloat(m[2], 64); err == nil {
+				info.EpisodeEnd = validEpisodeRange(info.Episode, end)
+			}
+		}
 		info.HasSeasonEp = true
-	} else if m := reDashEp.FindStringSubmatch(s); len(m) == 2 {
+	} else if m := reDashEp.FindStringSubmatch(s); len(m) >= 2 {
 		info.Episode, _ = strconv.ParseFloat(m[1], 64)
+		if len(m) >= 3 && m[2] != "" {
+			if end, err := strconv.ParseFloat(m[2], 64); err == nil {
+				info.EpisodeEnd = validEpisodeRange(info.Episode, end)
+			}
+		}
 		info.HasSeasonEp = true
 	} else {
-		// 扫描方括号集数 [01]，排除年份与常见分辨率
+		// 扫描方括号集数 [01] 或 [01-02]，排除年份与常见分辨率
 		for _, m := range reBracketEp.FindAllStringSubmatch(s, -1) {
-			if len(m) == 2 {
+			if len(m) >= 2 {
 				val, err := strconv.ParseFloat(m[1], 64)
 				if err == nil && val >= 0 && val <= 999 {
 					info.Episode = val
+					if len(m) >= 3 && m[2] != "" {
+						if end, endErr := strconv.ParseFloat(m[2], 64); endErr == nil {
+							info.EpisodeEnd = validEpisodeRange(info.Episode, end)
+						}
+					}
 					info.HasSeasonEp = true
 					break
 				}
@@ -847,13 +886,16 @@ func buildUnscrapedEpisode(itemID, seriesDir, videoPath string, info fs.FileInfo
 	if epNum < 0 {
 		epNum = 1
 	}
+	epEnd := parsed.EpisodeEnd
 
 	seasonTitle := fmt.Sprintf("第 %d 季", season)
 	if season == 0 {
 		seasonTitle = "特别篇"
 	}
 	epTitle := base
-	if epNum > 0 {
+	if epEnd > epNum {
+		epTitle = fmt.Sprintf("第 %g-%g 集", epNum, epEnd)
+	} else if epNum > 0 {
 		epTitle = fmt.Sprintf("第 %g 集", epNum)
 	}
 
@@ -863,6 +905,7 @@ func buildUnscrapedEpisode(itemID, seriesDir, videoPath string, info fs.FileInfo
 		Season:       season,
 		SeasonTitle:  seasonTitle,
 		Episode:      epNum,
+		EpisodeEnd:   epEnd,
 		EpisodeTitle: epTitle,
 		FilePath:     videoPath,
 		FileName:     fileName,

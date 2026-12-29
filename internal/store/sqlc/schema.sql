@@ -46,6 +46,7 @@ CREATE TABLE local_episodes (
 	season INTEGER NOT NULL DEFAULT 1,
 	season_title TEXT NOT NULL DEFAULT '',
 	episode REAL NOT NULL DEFAULT 1,
+	episode_end REAL NOT NULL DEFAULT 0,
 	episode_title TEXT NOT NULL DEFAULT '',
 	overview TEXT NOT NULL DEFAULT '',
 	aired TEXT NOT NULL DEFAULT '',

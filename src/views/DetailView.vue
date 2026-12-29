@@ -2,7 +2,7 @@
 import { imageURL } from '../utils/imageURL'
 import { trackFirstBatch } from '../utils/loadTiming'
 import type { DetailNavigationState } from '../utils/detailNavigation'
-import { getEpisodeSeasons, groupEpisodeVersions } from '../utils/episodes'
+import { formatEpisodeNumber, getEpisodeSeasons, groupEpisodeVersions } from '../utils/episodes'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useIntersectionObserver, useIntervalFn, useStorage, useTimeoutFn } from '@vueuse/core'
 import { useCrossSourceGrouping } from '../composables/useCrossSourceGrouping'
@@ -1181,7 +1181,7 @@ async function handleToggleEpisodePlayed(ep: EpisodeItem, played: boolean) {
     if (detail.value) {
       let clearedLastEp = false
       for (const e of detail.value.episodes) {
-        if (e.season === ep.season && e.episode === ep.episode) {
+        if (e.season === ep.season && e.episode === ep.episode && (e.episodeEnd || 0) === (ep.episodeEnd || 0)) {
           e.played = played
           if (!played) {
             e.positionSec = 0
@@ -1199,7 +1199,8 @@ async function handleToggleEpisodePlayed(ep: EpisodeItem, played: boolean) {
     }
     emit('favorite-changed')
     if (!played) emit('history-deleted')
-    message.success(played ? `第 ${ep.episode} 集已标记为已看` : `第 ${ep.episode} 集已标记为未看并重置进度`)
+    const epLabel = formatEpisodeNumber(ep)
+    message.success(played ? `第 ${epLabel} 集已标记为已看` : `第 ${epLabel} 集已标记为未看并重置进度`)
   } catch (err: any) {
     message.error(err?.message || '更新单集观看状态失败')
   }
@@ -1283,7 +1284,7 @@ const epMenuItems = computed<ContextMenuItem[]>(() => {
 const epMenuTitle = computed(() => {
   const ep = epMenuTarget.value
   if (!ep) return ''
-  return `EP ${ep.episode} · ${ep.episodeTitle}`
+  return `EP ${formatEpisodeNumber(ep)} · ${ep.episodeTitle}`
 })
 
 const epMenuSubtitle = computed(() => {
@@ -2030,7 +2031,7 @@ function handleShareEpisode(ep: EpisodeItem) {
                   </span>
                   <span v-else class="ep-unwatched-dot" />
                 </button>
-                <span class="ep-num-tag">EP {{ grp.primary.episode }}</span>
+                <span class="ep-num-tag">EP {{ formatEpisodeNumber(grp.primary) }}</span>
                 <span
                   v-if="isEpisodeDownloaded(grp.primary)"
                   class="ep-downloaded-tag"
