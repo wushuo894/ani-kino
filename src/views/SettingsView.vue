@@ -106,6 +106,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   deband: false,
   hdrMode: 'auto',
   hdrToneMapping: false,
+  hdrTargetPeak: 0,
   highQualityScale: false,
   hwdecMode: 'auto-safe',
   interpolation: false,

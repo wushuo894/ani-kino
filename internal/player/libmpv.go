@@ -310,6 +310,7 @@ func (m *Manager) playLocked(req PlayRequest) error {
 		Deband:           req.Settings.Deband,
 		HDRMode:          hdrMode,
 		HDRToneMapping:   hdrMode == model.HDRModeToneMap,
+		HDRTargetPeak:    model.NormalizeHDRTargetPeak(req.Settings.HDRTargetPeak),
 		HighQualityScale: req.Settings.HighQualityScale,
 		HwdecMode:        hwMode,
 		Interpolation:    req.Settings.Interpolation,
@@ -1448,6 +1449,7 @@ func (m *Manager) GetPlaybackState() model.PlayerPlaybackState {
 		Deband:           m.currentVideoOpts.Deband,
 		HDRMode:          model.NormalizeHDRMode(m.currentVideoOpts.HDRMode, m.currentVideoOpts.HDRToneMapping),
 		HDRToneMapping:   m.currentVideoOpts.HDRToneMapping,
+		HDRTargetPeak:    model.NormalizeHDRTargetPeak(m.currentVideoOpts.HDRTargetPeak),
 		HighQualityScale: m.currentVideoOpts.HighQualityScale,
 		HwdecMode:        m.currentVideoOpts.HwdecMode,
 		Interpolation:    m.currentVideoOpts.Interpolation,
@@ -2405,6 +2407,7 @@ func (m *Manager) ApplyVideoOptionsLive(opts model.VideoQualityOptions) error {
 	opts.VideoRotate = normalizeVideoRotate(opts.VideoRotate)
 	opts.HDRMode = model.NormalizeHDRMode(opts.HDRMode, opts.HDRToneMapping)
 	opts.HDRToneMapping = opts.HDRMode == model.HDRModeToneMap
+	opts.HDRTargetPeak = model.NormalizeHDRTargetPeak(opts.HDRTargetPeak)
 	opts.VideoBrightness = clampInt(opts.VideoBrightness, -50, 50)
 	opts.VideoContrast = clampInt(opts.VideoContrast, -50, 50)
 	opts.VideoSaturation = clampInt(opts.VideoSaturation, -50, 50)
@@ -2472,6 +2475,11 @@ func applyVideoProperties(opts model.VideoQualityOptions, gpuNext, edr bool, set
 	default:
 		set("hdr-compute-peak", "no")
 		set("tone-mapping", "auto")
+	}
+	if peak := model.NormalizeHDRTargetPeak(opts.HDRTargetPeak); peak > 0 && hdrMode != model.HDRModeOff {
+		set("target-peak", strconv.Itoa(peak))
+	} else {
+		set("target-peak", "auto")
 	}
 	if opts.Deband {
 		set("deband", "yes")

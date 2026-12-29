@@ -58,6 +58,13 @@ const avMultiAudioOptions = [
 
 const hdrMode = computed(() => resolveHDRMode(props.settings.hdrMode, props.settings.hdrToneMapping))
 const hdrDescription = computed(() => hdrModeOptions.find(option => option.id === hdrMode.value)?.description)
+const hdrPeakOptions = [
+  { value: 0, label: '自动' },
+  { value: 400, label: '400' },
+  { value: 600, label: '600' },
+  { value: 1000, label: '1000' },
+  { value: 1500, label: '1500' },
+]
 
 // 同步旧版开关，设置在不同版本间迁移时仍能正确读取。
 function selectHDRMode(mode: HDRMode) {
@@ -564,6 +571,26 @@ function resetVideoColors() {
             @click="selectHDRMode(option.id)"
           >
             {{ option.label }}
+          </button>
+        </div>
+      </div>
+
+      <div v-if="hdrMode !== 'off'" class="setting-row">
+        <div class="row-text">
+          <div class="row-title">HDR 峰值亮度（nit）</div>
+          <div class="row-sub">杜比视界与 HDR10 动态映射的目标峰值亮度；自动由系统或驱动协商，按屏幕规格指定可改善过暗或过曝</div>
+        </div>
+        <div class="lang-segment" role="group" aria-label="HDR 峰值亮度">
+          <button
+            v-for="opt in hdrPeakOptions"
+            :key="opt.value"
+            type="button"
+            class="lang-seg-btn"
+            :class="{ active: (settings.hdrTargetPeak || 0) === opt.value }"
+            :aria-pressed="(settings.hdrTargetPeak || 0) === opt.value"
+            @click="settings.hdrTargetPeak = opt.value"
+          >
+            {{ opt.label }}
           </button>
         </div>
       </div>

@@ -11,21 +11,26 @@ import (
 	"github.com/wushuo894/ani-kino/internal/model"
 )
 
-// 仅自动模式允许 GPU Next 协商 HDR；强制色调映射与关闭用不同的映射策略。
+// 仅自动模式允许 GPU Next 协商 HDR；强制色调映射与关闭用不同的映射策略，且正确下发 target-peak。
 func TestHDRVideoModes(t *testing.T) {
 	for _, tt := range []struct {
-		mode, hint, mapping string
+		mode     string
+		peak     int
+		hint     string
+		mapping  string
+		wantPeak string
 	}{
-		{model.HDRModeAuto, "auto", "auto"},
-		{model.HDRModeToneMap, "no", "spline"},
-		{model.HDRModeOff, "no", "auto"},
+		{model.HDRModeAuto, 0, "auto", "auto", "auto"},
+		{model.HDRModeAuto, 1000, "auto", "auto", "1000"},
+		{model.HDRModeToneMap, 400, "no", "spline", "400"},
+		{model.HDRModeOff, 1000, "no", "auto", "auto"},
 	} {
 		got := make(map[string]string)
-		applyVideoProperties(model.VideoQualityOptions{HDRMode: tt.mode}, true, false,
+		applyVideoProperties(model.VideoQualityOptions{HDRMode: tt.mode, HDRTargetPeak: tt.peak}, true, false,
 			func(name, value string) { got[name] = value })
-		if got["target-colorspace-hint"] != tt.hint || got["tone-mapping"] != tt.mapping {
-			t.Errorf("%s HDR mode: got hint=%q mapping=%q, want %q/%q",
-				tt.mode, got["target-colorspace-hint"], got["tone-mapping"], tt.hint, tt.mapping)
+		if got["target-colorspace-hint"] != tt.hint || got["tone-mapping"] != tt.mapping || got["target-peak"] != tt.wantPeak {
+			t.Errorf("%s HDR mode (peak=%d): got hint=%q mapping=%q peak=%q, want %q/%q/%q",
+				tt.mode, tt.peak, got["target-colorspace-hint"], got["tone-mapping"], got["target-peak"], tt.hint, tt.mapping, tt.wantPeak)
 		}
 	}
 }

@@ -571,6 +571,7 @@ type AppSettings struct {
 	Deband                 bool               `json:"deband"`                 // 去色带（修复暗部断层）
 	HDRMode                string             `json:"hdrMode,omitempty"`      // auto | tone-map | off
 	HDRToneMapping         bool               `json:"hdrToneMapping"`         // 兼容旧版设置的色调映射开关
+	HDRTargetPeak          int                `json:"hdrTargetPeak"`          // 显示器峰值亮度（nit，0 表示自动协商，支持 100..4000）
 	HighQualityScale       bool               `json:"highQualityScale"`       // 高质量缩放（ewa_lanczossharp）
 	HwdecMode              string             `json:"hwdecMode"`              // auto-safe | auto-copy | no
 	Interpolation          bool               `json:"interpolation"`          // 补帧平滑 / 防抖动（display-resample + oversample）
@@ -875,12 +876,27 @@ func NormalizeHDRMode(mode string, legacyToneMapping bool) string {
 	}
 }
 
+// NormalizeHDRTargetPeak 规范化 libmpv target-peak 尼特值（0 表示 auto，有效区间 100..4000）。
+func NormalizeHDRTargetPeak(peak int) int {
+	if peak <= 0 {
+		return 0
+	}
+	if peak < 100 {
+		return 100
+	}
+	if peak > 4000 {
+		return 4000
+	}
+	return peak
+}
+
 // VideoQualityOptions 播放画质、色彩与解码独立开关组（支持播放中实时热切换）。
 type VideoQualityOptions struct {
 	Anime4KMode      string `json:"anime4kMode"`       // off | fast | hq
 	Deband           bool   `json:"deband"`            // 去色带
 	HDRMode          string `json:"hdrMode,omitempty"` // auto | tone-map | off
 	HDRToneMapping   bool   `json:"hdrToneMapping"`    // 兼容旧版调用
+	HDRTargetPeak    int    `json:"hdrTargetPeak"`     // 峰值亮度（nit，0 表示自动）
 	HighQualityScale bool   `json:"highQualityScale"`  // 高质量缩放
 	HwdecMode        string `json:"hwdecMode"`         // auto-safe | auto-copy | no
 	Interpolation    bool   `json:"interpolation"`     // 补帧平滑
@@ -1168,6 +1184,7 @@ type PlayerPlaybackState struct {
 	Deband           bool              `json:"deband"`
 	HDRMode          string            `json:"hdrMode"`
 	HDRToneMapping   bool              `json:"hdrToneMapping"`
+	HDRTargetPeak    int               `json:"hdrTargetPeak"`
 	HighQualityScale bool              `json:"highQualityScale"`
 	HwdecMode        string            `json:"hwdecMode"`
 	Interpolation    bool              `json:"interpolation"`

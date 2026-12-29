@@ -109,6 +109,8 @@ export interface AppSettings {
   hdrMode?: string;
   /** 兼容旧版设置的色调映射开关 */
   hdrToneMapping: boolean;
+  /** 显示器峰值亮度（nit，0 表示自动协商，支持 100..4000） */
+  hdrTargetPeak: number;
   /** 高质量缩放（ewa_lanczossharp） */
   highQualityScale: boolean;
   /** auto-safe | auto-copy | no */
@@ -1024,6 +1026,7 @@ export interface PlayerPlaybackState {
   deband: boolean;
   hdrMode: string;
   hdrToneMapping: boolean;
+  hdrTargetPeak: number;
   highQualityScale: boolean;
   hwdecMode: string;
   interpolation: boolean;
@@ -1450,6 +1453,8 @@ export interface VideoQualityOptions {
   hdrMode?: string;
   /** 兼容旧版调用 */
   hdrToneMapping: boolean;
+  /** 峰值亮度（nit，0 表示自动） */
+  hdrTargetPeak: number;
   /** 高质量缩放 */
   highQualityScale: boolean;
   /** auto-safe | auto-copy | no */
