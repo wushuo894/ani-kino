@@ -1376,14 +1376,14 @@ func (a *App) PlayerToggleMute() error {
 	return nil
 }
 
-// PlayerSetSpeed 设置播放倍速（0.25x ~ 8.0x）。
+// PlayerSetSpeed 设置播放倍速（0.25x ~ 16.0x）。
 func (a *App) PlayerSetSpeed(speed float64) error {
 	if speed <= 0 {
 		speed = 1.0
 	} else if speed < 0.25 {
 		speed = 0.25
-	} else if speed > 8.0 {
-		speed = 8.0
+	} else if speed > 16.0 {
+		speed = 16.0
 	}
 	err := a.player.SetSpeed(speed)
 	if err == nil {

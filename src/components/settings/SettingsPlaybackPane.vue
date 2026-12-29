@@ -21,7 +21,7 @@ interface LangPreset {
 
 const defaultSpeedOptions = [0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3, 4]
 const seekStepOptions = [3, 5, 10, 15, 30]
-const holdSpeedOptions = [1.5, 2, 2.5, 3, 4, 6, 8]
+const holdSpeedOptions = [1.5, 2, 2.5, 3, 4, 6, 8, 12, 16]
 
 const audioLangPresets: LangPreset[] = [
   { id: 'ja', label: '日语', codes: 'jpn,ja,jp', match: ['jpn', 'ja', 'jp'] },

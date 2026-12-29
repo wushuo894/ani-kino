@@ -169,7 +169,7 @@ func openAVPlayer(req PlayRequest) (nativePlayer, error) {
 	p := &darwinAVPlayer{
 		window:            objc.ID(req.WindowHandle),
 		startSec:          req.StartSec,
-		speed:             clampFloat(req.Settings.DefaultSpeed, 0.25, 8.0, 1.0),
+		speed:             clampFloat(req.Settings.DefaultSpeed, 0.25, 16.0, 1.0),
 		paused:            req.startPaused,
 		aspectMode:        normalizeAspectMode(req.Settings.AspectMode),
 		metalFXUpscale:    req.Settings.AVMetalFXUpscale,
