@@ -610,9 +610,9 @@ type AppSettings struct {
 	RememberVolume         bool               `json:"rememberVolume" cloud:"local"`       // 记忆上次退出时的音量与静音状态
 	LastVolume             int                `json:"lastVolume" cloud:"local"`           // 上次记忆音量（0..MaxVolume）
 	LastMuted              bool               `json:"lastMuted" cloud:"local"`            // 上次记忆静音状态
-	DefaultSpeed           float64            `json:"defaultSpeed"`                       // 默认播放倍速（0.25..16.0）
+	DefaultSpeed           float64            `json:"defaultSpeed"`                       // 默认播放倍速（0.25..8.0）
 	SeekStepSec            int                `json:"seekStepSec"`                        // 方向键快进/快退步长（秒）
-	HoldSpeed              float64            `json:"holdSpeed"`                          // 长按右方向键临时倍速（1.5..16.0）
+	HoldSpeed              float64            `json:"holdSpeed"`                          // 长按右方向键临时倍速（1.5..8.0）
 	ShowPlaybackSpeed      bool               `json:"showPlaybackSpeed"`                  // 播放中常驻显示视频流实时加载速度（默认关闭；载入与缓冲阶段始终显示）
 	DemuxerCacheMB         int                `json:"demuxerCacheMb" cloud:"local"`       // 高码率缓冲（MB）
 	CacheMode              string             `json:"cacheMode" cloud:"local"`            // memory | disk（磁盘缓存适合 4K Remux）

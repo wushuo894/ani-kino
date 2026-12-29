@@ -285,8 +285,8 @@ func mkvLiveArgs(files *mkvPlaybackFiles, input []string, tracks []mkvTrack, sha
 	// 轨道信息已在前置探测阶段确认，收紧 probesize / analyzeduration 避免 FFmpeg 默认缓冲 5MB/5s 才吐首帧。
 	args := []string{"-nostdin", "-v", "error", "-y", "-copyts", "-probesize", "262144", "-analyzeduration", "200000"}
 	if remote {
-		// 远端拉流允许前 8 秒全速突发以秒出首片，随后按 16 倍速拉取以覆盖最高 16.0x 倍速播放。
-		args = append(args, "-readrate", "16")
+		// 远端拉流允许前 8 秒全速突发以秒出首片，随后按 8 倍速拉取以覆盖最高 8.0x 倍速播放。
+		args = append(args, "-readrate", "8")
 		if readrateBurst {
 			args = append(args, "-readrate_initial_burst", "8")
 		}

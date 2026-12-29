@@ -104,12 +104,12 @@ func (m *Manager) ToggleMute() (bool, error) {
 	return m.GetPlaybackState().Muted, nil
 }
 
-// SetSpeed 设置播放倍速（0.25x ~ 16.0x），暂停中的 AVPlayer 会在恢复时应用此值。
+// SetSpeed 设置播放倍速（0.25x ~ 8.0x），暂停中的 AVPlayer 会在恢复时应用此值。
 func (m *Manager) SetSpeed(speed float64) error {
 	if math.IsNaN(speed) || math.IsInf(speed, 0) {
 		return errors.New("无效的播放倍速")
 	}
-	speed = clampFloat(speed, 0.25, 16.0, 1.0)
+	speed = clampFloat(speed, 0.25, 8.0, 1.0)
 	if handled, _, err := m.nativeTransport(nativeSetSpeed, speed); handled {
 		return err
 	}

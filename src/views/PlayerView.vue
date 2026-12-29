@@ -434,7 +434,7 @@ const qualitySummaryLabel = computed(() => {
 })
 
 const speedOptions = computed(() =>
-  [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 8.0, 12.0, 16.0].map((sp) => ({
+  [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 8.0].map((sp) => ({
     label: `${sp}x${Math.abs(state.value.speed - sp) < 0.03 ? ' ✓' : ''}`,
     key: String(sp),
   })),
@@ -1049,7 +1049,7 @@ async function handleScreenshot(fromShortcut = false) {
 async function handleSelectSpeed(key: string) {
   const sp = Number(key)
   if (!Number.isFinite(sp)) return
-  const clamped = Math.min(16.0, Math.max(0.25, Math.round(sp * 100) / 100))
+  const clamped = Math.min(8.0, Math.max(0.25, Math.round(sp * 100) / 100))
   await Backend.playerSetSpeed(clamped).catch(() => {})
   state.value.speed = clamped
   showToast(`播放倍速：${clamped}x`)
@@ -1057,15 +1057,8 @@ async function handleSelectSpeed(key: string) {
 
 async function handleStepSpeed(direction: -1 | 1) {
   const cur = Number.isFinite(state.value.speed) && state.value.speed > 0 ? state.value.speed : 1
-  const step =
-    cur > 8 || (cur === 8 && direction > 0)
-      ? 2.0
-      : cur > 4 || (cur === 4 && direction > 0)
-        ? 1.0
-        : cur > 2 || (cur === 2 && direction > 0)
-          ? 0.5
-          : 0.25
-  const next = Math.min(16.0, Math.max(0.25, Math.round((cur + direction * step) * 100) / 100))
+  const step = cur > 4 || (cur === 4 && direction > 0) ? 1.0 : cur > 2 || (cur === 2 && direction > 0) ? 0.5 : 0.25
+  const next = Math.min(8.0, Math.max(0.25, Math.round((cur + direction * step) * 100) / 100))
   if (Math.abs(next - cur) < 0.001) return
   await handleSelectSpeed(String(next))
 }
@@ -2135,7 +2128,7 @@ onBeforeUnmount(() => {
                   type="button"
                   class="speed-step-btn"
                   title="提高倍速"
-                  :disabled="state.speed >= 16.0"
+                  :disabled="state.speed >= 8.0"
                   @click="handleStepSpeed(1)"
                 >
                   +

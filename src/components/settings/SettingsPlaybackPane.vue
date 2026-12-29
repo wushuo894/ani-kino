@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useEventListener } from '@vueuse/core'
-import { NButton, NInput, NInputNumber, NSwitch, useMessage } from 'naive-ui'
+import { NButton, NInput, NInputNumber, NSelect, NSwitch, useMessage } from 'naive-ui'
 import { App, type AppSettings } from '../../mygo'
 
 const props = defineProps<{
@@ -19,9 +19,15 @@ interface LangPreset {
   match: string[]
 }
 
-const defaultSpeedOptions = [0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3, 4]
+const defaultSpeedOptions = [0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3, 4].map((sp) => ({
+  label: sp === 1 ? '1x（正常）' : `${sp}x`,
+  value: sp,
+}))
 const seekStepOptions = [3, 5, 10, 15, 30]
-const holdSpeedOptions = [1.5, 2, 2.5, 3, 4, 6, 8, 12, 16]
+const holdSpeedOptions = [1.5, 2, 2.5, 3, 4, 6, 8].map((sp) => ({
+  label: `${sp}x`,
+  value: sp,
+}))
 
 const audioLangPresets: LangPreset[] = [
   { id: 'ja', label: '日语', codes: 'jpn,ja,jp', match: ['jpn', 'ja', 'jp'] },
@@ -230,18 +236,14 @@ function resetKeybindings() {
           <div class="row-title">默认播放倍速</div>
           <div class="row-sub">每次开始播放新剧集时的初始速度</div>
         </div>
-        <div class="lang-segment" role="radiogroup" aria-label="默认播放倍速">
-          <button
-            v-for="sp in defaultSpeedOptions"
-            :key="sp"
-            type="button"
-            class="lang-seg-btn"
-            :class="{ active: Math.abs((settings.defaultSpeed || 1) - sp) < 0.05 }"
-            @click="settings.defaultSpeed = sp"
-          >
-            {{ sp }}x
-          </button>
-        </div>
+        <NSelect
+          :value="settings.defaultSpeed || 1"
+          size="small"
+          :options="defaultSpeedOptions"
+          aria-label="默认播放倍速"
+          style="width: 132px; flex-shrink: 0"
+          @update:value="(v: number) => (settings.defaultSpeed = v)"
+        />
       </div>
 
       <div class="setting-row">
@@ -268,18 +270,14 @@ function resetKeybindings() {
           <div class="row-title">长按 → 临时倍速</div>
           <div class="row-sub">播放中按住右方向键触发临时快进，松开自动恢复</div>
         </div>
-        <div class="lang-segment" role="radiogroup" aria-label="长按临时倍速">
-          <button
-            v-for="sp in holdSpeedOptions"
-            :key="sp"
-            type="button"
-            class="lang-seg-btn"
-            :class="{ active: Math.abs((settings.holdSpeed || 2) - sp) < 0.05 }"
-            @click="settings.holdSpeed = sp"
-          >
-            {{ sp }}x
-          </button>
-        </div>
+        <NSelect
+          :value="settings.holdSpeed || 2"
+          size="small"
+          :options="holdSpeedOptions"
+          aria-label="长按临时倍速"
+          style="width: 132px; flex-shrink: 0"
+          @update:value="(v: number) => (settings.holdSpeed = v)"
+        />
       </div>
 
       <div v-if="!isAvPlayer" class="setting-row">

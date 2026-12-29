@@ -41,8 +41,10 @@ var avRuntime struct {
 }
 
 type avSeek struct {
-	target float64
-	result atomic.Int32 // 0 等待，1 成功，-1 被取消或跳转失败。
+	target  float64
+	result  atomic.Int32 // 0 等待，1 成功，-1 被取消或跳转失败。
+	startup bool
+	resumed bool // 仅主线程读写，完成回调与快照共享一次恢复机会。
 }
 
 // darwinAVPlayer 的 Objective-C 对象只在 AppKit 主线程访问，通知回调只写入原子标记。
@@ -169,7 +171,7 @@ func openAVPlayer(req PlayRequest) (nativePlayer, error) {
 	p := &darwinAVPlayer{
 		window:            objc.ID(req.WindowHandle),
 		startSec:          req.StartSec,
-		speed:             clampFloat(req.Settings.DefaultSpeed, 0.25, 16.0, 1.0),
+		speed:             clampFloat(req.Settings.DefaultSpeed, 0.25, 8.0, 1.0),
 		paused:            req.startPaused,
 		aspectMode:        normalizeAspectMode(req.Settings.AspectMode),
 		metalFXUpscale:    req.Settings.AVMetalFXUpscale,
@@ -313,7 +315,7 @@ func (p *darwinAVPlayer) attachAndStart() error {
 		p.loadAudioGroupLocked()
 		if p.streamTimeline != nil || (p.startSec > 0 && !math.IsInf(p.startSec, 0)) {
 			p.startingSeek = true
-			p.seek(p.startSec)
+			p.seek(p.startSec, 0.1)
 		} else {
 			p.applyRate()
 		}
@@ -366,8 +368,7 @@ func (p *darwinAVPlayer) snapshot() (s nativePlaybackSnapshot) {
 					p.startingSeek = false
 					p.startupMayPlayImmediately = s.seeked && p.streamTimeline != nil
 				}
-				// 跳转完成后按用户真实的暂停意图恢复播放或保持暂停。
-				p.applyRate()
+				p.resumeAfterSeek(pending)
 			}
 		}
 		if p.pendingSeek != nil {
@@ -490,13 +491,14 @@ func (p *darwinAVPlayer) control(op nativePlayerControl, value float64) (state n
 			if p.streamTimeline != nil {
 				value -= p.streamTimeline.origin
 			}
-			p.seek(value)
+			p.seek(value, 0.1)
 		case nativeSeekRelative:
 			position := avSend[avTime](p.player, "currentTime").seconds()
 			if p.pendingSeek != nil && p.pendingSeek.result.Load() == 0 {
 				position = p.pendingSeek.target
 			}
-			p.seek(position + value)
+			// 固定步长跳转允许系统就近定位，留出比进度条拖动更大的关键帧容差。
+			p.seek(position+value, min(0.5, math.Abs(value)/4))
 		case nativeSetVolume:
 			avSend[struct{}](p.player, "setVolume:", float32(clampInt(int(value), 0, 100))/100)
 		case nativeToggleMute:
@@ -531,8 +533,24 @@ func (p *darwinAVPlayer) applyRate() {
 	avSend[struct{}](p.player, "setRate:", float32(p.speed))
 }
 
-// seek 按毫秒精度定位，异步完成后只发布仍有效的最新一次跳转。
-func (p *darwinAVPlayer) seek(sec float64) {
+// resumeAfterSeek 在主线程恢复最新跳转；已有足够连续缓冲时可直接播放。
+func (p *darwinAVPlayer) resumeAfterSeek(pending *avSeek) {
+	if pending.resumed {
+		return
+	}
+	pending.resumed = true
+	if !p.paused && !pending.startup && pending.result.Load() > 0 {
+		position := avSend[avTime](p.player, "currentTime").seconds()
+		if p.loadedRangeEnd(position)-position >= max(2, 1.5*p.speed) {
+			avSend[struct{}](p.player, "playImmediatelyAtRate:", float32(p.speed))
+			return
+		}
+	}
+	p.applyRate()
+}
+
+// seek 按指定容差异步定位，完成后在主线程立即恢复播放，不等待下一次状态轮询。
+func (p *darwinAVPlayer) seek(sec, toleranceSec float64) {
 	sec = max(0, sec)
 	if duration := avSend[avTime](p.item, "duration").seconds(); duration > 0 {
 		sec = min(sec, duration)
@@ -543,18 +561,26 @@ func (p *darwinAVPlayer) seek(sec float64) {
 	if !p.paused {
 		avSend[struct{}](p.player, "pause")
 	}
-	pending := &avSeek{target: sec}
+	pending := &avSeek{target: sec, startup: p.startingSeek}
 	p.pendingSeek = pending
 	block := objc.NewBlock(func(_ objc.Block, finished bool) {
 		if finished {
 			pending.result.Store(1)
+			if !pending.startup {
+				// 回调线程不直接访问 AVPlayer；排队后再检查跳转是否已被替换。
+				go onAVMain(func() {
+					if p.player != 0 && p.pendingSeek == pending {
+						p.resumeAfterSeek(pending)
+					}
+				})
+			}
 		} else {
 			pending.result.Store(-1)
 		}
 	})
 	defer block.Release()
 	at := avTime{value: int64(math.Round(sec * 1000)), scale: 1000, flags: 1}
-	tolerance := avTime{value: 100, scale: 1000, flags: 1}
+	tolerance := avTime{value: int64(math.Round(toleranceSec * 1000)), scale: 1000, flags: 1}
 	avSend[struct{}](p.player, "seekToTime:toleranceBefore:toleranceAfter:completionHandler:", at, tolerance, tolerance, block)
 }
 

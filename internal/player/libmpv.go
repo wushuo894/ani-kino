@@ -646,7 +646,7 @@ func (m *Manager) registerLoadLocked(req PlayRequest, presetID string, videoOpts
 	if m.seekStepSec <= 0 {
 		m.seekStepSec = 5
 	}
-	m.holdSpeed = clampFloat(req.Settings.HoldSpeed, 1.5, 16.0, 2.0)
+	m.holdSpeed = clampFloat(req.Settings.HoldSpeed, 1.5, 8.0, 2.0)
 	m.screenshotFmt = normalizeScreenshotFormat(req.Settings.ScreenshotFormat)
 	m.screenshotSub = req.Settings.ScreenshotIncludeSub
 	m.cachedMediaInfoAt = time.Time{}
@@ -896,7 +896,7 @@ func (m *Manager) applyOptions(api *libmpvAPI, ctx uintptr, req PlayRequest, opt
 			setOpt("mute", "yes")
 		}
 	}
-	speed := clampFloat(req.Settings.DefaultSpeed, 0.25, 16.0, 1.0)
+	speed := clampFloat(req.Settings.DefaultSpeed, 0.25, 8.0, 1.0)
 	if speed != 1.0 {
 		setOpt("speed", fmt.Sprintf("%.2f", speed))
 	}
