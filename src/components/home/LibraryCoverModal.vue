@@ -364,7 +364,7 @@ async function handleApply() {
               </div>
             </div>
 
-            <!-- 12 款艺术风格快速切换画廊 -->
+            <!-- 艺术风格快速切换画廊 -->
             <div class="styles-section">
               <div class="styles-heading">选择生成样式</div>
               <div class="styles-grid">

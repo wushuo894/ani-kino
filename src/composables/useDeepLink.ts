@@ -10,13 +10,13 @@ import {
 import { confirmAction } from './useConfirmDialog'
 import type { SourcePrefill } from '../components/sources/SourceEditorModal.vue'
 
-export interface ActiveDetailState {
+interface ActiveDetailState {
   sourceId: string
   itemId: string
   preview?: MediaItem
 }
 
-export interface ActivePlayerState {
+interface ActivePlayerState {
   sourceId: string
   itemId: string
   episodeId: string
@@ -26,7 +26,7 @@ export interface ActivePlayerState {
   presetId: string
 }
 
-export interface DeepLinkContext {
+interface DeepLinkContext {
   sources: Ref<MediaSource[]>
   activeSourceId: Ref<string>
   activeTab: Ref<any>

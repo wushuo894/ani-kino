@@ -13,6 +13,7 @@ import {
 import { useTheme, type ThemeMode } from '../../composables/useTheme'
 import { useAccent, ACCENT_PRESETS } from '../../composables/useAccent'
 import { useCrossSourceGrouping } from '../../composables/useCrossSourceGrouping'
+import { MY_MEDIA_COVER_STYLES } from '../../utils/coverRenderer'
 import MyMediaCoverCard from '../home/MyMediaCoverCard.vue'
 import { App, type AppSettings, type MediaShelf } from '../../mygo'
 
@@ -94,26 +95,10 @@ const defaultSortOptions = [
   { label: '标题名称', value: 'title' },
 ]
 
-const myMediaCoverStyleOptions = [
-  { id: 'wall', label: '倾斜海报墙' },
-  { id: 'slant', label: '经典斜墙' },
-  { id: 'fan', label: '扇形层叠' },
-  { id: 'strips', label: '斜切切片' },
-  { id: 'coverflow', label: '3D 画廊' },
-  { id: 'filmstrip', label: '电影胶片' },
-  { id: 'bento', label: '杂志拼贴' },
-  { id: 'polaroid', label: '拍立得' },
-  { id: 'vinyl', label: '黑胶唱片' },
-  { id: 'mosaic', label: '六宫格' },
-  { id: 'spotlight', label: '聚光卡叠' },
-  { id: 'ticket', label: '影院票根' },
-  { id: 'minimal', label: '极简图文' },
-]
-
 const coverStyleModalOpen = ref(false)
 const currentCoverStyleId = computed(() => props.settings?.myMediaCoverStyle || 'wall')
 const currentCoverStyleLabel = computed(
-  () => myMediaCoverStyleOptions.find((o) => o.id === currentCoverStyleId.value)?.label || '倾斜海报墙',
+  () => MY_MEDIA_COVER_STYLES.find((o) => o.id === currentCoverStyleId.value)?.label || '倾斜海报墙',
 )
 
 const FALLBACK_PREVIEW_POSTERS = [
@@ -417,7 +402,7 @@ function resetHomeSectionOrder() {
         <div class="row-text">
           <div class="row-title">「我的媒体」封面样式</div>
           <div class="row-sub">
-            当前：{{ currentCoverStyleLabel }} · 共 {{ myMediaCoverStyleOptions.length }} 款风格（本地 / 网盘 / ANI-RSS）
+            当前：{{ currentCoverStyleLabel }} · 共 {{ MY_MEDIA_COVER_STYLES.length }} 款风格（本地 / 网盘 / ANI-RSS）
           </div>
         </div>
         <div class="cover-style-inline-ctrl">
@@ -451,7 +436,7 @@ function resetHomeSectionOrder() {
         <div class="cover-style-modal-body">
           <div class="cover-style-grid" role="radiogroup" aria-label="我的媒体封面样式">
             <button
-              v-for="opt in myMediaCoverStyleOptions"
+              v-for="opt in MY_MEDIA_COVER_STYLES"
               :key="opt.id"
               type="button"
               class="cover-style-card"

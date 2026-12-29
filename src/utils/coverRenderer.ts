@@ -1,8 +1,8 @@
 import { imageURL } from './imageURL'
 
-// 将「我的媒体」12 款艺术封面样式高清渲染到 16:9 Canvas，用于直接上传替换 Emby / Jellyfin 媒体库封面。
+// 将「我的媒体」艺术封面样式高清渲染到 16:9 Canvas，用于直接上传替换 Emby / Jellyfin 媒体库封面。
 
-export interface CoverStyleOption {
+interface CoverStyleOption {
   id: string
   label: string
 }
@@ -23,7 +23,7 @@ export const MY_MEDIA_COVER_STYLES: CoverStyleOption[] = [
   { id: 'minimal', label: '极简图文' },
 ]
 
-export interface RenderCoverOptions {
+interface RenderCoverOptions {
   style: string
   title: string
   subtitle?: string

@@ -1,7 +1,7 @@
 import type { MediaItem } from '../mygo'
 import { formatClock } from './format'
 
-export interface ShareLinkOptions {
+interface ShareLinkOptions {
   item?: Partial<MediaItem> | null
   sourceId?: string
   itemId?: string
@@ -10,7 +10,7 @@ export interface ShareLinkOptions {
   pos?: number
 }
 
-export interface ShareLinkResult {
+interface ShareLinkResult {
   url: string
   mode: 'tmdb' | 'bangumi' | 'local'
 }

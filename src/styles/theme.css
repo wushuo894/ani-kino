@@ -1,8 +1,6 @@
 :root {
   --desktop-titlebar-height: 0px;
   --window-corner-radius: 10px;
-  --sidebar-width: 232px;
-  --sidebar-collapsed-width: 88px;
 
   --bg-canvas: #f3f5f9;
   --bg-surface: rgba(255, 255, 255, 0.72);
@@ -15,13 +13,11 @@
   --bg-capsule-player: rgba(20, 26, 38, 0.56);
   --bg-floating-menu: color-mix(in srgb, var(--bg-surface-strong) 84%, transparent);
   --bg-floating-popover: rgba(255, 255, 255, 0.86);
-  --bg-floating-dark-menu: rgba(15, 20, 32, 0.78);
   --bg-floating-pill-dark: rgba(15, 23, 42, 0.5);
   /* 索引覆盖在海报上，浅色底板提高不透明度，保持小号字母的对比度。 */
   --bg-alpha-rail: rgba(248, 250, 253, 0.94);
   --bg-alpha-bubble: rgba(255, 255, 255, 0.98);
   --alpha-index-shadow: rgba(15, 23, 42, 0.16);
-  --bg-search-capsule: color-mix(in srgb, var(--bg-canvas) 36%, rgba(15, 23, 42, 0.24));
   --bg-nav-hover: rgba(15, 23, 42, 0.05);
   --bg-nav-active: linear-gradient(135deg, rgba(99, 102, 241, 0.14), rgba(56, 189, 248, 0.10));
 
@@ -35,7 +31,6 @@
   --accent: #4f46e5;
   --accent-soft: rgba(79, 70, 229, 0.14);
   --accent-border: rgba(79, 70, 229, 0.34);
-  --status-online: #10b981;
   --status-offline: #94a3b8;
 
   color-scheme: light;
@@ -54,12 +49,10 @@
   --bg-capsule-player: rgba(20, 26, 38, 0.56);
   --bg-floating-menu: color-mix(in srgb, var(--bg-surface-strong) 84%, transparent);
   --bg-floating-popover: rgba(18, 23, 34, 0.8);
-  --bg-floating-dark-menu: rgba(15, 20, 32, 0.78);
   --bg-floating-pill-dark: rgba(15, 23, 42, 0.5);
   --bg-alpha-rail: rgba(20, 24, 34, 0.68);
   --bg-alpha-bubble: rgba(20, 24, 34, 0.84);
   --alpha-index-shadow: rgba(0, 0, 0, 0.3);
-  --bg-search-capsule: color-mix(in srgb, var(--bg-canvas) 36%, rgba(15, 23, 42, 0.24));
   --bg-nav-hover: rgba(255, 255, 255, 0.055);
   --bg-nav-active: linear-gradient(135deg, rgba(129, 140, 248, 0.22), rgba(56, 189, 248, 0.12));
 
@@ -73,7 +66,6 @@
   --accent: #818cf8;
   --accent-soft: rgba(129, 140, 248, 0.18);
   --accent-border: rgba(129, 140, 248, 0.38);
-  --status-online: #34d399;
   --status-offline: #64748b;
 
   color-scheme: dark;
@@ -90,11 +82,9 @@
   --bg-capsule-player: rgba(18, 23, 35, 0.9);
   --bg-floating-menu: rgba(255, 255, 255, 0.98);
   --bg-floating-popover: rgba(255, 255, 255, 0.98);
-  --bg-floating-dark-menu: rgba(18, 23, 35, 0.97);
   --bg-floating-pill-dark: rgba(18, 23, 35, 0.88);
   --bg-alpha-rail: rgba(248, 250, 253, 0.98);
   --bg-alpha-bubble: rgba(255, 255, 255, 0.99);
-  --bg-search-capsule: rgba(248, 250, 253, 0.92);
 }
 
 :root[data-platform="win32"][data-appearance="dark"],
@@ -106,11 +96,9 @@
   --bg-capsule-player: rgba(18, 23, 35, 0.92);
   --bg-floating-menu: rgba(20, 25, 38, 0.97);
   --bg-floating-popover: rgba(20, 25, 38, 0.97);
-  --bg-floating-dark-menu: rgba(18, 23, 35, 0.97);
   --bg-floating-pill-dark: rgba(18, 23, 35, 0.9);
   --bg-alpha-rail: rgba(20, 24, 34, 0.92);
   --bg-alpha-bubble: rgba(20, 24, 34, 0.97);
-  --bg-search-capsule: rgba(18, 23, 35, 0.9);
 }
 
 /* 外层裁切背景层，阴影绘制在圆角外。 */
@@ -157,7 +145,6 @@
 :root[data-platform="linux"] .card-source-badge,
 :root[data-platform="linux"] .alpha-index-rail,
 :root[data-platform="linux"] .alpha-toast-bubble,
-:root[data-platform="linux"] .search-capsule,
 :root[data-platform="linux"] .group-box {
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
@@ -236,17 +223,6 @@ img {
 /* 与 ani-rss-desktop 一致的 macOS 沉浸式标题栏与红绿灯安全区变量 */
 .immersive-window {
   --desktop-titlebar-height: var(--mygo-titlebar-height, 44px);
-}
-
-.window-titlebar {
-  --app-region: drag;
-  position: fixed;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: min(26px, var(--desktop-titlebar-height));
-  z-index: 200;
-  pointer-events: auto;
 }
 
 /* 全站表单与按钮继承根字体栈，避免 Windows WebView2 按钮退回 Segoe UI 导致中英文基线错位与字下垂 */
@@ -405,63 +381,4 @@ textarea {
     transition: none;
     transform: none;
   }
-}
-
-/* 全站通用毛玻璃弹窗基础类（深浅色自适应，供新建或重构弹窗复用） */
-.glass-modal-mask {
-  position: fixed;
-  inset: 0;
-  z-index: 1800;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 20px;
-  background: rgba(15, 23, 42, 0.34);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-}
-
-:root[data-appearance="dark"] .glass-modal-mask {
-  background: rgba(5, 8, 16, 0.62);
-}
-
-.glass-modal-card {
-  position: relative;
-  border-radius: 20px;
-  background: var(--bg-modal-surface);
-  border: 1px solid var(--border-subtle);
-  backdrop-filter: blur(28px) saturate(170%);
-  -webkit-backdrop-filter: blur(28px) saturate(170%);
-  color: var(--ink-primary);
-  box-shadow:
-    0 24px 64px rgba(15, 23, 42, 0.16),
-    0 4px 16px rgba(15, 23, 42, 0.06);
-}
-
-:root[data-appearance="dark"] .glass-modal-card {
-  box-shadow:
-    0 32px 80px rgba(0, 0, 0, 0.52),
-    0 2px 10px rgba(0, 0, 0, 0.22);
-}
-
-.glass-modal-close {
-  position: absolute;
-  top: 14px;
-  right: 14px;
-  width: 28px;
-  height: 28px;
-  border-radius: 999px;
-  border: none;
-  background: var(--bg-nav-hover);
-  color: var(--ink-muted);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  transition: background-color 0.16s ease, color 0.16s ease;
-}
-
-.glass-modal-close:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--ink-primary) 10%, transparent);
-  color: var(--ink-primary);
 }

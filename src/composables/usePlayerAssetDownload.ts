@@ -1,9 +1,9 @@
 import { onBeforeUnmount, ref } from 'vue'
 import { App, type PlayerRuntimeStatus } from '../mygo'
 
-export type PlayerAssetDownloadKind = 'full' | 'av' | 'av-libass'
+type PlayerAssetDownloadKind = 'full' | 'av' | 'av-libass'
 
-export interface UsePlayerAssetDownloadOptions {
+interface UsePlayerAssetDownloadOptions {
   /** 轮询间隔（毫秒），默认 400ms。 */
   intervalMs?: number
   /** 每次轮询拿到最新状态快照时回调。 */

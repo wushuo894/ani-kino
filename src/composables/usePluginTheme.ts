@@ -4,7 +4,7 @@ import { clearAccentInlineVars, reapplyCurrentAccent } from './useAccent'
 
 const STYLE_ELEMENT_ID = 'anikino-plugin-theme'
 
-export interface ResolvedPluginThemeTokens {
+interface ResolvedPluginThemeTokens {
   pluginId: string
   accent: string
   modalBg: string

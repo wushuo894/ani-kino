@@ -1,6 +1,6 @@
 import type { PlayerRuntimeStatus } from '../mygo'
 
-export interface RequiredPlayerAssetItem {
+interface RequiredPlayerAssetItem {
   key: 'libmpv' | 'ffmpeg' | 'libass' | 'shaders' | 'font'
   name: string
   desc: string

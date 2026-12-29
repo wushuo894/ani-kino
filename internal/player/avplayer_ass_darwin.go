@@ -8,6 +8,7 @@ import (
 	"image/png"
 	"math"
 	"os"
+	"sort"
 	"time"
 	"unsafe"
 
@@ -139,6 +140,20 @@ func (p *darwinAVPlayer) showSubtitleFrame(layer objc.ID, frame *image.RGBA, vid
 	}
 	avSend[struct{}](layer, "setFrame:", rect)
 	avSend[struct{}](layer, "setContents:", avSend[objc.ID](bitmap, "CGImage"))
+}
+
+// frameAt 线程安全地按毫秒时间戳二分查找当前应显示的位图帧路径及其索引。
+func (s *bitmapSubtitle) frameAt(ms int64) (file string, index int) {
+	if s == nil {
+		return "", -1
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	idx := sort.Search(len(s.frames), func(i int) bool { return s.frames[i].ms > ms }) - 1
+	if idx < 0 {
+		return "", -1
+	}
+	return s.frames[idx].file, idx
 }
 
 type avBitmapPainter struct {

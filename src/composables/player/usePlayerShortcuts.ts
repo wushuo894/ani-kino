@@ -2,7 +2,7 @@ import { type ComputedRef, type Ref } from 'vue'
 import { useEventListener } from '@vueuse/core'
 import type { EpisodeItem, PlayerPlaybackState } from '../../mygo'
 
-export interface PlayerShortcutsContext {
+interface PlayerShortcutsContext {
   state: Ref<PlayerPlaybackState>
   keybindings: Ref<Record<string, string>>
   defaultKeys: Record<string, string>

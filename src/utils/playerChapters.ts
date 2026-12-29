@@ -13,7 +13,7 @@ export interface ChapterSpanInfo {
 const OP_CHAPTER_RE = /(?:^|\b|[\s【[(])(op|opening|avant|prologue)(?:\b|\d|[\s】\])])|片头|オープニング|前奏/i
 const ED_CHAPTER_RE = /(?:^|\b|[\s【[(])(ed|ending|credits|preview|next\s*episode)(?:\b|\d|[\s】\])])|片尾|エンディング|次回予告|下集预告|预告/i
 
-export function classifyChapterKind(title?: string): 'op' | 'ed' | 'normal' {
+function classifyChapterKind(title?: string): 'op' | 'ed' | 'normal' {
   const t = (title || '').trim()
   if (!t) return 'normal'
   if (OP_CHAPTER_RE.test(t)) return 'op'

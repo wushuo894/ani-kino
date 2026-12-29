@@ -31,21 +31,6 @@ type bitmapSubtitle struct {
 	cancel context.CancelFunc
 	mu     sync.RWMutex
 	frames []bitmapSubtitleFrame
-	rev    uint64
-}
-
-// frameAt 线程安全地按毫秒时间戳二分查找当前应显示的位图帧路径与唯一版本号。
-func (s *bitmapSubtitle) frameAt(ms int64) (file string, token int) {
-	if s == nil {
-		return "", -1
-	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	idx := sort.Search(len(s.frames), func(i int) bool { return s.frames[i].ms > ms }) - 1
-	if idx < 0 {
-		return "", -1
-	}
-	return s.frames[idx].file, idx
 }
 
 // isBitmapSubtitle 判断 FFmpeg 能按原始位图及时间戳导出的字幕格式。
@@ -225,7 +210,6 @@ func openGrowingBitmapSubtitle(ctx context.Context, track model.SubtitleTrack, c
 		}
 		sub.mu.Lock()
 		sub.frames = frames
-		sub.rev++
 		sub.mu.Unlock()
 		return float64(maxRawMs) / 1000.0
 	}
