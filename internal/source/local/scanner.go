@@ -28,7 +28,7 @@ var (
 		".wmv": true, ".rmvb": true, ".mpg": true, ".mpeg": true, ".ogv": true, ".mk3d": true,
 		".strm": true, ".iso": true,
 	}
-	imageExts = []string{".jpg", ".jpeg", ".png", ".webp"}
+	imageExts = []string{".jpg", ".jpeg", ".png", ".webp", ".gif"}
 	reSxxExx  = regexp.MustCompile(`(?i)S(\d{1,2})\s*E(\d{1,3}(?:\.\d+)?)`)
 	reSeason  = regexp.MustCompile(`(?i)(?:season|specials|s)\s*(\d{1,2})`)
 )

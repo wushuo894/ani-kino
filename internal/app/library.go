@@ -1153,9 +1153,6 @@ func (a *App) fetchPlayDetail(sourceID, itemID string) (model.PlayDetail, error)
 						}
 					}
 				}
-				permissionCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-				res.IsAdmin = a.isSourceAdmin(permissionCtx, *src)
-				cancel()
 				return *res, nil
 			}
 		}
@@ -1191,7 +1188,6 @@ func (a *App) fetchPlayDetail(sourceID, itemID string) (model.PlayDetail, error)
 
 	detail.Item = *item
 	detail.Episodes = eps
-	detail.IsAdmin = true
 
 	if hist, err := a.store.GetWatchHistory(item.SourceID, item.ID); err == nil && hist != nil {
 		if hist.Completed {
@@ -1910,7 +1906,7 @@ func (a *App) collectLocalBackdropURLs(item *model.MediaItem) []string {
 	}
 	isImgExt := func(name string) bool {
 		switch strings.ToLower(filepath.Ext(name)) {
-		case ".jpg", ".jpeg", ".png", ".webp":
+		case ".jpg", ".jpeg", ".png", ".webp", ".gif":
 			return true
 		default:
 			return false

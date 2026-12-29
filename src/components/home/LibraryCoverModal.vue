@@ -329,7 +329,7 @@ async function handleApply() {
                   <input
                     ref="fileInputRef"
                     type="file"
-                    accept="image/png,image/jpeg,image/webp"
+                    accept="image/png,image/jpeg,image/webp,image/gif"
                     class="hidden-file-input"
                     @change="handleFileChange"
                   />

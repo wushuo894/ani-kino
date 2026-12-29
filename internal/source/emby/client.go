@@ -337,8 +337,6 @@ func (c *Client) ListResume(ctx context.Context, src model.MediaSource, limit in
 		"/Users/%s/Items/Resume?Recursive=true&Fields=Overview,ProductionYear,RunTimeTicks,UserData,ImageTags,BackdropImageTags,ProviderIds&MediaTypes=Video&Limit=%d",
 		url.PathEscape(src.UserID), limit,
 	)
-	_ = c.getJSON(ctx, httpClient, src, resumePath, &resumeResp)
-
 	var nextUpResp struct {
 		Items []embyItem `json:"Items"`
 	}
@@ -346,7 +344,11 @@ func (c *Client) ListResume(ctx context.Context, src model.MediaSource, limit in
 		"/Shows/NextUp?UserId=%s&Fields=Overview,ProductionYear,RunTimeTicks,UserData,ImageTags,BackdropImageTags,ProviderIds&Limit=%d",
 		url.PathEscape(src.UserID), limit,
 	)
+	// 两路请求独立，合并时仍优先展示有进度的条目。
+	var requests sync.WaitGroup
+	requests.Go(func() { _ = c.getJSON(ctx, httpClient, src, resumePath, &resumeResp) })
 	_ = c.getJSON(ctx, httpClient, src, nextUpPath, &nextUpResp)
+	requests.Wait()
 
 	combined := append(resumeResp.Items, nextUpResp.Items...)
 	out := make([]model.ContinueWatchingItem, 0, len(combined))
@@ -383,8 +385,6 @@ func (c *Client) ListHistory(ctx context.Context, src model.MediaSource, limit i
 		"/Users/%s/Items/Resume?Recursive=true&Fields=Overview,ProductionYear,RunTimeTicks,UserData,ImageTags,BackdropImageTags,ProviderIds&MediaTypes=Video&Limit=%d",
 		url.PathEscape(src.UserID), limit,
 	)
-	firstErr := c.getJSON(ctx, httpClient, src, resumePath, &resumeResp)
-
 	var playedResp struct {
 		Items []embyItem `json:"Items"`
 	}
@@ -392,7 +392,12 @@ func (c *Client) ListHistory(ctx context.Context, src model.MediaSource, limit i
 		"/Users/%s/Items?Recursive=true&Filters=IsPlayed&IncludeItemTypes=Episode,Movie&SortBy=DatePlayed&SortOrder=Descending&Fields=Overview,ProductionYear,RunTimeTicks,UserData,ImageTags,BackdropImageTags,ProviderIds&Limit=%d",
 		url.PathEscape(src.UserID), limit,
 	)
+	// 并行读取续播和已看历史，保留各自的网络错误供线路恢复使用。
+	var requests sync.WaitGroup
+	var firstErr error
+	requests.Go(func() { firstErr = c.getJSON(ctx, httpClient, src, resumePath, &resumeResp) })
 	secondErr := c.getJSON(ctx, httpClient, src, playedPath, &playedResp)
+	requests.Wait()
 
 	combined := append(resumeResp.Items, playedResp.Items...)
 	out := make([]model.ContinueWatchingItem, 0, len(combined))
@@ -576,7 +581,8 @@ func (c *Client) ListShelves(ctx context.Context, src model.MediaSource, perShel
 
 			coverURL := ""
 			if primaryTag != "" {
-				coverURL = c.wrapImage(src, fmt.Sprintf("%s/Items/%s/Images/Primary?maxWidth=560&quality=90&tag=%s&%s",
+				// 媒体库封面不传 maxWidth/quality，避免 Emby/Jellyfin 服务端静态重编码丢弃 GIF/动态 WebP 动画帧。
+				coverURL = c.wrapImage(src, fmt.Sprintf("%s/Items/%s/Images/Primary?tag=%s&%s",
 					src.URL, url.PathEscape(viewID), url.QueryEscape(primaryTag), authQuery))
 			}
 

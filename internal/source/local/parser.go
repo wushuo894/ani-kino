@@ -502,8 +502,8 @@ func parseUnscrapedDir(ctx context.Context, sourceID, dirPath string) (
 			Year:          dirParsed.Year,
 			TMDBID:        dirParsed.TMDBID,
 			DirPath:       dirPath,
-			PosterPath:    findArtwork(dirPath, []string{"poster.jpg", "poster.png", "poster.webp", "folder.jpg", "cover.jpg"}),
-			BackdropPath:  findArtwork(dirPath, []string{"fanart.jpg", "fanart.png", "fanart.webp", "backdrop.jpg"}),
+			PosterPath:    findArtwork(dirPath, []string{"poster.jpg", "poster.png", "poster.webp", "poster.gif", "folder.jpg", "folder.webp", "folder.gif", "cover.jpg", "cover.webp", "cover.gif"}),
+			BackdropPath:  findArtwork(dirPath, []string{"fanart.jpg", "fanart.png", "fanart.webp", "fanart.gif", "backdrop.jpg", "backdrop.webp", "backdrop.gif"}),
 			LogoPath:      findArtwork(dirPath, []string{"clearlogo.png", "logo.png"}),
 			TotalEpisodes: len(eps),
 			EpisodeCount:  len(eps),
@@ -575,8 +575,8 @@ func parseUnscrapedDir(ctx context.Context, sourceID, dirPath string) (
 			Year:          titleHint.Year,
 			TMDBID:        titleHint.TMDBID,
 			DirPath:       dirPath,
-			PosterPath:    findArtwork(dirPath, []string{"poster.jpg", "poster.png", "poster.webp", "folder.jpg", "cover.jpg"}),
-			BackdropPath:  findArtwork(dirPath, []string{"fanart.jpg", "fanart.png", "fanart.webp", "backdrop.jpg"}),
+			PosterPath:    findArtwork(dirPath, []string{"poster.jpg", "poster.png", "poster.webp", "poster.gif", "folder.jpg", "folder.webp", "folder.gif", "cover.jpg", "cover.webp", "cover.gif"}),
+			BackdropPath:  findArtwork(dirPath, []string{"fanart.jpg", "fanart.png", "fanart.webp", "fanart.gif", "backdrop.jpg", "backdrop.webp", "backdrop.gif"}),
 			LogoPath:      findArtwork(dirPath, []string{"clearlogo.png", "logo.png"}),
 			TotalEpisodes: len(eps),
 			EpisodeCount:  len(eps),
@@ -669,8 +669,8 @@ func parseUnscrapedDir(ctx context.Context, sourceID, dirPath string) (
 			Year:          titleHint.Year,
 			TMDBID:        titleHint.TMDBID,
 			DirPath:       dirPath,
-			PosterPath:    findArtwork(dirPath, []string{"poster.jpg", "poster.png", "poster.webp", "folder.jpg", "cover.jpg"}),
-			BackdropPath:  findArtwork(dirPath, []string{"fanart.jpg", "fanart.png", "fanart.webp", "backdrop.jpg"}),
+			PosterPath:    findArtwork(dirPath, []string{"poster.jpg", "poster.png", "poster.webp", "poster.gif", "folder.jpg", "folder.webp", "folder.gif", "cover.jpg", "cover.webp", "cover.gif"}),
+			BackdropPath:  findArtwork(dirPath, []string{"fanart.jpg", "fanart.png", "fanart.webp", "fanart.gif", "backdrop.jpg", "backdrop.webp", "backdrop.gif"}),
 			LogoPath:      findArtwork(dirPath, []string{"clearlogo.png", "logo.png"}),
 			TotalEpisodes: 1,
 			EpisodeCount:  len(eps),
@@ -750,7 +750,7 @@ func parseUnscrapedDir(ctx context.Context, sourceID, dirPath string) (
 					continue
 				}
 				dExt := strings.ToLower(filepath.Ext(de.Name()))
-				if dExt != ".jpg" && dExt != ".jpeg" && dExt != ".png" && dExt != ".webp" {
+				if dExt != ".jpg" && dExt != ".jpeg" && dExt != ".png" && dExt != ".webp" && dExt != ".gif" {
 					continue
 				}
 				dStem := strings.ToLower(strings.TrimSuffix(de.Name(), filepath.Ext(de.Name())))

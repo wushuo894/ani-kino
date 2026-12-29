@@ -344,7 +344,7 @@ func (c *Client) UploadLibraryPrimaryImage(ctx context.Context, src model.MediaS
 	}
 	ct := strings.ToLower(strings.TrimSpace(contentType))
 	switch ct {
-	case "image/png", "image/jpeg", "image/webp":
+	case "image/png", "image/jpeg", "image/webp", "image/gif":
 	case "image/jpg":
 		ct = "image/jpeg"
 	default:
