@@ -148,6 +148,8 @@ func (a *App) PushWebDAVSync() (model.WebDAVSyncResult, error) {
 		return model.WebDAVSyncResult{}, err
 	}
 
+	start := time.Now()
+	provider := webdavsync.NormalizeProvider(cfg.Provider)
 	// 在读取任何待上传数据之前固定版本，后续变更由下一次上传处理。
 	version, err := a.store.PendingSyncVersion(syncTargetKey(cfg))
 	if err != nil {
@@ -178,6 +180,7 @@ func (a *App) PushWebDAVSync() (model.WebDAVSyncResult, error) {
 				snapName := fmt.Sprintf("anikino-sync-%s.zip", time.Now().Format("20060102-150405"))
 				if perr := client.Put(ctx, webdavsync.SnapshotsDirName+"/"+snapName, oldRaw, "application/zip"); perr != nil {
 					warnings = append(warnings, "旧快照归档失败："+perr.Error())
+					log.Printf("[CloudSync] 手动上传旧快照归档失败（provider=%s）：%v", provider, perr)
 				} else {
 					cfg.LastSnapshotAt = nowMs
 					a.pruneWebDAVSnapshots(ctx, client, cfg.MaxSnapshots)
@@ -208,7 +211,8 @@ func (a *App) PushWebDAVSync() (model.WebDAVSyncResult, error) {
 	}
 	a.confirmUpload(cfg, version)
 
-	log.Printf("[WebDAVSync] 上传成功：%s（加密=%v）", summary, env.Encrypted)
+	log.Printf("[CloudSync] 手动上传成功（provider=%s, encrypted=%v, bytes=%d, cost=%dms）：%s",
+		provider, env.Encrypted, len(encoded), time.Since(start).Milliseconds(), summary)
 	return model.WebDAVSyncResult{
 		Action:          "push",
 		Summary:         summary,
@@ -286,6 +290,8 @@ func (a *App) pullWebDAVFile(relPath, action string) (model.WebDAVSyncResult, er
 		return model.WebDAVSyncResult{}, err
 	}
 
+	start := time.Now()
+	provider := webdavsync.NormalizeProvider(cfg.Provider)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
@@ -310,7 +316,11 @@ func (a *App) pullWebDAVFile(relPath, action string) (model.WebDAVSyncResult, er
 	cfg.LastRemoteUpdatedAt = env.UpdatedAt
 	_ = a.store.SaveWebDAVSyncConfig(cfg)
 
-	log.Printf("[WebDAVSync] %s 成功：%s", action, res.Summary)
+	log.Printf("[CloudSync] %s 成功（provider=%s, encrypted=%v, bytes=%d, warnings=%d, cost=%dms）：%s",
+		action, provider, env.Encrypted, len(raw), len(res.Warnings), time.Since(start).Milliseconds(), res.Summary)
+	if len(res.Warnings) > 0 {
+		log.Printf("[CloudSync] %s 合并警告：%s", action, strings.Join(res.Warnings, "；"))
+	}
 	return res, nil
 }
 
@@ -654,12 +664,17 @@ func (a *App) runAutoWebDAVPull() {
 	a.webdavAutoMu.Unlock()
 
 	// 播放或扫描期间继续保留这次检查，等空闲后再读取远端。
+	provider := webdavsync.NormalizeProvider(cfg.Provider)
 	activeScan, _ := a.hasActiveScans()
-	busy := activeScan || (a.player != nil && a.player.GetPlaybackState().Active)
+	playing := a.player != nil && a.player.GetPlaybackState().Active
+	busy := activeScan || playing
 	a.webdavAutoMu.Lock()
 	a.webdavPullRetry = busy
 	if busy || a.webdavAutoClosing {
 		a.webdavAutoMu.Unlock()
+		if busy {
+			log.Printf("[CloudSync] 自动拉取延后（provider=%s, scanning=%t, playing=%t）", provider, activeScan, playing)
+		}
 		return
 	}
 	if a.webdavLastPullTarget != target {
@@ -669,6 +684,7 @@ func (a *App) runAutoWebDAVPull() {
 	revision := a.webdavPullRevision
 	a.webdavAutoMu.Unlock()
 
+	start := time.Now()
 	client, err := webdavsync.NewBackend(cfg)
 	if err != nil {
 		a.recordWebDAVSyncError(cfg, err)
@@ -735,7 +751,11 @@ func (a *App) runAutoWebDAVPull() {
 		rememberRevision()
 	}
 
-	log.Printf("[WebDAVSync] 自动拉取完成：%s", res.Summary)
+	log.Printf("[CloudSync] 自动拉取完成（provider=%s, encrypted=%v, bytes=%d, warnings=%d, cost=%dms）：%s",
+		provider, fullEnv.Encrypted, len(raw), len(res.Warnings), time.Since(start).Milliseconds(), res.Summary)
+	if len(res.Warnings) > 0 {
+		log.Printf("[CloudSync] 自动拉取合并警告：%s", strings.Join(res.Warnings, "；"))
+	}
 	a.emitWebDAVSynced(res)
 }
 
@@ -752,9 +772,11 @@ func (a *App) scheduleAutoWebDAVPush(reason string) {
 	}
 	// 每次变更分配独立版本，避免重启后计数器从零开始与旧任务冲突。
 	if err := a.store.MarkSyncPending(syncTargetKey(cfg), newID()); err != nil {
-		log.Printf("[WebDAVSync] 保存待上传版本失败：%v", err)
+		log.Printf("[CloudSync] 保存待上传版本失败：%v", err)
 		return
 	}
+	log.Printf("[CloudSync] 已加入自动上传防抖队列（provider=%s, reason=%s, delay=%ds）",
+		webdavsync.NormalizeProvider(cfg.Provider), reason, int(autoWebDAVPushDebounce.Seconds()))
 	a.webdavPushDue = time.Now().Add(autoWebDAVPushDebounce)
 	a.stopAutoTimerLocked()
 	a.resumePendingLocked(reason)
@@ -829,7 +851,7 @@ func (a *App) confirmUpload(cfg model.WebDAVSyncConfig, version string) {
 	defer a.webdavAutoMu.Unlock()
 	target := syncTargetKey(cfg)
 	if err := a.store.ConfirmSyncVersion(target, version); err != nil {
-		log.Printf("[WebDAVSync] 确认上传失败：%v", err)
+		log.Printf("[CloudSync] 确认上传失败：%v", err)
 	}
 	if pending, err := a.store.PendingSyncVersion(target); err == nil && pending == "" {
 		a.webdavPushDue = time.Time{}
@@ -865,7 +887,9 @@ func (a *App) runAutoWebDAVPush(ctx context.Context, reason string) (paused bool
 	if err != nil || !cfg.AutoSyncEnabled || !webdavsync.IsConfigured(cfg) {
 		return
 	}
+	provider := webdavsync.NormalizeProvider(cfg.Provider)
 	if reason != "shutdown" && !a.cloudSyncAllowed(cfg) {
+		log.Printf("[CloudSync] 自动上传因窗口位于后台已暂停（provider=%s, reason=%s）", provider, reason)
 		return true
 	}
 	version, err := a.store.PendingSyncVersion(syncTargetKey(cfg))
@@ -873,6 +897,7 @@ func (a *App) runAutoWebDAVPush(ctx context.Context, reason string) (paused bool
 		return
 	}
 
+	start := time.Now()
 	client, err := webdavsync.NewBackend(cfg)
 	if err != nil {
 		a.recordWebDAVSyncError(cfg, err)
@@ -894,9 +919,15 @@ func (a *App) runAutoWebDAVPush(ctx context.Context, reason string) (paused bool
 			return
 		}
 		if decodedEnv.UpdatedAt > cfg.LastRemoteUpdatedAt {
-			if active, _ := a.hasActiveScans(); active || (a.player != nil && a.player.GetPlaybackState().Active) {
+			activeScan, _ := a.hasActiveScans()
+			playing := a.player != nil && a.player.GetPlaybackState().Active
+			if activeScan || playing {
+				log.Printf("[CloudSync] 上传前发现远端更新，但本机忙碌暂缓预合并（provider=%s, scanning=%t, playing=%t）",
+					provider, activeScan, playing)
 				return
 			}
+			log.Printf("[CloudSync] 上传前检测到远端更新，先执行预合并（provider=%s, remoteUpdatedAt=%d, localUpdatedAt=%d, remoteDevice=%q）",
+				provider, decodedEnv.UpdatedAt, cfg.LastRemoteUpdatedAt, decodedEnv.DeviceName)
 			res, aerr := a.applySyncPayload(remotePayload, decodedEnv, "auto-pull")
 			if aerr != nil {
 				a.recordWebDAVSyncError(cfg, aerr)
@@ -906,6 +937,7 @@ func (a *App) runAutoWebDAVPush(ctx context.Context, reason string) (paused bool
 				a.recordWebDAVSyncError(cfg, fmt.Errorf("远端数据合并不完整，已阻止覆盖：%s", strings.Join(res.Warnings, "；")))
 				return
 			}
+			log.Printf("[CloudSync] 上传前预合并完成（provider=%s）：%s", provider, res.Summary)
 			a.emitWebDAVSynced(res)
 		}
 	} else if !errors.Is(gerr, webdavsync.ErrNotFound) {
@@ -933,7 +965,11 @@ func (a *App) runAutoWebDAVPush(ctx context.Context, reason string) (paused bool
 			if perr := client.Put(ctx, webdavsync.SnapshotsDirName+"/"+snapName, oldRaw, "application/zip"); perr == nil {
 				cfg.LastSnapshotAt = nowMs
 				a.pruneWebDAVSnapshots(ctx, client, cfg.MaxSnapshots)
+			} else {
+				log.Printf("[CloudSync] 自动上传旧快照归档失败（provider=%s）：%v", provider, perr)
 			}
+		} else {
+			log.Printf("[CloudSync] 创建快照目录失败（provider=%s）：%v", provider, serr)
 		}
 	}
 
@@ -956,11 +992,12 @@ func (a *App) runAutoWebDAVPush(ctx context.Context, reason string) (paused bool
 	cfg.LastSyncError = ""
 	cfg.LastRemoteUpdatedAt = env.UpdatedAt
 	if err := a.store.SaveWebDAVSyncConfig(cfg); err != nil {
-		log.Printf("[WebDAVSync] 保存进度失败：%v", err)
+		log.Printf("[CloudSync] 保存进度失败（provider=%s）：%v", provider, err)
 		return
 	}
 	a.confirmUpload(cfg, version)
-	log.Printf("[WebDAVSync] 自动上传成功（触发源=%s）：%s", reason, summary)
+	log.Printf("[CloudSync] 自动上传成功（provider=%s, reason=%s, encrypted=%v, bytes=%d, cost=%dms）：%s",
+		provider, reason, env.Encrypted, len(encoded), time.Since(start).Milliseconds(), summary)
 	return false
 }
 
@@ -968,7 +1005,7 @@ func (a *App) recordWebDAVSyncError(cfg model.WebDAVSyncConfig, err error) {
 	if err == nil || a.store == nil {
 		return
 	}
-	log.Printf("[WebDAVSync] 自动同步异常：%v", err)
+	log.Printf("[CloudSync] 自动同步异常（provider=%s）：%v", webdavsync.NormalizeProvider(cfg.Provider), err)
 	cfg.LastSyncError = err.Error()
 	_ = a.store.SaveWebDAVSyncConfig(cfg)
 	a.emitWebDAVSynced(model.WebDAVSyncResult{
