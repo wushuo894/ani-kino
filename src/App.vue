@@ -26,6 +26,7 @@ const DonateModal = defineAsyncComponent(() => import('./components/layout/Donat
 const PrivacyUnlockModal = defineAsyncComponent(() => import('./components/common/PrivacyUnlockModal.vue'))
 const DownloadManagerModal = defineAsyncComponent(() => import('./components/layout/DownloadManagerModal.vue'))
 const BatchDownloadModal = defineAsyncComponent(() => import('./components/common/BatchDownloadModal.vue'))
+const PlayerAssetsRequiredModal = defineAsyncComponent(() => import('./components/player/PlayerAssetsRequiredModal.vue'))
 const DetailView = defineAsyncComponent(() => import('./views/DetailView.vue'))
 const HistoryView = defineAsyncComponent(() => import('./views/HistoryView.vue'))
 const loadPlayerViewChunk = () => import('./views/PlayerView.vue')
@@ -44,6 +45,7 @@ import { useTheme, type ThemeMode } from './composables/useTheme'
 import { useAccent, applyAccentCssVars } from './composables/useAccent'
 import { useMonetColor } from './composables/useMonetColor'
 import { formatShelfTitle } from './utils/format'
+import { arePlayerAssetsComplete } from './utils/playerAssets'
 import { pruneHomeShelfCatalog, updateHomeSourceShelves, writeHomeShelfCatalog } from './utils/homeShelves'
 import { SHELF_PAGE_SIZE, shelfPageStart, supportsShelfFilters, supportsShelfPaging, type ShelfPageOrder, type ShelfRange } from './utils/shelfPaging'
 import {
@@ -1553,6 +1555,50 @@ let playRequestSeq = 0
 const playerLaunching = ref(false)
 let notifyAppError: (msg: string) => void = () => {}
 
+// 进入播放器前校验当前首选内核所需组件是否全部就绪，未补全则弹出引导弹窗
+const showPlayerAssetsModal = ref(false)
+const assetsModalTargetTitle = ref('')
+let pendingPlayAction: (() => void | Promise<void>) | null = null
+
+async function ensurePlayerAssetsReady(
+  targetTitle: string,
+  onReady: () => void | Promise<void>,
+): Promise<boolean> {
+  try {
+    const st = await Backend.getPlayerStatus()
+    playerStatus.value = st
+    if (arePlayerAssetsComplete(st)) {
+      return true
+    }
+  } catch {
+    if (arePlayerAssetsComplete(playerStatus.value)) {
+      return true
+    }
+  }
+  pendingPlayAction = onReady
+  assetsModalTargetTitle.value = targetTitle
+  showPlayerAssetsModal.value = true
+  return false
+}
+
+function handlePlayerAssetsModalShowChange(visible: boolean) {
+  showPlayerAssetsModal.value = visible
+  if (!visible) {
+    pendingPlayAction = null
+    assetsModalTargetTitle.value = ''
+  }
+}
+
+function handlePlayerAssetsReady(st: PlayerRuntimeStatus) {
+  playerStatus.value = st
+  const action = pendingPlayAction
+  pendingPlayAction = null
+  assetsModalTargetTitle.value = ''
+  if (action) {
+    void action()
+  }
+}
+
 function isCanceledPlayError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : typeof err === 'string' ? err : ''
   return /context canceled|canceled/i.test(msg)
@@ -1578,6 +1624,23 @@ function showPlaybackStartFailure(error: unknown, fallback: string) {
 }
 
 async function handleQuickPlay(sourceId: string, itemId: string, episodeId: string, download?: DownloadTask) {
+  const preview = findPreviewItem(sourceId, itemId)
+  const cwHit =
+    continueWatching.value.find((c) => c.item.sourceId === sourceId && c.item.id === itemId) ||
+    watchHistory.value.find((c) => c.item.sourceId === sourceId && c.item.id === itemId)
+  const baseTitle = preview?.title || cwHit?.item.title || download?.title || 'AniKino'
+  const initEpTitle = download?.episodeTitle || cwHit?.episodeTitle || ''
+  const initFullTitle =
+    initEpTitle && initEpTitle !== baseTitle ? `${baseTitle} · ${initEpTitle}` : baseTitle
+
+  const ready = await ensurePlayerAssetsReady(initFullTitle, () =>
+    startQuickPlay(sourceId, itemId, episodeId, download),
+  )
+  if (!ready) return
+  await startQuickPlay(sourceId, itemId, episodeId, download)
+}
+
+async function startQuickPlay(sourceId: string, itemId: string, episodeId: string, download?: DownloadTask) {
   const seq = ++playRequestSeq
   const presetId = defaultPresetId.value
   const preview = findPreviewItem(sourceId, itemId)
@@ -1650,6 +1713,20 @@ async function handleQuickPlay(sourceId: string, itemId: string, episodeId: stri
 }
 
 async function handlePlayStarted(payload: {
+  sourceId: string
+  itemId: string
+  episodeId: string
+  title: string
+  media?: MediaItem
+  episodes: EpisodeItem[]
+  presetId: string
+}) {
+  const ready = await ensurePlayerAssetsReady(payload.title, () => startPlayEpisode(payload))
+  if (!ready) return
+  await startPlayEpisode(payload)
+}
+
+async function startPlayEpisode(payload: {
   sourceId: string
   itemId: string
   episodeId: string
@@ -2554,6 +2631,14 @@ onBeforeUnmount(() => {
           :item-id="quickBatchDownload.itemId"
           :title="quickBatchDownload.title"
           :download-tasks="downloadTasks"
+        />
+        <PlayerAssetsRequiredModal
+          :show="showPlayerAssetsModal"
+          :status="playerStatus"
+          :target-title="assetsModalTargetTitle"
+          @update:show="handlePlayerAssetsModalShowChange"
+          @status-updated="(st) => (playerStatus = st)"
+          @ready="handlePlayerAssetsReady"
         />
         <AppConfirmModal />
 

@@ -62,7 +62,7 @@ async function handleInstallMissingAsset() {
 
   try {
     if (missingAsset.value === 'libass') {
-      await App.downloadPlayerAssets()
+      await App.downloadPlayerAVLibass()
     } else {
       await App.downloadPlayerAVAssets()
     }

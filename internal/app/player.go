@@ -49,20 +49,28 @@ func (a *App) GetPlayerStatus() model.PlayerRuntimeStatus {
 
 // DownloadPlayerAssets 一键下载内置 libmpv 内核、FFmpeg 媒体组件、Anime4K 超分着色器与兜底字体。
 func (a *App) DownloadPlayerAssets() error {
-	return a.runPlayerAssetDownload(true)
+	return a.runPlayerAssetDownload(true, true)
 }
 
 // DownloadPlayerAVAssets 专为 AVPlayer 一键下载 FFmpeg/ffprobe 媒体组件与思源黑体兜底字体。
 func (a *App) DownloadPlayerAVAssets() error {
-	return a.runPlayerAssetDownload(false)
+	return a.runPlayerAssetDownload(false, false)
 }
 
-func (a *App) runPlayerAssetDownload(includeMPV bool) error {
+// DownloadPlayerAVLibass 专为 AVPlayer 一键补全 libass（ASS 字幕引擎）、FFmpeg 与兜底字体，不下载 Anime4K 着色器。
+func (a *App) DownloadPlayerAVLibass() error {
+	return a.runPlayerAssetDownload(true, false)
+}
+
+func (a *App) runPlayerAssetDownload(includeMPV, includeShaders bool) error {
 	cfg, _ := a.store.GetSettings()
 	var err error
-	if includeMPV {
+	switch {
+	case includeMPV && includeShaders:
 		err = a.player.DownloadAssets()
-	} else {
+	case includeMPV:
+		err = a.player.DownloadAVLibass()
+	default:
 		err = a.player.DownloadAVPlayerAssets()
 	}
 	if err != nil {

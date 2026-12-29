@@ -229,6 +229,8 @@ const { resume: startAssetPoll, pause: stopAssetPoll } = useIntervalFn(
       stopAssetPoll()
       if (st.downloadError) {
         message.error(st.downloadError)
+      } else if (isAVPlayerEngine.value) {
+        message.success('AVPlayer 辅助组件（FFmpeg / libass / 兜底字体）已就绪')
       } else {
         message.success(`播放内核、超分着色器（${st.shaderCount} 个 GLSL）与兜底字体已就绪`)
       }
@@ -587,6 +589,16 @@ async function startDownloadAVAssets() {
   }
 }
 
+async function startDownloadAVLibass() {
+  try {
+    await App.downloadPlayerAVLibass()
+    stopAssetPoll()
+    startAssetPoll()
+  } catch (err: any) {
+    message.error(err?.message || '启动下载失败')
+  }
+}
+
 async function confirmClearAssets() {
   const ok = await confirmAction({
     title: '删除内核与资源',
@@ -677,6 +689,7 @@ onMounted(() => {
           :clearing-assets="clearingAssets"
           @start-download="startDownloadAssets"
           @start-download-av="startDownloadAVAssets"
+          @start-download-av-libass="startDownloadAVLibass"
           @open-manual-import="openManualImportModal"
           @confirm-clear-assets="confirmClearAssets"
         />

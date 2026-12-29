@@ -56,6 +56,7 @@ type nativePlayer interface {
 	stepFrame(int) (nativeControlState, error)
 	setSubDelay(float64)
 	setSubStyle(float64, int)
+	applyRuntimeSettings(bool, int)
 	captureFrame() (*image.RGBA, error)
 	selectAudio(int) (*model.PlaybackTrackChoice, error)
 	togglePiP() (bool, error)
@@ -103,6 +104,25 @@ func (m *Manager) SetPlaybackSpeedProvider(provider func() int64) {
 	m.mu.Lock()
 	m.playbackSpeedProvider = provider
 	m.mu.Unlock()
+}
+
+// ApplyAVRuntimeSettings 在用户保存设置时，将 AirPlay 与前置缓冲时长热生效至当前活跃的 AVPlayer 实例。
+func (m *Manager) ApplyAVRuntimeSettings(cfg model.AppSettings) {
+	m.mu.Lock()
+	native := m.activeNative
+	if native != nil {
+		m.activeReq.Settings.AVAllowAirPlay = cfg.AVAllowAirPlay
+		m.activeReq.Settings.AVForwardBufferSec = cfg.AVForwardBufferSec
+		m.activeReq.Settings.AVDolbyVisionMode = cfg.AVDolbyVisionMode
+		m.activeReq.Settings.AVMultiAudioMode = cfg.AVMultiAudioMode
+		m.activeReq.Settings.AVSurroundMode = cfg.AVSurroundMode
+		m.activeReq.Settings.AVFlacMode = cfg.AVFlacMode
+		m.activeReq.Settings.AVLiveCacheLimitMB = cfg.AVLiveCacheLimitMB
+	}
+	m.mu.Unlock()
+	if native != nil {
+		native.driver.applyRuntimeSettings(cfg.AVAllowAirPlay, cfg.AVForwardBufferSec)
+	}
 }
 
 // AVPlayerAvailable 返回当前平台是否提供原生内核。

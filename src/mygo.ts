@@ -1637,6 +1637,8 @@ export const App = {
   deleteWatchHistory: bind<[string], void>("App.DeleteWatchHistory", (historyID: string) => [historyID]),
   /** DownloadPlayerAVAssets 专为 AVPlayer 一键下载 FFmpeg/ffprobe 媒体组件与思源黑体兜底字体。 */
   downloadPlayerAVAssets: bind<[], void>("App.DownloadPlayerAVAssets", () => []),
+  /** DownloadPlayerAVLibass 专为 AVPlayer 一键补全 libass（ASS 字幕引擎）、FFmpeg 与兜底字体，不下载 Anime4K 着色器。 */
+  downloadPlayerAVLibass: bind<[], void>("App.DownloadPlayerAVLibass", () => []),
   /** DownloadPlayerAssets 一键下载内置 libmpv 内核、FFmpeg 媒体组件、Anime4K 超分着色器与兜底字体。 */
   downloadPlayerAssets: bind<[], void>("App.DownloadPlayerAssets", () => []),
   /** EnqueueDownloads 将一部电影或一个/多个剧集分集加入持久化下载队列。 */

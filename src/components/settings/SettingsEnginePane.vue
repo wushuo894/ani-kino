@@ -14,6 +14,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   'start-download': []
   'start-download-av': []
+  'start-download-av-libass': []
   'open-manual-import': []
   'confirm-clear-assets': []
 }>()
@@ -165,8 +166,8 @@ function resetVideoColors() {
                 class="runtime-btn"
                 :class="status?.ffmpegReady && status?.libassReady && status?.fontReady ? 'secondary' : 'primary'"
                 :disabled="status?.downloading"
-                :title="!status?.libassReady ? '一键补全 libass（ASS 字幕引擎）、FFmpeg 与兜底字体' : '一键下载内置 FFmpeg 与兜底字体'"
-                @click="!status?.libassReady ? emit('start-download') : emit('start-download-av')"
+                :title="!status?.libassReady ? '一键补全 libass（ASS 字幕引擎）、FFmpeg 与兜底字体（跳过用不到的着色器）' : '一键下载内置 FFmpeg 与兜底字体'"
+                @click="!status?.libassReady ? emit('start-download-av-libass') : emit('start-download-av')"
               >
                 <NIcon :size="15"><CloudDownloadOutline /></NIcon>
                 <span>

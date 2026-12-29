@@ -252,6 +252,22 @@ func (p *darwinAVPlayer) setSubStyle(scale float64, pos int) {
 	p.subPosVal.Store(int32(clampInt(pos, 0, 100)))
 }
 
+// applyRuntimeSettings 在播放中热更新 AVPlayer 的 AirPlay 开关与前置缓冲时长。
+func (p *darwinAVPlayer) applyRuntimeSettings(allowAirPlay bool, forwardBufferSec int) {
+	onAVMain(func() {
+		if p.player != 0 {
+			avSend[struct{}](p.player, "setAllowsExternalPlayback:", allowAirPlay)
+		}
+		if p.item != 0 {
+			bufSec := 0.0
+			if forwardBufferSec > 0 {
+				bufSec = float64(clampInt(forwardBufferSec, 5, 300))
+			}
+			avSend[struct{}](p.item, "setPreferredForwardBufferDuration:", bufSec)
+		}
+	})
+}
+
 // ---- 原生一键截图（AVPlayerItemVideoOutput + CoreVideo） ----
 
 func (p *darwinAVPlayer) attachVideoOutputLocked() {
