@@ -110,6 +110,8 @@ type mkvRemuxOptions struct {
 	surroundMode      string // spatial | stereo
 	flacMode          string // alac | aac
 	liveCacheMaxBytes int64
+	bluraySelect      string // 按 MPLS 区间排除解码预卷。
+	blurayPTS         string // 把裁剪后的帧映射回正片时间轴。
 }
 
 func mkvRemuxOptionsFromSettings(cfg model.AppSettings) mkvRemuxOptions {

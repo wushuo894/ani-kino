@@ -8,6 +8,44 @@ import (
 	"strings"
 )
 
+// ReadWindow 映射单个 PlayItem 的解码预卷和正片时间区间。
+type ReadWindow struct {
+	Clip       int
+	In, Out    float64
+	InputStart float64
+	Preroll    float64
+}
+
+// ReadWindows 从目标所在片段开始，留出最多三秒的解码预卷，以便保留裁剪点依赖的关键帧。
+func (p Playlist) ReadWindows(start float64) []ReadWindow {
+	var position, input float64
+	var windows []ReadWindow
+	for index, item := range p.Items {
+		length := float64(item.OutTime-item.InTime) / 45000
+		if position+length > start {
+			in := float64(item.InTime)/45000 + max(0, start-position)
+			before := max(0, in-3)
+			out := float64(item.OutTime) / 45000
+			windows = append(windows, ReadWindow{index, before, out, input, in - before})
+			input += out - before
+		}
+		position += length
+	}
+	return windows
+}
+
+// ConcatManifest 声明各片段的读取区间，包含用于解码但不用于呈现的预卷。
+func ConcatManifest(windows []ReadWindow, clipURL func(index int) string) string {
+	var out strings.Builder
+	out.WriteString("ffconcat version 1.0\n")
+	for _, window := range windows {
+		fmt.Fprintf(&out, "file '%s'\ninpoint %.6f\noutpoint %.6f\nduration %.6f\n",
+			strings.ReplaceAll(clipURL(window.Clip), "'", "'\\''"), window.In,
+			window.Out, window.Out-window.In)
+	}
+	return out.String()
+}
+
 // PlayItem 描述蓝光 MPLS 播放列表中的单个 .m2ts 片段。
 type PlayItem struct {
 	ClipName    string  // 5 位剪辑编号，如 "00001"（对应 BDMV/STREAM/00001.m2ts）

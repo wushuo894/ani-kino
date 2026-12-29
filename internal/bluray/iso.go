@@ -30,9 +30,26 @@ type Stream struct {
 	closers      []io.Closer
 }
 
-// SingleClipPlaylist 仅返回完整读到的单片段正片，供依赖连续时间轴的 AVPlayer 转封装使用。
-func (s *Stream) SingleClipPlaylist() (*Playlist, bool) {
-	return s.mainPlaylist, len(s.segments) == 1 && s.mainPlaylist != nil && len(s.mainPlaylist.Items) == 1
+// TimedPlaylist 只返回所有 PlayItem 都能读取且具有有效裁剪区间的播放列表。
+func (s *Stream) TimedPlaylist() (*Playlist, bool) {
+	if s.mainPlaylist == nil || len(s.mainPlaylist.Items) != len(s.segments) || s.mainPlaylist.DurationSec <= 0 {
+		return nil, false
+	}
+	for _, item := range s.mainPlaylist.Items {
+		if item.OutTime <= item.InTime {
+			return nil, false
+		}
+	}
+	return s.mainPlaylist, true
+}
+
+// ClipReader 为一个 PlayItem 创建独立游标，仅暴露对应的 M2TS 文件字节。
+func (s *Stream) ClipReader(index int) (*io.SectionReader, bool) {
+	if _, ok := s.TimedPlaylist(); !ok || index < 0 || index >= len(s.segments) {
+		return nil, false
+	}
+	clip := s.segments[index]
+	return io.NewSectionReader(clip.reader, 0, clip.size), true
 }
 
 // Size 返回虚拟拼接流的总字节数。

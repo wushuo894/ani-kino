@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -29,7 +31,7 @@ func (s *Server) BlurayISOURL(isoPath string) string {
 	return fmt.Sprintf("%s/stream/bluray-iso?p=%s", s.baseURL, url.QueryEscape(encoded))
 }
 
-// BlurayPlaylist 只接受本实例的蓝光入口，读取本地或远程单片段正片的时间信息。
+// BlurayPlaylist 只接受本实例的蓝光入口，读取本地或远程的正片播放列表。
 func (s *Server) BlurayPlaylist(ctx context.Context, target string) (*bluray.Playlist, error) {
 	u, err := url.Parse(target)
 	if err != nil || u.User != nil || u.Scheme+"://"+u.Host != s.baseURL || u.Path != "/stream/bluray-iso" {
@@ -45,9 +47,9 @@ func (s *Server) BlurayPlaylist(ctx context.Context, target string) (*bluray.Pla
 	if err != nil {
 		return nil, err
 	}
-	playlist, ok := st.SingleClipPlaylist()
-	if !ok || playlist.DurationSec <= 0 {
-		return nil, errors.New("AVPlayer 目前只支持有明确时间轴的单片段蓝光正片")
+	playlist, ok := st.TimedPlaylist()
+	if !ok {
+		return nil, errors.New("蓝光正片播放列表不完整或缺少有效的片段时间")
 	}
 	return playlist, nil
 }
@@ -64,7 +66,52 @@ func (s *Server) handleBlurayISO(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid iso path", http.StatusBadRequest)
 		return
 	}
+	if r.URL.Query().Has("concat") || r.URL.Query().Has("clip") {
+		s.serveTimedBluray(w, r)
+		return
+	}
 	s.serveBlurayISO(w, r, string(rawBytes))
+}
+
+// serveTimedBluray 提供 FFmpeg 用的裁剪清单和逐段 Range 读取入口。
+func (s *Server) serveTimedBluray(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	target := s.baseURL + "/stream/bluray-iso?" + url.Values{"p": {query.Get("p")}}.Encode()
+	playlist, err := s.BlurayPlaylist(r.Context(), target)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+	if query.Has("clip") {
+		index, err := strconv.Atoi(query.Get("clip"))
+		if err != nil || index < 0 || index >= len(playlist.Items) {
+			http.NotFound(w, r)
+			return
+		}
+		raw, _ := base64.RawURLEncoding.DecodeString(query.Get("p"))
+		st, err := s.getOrOpenBlurayISO(r.Context(), string(raw))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		reader, ok := st.ClipReader(index)
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "video/mp2t")
+		http.ServeContent(w, r, "clip.m2ts", time.Time{}, reader)
+		return
+	}
+	start, err := strconv.ParseFloat(query.Get("concat"), 64)
+	if err != nil || math.IsNaN(start) || math.IsInf(start, 0) || start < 0 || start >= playlist.DurationSec {
+		http.Error(w, "无效的蓝光正片起点", http.StatusBadRequest)
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	_, _ = io.WriteString(w, bluray.ConcatManifest(playlist.ReadWindows(start), func(index int) string {
+		return target + "&clip=" + strconv.Itoa(index)
+	}))
 }
 
 // serveBlurayISO 将本地或远程蓝光 ISO 的主正片暴露为支持 HTTP Range 的 M2TS 流。

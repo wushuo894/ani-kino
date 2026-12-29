@@ -278,7 +278,13 @@ func mkvLiveArgs(files *mkvPlaybackFiles, input []string, tracks []mkvTrack, sha
 	if multiAudio {
 		mapAudioIdx = -1 // 映射全部音轨到 HLS 多音频变体组
 	}
-	output, err := mkvOutputArgs(audiovisual, false, mapAudioIdx, allowDoviSplit, opts)
+	var output []string
+	var err error
+	if opts.bluraySelect != "" {
+		output, err = timedBlurayOutputArgs(audiovisual, mapAudioIdx, opts)
+	} else {
+		output, err = mkvOutputArgs(audiovisual, false, mapAudioIdx, allowDoviSplit, opts)
+	}
 	if err != nil {
 		return nil, false, err
 	}
@@ -292,7 +298,7 @@ func mkvLiveArgs(files *mkvPlaybackFiles, input []string, tracks []mkvTrack, sha
 		}
 		args = append(args, "-rw_timeout", "12000000")
 	}
-	if startSec > 0.5 {
+	if startSec > 0.5 && opts.bluraySelect == "" {
 		args = append(args, "-ss", strconv.FormatFloat(startSec, 'f', 3, 64))
 	}
 	var subs []string
