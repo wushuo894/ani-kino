@@ -13,6 +13,8 @@ type captionHandoff struct {
 	visible bool
 	status  string
 	match   *model.DanmakuMatchInfo
+	rotate  int
+	mirror  bool
 }
 
 // seekNativeMKVLive 在 MKV 流式转封装跳转超出已生成分片范围时，
@@ -110,6 +112,13 @@ func (m *Manager) relaunchNativeSession(active *nativePlayback, targetPtr *float
 	}
 	state = active.state
 	restorePaused := m.pendingSeekPaused
+	// 重建沿用当前会话的画质和字幕样式，避免回退到开播时的值。
+	video, sub := m.currentVideoOpts, m.currentSubOpts
+	req.Settings.AVMetalFXUpscale = video.AVMetalFXUpscale
+	req.Settings.AspectMode = video.AspectMode
+	req.Settings.VideoBrightness, req.Settings.VideoContrast = video.VideoBrightness, video.VideoContrast
+	req.Settings.VideoSaturation, req.Settings.VideoGamma = video.VideoSaturation, video.VideoGamma
+	req.Settings.SubScale, req.Settings.SubPos = sub.SubScale, sub.SubPos
 
 	// 保留当前字幕选择及已有/新指定的音轨选择。
 	var prevAudio *model.PlaybackTrackChoice
@@ -121,9 +130,11 @@ func (m *Manager) relaunchNativeSession(active *nativePlayback, targetPtr *float
 	}
 	source, choice := active.captions.handoffSelection()
 	selection := &model.PlaybackTrackSelection{EpisodeID: req.EpisodeID, Audio: prevAudio}
+	req.startSubtitle = ""
 	if choice != nil {
 		selection.Subtitle = choice
 	} else if source != "" {
+		req.startSubtitle = source
 		hasSub := false
 		for _, sub := range req.Subtitles {
 			if subtitleSource(sub) == source {
@@ -132,15 +143,15 @@ func (m *Manager) relaunchNativeSession(active *nativePlayback, targetPtr *float
 			}
 		}
 		if !hasSub {
-			req.Subtitles = append(append([]model.SubtitleTrack(nil), req.Subtitles...), model.SubtitleTrack{
-				URL: source, Title: filepath.Base(source),
-			})
+			subtitle := active.captions.sources[active.captions.selected-firstOverlayCaptionID]
+			req.Subtitles = append(append([]model.SubtitleTrack(nil), req.Subtitles...), subtitle)
 		}
 		selection.Subtitle = &model.PlaybackTrackChoice{
 			Track: model.MediaTrack{Type: "subtitle", External: true, Title: filepath.Base(source)},
 		}
-	} else if active.captions.manualSelection {
-		selection.SubtitlesOff = true
+	} else if req.TrackSelection != nil {
+		selection.Subtitle = req.TrackSelection.Subtitle
+		selection.SubtitlesOff = req.TrackSelection.SubtitlesOff
 	}
 	if selection.Audio != nil || selection.Subtitle != nil || selection.SubtitlesOff {
 		req.TrackSelection = selection
@@ -151,6 +162,7 @@ func (m *Manager) relaunchNativeSession(active *nativePlayback, targetPtr *float
 	req.captionHandoff = &captionHandoff{
 		token: m.playbackTokenLocked(), visible: m.danmakuVisible,
 		status: m.danmakuStatus, match: cloneDanmakuMatch(m.danmakuMatch),
+		rotate: video.VideoRotate, mirror: video.VideoMirror,
 	}
 	req.DanmakuCount, req.DanmakuVersion = m.danmakuCount, m.danmakuVersion
 	req.Markers = append([]model.EpisodeMarker(nil), m.currentMarkers...)
@@ -163,7 +175,6 @@ func (m *Manager) relaunchNativeSession(active *nativePlayback, targetPtr *float
 	req.Settings.PlaybackEngine = model.PlaybackEngineAVPlayer
 	req.Settings.LastVolume, req.Settings.LastMuted, req.Settings.RememberVolume = state.volume, state.muted, true
 	req.Settings.DefaultSpeed = state.speed
-	req.Settings.AspectMode = m.currentVideoOpts.AspectMode
 	req.OnStarted = nil
 
 	if err := m.playLocked(req); err != nil {

@@ -155,6 +155,33 @@ func (a *App) PushWebDAVSync() (model.WebDAVSyncResult, error) {
 	if err != nil {
 		return model.WebDAVSyncResult{}, err
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	if err := client.EnsureDir(ctx, ""); err != nil {
+		return model.WebDAVSyncResult{}, err
+	}
+
+	// 手动上传同样先合并新到达的主题和代理，避免整包覆盖另一台设备的修改。
+	oldRaw, readErr := client.Get(ctx, webdavsync.SyncFileName)
+	if readErr == nil {
+		remote, remoteEnv, err := webdavsync.DecodeEnvelope(oldRaw, cfg.EncryptionPassword)
+		if err != nil {
+			return model.WebDAVSyncResult{}, err
+		}
+		if remoteEnv.UpdatedAt > cfg.LastRemoteUpdatedAt {
+			merged, err := a.mergeCloudAppSettings(remote.Settings, syncTargetKey(cfg), nil, true)
+			if err != nil {
+				return model.WebDAVSyncResult{}, err
+			}
+			netproxy.Configure(merged)
+		}
+	} else if !errors.Is(readErr, webdavsync.ErrNotFound) {
+		return model.WebDAVSyncResult{}, readErr
+	}
+	edits, err := a.store.CloudSettingsEdits(syncTargetKey(cfg))
+	if err != nil {
+		return model.WebDAVSyncResult{}, err
+	}
 	payload, skippedLocal, err := a.buildSyncPayload()
 	if err != nil {
 		return model.WebDAVSyncResult{}, err
@@ -164,18 +191,11 @@ func (a *App) PushWebDAVSync() (model.WebDAVSyncResult, error) {
 		return model.WebDAVSyncResult{}, err
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancel()
-
-	if err := client.EnsureDir(ctx, ""); err != nil {
-		return model.WebDAVSyncResult{}, err
-	}
-
 	var warnings []string
 	nowMs := time.Now().UnixMilli()
 	// 手动上传前尽量将远端旧主文件归档为历史快照，避免误覆盖无法回滚
 	if cfg.MaxSnapshots > 0 {
-		if oldRaw, gerr := client.Get(ctx, webdavsync.SyncFileName); gerr == nil && len(oldRaw) > 0 {
+		if len(oldRaw) > 0 {
 			if serr := client.EnsureDir(ctx, webdavsync.SnapshotsDirName); serr == nil {
 				snapName := fmt.Sprintf("anikino-sync-%s.zip", time.Now().Format("20060102-150405"))
 				if perr := client.Put(ctx, webdavsync.SnapshotsDirName+"/"+snapName, oldRaw, "application/zip"); perr != nil {
@@ -208,6 +228,9 @@ func (a *App) PushWebDAVSync() (model.WebDAVSyncResult, error) {
 	cfg.LastRemoteUpdatedAt = env.UpdatedAt
 	if err := a.store.SaveWebDAVSyncConfig(cfg); err != nil {
 		return model.WebDAVSyncResult{}, err
+	}
+	if err := a.store.ConfirmCloudSettingsEdits(syncTargetKey(cfg), edits); err != nil {
+		log.Printf("[CloudSync] 确认主题与代理设置上传失败：%v", err)
 	}
 	a.confirmUpload(cfg, version)
 
@@ -450,16 +473,17 @@ func (a *App) applySyncPayload(payload webdavsync.SyncPayload, env webdavsync.En
 		}
 	}
 
-	// 合并通用设置并保留本机窗口、硬件解码、本地路径与本地目录媒体库隐藏配置
-	localSettings, err := a.GetSettings()
+	// 保留设备专属设置及尚未上传的本机主题、全局代理编辑。
+	syncCfg, err := a.store.GetWebDAVSyncConfig()
 	if err == nil {
-		mergedSettings := webdavsync.MergeDeviceLocalSettings(localSettings, payload.Settings)
-		mergedSettings = webdavsync.MergeDeviceLocalShelfSettings(mergedSettings, localSettings, localSourceIDs)
-		if err := a.store.SaveSettings(mergedSettings); err != nil {
-			warnings = append(warnings, "全局设置写入失败："+err.Error())
-		} else {
-			netproxy.Configure(mergedSettings)
+		var merged model.AppSettings
+		merged, err = a.mergeCloudAppSettings(payload.Settings, syncTargetKey(syncCfg), localSourceIDs, false)
+		if err == nil {
+			netproxy.Configure(merged)
 		}
+	}
+	if err != nil {
+		warnings = append(warnings, "全局设置写入失败："+err.Error())
 	}
 
 	// 合并收藏（仅写入当前有效的非本地源）
@@ -945,6 +969,11 @@ func (a *App) runAutoWebDAVPush(ctx context.Context, reason string) (paused bool
 		return
 	}
 
+	edits, err := a.store.CloudSettingsEdits(syncTargetKey(cfg))
+	if err != nil {
+		a.recordWebDAVSyncError(cfg, err)
+		return
+	}
 	// 2. 打包最新本地状态并编码为 ZIP
 	payload, skippedLocal, err := a.buildSyncPayload()
 	if err != nil {
@@ -994,6 +1023,9 @@ func (a *App) runAutoWebDAVPush(ctx context.Context, reason string) (paused bool
 	if err := a.store.SaveWebDAVSyncConfig(cfg); err != nil {
 		log.Printf("[CloudSync] 保存进度失败（provider=%s）：%v", provider, err)
 		return
+	}
+	if err := a.store.ConfirmCloudSettingsEdits(syncTargetKey(cfg), edits); err != nil {
+		log.Printf("[CloudSync] 确认主题与代理设置上传失败：%v", err)
 	}
 	a.confirmUpload(cfg, version)
 	log.Printf("[CloudSync] 自动上传成功（provider=%s, reason=%s, encrypted=%v, bytes=%d, cost=%dms）：%s",

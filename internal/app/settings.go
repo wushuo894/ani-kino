@@ -11,6 +11,7 @@ import (
 	"github.com/wushuo894/ani-kino/internal/model"
 	"github.com/wushuo894/ani-kino/internal/netproxy"
 	"github.com/wushuo894/ani-kino/internal/sysinfo"
+	"github.com/wushuo894/ani-kino/internal/webdavsync"
 	"log"
 	"net/http"
 	"net/url"
@@ -56,11 +57,38 @@ func logDiagnosticSettings(reason string, cfg model.AppSettings) {
 
 // SaveSettings 保存全局应用与播放器设置。
 func (a *App) SaveSettings(cfg model.AppSettings) error {
-	if err := netproxy.ValidateSettings(cfg); err != nil {
-		return err
+	_, err := a.saveSettings(cfg, nil)
+	return err
+}
+
+// SaveSettingsEdit 根据页面打开时的值判断主题和代理有没有被用户编辑。
+func (a *App) SaveSettingsEdit(cfg, base model.AppSettings) (model.AppSettings, error) {
+	return a.saveSettings(cfg, &base)
+}
+
+func (a *App) saveSettings(cfg model.AppSettings, base *model.AppSettings) (model.AppSettings, error) {
+	a.cloudSettingsMu.Lock()
+	before, err := a.store.GetSettings()
+	if err != nil {
+		a.cloudSettingsMu.Unlock()
+		return cfg, err
 	}
-	if err := a.store.SaveSettings(cfg); err != nil {
-		return err
+	if base != nil {
+		theme, proxy := themeProxyChanges(*base, cfg)
+		applyThemeAndProxy(&cfg, before, !theme, !proxy)
+	}
+	if err := netproxy.ValidateSettings(cfg); err != nil {
+		a.cloudSettingsMu.Unlock()
+		return cfg, err
+	}
+	target := ""
+	if syncCfg, err := a.store.GetWebDAVSyncConfig(); err == nil && webdavsync.IsConfigured(syncCfg) {
+		target = syncTargetKey(syncCfg)
+	}
+	err = a.store.SaveSettingsWithCloudEdits(cfg, target, pendingThemeProxyEdits(before, cfg))
+	a.cloudSettingsMu.Unlock()
+	if err != nil {
+		return cfg, err
 	}
 	logDiagnosticSettings("settings-saved", cfg)
 	netproxy.Configure(cfg)
@@ -80,7 +108,7 @@ func (a *App) SaveSettings(cfg model.AppSettings) error {
 	}
 	a.dmMu.Unlock()
 	a.scheduleAutoWebDAVPush("save-settings")
-	return nil
+	return cfg, nil
 }
 
 // TestProxy 测试指定代理地址连通性并返回响应延迟（毫秒）。

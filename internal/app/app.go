@@ -198,6 +198,7 @@ type App struct {
 	dbCleanupRunning     atomic.Bool
 	webdavSyncRunning    atomic.Bool
 	webdavAutoMu         sync.Mutex
+	cloudSettingsMu      sync.Mutex
 	webdavLastPullAt     time.Time
 	webdavLastPullTarget string
 	webdavPullRevision   string

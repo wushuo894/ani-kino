@@ -235,7 +235,10 @@ func (m *Manager) autoSelectNativeCaption(active *nativePlayback, req PlayReques
 		}
 		return
 	}
-	wanted := requestedExternalSubtitle(req.Subtitles, selection)
+	wanted := req.startSubtitle
+	if wanted == "" {
+		wanted = requestedExternalSubtitle(req.Subtitles, selection)
+	}
 	// 先恢复手动选轨；全局关闭时，找不到该轨就保持关闭。
 	if wanted != "" {
 		for i, sub := range sources {
@@ -427,15 +430,27 @@ func (m *Manager) applyNativeCaption(active *nativePlayback, id int, newSource *
 			go m.watchGrowingTextCaption(watchCtx, active, request, source, active.files.live.sourceStart, active.files.live.done)
 		}
 	}
+	var choice *model.PlaybackTrackChoice
 	if captions.isExtracted(id) {
-		return &model.PlaybackTrackChoice{
+		choice = &model.PlaybackTrackChoice{
 			Track: model.MediaTrack{
 				Type: "subtitle", Title: sub.Title, Language: sub.Language, Codec: sub.Format, SourceIndex: sub.SourceIndex,
 			},
 			Ordinal: id - firstOverlayCaptionID - captions.embeddedFrom,
-		}, nil
+		}
+	} else {
+		choice = rememberNativeCaption(active.state.tracks, m.activeReq.Subtitles, sub, id)
 	}
-	return rememberNativeCaption(active.state.tracks, m.activeReq.Subtitles, sub, id), nil
+	// 记住明确关闭和原生轨选择，供同一集重新封装时恢复。
+	if !automatic {
+		selection := model.PlaybackTrackSelection{EpisodeID: m.activeReq.EpisodeID}
+		if old := m.activeReq.TrackSelection; old != nil {
+			selection = *old
+		}
+		selection.Subtitle, selection.SubtitlesOff = choice, id == 0
+		m.activeReq.TrackSelection = &selection
+	}
+	return choice, nil
 }
 
 // rememberNativeCaption 复用跨内核字幕轨匹配规则，临时挂载的地址不进入设置。

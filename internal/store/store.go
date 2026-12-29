@@ -1499,6 +1499,13 @@ func (s *Store) hydrateWatchHistory(rawList []dbgen.WatchHistory) []model.Contin
 		// 其他播放源可能复用同一个作品 ID，只有所属源匹配时才使用本地索引补全。
 		if localItem != nil && localItem.SourceID == r.SourceID {
 			media = *localItem
+			// 本机索引缺少图片时，仍可使用观看历史携带的图片引用。
+			if media.PosterPath == "" && media.PosterURL == "" {
+				media.PosterURL = r.PosterUrl
+			}
+			if media.BackdropPath == "" && media.BackdropURL == "" {
+				media.BackdropURL = r.BackdropUrl
+			}
 		} else {
 			if strings.TrimSpace(r.Title) == "" {
 				continue
@@ -1795,12 +1802,17 @@ func normalizeStoredSettings(cfg *model.AppSettings) {
 
 // SaveSettings 持久化全局应用设置。
 func (s *Store) SaveSettings(cfg model.AppSettings) error {
+	return writeSettings(s.q, cfg)
+}
+
+// writeSettings 统一普通保存与云同步待上传标记事务中的设置写入。
+func writeSettings(q *dbgen.Queries, cfg model.AppSettings) error {
 	normalizeStoredSettings(&cfg)
 	raw, err := json.Marshal(cfg)
 	if err != nil {
 		return err
 	}
-	return s.q.UpsertAppKV(context.Background(), dbgen.UpsertAppKVParams{
+	return q.UpsertAppKV(context.Background(), dbgen.UpsertAppKVParams{
 		Key:       "settings",
 		Value:     string(raw),
 		UpdatedAt: time.Now().UnixMilli(),

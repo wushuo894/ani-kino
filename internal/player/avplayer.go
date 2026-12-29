@@ -401,9 +401,9 @@ func (m *Manager) playAVPlayer(ctx context.Context, req PlayRequest) error {
 	m.activeNative = active
 	m.activeDone = done
 	initRotate, initMirror := 0, false
-	if req.captionHandoff != nil {
-		initRotate = normalizeVideoRotate(m.currentVideoOpts.VideoRotate)
-		initMirror = m.currentVideoOpts.VideoMirror
+	if handoff := req.captionHandoff; handoff != nil {
+		initRotate = normalizeVideoRotate(handoff.rotate)
+		initMirror = handoff.mirror
 	}
 	initSubScale := clampFloat(req.Settings.SubScale, 0.5, 2.0, 1.0)
 	initSubPos := clampInt(req.Settings.SubPos, 0, 100)

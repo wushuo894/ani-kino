@@ -422,14 +422,16 @@ watch(
 )
 onBeforeUnmount(() => { shelfRequest++ })
 
-async function loadAll() {
+async function loadAll(keepEdits = false) {
   const [cfgRes, stRes, csRes, verRes] = await Promise.allSettled([
     App.getSettings(),
     App.getPlayerStatus(),
     App.getImageCacheStats(),
     App.getAppVersion(),
   ])
-  if (cfgRes.status === 'fulfilled' && cfgRes.value) {
+  // 同步刷新发出后，用户仍可能开始编辑设置。
+  const canReplaceSettings = !keepEdits || (!isDirty.value && !saving.value)
+  if (canReplaceSettings && cfgRes.status === 'fulfilled' && cfgRes.value) {
     const merged = { ...DEFAULT_SETTINGS, ...cfgRes.value }
     // 若已保存的默认首页源已被删除，界面自动回退为全部播放源
     if (merged.defaultHomeSourceId && !props.sources.some((s) => s.id === merged.defaultHomeSourceId)) {
@@ -464,7 +466,7 @@ async function loadAll() {
     }
     settings.value = merged
     savedSnapshot.value = JSON.stringify(settings.value)
-  } else if (cfgRes.status === 'rejected') {
+  } else if (canReplaceSettings && cfgRes.status === 'rejected') {
     savedSnapshot.value = JSON.stringify(settings.value)
     message.error(cfgRes.reason?.message || '读取设置失败，已展示默认配置')
   }
@@ -549,11 +551,32 @@ async function handleSave(): Promise<boolean> {
   if (!settings.value) return true
   saving.value = true
   try {
-    await App.saveSettings(settings.value)
-    savedSnapshot.value = JSON.stringify(settings.value)
+    const sent = JSON.stringify(settings.value)
+    const base = JSON.parse(savedSnapshot.value || sent) as AppSettings
+    const submitted = JSON.parse(sent) as AppSettings
+    const saved = await App.saveSettingsEdit(submitted, base)
+    // 保留保存期间的新编辑，并把后端合并的主题、代理值更新到未继续编辑的组。
+    const current = settings.value
+    if (JSON.stringify(current) === sent) {
+      settings.value = saved
+    } else {
+      if (current.theme === submitted.theme && current.accentColor === submitted.accentColor) {
+        Object.assign(current, { theme: saved.theme, accentColor: saved.accentColor })
+      }
+      if (current.proxyEnabled === submitted.proxyEnabled && current.proxyUrl === submitted.proxyUrl
+        && current.proxyNoProxy === submitted.proxyNoProxy && current.proxyAllowLan === submitted.proxyAllowLan) {
+        Object.assign(current, {
+          proxyEnabled: saved.proxyEnabled,
+          proxyUrl: saved.proxyUrl,
+          proxyNoProxy: saved.proxyNoProxy,
+          proxyAllowLan: saved.proxyAllowLan,
+        })
+      }
+    }
+    savedSnapshot.value = JSON.stringify(saved)
     const st = await App.getPlayerStatus()
     status.value = st
-    emit('settings-saved', settings.value)
+    emit('settings-saved', saved)
     emit('status-updated', st)
     // 若用户调低了图片缓存上限，短暂延迟后刷新缓存占用统计
     setTimeout(() => {
@@ -681,8 +704,8 @@ onMounted(() => {
   // 后台自动云同步拉取完成后，若当前页面没有未保存的本地编辑，则刷新设置副本以免旧值回写远端。
   stopWebDAVSyncListener = events.webdavSync.on((res) => {
     if (res?.action === 'auto-pull' || res?.action === 'pull' || res?.action === 'restore') {
-      if (!isDirty.value) {
-        void loadAll()
+      if (!isDirty.value && !saving.value) {
+        void loadAll(true)
       }
     }
   })

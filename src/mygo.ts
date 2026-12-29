@@ -1965,6 +1965,7 @@ export const App = {
   savePluginConfig: bind<[string, Record<string, string>], void>("App.SavePluginConfig", (pluginID: string, values: Record<string, string>) => [pluginID, values]),
   /** SaveSettings 保存全局应用与播放器设置。 */
   saveSettings: bind<[AppSettings], void>("App.SaveSettings", (cfg: AppSettings) => [cfg]),
+  saveSettingsEdit: bind<[AppSettings, AppSettings], AppSettings>("App.SaveSettingsEdit", (cfg: AppSettings, base: AppSettings) => [cfg, base]),
   /** SaveSource 新增或更新播放源，返回保存后的实体；未填写名称时自动按地址或目录推导默认名称。 */
   saveSource: bind<[MediaSource], MediaSource>("App.SaveSource", (src: MediaSource) => [src]),
   /** SaveWebDAVSyncConfig 同步期间禁止切换目标，防止旧任务回写配置或把待上传数据发往其他目录。 */
