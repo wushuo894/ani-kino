@@ -7,6 +7,7 @@ import { App, type AppSettings } from '../../mygo'
 const props = defineProps<{
   settings: AppSettings
   defaultKeybindings: Record<string, string>
+  isAvPlayer?: boolean
 }>()
 
 const message = useMessage()
@@ -35,6 +36,16 @@ const screenshotFormatOptions = [
   { id: 'jpg', label: 'JPG' },
 ]
 
+const avSurroundOptions = [
+  { id: 'spatial', label: '空间音频 5.1' },
+  { id: 'stereo', label: '立体声 2.0' },
+]
+
+const avFlacOptions = [
+  { id: 'alac', label: 'ALAC 无损' },
+  { id: 'aac', label: 'AAC 轻量' },
+]
+
 const activeAudioLang = computed(() => {
   const first = (props.settings?.preferAudioLang || '')
     .split(',')
@@ -59,7 +70,7 @@ async function pickScreenshotDir() {
 }
 
 const recordingKeyAction = ref('')
-const keybindingItems = [
+const allKeybindingItems = [
   { action: 'togglePause', label: '播放 / 暂停' },
   { action: 'seekBack', label: '快退' },
   { action: 'seekForward', label: '快进（长按倍速）' },
@@ -77,9 +88,13 @@ const keybindingItems = [
   { action: 'toggleMini', label: '迷你置顶浮窗' },
   { action: 'subDelayMinus', label: '字幕延迟 -0.1s' },
   { action: 'subDelayPlus', label: '字幕延迟 +0.1s' },
-  { action: 'audioDelayMinus', label: '音频延迟 -50ms' },
-  { action: 'audioDelayPlus', label: '音频延迟 +50ms' },
+  { action: 'audioDelayMinus', label: '音频延迟 -50ms', mpvOnly: true },
+  { action: 'audioDelayPlus', label: '音频延迟 +50ms', mpvOnly: true },
 ]
+
+const keybindingItems = computed(() =>
+  props.isAvPlayer ? allKeybindingItems.filter((item) => !item.mpvOnly) : allKeybindingItems,
+)
 
 function formatKeyCode(code: string): string {
   if (!code) return '未设置'
@@ -140,7 +155,45 @@ function resetKeybindings() {
 
     <div class="sub-heading">音频、倍速与操控</div>
     <div class="group-box">
-      <div class="setting-row">
+      <div v-if="isAvPlayer" class="setting-row">
+        <div class="row-text">
+          <div class="row-title">多声道音频输出</div>
+          <div class="row-sub">5.1 / 7.1 音轨默认转为 E-AC-3 激活空间音频，使用普通耳机可选立体声</div>
+        </div>
+        <div class="lang-segment" role="radiogroup" aria-label="多声道音频输出">
+          <button
+            v-for="opt in avSurroundOptions"
+            :key="opt.id"
+            type="button"
+            class="lang-seg-btn"
+            :class="{ active: (settings.avSurroundMode || 'spatial') === opt.id }"
+            @click="settings.avSurroundMode = opt.id"
+          >
+            {{ opt.label }}
+          </button>
+        </div>
+      </div>
+
+      <div v-if="isAvPlayer" class="setting-row">
+        <div class="row-text">
+          <div class="row-title">FLAC 无损音轨</div>
+          <div class="row-sub">ALAC 保留无损原声；AAC 轻量模式占用更少缓存空间</div>
+        </div>
+        <div class="lang-segment" role="radiogroup" aria-label="FLAC 音轨策略">
+          <button
+            v-for="opt in avFlacOptions"
+            :key="opt.id"
+            type="button"
+            class="lang-seg-btn"
+            :class="{ active: (settings.avFlacMode || 'alac') === opt.id }"
+            @click="settings.avFlacMode = opt.id"
+          >
+            {{ opt.label }}
+          </button>
+        </div>
+      </div>
+
+      <div v-if="!isAvPlayer" class="setting-row">
         <div class="row-text">
           <div class="row-title">多声道混音标准化</div>
           <div class="row-sub">5.1 / 7.1 声道下混为立体声时平衡人声音量</div>
@@ -148,7 +201,7 @@ function resetKeybindings() {
         <NSwitch v-model:value="settings.audioNormalize" />
       </div>
 
-      <div class="setting-row">
+      <div v-if="!isAvPlayer" class="setting-row">
         <div class="row-text">
           <div class="row-title">音频源码直通</div>
           <div class="row-sub">将 AC3 / EAC3 / TrueHD / DTS 原始音轨直接透传至功放</div>
@@ -229,7 +282,7 @@ function resetKeybindings() {
         </div>
       </div>
 
-      <div class="setting-row">
+      <div v-if="!isAvPlayer" class="setting-row">
         <div class="row-text">
           <div class="row-title">最大音量上限（%）</div>
           <div class="row-sub">允许软件增益超过 100% 应对低音量片源</div>

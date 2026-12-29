@@ -215,6 +215,9 @@ type Manager struct {
 
 // NewManager 创建播放器管理器。
 func NewManager(runtimeDir, shaderDir, fontDir, cacheDir, logDir string) *Manager {
+	if runtimeDir != "" {
+		SetBundledFFmpegDir(filepath.Join(runtimeDir, "ffmpeg"))
+	}
 	if cacheDir != "" {
 		go cleanStaleMKVTempDirs(cacheDir)
 	}
@@ -247,6 +250,11 @@ func (m *Manager) Status(customPath string) model.PlayerRuntimeStatus {
 		}
 	}
 	shaderCount := CountInstalledShaders(m.shaderDir)
+	ffmpegPath := FindFFmpegBinary()
+	ffprobePath := FindFFprobeBinary()
+	ffmpegReady := ffmpegPath != "" && ffprobePath != ""
+	bundledDir := filepath.Join(m.runtimeDir, "ffmpeg")
+	ffmpegBundled := ffmpegPath != "" && strings.HasPrefix(filepath.Clean(ffmpegPath), filepath.Clean(bundledDir)+string(filepath.Separator))
 
 	return model.PlayerRuntimeStatus{
 		AVPlayerAvailable: AVPlayerAvailable(),
@@ -254,6 +262,9 @@ func (m *Manager) Status(customPath string) model.PlayerRuntimeStatus {
 		LibmpvReady:       ready,
 		LibmpvPath:        libPath,
 		LibmpvVersion:     version,
+		FFmpegReady:       ffmpegReady,
+		FFmpegPath:        ffmpegPath,
+		FFmpegBundled:     ffmpegBundled,
 		ShadersReady:      shaderCount > 0,
 		ShaderCount:       shaderCount,
 		FontReady:         HasFallbackFont(m.fontDir),
@@ -267,8 +278,17 @@ func (m *Manager) Status(customPath string) model.PlayerRuntimeStatus {
 	}
 }
 
-// DownloadAssets 一键下载应用内置同进程 libmpv 动态库、Anime4K 超分着色器包与思源黑体兜底字体。
+// DownloadAssets 一键下载应用内置同进程 libmpv 动态库、FFmpeg 媒体组件、Anime4K 超分着色器包与思源黑体兜底字体。
 func (m *Manager) DownloadAssets() error {
+	return m.startAssetDownload(true)
+}
+
+// DownloadAVPlayerAssets 专为 AVPlayer 模式一键补齐 FFmpeg/ffprobe 媒体组件与思源黑体兜底字体，不冗余下载 libmpv 与着色器。
+func (m *Manager) DownloadAVPlayerAssets() error {
+	return m.startAssetDownload(false)
+}
+
+func (m *Manager) startAssetDownload(includeMPV bool) error {
 	m.mu.Lock()
 	if m.downloading {
 		m.mu.Unlock()
@@ -290,11 +310,11 @@ func (m *Manager) DownloadAssets() error {
 			m.mu.Unlock()
 		}()
 
-		if m.discoverLibmpv("") == "" {
+		if includeMPV && m.discoverLibmpv("") == "" {
 			if err := DownloadMPVRuntime(ctx, m.runtimeDir, func(stage string, pct int) {
 				m.mu.Lock()
 				m.downloadStage = stage
-				m.downloadPct = pct
+				m.downloadPct = pct * 45 / 100
 				m.mu.Unlock()
 			}); err != nil {
 				m.mu.Lock()
@@ -310,11 +330,29 @@ func (m *Manager) DownloadAssets() error {
 			}
 		}
 
-		if CountInstalledShaders(m.shaderDir) == 0 {
+		if FindFFmpegBinary() == "" || FindFFprobeBinary() == "" {
+			basePct, spanPct := 45, 25
+			if !includeMPV {
+				basePct, spanPct = 5, 75
+			}
+			if err := DownloadFFmpeg(ctx, m.runtimeDir, func(stage string, pct int) {
+				m.mu.Lock()
+				m.downloadStage = stage
+				m.downloadPct = basePct + pct*spanPct/100
+				m.mu.Unlock()
+			}); err != nil {
+				m.mu.Lock()
+				m.downloadErr = err.Error()
+				m.mu.Unlock()
+				return
+			}
+		}
+
+		if includeMPV && CountInstalledShaders(m.shaderDir) == 0 {
 			if _, err := DownloadShaders(ctx, m.shaderDir, func(stage string, pct int) {
 				m.mu.Lock()
 				m.downloadStage = stage
-				m.downloadPct = 65 + pct*20/100
+				m.downloadPct = 70 + pct*15/100
 				m.mu.Unlock()
 			}); err != nil {
 				m.mu.Lock()
@@ -325,10 +363,14 @@ func (m *Manager) DownloadAssets() error {
 		}
 
 		if !HasFallbackFont(m.fontDir) {
+			basePct, spanPct := 85, 15
+			if !includeMPV {
+				basePct, spanPct = 80, 20
+			}
 			if err := DownloadFallbackFont(ctx, m.fontDir, func(stage string, pct int) {
 				m.mu.Lock()
 				m.downloadStage = stage
-				m.downloadPct = 85 + pct*15/100
+				m.downloadPct = basePct + pct*spanPct/100
 				m.mu.Unlock()
 			}); err != nil {
 				m.mu.Lock()
@@ -339,7 +381,11 @@ func (m *Manager) DownloadAssets() error {
 		}
 
 		m.mu.Lock()
-		m.downloadStage = "libmpv 内核、超分着色器与兜底字体已全部就绪"
+		if includeMPV {
+			m.downloadStage = "libmpv 内核、FFmpeg、超分着色器与兜底字体已全部就绪"
+		} else {
+			m.downloadStage = "FFmpeg 媒体组件与兜底字体已全部就绪"
+		}
 		m.downloadPct = 100
 		m.mu.Unlock()
 	}()
@@ -369,7 +415,7 @@ func (m *Manager) ClearDownloadedAssets() error {
 		return errors.New("正在下载中，请稍候再试")
 	}
 
-	for _, name := range []string{"libmpv", "mpv.app", "mpv", "mpv.exe", "mpv.tar.gz", "build-details.md", "anikino.lua"} {
+	for _, name := range []string{"libmpv", "ffmpeg", "mpv.app", "mpv", "mpv.exe", "mpv.tar.gz", "build-details.md", "anikino.lua"} {
 		_ = os.RemoveAll(filepath.Join(m.runtimeDir, name))
 	}
 	if entries, err := os.ReadDir(m.shaderDir); err == nil {
@@ -2408,11 +2454,21 @@ func readTrackIDProp(api *libmpvAPI, ctx uintptr, prop string) int {
 	return id
 }
 
-// ApplySubtitleStyleLive 播放中实时热调整字幕缩放、位置、ASS 覆盖与黑边显示。
+// ApplySubtitleStyleLive 播放中实时热调整字幕缩放、位置、ASS 覆盖与黑边显示（双内核通用）。
 func (m *Manager) ApplySubtitleStyleLive(opts model.SubtitleStyleOptions) error {
 	opts.SubScale = clampFloat(opts.SubScale, 0.5, 2.0, 1.0)
 	opts.SubPos = clampInt(opts.SubPos, 0, 100)
 	opts.SubASSOverride = normalizeASSOverride(opts.SubASSOverride)
+
+	m.mu.Lock()
+	native := m.activeNative
+	m.currentSubOpts = opts
+	m.mu.Unlock()
+
+	if native != nil {
+		native.driver.setSubStyle(opts.SubScale, opts.SubPos)
+		return nil
+	}
 
 	_ = m.SetProperty("sub-scale", fmt.Sprintf("%.2f", opts.SubScale))
 	_ = m.SetProperty("sub-pos", strconv.Itoa(opts.SubPos))
@@ -2424,10 +2480,6 @@ func (m *Manager) ApplySubtitleStyleLive(opts model.SubtitleStyleOptions) error 
 		_ = m.SetProperty("sub-use-margins", "no")
 		_ = m.SetProperty("sub-ass-force-margins", "no")
 	}
-
-	m.mu.Lock()
-	m.currentSubOpts = opts
-	m.mu.Unlock()
 	return nil
 }
 

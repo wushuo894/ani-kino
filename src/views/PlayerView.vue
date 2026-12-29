@@ -240,9 +240,10 @@ async function handleOnlineSubLoaded(fileName: string) {
   await pollState()
 }
 const danmakuCanvasRef = ref<InstanceType<typeof DanmakuCanvas> | null>(null)
-// 按实际内核控制功能入口，片源回退到 libmpv 后立即恢复对应控制项。
+// 按实际内核控制功能入口，AVPlayer 音量上限锁 100%，libmpv 联动设置项最大音量上限。
 const systemPlayback = computed(() => state.value.engine === 'avplayer')
-const volumeLimit = computed(() => systemPlayback.value ? 100 : 150)
+const configuredMaxVolume = ref(150)
+const volumeLimit = computed(() => (systemPlayback.value ? 100 : configuredMaxVolume.value))
 const activeEngineLabel = computed(() => {
   if (systemPlayback.value) return 'AVPlayer'
   return state.value.engine === 'libmpv' ? 'libmpv' : ''
@@ -777,6 +778,21 @@ async function handleToggleABLoop() {
   }, 120)
 }
 
+async function handleSubDelay(delta: number) {
+  await Backend.playerAddSubDelay(delta).catch(() => {})
+  state.value.subDelay = Number(((state.value.subDelay || 0) + delta).toFixed(1))
+  showToast(`字幕延迟 ${state.value.subDelay > 0 ? '+' : ''}${state.value.subDelay.toFixed(1)}s`, 1200)
+}
+
+async function handleResetSubDelay() {
+  const cur = state.value.subDelay || 0
+  if (Math.abs(cur) >= 0.01) {
+    await Backend.playerAddSubDelay(-cur).catch(() => {})
+  }
+  state.value.subDelay = 0
+  showToast('字幕延迟已归零', 1000)
+}
+
 async function handleFrameStep(forward: boolean) {
   const previousPosition = state.value.positionSec
   const success = await runPlaybackStateCommand(
@@ -1275,14 +1291,10 @@ function handleKeydown(e: KeyboardEvent) {
     emit('switch-episode', nextEpisode.value.id)
   } else if (matchKey(e, 'subDelayMinus') || e.key === 'z' || e.key === 'Z') {
     e.preventDefault()
-    Backend.playerAddSubDelay(-0.1).catch(() => {})
-    state.value.subDelay = Number(((state.value.subDelay || 0) - 0.1).toFixed(1))
-    showToast(`字幕延迟 ${state.value.subDelay.toFixed(1)}s`, 1200)
+    void handleSubDelay(-0.1)
   } else if (matchKey(e, 'subDelayPlus') || e.key === 'x' || e.key === 'X') {
     e.preventDefault()
-    Backend.playerAddSubDelay(0.1).catch(() => {})
-    state.value.subDelay = Number(((state.value.subDelay || 0) + 0.1).toFixed(1))
-    showToast(`字幕延迟 ${state.value.subDelay.toFixed(1)}s`, 1200)
+    void handleSubDelay(0.1)
   } else if (e.key === 'PageUp' && state.value.chapters.length > 0) {
     e.preventDefault()
     void handleStepChapter(-1)
@@ -1476,6 +1488,9 @@ onMounted(() => {
       danmakuHeatmapEnabled.value = Boolean(cfg.danmakuHeatmap)
       showPlaybackSpeed.value = Boolean(cfg.showPlaybackSpeed)
       danmakuAreaPct.value = cfg.danmakuAreaPct || 50
+      if (cfg.maxVolume && cfg.maxVolume >= 100) {
+        configuredMaxVolume.value = Math.min(200, Math.round(cfg.maxVolume))
+      }
       if (cfg.keybindings && Object.keys(cfg.keybindings).length > 0) {
         keybindings.value = { ...defaultKeybindings, ...cfg.keybindings }
       }
@@ -1578,6 +1593,8 @@ onBeforeUnmount(() => {
       :paused="state.paused || state.buffering"
       :speed="state.speed"
       :sub-delay="state.subDelay"
+      :sub-scale="state.subScale"
+      :sub-pos="state.subPos"
       :controls-visible="topControlsVisible"
     />
 
@@ -2215,6 +2232,8 @@ onBeforeUnmount(() => {
               @select-sub="handleSelectSub"
               @select-secondary-sub="handleSelectSecondarySub"
               @apply-style="applySubStylePatch"
+              @sub-delay="handleSubDelay"
+              @reset-sub-delay="handleResetSubDelay"
               @audio-delay="handleAudioDelay"
               @reset-audio-delay="handleResetAudioDelay"
               @convert-sc="handleConvertSubToSC"

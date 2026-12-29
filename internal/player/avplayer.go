@@ -55,6 +55,7 @@ type nativePlayer interface {
 	setVideoTransform(int, bool) error
 	stepFrame(int) (nativeControlState, error)
 	setSubDelay(float64)
+	setSubStyle(float64, int)
 	captureFrame() (*image.RGBA, error)
 	selectAudio(int) (*model.PlaybackTrackChoice, error)
 	togglePiP() (bool, error)
@@ -258,7 +259,7 @@ func (m *Manager) playAVPlayer(ctx context.Context, req PlayRequest) error {
 		}
 		var err error
 		mkv, err = remuxMKV(ctx, req.TargetURL, m.cacheDir, assPath, req.StartSec,
-			req.Settings.PreferAudioLang, req.TrackSelection, mount, onMKVSpeed, m.setStartupProgress)
+			req.Settings.PreferAudioLang, req.TrackSelection, mkvRemuxOptionsFromSettings(req.Settings), mount, onMKVSpeed, m.setStartupProgress)
 		if err != nil {
 			return &avPlayerStartError{stage: "remux", cause: err}
 		}
@@ -359,15 +360,24 @@ func (m *Manager) playAVPlayer(ctx context.Context, req PlayRequest) error {
 		initRotate = normalizeVideoRotate(m.currentVideoOpts.VideoRotate)
 		initMirror = m.currentVideoOpts.VideoMirror
 	}
+	initSubScale := clampFloat(req.Settings.SubScale, 0.5, 2.0, 1.0)
+	initSubPos := clampInt(req.Settings.SubPos, 0, 100)
+	if req.Settings.SubPos == 0 {
+		initSubPos = 100
+	}
 	m.registerLoadLocked(req, "original", model.VideoQualityOptions{
 		AspectMode:  normalizeAspectMode(req.Settings.AspectMode),
 		VideoRotate: initRotate,
 		VideoMirror: initMirror,
-	}, model.SubtitleStyleOptions{})
+	}, model.SubtitleStyleOptions{
+		SubScale: initSubScale,
+		SubPos:   initSubPos,
+	})
 	if state.seeked {
 		m.seekSerial++
 	}
 	m.mu.Unlock()
+	driver.setSubStyle(initSubScale, initSubPos)
 	if initRotate != 0 || initMirror {
 		_ = driver.setVideoTransform(initRotate, initMirror)
 	}

@@ -5,6 +5,7 @@ import { App, type AISubtitleCapability, type AppSettings } from '../../mygo'
 
 const props = defineProps<{
   settings: AppSettings
+  isAvPlayer?: boolean
 }>()
 
 const message = useMessage()
@@ -164,7 +165,7 @@ onMounted(async () => {
       <div class="setting-row">
         <div class="row-text">
           <div class="row-title">字幕缩放与垂直位置</div>
-          <div class="row-sub">调整字幕大小倍率（0.5 ~ 2.0）与距顶部百分比（100 为底部）</div>
+          <div class="row-sub">调整字幕大小倍率（0.5 ~ 2.0）与距顶部百分比（100 为底部，双内核通用）</div>
         </div>
         <NSpace size="small">
           <NInputNumber v-model:value="settings.subScale" size="small" :min="0.5" :max="2.0" :step="0.1" style="width: 96px" />
@@ -172,7 +173,7 @@ onMounted(async () => {
         </NSpace>
       </div>
 
-      <div class="setting-row">
+      <div v-if="!isAvPlayer" class="setting-row">
         <div class="row-text">
           <div class="row-title">ASS 字幕样式覆盖</div>
           <div class="row-sub">保留特效适合番剧特效字幕；强制统一可解决异常字号或遮挡画面</div>
@@ -191,7 +192,7 @@ onMounted(async () => {
         </div>
       </div>
 
-      <div class="setting-row">
+      <div v-if="!isAvPlayer" class="setting-row">
         <div class="row-text">
           <div class="row-title">字幕优先置于黑边</div>
           <div class="row-sub">宽屏存在上下黑边时将字幕移入黑边，不遮挡画面</div>

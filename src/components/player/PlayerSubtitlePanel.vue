@@ -23,6 +23,8 @@ const emit = defineEmits<{
   'select-sub': [trackId: string]
   'select-secondary-sub': [trackId: number]
   'apply-style': [patch: Partial<SubtitleStyleOptions>, toast?: string]
+  'sub-delay': [delta: number]
+  'reset-sub-delay': []
   'audio-delay': [delta: number]
   'reset-audio-delay': []
   'convert-sc': []
@@ -63,14 +65,13 @@ function formatTrackLabel(track: PlayerTrack): string {
         type="button"
         role="tab"
         class="sp-tab-btn"
-        :class="{ active: activeTab === 'tracks' || systemPlayback }"
+        :class="{ active: activeTab === 'tracks' }"
         @click="activeTab = 'tracks'"
       >
         <span>字幕轨</span>
         <span v-if="subTracks.length > 0" class="sp-tab-count">{{ subTracks.length }}</span>
       </button>
       <button
-        v-if="!systemPlayback"
         type="button"
         role="tab"
         class="sp-tab-btn"
@@ -82,7 +83,7 @@ function formatTrackLabel(track: PlayerTrack): string {
     </div>
 
     <!-- 标签一：主/副字幕轨道 + 紧凑 2x2 工具栏 -->
-    <template v-if="activeTab === 'tracks' || systemPlayback">
+    <template v-if="activeTab === 'tracks'">
       <div v-if="hasMultipleTracks" class="sp-slot-bar">
         <button
           type="button"
@@ -251,47 +252,65 @@ function formatTrackLabel(track: PlayerTrack): string {
         />
       </div>
 
-      <div class="sp-row col">
-        <span class="sp-label">ASS 样式覆盖</span>
-        <div class="sp-segment">
-          <button
-            v-for="opt in subOverrideOptions"
-            :key="opt.id"
-            type="button"
-            class="sp-seg-btn"
-            :class="{ active: (state.subAssOverride || 'no') === opt.id }"
-            @click="emit('apply-style', { subAssOverride: opt.id }, `ASS 覆盖：${opt.label}`)"
-          >
-            {{ opt.label }}
-          </button>
-        </div>
-      </div>
-
-      <div class="sp-row">
-        <span class="sp-label">优先黑边显示</span>
-        <NSwitch
-          size="small"
-          :value="state.subUseMargins"
-          @update:value="
-            (v: boolean) =>
-              emit('apply-style', { subUseMargins: v }, v ? '字幕优先显示在黑边' : '字幕显示在画面内')
-          "
-        />
-      </div>
-
       <div class="sp-divider" />
 
       <div class="sp-row">
         <span class="sp-label">
-          音频延迟
-          <span class="sp-delay-val">{{ audioDelayMs > 0 ? `+${audioDelayMs}` : audioDelayMs }}ms</span>
+          字幕延迟
+          <span class="sp-delay-val">{{ (state.subDelay || 0) > 0 ? `+${(state.subDelay || 0).toFixed(1)}` : (state.subDelay || 0).toFixed(1) }}s</span>
         </span>
         <div class="sp-delay-group">
-          <button type="button" class="sp-mini-btn" @click="emit('audio-delay', -0.05)">-50</button>
-          <button type="button" class="sp-mini-btn" @click="emit('reset-audio-delay')">0</button>
-          <button type="button" class="sp-mini-btn" @click="emit('audio-delay', 0.05)">+50</button>
+          <button type="button" class="sp-mini-btn" @click="emit('sub-delay', -0.1)">-0.1</button>
+          <button type="button" class="sp-mini-btn" @click="emit('reset-sub-delay')">0</button>
+          <button type="button" class="sp-mini-btn" @click="emit('sub-delay', 0.1)">+0.1</button>
         </div>
       </div>
+
+      <template v-if="!systemPlayback">
+        <div class="sp-divider" />
+
+        <div class="sp-row col">
+          <span class="sp-label">ASS 样式覆盖</span>
+          <div class="sp-segment">
+            <button
+              v-for="opt in subOverrideOptions"
+              :key="opt.id"
+              type="button"
+              class="sp-seg-btn"
+              :class="{ active: (state.subAssOverride || 'no') === opt.id }"
+              @click="emit('apply-style', { subAssOverride: opt.id }, `ASS 覆盖：${opt.label}`)"
+            >
+              {{ opt.label }}
+            </button>
+          </div>
+        </div>
+
+        <div class="sp-row">
+          <span class="sp-label">优先黑边显示</span>
+          <NSwitch
+            size="small"
+            :value="state.subUseMargins"
+            @update:value="
+              (v: boolean) =>
+                emit('apply-style', { subUseMargins: v }, v ? '字幕优先显示在黑边' : '字幕显示在画面内')
+            "
+          />
+        </div>
+
+        <div class="sp-divider" />
+
+        <div class="sp-row">
+          <span class="sp-label">
+            音频延迟
+            <span class="sp-delay-val">{{ audioDelayMs > 0 ? `+${audioDelayMs}` : audioDelayMs }}ms</span>
+          </span>
+          <div class="sp-delay-group">
+            <button type="button" class="sp-mini-btn" @click="emit('audio-delay', -0.05)">-50</button>
+            <button type="button" class="sp-mini-btn" @click="emit('reset-audio-delay')">0</button>
+            <button type="button" class="sp-mini-btn" @click="emit('audio-delay', 0.05)">+50</button>
+          </div>
+        </div>
+      </template>
     </template>
   </div>
 </template>

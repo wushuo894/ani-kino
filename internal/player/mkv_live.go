@@ -52,6 +52,7 @@ type mkvLivePlayback struct {
 	masterPlaylist                string
 	multiAudio                    bool
 	initialAudioID                int
+	maxDiskBytes                  int64
 	origin, duration, sourceStart float64
 	done                          chan struct{}
 	stopWindow                    chan struct{}
@@ -119,7 +120,7 @@ func streamableMKVTracks(tracks []mkvTrack) bool {
 // startMKVLive 用 FFmpeg 持续写入分片，从首批可播放的数据开始加载同一个事件清单。
 func startMKVLive(ctx context.Context, ffmpeg, ffprobe string, input []string, tracks []mkvTrack,
 	cacheDir, sharedFontDir string, startSec, duration, sourceStart float64, selectedAudioIdx, chosenAudioID int,
-	remote bool, mount func(string) (string, func()),
+	remote bool, opts mkvRemuxOptions, mount func(string) (string, func()),
 	onSpeedReady func(func() int64), onProgress func(stage string, pct int),
 ) (mkvPlaybackFiles, error) {
 	if startSec < 0 || math.IsNaN(startSec) || math.IsInf(startSec, 0) {
@@ -141,7 +142,7 @@ func startMKVLive(ctx context.Context, ffmpeg, ffprobe string, input []string, t
 	}()
 	burst := remote && ffmpegSupportsReadrateBurst(ffmpeg)
 	doviSplit := ffmpegSupportsDoviSplit(ffmpeg)
-	args, multiAudio, err := mkvLiveArgs(&files, input, tracks, sharedFontDir, startSec, selectedAudioIdx, chosenAudioID, remote, burst, doviSplit)
+	args, multiAudio, err := mkvLiveArgs(&files, input, tracks, sharedFontDir, startSec, selectedAudioIdx, chosenAudioID, remote, burst, doviSplit, opts)
 	if err != nil {
 		return mkvPlaybackFiles{}, err
 	}
@@ -161,6 +162,7 @@ func startMKVLive(ctx context.Context, ffmpeg, ffprobe string, input []string, t
 		masterPlaylist: masterPlaylist,
 		multiAudio:     multiAudio,
 		initialAudioID: chosenAudioID,
+		maxDiskBytes:   opts.liveCacheMaxBytes,
 		duration:       duration,
 		sourceStart:    sourceStart,
 		done:           make(chan struct{}),
@@ -253,7 +255,11 @@ func sanitizeHLSLangTag(raw string) string {
 }
 
 // mkvLiveArgs 复制兼容的视频码流，支持 2~4 条音轨封装为 HLS 多音频变体组原生秒切，并按时间追加内封字幕和字体附件。
-func mkvLiveArgs(files *mkvPlaybackFiles, input []string, tracks []mkvTrack, sharedFontDir string, startSec float64, selectedAudioIdx, chosenAudioID int, remote, readrateBurst, allowDoviSplit bool) ([]string, bool, error) {
+func mkvLiveArgs(files *mkvPlaybackFiles, input []string, tracks []mkvTrack, sharedFontDir string, startSec float64, selectedAudioIdx, chosenAudioID int, remote, readrateBurst, allowDoviSplit bool, remuxOpts ...mkvRemuxOptions) ([]string, bool, error) {
+	var opts mkvRemuxOptions
+	if len(remuxOpts) > 0 {
+		opts = remuxOpts[0]
+	}
 	audiovisual := make([]mkvTrack, 0, len(tracks))
 	var audioTracks []mkvTrack
 	hasStreamSubs := false
@@ -267,12 +273,12 @@ func mkvLiveArgs(files *mkvPlaybackFiles, input []string, tracks []mkvTrack, sha
 			}
 		}
 	}
-	multiAudio := len(audioTracks) >= 2 && len(audioTracks) <= maxLiveMultiAudioTracks
+	multiAudio := opts.multiAudioMode != "single" && len(audioTracks) >= 2 && len(audioTracks) <= maxLiveMultiAudioTracks
 	mapAudioIdx := selectedAudioIdx
 	if multiAudio {
 		mapAudioIdx = -1 // 映射全部音轨到 HLS 多音频变体组
 	}
-	output, err := mkvOutputArgs(audiovisual, false, mapAudioIdx, allowDoviSplit)
+	output, err := mkvOutputArgs(audiovisual, false, mapAudioIdx, allowDoviSplit, opts)
 	if err != nil {
 		return nil, false, err
 	}
@@ -461,8 +467,11 @@ func (s *mkvLivePlayback) maintainDiskWindow(dir string) {
 		case <-s.stopWindow:
 			return
 		case <-ticker.C:
-			budget := mkvLiveDefaultMaxBytes
-			if free := queryDiskFreeBytes(dir); free > 0 && free < mkvLiveLowDiskGuard {
+			budget := s.maxDiskBytes
+			if budget <= 0 {
+				budget = mkvLiveDefaultMaxBytes
+			}
+			if free := queryDiskFreeBytes(dir); free > 0 && free < mkvLiveLowDiskGuard && budget > mkvLiveLowDiskMaxBytes {
 				budget = mkvLiveLowDiskMaxBytes
 			}
 			curPos := math.Float64frombits(s.currentPosBits.Load())

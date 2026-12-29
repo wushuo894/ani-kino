@@ -66,9 +66,9 @@ type Server struct {
 	allowedVer    uint64
 	allowedLoaded bool
 
-	ffmpegOnce sync.Once
-	ffmpegPath string
-	thumbSem   chan struct{}
+	ffmpegMu       sync.RWMutex
+	ffmpegResolver func() string
+	thumbSem       chan struct{}
 
 	remoteMu       sync.RWMutex
 	remoteVer      uint64
@@ -151,6 +151,28 @@ func (s *Server) BaseURL() string {
 	return s.baseURL
 }
 
+// SetFFmpegResolver 注入动态 ffmpeg 查找回调（优先使用应用内置下载的 ffmpeg，下载完成无需重启即可生效）。
+func (s *Server) SetFFmpegResolver(fn func() string) {
+	s.ffmpegMu.Lock()
+	s.ffmpegResolver = fn
+	s.ffmpegMu.Unlock()
+}
+
+func (s *Server) resolveFFmpegPath() string {
+	s.ffmpegMu.RLock()
+	fn := s.ffmpegResolver
+	s.ffmpegMu.RUnlock()
+	if fn != nil {
+		if bin := strings.TrimSpace(fn()); bin != "" {
+			return bin
+		}
+	}
+	if bin, err := exec.LookPath("ffmpeg"); err == nil {
+		return bin
+	}
+	return ""
+}
+
 // SetImageHeaderProvider 注册远端图片回源的自定义请求头回调（供插件源附带鉴权头）。
 func (s *Server) SetImageHeaderProvider(fn func(src model.MediaSource, targetURL string) map[string]string) {
 	s.imgHeaderMu.Lock()
@@ -212,12 +234,8 @@ func (s *Server) handleSeekThumb(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	target := string(rawTarget)
-	s.ffmpegOnce.Do(func() {
-		if bin, lErr := exec.LookPath("ffmpeg"); lErr == nil {
-			s.ffmpegPath = bin
-		}
-	})
-	if s.ffmpegPath == "" {
+	ffmpegBin := s.resolveFFmpegPath()
+	if ffmpegBin == "" {
 		http.NotFound(w, r)
 		return
 	}
@@ -267,7 +285,7 @@ func (s *Server) handleSeekThumb(w http.ResponseWriter, r *http.Request) {
 		"-q:v", "5",
 		tmpPath,
 	)
-	cmd := exec.CommandContext(ctx, s.ffmpegPath, args...)
+	cmd := exec.CommandContext(ctx, ffmpegBin, args...)
 	hideCommandWindow(cmd)
 	if runErr := cmd.Run(); runErr != nil {
 		_ = os.Remove(tmpPath)

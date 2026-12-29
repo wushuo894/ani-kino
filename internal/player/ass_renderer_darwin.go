@@ -40,6 +40,7 @@ type assAPI struct {
 	setFrameSize func(uintptr, int32, int32)
 	setStorage   func(uintptr, int32, int32)
 	setFonts     func(uintptr, uintptr, string, int32, uintptr, int32)
+	setFontScale func(uintptr, float64)
 	setCache     func(uintptr, int32, int32)
 	render       func(uintptr, uintptr, int64, *int32) *assImage
 }
@@ -84,6 +85,9 @@ func loadSubtitleLibASS(path string) (*assAPI, error) {
 		}
 		purego.RegisterFunc(entry.fn, symbol)
 	}
+	if sym, sErr := purego.Dlsym(handle, "ass_set_font_scale"); sErr == nil && sym != 0 {
+		purego.RegisterFunc(&api.setFontScale, sym)
+	}
 	if assLibraries.byPath == nil {
 		assLibraries.byPath = make(map[string]*assAPI)
 	}
@@ -101,6 +105,7 @@ type assRenderer struct {
 	api                      *assAPI
 	library, renderer, track uintptr
 	frameSize, storageSize   image.Point
+	fontScale                float64
 	growingFile              string
 	growingOffset            int64
 	nextRead                 time.Time
@@ -173,6 +178,22 @@ func (r *assRenderer) close() {
 		r.api.freeTrack(r.track)
 	}
 	r.api.libraryDone(r.library)
+}
+
+// setFontScale 实时调整 libass 字幕字体缩放倍率（0.5 ~ 2.0）。
+func (r *assRenderer) setFontScale(scale float64) bool {
+	if r == nil || r.api == nil || r.api.setFontScale == nil || r.renderer == 0 {
+		return false
+	}
+	if scale < 0.5 || scale > 2.0 {
+		scale = 1.0
+	}
+	if r.fontScale == scale {
+		return false
+	}
+	r.fontScale = scale
+	r.api.setFontScale(r.renderer, scale)
+	return true
 }
 
 // renderAt 只合成发生变化的字幕区域，避免每帧复制整个视频画面。

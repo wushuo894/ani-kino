@@ -39,6 +39,8 @@ const (
 	anime4kReleasePage    = "https://github.com/bloc97/Anime4K/releases/tag/v4.0.1"
 	notoFontURL           = "https://github.com/notofonts/noto-cjk/raw/main/Sans/OTF/SimplifiedChinese/NotoSansCJKsc-Medium.otf"
 	notoFontFileName      = "NotoSansCJKsc-Medium.otf"
+	ffmpegWin64URL        = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip"
+	ffmpegWinARM64URL     = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-winarm64-gpl.zip"
 	mpvAssetCacheTTL      = 15 * time.Minute
 )
 
@@ -956,12 +958,17 @@ func finalizeDarwinDylibs(libDir string) {
 	_ = exec.Command("/usr/bin/xattr", "-dr", "com.apple.quarantine", libDir).Run()
 }
 
-// GetAssetGuide 返回当前运行平台的播放内核、着色器与兜底字体手动下载指引。
+// GetAssetGuide 返回当前运行平台的播放内核、FFmpeg、着色器与兜底字体手动下载指引。
 func GetAssetGuide(runtimeDir string) model.PlayerAssetGuide {
+	ffmpegURL, ffprobeURL, ffmpegHint := ffmpegDownloadSpec(runtime.GOOS, runtime.GOARCH)
 	guide := model.PlayerAssetGuide{
 		OS:                runtime.GOOS,
 		Arch:              runtime.GOARCH,
 		RuntimeDir:        runtimeDir,
+		FFmpegDownloadURL: ffmpegURL,
+		FFmpegProbeURL:    ffprobeURL,
+		FFmpegFileHint:    ffmpegHint,
+		FFmpegAcceptHint:  "支持导入 ffmpeg / ffprobe 的 .zip 压缩包，或直接选择 ffmpeg 与 ffprobe 可执行文件",
 		ShaderDownloadURL: anime4kReleaseURL,
 		ShaderPageURL:     anime4kReleasePage,
 		ShaderFileHint:    "Anime4K_v4.0.zip",
@@ -1178,6 +1185,237 @@ func ImportFallbackFont(filePath, fontDir string) (string, error) {
 		return "", fmt.Errorf("复制字体文件失败：%w", err)
 	}
 	return base, nil
+}
+
+// ffmpegDownloadSpec 返回当前平台的 FFmpeg / ffprobe 静态包直链（macOS/Linux 使用独立静态构建站，不走 GitHub API）。
+func ffmpegDownloadSpec(goos, goarch string) (ffmpegURL, ffprobeURL, fileHint string) {
+	switch goos {
+	case "darwin":
+		arch := "amd64"
+		if goarch == "arm64" {
+			arch = "arm64"
+		}
+		base := fmt.Sprintf("https://ffmpeg.martin-riedl.de/redirect/latest/macos/%s/release", arch)
+		return base + "/ffmpeg.zip", base + "/ffprobe.zip", fmt.Sprintf("macos-%s ffmpeg.zip + ffprobe.zip", arch)
+	case "linux":
+		arch := "amd64"
+		if goarch == "arm64" {
+			arch = "arm64"
+		}
+		base := fmt.Sprintf("https://ffmpeg.martin-riedl.de/redirect/latest/linux/%s/release", arch)
+		return base + "/ffmpeg.zip", base + "/ffprobe.zip", fmt.Sprintf("linux-%s ffmpeg.zip + ffprobe.zip", arch)
+	case "windows":
+		if goarch == "arm64" {
+			return ffmpegWinARM64URL, "", "ffmpeg-master-latest-winarm64-gpl.zip"
+		}
+		return ffmpegWin64URL, "", "ffmpeg-master-latest-win64-gpl.zip"
+	default:
+		return "", "", ""
+	}
+}
+
+// DownloadFFmpeg 下载并验证当前平台的 FFmpeg 与 ffprobe 静态可执行文件至 runtimeDir/ffmpeg（临时目录校验后原子替换）。
+func DownloadFFmpeg(ctx context.Context, runtimeDir string, onProgress func(stage string, pct int)) error {
+	ffmpegURL, ffprobeURL, _ := ffmpegDownloadSpec(runtime.GOOS, runtime.GOARCH)
+	if ffmpegURL == "" {
+		return fmt.Errorf("暂不支持自动下载 %s/%s 平台的 FFmpeg", runtime.GOOS, runtime.GOARCH)
+	}
+	if err := os.MkdirAll(runtimeDir, 0o700); err != nil {
+		return err
+	}
+	stageDir, err := os.MkdirTemp(runtimeDir, ".ffmpeg-stage-")
+	if err != nil {
+		return fmt.Errorf("创建 FFmpeg 临时目录失败：%w", err)
+	}
+	stageMoved := false
+	defer func() {
+		if !stageMoved {
+			_ = os.RemoveAll(stageDir)
+		}
+	}()
+
+	client := netproxy.SharedHTTPClient(false, 10*time.Minute)
+	if ffprobeURL == "" {
+		// Windows 单包同时包含 ffmpeg.exe 与 ffprobe.exe
+		tmpZip := filepath.Join(runtimeDir, fmt.Sprintf(".ffmpeg-%d.zip.tmp", time.Now().UnixNano()))
+		defer os.Remove(tmpZip)
+		if onProgress != nil {
+			onProgress("正在下载 FFmpeg 媒体组件...", 5)
+		}
+		if err := downloadFileVerified(ctx, client, ffmpegURL, tmpZip, 0, "", "正在下载 FFmpeg", 5, 80, onProgress); err != nil {
+			return fmt.Errorf("下载 FFmpeg 失败：%w", err)
+		}
+		if onProgress != nil {
+			onProgress("正在解压并校验 FFmpeg...", 88)
+		}
+		if err := extractFFmpegFromZip(tmpZip, stageDir); err != nil {
+			return err
+		}
+	} else {
+		// macOS / Linux 分别下载 ffmpeg.zip 与 ffprobe.zip（单包体积更小、无需解压无关工具）
+		tmpFF := filepath.Join(runtimeDir, fmt.Sprintf(".ffmpeg-%d.zip.tmp", time.Now().UnixNano()))
+		tmpFP := filepath.Join(runtimeDir, fmt.Sprintf(".ffprobe-%d.zip.tmp", time.Now().UnixNano()))
+		defer os.Remove(tmpFF)
+		defer os.Remove(tmpFP)
+
+		if onProgress != nil {
+			onProgress("正在下载 FFmpeg...", 5)
+		}
+		if err := downloadFileVerified(ctx, client, ffmpegURL, tmpFF, 0, "", "正在下载 FFmpeg", 5, 45, onProgress); err != nil {
+			return fmt.Errorf("下载 FFmpeg 失败：%w", err)
+		}
+		if onProgress != nil {
+			onProgress("正在下载 ffprobe...", 52)
+		}
+		if err := downloadFileVerified(ctx, client, ffprobeURL, tmpFP, 0, "", "正在下载 ffprobe", 52, 35, onProgress); err != nil {
+			return fmt.Errorf("下载 ffprobe 失败：%w", err)
+		}
+		if onProgress != nil {
+			onProgress("正在解压并校验 FFmpeg 与 ffprobe...", 90)
+		}
+		if err := extractFFmpegFromZip(tmpFF, stageDir); err != nil {
+			return err
+		}
+		if err := extractFFmpegFromZip(tmpFP, stageDir); err != nil {
+			return err
+		}
+	}
+
+	if err := finalizeAndVerifyFFmpegDir(ctx, stageDir); err != nil {
+		return err
+	}
+	targetDir := filepath.Join(runtimeDir, "ffmpeg")
+	_, cleanupBackup, err := swapDirectoryAtomic(stageDir, targetDir)
+	if err != nil {
+		return fmt.Errorf("安装 FFmpeg 目录失败：%w", err)
+	}
+	stageMoved = true
+	cleanupBackup()
+	SetBundledFFmpegDir(targetDir)
+	if onProgress != nil {
+		onProgress("FFmpeg 媒体组件已就绪", 100)
+	}
+	return nil
+}
+
+// ImportFFmpeg 将用户手动下载的 FFmpeg / ffprobe 压缩包或可执行文件导入至 runtimeDir/ffmpeg 并执行自检。
+func ImportFFmpeg(filePaths []string, runtimeDir string) error {
+	if len(filePaths) == 0 {
+		return errors.New("未选择任何文件")
+	}
+	targetDir := filepath.Join(runtimeDir, "ffmpeg")
+	if err := os.MkdirAll(targetDir, 0o700); err != nil {
+		return err
+	}
+	imported := 0
+	for _, p := range filePaths {
+		info, err := os.Stat(p)
+		if err != nil || info.IsDir() {
+			continue
+		}
+		base := strings.ToLower(filepath.Base(p))
+		switch {
+		case strings.HasSuffix(base, ".zip"):
+			if err := extractFFmpegFromZip(p, targetDir); err != nil {
+				return err
+			}
+			imported++
+		case base == "ffmpeg" || base == "ffmpeg.exe" || base == "ffprobe" || base == "ffprobe.exe":
+			dst := filepath.Join(targetDir, filepath.Base(p))
+			if err := copyFile(p, dst, 0o755); err != nil {
+				return fmt.Errorf("复制 %s 失败：%w", filepath.Base(p), err)
+			}
+			imported++
+		}
+	}
+	if imported == 0 {
+		return errors.New("未找到有效的 FFmpeg / ffprobe 压缩包或可执行文件")
+	}
+	if err := finalizeAndVerifyFFmpegDir(context.Background(), targetDir); err != nil {
+		return err
+	}
+	SetBundledFFmpegDir(targetDir)
+	return nil
+}
+
+func extractFFmpegFromZip(zipPath, targetDir string) error {
+	zr, err := zip.OpenReader(zipPath)
+	if err != nil {
+		return fmt.Errorf("解压 FFmpeg 压缩包失败：%w", err)
+	}
+	defer zr.Close()
+
+	extracted := 0
+	for _, f := range zr.File {
+		if f.FileInfo().IsDir() {
+			continue
+		}
+		base := filepath.Base(f.Name)
+		lower := strings.ToLower(base)
+		if lower != "ffmpeg" && lower != "ffmpeg.exe" && lower != "ffprobe" && lower != "ffprobe.exe" {
+			continue
+		}
+		rc, err := f.Open()
+		if err != nil {
+			return fmt.Errorf("读取 %s 失败：%w", base, err)
+		}
+		dstPath := filepath.Join(targetDir, base)
+		_ = os.Remove(dstPath)
+		dst, err := os.OpenFile(dstPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+		if err != nil {
+			_ = rc.Close()
+			return err
+		}
+		written, copyErr := io.Copy(dst, rc)
+		closeErr := dst.Close()
+		_ = rc.Close()
+		if copyErr != nil || closeErr != nil || written == 0 {
+			return fmt.Errorf("写入 %s 失败或文件为空：%w", base, errors.Join(copyErr, closeErr))
+		}
+		extracted++
+	}
+	if extracted == 0 {
+		return errors.New("压缩包中未找到 ffmpeg 或 ffprobe 可执行文件")
+	}
+	return nil
+}
+
+func finalizeAndVerifyFFmpegDir(ctx context.Context, dir string) error {
+	if runtime.GOOS == "darwin" {
+		_ = exec.Command("/usr/bin/xattr", "-dr", "com.apple.quarantine", dir).Run()
+	}
+	binName := func(base string) string {
+		if runtime.GOOS == "windows" {
+			return base + ".exe"
+		}
+		return base
+	}
+	ffPath := filepath.Join(dir, binName("ffmpeg"))
+	fpPath := filepath.Join(dir, binName("ffprobe"))
+	var found int
+	for _, p := range []string{ffPath, fpPath} {
+		info, err := os.Stat(p)
+		if err != nil || info.IsDir() || info.Size() == 0 {
+			continue
+		}
+		if runtime.GOOS != "windows" {
+			_ = os.Chmod(p, 0o755)
+		}
+		if runtime.GOOS == "darwin" {
+			_ = exec.Command("/usr/bin/codesign", "--force", "--sign", "-", p).Run()
+		}
+		checkCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+		out, err := exec.CommandContext(checkCtx, p, "-version").CombinedOutput()
+		cancel()
+		if err != nil {
+			return fmt.Errorf("%s 可执行自检失败：%w（%s）", filepath.Base(p), err, strings.TrimSpace(string(out)))
+		}
+		found++
+	}
+	if found == 0 {
+		return errors.New("未找到可执行的 ffmpeg / ffprobe 文件")
+	}
+	return nil
 }
 
 func copyFile(src, dst string, perm os.FileMode) error {

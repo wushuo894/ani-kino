@@ -338,3 +338,40 @@ func TestSwapDirectoryAtomicRollbackAndEmptyShaderZip(t *testing.T) {
 		t.Fatal("不包含 .glsl 的着色器压缩包应返回错误")
 	}
 }
+
+func TestFFmpegDownloadSpecAndBundledDiscovery(t *testing.T) {
+	// 1. 验证各主流平台均有有效直链
+	for _, tc := range [][2]string{{"darwin", "arm64"}, {"darwin", "amd64"}, {"windows", "amd64"}, {"windows", "arm64"}, {"linux", "amd64"}, {"linux", "arm64"}} {
+		ff, fp, hint := ffmpegDownloadSpec(tc[0], tc[1])
+		if ff == "" || hint == "" {
+			t.Fatalf("ffmpegDownloadSpec(%s/%s) 返回空直链: ff=%q fp=%q hint=%q", tc[0], tc[1], ff, fp, hint)
+		}
+		if tc[0] != "windows" && fp == "" {
+			t.Fatalf("非 Windows 平台应同时提供 ffprobe 直链: %s/%s", tc[0], tc[1])
+		}
+	}
+
+	// 2. 验证从 zip 解压 ffmpeg/ffprobe 与内置目录优先发现
+	tmp := t.TempDir()
+	ffDir := filepath.Join(tmp, "ffmpeg")
+	_ = os.MkdirAll(ffDir, 0o700)
+	zipPath := filepath.Join(tmp, "ffmpeg-bundle.zip")
+	if err := writeTestZip(zipPath, map[string][]byte{
+		"bin/ffmpeg":  []byte("#!/bin/sh\necho ffmpeg\n"),
+		"bin/ffprobe": []byte("#!/bin/sh\necho ffprobe\n"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := extractFFmpegFromZip(zipPath, ffDir); err != nil {
+		t.Fatalf("extractFFmpegFromZip 失败: %v", err)
+	}
+	prevDir := getBundledFFmpegDir()
+	SetBundledFFmpegDir(ffDir)
+	defer SetBundledFFmpegDir(prevDir)
+	if got := FindFFmpegBinary(); got != filepath.Join(ffDir, "ffmpeg") {
+		t.Fatalf("FindFFmpegBinary 应优先命中内置目录，got=%q", got)
+	}
+	if got := FindFFprobeBinary(); got != filepath.Join(ffDir, "ffprobe") {
+		t.Fatalf("FindFFprobeBinary 应优先命中内置目录，got=%q", got)
+	}
+}

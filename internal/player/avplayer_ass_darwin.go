@@ -81,6 +81,13 @@ func (p *darwinAVPlayer) renderSubtitleOverlay(overlay *avSubtitleOverlay) {
 		if size.X == 0 {
 			continue
 		}
+		if ar, ok := overlay.renderer.(*assRenderer); ok {
+			scale := math.Float64frombits(p.subScaleBits.Load())
+			if scale <= 0 {
+				scale = 1.0
+			}
+			ar.setFontScale(scale)
+		}
 		rendered, coords, changed := overlay.renderer.renderAt(milliseconds, size, storage)
 		if changed {
 			frame, frameSize = rendered, coords

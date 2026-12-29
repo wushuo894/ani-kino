@@ -103,11 +103,58 @@ type mkvPlaybackFiles struct {
 	live              *mkvLivePlayback
 }
 
+type mkvRemuxOptions struct {
+	dolbyVisionMode   string // auto | hdr10
+	multiAudioMode    string // auto | single
+	surroundMode      string // spatial | stereo
+	flacMode          string // alac | aac
+	liveCacheMaxBytes int64
+}
+
+func mkvRemuxOptionsFromSettings(cfg model.AppSettings) mkvRemuxOptions {
+	dvMode := strings.ToLower(strings.TrimSpace(cfg.AVDolbyVisionMode))
+	if dvMode != "hdr10" {
+		dvMode = "auto"
+	}
+	multiAudio := strings.ToLower(strings.TrimSpace(cfg.AVMultiAudioMode))
+	if multiAudio != "single" {
+		multiAudio = "auto"
+	}
+	surround := strings.ToLower(strings.TrimSpace(cfg.AVSurroundMode))
+	if surround != "stereo" {
+		surround = "spatial"
+	}
+	flac := strings.ToLower(strings.TrimSpace(cfg.AVFlacMode))
+	if flac != "aac" {
+		flac = "alac"
+	}
+	cacheMB := cfg.AVLiveCacheLimitMB
+	if cacheMB <= 0 {
+		cacheMB = 1536
+	}
+	if cacheMB < 256 {
+		cacheMB = 256
+	} else if cacheMB > 8192 {
+		cacheMB = 8192
+	}
+	return mkvRemuxOptions{
+		dolbyVisionMode:   dvMode,
+		multiAudioMode:    multiAudio,
+		surroundMode:      surround,
+		flacMode:          flac,
+		liveCacheMaxBytes: int64(cacheMB) << 20,
+	}
+}
+
 // formatMKVDolbyVisionLabel 生成用于实时统计面板的杜比视界 Profile 标签。
-func formatMKVDolbyVisionLabel(tracks []mkvTrack) string {
+func formatMKVDolbyVisionLabel(tracks []mkvTrack, dvMode ...string) string {
+	forceHDR10 := len(dvMode) > 0 && dvMode[0] == "hdr10"
 	for _, tr := range tracks {
 		if tr.Type != "video" || tr.Disposition.AttachedPicture != 0 || tr.DVProfile <= 0 {
 			continue
+		}
+		if forceHDR10 && tr.DVProfile != 5 {
+			return fmt.Sprintf("Dolby Vision P%d → HDR10", tr.DVProfile)
 		}
 		switch tr.DVProfile {
 		case 5:
@@ -239,7 +286,7 @@ func (m *Manager) WarmupMediaProbe(ctx context.Context, target, formatHint strin
 
 // remuxMKV 按片源能力选择分片式起播或可任意拖动的临时 MP4。
 func remuxMKV(ctx context.Context, target, cacheDir, assPath string, startSec float64,
-	preferAudioLang string, selection *model.PlaybackTrackSelection,
+	preferAudioLang string, selection *model.PlaybackTrackSelection, opts mkvRemuxOptions,
 	mount func(string) (string, func()), onSpeedReady func(func() int64),
 	onProgress func(stage string, pct int),
 ) (mkvPlaybackFiles, error) {
@@ -287,16 +334,16 @@ func remuxMKV(ctx context.Context, target, cacheDir, assPath string, startSec fl
 	}
 	selectedAudioIdx, chosenAudioID, audioTracks := selectMKVAudioTrack(manifest.Tracks, preferAudioLang, selection)
 	doviSplit := ffmpegSupportsDoviSplit(ffmpeg)
-	trackArgs, err := mkvOutputArgs(manifest.Tracks, hasASS && canRenderASS(assPath), selectedAudioIdx, doviSplit)
+	trackArgs, err := mkvOutputArgs(manifest.Tracks, hasASS && canRenderASS(assPath), selectedAudioIdx, doviSplit, opts)
 	if err != nil {
 		return mkvPlaybackFiles{}, err
 	}
-	dvLabel := formatMKVDolbyVisionLabel(manifest.Tracks)
+	dvLabel := formatMKVDolbyVisionLabel(manifest.Tracks, opts.dolbyVisionMode)
 	duration := manifest.Duration
 	sourceStart := manifest.SourceStart
 	if mount != nil && duration > 0 && streamableMKVTracks(manifest.Tracks) {
 		liveStarted := time.Now()
-		files, err := startMKVLive(prepare, ffmpeg, ffprobe, inputArgs, manifest.Tracks, cacheDir, sharedFonts, startSec, duration, sourceStart, selectedAudioIdx, chosenAudioID, remote, mount, onSpeedReady, onProgress)
+		files, err := startMKVLive(prepare, ffmpeg, ffprobe, inputArgs, manifest.Tracks, cacheDir, sharedFonts, startSec, duration, sourceStart, selectedAudioIdx, chosenAudioID, remote, opts, mount, onSpeedReady, onProgress)
 		if err == nil {
 			files.chapters = append([]model.PlayerChapter(nil), manifest.Chapters...)
 			files.audioTracks = audioTracks
@@ -500,16 +547,22 @@ func mkvEffectArgs(files *mkvPlaybackFiles, tracks []mkvTrack, sharedFontDir str
 	return inputs, outputs, nil
 }
 
-// mkvAudioCodecArgs 按音轨原编码与声道数选择最优 Apple 原生封装/转码参数，兼顾无损直通与 5.1/7.1 空间音频。
-func mkvAudioCodecArgs(specifier string, track mkvTrack) []string {
+// mkvAudioCodecArgs 按音轨原编码、声道数及用户 AVPlayer 音频偏好选择最优封装/转码参数。
+func mkvAudioCodecArgs(specifier string, track mkvTrack, opts mkvRemuxOptions) []string {
 	switch track.Codec {
 	case "aac", "alac", "ac3", "eac3":
 		// 系统原生支持硬解/多声道空间音频的格式直接零拷贝封装。
 		return nil
 	case "flac":
+		if opts.flacMode == "aac" {
+			return []string{"-c" + specifier, "aac", "-b" + specifier, "256k"}
+		}
 		// Apple 原生支持 2.0 / 5.1 / 7.1 多声道 ALAC 无损直通。
 		return []string{"-c" + specifier, "alac"}
 	default:
+		if opts.surroundMode == "stereo" && track.Channels > 2 {
+			return []string{"-c" + specifier, "aac", "-ac" + specifier, "2", "-b" + specifier, "256k"}
+		}
 		// DTS / TrueHD / Opus / Vorbis 等按声道数自适应：
 		// >= 6 声道（5.1 / 7.1）转 640kbps E-AC-3 (Dolby Digital Plus 5.1) 以激活 macOS 空间音频；
 		// 3~5 声道转 384kbps AAC；双声道/单声道保持 256kbps AAC。
@@ -529,7 +582,11 @@ func mkvAudioCodecArgs(specifier string, track mkvTrack) []string {
 
 // mkvOutputArgs 保留兼容的视频（含真杜比视界 dvh1 + dvcC/dvvC 元数据）和目标音轨，并转换可安全装入 MP4 的内封文本字幕。
 // 当 selectedAudioIdx < 0 时，保留全部音轨（用于 HLS 多音频变体组无缝秒切）。
-func mkvOutputArgs(tracks []mkvTrack, extractASS bool, selectedAudioIdx int, allowDoviSplit bool) ([]string, error) {
+func mkvOutputArgs(tracks []mkvTrack, extractASS bool, selectedAudioIdx int, allowDoviSplit bool, remuxOpts ...mkvRemuxOptions) ([]string, error) {
+	var opts mkvRemuxOptions
+	if len(remuxOpts) > 0 {
+		opts = remuxOpts[0]
+	}
 	args := []string{"-c", "copy", "-c:s", "mov_text"}
 	hasVideo := false
 	hasDolbyVision := false
@@ -550,11 +607,19 @@ func mkvOutputArgs(tracks []mkvTrack, extractASS bool, selectedAudioIdx int, all
 			switch track.Codec {
 			case "hevc":
 				switch track.DVProfile {
-				case 5, 8:
-					// Profile 5 / 8.1 / 8.4 使用 dvh1 + -strict unofficial 保留 dvcC/dvvC 盒与逐帧 RPU，
-					// 使 macOS AVPlayer 原生点亮真杜比视界（同时消除 Profile 5 偏紫/偏绿）。
+				case 5:
+					// Profile 5 无 HDR10 基础层，必须保持 dvh1 防止偏紫/偏绿。
 					args = append(args, "-tag:v:0", "dvh1")
 					hasDolbyVision = true
+				case 8:
+					if opts.dolbyVisionMode == "hdr10" {
+						// 用户主动要求降级为 HDR10 输出时，使用 hvc1 走标准 HDR10 EDR。
+						args = append(args, "-tag:v:0", "hvc1")
+					} else {
+						// Profile 8.1 / 8.4 使用 dvh1 + -strict unofficial 保留 dvcC/dvvC 盒与逐帧 RPU，点亮真杜比视界。
+						args = append(args, "-tag:v:0", "dvh1")
+						hasDolbyVision = true
+					}
 				case 7:
 					// macOS AVPlayer 原生不支持 Profile 7 双层 EL，剥离 EL 后稳定以 HDR10 EDR 播放。
 					args = append(args, "-tag:v:0", "hvc1")
@@ -566,7 +631,7 @@ func mkvOutputArgs(tracks []mkvTrack, extractASS bool, selectedAudioIdx int, all
 				}
 			case "av1":
 				args = append(args, "-tag:v:0", "av01")
-				if track.DVProfile > 0 {
+				if track.DVProfile > 0 && opts.dolbyVisionMode != "hdr10" {
 					hasDolbyVision = true
 				}
 			}
@@ -576,7 +641,7 @@ func mkvOutputArgs(tracks []mkvTrack, extractASS bool, selectedAudioIdx int, all
 			}
 			args = append(args, "-map", index)
 			specifier := ":a:" + strconv.Itoa(audioIndex)
-			args = append(args, mkvAudioCodecArgs(specifier, track)...)
+			args = append(args, mkvAudioCodecArgs(specifier, track, opts)...)
 			audioIndex++
 		case "subtitle":
 			switch track.Codec {
@@ -641,8 +706,47 @@ func localMKVInput(file string) (string, bool, error) {
 	return "", false, fmt.Errorf("%w：无法读取本地 MKV 文件", errAVPlayerUnsupported)
 }
 
-// findMKVTool 同时兼容终端 PATH 和 macOS 图形应用常见的 Homebrew、MacPorts 安装目录。
+var (
+	bundledFFmpegDirMu sync.RWMutex
+	bundledFFmpegDir   string
+)
+
+// SetBundledFFmpegDir 登记应用内置 FFmpeg/ffprobe 目录，供转封装、位图字幕和进度条缩略图优先查找。
+func SetBundledFFmpegDir(dir string) {
+	bundledFFmpegDirMu.Lock()
+	bundledFFmpegDir = strings.TrimSpace(dir)
+	bundledFFmpegDirMu.Unlock()
+}
+
+func getBundledFFmpegDir() string {
+	bundledFFmpegDirMu.RLock()
+	defer bundledFFmpegDirMu.RUnlock()
+	return bundledFFmpegDir
+}
+
+// FindFFmpegBinary 返回可用的 ffmpeg 可执行文件路径（优先应用内置目录，其次系统 PATH 与 Homebrew）。
+func FindFFmpegBinary() string {
+	return findMKVTool("ffmpeg")
+}
+
+// FindFFprobeBinary 返回可用的 ffprobe 可执行文件路径（优先应用内置目录，其次系统 PATH 与 Homebrew）。
+func FindFFprobeBinary() string {
+	return findMKVTool("ffprobe")
+}
+
+// findMKVTool 优先查找应用内置 runtime/ffmpeg 目录，再兼容终端 PATH 和 macOS 常见 Homebrew/MacPorts 目录。
 func findMKVTool(name string) string {
+	if dir := getBundledFFmpegDir(); dir != "" {
+		candidate := filepath.Join(dir, name)
+		if filepath.Ext(candidate) == "" {
+			if info, err := os.Stat(candidate + ".exe"); err == nil && !info.IsDir() && info.Size() > 0 {
+				return candidate + ".exe"
+			}
+		}
+		if info, err := os.Stat(candidate); err == nil && !info.IsDir() && info.Size() > 0 {
+			return candidate
+		}
+	}
 	if binary, err := exec.LookPath(name); err == nil {
 		return binary
 	}

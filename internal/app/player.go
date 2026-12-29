@@ -47,10 +47,25 @@ func (a *App) GetPlayerStatus() model.PlayerRuntimeStatus {
 	return st
 }
 
-// DownloadPlayerAssets 一键下载 Anime4K 超分着色器包、内置 libmpv 内核与兜底字体。
+// DownloadPlayerAssets 一键下载内置 libmpv 内核、FFmpeg 媒体组件、Anime4K 超分着色器与兜底字体。
 func (a *App) DownloadPlayerAssets() error {
+	return a.runPlayerAssetDownload(true)
+}
+
+// DownloadPlayerAVAssets 专为 AVPlayer 一键下载 FFmpeg/ffprobe 媒体组件与思源黑体兜底字体。
+func (a *App) DownloadPlayerAVAssets() error {
+	return a.runPlayerAssetDownload(false)
+}
+
+func (a *App) runPlayerAssetDownload(includeMPV bool) error {
 	cfg, _ := a.store.GetSettings()
-	if err := a.player.DownloadAssets(); err != nil {
+	var err error
+	if includeMPV {
+		err = a.player.DownloadAssets()
+	} else {
+		err = a.player.DownloadAVPlayerAssets()
+	}
+	if err != nil {
 		return err
 	}
 	go func(libPath string) {
@@ -68,7 +83,7 @@ func (a *App) DownloadPlayerAssets() error {
 					if strings.TrimSpace(st.DownloadError) != "" {
 						a.sendSystemNotification("asset-download", "download", "播放组件下载失败", "", st.DownloadError)
 					} else {
-						a.sendSystemNotification("asset-download", "download", "播放组件下载完成", "", "内置播放内核、超分着色器与字幕字体已准备就绪")
+						a.sendSystemNotification("asset-download", "download", "播放组件下载完成", "", "播放内核与媒体组件已准备就绪")
 					}
 					return
 				}
@@ -76,6 +91,25 @@ func (a *App) DownloadPlayerAssets() error {
 		}
 	}(cfg.LibmpvPath)
 	return nil
+}
+
+// ImportPlayerFFmpeg 弹出文件选择器，将用户手动下载的 FFmpeg / ffprobe 压缩包或可执行文件导入至内置目录。
+func (a *App) ImportPlayerFFmpeg() (string, error) {
+	entries, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+		Title:     "选择 FFmpeg / ffprobe 压缩包或可执行文件（可多选）",
+		Directory: false,
+		Multiple:  true,
+		Filters: []mygo.FileFilter{
+			{Name: "FFmpeg 压缩包或可执行文件", Extensions: []string{"zip", "exe", "*"}},
+		},
+	})
+	if err != nil || len(entries) == 0 {
+		return "", nil
+	}
+	if err := player.ImportFFmpeg(entries, a.paths.RuntimeDir); err != nil {
+		return "", err
+	}
+	return player.FindFFmpegBinary(), nil
 }
 
 // CancelPlayerDownload 取消下载任务。

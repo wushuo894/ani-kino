@@ -241,10 +241,15 @@ func (p *darwinAVPlayer) stepFrame(delta int) (state nativeControlState, err err
 	return state, err
 }
 
-// ---- 字幕延迟 ----
+// ---- 字幕延迟与外观缩放 ----
 
 func (p *darwinAVPlayer) setSubDelay(sec float64) {
 	p.subDelayMs.Store(int64(math.Round(sec * 1000)))
+}
+
+func (p *darwinAVPlayer) setSubStyle(scale float64, pos int) {
+	p.subScaleBits.Store(math.Float64bits(clampFloat(scale, 0.5, 2.0, 1.0)))
+	p.subPosVal.Store(int32(clampInt(pos, 0, 100)))
 }
 
 // ---- 原生一键截图（AVPlayerItemVideoOutput + CoreVideo） ----

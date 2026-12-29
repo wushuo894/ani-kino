@@ -5,6 +5,7 @@ import { App, type AppSettings } from '../../mygo'
 
 const props = defineProps<{
   settings: AppSettings
+  isAvPlayer?: boolean
 }>()
 
 const message = useMessage()
@@ -39,6 +40,20 @@ const multiThreadConnsOptions = [
   { label: '4 线程（推荐）', value: 4 },
   { label: '6 线程', value: 6 },
   { label: '8 线程', value: 8 },
+]
+
+const avForwardBufferOptions = [
+  { label: '系统自动', value: 0 },
+  { label: '15 秒', value: 15 },
+  { label: '30 秒', value: 30 },
+  { label: '60 秒', value: 60 },
+  { label: '120 秒', value: 120 },
+]
+
+const avLiveCacheLimitOptions = [
+  { id: 512, label: '512 MB' },
+  { id: 1536, label: '1.5 GB（推荐）' },
+  { id: 3072, label: '3 GB' },
 ]
 
 // 测试表单中的代理地址，方便保存前确认可用。
@@ -137,7 +152,39 @@ async function handleTestProxy() {
 
     <div class="sub-heading">缓冲与加速</div>
     <div class="group-box">
-      <div class="setting-row">
+      <div v-if="isAvPlayer" class="setting-row">
+        <div class="row-text">
+          <div class="row-title">前置缓冲时长</div>
+          <div class="row-sub">弱网或公网大码率片源可适当调大以减少卡顿</div>
+        </div>
+        <NSelect
+          v-model:value="settings.avForwardBufferSec"
+          size="small"
+          :options="avForwardBufferOptions"
+          style="width: 126px"
+        />
+      </div>
+
+      <div v-if="isAvPlayer" class="setting-row">
+        <div class="row-text">
+          <div class="row-title">MKV 缓存上限</div>
+          <div class="row-sub">长播大体积片源时自动回收早期分片，调大可保留更长回退窗口</div>
+        </div>
+        <div class="lang-segment" role="radiogroup" aria-label="MKV 长播分片缓存上限">
+          <button
+            v-for="opt in avLiveCacheLimitOptions"
+            :key="opt.id"
+            type="button"
+            class="lang-seg-btn"
+            :class="{ active: (settings.avLiveCacheLimitMb || 1536) === opt.id }"
+            @click="settings.avLiveCacheLimitMb = opt.id"
+          >
+            {{ opt.label }}
+          </button>
+        </div>
+      </div>
+
+      <div v-if="!isAvPlayer" class="setting-row">
         <div class="row-text">
           <div class="row-title">缓存位置</div>
           <div class="row-sub">内存模式最快；磁盘模式可缓存大体积原盘，退出自动清理</div>
@@ -156,7 +203,7 @@ async function handleTestProxy() {
         </div>
       </div>
 
-      <div class="setting-row">
+      <div v-if="!isAvPlayer" class="setting-row">
         <div class="row-text">
           <div class="row-title">缓冲大小（MB）与预读时长</div>
           <div class="row-sub">自动保留 1/3 用于回退，短距离回看无需重新缓冲</div>

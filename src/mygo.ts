@@ -131,6 +131,20 @@ export interface AppSettings {
   playbackEngine: string;
   /** 自定义或自动下载的 libmpv 路径 */
   libmpvPath: string;
+  /** AVPlayer 杜比视界策略：auto | hdr10 */
+  avDolbyVisionMode: string;
+  /** AVPlayer 允许 AirPlay 隔空播放 */
+  avAllowAirPlay: boolean;
+  /** AVPlayer MKV 多音轨策略：auto（无缝秒切）| single（单轨省流） */
+  avMultiAudioMode: string;
+  /** AVPlayer 多声道转码策略：spatial（E-AC-3 5.1 空间音频）| stereo（AAC 2.0） */
+  avSurroundMode: string;
+  /** AVPlayer FLAC 音轨策略：alac（无损直通）| aac（轻量转码） */
+  avFlacMode: string;
+  /** AVPlayer 前置缓冲秒数：0（系统自动）| 15 | 30 | 60 | 120 */
+  avForwardBufferSec: number;
+  /** AVPlayer MKV 长播分片磁盘滑窗上限（MB，512/1536/3072） */
+  avLiveCacheLimitMb: number;
   /** 多声道混音标准化 */
   audioNormalize: boolean;
   /** 源码直通（TrueHD/DTS/AC3） */
@@ -929,6 +943,10 @@ export interface PlayerAssetGuide {
   libmpvFileHint: string;
   libmpvLinuxCmd: string;
   libmpvAcceptHint: string;
+  ffmpegDownloadUrl: string;
+  ffmpegProbeUrl: string;
+  ffmpegFileHint: string;
+  ffmpegAcceptHint: string;
   shaderDownloadUrl: string;
   shaderPageUrl: string;
   shaderFileHint: string;
@@ -1058,6 +1076,9 @@ export interface PlayerRuntimeStatus {
   libmpvReady: boolean;
   libmpvPath: string;
   libmpvVersion: string;
+  ffmpegReady: boolean;
+  ffmpegPath: string;
+  ffmpegBundled: boolean;
   shadersReady: boolean;
   shaderCount: number;
   fontReady: boolean;
@@ -1613,7 +1634,9 @@ export const App = {
   deleteSource: bind<[string], void>("App.DeleteSource", (sourceID: string) => [sourceID]),
   /** DeleteWatchHistory 删除单条观看记录（远端源同步清除服务端记录与续播进度，本地源删除本地记录）。 */
   deleteWatchHistory: bind<[string], void>("App.DeleteWatchHistory", (historyID: string) => [historyID]),
-  /** DownloadPlayerAssets 一键下载 Anime4K 超分着色器包、内置 libmpv 内核与兜底字体。 */
+  /** DownloadPlayerAVAssets 专为 AVPlayer 一键下载 FFmpeg/ffprobe 媒体组件与思源黑体兜底字体。 */
+  downloadPlayerAVAssets: bind<[], void>("App.DownloadPlayerAVAssets", () => []),
+  /** DownloadPlayerAssets 一键下载内置 libmpv 内核、FFmpeg 媒体组件、Anime4K 超分着色器与兜底字体。 */
   downloadPlayerAssets: bind<[], void>("App.DownloadPlayerAssets", () => []),
   /** EnqueueDownloads 将一部电影或一个/多个剧集分集加入持久化下载队列。 */
   enqueueDownloads: bind<[DownloadEnqueueItem[]], DownloadTask[]>("App.EnqueueDownloads", (reqs: DownloadEnqueueItem[]) => [reqs]),
@@ -1702,6 +1725,8 @@ export const App = {
   hideFromContinueWatching: bind<[string, string, string], void>("App.HideFromContinueWatching", (sourceID: string, itemID: string, episodeID: string) => [sourceID, itemID, episodeID]),
   /** ImportConfigBackup 从 JSON 备份文件恢复播放源、全局设置与本地收藏。 */
   importConfigBackup: bind<[], ImportResult>("App.ImportConfigBackup", () => []),
+  /** ImportPlayerFFmpeg 弹出文件选择器，将用户手动下载的 FFmpeg / ffprobe 压缩包或可执行文件导入至内置目录。 */
+  importPlayerFFmpeg: bind<[], string>("App.ImportPlayerFFmpeg", () => []),
   /** ImportPlayerFont 弹出文件选择器，将用户手动下载的兜底字幕字体导入到内置目录。 */
   importPlayerFont: bind<[], string>("App.ImportPlayerFont", () => []),
   /** ImportPlayerLibmpv 弹出文件选择器，将用户手动下载的 libmpv 安装包或动态库导入到内置目录。 */

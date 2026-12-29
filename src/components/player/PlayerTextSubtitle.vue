@@ -11,7 +11,21 @@ const props = defineProps<{
   seekRevision: number
   controlsVisible: boolean
   subDelay?: number
+  subScale?: number
+  subPos?: number
 }>()
+
+const captionStyle = computed(() => {
+  const scale = Math.min(2.0, Math.max(0.5, props.subScale || 1.0))
+  const pos = Math.min(100, Math.max(0, props.subPos ?? 100))
+  // pos=100 位于底部 8%，pos 越小越靠近画面上方（最高距底 84%）。
+  const bottomPct = 8 + (100 - pos) * 0.76
+  const bottomValue = props.controlsVisible && bottomPct < 18 ? `max(${bottomPct.toFixed(1)}%, 94px)` : `${bottomPct.toFixed(1)}%`
+  return {
+    fontSize: `calc(clamp(14px, 3.2vmin, 42px) * ${scale.toFixed(2)})`,
+    bottom: bottomValue,
+  }
+})
 
 const cues = shallowRef<PlayerSubtitleCue[]>([])
 const position = ref(props.positionSec)
@@ -67,7 +81,7 @@ const caption = computed(() => {
 </script>
 
 <template>
-  <div v-if="caption" class="native-caption" :class="{ 'controls-visible': controlsVisible }">
+  <div v-if="caption" class="native-caption" :style="captionStyle">
     {{ caption }}
   </div>
 </template>

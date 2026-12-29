@@ -117,6 +117,13 @@ const DEFAULT_SETTINGS: AppSettings = {
   videoGamma: 0,
   playbackEngine: 'libmpv',
   libmpvPath: '',
+  avDolbyVisionMode: 'auto',
+  avAllowAirPlay: true,
+  avMultiAudioMode: 'auto',
+  avSurroundMode: 'spatial',
+  avFlacMode: 'alac',
+  avForwardBufferSec: 0,
+  avLiveCacheLimitMb: 1536,
   audioNormalize: true,
   audioPassthrough: false,
   audioPitchCorrection: true,
@@ -541,6 +548,9 @@ function handleDiscard() {
 }
 
 const openPluginUpdatesOnly = ref(Boolean(props.openPluginUpdates))
+const isAVPlayerEngine = computed(
+  () => Boolean(status.value?.avPlayerAvailable && settings.value?.playbackEngine === 'avplayer'),
+)
 
 // 离开插件页后恢复常规插件入口。
 watch(activeGroup, group => {
@@ -567,10 +577,20 @@ async function startDownloadAssets() {
   }
 }
 
+async function startDownloadAVAssets() {
+  try {
+    await App.downloadPlayerAVAssets()
+    stopAssetPoll()
+    startAssetPoll()
+  } catch (err: any) {
+    message.error(err?.message || '启动下载失败')
+  }
+}
+
 async function confirmClearAssets() {
   const ok = await confirmAction({
     title: '删除内核与资源',
-    content: '确定删除已下载的 libmpv 内核、Anime4K 超分着色器与兜底字体？使用 libmpv 播放时需重新下载内核。',
+    content: '确定删除已下载的 libmpv 内核、内置 FFmpeg、Anime4K 超分着色器与兜底字体？系统通过 Homebrew 安装的 FFmpeg 不受影响。',
     tone: 'danger',
     confirmText: '删除',
   })
@@ -656,6 +676,7 @@ onMounted(() => {
           :status="status"
           :clearing-assets="clearingAssets"
           @start-download="startDownloadAssets"
+          @start-download-av="startDownloadAVAssets"
           @open-manual-import="openManualImportModal"
           @confirm-clear-assets="confirmClearAssets"
         />
@@ -665,12 +686,14 @@ onMounted(() => {
           v-else-if="activeGroup === 'playback'"
           :settings="settings"
           :default-keybindings="DEFAULT_SETTINGS.keybindings || {}"
+          :is-av-player="isAVPlayerEngine"
         />
 
         <!-- 3B. 字幕与 AI -->
         <SettingsSubtitlePane
           v-else-if="activeGroup === 'subtitle'"
           :settings="settings"
+          :is-av-player="isAVPlayerEngine"
         />
 
         <!-- 4. 弹幕与追番 -->
@@ -709,6 +732,7 @@ onMounted(() => {
         <SettingsNetworkPane
           v-else-if="activeGroup === 'network'"
           :settings="settings"
+          :is-av-player="isAVPlayerEngine"
         />
 
         <!-- 8. 常规与隐私 -->
@@ -760,6 +784,7 @@ onMounted(() => {
     <PlayerAssetGuideModal
       v-model:show="showManualImportModal"
       :status="status"
+      :is-av-player="isAVPlayerEngine"
       @status-updated="handleGuideStatusUpdated"
     />
 

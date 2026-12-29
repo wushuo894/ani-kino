@@ -13,6 +13,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   'start-download': []
+  'start-download-av': []
   'open-manual-import': []
   'confirm-clear-assets': []
 }>()
@@ -24,11 +25,13 @@ const anime4kOptions = [
 ]
 
 const engineOptions = [
-  { id: 'libmpv', label: 'libmpv' },
   { id: 'avplayer', label: 'AVPlayer' },
+  { id: 'libmpv', label: 'libmpv' },
 ]
 // 修改待保存的首选内核，当前播放仍由实际内核完成。
-const prefersAVPlayer = computed(() => props.settings.playbackEngine === 'avplayer')
+const prefersAVPlayer = computed(
+  () => Boolean(props.status?.avPlayerAvailable && props.settings.playbackEngine === 'avplayer'),
+)
 
 const hwdecOptions = [
   { id: 'auto-safe', label: '自动安全' },
@@ -42,6 +45,16 @@ const aspectOptions = [
   { id: 'stretch', label: '拉伸' },
 ]
 
+const avDolbyVisionOptions = [
+  { id: 'auto', label: '直通杜比视界' },
+  { id: 'hdr10', label: '降级 HDR10' },
+]
+
+const avMultiAudioOptions = [
+  { id: 'auto', label: '无缝秒切' },
+  { id: 'single', label: '单轨省流' },
+]
+
 const hdrMode = computed(() => resolveHDRMode(props.settings.hdrMode, props.settings.hdrToneMapping))
 const hdrDescription = computed(() => hdrModeOptions.find(option => option.id === hdrMode.value)?.description)
 
@@ -53,15 +66,27 @@ function selectHDRMode(mode: HDRMode) {
 
 const runtimeSummary = computed(() => {
   const st = props.status
-  if (!st) return '正在检测内置播放引擎与资源状态...'
-  const readyCount = [st.libmpvReady, st.shadersReady, st.fontReady].filter(Boolean).length
-  if (readyCount === 3) {
-    return '播放内核、超分着色器与兜底字体已全部就绪'
+  if (!st) return '正在检测内核与组件状态...'
+  const readyCount = [st.libmpvReady, st.ffmpegReady, st.shadersReady, st.fontReady].filter(Boolean).length
+  if (readyCount === 4) {
+    return '全部内核与辅助组件已就绪'
   }
   if (readyCount > 0) {
-    return `已就绪 ${readyCount} / 3 项资源，可一键补齐或手动导入`
+    return `已就绪 ${readyCount} / 4 项，可一键补齐缺失组件`
   }
-  return '尚未安装 libmpv 资源，可一键下载或手动导入'
+  return '尚未安装 libmpv 组件，支持一键下载或离线导入'
+})
+
+const avRuntimeSummary = computed(() => {
+  const st = props.status
+  if (!st) return '正在检测原生引擎与组件状态...'
+  if (st.ffmpegReady && st.fontReady) {
+    return '原生视频管线、FFmpeg 与兜底字体均已就绪'
+  }
+  if (!st.ffmpegReady) {
+    return '缺少 FFmpeg（用于 MKV 播放、图形字幕与进度预览），建议一键下载'
+  }
+  return '原生管线与 FFmpeg 已就绪，可按需补齐字幕兜底字体'
 })
 
 async function pickLibmpv() {
@@ -83,7 +108,13 @@ function resetVideoColors() {
   <section class="setting-pane">
     <div class="pane-head">
       <h2>内核与画质</h2>
-      <p>管理内置播放引擎、Anime4K 超分着色器与画质解码开关</p>
+      <p>
+        {{
+          prefersAVPlayer
+            ? '配置 macOS 原生 AVPlayer 引擎、杜比视界与画面输出'
+            : '配置 libmpv 引擎、Anime4K 超分着色器与画质解码'
+        }}
+      </p>
     </div>
 
     <div v-if="status?.avPlayerAvailable" class="group-box">
@@ -91,7 +122,11 @@ function resetVideoColors() {
         <div class="row-text">
           <div class="row-title">首选播放内核</div>
           <div class="row-sub">
-            保存后，下次起播生效。{{ prefersAVPlayer ? 'AVPlayer 可使用 libass 渲染 ASS/SSA 特效，并通过 FFmpeg 显示图形字幕。不会自动切换内核，如需播放不受支持的片源请手动切回 libmpv。' : 'libmpv 支持 Anime4K、外挂字幕与更多媒体格式。' }}
+            {{
+              prefersAVPlayer
+                ? '原生省电，支持真杜比视界、空间音频与 AirPlay；遇特殊编码可手动切回 libmpv（保存后下次起播生效）'
+                : '支持 Anime4K 超分、HDR 色调映射、色彩微调与更广格式兼容（保存后下次起播生效）'
+            }}
           </div>
         </div>
         <div class="lang-segment" role="group" aria-label="首选播放内核">
@@ -100,8 +135,8 @@ function resetVideoColors() {
             :key="engine.id"
             type="button"
             class="lang-seg-btn"
-            :class="{ active: (settings.playbackEngine || 'libmpv') === engine.id }"
-            :aria-pressed="(settings.playbackEngine || 'libmpv') === engine.id"
+            :class="{ active: (settings.playbackEngine || 'avplayer') === engine.id }"
+            :aria-pressed="(settings.playbackEngine || 'avplayer') === engine.id"
             @click="settings.playbackEngine = engine.id"
           >
             {{ engine.label }}
@@ -110,6 +145,198 @@ function resetVideoColors() {
       </div>
     </div>
 
+    <!-- AVPlayer 原生模式视图 -->
+    <template v-if="prefersAVPlayer">
+      <div class="group-box">
+        <div class="runtime-panel avplayer-panel">
+          <div class="runtime-header">
+            <div class="runtime-title-wrap">
+              <div class="runtime-heading">AVPlayer 引擎与辅助组件</div>
+              <div class="runtime-sub" :title="status?.ffmpegPath || ''">
+                {{ avRuntimeSummary }}
+              </div>
+            </div>
+            <div class="runtime-actions">
+              <button
+                type="button"
+                class="runtime-btn"
+                :class="status?.ffmpegReady && status?.fontReady ? 'secondary' : 'primary'"
+                :disabled="status?.downloading"
+                title="一键下载内置 FFmpeg/ffprobe 与思源黑体兜底字体"
+                @click="emit('start-download-av')"
+              >
+                <NIcon :size="15"><CloudDownloadOutline /></NIcon>
+                <span>
+                  {{
+                    status?.downloading
+                      ? '下载中...'
+                      : !status?.ffmpegReady
+                        ? '一键下载 FFmpeg'
+                        : !status?.fontReady
+                          ? '补齐兜底字体'
+                          : '检查 / 补齐'
+                  }}
+                </span>
+              </button>
+              <button
+                v-if="!status?.downloading"
+                type="button"
+                class="runtime-btn secondary"
+                title="手动导入离线 FFmpeg 或字体包"
+                @click="emit('open-manual-import')"
+              >
+                <NIcon :size="15"><CloudUploadOutline /></NIcon>
+                <span>手动导入</span>
+              </button>
+              <button
+                v-if="status?.downloading"
+                type="button"
+                class="runtime-btn danger"
+                @click="App.cancelPlayerDownload()"
+              >
+                取消
+              </button>
+              <button
+                v-else-if="status?.ffmpegBundled || status?.fontReady"
+                type="button"
+                class="runtime-btn danger icon-only"
+                :disabled="clearingAssets"
+                title="删除已下载的内置组件"
+                aria-label="删除已下载的内置组件"
+                @click="emit('confirm-clear-assets')"
+              >
+                <NIcon :size="15"><TrashOutline /></NIcon>
+              </button>
+            </div>
+          </div>
+
+          <div class="runtime-metrics">
+            <div class="metric-tile ready static">
+              <div class="metric-label">
+                <span class="metric-dot" />
+                <span>原生硬解</span>
+              </div>
+              <div class="metric-val">VideoToolbox · 杜比视界</div>
+            </div>
+
+            <button
+              type="button"
+              class="metric-tile"
+              :class="{ ready: status?.ffmpegReady }"
+              :title="status?.ffmpegPath ? `当前路径：${status.ffmpegPath}（点击查看手动导入）` : 'MKV 播放、图形字幕与进度预览必需组件，点击手动导入'"
+              @click="emit('open-manual-import')"
+            >
+              <div class="metric-label">
+                <span class="metric-dot" />
+                <span>FFmpeg 组件</span>
+              </div>
+              <div class="metric-val">
+                {{ status?.ffmpegReady ? (status.ffmpegBundled ? '内置就绪' : '系统就绪') : '未安装' }}
+              </div>
+            </button>
+
+            <button
+              type="button"
+              class="metric-tile"
+              :class="{ ready: status?.fontReady }"
+              title="点击查看字幕兜底字体手动导入指引"
+              @click="emit('open-manual-import')"
+            >
+              <div class="metric-label">
+                <span class="metric-dot" />
+                <span>字幕兜底字体</span>
+              </div>
+              <div class="metric-val">
+                {{ status?.fontReady ? '已安装' : '未安装' }}
+              </div>
+            </button>
+          </div>
+
+          <div v-if="!status?.downloading && status?.downloadError" class="runtime-error-bar">
+            <span class="runtime-error-text">{{ status.downloadError }}</span>
+            <button type="button" class="runtime-error-link" @click="emit('open-manual-import')">
+              改用手动导入
+            </button>
+          </div>
+        </div>
+
+        <div v-if="status?.downloading" class="dl-bar">
+          <div class="dl-stage">{{ status.downloadStage }}</div>
+          <NProgress type="line" :percentage="status.downloadProgress" :show-indicator="true" />
+        </div>
+      </div>
+
+      <div class="sub-heading">画质与原生输出</div>
+      <div class="group-box">
+        <div class="setting-row">
+          <div class="row-text">
+            <div class="row-title">杜比视界输出</div>
+            <div class="row-sub">默认直通真杜比视界；外接屏不支持或偏暗时可降级为 HDR10</div>
+          </div>
+          <div class="lang-segment" role="radiogroup" aria-label="杜比视界输出">
+            <button
+              v-for="opt in avDolbyVisionOptions"
+              :key="opt.id"
+              type="button"
+              class="lang-seg-btn"
+              :class="{ active: (settings.avDolbyVisionMode || 'auto') === opt.id }"
+              @click="settings.avDolbyVisionMode = opt.id"
+            >
+              {{ opt.label }}
+            </button>
+          </div>
+        </div>
+
+        <div class="setting-row">
+          <div class="row-text">
+            <div class="row-title">MKV 多音轨模式</div>
+            <div class="row-sub">无缝秒切支持播放中瞬切音轨；单轨省流仅转当前音轨，起播更轻快</div>
+          </div>
+          <div class="lang-segment" role="radiogroup" aria-label="MKV 多音轨模式">
+            <button
+              v-for="opt in avMultiAudioOptions"
+              :key="opt.id"
+              type="button"
+              class="lang-seg-btn"
+              :class="{ active: (settings.avMultiAudioMode || 'auto') === opt.id }"
+              @click="settings.avMultiAudioMode = opt.id"
+            >
+              {{ opt.label }}
+            </button>
+          </div>
+        </div>
+
+        <div class="setting-row">
+          <div class="row-text">
+            <div class="row-title">AirPlay 隔空播放</div>
+            <div class="row-sub">允许将画面原生投屏至 Apple TV 或支持隔空播放的显示设备</div>
+          </div>
+          <NSwitch v-model:value="settings.avAllowAirPlay" />
+        </div>
+
+        <div class="setting-row">
+          <div class="row-text">
+            <div class="row-title">默认画面填充</div>
+            <div class="row-sub">控制画面与窗口的适配比例，播放中可随时热切旋转与镜像</div>
+          </div>
+          <div class="lang-segment" role="radiogroup" aria-label="画面填充模式">
+            <button
+              v-for="opt in aspectOptions"
+              :key="opt.id"
+              type="button"
+              class="lang-seg-btn"
+              :class="{ active: (settings.aspectMode || 'auto') === opt.id }"
+              @click="settings.aspectMode = opt.id"
+            >
+              {{ opt.label }}
+            </button>
+          </div>
+        </div>
+      </div>
+    </template>
+
+    <!-- libmpv 专属视图 -->
+    <template v-else>
     <!-- 运行时状态卡 -->
     <div class="group-box">
       <div class="runtime-panel">
@@ -133,9 +360,9 @@ function resetVideoColors() {
                 {{
                   status?.downloading
                     ? '下载中...'
-                    : status?.libmpvReady && status?.shadersReady && status?.fontReady
+                    : status?.libmpvReady && status?.ffmpegReady && status?.shadersReady && status?.fontReady
                       ? '检查 / 补齐'
-                      : status?.libmpvReady || status?.shadersReady || status?.fontReady
+                      : status?.libmpvReady || status?.ffmpegReady || status?.shadersReady || status?.fontReady
                         ? '补齐缺失'
                         : '一键下载'
                 }}
@@ -163,7 +390,7 @@ function resetVideoColors() {
             </button>
 
             <button
-              v-else-if="status?.libmpvReady || status?.shadersReady || status?.fontReady"
+              v-else-if="status?.libmpvReady || status?.ffmpegBundled || status?.shadersReady || status?.fontReady"
               type="button"
               class="runtime-btn danger icon-only"
               :disabled="clearingAssets"
@@ -176,7 +403,7 @@ function resetVideoColors() {
           </div>
         </div>
 
-        <div class="runtime-metrics">
+        <div class="runtime-metrics mpv-metrics">
           <button
             type="button"
             class="metric-tile"
@@ -190,6 +417,22 @@ function resetVideoColors() {
             </div>
             <div class="metric-val">
               {{ status?.libmpvReady ? status.libmpvVersion || '已就绪' : '未安装' }}
+            </div>
+          </button>
+
+          <button
+            type="button"
+            class="metric-tile"
+            :class="{ ready: status?.ffmpegReady }"
+            :title="status?.ffmpegPath ? `当前路径：${status.ffmpegPath}（用于进度条预览，点击手动导入）` : '用于进度条缩略图预览，点击手动导入'"
+            @click="emit('open-manual-import')"
+          >
+            <div class="metric-label">
+              <span class="metric-dot" />
+              <span>FFmpeg</span>
+            </div>
+            <div class="metric-val">
+              {{ status?.ffmpegReady ? (status.ffmpegBundled ? '内置就绪' : '系统就绪') : '未安装' }}
             </div>
           </button>
 
@@ -407,6 +650,7 @@ function resetVideoColors() {
         </div>
       </div>
     </div>
+    </template>
   </section>
 </template>
 
@@ -418,6 +662,23 @@ function resetVideoColors() {
   display: flex;
   flex-direction: column;
   gap: 14px;
+}
+
+.avplayer-panel {
+  border-bottom: none;
+}
+
+.mpv-metrics {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.metric-tile.static {
+  cursor: default;
+}
+
+.metric-tile.static:hover {
+  border-color: var(--border-subtle);
+  background: var(--bg-surface);
 }
 
 .runtime-header {

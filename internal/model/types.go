@@ -582,6 +582,13 @@ type AppSettings struct {
 	VideoGamma             int                `json:"videoGamma"`             // 画面伽马微调（-50..50）
 	PlaybackEngine         string             `json:"playbackEngine"`         // libmpv | avplayer
 	LibmpvPath             string             `json:"libmpvPath"`             // 自定义或自动下载的 libmpv 路径
+	AVDolbyVisionMode      string             `json:"avDolbyVisionMode"`      // AVPlayer 杜比视界策略：auto | hdr10
+	AVAllowAirPlay         bool               `json:"avAllowAirPlay"`         // AVPlayer 允许 AirPlay 隔空播放
+	AVMultiAudioMode       string             `json:"avMultiAudioMode"`       // AVPlayer MKV 多音轨策略：auto（无缝秒切）| single（单轨省流）
+	AVSurroundMode         string             `json:"avSurroundMode"`         // AVPlayer 多声道转码策略：spatial（E-AC-3 5.1 空间音频）| stereo（AAC 2.0）
+	AVFlacMode             string             `json:"avFlacMode"`             // AVPlayer FLAC 音轨策略：alac（无损直通）| aac（轻量转码）
+	AVForwardBufferSec     int                `json:"avForwardBufferSec"`     // AVPlayer 前置缓冲秒数：0（系统自动）| 15 | 30 | 60 | 120
+	AVLiveCacheLimitMB     int                `json:"avLiveCacheLimitMb"`     // AVPlayer MKV 长播分片磁盘滑窗上限（MB，512/1536/3072）
 	AudioNormalize         bool               `json:"audioNormalize"`         // 多声道混音标准化
 	AudioPassthrough       bool               `json:"audioPassthrough"`       // 源码直通（TrueHD/DTS/AC3）
 	AudioPitchCorrection   bool               `json:"audioPitchCorrection"`   // 倍速播放保持原声调不变声
@@ -696,7 +703,14 @@ func DefaultSettings() AppSettings {
 		WindowHeight:           820,
 		WindowX:                -1,
 		WindowY:                -1,
-		PlaybackEngine:         PlaybackEngineMPV,
+		PlaybackEngine:         DefaultPlaybackEngine(),
+		AVDolbyVisionMode:      "auto",
+		AVAllowAirPlay:         true,
+		AVMultiAudioMode:       "auto",
+		AVSurroundMode:         "spatial",
+		AVFlacMode:             "alac",
+		AVForwardBufferSec:     0,
+		AVLiveCacheLimitMB:     1536,
 		Anime4KMode:            "off",
 		Deband:                 false,
 		HDRMode:                HDRModeAuto,
@@ -906,6 +920,9 @@ type PlayerRuntimeStatus struct {
 	LibmpvReady       bool   `json:"libmpvReady"`
 	LibmpvPath        string `json:"libmpvPath"`
 	LibmpvVersion     string `json:"libmpvVersion"`
+	FFmpegReady       bool   `json:"ffmpegReady"`
+	FFmpegPath        string `json:"ffmpegPath"`
+	FFmpegBundled     bool   `json:"ffmpegBundled"`
 	ShadersReady      bool   `json:"shadersReady"`
 	ShaderCount       int    `json:"shaderCount"`
 	FontReady         bool   `json:"fontReady"`
@@ -932,6 +949,10 @@ type PlayerAssetGuide struct {
 	LibmpvFileHint    string `json:"libmpvFileHint"`
 	LibmpvLinuxCmd    string `json:"libmpvLinuxCmd"`
 	LibmpvAcceptHint  string `json:"libmpvAcceptHint"`
+	FFmpegDownloadURL string `json:"ffmpegDownloadUrl"`
+	FFmpegProbeURL    string `json:"ffmpegProbeUrl"`
+	FFmpegFileHint    string `json:"ffmpegFileHint"`
+	FFmpegAcceptHint  string `json:"ffmpegAcceptHint"`
 	ShaderDownloadURL string `json:"shaderDownloadUrl"`
 	ShaderPageURL     string `json:"shaderPageUrl"`
 	ShaderFileHint    string `json:"shaderFileHint"`

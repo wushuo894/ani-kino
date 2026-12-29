@@ -63,6 +63,8 @@ type darwinAVPlayer struct {
 	mirror                    bool
 	lastViewBounds            nsRect
 	subDelayMs                atomic.Int64
+	subScaleBits              atomic.Uint64
+	subPosVal                 atomic.Int32
 	videoOutput               objc.ID
 	pipController             objc.ID
 	audioOpts                 avAudioOptions
@@ -145,6 +147,8 @@ func openAVPlayer(req PlayRequest) (nativePlayer, error) {
 		useAccessLogSpeed: !filepath.IsAbs(req.TargetURL) && !isLoopbackStreamURL(req.TargetURL) && req.streamTimeline == nil,
 		streamTimeline:    req.streamTimeline,
 	}
+	p.subScaleBits.Store(math.Float64bits(clampFloat(req.Settings.SubScale, 0.5, 2.0, 1.0)))
+	p.subPosVal.Store(int32(clampInt(req.Settings.SubPos, 0, 100)))
 	if p.useAccessLogSpeed {
 		p.speedMeter.Reset(time.Now())
 	}
@@ -182,10 +186,14 @@ func openAVPlayer(req PlayRequest) (nativePlayer, error) {
 		if pitchAlgo != 0 {
 			avSend[struct{}](p.item, "setAudioTimePitchAlgorithm:", pitchAlgo)
 		}
+		if req.Settings.AVForwardBufferSec > 0 {
+			bufSec := float64(clampInt(req.Settings.AVForwardBufferSec, 5, 300))
+			avSend[struct{}](p.item, "setPreferredForwardBufferDuration:", bufSec)
+		}
 		p.player = avSend[objc.ID](avSend[objc.ID](objc.ID(objc.GetClass("AVPlayer")), "alloc"), "initWithPlayerItem:", p.item)
 		if p.player != 0 {
-			// 允许 macOS 原生 AirPlay 2 隔空播放输出。
-			avSend[struct{}](p.player, "setAllowsExternalPlayback:", true)
+			// 按用户设置控制 macOS 原生 AirPlay 2 隔空播放输出。
+			avSend[struct{}](p.player, "setAllowsExternalPlayback:", req.Settings.AVAllowAirPlay)
 			if req.Settings.RememberVolume {
 				avSend[struct{}](p.player, "setVolume:", float32(clampInt(req.Settings.LastVolume, 0, 100))/100)
 				avSend[struct{}](p.player, "setMuted:", req.Settings.LastMuted)

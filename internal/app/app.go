@@ -402,6 +402,7 @@ func New(iconPNG []byte) (*App, error) {
 	}
 	app.player.SetPlaybackHLSHost(srv.MountPlaybackHLS)
 	app.player.SetPlaybackSpeedProvider(srv.PlaybackSpeedBytes)
+	srv.SetFFmpegResolver(player.FindFFmpegBinary)
 	app.plugins = plugin.NewManager(p.PluginsDir, model.CurrentAppVersion(), app.registry, srv.RemoteImageURL)
 	// 刮削插件留空 accessToken 时，自动复用「设置 → Bangumi 追番同步」已填写的 Token，避免重复配置
 	app.plugins.SetConfigFallback(func(pluginID string, cfg map[string]string) {
