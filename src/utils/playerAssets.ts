@@ -15,26 +15,8 @@ export function isAVPlayerPreferred(status: PlayerRuntimeStatus | null | undefin
 /** 返回当前首选内核进入播放器前必须就绪的组件列表。 */
 export function getRequiredPlayerAssets(status: PlayerRuntimeStatus | null | undefined): RequiredPlayerAssetItem[] {
   if (isAVPlayerPreferred(status)) {
-    return [
-      {
-        key: 'ffmpeg',
-        name: 'FFmpeg',
-        desc: 'MKV 播放、图形字幕与进度预览必需',
-        ready: Boolean(status?.ffmpegReady),
-      },
-      {
-        key: 'libass',
-        name: 'libass',
-        desc: 'ASS / SSA 番剧特效字幕渲染必需',
-        ready: Boolean(status?.libassReady),
-      },
-      {
-        key: 'font',
-        name: '兜底字体',
-        desc: '中文字幕显示与防缺字必需',
-        ready: Boolean(status?.fontReady),
-      },
-    ]
+    // AVPlayer 是系统内核。仅转封装等实际需要组件的操作报告缺失，复用播放器的安装与重试入口。
+    return []
   }
 
   return [

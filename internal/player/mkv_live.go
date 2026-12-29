@@ -111,20 +111,6 @@ func isMKVStreamTextSubtitle(codec string) bool {
 	}
 }
 
-// streamableMKVTracks 判断现有分片和增量字幕路径能否完整保留这个 MKV 的轨道。
-func streamableMKVTracks(tracks []mkvTrack) bool {
-	for _, track := range tracks {
-		if track.Type != "subtitle" {
-			continue
-		}
-		if track.Codec == "ass" || track.Codec == "ssa" || isMKVStreamTextSubtitle(track.Codec) || isBitmapSubtitle(track.Codec) {
-			continue
-		}
-		return false
-	}
-	return true
-}
-
 // startMKVLive 用 FFmpeg 持续写入分片，从首批可播放的数据开始加载同一个事件清单。
 func startMKVLive(ctx context.Context, ffmpeg, ffprobe string, input []string, tracks []mkvTrack,
 	cacheDir, sharedFontDir string, startSec, duration, sourceStart float64, selectedAudioIdx, chosenAudioID int,

@@ -37,6 +37,7 @@ type nativeCaptionSession struct {
 	fontDirs                  []string
 	embeddedFrom, embeddedEnd int
 	manualSelection           bool
+	notice                    string
 }
 
 func (s *nativeCaptionSession) stopWatchLocked() {
@@ -97,6 +98,25 @@ func isNativeTextSubtitle(sub model.SubtitleTrack) bool {
 func isASSSubtitle(sub model.SubtitleTrack) bool {
 	format := nativeSubtitleFormat(sub)
 	return format == "ass" || format == "ssa"
+}
+
+// nativeCaptionError 在选轨时区分字幕格式不兼容与运行组件缺失。
+func nativeCaptionError(sub model.SubtitleTrack, assReady, ffmpegReady bool) error {
+	switch {
+	case isNativeTextSubtitle(sub):
+		return nil
+	case isASSSubtitle(sub):
+		if !assReady {
+			return errors.New("此 ASS/SSA 字幕需要 libass，可在「内核与画质」安装")
+		}
+	case isBitmapSubtitle(nativeSubtitleFormat(sub)):
+		if !ffmpegReady {
+			return errors.New("此图形字幕需要 FFmpeg，可在「内核与画质」安装")
+		}
+	default:
+		return errors.New("此字幕格式需要 libmpv")
+	}
+	return nil
 }
 
 // init 保存按片源顺序排列的字幕列表，跳过没有地址的条目。
@@ -205,7 +225,13 @@ func (m *Manager) autoSelectNativeCaption(active *nativePlayback, req PlayReques
 			})
 		}
 		if id := requestedTrackID(tracks, "sub", selection.Subtitle); id > 0 {
-			_, _ = m.selectNativeCaption(active, id, true)
+			m.restoreNativeCaption(active, id)
+		} else if active.files.video != "" && selection.Subtitle.Track.Codec != "" {
+			// 转封装可能跳过缺少组件的内封轨，仍需解释记忆轨为何未恢复。
+			sub := model.SubtitleTrack{Format: selection.Subtitle.Track.Codec}
+			if err := nativeCaptionError(sub, canRenderASS(captions.assPath), findMKVTool("ffmpeg") != ""); err != nil {
+				m.noteNativeCaptionFailure(active, err)
+			}
 		}
 		return
 	}
@@ -214,7 +240,7 @@ func (m *Manager) autoSelectNativeCaption(active *nativePlayback, req PlayReques
 	if wanted != "" {
 		for i, sub := range sources {
 			if subtitleSource(sub) == wanted {
-				_, _ = m.selectNativeCaption(active, firstOverlayCaptionID+i, true)
+				m.restoreNativeCaption(active, firstOverlayCaptionID+i)
 				return
 			}
 		}
@@ -222,10 +248,11 @@ func (m *Manager) autoSelectNativeCaption(active *nativePlayback, req PlayReques
 	if req.Settings.PreferSubtitleLang == "" {
 		return
 	}
+	assReady, ffmpegReady := canRenderASS(captions.assPath), findMKVTool("ffmpeg") != ""
 	id, score := 0, -1
 	for i, sub := range sources {
 		source := subtitleSource(sub)
-		if source == "" {
+		if source == "" || nativeCaptionError(sub, assReady, ffmpegReady) != nil {
 			continue
 		}
 		rank := scoreSubtitleTrack(
@@ -238,6 +265,22 @@ func (m *Manager) autoSelectNativeCaption(active *nativePlayback, req PlayReques
 	}
 	if id > 0 {
 		_, _ = m.selectNativeCaption(active, id, true)
+	}
+}
+
+// restoreNativeCaption 提示记忆轨恢复失败，视频保持播放。
+func (m *Manager) restoreNativeCaption(active *nativePlayback, id int) {
+	if _, err := m.selectNativeCaption(active, id, true); err != nil && !errors.Is(err, context.Canceled) {
+		m.noteNativeCaptionFailure(active, err)
+	}
+}
+
+// noteNativeCaptionFailure 防止过期的自动恢复提示盖过已经生效的手动选择。
+func (m *Manager) noteNativeCaptionFailure(active *nativePlayback, err error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.activeNative == active && !active.captions.manualSelection {
+		active.captions.notice = "未能恢复上次选择的字幕：" + err.Error()
 	}
 }
 
@@ -254,12 +297,6 @@ func (m *Manager) loadNativeExternalCaption(active *nativePlayback, source strin
 		title = path.Base(parsed.Path)
 	}
 	sub := model.SubtitleTrack{URL: source, Title: title}
-	if !isNativeTextSubtitle(sub) && !isASSSubtitle(sub) && !isBitmapSubtitle(nativeSubtitleFormat(sub)) {
-		return errors.New("当前字幕格式不受 AVPlayer 支持，请手动切换内核为 libmpv 后重试")
-	}
-	if isASSSubtitle(sub) && !canRenderASS(active.captions.assPath) {
-		return errors.New("ASS/SSA 字幕需要 libass，请先安装或在「内核与画质」手动切换为 libmpv")
-	}
 	_, err := m.applyNativeCaption(active, 0, &sub, false)
 	return err
 }
@@ -300,6 +337,11 @@ func (m *Manager) applyNativeCaption(active *nativePlayback, id int, newSource *
 	growingText := false
 	source := subtitleSource(sub)
 	if source != "" {
+		assReady := !isASSSubtitle(sub) || canRenderASS(captions.assPath)
+		ffmpegReady := !isBitmapSubtitle(nativeSubtitleFormat(sub)) || findMKVTool("ffmpeg") != ""
+		if err := nativeCaptionError(sub, assReady, ffmpegReady); err != nil {
+			return nil, err
+		}
 		if isBitmapSubtitle(nativeSubtitleFormat(sub)) {
 			var err error
 			if extracted && active.files.live != nil {
@@ -365,6 +407,7 @@ func (m *Manager) applyNativeCaption(active *nativePlayback, id int, newSource *
 	captions.stopWatchLocked()
 	captions.selected, captions.revision, captions.cues = 0, 0, nil
 	captions.manualSelection = !automatic
+	captions.notice = ""
 	if source != "" {
 		if id == 0 {
 			id = firstOverlayCaptionID + len(captions.sources)

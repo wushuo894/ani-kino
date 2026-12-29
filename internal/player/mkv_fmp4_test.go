@@ -192,8 +192,11 @@ func TestMKVLiveArgsStartupAcceleration(t *testing.T) {
 	a2.Tags.Language = "chi"
 	s1 := mkvTrack{Index: 3, Type: "subtitle", Codec: "subrip"}
 	multiTracks = append(multiTracks, v, a1, a2, s1)
-	if !streamableMKVTracks(multiTracks) {
-		t.Fatalf("MKV with embedded subrip should be streamable")
+	withExtras := append(slices.Clone(multiTracks), mkvTrack{Type: "subtitle", Codec: "ass"}, mkvTrack{Type: "subtitle", Codec: "sami"})
+	if got := filterRemuxSubtitleTracks(withExtras, false); !slices.EqualFunc(got, multiTracks, func(a, b mkvTrack) bool {
+		return a.Index == b.Index && a.Type == b.Type && a.Codec == b.Codec
+	}) {
+		t.Fatalf("unsupported subtitles should be skipped without affecting compatible tracks: %+v", got)
 	}
 	multiFiles := mkvPlaybackFiles{dir: t.TempDir()}
 	mArgs, isMulti, err := mkvLiveArgs(&multiFiles, []string{"-i", "/tmp/multi.mkv"}, multiTracks, "", 0, 2, 2, false, false, true)

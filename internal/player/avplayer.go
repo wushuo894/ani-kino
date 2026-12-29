@@ -187,13 +187,8 @@ func applyEpisodeMarkers(st *model.PlayerPlaybackState, markers []model.EpisodeM
 	}
 }
 
-// requiresMPV 保留只能使用 libmpv 的传输、容器和字幕工作流。
+// requiresMPV 只判断视频的传输与容器，字幕能力由选轨流程独立处理。
 func requiresMPV(req PlayRequest) bool {
-	for _, sub := range req.Subtitles {
-		if subtitleSource(sub) != "" && !isNativeTextSubtitle(sub) && !isASSSubtitle(sub) && !isBitmapSubtitle(nativeSubtitleFormat(sub)) {
-			return true
-		}
-	}
 	target := req.TargetURL
 	if !filepath.IsAbs(target) {
 		parsed, err := url.Parse(target)
@@ -283,16 +278,6 @@ func (m *Manager) playAVPlayer(ctx context.Context, req PlayRequest) error {
 		}
 	}()
 	assPath := m.findSubtitleRenderer(req.Settings.LibmpvPath)
-	for _, sub := range req.Subtitles {
-		if isASSSubtitle(sub) && !canRenderASS(assPath) {
-			return fmt.Errorf("%w：ASS/SSA 字幕需要 libass", errAVPlayerUnsupported)
-		}
-		if isBitmapSubtitle(nativeSubtitleFormat(sub)) {
-			if err := checkBitmapTrack(sub); err != nil {
-				return err
-			}
-		}
-	}
 	startAt := time.Now()
 	var remuxMs, itemMs, firstFrameMs int64
 	isBluray := isBlurayPlaybackURL(req.TargetURL)
@@ -438,6 +423,9 @@ func (m *Manager) playAVPlayer(ctx context.Context, req PlayRequest) error {
 	}, model.SubtitleStyleOptions{
 		SubScale: initSubScale,
 		SubPos:   initSubPos,
+		// 播放器会回传整组字幕样式，保留 libmpv 专属字段以免调整 AVPlayer 字幕时被覆盖。
+		SubASSOverride: req.Settings.SubASSOverride,
+		SubUseMargins:  req.Settings.SubUseMargins,
 	})
 	if state.seeked {
 		m.seekSerial++
@@ -634,7 +622,7 @@ func (m *Manager) playSelectedAVPlayer(ctx context.Context, req PlayRequest) (ha
 		return false, nil
 	}
 	if requiresMPV(req) {
-		return true, errors.New("当前片源、音轨或字幕不受 AVPlayer 支持，请手动切换内核为 libmpv 后重试")
+		return true, errors.New("当前视频容器或传输方式需要 libmpv，请手动切换内核后重试")
 	}
 	started := time.Now()
 	err = m.playAVPlayer(ctx, req)

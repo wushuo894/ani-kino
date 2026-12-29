@@ -708,6 +708,10 @@ async function pollState(force = false) {
       }
     }
     if (next.seekSerial !== state.value.seekSerial || frameStepped) danmakuSeekRevision.value++
+    // 同一集的字幕恢复提示只提示一次，轮询继续更新正常播放状态。
+    if (next.subtitleNotice && (next.episodeId !== state.value.episodeId || next.subtitleNotice !== state.value.subtitleNotice)) {
+      message.warning(next.subtitleNotice)
+    }
     state.value = next
     if ('mediaSession' in navigator) {
       const nextSessionState: MediaSessionPlaybackState = next.paused ? 'paused' : 'playing'
@@ -1070,7 +1074,7 @@ function selectRememberedPlayerTrack(kind: 'audio' | 'subtitle', id: number) {
         showToast(id === 0 ? '已关闭字幕' : '已切换字幕')
       }
     } catch (error) {
-      showToast(error instanceof Error ? error.message : '切换轨道失败')
+      showToast(error instanceof Error ? error.message : typeof error === 'string' ? error : '切换轨道失败')
     }
   })
   return pendingPlayerTrackChange

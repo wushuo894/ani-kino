@@ -8,6 +8,25 @@ import (
 	"github.com/wushuo894/ani-kino/internal/model"
 )
 
+// TestAVPlayerOptionalSubtitlesDoNotBlockVideo 覆盖发版审查中关闭字幕仍不能起播的情况。
+func TestAVPlayerOptionalSubtitlesDoNotBlockVideo(t *testing.T) {
+	req := PlayRequest{
+		TargetURL:      "/tmp/video.mp4",
+		TrackSelection: &model.PlaybackTrackSelection{SubtitlesOff: true},
+		Subtitles:      []model.SubtitleTrack{{FilePath: "/tmp/video.smi", Format: "smi"}},
+	}
+	if requiresMPV(req) {
+		t.Fatal("兼容的视频被未启用的外挂字幕拦截")
+	}
+	if nativeCaptionError(req.Subtitles[0], true, true) == nil {
+		t.Fatal("手动选择不支持的字幕时应提示格式不兼容")
+	}
+	if nativeCaptionError(model.SubtitleTrack{Format: "ass"}, false, true) == nil ||
+		nativeCaptionError(model.SubtitleTrack{Format: "srt"}, false, false) != nil {
+		t.Fatal("只有依赖辅助组件的字幕才应提示组件缺失")
+	}
+}
+
 func TestPlaySelectedAVPlayerNeverFallsBackToMPV(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("仅在 macOS 上测试 AVPlayer 引擎选择")

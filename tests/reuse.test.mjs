@@ -2,6 +2,12 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { getEpisodeSeasons, groupEpisodeVersions } from '../src/utils/episodes.ts'
 import { applySortMove } from '../src/composables/useSortableList.ts'
+import { arePlayerAssetsComplete } from '../src/utils/playerAssets.ts'
+
+test('AVPlayer 开播前不依赖辅助组件', () => {
+  assert.equal(arePlayerAssetsComplete({ avPlayerAvailable: true, preferredEngine: 'avplayer' }), true)
+  assert.equal(arePlayerAssetsComplete({ avPlayerAvailable: true, preferredEngine: 'libmpv' }), false)
+})
 
 test('分集分组保留首个版本和输入顺序，两种特别篇排序均可使用', () => {
   const special = { id: 'special', season: 0, episode: 1 }

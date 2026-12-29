@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -320,6 +321,10 @@ func remuxMKV(ctx context.Context, target, cacheDir, assPath string, startSec fl
 		return mkvPlaybackFiles{}, err
 	}
 	probeMs := time.Since(probeStarted).Milliseconds()
+	hasASSTrack := slices.ContainsFunc(manifest.Tracks, func(track mkvTrack) bool {
+		return track.Type == "subtitle" && (track.Codec == "ass" || track.Codec == "ssa")
+	})
+	manifest.Tracks = filterRemuxSubtitleTracks(manifest.Tracks, hasASSTrack && canRenderASS(assPath))
 	hasASS, hasBitmap := false, false
 	for _, track := range manifest.Tracks {
 		if track.Type != "subtitle" {
@@ -334,14 +339,14 @@ func remuxMKV(ctx context.Context, target, cacheDir, assPath string, startSec fl
 	}
 	selectedAudioIdx, chosenAudioID, audioTracks := selectMKVAudioTrack(manifest.Tracks, preferAudioLang, selection)
 	doviSplit := mkvNeedsDoviSplit(manifest.Tracks) && ffmpegSupportsDoviSplit(ffmpeg)
-	trackArgs, err := mkvOutputArgs(manifest.Tracks, hasASS && canRenderASS(assPath), selectedAudioIdx, doviSplit, opts)
+	trackArgs, err := mkvOutputArgs(manifest.Tracks, hasASS, selectedAudioIdx, doviSplit, opts)
 	if err != nil {
 		return mkvPlaybackFiles{}, err
 	}
 	dvLabel := formatMKVDolbyVisionLabel(manifest.Tracks, opts.dolbyVisionMode)
 	duration := manifest.Duration
 	sourceStart := manifest.SourceStart
-	if mount != nil && duration > 0 && streamableMKVTracks(manifest.Tracks) {
+	if mount != nil && duration > 0 {
 		liveStarted := time.Now()
 		files, err := startMKVLive(prepare, ffmpeg, ffprobe, inputArgs, manifest.Tracks, cacheDir, sharedFonts, startSec, duration, sourceStart, selectedAudioIdx, chosenAudioID, remote, opts, mount, onSpeedReady, onProgress, onPlaylistReady)
 		if err == nil {
@@ -397,6 +402,19 @@ func remuxMKV(ctx context.Context, target, cacheDir, assPath string, startSec fl
 	}
 	ready = true
 	return files, nil
+}
+
+// filterRemuxSubtitleTracks 保留能独立渲染的字幕，其他字幕轨不应影响视频转封装。
+func filterRemuxSubtitleTracks(tracks []mkvTrack, assReady bool) []mkvTrack {
+	return slices.DeleteFunc(slices.Clone(tracks), func(track mkvTrack) bool {
+		if track.Type != "subtitle" {
+			return false
+		}
+		if track.Codec == "ass" || track.Codec == "ssa" {
+			return !assReady
+		}
+		return !isMKVStreamTextSubtitle(track.Codec) && !isBitmapSubtitle(track.Codec)
+	})
 }
 
 // mkvNeedsDoviSplit 只对需要剥离增强层的杜比视界 Profile 7 查询 FFmpeg 滤镜能力。
@@ -661,7 +679,7 @@ func mkvOutputArgs(tracks []mkvTrack, extractASS bool, selectedAudioIdx int, all
 			audioIndex++
 		case "subtitle":
 			switch track.Codec {
-			case "subrip", "text", "webvtt", "mov_text":
+			case "subrip", "srt", "text", "webvtt", "vtt", "mov_text":
 				args = append(args, "-map", index)
 			default:
 				if isBitmapSubtitle(track.Codec) {

@@ -1186,6 +1186,7 @@ type SystemUsage struct {
 type PlayerPlaybackState struct {
 	Engine           string            `json:"engine"`                     // 当前实际使用的播放内核。
 	SubtitleRevision uint64            `json:"subtitleRevision,omitempty"` // 当前外挂文本字幕数据的版本，零表示由内核渲染或无字幕。
+	SubtitleNotice   string            `json:"subtitleNotice,omitempty"`   // 自动恢复已选字幕失败时的非阻塞提示。
 	Active           bool              `json:"active"`
 	PlaybackReady    bool              `json:"playbackReady"`             // 当前媒体已完成起播
 	StartupStage     string            `json:"startupStage,omitempty"`    // 起播阶段中文说明（如解析轨道、准备分片、解码首帧）

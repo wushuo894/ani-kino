@@ -311,14 +311,3 @@ func (s *bitmapSubtitle) close() {
 		_ = os.RemoveAll(s.dir)
 	}
 }
-
-// checkBitmapTrack 为已声明的位图字幕选择可用路径，文件名缺失时仍可由 FFmpeg 探测。
-func checkBitmapTrack(sub model.SubtitleTrack) error {
-	if !isBitmapSubtitle(nativeSubtitleFormat(sub)) {
-		return fmt.Errorf("%w：字幕格式需要 libmpv", errAVPlayerUnsupported)
-	}
-	if findMKVTool("ffmpeg") == "" {
-		return fmt.Errorf("%w：图形字幕需要 FFmpeg", errAVPlayerUnsupported)
-	}
-	return nil
-}

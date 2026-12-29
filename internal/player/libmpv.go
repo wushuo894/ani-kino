@@ -1557,6 +1557,7 @@ func (m *Manager) GetPlaybackState() model.PlayerPlaybackState {
 			st.Chapters = append([]model.PlayerChapter(nil), s.chapters...)
 		}
 		st.SubtitleRevision = native.captions.revision
+		st.SubtitleNotice = native.captions.notice
 		applyEpisodeMarkers(&st, m.currentMarkers)
 		m.mu.Unlock()
 		// 严格按片源传输路径选择唯一真实网速来源，禁止将本机 127.0.0.1 回环读速当作网速。

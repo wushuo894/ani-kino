@@ -119,7 +119,6 @@ export interface AppSettings {
   deband: boolean;
   /** auto | tone-map | off */
   hdrMode?: string;
-  /** 兼容旧版设置的色调映射开关 */
   /** 显示器峰值亮度（nit，0 表示自动协商，支持 100..4000） */
   hdrTargetPeak: number;
   /** 高质量缩放（ewa_lanczossharp） */
@@ -996,6 +995,8 @@ export interface PlayerPlaybackState {
   engine: string;
   /** 当前外挂文本字幕数据的版本，零表示由内核渲染或无字幕。 */
   subtitleRevision?: number;
+  /** 自动恢复已选字幕失败时的非阻塞提示。 */
+  subtitleNotice?: string;
   active: boolean;
   /** 当前媒体已完成起播 */
   playbackReady: boolean;
