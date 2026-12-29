@@ -277,9 +277,11 @@ func episodeFormatHint(target string, ep model.EpisodeItem) string {
 	container := strings.ToLower(strings.Trim(strings.TrimSpace(ep.ExtName), "."))
 	filename := ep.FileName
 	switch container {
+	case "iso":
+		return ".iso"
 	case "matroska":
 		filename = ".mkv"
-	case "mkv", "mp4", "mov", "m4v", "m3u8", "mpd", "iso", "webm", "avi", "flv", "wmv", "rmvb", "ts", "m2ts":
+	case "mkv", "mp4", "mov", "m4v", "m3u8", "mpd", "webm", "avi", "flv", "wmv", "rmvb", "ts", "m2ts":
 		filename = "." + container
 	}
 	return player.TargetFormatHint(target, filename)
@@ -302,6 +304,12 @@ func (a *App) resolvePlayTarget(target, formatHint string, cfg model.AppSettings
 	// 远程文件系统已有本地流入口，沿用各自的回源传输。
 	if isRemoteFSSource(src.Type) {
 		return target
+	}
+	// 远程 HTTP ISO 借用现有回源会话，传给 AVPlayer 的仍是可定位的蓝光正片。
+	if player.PreferredEngine(cfg.PlaybackEngine) == model.PlaybackEngineAVPlayer &&
+		(strings.EqualFold(formatHint, ".iso") || strings.EqualFold(player.TargetFormatHint(target, ""), ".iso")) {
+		proxy := a.stream.RegisterRangeProxyWithHeaders(target, 1, src, headers)
+		return a.stream.BlurayISOURL(proxy)
 	}
 	if cfg.MultiThreadStream {
 		return a.stream.RegisterRangeProxyWithHeaders(target, cfg.MultiThreadConns, src, headers)

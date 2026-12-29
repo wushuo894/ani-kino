@@ -29,17 +29,19 @@ func (s *Server) BlurayISOURL(isoPath string) string {
 	return fmt.Sprintf("%s/stream/bluray-iso?p=%s", s.baseURL, url.QueryEscape(encoded))
 }
 
-// LocalBlurayPlaylist 只接受本实例的蓝光入口，并读取本地单片段正片的时间信息。
-func (s *Server) LocalBlurayPlaylist(target string) (*bluray.Playlist, error) {
+// BlurayPlaylist 只接受本实例的蓝光入口，读取本地或远程单片段正片的时间信息。
+func (s *Server) BlurayPlaylist(ctx context.Context, target string) (*bluray.Playlist, error) {
 	u, err := url.Parse(target)
 	if err != nil || u.User != nil || u.Scheme+"://"+u.Host != s.baseURL || u.Path != "/stream/bluray-iso" {
 		return nil, errors.New("此地址不是本机蓝光播放流")
 	}
-	path, err := base64.RawURLEncoding.DecodeString(u.Query().Get("p"))
-	if err != nil || !filepath.IsAbs(string(path)) || !strings.EqualFold(filepath.Ext(string(path)), ".iso") {
-		return nil, errors.New("AVPlayer 目前只支持本地蓝光 ISO")
+	raw, err := base64.RawURLEncoding.DecodeString(u.Query().Get("p"))
+	isoPath := string(raw)
+	if err != nil || !(s.isoRangeProxy(isoPath) != nil ||
+		((filepath.IsAbs(isoPath) || mediafs.IsRemotePath(isoPath)) && strings.EqualFold(filepath.Ext(isoPath), ".iso"))) {
+		return nil, errors.New("无效或已失效的蓝光 ISO 来源")
 	}
-	st, err := s.getOrOpenBlurayISO(string(path))
+	st, err := s.getOrOpenBlurayISO(ctx, isoPath)
 	if err != nil {
 		return nil, err
 	}
@@ -65,9 +67,9 @@ func (s *Server) handleBlurayISO(w http.ResponseWriter, r *http.Request) {
 	s.serveBlurayISO(w, r, string(rawBytes))
 }
 
-// serveBlurayISO 将本地或远程（SMB/NFS/WebDAV/OpenList）蓝光 ISO 的主正片以连续 HTTP Range 流喂给 libmpv。
+// serveBlurayISO 将本地或远程蓝光 ISO 的主正片暴露为支持 HTTP Range 的 M2TS 流。
 func (s *Server) serveBlurayISO(w http.ResponseWriter, r *http.Request, isoPath string) {
-	st, err := s.getOrOpenBlurayISO(isoPath)
+	st, err := s.getOrOpenBlurayISO(r.Context(), isoPath)
 	if err != nil {
 		log.Printf("[BlurayISO] 打开蓝光 ISO 失败 (%s): %v", isoPath, err)
 		http.Error(w, "open bluray iso failed: "+err.Error(), http.StatusBadGateway)
@@ -80,7 +82,8 @@ func (s *Server) serveBlurayISO(w http.ResponseWriter, r *http.Request, isoPath 
 	http.ServeContent(w, r, "bluray.m2ts", time.Time{}, clone)
 }
 
-func (s *Server) getOrOpenBlurayISO(isoPath string) (*bluray.Stream, error) {
+// getOrOpenBlurayISO 缓存已解析的正片，供探测和后续分片请求共享。
+func (s *Server) getOrOpenBlurayISO(ctx context.Context, isoPath string) (*bluray.Stream, error) {
 	s.isoMu.Lock()
 	if s.isoStreams != nil {
 		if existing, ok := s.isoStreams[isoPath]; ok {
@@ -94,10 +97,25 @@ func (s *Server) getOrOpenBlurayISO(isoPath string) (*bluray.Stream, error) {
 		opened *bluray.Stream
 		err    error
 	)
-	if mediafs.IsRemotePath(isoPath) {
-		opened, err = s.openRemoteBlurayISO(isoPath)
-	} else {
+	switch {
+	case mediafs.IsRemotePath(isoPath):
+		opened, err = s.openRemoteBlurayISO(ctx, isoPath)
+	case filepath.IsAbs(isoPath):
 		opened, err = bluray.OpenLocalISO(isoPath)
+	default:
+		sess := s.isoRangeProxy(isoPath)
+		if sess == nil {
+			return nil, errors.New("远程 ISO 流未注册或已失效")
+		}
+		opened, err = openHTTPBlurayISO(ctx, func(ctx context.Context, rng string) (*http.Response, error) {
+			req, err := http.NewRequestWithContext(sess.upstreamContext(ctx), http.MethodGet, sess.rawURL, nil)
+			if err != nil {
+				return nil, err
+			}
+			sess.applyHeaders(req)
+			req.Header.Set("Range", rng)
+			return sess.passthroughClient.Do(req)
+		})
 	}
 	if err != nil {
 		return nil, err
@@ -128,6 +146,15 @@ func (s *Server) getOrOpenBlurayISO(isoPath string) (*bluray.Stream, error) {
 	return opened, nil
 }
 
+// isoRangeProxy 只接受流服务自己签发的 Range 代理入口，复用该播放会话的鉴权与回源设置。
+func (s *Server) isoRangeProxy(target string) *rangeProxySession {
+	u, err := url.Parse(target)
+	if err != nil || u.User != nil || u.Scheme+"://"+u.Host != s.baseURL || u.Path != "/stream/proxy-range" {
+		return nil
+	}
+	return s.rangeProxySession(u.Query().Get("id"))
+}
+
 // clearBlurayISOSessions 关闭并释放全部已挂载的蓝光 ISO 句柄。
 func (s *Server) clearBlurayISOSessions() {
 	s.isoMu.Lock()
@@ -141,7 +168,8 @@ func (s *Server) clearBlurayISOSessions() {
 	}
 }
 
-func (s *Server) openRemoteBlurayISO(remotePath string) (*bluray.Stream, error) {
+// openRemoteBlurayISO 通过已配置的远程目录按需读取镜像。
+func (s *Server) openRemoteBlurayISO(ctx context.Context, remotePath string) (*bluray.Stream, error) {
 	scheme, sourceID, _, ok := mediafs.ParseRemotePath(remotePath)
 	if !ok {
 		return nil, errors.New("无效的远程 ISO 路径")
@@ -152,27 +180,21 @@ func (s *Server) openRemoteBlurayISO(remotePath string) (*bluray.Stream, error) 
 	}
 	switch scheme {
 	case model.SourceWebDAV:
-		r := &httpRangeReaderAt{
-			fetch: func(ctx context.Context, rangeHdr string) (*http.Response, error) {
-				return cli.webdav.DoRangeRequest(netproxy.PlaybackContext(ctx), remotePath, rangeHdr)
-			},
-		}
-		return bluray.OpenISO(r, nil)
+		return openHTTPBlurayISO(ctx, func(ctx context.Context, rangeHdr string) (*http.Response, error) {
+			return cli.webdav.DoRangeRequest(netproxy.PlaybackContext(ctx), remotePath, rangeHdr)
+		})
 	case model.SourceOpenList:
-		r := &httpRangeReaderAt{
-			fetch: func(ctx context.Context, rangeHdr string) (*http.Response, error) {
-				return cli.openlist.OpenStream(netproxy.PlaybackContext(ctx), remotePath, rangeHdr)
-			},
-		}
-		return bluray.OpenISO(r, nil)
+		return openHTTPBlurayISO(ctx, func(ctx context.Context, rangeHdr string) (*http.Response, error) {
+			return cli.openlist.OpenStream(netproxy.PlaybackContext(ctx), remotePath, rangeHdr)
+		})
 	case model.SourceSMB:
-		rc, _, _, err := cli.smb.OpenSeekable(context.Background(), remotePath)
+		rc, _, _, err := cli.smb.OpenSeekable(ctx, remotePath)
 		if err != nil {
 			return nil, err
 		}
 		return bluray.OpenISO(&syncSeekReaderAt{rc: rc}, rc)
 	case model.SourceNFS:
-		rc, _, _, err := cli.nfs.OpenSeekable(context.Background(), remotePath)
+		rc, _, _, err := cli.nfs.OpenSeekable(ctx, remotePath)
 		if err != nil {
 			return nil, err
 		}
@@ -199,15 +221,28 @@ func (r *syncSeekReaderAt) ReadAt(p []byte, off int64) (int, error) {
 
 // httpRangeReaderAt 将支持 HTTP Range 的 WebDAV / OpenList 直链适配为 io.ReaderAt。
 type httpRangeReaderAt struct {
-	fetch func(ctx context.Context, rangeHdr string) (*http.Response, error)
+	parent context.Context
+	fetch  func(ctx context.Context, rangeHdr string) (*http.Response, error)
 }
 
+// openHTTPBlurayISO 让镜像解析跟随起播取消，解析完成后流请求使用各自的读取超时。
+func openHTTPBlurayISO(ctx context.Context, fetch func(context.Context, string) (*http.Response, error)) (*bluray.Stream, error) {
+	r := &httpRangeReaderAt{parent: ctx, fetch: fetch}
+	st, err := bluray.OpenISO(r, nil)
+	r.parent = context.Background()
+	if err != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	return st, err
+}
+
+// ReadAt 校验服务端实际返回的区间，防止把忽略 Range 的响应当成镜像中间的数据。
 func (r *httpRangeReaderAt) ReadAt(p []byte, off int64) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
 	}
 	end := off + int64(len(p)) - 1
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(r.parent, 30*time.Second)
 	defer cancel()
 
 	resp, err := r.fetch(ctx, fmt.Sprintf("bytes=%d-%d", off, end))
@@ -219,8 +254,15 @@ func (r *httpRangeReaderAt) ReadAt(p []byte, off int64) (int, error) {
 	if resp.StatusCode == http.StatusRequestedRangeNotSatisfiable {
 		return 0, io.EOF
 	}
-	if resp.StatusCode != http.StatusPartialContent && resp.StatusCode != http.StatusOK {
+	if resp.StatusCode == http.StatusOK {
+		return 0, errors.New("远程蓝光 ISO 需要服务端支持 HTTP Range")
+	}
+	if resp.StatusCode != http.StatusPartialContent {
 		return 0, fmt.Errorf("remote range HTTP %d", resp.StatusCode)
+	}
+	var first, last int64
+	if _, err := fmt.Sscanf(resp.Header.Get("Content-Range"), "bytes %d-%d/", &first, &last); err != nil || first != off || last < first || last > end {
+		return 0, errors.New("远程 ISO 返回了不匹配的字节范围")
 	}
 	n, err := io.ReadFull(resp.Body, p)
 	if errors.Is(err, io.ErrUnexpectedEOF) {

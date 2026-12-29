@@ -18,9 +18,9 @@ func isBlurayPlaybackURL(target string) bool {
 	return err == nil && u.Path == "/stream/bluray-iso" && isLoopbackStreamURL(target)
 }
 
-// remuxLocalBluray 将时间轴连续的本地蓝光正片转封装到与 MKV 共用的 HLS 会话。
-func remuxLocalBluray(ctx context.Context, req PlayRequest, cacheDir string,
-	readPlaylist func(string) (*bluray.Playlist, error), mount func(string) (string, func()),
+// remuxBluray 将时间轴连续的蓝光正片转封装到与 MKV 共用的 HLS 会话。
+func remuxBluray(ctx context.Context, req PlayRequest, cacheDir string,
+	readPlaylist func(context.Context, string) (*bluray.Playlist, error), mount func(string) (string, func()),
 	onProgress func(string, int), onPlaylistReady func(string, *mkvLivePlayback) error,
 ) (mkvPlaybackFiles, error) {
 	if readPlaylist == nil || mount == nil {
@@ -35,7 +35,7 @@ func remuxLocalBluray(ctx context.Context, req PlayRequest, cacheDir string,
 	if onProgress != nil {
 		onProgress("正在读取蓝光正片", 20)
 	}
-	playlist, err := readPlaylist(req.TargetURL)
+	playlist, err := readPlaylist(prepare, req.TargetURL)
 	if err != nil {
 		return mkvPlaybackFiles{}, err
 	}

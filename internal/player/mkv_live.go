@@ -93,11 +93,11 @@ func (s *mkvLivePlayback) speedBytes() int64 {
 	return s.rate.SpeedBytes(time.Now())
 }
 
-// SetPlaybackHLSHost 连接回环分片服务和本地蓝光播放列表读取器。
-func (m *Manager) SetPlaybackHLSHost(mount func(string) (string, func()), playlist func(string) (*bluray.Playlist, error)) {
+// SetPlaybackHLSHost 连接回环分片服务和蓝光播放列表读取器。
+func (m *Manager) SetPlaybackHLSHost(mount func(string) (string, func()), playlist func(context.Context, string) (*bluray.Playlist, error)) {
 	m.mu.Lock()
 	m.mountPlaybackHLS = mount
-	m.localBlurayPlaylist = playlist
+	m.blurayPlaylist = playlist
 	m.mu.Unlock()
 }
 

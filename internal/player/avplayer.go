@@ -286,7 +286,7 @@ func (m *Manager) playAVPlayer(ctx context.Context, req PlayRequest) error {
 		remuxStarted := time.Now()
 		m.mu.Lock()
 		mount := m.mountPlaybackHLS
-		readPlaylist := m.localBlurayPlaylist
+		readPlaylist := m.blurayPlaylist
 		m.mu.Unlock()
 		var onMKVSpeed func(func() int64)
 		if isRemote && !viaStreamProxy {
@@ -302,7 +302,7 @@ func (m *Manager) playAVPlayer(ctx context.Context, req PlayRequest) error {
 			return openErr
 		}
 		if isBluray {
-			mkv, err = remuxLocalBluray(ctx, req, m.cacheDir, readPlaylist, mount, m.setStartupProgress, openPlaylist)
+			mkv, err = remuxBluray(ctx, req, m.cacheDir, readPlaylist, mount, m.setStartupProgress, openPlaylist)
 		} else {
 			mkv, err = remuxMKV(ctx, req.TargetURL, m.cacheDir, assPath, req.StartSec,
 				req.Settings.PreferAudioLang, req.TrackSelection, mkvRemuxOptionsFromSettings(req.Settings), mount, onMKVSpeed, m.setStartupProgress, openPlaylist)

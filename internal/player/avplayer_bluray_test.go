@@ -13,8 +13,8 @@ import (
 	"github.com/wushuo894/ani-kino/internal/bluray"
 )
 
-// TestRemuxLocalBlurayResume 用合成 M2TS 验证蓝光 Range 输入、续播坐标和章节交接。
-func TestRemuxLocalBlurayResume(t *testing.T) {
+// TestRemuxBlurayResume 用合成 M2TS 验证蓝光 Range 输入、续播坐标和章节交接。
+func TestRemuxBlurayResume(t *testing.T) {
 	ffmpeg, ffprobe := findMKVTool("ffmpeg"), findMKVTool("ffprobe")
 	if ffmpeg == "" || ffprobe == "" {
 		t.Skip("需要 FFmpeg 和 ffprobe")
@@ -41,8 +41,8 @@ func TestRemuxLocalBlurayResume(t *testing.T) {
 		DurationSec:  18,
 		ChapterTimes: []float64{0, 9},
 	}
-	files, err := remuxLocalBluray(ctx, PlayRequest{TargetURL: target, StartSec: 5}, t.TempDir(),
-		func(string) (*bluray.Playlist, error) { return playlist, nil },
+	files, err := remuxBluray(ctx, PlayRequest{TargetURL: target, StartSec: 5}, t.TempDir(),
+		func(context.Context, string) (*bluray.Playlist, error) { return playlist, nil },
 		func(dir string) (string, func()) { return filepath.Join(dir, "index.m3u8"), func() {} }, nil, nil)
 	if err != nil {
 		t.Fatal(err)

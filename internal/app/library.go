@@ -1180,6 +1180,10 @@ func (a *App) fetchPlayDetail(sourceID, itemID string) (model.PlayDetail, error)
 	for i := range eps {
 		eps[i].ThumbURL = a.stream.FileURL(eps[i].ThumbPath)
 		eps[i].StreamURL = a.stream.VideoURL(eps[i].ID)
+		// 保留蓝光入口，使播放器可以读取本地和远程镜像的正片时间轴。
+		if strings.EqualFold(filepath.Ext(eps[i].FilePath), ".iso") {
+			eps[i].StreamURL = a.stream.BlurayISOURL(eps[i].FilePath)
+		}
 		for j := range eps[i].Subtitles {
 			eps[i].Subtitles[j].URL = a.stream.FileURL(eps[i].Subtitles[j].FilePath)
 		}
