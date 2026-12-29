@@ -146,12 +146,15 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
 
 <template>
   <Teleport to="body">
-    <Transition name="ak-dl-modal-fade">
+    <Transition name="ak-dl-modal-fade" :duration="180">
       <div
         v-if="show && item"
-        class="ak-dl-mask"
-        @mousedown.self="handleClose"
+        class="ak-dl-layer"
       >
+        <div
+          class="ak-dl-mask"
+          @mousedown="handleClose"
+        />
         <div
           class="ak-dl-card"
           role="dialog"
@@ -309,7 +312,7 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
 </template>
 
 <style scoped>
-.ak-dl-mask {
+.ak-dl-layer {
   position: fixed;
   inset: 0;
   z-index: 3400;
@@ -317,6 +320,11 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
   align-items: center;
   justify-content: center;
   padding: 20px;
+}
+
+.ak-dl-mask {
+  position: absolute;
+  inset: 0;
   background: rgba(15, 23, 42, 0.32);
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
@@ -328,6 +336,7 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
 
 .ak-dl-card {
   position: relative;
+  z-index: 1;
   width: 440px;
   max-width: 92vw;
   border-radius: 20px;
@@ -596,16 +605,16 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
   filter: brightness(1.06);
 }
 
-.ak-dl-modal-fade-enter-active,
-.ak-dl-modal-fade-leave-active {
+.ak-dl-modal-fade-enter-active .ak-dl-mask,
+.ak-dl-modal-fade-leave-active .ak-dl-mask {
   transition: opacity 0.18s ease;
 }
 .ak-dl-modal-fade-enter-active .ak-dl-card,
 .ak-dl-modal-fade-leave-active .ak-dl-card {
-  transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.18s ease;
+  transition: transform 0.18s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.18s ease;
 }
-.ak-dl-modal-fade-enter-from,
-.ak-dl-modal-fade-leave-to {
+.ak-dl-modal-fade-enter-from .ak-dl-mask,
+.ak-dl-modal-fade-leave-to .ak-dl-mask {
   opacity: 0;
 }
 .ak-dl-modal-fade-enter-from .ak-dl-card,

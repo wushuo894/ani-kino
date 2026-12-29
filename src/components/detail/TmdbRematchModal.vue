@@ -1,7 +1,16 @@
 <script setup lang="ts">
 import { imageURL } from '../../utils/imageURL'
 import { computed, ref, watch } from 'vue'
-import { useMessage } from 'naive-ui'
+import { useEventListener } from '@vueuse/core'
+import { NIcon, useMessage } from 'naive-ui'
+import {
+  CheckmarkOutline,
+  ChevronForwardOutline,
+  CloseOutline,
+  FilmOutline,
+  SearchOutline,
+} from '@vicons/ionicons5'
+import { isComposingKey } from '../../utils/keyboard'
 import {
   App,
   type MediaItem,
@@ -218,197 +227,237 @@ async function handleApplyIdentify(providerId: string, externalId: string, media
     identifyApplying.value = false
   }
 }
+
+useEventListener(window, 'keydown', (e: KeyboardEvent) => {
+  if (!props.show || e.defaultPrevented || isComposingKey(e)) return
+  if (e.key === 'Escape') {
+    e.preventDefault()
+    closeModal()
+  }
+})
 </script>
 
 <template>
-  <div v-if="show" class="identify-modal-mask" @mousedown.self="closeModal">
-    <div class="identify-modal-card" role="dialog" aria-modal="true" aria-label="手动重新识别（TMDB）">
-      <div class="identify-modal-head">
-        <div>
-          <h3 class="identify-modal-title">
-            {{ isRemoteServer ? '更改服务端匹配（TMDB）' : `手动重新识别（${activeProviderLabel}）` }}
-          </h3>
-          <p class="identify-modal-sub">
-            {{
-              isRemoteServer
-                ? '支持输入片名搜索，或直接输入纯数字 TMDB ID；应用后将触发服务端重新刮削'
-                : '支持切换刮削源按片名搜索，或直接输入条目 ID 精准匹配；识别后自动锁定元数据'
-            }}
-          </p>
-        </div>
-        <button type="button" class="identify-close-btn" :disabled="identifyApplying" @click="closeModal">×</button>
-      </div>
-
-      <div v-if="!isRemoteServer && scraperProviders.length > 1" class="identify-provider-row">
-        <span class="identify-provider-label">刮削源</span>
-        <div class="identify-provider-pills">
-          <button
-            v-for="prov in scraperProviders"
-            :key="prov.id"
-            type="button"
-            class="identify-provider-pill"
-            :class="{ active: selectedProviderId === prov.id, unconfigured: !prov.configured }"
-            :disabled="!prov.configured"
-            :title="prov.configured ? prov.name : `${prov.name}（未配置 API Key）`"
-            @click="selectProvider(prov.id)"
-          >
-            {{ prov.name.replace(/（内置）$/, '') }}
-          </button>
-        </div>
-      </div>
-
-      <div class="identify-search-bar">
-        <div class="identify-type-seg">
-          <button
-            type="button"
-            class="identify-seg-btn"
-            :class="{ active: identifyType === 'series' }"
-            @click="identifyType = 'series'"
-          >
-            剧集
-          </button>
-          <button
-            type="button"
-            class="identify-seg-btn"
-            :class="{ active: identifyType === 'movie' }"
-            @click="identifyType = 'movie'"
-          >
-            电影
-          </button>
-        </div>
-        <input
-          v-model="identifyQuery"
-          type="text"
-          class="identify-input"
-          placeholder="输入片名或 TMDB ID（如 19995）"
-          @keyup.enter="handleSearchIdentify"
-        />
-        <input
-          v-model="identifyYear"
-          type="text"
-          class="identify-input year"
-          placeholder="年份"
-          @keyup.enter="handleSearchIdentify"
-        />
-        <button
-          type="button"
-          class="identify-submit-btn"
-          :disabled="identifySearching || identifyApplying"
-          @click="handleSearchIdentify"
-        >
-          {{ identifySearching ? '搜索中...' : /^\d{2,9}$/.test(identifyQuery.trim()) ? '按 ID 应用' : '搜索' }}
-        </button>
-      </div>
-
-      <label v-if="!isRemoteServer" class="identify-nfo-opt">
-        <input v-model="identifyWriteNFO" type="checkbox" />
-        <span>同时在本地作品目录写入 movie.nfo / tvshow.nfo</span>
-      </label>
-
-      <div v-if="pickedCandidate && episodeGroupOptions.length > 0" class="identify-group-step">
-        <div class="identify-group-banner">
-          <div>
-            <div class="identify-group-title">已选择：{{ pickedCandidate.title }}（TMDB {{ pickedCandidate.tmdbId }}）</div>
-            <div class="identify-group-sub">该剧集包含多个 TMDB 剧集组，请选择与你本地目录分季一致的顺序</div>
-          </div>
-          <button
-            type="button"
-            class="identify-back-link"
-            @click="pickedCandidate = null; episodeGroupOptions = []"
-          >
-            返回重选
-          </button>
-        </div>
-
-        <div class="identify-results">
-          <button
-            type="button"
-            class="identify-item"
-            :class="{ selected: selectedEpisodeGroupId === '' }"
-            @click="selectedEpisodeGroupId = ''"
-          >
-            <div class="identify-meta">
-              <div class="identify-item-title">
-                <span>默认播出季（Aired Order）</span>
-                <span class="identify-id-tag">默认</span>
+  <Teleport to="body">
+    <Transition name="identify-modal-fade" :duration="180">
+      <div v-if="show" class="identify-modal-layer">
+        <div class="identify-modal-mask" @mousedown="closeModal" />
+        <div class="identify-modal-card" role="dialog" aria-modal="true" aria-label="手动重新识别（TMDB）">
+          <div class="identify-modal-head">
+            <div class="identify-head-left">
+              <div class="identify-head-icon">
+                <NIcon :size="19"><SearchOutline /></NIcon>
               </div>
-              <div class="identify-overview">按 TMDB 默认 TV 首播季号与集号匹配</div>
-            </div>
-          </button>
-
-          <button
-            v-for="grp in episodeGroupOptions"
-            :key="grp.id"
-            type="button"
-            class="identify-item"
-            :class="{ selected: selectedEpisodeGroupId === grp.id }"
-            @click="selectedEpisodeGroupId = grp.id"
-          >
-            <div class="identify-meta">
-              <div class="identify-item-title">
-                <span>{{ grp.name }}</span>
-                <span class="identify-year-tag">{{ grp.typeLabel }}</span>
-                <span class="identify-id-tag">{{ grp.groupCount }} 组 · {{ grp.episodeCount }} 集</span>
+              <div class="identify-head-copy">
+                <h3 class="identify-modal-title">
+                  {{ isRemoteServer ? '更改服务端匹配（TMDB）' : `手动重新识别（${activeProviderLabel}）` }}
+                </h3>
+                <p class="identify-modal-sub">
+                  {{
+                    isRemoteServer
+                      ? '支持输入片名搜索，或直接输入纯数字 TMDB ID；应用后将触发服务端重新刮削'
+                      : '支持切换刮削源按片名搜索，或直接输入条目 ID 精准匹配；识别后自动锁定元数据'
+                  }}
+                </p>
               </div>
-              <div class="identify-overview">{{ grp.description || '按该剧集组分季与组内顺序回填单集元数据' }}</div>
             </div>
-          </button>
-        </div>
-
-        <div class="identify-group-actions">
-          <button
-            type="button"
-            class="identify-submit-btn"
-            :disabled="identifyApplying"
-            @click="handleApplyIdentify('tmdb', String(pickedCandidate.tmdbId), pickedCandidate.mediaType, selectedEpisodeGroupId)"
-          >
-            {{ identifyApplying ? '正在应用...' : '确认应用该剧集组' }}
-          </button>
-        </div>
-      </div>
-
-      <div v-else class="identify-results">
-        <div v-if="identifySearching || episodeGroupsLoading" class="identify-empty">
-          {{ episodeGroupsLoading ? '正在检查可用剧集组...' : `正在查询 ${activeProviderLabel}...` }}
-        </div>
-        <div v-else-if="identifyResults.length === 0" class="identify-empty">
-          暂无候选结果，请输入片名或条目 ID 后点击搜索
-        </div>
-        <button
-          v-for="cand in identifyResults"
-          :key="(cand.providerId || selectedProviderId) + ':' + (cand.externalId || cand.tmdbId)"
-          type="button"
-          class="identify-item"
-          :disabled="identifyApplying"
-          @click="handlePickCandidate(cand)"
-        >
-          <img v-if="cand.posterUrl" :src="imageURL(cand.posterUrl)" :alt="cand.title" class="identify-poster" />
-          <div v-else class="identify-poster placeholder">无图</div>
-          <div class="identify-meta">
-            <div class="identify-item-title">
-              <span>{{ cand.title }}</span>
-              <span v-if="cand.year" class="identify-year-tag">{{ cand.year }}</span>
-              <span class="identify-id-tag">{{ activeProviderLabel }} {{ cand.externalId || cand.tmdbId }}</span>
-            </div>
-            <div v-if="cand.originalTitle && cand.originalTitle !== cand.title" class="identify-orig">
-              {{ cand.originalTitle }}
-            </div>
-            <div class="identify-overview">{{ cand.overview || '暂无简介' }}</div>
+            <button
+              type="button"
+              class="identify-close-btn"
+              :disabled="identifyApplying"
+              aria-label="关闭"
+              @click="closeModal"
+            >
+              <NIcon :size="16"><CloseOutline /></NIcon>
+            </button>
           </div>
-        </button>
+
+          <div v-if="!isRemoteServer && scraperProviders.length > 1" class="identify-provider-row">
+            <span class="identify-provider-label">刮削源</span>
+            <div class="identify-provider-pills">
+              <button
+                v-for="prov in scraperProviders"
+                :key="prov.id"
+                type="button"
+                class="identify-provider-pill"
+                :class="{ active: selectedProviderId === prov.id, unconfigured: !prov.configured }"
+                :disabled="!prov.configured"
+                :title="prov.configured ? prov.name : `${prov.name}（未配置 API Key）`"
+                @click="selectProvider(prov.id)"
+              >
+                {{ prov.name.replace(/（内置）$/, '') }}
+              </button>
+            </div>
+          </div>
+
+          <div class="identify-search-bar">
+            <div class="identify-type-seg">
+              <button
+                type="button"
+                class="identify-seg-btn"
+                :class="{ active: identifyType === 'series' }"
+                @click="identifyType = 'series'"
+              >
+                剧集
+              </button>
+              <button
+                type="button"
+                class="identify-seg-btn"
+                :class="{ active: identifyType === 'movie' }"
+                @click="identifyType = 'movie'"
+              >
+                电影
+              </button>
+            </div>
+            <input
+              v-model="identifyQuery"
+              type="text"
+              class="identify-input"
+              placeholder="输入片名或 TMDB ID（如 19995）"
+              @keyup.enter="handleSearchIdentify"
+            />
+            <input
+              v-model="identifyYear"
+              type="text"
+              class="identify-input year"
+              placeholder="年份"
+              @keyup.enter="handleSearchIdentify"
+            />
+            <button
+              type="button"
+              class="identify-submit-btn"
+              :disabled="identifySearching || identifyApplying"
+              @click="handleSearchIdentify"
+            >
+              {{ identifySearching ? '搜索中...' : /^\d{2,9}$/.test(identifyQuery.trim()) ? '按 ID 应用' : '搜索' }}
+            </button>
+          </div>
+
+          <label v-if="!isRemoteServer" class="identify-nfo-opt">
+            <input v-model="identifyWriteNFO" type="checkbox" />
+            <span>同时在本地作品目录写入 movie.nfo / tvshow.nfo</span>
+          </label>
+
+          <div v-if="pickedCandidate && episodeGroupOptions.length > 0" class="identify-group-step">
+            <div class="identify-group-banner">
+              <div>
+                <div class="identify-group-title">已选择：{{ pickedCandidate.title }}（TMDB {{ pickedCandidate.tmdbId }}）</div>
+                <div class="identify-group-sub">该剧集包含多个 TMDB 剧集组，请选择与你本地目录分季一致的顺序</div>
+              </div>
+              <button
+                type="button"
+                class="identify-back-link"
+                @click="pickedCandidate = null; episodeGroupOptions = []"
+              >
+                返回重选
+              </button>
+            </div>
+
+            <div class="identify-results">
+              <button
+                type="button"
+                class="identify-item"
+                :class="{ selected: selectedEpisodeGroupId === '' }"
+                @click="selectedEpisodeGroupId = ''"
+              >
+                <div class="identify-meta">
+                  <div class="identify-item-title">
+                    <span>默认播出季（Aired Order）</span>
+                    <span class="identify-id-tag">默认</span>
+                  </div>
+                  <div class="identify-overview">按 TMDB 默认 TV 首播季号与集号匹配</div>
+                </div>
+                <span class="identify-radio" :class="{ checked: selectedEpisodeGroupId === '' }">
+                  <NIcon v-if="selectedEpisodeGroupId === ''" :size="12"><CheckmarkOutline /></NIcon>
+                </span>
+              </button>
+
+              <button
+                v-for="grp in episodeGroupOptions"
+                :key="grp.id"
+                type="button"
+                class="identify-item"
+                :class="{ selected: selectedEpisodeGroupId === grp.id }"
+                @click="selectedEpisodeGroupId = grp.id"
+              >
+                <div class="identify-meta">
+                  <div class="identify-item-title">
+                    <span>{{ grp.name }}</span>
+                    <span class="identify-year-tag">{{ grp.typeLabel }}</span>
+                    <span class="identify-id-tag">{{ grp.groupCount }} 组 · {{ grp.episodeCount }} 集</span>
+                  </div>
+                  <div class="identify-overview">{{ grp.description || '按该剧集组分季与组内顺序回填单集元数据' }}</div>
+                </div>
+                <span class="identify-radio" :class="{ checked: selectedEpisodeGroupId === grp.id }">
+                  <NIcon v-if="selectedEpisodeGroupId === grp.id" :size="12"><CheckmarkOutline /></NIcon>
+                </span>
+              </button>
+            </div>
+
+            <div class="identify-group-actions">
+              <button
+                type="button"
+                class="identify-submit-btn"
+                :disabled="identifyApplying"
+                @click="handleApplyIdentify('tmdb', String(pickedCandidate.tmdbId), pickedCandidate.mediaType, selectedEpisodeGroupId)"
+              >
+                {{ identifyApplying ? '正在应用...' : '确认应用该剧集组' }}
+              </button>
+            </div>
+          </div>
+
+          <div v-else class="identify-results">
+            <div v-if="identifySearching || episodeGroupsLoading" class="identify-empty">
+              {{ episodeGroupsLoading ? '正在检查可用剧集组...' : `正在查询 ${activeProviderLabel}...` }}
+            </div>
+            <div v-else-if="identifyResults.length === 0" class="identify-empty">
+              暂无候选结果，请输入片名或条目 ID 后点击搜索
+            </div>
+            <button
+              v-for="cand in identifyResults"
+              :key="(cand.providerId || selectedProviderId) + ':' + (cand.externalId || cand.tmdbId)"
+              type="button"
+              class="identify-item"
+              :disabled="identifyApplying"
+              @click="handlePickCandidate(cand)"
+            >
+              <img v-if="cand.posterUrl" :src="imageURL(cand.posterUrl)" :alt="cand.title" class="identify-poster" />
+              <div v-else class="identify-poster placeholder">
+                <NIcon :size="20"><FilmOutline /></NIcon>
+              </div>
+              <div class="identify-meta">
+                <div class="identify-item-title">
+                  <span>{{ cand.title }}</span>
+                  <span v-if="cand.year" class="identify-year-tag">{{ cand.year }}</span>
+                  <span class="identify-id-tag">{{ activeProviderLabel }} {{ cand.externalId || cand.tmdbId }}</span>
+                </div>
+                <div v-if="cand.originalTitle && cand.originalTitle !== cand.title" class="identify-orig">
+                  {{ cand.originalTitle }}
+                </div>
+                <div class="identify-overview">{{ cand.overview || '暂无简介' }}</div>
+              </div>
+              <NIcon :size="15" class="identify-item-arrow"><ChevronForwardOutline /></NIcon>
+            </button>
+          </div>
+        </div>
       </div>
-    </div>
-  </div>
+    </Transition>
+  </Teleport>
 </template>
 
 <style scoped>
-.identify-modal-mask {
+.identify-modal-layer {
   position: fixed;
   inset: 0;
   z-index: 2600;
   display: flex;
   align-items: center;
   justify-content: center;
+}
+
+.identify-modal-mask {
+  position: absolute;
+  inset: 0;
   background: rgba(15, 23, 42, 0.32);
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
@@ -419,6 +468,8 @@ async function handleApplyIdentify(providerId: string, externalId: string, media
 }
 
 .identify-modal-card {
+  position: relative;
+  z-index: 1;
   width: min(640px, calc(100vw - 36px));
   max-height: min(78vh, 660px);
   display: flex;
@@ -446,33 +497,62 @@ async function handleApplyIdentify(providerId: string, externalId: string, media
   gap: 12px;
 }
 
+.identify-head-left {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  min-width: 0;
+}
+
+.identify-head-icon {
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--accent, #6366f1);
+  background: radial-gradient(circle at 30% 30%, var(--accent-soft, rgba(99, 102, 241, 0.24)), rgba(99, 102, 241, 0.06));
+  border: 1px solid color-mix(in srgb, var(--accent, #6366f1) 24%, transparent);
+}
+
+.identify-head-copy {
+  min-width: 0;
+}
+
 .identify-modal-title {
   margin: 0;
   font-size: 16px;
   font-weight: 700;
   color: var(--ink-primary);
+  line-height: 1.3;
 }
 
 .identify-modal-sub {
   margin: 4px 0 0;
   font-size: 12px;
   color: var(--ink-muted);
+  line-height: 1.45;
 }
 
 .identify-close-btn {
   width: 28px;
   height: 28px;
+  flex-shrink: 0;
   border: none;
-  border-radius: 999px;
-  background: var(--bg-nav-hover);
-  color: var(--ink-secondary);
-  font-size: 18px;
-  line-height: 1;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
 }
 
-.identify-close-btn:hover {
-  background: var(--border-subtle);
+.identify-close-btn:hover:not(:disabled) {
+  background: var(--bg-nav-hover);
   color: var(--ink-primary);
 }
 
@@ -523,6 +603,7 @@ async function handleApplyIdentify(providerId: string, externalId: string, media
 
 .identify-input:focus {
   border-color: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent, #6366f1) 18%, transparent);
 }
 
 .identify-input.year {
@@ -532,14 +613,20 @@ async function handleApplyIdentify(providerId: string, externalId: string, media
 
 .identify-submit-btn {
   height: 34px;
-  padding: 0 14px;
+  padding: 0 15px;
   border: none;
-  border-radius: 9px;
+  border-radius: 10px;
   background: var(--accent);
   color: #ffffff;
   font-size: 13px;
   font-weight: 600;
   cursor: pointer;
+  box-shadow: 0 6px 16px rgba(99, 102, 241, 0.24);
+  transition: filter 0.15s ease, opacity 0.15s ease;
+}
+
+.identify-submit-btn:hover:not(:disabled) {
+  filter: brightness(1.06);
 }
 
 .identify-submit-btn:disabled {
@@ -576,15 +663,16 @@ async function handleApplyIdentify(providerId: string, externalId: string, media
   width: 100%;
   box-sizing: border-box;
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: 12px;
-  padding: 10px;
+  padding: 10px 12px;
   border: 1px solid var(--border-subtle);
-  border-radius: 11px;
-  background: var(--bg-nav-hover);
+  border-radius: 13px;
+  background: color-mix(in srgb, var(--bg-nav-hover) 62%, transparent);
   color: var(--ink-primary);
   text-align: left;
   cursor: pointer;
+  transition: border-color 0.16s ease, background-color 0.16s ease;
 }
 
 .identify-item + .identify-item {
@@ -592,7 +680,39 @@ async function handleApplyIdentify(providerId: string, externalId: string, media
 }
 
 .identify-item:hover:not(:disabled) {
-  border-color: var(--accent-border);
+  border-color: color-mix(in srgb, var(--accent, #6366f1) 46%, transparent);
+  background: var(--bg-nav-hover);
+}
+
+.identify-item-arrow {
+  flex-shrink: 0;
+  color: var(--ink-muted);
+  opacity: 0.6;
+  transition: transform 0.16s ease, color 0.16s ease, opacity 0.16s ease;
+}
+
+.identify-item:hover:not(:disabled) .identify-item-arrow {
+  color: var(--accent, #6366f1);
+  opacity: 1;
+  transform: translateX(2px);
+}
+
+.identify-radio {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  border: 1.5px solid var(--border-strong);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #fff;
+  transition: background-color 0.16s ease, border-color 0.16s ease;
+}
+
+.identify-radio.checked {
+  background: var(--accent, #6366f1);
+  border-color: var(--accent, #6366f1);
 }
 
 .identify-provider-row {
@@ -752,5 +872,26 @@ async function handleApplyIdentify(providerId: string, externalId: string, media
 .identify-group-actions {
   display: flex;
   justify-content: flex-end;
+}
+
+.identify-modal-fade-enter-active .identify-modal-mask,
+.identify-modal-fade-leave-active .identify-modal-mask {
+  transition: opacity 0.18s ease;
+}
+
+.identify-modal-fade-enter-active .identify-modal-card,
+.identify-modal-fade-leave-active .identify-modal-card {
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease;
+}
+
+.identify-modal-fade-enter-from .identify-modal-mask,
+.identify-modal-fade-leave-to .identify-modal-mask {
+  opacity: 0;
+}
+
+.identify-modal-fade-enter-from .identify-modal-card,
+.identify-modal-fade-leave-to .identify-modal-card {
+  opacity: 0;
+  transform: scale(0.96) translateY(6px);
 }
 </style>

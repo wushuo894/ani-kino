@@ -131,12 +131,15 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
 
 <template>
   <Teleport to="body">
-    <Transition name="privacy-fade">
+    <Transition name="privacy-fade" :duration="180">
       <div
         v-if="show"
-        class="privacy-mask"
-        @mousedown.self="emit('update:show', false)"
+        class="privacy-layer"
       >
+        <div
+          class="privacy-mask"
+          @mousedown="emit('update:show', false)"
+        />
         <div
           class="privacy-card"
           :class="{ 'is-pin-mode': lockEnabled }"
@@ -230,7 +233,7 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
 </template>
 
 <style scoped>
-.privacy-mask {
+.privacy-layer {
   position: fixed;
   inset: 0;
   z-index: 3300;
@@ -238,6 +241,11 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
   align-items: center;
   justify-content: center;
   padding: 20px;
+}
+
+.privacy-mask {
+  position: absolute;
+  inset: 0;
   background: rgba(15, 23, 42, 0.34);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
@@ -250,6 +258,7 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
 
 .privacy-card {
   position: relative;
+  z-index: 1;
   width: 360px;
   max-width: 92vw;
   padding: 32px 26px 24px;
@@ -540,18 +549,18 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
     0 8px 20px rgba(79, 70, 229, 0.36);
 }
 
-.privacy-fade-enter-active,
-.privacy-fade-leave-active {
+.privacy-fade-enter-active .privacy-mask,
+.privacy-fade-leave-active .privacy-mask {
   transition: opacity 0.18s ease;
 }
 
 .privacy-fade-enter-active .privacy-card,
 .privacy-fade-leave-active .privacy-card {
-  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease;
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease;
 }
 
-.privacy-fade-enter-from,
-.privacy-fade-leave-to {
+.privacy-fade-enter-from .privacy-mask,
+.privacy-fade-leave-to .privacy-mask {
   opacity: 0;
 }
 

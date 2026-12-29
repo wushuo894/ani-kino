@@ -136,12 +136,15 @@ function handleManualStatusUpdated(st: PlayerRuntimeStatus) {
 
 <template>
   <Teleport to="body">
-    <Transition name="assets-modal-fade">
+    <Transition name="assets-modal-fade" :duration="180">
       <div
         v-if="show"
-        class="assets-modal-mask"
-        @mousedown.self="handleClose"
+        class="assets-modal-layer"
       >
+        <div
+          class="assets-modal-mask"
+          @mousedown="handleClose"
+        />
         <div class="assets-modal-card" role="dialog" aria-modal="true" aria-labelledby="assets-modal-title">
           <button
             type="button"
@@ -254,7 +257,7 @@ function handleManualStatusUpdated(st: PlayerRuntimeStatus) {
 </template>
 
 <style scoped>
-.assets-modal-mask {
+.assets-modal-layer {
   position: fixed;
   inset: 0;
   z-index: 1800;
@@ -262,6 +265,11 @@ function handleManualStatusUpdated(st: PlayerRuntimeStatus) {
   align-items: center;
   justify-content: center;
   padding: 20px;
+}
+
+.assets-modal-mask {
+  position: absolute;
+  inset: 0;
   background: rgba(15, 23, 42, 0.34);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
@@ -273,6 +281,7 @@ function handleManualStatusUpdated(st: PlayerRuntimeStatus) {
 
 .assets-modal-card {
   position: relative;
+  z-index: 1;
   width: min(480px, 100%);
   padding: 22px 22px 20px;
   border-radius: 20px;
@@ -551,13 +560,24 @@ function handleManualStatusUpdated(st: PlayerRuntimeStatus) {
   background: color-mix(in srgb, #ef4444 24%, transparent);
 }
 
-.assets-modal-fade-enter-active,
-.assets-modal-fade-leave-active {
+.assets-modal-fade-enter-active .assets-modal-mask,
+.assets-modal-fade-leave-active .assets-modal-mask {
   transition: opacity 0.18s ease;
 }
 
-.assets-modal-fade-enter-from,
-.assets-modal-fade-leave-to {
+.assets-modal-fade-enter-active .assets-modal-card,
+.assets-modal-fade-leave-active .assets-modal-card {
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease;
+}
+
+.assets-modal-fade-enter-from .assets-modal-mask,
+.assets-modal-fade-leave-to .assets-modal-mask {
   opacity: 0;
+}
+
+.assets-modal-fade-enter-from .assets-modal-card,
+.assets-modal-fade-leave-to .assets-modal-card {
+  opacity: 0;
+  transform: scale(0.96) translateY(6px);
 }
 </style>

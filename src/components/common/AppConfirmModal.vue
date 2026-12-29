@@ -52,12 +52,15 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
 
 <template>
   <Teleport to="body">
-    <Transition name="ak-confirm-fade">
+    <Transition name="ak-confirm-fade" :duration="180">
       <div
         v-if="confirmDialogState.show"
-        class="ak-confirm-mask"
-        @mousedown.self="resolveConfirmDialog('cancel')"
+        class="ak-confirm-layer"
       >
+        <div
+          class="ak-confirm-mask"
+          @mousedown="resolveConfirmDialog('cancel')"
+        />
         <div
           ref="dialog"
           class="ak-confirm-card"
@@ -125,7 +128,7 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
 </template>
 
 <style scoped>
-.ak-confirm-mask {
+.ak-confirm-layer {
   position: fixed;
   inset: 0;
   z-index: 3200;
@@ -133,6 +136,11 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
   align-items: center;
   justify-content: center;
   padding: 20px;
+}
+
+.ak-confirm-mask {
+  position: absolute;
+  inset: 0;
   background: rgba(15, 23, 42, 0.32);
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
@@ -143,6 +151,8 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
 }
 
 .ak-confirm-card {
+  position: relative;
+  z-index: 1;
   width: 420px;
   max-width: 92vw;
   border-radius: 20px;
@@ -357,18 +367,18 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
   filter: brightness(1.08);
 }
 
-.ak-confirm-fade-enter-active,
-.ak-confirm-fade-leave-active {
-  transition: opacity 0.16s ease;
+.ak-confirm-fade-enter-active .ak-confirm-mask,
+.ak-confirm-fade-leave-active .ak-confirm-mask {
+  transition: opacity 0.18s ease;
 }
 
 .ak-confirm-fade-enter-active .ak-confirm-card,
 .ak-confirm-fade-leave-active .ak-confirm-card {
-  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.16s ease;
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease;
 }
 
-.ak-confirm-fade-enter-from,
-.ak-confirm-fade-leave-to {
+.ak-confirm-fade-enter-from .ak-confirm-mask,
+.ak-confirm-fade-leave-to .ak-confirm-mask {
   opacity: 0;
 }
 

@@ -627,593 +627,596 @@ async function handleSave() {
 
 <template>
   <Teleport to="body">
-    <div v-if="show" class="src-modal-mask" @mousedown.self="emit('update:show', false)">
-      <div class="src-modal-panel" role="dialog" aria-modal="true">
-        <div class="src-modal-head">
-          <div>
-            <h3>{{ form.id ? '编辑播放源' : '添加播放源' }}</h3>
-            <p>{{ form.id ? '更新连接信息或本地媒体目录' : '选择播放源类型并填写连接信息' }}</p>
-          </div>
-          <button type="button" class="src-modal-close" aria-label="关闭" @click="emit('update:show', false)">
-            <NIcon :size="16"><CloseOutline /></NIcon>
-          </button>
-        </div>
-
-        <div class="src-modal-body">
-          <!-- 1. 播放源类型：编辑态收起为紧凑类型条，新增态按分组 Tab 展示 2×2 -->
-          <div v-if="form.id" class="editing-type-banner">
-            <SourceTypeIcon :type="form.type" :size="32" :radius="9" />
-            <div class="type-meta">
-              <span class="type-name">{{ getTypeMeta(form.type).label }}</span>
-              <span class="type-desc">{{ getTypeMeta(form.type).desc }}</span>
+    <Transition name="src-modal-fade" :duration="180">
+      <div v-if="show" class="src-modal-layer">
+        <div class="src-modal-mask" @mousedown="emit('update:show', false)" />
+        <div class="src-modal-panel" role="dialog" aria-modal="true">
+          <div class="src-modal-head">
+            <div>
+              <h3>{{ form.id ? '编辑播放源' : '添加播放源' }}</h3>
+              <p>{{ form.id ? '更新连接信息或本地媒体目录' : '选择播放源类型并填写连接信息' }}</p>
             </div>
-            <span class="editing-type-pill">当前类型</span>
+            <button type="button" class="src-modal-close" aria-label="关闭" @click="emit('update:show', false)">
+              <NIcon :size="16"><CloseOutline /></NIcon>
+            </button>
           </div>
 
-          <div v-else class="field-group">
-            <div class="type-header-row">
-              <label class="field-label" style="margin: 0">播放源类型</label>
-              <div class="type-group-tabs" role="tablist">
-                <button
-                  v-for="g in sourceTypeGroups"
-                  :key="g.id"
-                  type="button"
-                  role="tab"
-                  :aria-selected="activeTypeGroup === g.id"
-                  class="type-group-tab"
-                  :class="{ active: activeTypeGroup === g.id }"
-                  @click="switchTypeGroup(g.id)"
-                >
-                  {{ g.label }}
-                </button>
+          <div class="src-modal-body">
+            <!-- 1. 播放源类型：编辑态收起为紧凑类型条，新增态按分组 Tab 展示 2×2 -->
+            <div v-if="form.id" class="editing-type-banner">
+              <SourceTypeIcon :type="form.type" :size="32" :radius="9" />
+              <div class="type-meta">
+                <span class="type-name">{{ getTypeMeta(form.type).label }}</span>
+                <span class="type-desc">{{ getTypeMeta(form.type).desc }}</span>
               </div>
-            </div>
-            <div v-if="activeTypeGroup === 'plugin' && visibleTypeCards.length === 0" class="plugin-empty-hint">
-              暂无已启用的媒体源插件，请前往「设置 → 插件与商店」安装并启用
-            </div>
-            <div v-else class="type-card-grid">
-              <button
-                v-for="t in visibleTypeCards"
-                :key="t.value"
-                type="button"
-                class="type-card"
-                :class="{ active: form.type === t.value, disabled: t.disabled }"
-                :disabled="t.disabled"
-                @click="selectSourceType(t.value)"
-              >
-                <SourceTypeIcon :type="t.value" :size="34" :radius="10" :icon-url="t.iconDataUrl" />
-                <div class="type-meta">
-                  <span class="type-name">{{ t.label }}</span>
-                  <span class="type-desc">{{ t.desc }}</span>
-                </div>
-                <NIcon v-if="form.type === t.value" class="type-check" :size="15">
-                  <CheckmarkCircleOutline />
-                </NIcon>
-              </button>
-            </div>
-          </div>
-
-          <!-- 2. 名称与基础信息 -->
-          <template v-if="!(activeTypeGroup === 'plugin' && visibleTypeCards.length === 0)">
-          <div class="field-row" :class="{ 'two-col': form.type !== 'local' && !hasMultiLines }">
-            <div class="field-group">
-              <label class="field-label">显示名称（可选）</label>
-              <NInput
-                v-model:value="form.name"
-                placeholder="留空则自动按地址或目录命名"
-              />
+              <span class="editing-type-pill">当前类型</span>
             </div>
 
-            <div v-if="form.type !== 'local' && !hasMultiLines" class="field-group">
-              <label class="field-label">服务器地址</label>
-              <NInput
-                v-model:value="form.url"
-                :placeholder="
-                  form.type === 'anirss'
-                    ? 'http://127.0.0.1:7789'
-                    : form.type === 'openlist'
-                      ? 'http://192.168.1.2:5244'
-                      : form.type === 'webdav'
-                        ? 'https://nas.example.com:5006/dav'
-                        : form.type === 'smb'
-                          ? 'smb://192.168.1.2:445'
-                          : form.type === 'nfs'
-                            ? '192.168.1.2:/volume1/video'
-                            : activePluginMeta
-                              ? activePluginUrlPlaceholder
-                              : 'http://192.168.1.2:8096'
-                "
-              >
-                <template #prefix>
-                  <NIcon :size="14" style="opacity: 0.55"><GlobeOutline /></NIcon>
-                </template>
-              </NInput>
-            </div>
-          </div>
-
-          <SourceLinesEditor
-            v-if="supportsMultiLine(form.type)"
-            :source="form"
-            @update:lines="(v) => (form.lines = v)"
-            @update:active-line-id="(v) => (form.activeLineId = v)"
-            @update:url="(v) => (form.url = v)"
-            @update:auto-failover="(v) => (form.autoFailover = v)"
-          />
-
-          <!-- 3A. 本地目录选择 -->
-          <template v-if="form.type === 'local'">
-            <div class="field-group">
-              <label class="field-label">刮削媒体目录</label>
-              <div class="dir-picker-box">
-                <div v-for="(dir, idx) in form.localPaths" :key="dir" class="picked-dir">
-                  <span class="picked-dir-path" :title="dir">{{ dir }}</span>
-                  <div class="picked-dir-type-seg" title="指定该目录的媒体类型可提升刮削准确率并跳过无效搜索">
-                    <button
-                      v-for="opt in dirTypeOptions"
-                      :key="opt.value || 'auto'"
-                      type="button"
-                      class="picked-dir-type-btn"
-                      :class="{ active: getDirMediaType(dir) === opt.value }"
-                      @click="setDirMediaType(dir, opt.value)"
-                    >
-                      {{ opt.label }}
-                    </button>
-                  </div>
-                  <button type="button" class="picked-dir-del" @click="removeLocalDir(idx)">
-                    <NIcon :size="14"><CloseOutline /></NIcon>
+            <div v-else class="field-group">
+              <div class="type-header-row">
+                <label class="field-label" style="margin: 0">播放源类型</label>
+                <div class="type-group-tabs" role="tablist">
+                  <button
+                    v-for="g in sourceTypeGroups"
+                    :key="g.id"
+                    type="button"
+                    role="tab"
+                    :aria-selected="activeTypeGroup === g.id"
+                    class="type-group-tab"
+                    :class="{ active: activeTypeGroup === g.id }"
+                    @click="switchTypeGroup(g.id)"
+                  >
+                    {{ g.label }}
                   </button>
                 </div>
-                <button type="button" class="dir-add-btn" @click="addLocalDir">
-                  <NIcon :size="16"><FolderOpenOutline /></NIcon>
-                  <span>选择本地刮削目录（含 tvshow.nfo / movie.nfo）</span>
+              </div>
+              <div v-if="activeTypeGroup === 'plugin' && visibleTypeCards.length === 0" class="plugin-empty-hint">
+                暂无已启用的媒体源插件，请前往「设置 → 插件与商店」安装并启用
+              </div>
+              <div v-else class="type-card-grid">
+                <button
+                  v-for="t in visibleTypeCards"
+                  :key="t.value"
+                  type="button"
+                  class="type-card"
+                  :class="{ active: form.type === t.value, disabled: t.disabled }"
+                  :disabled="t.disabled"
+                  @click="selectSourceType(t.value)"
+                >
+                  <SourceTypeIcon :type="t.value" :size="34" :radius="10" :icon-url="t.iconDataUrl" />
+                  <div class="type-meta">
+                    <span class="type-name">{{ t.label }}</span>
+                    <span class="type-desc">{{ t.desc }}</span>
+                  </div>
+                  <NIcon v-if="form.type === t.value" class="type-check" :size="15">
+                    <CheckmarkCircleOutline />
+                  </NIcon>
                 </button>
               </div>
             </div>
-          </template>
 
-          <!-- 3B. OpenList / WebDAV / SMB / NFS 远程文件系统配置 -->
-          <template v-else-if="isRemoteFSType(form.type)">
-            <div v-if="form.type === 'openlist'" class="field-row two-col">
+            <!-- 2. 名称与基础信息 -->
+            <template v-if="!(activeTypeGroup === 'plugin' && visibleTypeCards.length === 0)">
+            <div class="field-row" :class="{ 'two-col': form.type !== 'local' && !hasMultiLines }">
               <div class="field-group">
-                <label class="field-label">OpenList Token</label>
+                <label class="field-label">显示名称（可选）</label>
                 <NInput
-                  v-model:value="form.apiKey"
-                  type="password"
-                  show-password-on="click"
-                  placeholder="后台设置中的静态令牌（必填）"
+                  v-model:value="form.name"
+                  placeholder="留空则自动按地址或目录命名"
                 />
               </div>
-              <div class="field-group">
-                <label class="field-label">目录访问密码（可选）</label>
+
+              <div v-if="form.type !== 'local' && !hasMultiLines" class="field-group">
+                <label class="field-label">服务器地址</label>
                 <NInput
-                  v-model:value="form.password"
-                  type="password"
-                  show-password-on="click"
-                  placeholder="仅加密挂载目录需要"
-                />
+                  v-model:value="form.url"
+                  :placeholder="
+                    form.type === 'anirss'
+                      ? 'http://127.0.0.1:7789'
+                      : form.type === 'openlist'
+                        ? 'http://192.168.1.2:5244'
+                        : form.type === 'webdav'
+                          ? 'https://nas.example.com:5006/dav'
+                          : form.type === 'smb'
+                            ? 'smb://192.168.1.2:445'
+                            : form.type === 'nfs'
+                              ? '192.168.1.2:/volume1/video'
+                              : activePluginMeta
+                                ? activePluginUrlPlaceholder
+                                : 'http://192.168.1.2:8096'
+                  "
+                >
+                  <template #prefix>
+                    <NIcon :size="14" style="opacity: 0.55"><GlobeOutline /></NIcon>
+                  </template>
+                </NInput>
               </div>
             </div>
 
-            <div v-else-if="form.type !== 'nfs'" class="field-row two-col">
+            <SourceLinesEditor
+              v-if="supportsMultiLine(form.type)"
+              :source="form"
+              @update:lines="(v) => (form.lines = v)"
+              @update:active-line-id="(v) => (form.activeLineId = v)"
+              @update:url="(v) => (form.url = v)"
+              @update:auto-failover="(v) => (form.autoFailover = v)"
+            />
+
+            <!-- 3A. 本地目录选择 -->
+            <template v-if="form.type === 'local'">
+              <div class="field-group">
+                <label class="field-label">刮削媒体目录</label>
+                <div class="dir-picker-box">
+                  <div v-for="(dir, idx) in form.localPaths" :key="dir" class="picked-dir">
+                    <span class="picked-dir-path" :title="dir">{{ dir }}</span>
+                    <div class="picked-dir-type-seg" title="指定该目录的媒体类型可提升刮削准确率并跳过无效搜索">
+                      <button
+                        v-for="opt in dirTypeOptions"
+                        :key="opt.value || 'auto'"
+                        type="button"
+                        class="picked-dir-type-btn"
+                        :class="{ active: getDirMediaType(dir) === opt.value }"
+                        @click="setDirMediaType(dir, opt.value)"
+                      >
+                        {{ opt.label }}
+                      </button>
+                    </div>
+                    <button type="button" class="picked-dir-del" @click="removeLocalDir(idx)">
+                      <NIcon :size="14"><CloseOutline /></NIcon>
+                    </button>
+                  </div>
+                  <button type="button" class="dir-add-btn" @click="addLocalDir">
+                    <NIcon :size="16"><FolderOpenOutline /></NIcon>
+                    <span>选择本地刮削目录（含 tvshow.nfo / movie.nfo）</span>
+                  </button>
+                </div>
+              </div>
+            </template>
+
+            <!-- 3B. OpenList / WebDAV / SMB / NFS 远程文件系统配置 -->
+            <template v-else-if="isRemoteFSType(form.type)">
+              <div v-if="form.type === 'openlist'" class="field-row two-col">
+                <div class="field-group">
+                  <label class="field-label">OpenList Token</label>
+                  <NInput
+                    v-model:value="form.apiKey"
+                    type="password"
+                    show-password-on="click"
+                    placeholder="后台设置中的静态令牌（必填）"
+                  />
+                </div>
+                <div class="field-group">
+                  <label class="field-label">目录访问密码（可选）</label>
+                  <NInput
+                    v-model:value="form.password"
+                    type="password"
+                    show-password-on="click"
+                    placeholder="仅加密挂载目录需要"
+                  />
+                </div>
+              </div>
+
+              <div v-else-if="form.type !== 'nfs'" class="field-row two-col">
+                <div class="field-group">
+                  <label class="field-label">
+                    {{ form.type === 'smb' ? '用户名（可选，支持 DOMAIN\\user）' : '用户名（可选）' }}
+                  </label>
+                  <NInput v-model:value="form.username" placeholder="匿名 / Guest 访问可留空" />
+                </div>
+                <div class="field-group">
+                  <label class="field-label">密码（可选）</label>
+                  <NInput
+                    v-model:value="form.password"
+                    type="password"
+                    show-password-on="click"
+                    :placeholder="form.type === 'smb' ? 'SMB 登录密码' : 'WebDAV 密码 / 应用令牌'"
+                  />
+                </div>
+              </div>
+
               <div class="field-group">
                 <label class="field-label">
-                  {{ form.type === 'smb' ? '用户名（可选，支持 DOMAIN\\user）' : '用户名（可选）' }}
+                  {{
+                    form.type === 'smb'
+                      ? 'SMB 共享与子目录（默认列出全部共享）'
+                      : form.type === 'openlist'
+                        ? '远程媒体目录'
+                        : '远程媒体目录（默认 / 根目录）'
+                  }}
                 </label>
-                <NInput v-model:value="form.username" placeholder="匿名 / Guest 访问可留空" />
-              </div>
-              <div class="field-group">
-                <label class="field-label">密码（可选）</label>
-                <NInput
-                  v-model:value="form.password"
-                  type="password"
-                  show-password-on="click"
-                  :placeholder="form.type === 'smb' ? 'SMB 登录密码' : 'WebDAV 密码 / 应用令牌'"
-                />
-              </div>
-            </div>
-
-            <div class="field-group">
-              <label class="field-label">
-                {{
-                  form.type === 'smb'
-                    ? 'SMB 共享与子目录（默认列出全部共享）'
-                    : form.type === 'openlist'
-                      ? '远程媒体目录'
-                      : '远程媒体目录（默认 / 根目录）'
-                }}
-              </label>
-              <div class="dir-picker-box">
-                <div v-for="(dir, idx) in form.localPaths" :key="dir" class="picked-dir">
-                  <span class="picked-dir-path" :title="dir">{{ dir }}</span>
-                  <div class="picked-dir-type-seg" title="指定该目录的媒体类型可提升刮削准确率并跳过无效搜索">
-                    <button
-                      v-for="opt in dirTypeOptions"
-                      :key="opt.value || 'auto'"
-                      type="button"
-                      class="picked-dir-type-btn"
-                      :class="{ active: getDirMediaType(dir) === opt.value }"
-                      @click="setDirMediaType(dir, opt.value)"
-                    >
-                      {{ opt.label }}
+                <div class="dir-picker-box">
+                  <div v-for="(dir, idx) in form.localPaths" :key="dir" class="picked-dir">
+                    <span class="picked-dir-path" :title="dir">{{ dir }}</span>
+                    <div class="picked-dir-type-seg" title="指定该目录的媒体类型可提升刮削准确率并跳过无效搜索">
+                      <button
+                        v-for="opt in dirTypeOptions"
+                        :key="opt.value || 'auto'"
+                        type="button"
+                        class="picked-dir-type-btn"
+                        :class="{ active: getDirMediaType(dir) === opt.value }"
+                        @click="setDirMediaType(dir, opt.value)"
+                      >
+                        {{ opt.label }}
+                      </button>
+                    </div>
+                    <button type="button" class="picked-dir-del" @click="removeLocalDir(idx)">
+                      <NIcon :size="14"><CloseOutline /></NIcon>
                     </button>
                   </div>
-                  <button type="button" class="picked-dir-del" @click="removeLocalDir(idx)">
-                    <NIcon :size="14"><CloseOutline /></NIcon>
-                  </button>
-                </div>
-                <div class="remote-dir-actions">
-                  <button type="button" class="dir-add-btn" @click="openRemoteDirBrowser">
-                    <NIcon :size="16"><FolderOpenOutline /></NIcon>
-                    <span>浏览并选择 {{ getTypeMeta(form.type).label }} 远程目录</span>
-                  </button>
+                  <div class="remote-dir-actions">
+                    <button type="button" class="dir-add-btn" @click="openRemoteDirBrowser">
+                      <NIcon :size="16"><FolderOpenOutline /></NIcon>
+                      <span>浏览并选择 {{ getTypeMeta(form.type).label }} 远程目录</span>
+                    </button>
+                  </div>
                 </div>
               </div>
-            </div>
-          </template>
+            </template>
 
-          <!-- 3C. Plex Token 认证（支持一键网页 PIN 授权） -->
-          <div v-else-if="form.type === 'plex'" class="field-group">
-            <div class="auth-head">
-              <label class="field-label" style="margin: 0">Plex Token（X-Plex-Token）</label>
-              <NButton size="tiny" secondary :loading="plexPinPolling" :disabled="selectingPlexServer" @click="handleStartPlexPin">
-                {{ plexPinCode ? `等待授权 · ${plexPinCode}` : '网页 PIN 授权获取' }}
-              </NButton>
-            </div>
-            <NInput
-              :value="form.token"
-              type="password"
-              show-password-on="click"
-              placeholder="手动输入或点击右上角通过网页 PIN 自动获取"
-              style="margin-top: 8px"
-              @update:value="updatePlexToken"
-            />
-            <NSelect
-              v-if="plexServers.length > 0"
-              :value="null"
-              :options="plexServers.map(server => ({ value: server.id, label: `${server.name} · ${server.owned ? '自有' : '共享'}` }))"
-              :loading="selectingPlexServer"
-              :disabled="selectingPlexServer"
-              placeholder="选择要连接的 Plex 服务器"
-              aria-label="选择 Plex 服务器"
-              style="margin-top: 8px"
-              @update:value="handleSelectPlexServer"
-            />
-          </div>
-
-          <!-- 3D. ANI-RSS 仅支持 API Key 认证 -->
-          <div v-else-if="form.type === 'anirss'" class="field-group">
-            <label class="field-label">ANI-RSS API Key</label>
-            <NInput
-              v-model:value="form.apiKey"
-              type="password"
-              show-password-on="click"
-              placeholder="在 ANI-RSS「设置 → 登录设置」中生成的 API Key"
-            />
-          </div>
-
-          <!-- 3D-2. 插件媒体源动态参数表单 -->
-          <div v-else-if="activePluginMeta" class="plugin-fields-wrap">
-            <div v-for="field in activePluginExtraFields" :key="field.key" class="field-group">
-              <label class="field-label">
-                {{ field.label }}<span v-if="!field.required" style="opacity: 0.6">（可选）</span>
-              </label>
-              <NSelect
-                v-if="field.type === 'select'"
-                :value="getPluginFieldValue(field.key) || field.default || ''"
-                :options="(field.options || []).map((o) => ({ label: o, value: o }))"
-                :placeholder="field.placeholder || `请选择${field.label}`"
-                @update:value="(v) => setPluginFieldValue(field.key, String(v ?? ''))"
-              />
-              <NSwitch
-                v-else-if="field.type === 'switch'"
-                :value="getPluginFieldValue(field.key) === 'true'"
-                size="small"
-                @update:value="(v) => setPluginFieldValue(field.key, v ? 'true' : 'false')"
-              />
-              <NInput
-                v-else
-                :value="getPluginFieldValue(field.key)"
-                :type="field.type === 'password' ? 'password' : 'text'"
-                show-password-on="click"
-                :placeholder="field.placeholder || field.description || `请输入${field.label}`"
-                @update:value="(v) => setPluginFieldValue(field.key, v)"
-              />
-            </div>
-          </div>
-
-          <!-- 3E. Emby / Jellyfin 认证方式切换 -->
-          <div v-else class="field-group">
-            <div class="auth-head">
-              <label class="field-label" style="margin: 0">认证方式</label>
-              <div class="auth-segment">
-                <button
-                  type="button"
-                  class="auth-seg-btn"
-                  :class="{ active: authMode === 'password' }"
-                  @click="authMode = 'password'"
-                >
-                  <NIcon :size="13"><PersonOutline /></NIcon>
-                  账号密码
-                </button>
-                <button
-                  type="button"
-                  class="auth-seg-btn"
-                  :class="{ active: authMode === 'apikey' }"
-                  @click="authMode = 'apikey'"
-                >
-                  <NIcon :size="13"><KeyOutline /></NIcon>
-                  API Key
-                </button>
+            <!-- 3C. Plex Token 认证（支持一键网页 PIN 授权） -->
+            <div v-else-if="form.type === 'plex'" class="field-group">
+              <div class="auth-head">
+                <label class="field-label" style="margin: 0">Plex Token（X-Plex-Token）</label>
+                <NButton size="tiny" secondary :loading="plexPinPolling" :disabled="selectingPlexServer" @click="handleStartPlexPin">
+                  {{ plexPinCode ? `等待授权 · ${plexPinCode}` : '网页 PIN 授权获取' }}
+                </NButton>
               </div>
-            </div>
-
-            <div v-if="authMode === 'password'" class="field-row two-col" style="margin-top: 8px">
-              <NInput v-model:value="form.username" placeholder="用户名" />
               <NInput
-                v-model:value="form.password"
+                :value="form.token"
                 type="password"
                 show-password-on="click"
-                placeholder="密码"
+                placeholder="手动输入或点击右上角通过网页 PIN 自动获取"
+                style="margin-top: 8px"
+                @update:value="updatePlexToken"
+              />
+              <NSelect
+                v-if="plexServers.length > 0"
+                :value="null"
+                :options="plexServers.map(server => ({ value: server.id, label: `${server.name} · ${server.owned ? '自有' : '共享'}` }))"
+                :loading="selectingPlexServer"
+                :disabled="selectingPlexServer"
+                placeholder="选择要连接的 Plex 服务器"
+                aria-label="选择 Plex 服务器"
+                style="margin-top: 8px"
+                @update:value="handleSelectPlexServer"
               />
             </div>
 
-            <div v-else style="margin-top: 8px">
+            <!-- 3D. ANI-RSS 仅支持 API Key 认证 -->
+            <div v-else-if="form.type === 'anirss'" class="field-group">
+              <label class="field-label">ANI-RSS API Key</label>
               <NInput
                 v-model:value="form.apiKey"
                 type="password"
                 show-password-on="click"
-                placeholder="输入 Emby / Jellyfin 控制台生成的 API Key"
+                placeholder="在 ANI-RSS「设置 → 登录设置」中生成的 API Key"
               />
             </div>
-          </div>
 
-          <!-- 3F. 播放源独立刮削与元数据策略（本地目录 / OpenList / WebDAV / SMB / NFS 共用） -->
-          <div v-if="isIndexedSourceType(form.type)" class="scrape-policy-box">
-            <div class="scrape-switch-row">
-              <div class="scrape-switch-text">
-                <div class="scrape-policy-title">启用在线自动刮削</div>
-                <div class="scrape-switch-sub">
-                  扫描此媒体库时自动通过刮削源识别无 .nfo 的电影与剧集；关闭后仅读取已有 .nfo 与文件名
-                </div>
+            <!-- 3D-2. 插件媒体源动态参数表单 -->
+            <div v-else-if="activePluginMeta" class="plugin-fields-wrap">
+              <div v-for="field in activePluginExtraFields" :key="field.key" class="field-group">
+                <label class="field-label">
+                  {{ field.label }}<span v-if="!field.required" style="opacity: 0.6">（可选）</span>
+                </label>
+                <NSelect
+                  v-if="field.type === 'select'"
+                  :value="getPluginFieldValue(field.key) || field.default || ''"
+                  :options="(field.options || []).map((o) => ({ label: o, value: o }))"
+                  :placeholder="field.placeholder || `请选择${field.label}`"
+                  @update:value="(v) => setPluginFieldValue(field.key, String(v ?? ''))"
+                />
+                <NSwitch
+                  v-else-if="field.type === 'switch'"
+                  :value="getPluginFieldValue(field.key) === 'true'"
+                  size="small"
+                  @update:value="(v) => setPluginFieldValue(field.key, v ? 'true' : 'false')"
+                />
+                <NInput
+                  v-else
+                  :value="getPluginFieldValue(field.key)"
+                  :type="field.type === 'password' ? 'password' : 'text'"
+                  show-password-on="click"
+                  :placeholder="field.placeholder || field.description || `请输入${field.label}`"
+                  @update:value="(v) => setPluginFieldValue(field.key, v)"
+                />
               </div>
-              <NSwitch v-model:value="form.scrapeEnabled" size="small" />
             </div>
 
-            <template v-if="form.scrapeEnabled">
-              <div class="src-scraper-box">
-                <div class="src-scraper-head">
-                  <div>
-                    <div class="scrape-switch-title">刮削源与优先级</div>
-                    <div class="scrape-switch-sub">
-                      选择此媒体库使用的刮削源，按从上到下的顺序优先匹配并自动回退
-                    </div>
-                  </div>
-                </div>
-
-                <div class="src-scraper-list">
-                  <div
-                    v-for="(prov, idx) in orderedCustomScrapers.enabled"
-                    :key="prov.id"
-                    class="src-scraper-row"
+            <!-- 3E. Emby / Jellyfin 认证方式切换 -->
+            <div v-else class="field-group">
+              <div class="auth-head">
+                <label class="field-label" style="margin: 0">认证方式</label>
+                <div class="auth-segment">
+                  <button
+                    type="button"
+                    class="auth-seg-btn"
+                    :class="{ active: authMode === 'password' }"
+                    @click="authMode = 'password'"
                   >
-                    <span class="src-scraper-rank">{{ idx + 1 }}</span>
-                    <div class="src-scraper-icon" :class="{ 'has-img': Boolean(prov.iconDataUrl) }">
-                      <img v-if="prov.iconDataUrl" :src="prov.iconDataUrl" :alt="prov.name" />
-                      <NIcon v-else :size="14"><SparklesOutline /></NIcon>
-                    </div>
-                    <div class="src-scraper-info">
-                      <span class="src-scraper-name">{{ prov.name }}</span>
-                      <span class="src-scraper-state" :class="prov.configured ? 'ok' : 'warn'">
-                        {{ prov.configured ? '已就绪' : '未配置 Key' }}
-                      </span>
-                    </div>
-                    <div class="src-scraper-ops">
-                      <NButton
-                        v-if="!prov.builtin && (prov.fields?.length || 0) > 0"
-                        size="tiny"
-                        quaternary
-                        circle
-                        title="配置参数（如 Token）"
-                        @click="openScraperConfig(prov)"
-                      >
-                        <template #icon><NIcon><SettingsOutline /></NIcon></template>
-                      </NButton>
-                      <NButton
-                        size="tiny"
-                        quaternary
-                        circle
-                        :disabled="idx === 0"
-                        title="提高优先级"
-                        @click="moveCustomScraper(prov.id, -1)"
-                      >
-                        <template #icon><NIcon><ArrowUpOutline /></NIcon></template>
-                      </NButton>
-                      <NButton
-                        size="tiny"
-                        quaternary
-                        circle
-                        :disabled="idx === orderedCustomScrapers.enabled.length - 1"
-                        title="降低优先级"
-                        @click="moveCustomScraper(prov.id, 1)"
-                      >
-                        <template #icon><NIcon><ArrowDownOutline /></NIcon></template>
-                      </NButton>
-                      <NSwitch
-                        :value="true"
-                        size="small"
-                        @update:value="(v) => toggleCustomScraper(prov.id, v)"
-                      />
-                    </div>
-                  </div>
-
-                  <div
-                    v-for="prov in orderedCustomScrapers.disabled"
-                    :key="prov.id"
-                    class="src-scraper-row is-off"
+                    <NIcon :size="13"><PersonOutline /></NIcon>
+                    账号密码
+                  </button>
+                  <button
+                    type="button"
+                    class="auth-seg-btn"
+                    :class="{ active: authMode === 'apikey' }"
+                    @click="authMode = 'apikey'"
                   >
-                    <span class="src-scraper-rank off">-</span>
-                    <div class="src-scraper-icon" :class="{ 'has-img': Boolean(prov.iconDataUrl) }">
-                      <img v-if="prov.iconDataUrl" :src="prov.iconDataUrl" :alt="prov.name" />
-                      <NIcon v-else :size="14"><SparklesOutline /></NIcon>
-                    </div>
-                    <div class="src-scraper-info">
-                      <span class="src-scraper-name">{{ prov.name }}</span>
-                      <span class="src-scraper-state" :class="prov.configured ? 'ok' : 'warn'">
-                        {{ prov.configured ? '未启用' : '未配置 Key' }}
-                      </span>
-                    </div>
-                    <div class="src-scraper-ops">
-                      <NButton
-                        v-if="!prov.builtin && (prov.fields?.length || 0) > 0"
-                        size="tiny"
-                        quaternary
-                        circle
-                        title="配置参数（如 Token）"
-                        @click="openScraperConfig(prov)"
-                      >
-                        <template #icon><NIcon><SettingsOutline /></NIcon></template>
-                      </NButton>
-                      <NSwitch
-                        :value="false"
-                        size="small"
-                        @update:value="(v) => toggleCustomScraper(prov.id, v)"
-                      />
-                    </div>
-                  </div>
-
-                  <div v-if="orderedCustomScrapers.enabled.length === 0" class="src-scraper-warn">
-                    请至少开启一个刮削源，否则该媒体库将跳过在线刮削
-                  </div>
+                    <NIcon :size="13"><KeyOutline /></NIcon>
+                    API Key
+                  </button>
                 </div>
               </div>
 
-              <div class="field-row two-col">
-                <div class="field-group">
-                  <label class="field-label">刮削语言</label>
-                  <NSelect
-                    v-model:value="form.scrapeLanguage"
-                    :options="sourceScrapeLangOptions"
-                    placeholder="跟随全局设置"
-                  />
-                </div>
-                <div class="field-group">
-                  <label class="field-label">最多刮削背景图数量</label>
-                  <NSelect
-                    v-model:value="form.scrapeMaxBackdrops"
-                    :options="localScrapeMaxBackdropOptions"
-                    placeholder="3 张（默认）"
-                  />
-                </div>
+              <div v-if="authMode === 'password'" class="field-row two-col" style="margin-top: 8px">
+                <NInput v-model:value="form.username" placeholder="用户名" />
+                <NInput
+                  v-model:value="form.password"
+                  type="password"
+                  show-password-on="click"
+                  placeholder="密码"
+                />
               </div>
 
-              <div class="field-row two-col">
-                <div class="field-group">
-                  <label class="field-label">刮削并发线程数</label>
-                  <NSelect
-                    v-model:value="form.scrapeThreads"
-                    :options="localScrapeThreadOptions"
-                    placeholder="4 线程（默认）"
-                  />
-                </div>
-                <div class="field-group">
-                  <label class="field-label">请求间隔（流控）</label>
-                  <NSelect
-                    v-model:value="form.scrapeDelayMs"
-                    :options="localScrapeDelayOptions"
-                    placeholder="不限速（默认）"
-                  />
-                </div>
+              <div v-else style="margin-top: 8px">
+                <NInput
+                  v-model:value="form.apiKey"
+                  type="password"
+                  show-password-on="click"
+                  placeholder="输入 Emby / Jellyfin 控制台生成的 API Key"
+                />
               </div>
+            </div>
 
-              <div class="scrape-switch-list">
-                <div class="scrape-switch-row">
-                  <div class="scrape-switch-text">
-                    <div class="scrape-switch-title">跳过已有元数据（增量扫描）</div>
-                    <div class="scrape-switch-sub">已有 .nfo、文件指纹未变化或已手动锁定的条目不重复请求 TMDB</div>
+            <!-- 3F. 播放源独立刮削与元数据策略（本地目录 / OpenList / WebDAV / SMB / NFS 共用） -->
+            <div v-if="isIndexedSourceType(form.type)" class="scrape-policy-box">
+              <div class="scrape-switch-row">
+                <div class="scrape-switch-text">
+                  <div class="scrape-policy-title">启用在线自动刮削</div>
+                  <div class="scrape-switch-sub">
+                    扫描此媒体库时自动通过刮削源识别无 .nfo 的电影与剧集；关闭后仅读取已有 .nfo 与文件名
                   </div>
-                  <NSwitch v-model:value="form.scrapeSkipExisting" size="small" />
+                </div>
+                <NSwitch v-model:value="form.scrapeEnabled" size="small" />
+              </div>
+
+              <template v-if="form.scrapeEnabled">
+                <div class="src-scraper-box">
+                  <div class="src-scraper-head">
+                    <div>
+                      <div class="scrape-switch-title">刮削源与优先级</div>
+                      <div class="scrape-switch-sub">
+                        选择此媒体库使用的刮削源，按从上到下的顺序优先匹配并自动回退
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="src-scraper-list">
+                    <div
+                      v-for="(prov, idx) in orderedCustomScrapers.enabled"
+                      :key="prov.id"
+                      class="src-scraper-row"
+                    >
+                      <span class="src-scraper-rank">{{ idx + 1 }}</span>
+                      <div class="src-scraper-icon" :class="{ 'has-img': Boolean(prov.iconDataUrl) }">
+                        <img v-if="prov.iconDataUrl" :src="prov.iconDataUrl" :alt="prov.name" />
+                        <NIcon v-else :size="14"><SparklesOutline /></NIcon>
+                      </div>
+                      <div class="src-scraper-info">
+                        <span class="src-scraper-name">{{ prov.name }}</span>
+                        <span class="src-scraper-state" :class="prov.configured ? 'ok' : 'warn'">
+                          {{ prov.configured ? '已就绪' : '未配置 Key' }}
+                        </span>
+                      </div>
+                      <div class="src-scraper-ops">
+                        <NButton
+                          v-if="!prov.builtin && (prov.fields?.length || 0) > 0"
+                          size="tiny"
+                          quaternary
+                          circle
+                          title="配置参数（如 Token）"
+                          @click="openScraperConfig(prov)"
+                        >
+                          <template #icon><NIcon><SettingsOutline /></NIcon></template>
+                        </NButton>
+                        <NButton
+                          size="tiny"
+                          quaternary
+                          circle
+                          :disabled="idx === 0"
+                          title="提高优先级"
+                          @click="moveCustomScraper(prov.id, -1)"
+                        >
+                          <template #icon><NIcon><ArrowUpOutline /></NIcon></template>
+                        </NButton>
+                        <NButton
+                          size="tiny"
+                          quaternary
+                          circle
+                          :disabled="idx === orderedCustomScrapers.enabled.length - 1"
+                          title="降低优先级"
+                          @click="moveCustomScraper(prov.id, 1)"
+                        >
+                          <template #icon><NIcon><ArrowDownOutline /></NIcon></template>
+                        </NButton>
+                        <NSwitch
+                          :value="true"
+                          size="small"
+                          @update:value="(v) => toggleCustomScraper(prov.id, v)"
+                        />
+                      </div>
+                    </div>
+
+                    <div
+                      v-for="prov in orderedCustomScrapers.disabled"
+                      :key="prov.id"
+                      class="src-scraper-row is-off"
+                    >
+                      <span class="src-scraper-rank off">-</span>
+                      <div class="src-scraper-icon" :class="{ 'has-img': Boolean(prov.iconDataUrl) }">
+                        <img v-if="prov.iconDataUrl" :src="prov.iconDataUrl" :alt="prov.name" />
+                        <NIcon v-else :size="14"><SparklesOutline /></NIcon>
+                      </div>
+                      <div class="src-scraper-info">
+                        <span class="src-scraper-name">{{ prov.name }}</span>
+                        <span class="src-scraper-state" :class="prov.configured ? 'ok' : 'warn'">
+                          {{ prov.configured ? '未启用' : '未配置 Key' }}
+                        </span>
+                      </div>
+                      <div class="src-scraper-ops">
+                        <NButton
+                          v-if="!prov.builtin && (prov.fields?.length || 0) > 0"
+                          size="tiny"
+                          quaternary
+                          circle
+                          title="配置参数（如 Token）"
+                          @click="openScraperConfig(prov)"
+                        >
+                          <template #icon><NIcon><SettingsOutline /></NIcon></template>
+                        </NButton>
+                        <NSwitch
+                          :value="false"
+                          size="small"
+                          @update:value="(v) => toggleCustomScraper(prov.id, v)"
+                        />
+                      </div>
+                    </div>
+
+                    <div v-if="orderedCustomScrapers.enabled.length === 0" class="src-scraper-warn">
+                      请至少开启一个刮削源，否则该媒体库将跳过在线刮削
+                    </div>
+                  </div>
                 </div>
 
-                <template v-if="form.type === 'local'">
+                <div class="field-row two-col">
+                  <div class="field-group">
+                    <label class="field-label">刮削语言</label>
+                    <NSelect
+                      v-model:value="form.scrapeLanguage"
+                      :options="sourceScrapeLangOptions"
+                      placeholder="跟随全局设置"
+                    />
+                  </div>
+                  <div class="field-group">
+                    <label class="field-label">最多刮削背景图数量</label>
+                    <NSelect
+                      v-model:value="form.scrapeMaxBackdrops"
+                      :options="localScrapeMaxBackdropOptions"
+                      placeholder="3 张（默认）"
+                    />
+                  </div>
+                </div>
+
+                <div class="field-row two-col">
+                  <div class="field-group">
+                    <label class="field-label">刮削并发线程数</label>
+                    <NSelect
+                      v-model:value="form.scrapeThreads"
+                      :options="localScrapeThreadOptions"
+                      placeholder="4 线程（默认）"
+                    />
+                  </div>
+                  <div class="field-group">
+                    <label class="field-label">请求间隔（流控）</label>
+                    <NSelect
+                      v-model:value="form.scrapeDelayMs"
+                      :options="localScrapeDelayOptions"
+                      placeholder="不限速（默认）"
+                    />
+                  </div>
+                </div>
+
+                <div class="scrape-switch-list">
                   <div class="scrape-switch-row">
                     <div class="scrape-switch-text">
-                      <div class="scrape-switch-title">刮削后写入本地 .nfo</div>
-                      <div class="scrape-switch-sub">默认仅存应用本地索引不改动原目录；开启后会同时写入 movie.nfo / tvshow.nfo</div>
+                      <div class="scrape-switch-title">跳过已有元数据（增量扫描）</div>
+                      <div class="scrape-switch-sub">已有 .nfo、文件指纹未变化或已手动锁定的条目不重复请求 TMDB</div>
                     </div>
-                    <NSwitch v-model:value="form.scrapeWriteNfo" size="small" />
+                    <NSwitch v-model:value="form.scrapeSkipExisting" size="small" />
                   </div>
 
-                  <div v-if="form.scrapeWriteNfo" class="scrape-switch-row">
-                    <div class="scrape-switch-text">
-                      <div class="scrape-switch-title">预先下载图像</div>
-                      <div class="scrape-switch-sub">将海报（poster）、剧照（fanart*）与分集封面下载到作品目录</div>
+                  <template v-if="form.type === 'local'">
+                    <div class="scrape-switch-row">
+                      <div class="scrape-switch-text">
+                        <div class="scrape-switch-title">刮削后写入本地 .nfo</div>
+                        <div class="scrape-switch-sub">默认仅存应用本地索引不改动原目录；开启后会同时写入 movie.nfo / tvshow.nfo</div>
+                      </div>
+                      <NSwitch v-model:value="form.scrapeWriteNfo" size="small" />
                     </div>
-                    <NSwitch v-model:value="form.scrapeDownloadImages" size="small" />
-                  </div>
+
+                    <div v-if="form.scrapeWriteNfo" class="scrape-switch-row">
+                      <div class="scrape-switch-text">
+                        <div class="scrape-switch-title">预先下载图像</div>
+                        <div class="scrape-switch-sub">将海报（poster）、剧照（fanart*）与分集封面下载到作品目录</div>
+                      </div>
+                      <NSwitch v-model:value="form.scrapeDownloadImages" size="small" />
+                    </div>
+                  </template>
+                </div>
+              </template>
+
+              <div class="local-policy-hint" style="margin-top: 0">
+                <template v-if="form.type === 'local'">
+                  可针对网盘/NAS 挂载目录单独调低并发线程并拉大请求间隔，避免触发 TMDB 限流或网盘风控。
+                </template>
+                <template v-else-if="form.type === 'nfs'">
+                  基于纯 Go NFSv3 挂载，请确保 NAS/服务端已开启 NFSv3 与非特权端口（insecure）；默认仅缓存元数据于本机。
+                </template>
+                <template v-else-if="form.type === 'smb'">
+                  支持 SMB2 / SMB3 与断线自动重连；默认仅缓存元数据与图片于本机，不修改远端共享目录。
+                </template>
+                <template v-else-if="form.type === 'openlist'">
+                  基于 OpenList / AList 原生 API，支持真实 302 网盘直链播放与自动分页；默认仅缓存元数据于本机，保护网盘免触发风控。
+                </template>
+                <template v-else>
+                  WebDAV 源默认将元数据与图片缓存于本机，不修改远端目录；115/网盘建议调低线程并设置 500ms~2s 流控。
                 </template>
               </div>
-            </template>
-
-            <div class="local-policy-hint" style="margin-top: 0">
-              <template v-if="form.type === 'local'">
-                可针对网盘/NAS 挂载目录单独调低并发线程并拉大请求间隔，避免触发 TMDB 限流或网盘风控。
-              </template>
-              <template v-else-if="form.type === 'nfs'">
-                基于纯 Go NFSv3 挂载，请确保 NAS/服务端已开启 NFSv3 与非特权端口（insecure）；默认仅缓存元数据于本机。
-              </template>
-              <template v-else-if="form.type === 'smb'">
-                支持 SMB2 / SMB3 与断线自动重连；默认仅缓存元数据与图片于本机，不修改远端共享目录。
-              </template>
-              <template v-else-if="form.type === 'openlist'">
-                基于 OpenList / AList 原生 API，支持真实 302 网盘直链播放与自动分页；默认仅缓存元数据于本机，保护网盘免触发风控。
-              </template>
-              <template v-else>
-                WebDAV 源默认将元数据与图片缓存于本机，不修改远端目录；115/网盘建议调低线程并设置 500ms~2s 流控。
-              </template>
             </div>
-          </div>
 
-          <!-- 4. 统一高级网络选项 -->
-          </template>
-          <div v-if="!(activeTypeGroup === 'plugin' && visibleTypeCards.length === 0) && supportsHTTPAdvancedOptions(form.type)" class="advanced-box">
-            <button
-              type="button"
-              class="advanced-toggle"
-              :class="{ open: showAdvanced }"
-              @click="showAdvanced = !showAdvanced"
-            >
-              <span>高级网络选项（自签名证书）</span>
-              <NIcon :size="14" class="adv-arrow"><ChevronDownOutline /></NIcon>
-            </button>
+            <!-- 4. 统一高级网络选项 -->
+            </template>
+            <div v-if="!(activeTypeGroup === 'plugin' && visibleTypeCards.length === 0) && supportsHTTPAdvancedOptions(form.type)" class="advanced-box">
+              <button
+                type="button"
+                class="advanced-toggle"
+                :class="{ open: showAdvanced }"
+                @click="showAdvanced = !showAdvanced"
+              >
+                <span>高级网络选项（自签名证书）</span>
+                <NIcon :size="14" class="adv-arrow"><ChevronDownOutline /></NIcon>
+              </button>
 
-            <div v-if="showAdvanced" class="advanced-body">
-              <div class="tls-row">
-                <div>
-                  <div class="tls-title">允许自签名 HTTPS 证书</div>
-                  <div class="tls-desc">内网自签或未受信任证书时开启</div>
+              <div v-if="showAdvanced" class="advanced-body">
+                <div class="tls-row">
+                  <div>
+                    <div class="tls-title">允许自签名 HTTPS 证书</div>
+                    <div class="tls-desc">内网自签或未受信任证书时开启</div>
+                  </div>
+                  <NSwitch v-model:value="form.skipTlsVerify" />
                 </div>
-                <NSwitch v-model:value="form.skipTlsVerify" />
               </div>
             </div>
           </div>
-        </div>
 
-        <div class="src-modal-foot">
-          <NButton secondary round :loading="testing" :disabled="plexBusy" @click="handleTestConnection">
-            <template #icon>
-              <NIcon><WifiOutline /></NIcon>
-            </template>
-            测试连接
-          </NButton>
-          <div class="foot-right">
-            <NButton quaternary round @click="emit('update:show', false)">取消</NButton>
-            <NButton type="primary" round :loading="saving" :disabled="plexBusy" @click="handleSave">
-              {{ form.id ? '保存修改' : '添加播放源' }}
+          <div class="src-modal-foot">
+            <NButton secondary round :loading="testing" :disabled="plexBusy" @click="handleTestConnection">
+              <template #icon>
+                <NIcon><WifiOutline /></NIcon>
+              </template>
+              测试连接
             </NButton>
+            <div class="foot-right">
+              <NButton quaternary round @click="emit('update:show', false)">取消</NButton>
+              <NButton type="primary" round :loading="saving" :disabled="plexBusy" @click="handleSave">
+                {{ form.id ? '保存修改' : '添加播放源' }}
+              </NButton>
+            </div>
           </div>
         </div>
       </div>
-    </div>
+    </Transition>
   </Teleport>
 
   <RemoteDirBrowserModal
@@ -1399,25 +1402,36 @@ async function handleSave() {
   gap: 8px;
 }
 
-.src-modal-mask {
+.src-modal-layer {
   position: fixed;
   inset: 0;
   z-index: 2000;
-  background: rgba(8, 11, 18, 0.56);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
   display: flex;
   align-items: center;
   justify-content: center;
   padding: 20px;
 }
 
+.src-modal-mask {
+  position: absolute;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.32);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+
+:root[data-appearance="dark"] .src-modal-mask {
+  background: rgba(6, 10, 18, 0.56);
+}
+
 .src-modal-panel {
+  position: relative;
+  z-index: 1;
   width: min(540px, 94vw);
   max-height: 88vh;
   display: flex;
   flex-direction: column;
-  border-radius: 18px;
+  border-radius: 20px;
   background: var(--bg-modal-surface, color-mix(in srgb, var(--bg-surface-strong) 92%, transparent));
   backdrop-filter: blur(28px) saturate(165%);
   -webkit-backdrop-filter: blur(28px) saturate(165%);
@@ -1871,5 +1885,26 @@ async function handleSave() {
   font-size: 11.5px;
   color: #f59e0b;
   padding: 2px 4px;
+}
+
+.src-modal-fade-enter-active .src-modal-mask,
+.src-modal-fade-leave-active .src-modal-mask {
+  transition: opacity 0.18s ease;
+}
+
+.src-modal-fade-enter-active .src-modal-panel,
+.src-modal-fade-leave-active .src-modal-panel {
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease;
+}
+
+.src-modal-fade-enter-from .src-modal-mask,
+.src-modal-fade-leave-to .src-modal-mask {
+  opacity: 0;
+}
+
+.src-modal-fade-enter-from .src-modal-panel,
+.src-modal-fade-leave-to .src-modal-panel {
+  opacity: 0;
+  transform: scale(0.96) translateY(6px);
 }
 </style>

@@ -280,8 +280,9 @@ async function handleApply() {
 
 <template>
   <Teleport to="body">
-    <Transition name="cover-modal-fade">
-      <div v-if="show && shelf" class="cover-modal-mask" @click.self="closeModal">
+    <Transition name="cover-modal-fade" :duration="180">
+      <div v-if="show && shelf" class="cover-modal-layer">
+        <div class="cover-modal-mask" @click="closeModal" />
         <div class="cover-modal-panel" role="dialog" aria-modal="true" aria-label="更换媒体库封面">
           <div class="cover-modal-head">
             <div class="head-copy">
@@ -417,7 +418,7 @@ async function handleApply() {
 </template>
 
 <style scoped>
-.cover-modal-mask {
+.cover-modal-layer {
   position: fixed;
   inset: 0;
   z-index: 1200;
@@ -425,12 +426,19 @@ async function handleApply() {
   align-items: center;
   justify-content: center;
   padding: 20px;
+}
+
+.cover-modal-mask {
+  position: absolute;
+  inset: 0;
   background: rgba(6, 9, 16, 0.72);
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
 }
 
 .cover-modal-panel {
+  position: relative;
+  z-index: 1;
   width: min(760px, 94vw);
   max-height: 88vh;
   display: flex;
@@ -735,13 +743,24 @@ async function handleApply() {
   gap: 10px;
 }
 
-.cover-modal-fade-enter-active,
-.cover-modal-fade-leave-active {
+.cover-modal-fade-enter-active .cover-modal-mask,
+.cover-modal-fade-leave-active .cover-modal-mask {
   transition: opacity 0.18s ease;
 }
 
-.cover-modal-fade-enter-from,
-.cover-modal-fade-leave-to {
+.cover-modal-fade-enter-active .cover-modal-panel,
+.cover-modal-fade-leave-active .cover-modal-panel {
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease;
+}
+
+.cover-modal-fade-enter-from .cover-modal-mask,
+.cover-modal-fade-leave-to .cover-modal-mask {
   opacity: 0;
+}
+
+.cover-modal-fade-enter-from .cover-modal-panel,
+.cover-modal-fade-leave-to .cover-modal-panel {
+  opacity: 0;
+  transform: scale(0.96) translateY(6px);
 }
 </style>

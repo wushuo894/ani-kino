@@ -296,7 +296,7 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
 
 <template>
   <Teleport to="body">
-    <Transition name="batch-modal-fade">
+    <Transition name="batch-modal-fade" :duration="180">
       <div
         v-if="show"
         class="batch-layer"
@@ -645,18 +645,18 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
   filter: brightness(1.06);
 }
 
-.batch-modal-fade-enter-active,
-.batch-modal-fade-leave-active {
+.batch-modal-fade-enter-active .batch-backdrop,
+.batch-modal-fade-leave-active .batch-backdrop {
   transition: opacity 0.18s ease;
 }
 
 .batch-modal-fade-enter-active .batch-shell,
 .batch-modal-fade-leave-active .batch-shell {
-  transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.18s ease;
+  transition: transform 0.18s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.18s ease;
 }
 
-.batch-modal-fade-enter-from,
-.batch-modal-fade-leave-to {
+.batch-modal-fade-enter-from .batch-backdrop,
+.batch-modal-fade-leave-to .batch-backdrop {
   opacity: 0;
 }
 

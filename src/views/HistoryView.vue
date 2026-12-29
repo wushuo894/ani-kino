@@ -141,11 +141,11 @@ async function doRemove(rec: ContinueWatchingItem) {
   }
 }
 
-// 组内删除只清除指定历史 ID，远端确认框同时显示来源名称。
+// 组内删除只清除指定历史 ID，全部来源均需二次确认并标明来源名称。
 async function handleRemove(rec: ContinueWatchingItem) {
   openHistoryMenu.value = ''
+  const source = sourceNames.value.get(rec.item.sourceId) || rec.item.sourceId
   if (isRemoteSourceType(rec.item.sourceType)) {
-    const source = sourceNames.value.get(rec.item.sourceId) || rec.item.sourceId
     const ok = await confirmAction({
       title: '清除服务端观看记录',
       content: `确定移除「${source}」中《${rec.item.title}》的这条观看记录？此操作将同步清除服务端该条目的观看进度与已看状态。`,
@@ -157,7 +157,21 @@ async function handleRemove(rec: ContinueWatchingItem) {
     }
     return
   }
-  void doRemove(rec)
+  const episodePart = rec.item.mediaType === 'series' && rec.episode > 0
+    ? [rec.season > 0 ? `第 ${rec.season} 季` : '', `第 ${rec.episode} 集`].filter(Boolean).join(' ')
+    : ''
+  const workLabel = episodePart ? `《${rec.item.title}》（${episodePart}）` : `《${rec.item.title}》`
+  const ok = await confirmAction({
+    title: '删除观看记录',
+    content: source
+      ? `确定移除「${source}」中${workLabel}的这条本机观看记录？`
+      : `确定移除${workLabel}的这条本机观看记录？`,
+    tone: 'warning',
+    confirmText: '确认删除',
+  })
+  if (ok) {
+    await doRemove(rec)
+  }
 }
 
 // 确认时冻结播放源范围，避免根据最近 50 条记录猜测是否涉及远端。

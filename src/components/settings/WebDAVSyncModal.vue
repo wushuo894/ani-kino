@@ -351,7 +351,7 @@ async function handleRestoreSnapshot(item: WebDAVSnapshotItem) {
 
 <template>
   <Teleport to="body">
-    <Transition name="wd-modal-fade">
+    <Transition name="wd-modal-fade" :duration="180">
       <div v-if="show" class="wd-layer">
         <div class="wd-backdrop" @click="handleClose" />
         <div class="wd-modal" role="dialog" aria-modal="true" aria-labelledby="wd-sync-title">
@@ -640,8 +640,9 @@ async function handleRestoreSnapshot(item: WebDAVSnapshotItem) {
       </div>
     </Transition>
 
-    <Transition name="wd-modal-fade">
-      <div v-if="show && showSnapshots" class="wd-snap-backdrop" @click.self="closeSnapshotsModal">
+    <Transition name="wd-modal-fade" :duration="180">
+      <div v-if="show && showSnapshots" class="wd-snap-layer">
+        <div class="wd-snap-backdrop" @click="closeSnapshotsModal" />
         <div class="wd-snap-modal" role="dialog" aria-modal="true" aria-labelledby="wd-snap-title">
           <div class="wd-header">
             <div>
@@ -1016,7 +1017,7 @@ async function handleRestoreSnapshot(item: WebDAVSnapshotItem) {
   padding: 28px 12px;
 }
 
-.wd-snap-backdrop {
+.wd-snap-layer {
   position: fixed;
   inset: 0;
   z-index: 1250;
@@ -1024,21 +1025,39 @@ async function handleRestoreSnapshot(item: WebDAVSnapshotItem) {
   align-items: center;
   justify-content: center;
   padding: 20px;
-  background: rgba(8, 10, 16, 0.56);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+}
+
+.wd-snap-backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.32);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+
+:root[data-appearance="dark"] .wd-snap-backdrop {
+  background: rgba(6, 10, 18, 0.56);
 }
 
 .wd-snap-modal {
+  position: relative;
+  z-index: 1;
   width: min(480px, 100%);
   max-height: calc(100vh - 80px);
   display: flex;
   flex-direction: column;
-  border-radius: 18px;
-  background: var(--bg-surface-strong);
+  border-radius: 20px;
+  background: var(--bg-modal-surface, rgba(255, 255, 255, 0.92));
   border: 1px solid var(--border-subtle);
-  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.36);
+  backdrop-filter: blur(28px) saturate(165%);
+  -webkit-backdrop-filter: blur(28px) saturate(165%);
+  box-shadow: 0 24px 60px rgba(15, 23, 42, 0.16);
   overflow: hidden;
+}
+
+:root[data-appearance="dark"] .wd-snap-modal {
+  border-color: rgba(255, 255, 255, 0.08);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.48);
 }
 
 .wd-snap-body {
@@ -1096,13 +1115,32 @@ async function handleRestoreSnapshot(item: WebDAVSnapshotItem) {
   border-top: 1px solid var(--border-subtle);
 }
 
-.wd-modal-fade-enter-active,
-.wd-modal-fade-leave-active {
+.wd-modal-fade-enter-active .wd-backdrop,
+.wd-modal-fade-leave-active .wd-backdrop,
+.wd-modal-fade-enter-active .wd-snap-backdrop,
+.wd-modal-fade-leave-active .wd-snap-backdrop {
   transition: opacity 0.18s ease;
 }
 
-.wd-modal-fade-enter-from,
-.wd-modal-fade-leave-to {
+.wd-modal-fade-enter-active .wd-modal,
+.wd-modal-fade-leave-active .wd-modal,
+.wd-modal-fade-enter-active .wd-snap-modal,
+.wd-modal-fade-leave-active .wd-snap-modal {
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease;
+}
+
+.wd-modal-fade-enter-from .wd-backdrop,
+.wd-modal-fade-leave-to .wd-backdrop,
+.wd-modal-fade-enter-from .wd-snap-backdrop,
+.wd-modal-fade-leave-to .wd-snap-backdrop {
   opacity: 0;
+}
+
+.wd-modal-fade-enter-from .wd-modal,
+.wd-modal-fade-leave-to .wd-modal,
+.wd-modal-fade-enter-from .wd-snap-modal,
+.wd-modal-fade-leave-to .wd-snap-modal {
+  opacity: 0;
+  transform: scale(0.96) translateY(6px);
 }
 </style>

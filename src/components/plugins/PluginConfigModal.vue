@@ -74,7 +74,7 @@ async function handleSave() {
 
 <template>
   <Teleport to="body">
-    <Transition name="pcfg-fade">
+    <Transition name="pcfg-fade" :duration="180">
       <div v-if="show" class="pcfg-layer">
         <div class="pcfg-backdrop" @mousedown="closeModal" />
         <div class="pcfg-card" role="dialog" aria-modal="true" :aria-label="pluginName || '插件参数配置'">
@@ -376,18 +376,18 @@ async function handleSave() {
   flex-shrink: 0;
 }
 
-.pcfg-fade-enter-active,
-.pcfg-fade-leave-active {
+.pcfg-fade-enter-active .pcfg-backdrop,
+.pcfg-fade-leave-active .pcfg-backdrop {
   transition: opacity 0.18s ease;
 }
 
 .pcfg-fade-enter-active .pcfg-card,
 .pcfg-fade-leave-active .pcfg-card {
-  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease;
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease;
 }
 
-.pcfg-fade-enter-from,
-.pcfg-fade-leave-to {
+.pcfg-fade-enter-from .pcfg-backdrop,
+.pcfg-fade-leave-to .pcfg-backdrop {
   opacity: 0;
 }
 

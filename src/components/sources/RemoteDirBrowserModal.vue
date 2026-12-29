@@ -79,104 +79,118 @@ function handleAddManualRemoteDir() {
 
 <template>
   <Teleport to="body">
-    <div v-if="show" class="remote-modal-mask" @mousedown.self="emit('update:show', false)">
-      <div class="remote-modal-panel" role="dialog" aria-modal="true">
-        <div class="remote-modal-head">
-          <div>
-            <h3>选择 {{ typeLabel }} 远程目录</h3>
-            <p>当前路径：{{ remoteBrowserPath }}</p>
-          </div>
-          <button type="button" class="remote-modal-close" aria-label="关闭" @click="emit('update:show', false)">
-            <NIcon :size="16"><CloseOutline /></NIcon>
-          </button>
-        </div>
-
-        <div class="remote-modal-body">
-          <div class="remote-browser-bar">
-            <div class="remote-bar-left">
-              <NButton
-                size="small"
-                secondary
-                :disabled="remoteBrowserPath === '/' || remoteBrowserLoading"
-                @click="goRemoteParentDir"
-              >
-                返回上级
-              </NButton>
-              <NButton size="small" secondary :disabled="remoteBrowserLoading" @click="loadRemoteDir(remoteBrowserPath)">
-                <template #icon>
-                  <NIcon :size="14" :class="{ 'spin-icon': remoteBrowserLoading }"><RefreshOutline /></NIcon>
-                </template>
-                刷新
-              </NButton>
+    <Transition name="remote-modal-fade" :duration="180">
+      <div v-if="show" class="remote-modal-layer">
+        <div class="remote-modal-mask" @mousedown="emit('update:show', false)" />
+        <div class="remote-modal-panel" role="dialog" aria-modal="true">
+          <div class="remote-modal-head">
+            <div>
+              <h3>选择 {{ typeLabel }} 远程目录</h3>
+              <p>当前路径：{{ remoteBrowserPath }}</p>
             </div>
-            <NButton size="small" type="primary" secondary @click="addRemoteDirPath(remoteBrowserPath)">
-              添加当前目录
-            </NButton>
+            <button type="button" class="remote-modal-close" aria-label="关闭" @click="emit('update:show', false)">
+              <NIcon :size="16"><CloseOutline /></NIcon>
+            </button>
           </div>
 
-          <div class="remote-manual-row">
-            <NInput
-              v-model:value="manualRemoteDir"
-              size="small"
-              placeholder="或直接输入远程路径，如 /动漫/新番"
-              @keyup.enter="handleAddManualRemoteDir"
-            />
-            <NButton size="small" @click="handleAddManualRemoteDir">添加</NButton>
-          </div>
-
-          <div class="remote-dir-list">
-            <div v-if="remoteBrowserLoading" class="remote-dir-empty">正在读取远程目录...</div>
-            <div v-else-if="remoteBrowserError" class="remote-dir-empty is-err">
-              <div>{{ remoteBrowserError }}</div>
-              <div class="remote-err-actions">
-                <NButton size="tiny" secondary @click="loadRemoteDir(remoteBrowserPath)">重试</NButton>
-                <NButton v-if="remoteBrowserPath !== '/'" size="tiny" secondary @click="loadRemoteDir('/')">
-                  返回根目录
+          <div class="remote-modal-body">
+            <div class="remote-browser-bar">
+              <div class="remote-bar-left">
+                <NButton
+                  size="small"
+                  secondary
+                  :disabled="remoteBrowserPath === '/' || remoteBrowserLoading"
+                  @click="goRemoteParentDir"
+                >
+                  返回上级
+                </NButton>
+                <NButton size="small" secondary :disabled="remoteBrowserLoading" @click="loadRemoteDir(remoteBrowserPath)">
+                  <template #icon>
+                    <NIcon :size="14" :class="{ 'spin-icon': remoteBrowserLoading }"><RefreshOutline /></NIcon>
+                  </template>
+                  刷新
                 </NButton>
               </div>
-            </div>
-            <div v-else-if="remoteBrowserEntries.length === 0" class="remote-dir-empty">该目录下没有子目录</div>
-            <div v-for="entry in remoteBrowserEntries" :key="entry.path" class="remote-dir-item">
-              <button type="button" class="remote-dir-open" @click="loadRemoteDir(entry.path)">
-                <NIcon :size="15"><FolderOpenOutline /></NIcon>
-                <span class="remote-dir-name">{{ entry.name }}</span>
-              </button>
-              <NButton
-                size="tiny"
-                secondary
-                :type="selectedPaths.includes(entry.path) ? 'success' : 'default'"
-                @click="addRemoteDirPath(entry.path)"
-              >
-                {{ selectedPaths.includes(entry.path) ? '已添加' : '选择' }}
+              <NButton size="small" type="primary" secondary @click="addRemoteDirPath(remoteBrowserPath)">
+                添加当前目录
               </NButton>
+            </div>
+
+            <div class="remote-manual-row">
+              <NInput
+                v-model:value="manualRemoteDir"
+                size="small"
+                placeholder="或直接输入远程路径，如 /动漫/新番"
+                @keyup.enter="handleAddManualRemoteDir"
+              />
+              <NButton size="small" @click="handleAddManualRemoteDir">添加</NButton>
+            </div>
+
+            <div class="remote-dir-list">
+              <div v-if="remoteBrowserLoading" class="remote-dir-empty">正在读取远程目录...</div>
+              <div v-else-if="remoteBrowserError" class="remote-dir-empty is-err">
+                <div>{{ remoteBrowserError }}</div>
+                <div class="remote-err-actions">
+                  <NButton size="tiny" secondary @click="loadRemoteDir(remoteBrowserPath)">重试</NButton>
+                  <NButton v-if="remoteBrowserPath !== '/'" size="tiny" secondary @click="loadRemoteDir('/')">
+                    返回根目录
+                  </NButton>
+                </div>
+              </div>
+              <div v-else-if="remoteBrowserEntries.length === 0" class="remote-dir-empty">该目录下没有子目录</div>
+              <div v-for="entry in remoteBrowserEntries" :key="entry.path" class="remote-dir-item">
+                <button type="button" class="remote-dir-open" @click="loadRemoteDir(entry.path)">
+                  <NIcon :size="15"><FolderOpenOutline /></NIcon>
+                  <span class="remote-dir-name">{{ entry.name }}</span>
+                </button>
+                <NButton
+                  size="tiny"
+                  secondary
+                  :type="selectedPaths.includes(entry.path) ? 'success' : 'default'"
+                  @click="addRemoteDirPath(entry.path)"
+                >
+                  {{ selectedPaths.includes(entry.path) ? '已添加' : '选择' }}
+                </NButton>
+              </div>
             </div>
           </div>
         </div>
       </div>
-    </div>
+    </Transition>
   </Teleport>
 </template>
 
 <style scoped>
-.remote-modal-mask {
+.remote-modal-layer {
   position: fixed;
   inset: 0;
   z-index: 2100;
-  background: rgba(8, 11, 18, 0.56);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
   display: flex;
   align-items: center;
   justify-content: center;
   padding: 20px;
 }
 
+.remote-modal-mask {
+  position: absolute;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.32);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+
+:root[data-appearance="dark"] .remote-modal-mask {
+  background: rgba(6, 10, 18, 0.56);
+}
+
 .remote-modal-panel {
+  position: relative;
+  z-index: 1;
   width: min(500px, 92vw);
   max-height: 88vh;
   display: flex;
   flex-direction: column;
-  border-radius: 18px;
+  border-radius: 20px;
   background: var(--bg-modal-surface, color-mix(in srgb, var(--bg-surface-strong) 92%, transparent));
   backdrop-filter: blur(28px) saturate(165%);
   -webkit-backdrop-filter: blur(28px) saturate(165%);
@@ -325,5 +339,26 @@ function handleAddManualRemoteDir() {
   to {
     transform: rotate(360deg);
   }
+}
+
+.remote-modal-fade-enter-active .remote-modal-mask,
+.remote-modal-fade-leave-active .remote-modal-mask {
+  transition: opacity 0.18s ease;
+}
+
+.remote-modal-fade-enter-active .remote-modal-panel,
+.remote-modal-fade-leave-active .remote-modal-panel {
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease;
+}
+
+.remote-modal-fade-enter-from .remote-modal-mask,
+.remote-modal-fade-leave-to .remote-modal-mask {
+  opacity: 0;
+}
+
+.remote-modal-fade-enter-from .remote-modal-panel,
+.remote-modal-fade-leave-to .remote-modal-panel {
+  opacity: 0;
+  transform: scale(0.96) translateY(6px);
 }
 </style>

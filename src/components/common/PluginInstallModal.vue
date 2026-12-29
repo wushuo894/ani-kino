@@ -77,12 +77,15 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
 
 <template>
   <Teleport to="body">
-    <Transition name="ak-plugin-modal-fade">
+    <Transition name="ak-plugin-modal-fade" :duration="180">
       <div
         v-if="pluginInstallDialogState.show && preview && manifest"
-        class="ak-plugin-mask"
-        @mousedown.self="resolvePluginInstallDialog(false)"
+        class="ak-plugin-layer"
       >
+        <div
+          class="ak-plugin-mask"
+          @mousedown="resolvePluginInstallDialog(false)"
+        />
         <div
           class="ak-plugin-card"
           role="dialog"
@@ -205,7 +208,7 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
 </template>
 
 <style scoped>
-.ak-plugin-mask {
+.ak-plugin-layer {
   position: fixed;
   inset: 0;
   z-index: 9600;
@@ -213,6 +216,11 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
   align-items: center;
   justify-content: center;
   padding: 20px;
+}
+
+.ak-plugin-mask {
+  position: absolute;
+  inset: 0;
   background: rgba(15, 23, 42, 0.32);
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
@@ -224,6 +232,7 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
 
 .ak-plugin-card {
   position: relative;
+  z-index: 1;
   width: 100%;
   max-width: 448px;
   padding: 22px 22px 18px;
@@ -506,16 +515,16 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
   filter: brightness(1.06);
 }
 
-.ak-plugin-modal-fade-enter-active,
-.ak-plugin-modal-fade-leave-active {
+.ak-plugin-modal-fade-enter-active .ak-plugin-mask,
+.ak-plugin-modal-fade-leave-active .ak-plugin-mask {
   transition: opacity 0.18s ease;
 }
 .ak-plugin-modal-fade-enter-active .ak-plugin-card,
 .ak-plugin-modal-fade-leave-active .ak-plugin-card {
-  transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.18s ease;
+  transition: transform 0.18s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.18s ease;
 }
-.ak-plugin-modal-fade-enter-from,
-.ak-plugin-modal-fade-leave-to {
+.ak-plugin-modal-fade-enter-from .ak-plugin-mask,
+.ak-plugin-modal-fade-leave-to .ak-plugin-mask {
   opacity: 0;
 }
 .ak-plugin-modal-fade-enter-from .ak-plugin-card,

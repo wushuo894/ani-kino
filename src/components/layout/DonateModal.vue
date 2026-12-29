@@ -32,7 +32,7 @@ function handleLater() {
 
 <template>
   <Teleport to="body">
-    <Transition name="donate-fade">
+    <Transition name="donate-fade" :duration="180">
       <div v-if="show" class="donate-layer">
         <div class="donate-backdrop" />
         <div class="donate-modal" role="dialog" aria-modal="true" aria-labelledby="donate-modal-title">
@@ -267,18 +267,18 @@ function handleLater() {
   background: var(--bg-nav-hover);
 }
 
-.donate-fade-enter-active,
-.donate-fade-leave-active {
-  transition: opacity 0.2s ease;
+.donate-fade-enter-active .donate-backdrop,
+.donate-fade-leave-active .donate-backdrop {
+  transition: opacity 0.18s ease;
 }
 
 .donate-fade-enter-active .donate-modal,
 .donate-fade-leave-active .donate-modal {
-  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease;
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease;
 }
 
-.donate-fade-enter-from,
-.donate-fade-leave-to {
+.donate-fade-enter-from .donate-backdrop,
+.donate-fade-leave-to .donate-backdrop {
   opacity: 0;
 }
 
