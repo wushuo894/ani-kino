@@ -307,7 +307,7 @@ func FindSidecarSubtitlesEnhanced(dir, videoBase string, season int, episode flo
 			}
 			name := e.Name()
 			ext := strings.ToLower(filepath.Ext(name))
-			if !subExts[ext] {
+			if !model.IsSubtitleExtension(ext) {
 				continue
 			}
 			stem := strings.TrimSuffix(name, filepath.Ext(name))
@@ -347,7 +347,7 @@ func FindSidecarSubtitlesEnhanced(dir, videoBase string, season int, episode flo
 								continue
 							}
 							nExt := strings.ToLower(filepath.Ext(ne.Name()))
-							if !subExts[nExt] {
+							if !model.IsSubtitleExtension(nExt) {
 								continue
 							}
 							tag := strings.TrimSuffix(ne.Name(), filepath.Ext(ne.Name()))
@@ -359,7 +359,7 @@ func FindSidecarSubtitlesEnhanced(dir, videoBase string, season int, episode flo
 			}
 			name := e.Name()
 			ext := strings.ToLower(filepath.Ext(name))
-			if !subExts[ext] {
+			if !model.IsSubtitleExtension(ext) {
 				continue
 			}
 			stem := strings.TrimSuffix(name, filepath.Ext(name))

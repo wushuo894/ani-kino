@@ -119,10 +119,14 @@ const logoBouncing = refAutoReset(false, 320)
 const ticketShow = ref(false)
 const versionClicks = refAutoReset(0, 1600)
 
-const ticketEngineSummary = computed(() =>
-  props.status?.libmpvReady
-    ? props.status.libmpvVersion || 'libmpv · Anime4K'
-    : 'libmpv 待就绪',
+// 运行环境展示实际播放内核，空闲时展示首选内核。
+const engineSummary = computed(() => {
+  const st = props.status
+  if ((st?.activeEngine || st?.preferredEngine) === 'avplayer') return 'AVPlayer · macOS'
+  return st?.libmpvReady ? st.libmpvVersion || 'libmpv 已就绪' : 'libmpv 未安装'
+})
+const engineReady = computed(() =>
+  (props.status?.activeEngine || props.status?.preferredEngine) === 'avplayer' || Boolean(props.status?.libmpvReady),
 )
 
 function handleVersionEasterClick() {
@@ -153,7 +157,7 @@ async function handleCopyAppInfo() {
     props.status?.cpu ? `处理器：${props.status.cpu}` : '',
     props.status?.gpu ? `显卡：${props.status.gpu}` : '',
     props.status?.memory ? `内存：${props.status.memory}` : '',
-    `播放内核：${props.status?.libmpvReady ? props.status.libmpvVersion || 'libmpv 已就绪' : '未下载'}`,
+    `播放内核：${engineSummary.value}`,
     `超分着色器：${props.status?.shadersReady ? `${props.status.shaderCount} 个 GLSL` : '未安装'}`,
     `字幕字体：${props.status?.fontReady ? '思源黑体已就绪' : '未下载'}`,
   ].filter(Boolean)
@@ -178,7 +182,7 @@ async function handleCopyAppInfo() {
         v-model:show="ticketShow"
         :app-version="appVersion"
         :platform-label="platformLabel"
-        :engine-summary="ticketEngineSummary"
+        :engine-summary="engineSummary"
       />
       <div class="about-title-row">
         <h2>AniKino</h2>
@@ -249,15 +253,15 @@ async function handleCopyAppInfo() {
       <div class="env-runtime-grid">
         <div class="env-mini-card">
           <div class="env-mini-head">
-            <i class="env-dot" :class="{ ready: status?.libmpvReady }" />
+            <i class="env-dot" :class="{ ready: engineReady }" />
             <span>播放内核</span>
           </div>
           <div
             class="env-mini-val"
-            :class="{ muted: !status?.libmpvReady }"
-            :title="status?.libmpvReady ? status.libmpvVersion || 'libmpv 已就绪' : '未下载'"
+            :class="{ muted: !engineReady }"
+            :title="engineSummary"
           >
-            {{ status?.libmpvReady ? status.libmpvVersion || 'libmpv 已就绪' : '未下载' }}
+            {{ engineSummary }}
           </div>
         </div>
 

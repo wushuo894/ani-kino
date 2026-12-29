@@ -226,9 +226,6 @@ func (a *App) HandleOpenFiles(paths []string) {
 		".mkv": true, ".mp4": true, ".webm": true, ".mov": true,
 		".avi": true, ".ts": true, ".m2ts": true, ".flv": true, ".m4v": true, ".strm": true, ".iso": true,
 	}
-	subExts := map[string]bool{
-		".ass": true, ".ssa": true, ".srt": true, ".sup": true, ".vtt": true,
-	}
 	var videoPath, subPath, xmlPath string
 	for _, p := range paths {
 		clean := strings.TrimSpace(p)
@@ -239,7 +236,10 @@ func (a *App) HandleOpenFiles(paths []string) {
 		switch {
 		case videoExts[ext] && videoPath == "":
 			videoPath = clean
-		case subExts[ext] && subPath == "":
+		case ext == ".idx" && strings.EqualFold(filepath.Ext(subPath), ".sub") &&
+			strings.TrimSuffix(clean, filepath.Ext(clean)) == strings.TrimSuffix(subPath, filepath.Ext(subPath)):
+			subPath = clean
+		case model.IsSubtitleExtension(ext) && subPath == "":
 			subPath = clean
 		case ext == ".xml" && xmlPath == "":
 			xmlPath = clean
@@ -267,7 +267,9 @@ func (a *App) HandleOpenFiles(paths []string) {
 	}
 
 	if subPath != "" && a.player.GetPlaybackState().Active {
-		_ = a.player.LoadExternalSubtitle(subPath)
+		if err := a.player.LoadExternalSubtitle(subPath); err != nil {
+			a.sendSystemNotification("playback", "subtitle", "无法加载字幕", "", err.Error())
+		}
 		return
 	}
 
@@ -318,7 +320,7 @@ func (a *App) ConsumePendingDeepLink() *model.DeepLinkAction {
 	return act
 }
 
-// PlayDirectURL 直接通过内置 libmpv 播放任意视频流 URL 或本地文件路径（供 anikino://play 协议使用）。
+// PlayDirectURL 通过当前选定的内核播放视频流 URL 或本地文件路径（供 anikino://play 协议使用）。
 func (a *App) PlayDirectURL(rawURL, title, subURL string, startSec float64, presetID string) error {
 	// 直链、文件打开和普通切集共用同一个取消序号。
 	seq := a.player.BeginPlayback()
@@ -349,8 +351,9 @@ func (a *App) PlayDirectURL(rawURL, title, subURL string, startSec float64, pres
 		subs = append(subs, model.SubtitleTrack{URL: s, Title: filepath.Base(s)})
 	}
 
+	formatHint := player.TargetFormatHint(target, "")
 	target = a.resolvePlayTarget(target, cfg, model.MediaSource{}, nil)
-	a.proxyPlaybackSubtitles(subs, cfg, model.MediaSource{})
+	subs = a.proxyPlaybackSubtitles(subs, cfg, model.MediaSource{})
 
 	return a.player.Play(player.PlayRequest{
 		Session:    seq,
@@ -375,6 +378,7 @@ func (a *App) PlayDirectURL(rawURL, title, subURL string, startSec float64, pres
 		ItemID:       "direct",
 		EpisodeID:    "direct",
 		TargetURL:    target,
+		FormatHint:   formatHint,
 		Subtitles:    subs,
 		StartSec:     startSec,
 		PresetID:     presetID,

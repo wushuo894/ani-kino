@@ -27,9 +27,6 @@ var (
 		".avi": true, ".ts": true, ".m2ts": true, ".flv": true, ".m4v": true,
 		".strm": true, ".iso": true,
 	}
-	subExts = map[string]bool{
-		".ass": true, ".ssa": true, ".srt": true, ".sup": true, ".vtt": true,
-	}
 	imageExts = []string{".jpg", ".jpeg", ".png", ".webp"}
 	reSxxExx  = regexp.MustCompile(`(?i)S(\d{1,2})\s*E(\d{1,3}(?:\.\d+)?)`)
 	reSeason  = regexp.MustCompile(`(?i)(?:season|specials|s)\s*(\d{1,2})`)
@@ -37,15 +34,15 @@ var (
 
 // tvshowNFO 兼容 Kodi / Emby / ani-rss 写入的剧集主 NFO。
 type tvshowNFO struct {
-	TMDBID        string `xml:"tmdbid"`
-	TMDBEGID      string `xml:"tmdbegid"`
-	BangumiID     string `xml:"bangumiid"`
-	Title         string `xml:"title"`
-	OriginalTitle string `xml:"originaltitle"`
-	Plot          string `xml:"plot"`
+	TMDBID        string   `xml:"tmdbid"`
+	TMDBEGID      string   `xml:"tmdbegid"`
+	BangumiID     string   `xml:"bangumiid"`
+	Title         string   `xml:"title"`
+	OriginalTitle string   `xml:"originaltitle"`
+	Plot          string   `xml:"plot"`
 	Tagline       string   `xml:"tagline"`
 	Directors     []string `xml:"director"`
-	Rating        string `xml:"rating"`
+	Rating        string   `xml:"rating"`
 	Ratings       []struct {
 		Value string `xml:"value"`
 	} `xml:"ratings>rating"`
@@ -92,8 +89,8 @@ type ScrapeHint struct {
 
 // ScanOptions 控制本地目录扫描行为。
 type ScanOptions struct {
-	IncludeUnscraped bool                                                      // 是否将无 .nfo 的本地视频/目录纳入结果供在线刮削
-	OnItemDiscovered func(item model.MediaItem, eps []model.EpisodeItem)       // 每扫出一部作品立即回调，便于扫描途中提前落库浏览与播放
+	IncludeUnscraped bool                                                // 是否将无 .nfo 的本地视频/目录纳入结果供在线刮削
+	OnItemDiscovered func(item model.MediaItem, eps []model.EpisodeItem) // 每扫出一部作品立即回调，便于扫描途中提前落库浏览与播放
 }
 
 // ScanResult 保存一次本地目录扫描的完整产出。
@@ -308,10 +305,10 @@ func parseSeriesDir(ctx context.Context, sourceID, dirPath, nfoPath string) (*mo
 
 	itemID := hashID(sourceID, dirPath)
 	item := &model.MediaItem{
-		ID:            itemID,
-		SourceID:      sourceID,
-		SourceType:    model.SourceLocal,
-		MediaType:     model.MediaSeries,
+		ID:             itemID,
+		SourceID:       sourceID,
+		SourceType:     model.SourceLocal,
+		MediaType:      model.MediaSeries,
 		Title:          title,
 		OriginalTitle:  strings.TrimSpace(meta.OriginalTitle),
 		TMDBID:         parseInt(meta.TMDBID),
@@ -320,18 +317,18 @@ func parseSeriesDir(ctx context.Context, sourceID, dirPath, nfoPath string) (*mo
 		Plot:           strings.TrimSpace(meta.Plot),
 		Tagline:        strings.TrimSpace(meta.Tagline),
 		Director:       strings.Join(cleanSlice(meta.Directors), "、"),
-		Rating:        parseRating(meta),
-		Year:          parseInt(meta.Year),
-		Premiered:     firstNonEmpty(strings.TrimSpace(meta.Premiered), strings.TrimSpace(meta.ReleaseDate)),
-		Runtime:       parsePositiveInt(meta.Runtime),
-		Genres:        cleanSlice(meta.Genres),
-		Collection:    strings.TrimSpace(meta.Set.Name),
-		Actors:        parseActors(meta),
-		DirPath:       dirPath,
-		PosterPath:    findArtwork(dirPath, []string{"poster", "folder", "cover"}),
-		BackdropPath:  findArtwork(dirPath, []string{"fanart", "backdrop", "background"}),
-		LogoPath:      findArtwork(dirPath, []string{"clearlogo", "logo"}),
-		UpdatedAt:     time.Now().UnixMilli(),
+		Rating:         parseRating(meta),
+		Year:           parseInt(meta.Year),
+		Premiered:      firstNonEmpty(strings.TrimSpace(meta.Premiered), strings.TrimSpace(meta.ReleaseDate)),
+		Runtime:        parsePositiveInt(meta.Runtime),
+		Genres:         cleanSlice(meta.Genres),
+		Collection:     strings.TrimSpace(meta.Set.Name),
+		Actors:         parseActors(meta),
+		DirPath:        dirPath,
+		PosterPath:     findArtwork(dirPath, []string{"poster", "folder", "cover"}),
+		BackdropPath:   findArtwork(dirPath, []string{"fanart", "backdrop", "background"}),
+		LogoPath:       findArtwork(dirPath, []string{"clearlogo", "logo"}),
+		UpdatedAt:      time.Now().UnixMilli(),
 	}
 	if item.Year == 0 && len(item.Premiered) >= 4 {
 		item.Year = parseInt(item.Premiered[:4])
@@ -464,10 +461,10 @@ func parseMovieDir(ctx context.Context, sourceID, dirPath string) (*model.MediaI
 		itemID = hashID(sourceID, "movie", filepath.Join(dirPath, videos[0].Name()))
 	}
 	item := &model.MediaItem{
-		ID:            itemID,
-		SourceID:      sourceID,
-		SourceType:    model.SourceLocal,
-		MediaType:     model.MediaMovie,
+		ID:             itemID,
+		SourceID:       sourceID,
+		SourceType:     model.SourceLocal,
+		MediaType:      model.MediaMovie,
 		Title:          title,
 		OriginalTitle:  strings.TrimSpace(meta.OriginalTitle),
 		TMDBID:         parseInt(meta.TMDBID),
@@ -476,18 +473,18 @@ func parseMovieDir(ctx context.Context, sourceID, dirPath string) (*model.MediaI
 		Plot:           strings.TrimSpace(meta.Plot),
 		Tagline:        strings.TrimSpace(meta.Tagline),
 		Director:       strings.Join(cleanSlice(meta.Directors), "、"),
-		Rating:        parseRating(meta),
-		Year:          parseInt(meta.Year),
-		Premiered:     firstNonEmpty(strings.TrimSpace(meta.Premiered), strings.TrimSpace(meta.ReleaseDate)),
-		Runtime:       parsePositiveInt(meta.Runtime),
-		Genres:        cleanSlice(meta.Genres),
-		Collection:    strings.TrimSpace(meta.Set.Name),
-		Actors:        parseActors(meta),
-		DirPath:       dirPath,
-		PosterPath:    findArtwork(dirPath, []string{"poster", "folder", "cover"}),
-		BackdropPath:  findArtwork(dirPath, []string{"fanart", "backdrop", "background"}),
-		LogoPath:      findArtwork(dirPath, []string{"clearlogo", "logo"}),
-		UpdatedAt:     time.Now().UnixMilli(),
+		Rating:         parseRating(meta),
+		Year:           parseInt(meta.Year),
+		Premiered:      firstNonEmpty(strings.TrimSpace(meta.Premiered), strings.TrimSpace(meta.ReleaseDate)),
+		Runtime:        parsePositiveInt(meta.Runtime),
+		Genres:         cleanSlice(meta.Genres),
+		Collection:     strings.TrimSpace(meta.Set.Name),
+		Actors:         parseActors(meta),
+		DirPath:        dirPath,
+		PosterPath:     findArtwork(dirPath, []string{"poster", "folder", "cover"}),
+		BackdropPath:   findArtwork(dirPath, []string{"fanart", "backdrop", "background"}),
+		LogoPath:       findArtwork(dirPath, []string{"clearlogo", "logo"}),
+		UpdatedAt:      time.Now().UnixMilli(),
 	}
 	if item.Year == 0 && len(item.Premiered) >= 4 {
 		item.Year = parseInt(item.Premiered[:4])

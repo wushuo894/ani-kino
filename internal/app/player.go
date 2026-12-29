@@ -33,10 +33,11 @@ func (a *App) GetSystemUsage() model.SystemUsage {
 	}
 }
 
-// GetPlayerStatus 返回 libmpv 动态库、着色器、当前播放状态与主机硬件环境信息。
+// GetPlayerStatus 返回首选和实际播放内核、资源状态与主机硬件环境信息。
 func (a *App) GetPlayerStatus() model.PlayerRuntimeStatus {
 	cfg, _ := a.store.GetSettings()
 	st := a.player.Status(cfg.LibmpvPath)
+	st.PreferredEngine = player.PreferredEngine(cfg.PlaybackEngine)
 	sys := sysinfo.Detect()
 	st.Platform = sys.Platform
 	st.CPU = sys.CPU
@@ -157,7 +158,7 @@ func (a *App) PickLibmpvFile() (string, error) {
 	return entries[0], nil
 }
 
-// PlayEpisode 调起独立原生 libmpv 窗口播放指定剧集（兼容本地与 Emby/Jellyfin）。
+// PlayEpisode 在主窗口内使用当前选定的内核播放指定剧集。
 func (a *App) PlayEpisode(sourceID, itemID, episodeID, presetID string) error {
 	go a.pauseDownloadsForPlayback()
 	return a.playEpisode(a.player.BeginPlayback(), sourceID, itemID, episodeID, presetID, -1)
@@ -253,22 +254,32 @@ func (a *App) resolvePlayTarget(target string, cfg model.AppSettings, src model.
 	return target
 }
 
-// proxyPlaybackSubtitles 让 libmpv 加载的远端字幕也使用应用代理。
-func (a *App) proxyPlaybackSubtitles(subs []model.SubtitleTrack, cfg model.AppSettings, src model.MediaSource) {
-	if a.stream == nil || !cfg.ProxyEnabled {
-		return
+// proxyPlaybackSubtitles 让两个内核共享远程文件入口和应用代理。
+func (a *App) proxyPlaybackSubtitles(subs []model.SubtitleTrack, cfg model.AppSettings, src model.MediaSource) []model.SubtitleTrack {
+	subs = player.CoalesceVobSubTracks(subs)
+	if a.stream == nil {
+		return subs
 	}
 	skipTLS := src.SkipTLSVerifyForActiveLine()
 	for i := range subs {
 		// 远程文件系统路径优先转换成播放器可访问的本机 HTTP 地址。
 		if mediafs.IsRemotePath(subs[i].FilePath) {
-			subs[i].URL = a.stream.FileURL(subs[i].FilePath)
+			if subs[i].Format == "" {
+				subs[i].Format = strings.TrimPrefix(filepath.Ext(subs[i].FilePath), ".")
+			}
+			subs[i].URL = a.stream.ProxySubtitleURL(a.stream.FileURL(subs[i].FilePath), skipTLS)
 			subs[i].FilePath = ""
 		}
-		if subs[i].FilePath == "" {
+		if subs[i].FilePath == "" && (cfg.ProxyEnabled || skipTLS) {
 			subs[i].URL = a.stream.ProxySubtitleURL(subs[i].URL, skipTLS)
 		}
+		if mediafs.IsRemotePath(subs[i].CompanionURL) {
+			subs[i].CompanionURL = a.stream.ProxySubtitleURL(a.stream.FileURL(subs[i].CompanionURL), skipTLS)
+		} else if cfg.ProxyEnabled || skipTLS {
+			subs[i].CompanionURL = a.stream.ProxySubtitleURL(subs[i].CompanionURL, skipTLS)
+		}
 	}
+	return subs
 }
 
 // resolveStreamWithCacheStatus 报告使用缓存、等待已有请求或发起新解析。
@@ -499,6 +510,7 @@ func (a *App) playEpisodeWithRecovery(seq uint64, sourceID, itemID, episodeID, p
 	stage = "resolve_target"
 	target := ep.FilePath
 	offlineFile := ""
+	formatHint := ""
 	if item.SourceType != model.SourceLocal && a.downloader != nil {
 		offlineFile = a.downloader.FindCompletedFile(item.SourceID, item.ID, ep.ID)
 	}
@@ -548,6 +560,16 @@ func (a *App) playEpisodeWithRecovery(seq uint64, sourceID, itemID, episodeID, p
 			// 本地蓝光 ISO 经由本机 UDF 2.50 / MPLS 拼接流提供给 libmpv
 			target = a.stream.BlurayISOURL(target)
 		}
+		// 带鉴权的文件接口常省略扩展名，优先保留服务端提供的媒体格式。
+		container := strings.ToLower(strings.Trim(strings.TrimSpace(ep.ExtName), "."))
+		filename := ep.FileName
+		switch container {
+		case "matroska":
+			filename = ".mkv"
+		case "mkv", "mp4", "mov", "m4v", "m3u8", "mpd", "iso", "webm", "avi", "flv", "wmv", "rmvb", "ts", "m2ts":
+			filename = "." + container
+		}
+		formatHint = player.TargetFormatHint(target, filename)
 		target = a.resolvePlayTarget(target, cfg, playSrc, ep.StreamHeaders)
 		// 若走了本地 Range 预读代理，立刻后台并发拉取前 256 KiB 首块，与 libmpv 初始化及原生视图挂载并行
 		if a.stream != nil && strings.Contains(target, "/stream/proxy-range?id=") {
@@ -558,7 +580,7 @@ func (a *App) playEpisodeWithRecovery(seq uint64, sourceID, itemID, episodeID, p
 		target = a.stream.BlurayISOURL(target)
 	}
 
-	a.proxyPlaybackSubtitles(subs, cfg, playSrc)
+	subs = a.proxyPlaybackSubtitles(subs, cfg, playSrc)
 	title := item.Title
 	if ep.EpisodeTitle != "" && ep.EpisodeTitle != item.Title {
 		title = fmt.Sprintf("%s · %s", item.Title, ep.EpisodeTitle)
@@ -707,6 +729,7 @@ func (a *App) playEpisodeWithRecovery(seq uint64, sourceID, itemID, episodeID, p
 		EpisodeID:        ep.ID,
 		SourceType:       item.SourceType,
 		TargetURL:        target,
+		FormatHint:       formatHint,
 		Subtitles:        subs,
 		TrackSelection:   startTracks,
 		TrackVersion:     trackVersion,
@@ -1229,7 +1252,7 @@ func (a *App) GetPlaybackState() model.PlayerPlaybackState {
 
 // PlayerTogglePause 切换播放 / 暂停。
 func (a *App) PlayerTogglePause() error {
-	err := a.player.Command("cycle pause")
+	err := a.player.TogglePause()
 	if err == nil {
 		go func() {
 			time.Sleep(80 * time.Millisecond)
@@ -1241,11 +1264,7 @@ func (a *App) PlayerTogglePause() error {
 
 // PlayerSetPaused 显式设置暂停（true）或恢复播放（false），供 anikino://control/play 与 pause 幂等控制。
 func (a *App) PlayerSetPaused(paused bool) error {
-	val := "no"
-	if paused {
-		val = "yes"
-	}
-	err := a.player.SetProperty("pause", val)
+	err := a.player.SetPaused(paused)
 	if err == nil {
 		go func() {
 			time.Sleep(80 * time.Millisecond)
@@ -1260,7 +1279,7 @@ func (a *App) PlayerSeek(sec float64) error {
 	if sec < 0 {
 		sec = 0
 	}
-	err := a.player.SetProperty("time-pos", fmt.Sprintf("%.2f", sec))
+	err := a.player.Seek(sec, false)
 	if err == nil {
 		go func() {
 			time.Sleep(120 * time.Millisecond)
@@ -1272,7 +1291,7 @@ func (a *App) PlayerSeek(sec float64) error {
 
 // PlayerSeekRelative 相对当前进度快进或快退指定秒数。
 func (a *App) PlayerSeekRelative(delta float64) error {
-	err := a.player.Command(fmt.Sprintf("seek %.2f relative", delta))
+	err := a.player.Seek(delta, true)
 	if err == nil {
 		go func() {
 			time.Sleep(120 * time.Millisecond)
@@ -1362,10 +1381,10 @@ func (a *App) PlayerSetVolume(vol int) error {
 	if vol < 0 {
 		vol = 0
 	}
-	if err := a.player.SetProperty("volume", fmt.Sprintf("%d", vol)); err != nil {
+	v, err := a.player.SetVolume(vol)
+	if err != nil {
 		return err
 	}
-	v := vol
 	a.queuePlayerSettingsPatch(func() {
 		a.pendingVol = &v
 	})
@@ -1374,16 +1393,13 @@ func (a *App) PlayerSetVolume(vol int) error {
 
 // PlayerToggleMute 切换静音，若开启记忆音量则同步防抖记录静音状态。
 func (a *App) PlayerToggleMute() error {
-	if err := a.player.Command("cycle mute"); err != nil {
+	muted, err := a.player.ToggleMute()
+	if err != nil {
 		return err
 	}
-	go func() {
-		st := a.player.GetPlaybackState()
-		m := st.Muted
-		a.queuePlayerSettingsPatch(func() {
-			a.pendingMuted = &m
-		})
-	}()
+	a.queuePlayerSettingsPatch(func() {
+		a.pendingMuted = &muted
+	})
 	return nil
 }
 
@@ -1392,7 +1408,7 @@ func (a *App) PlayerSetSpeed(speed float64) error {
 	if speed <= 0 {
 		speed = 1.0
 	}
-	err := a.player.SetProperty("speed", fmt.Sprintf("%.2f", speed))
+	err := a.player.SetSpeed(speed)
 	if err == nil {
 		go func() {
 			time.Sleep(80 * time.Millisecond)
@@ -1444,6 +1460,11 @@ func (a *App) PlayerSetAudioTrack(trackID int) error {
 // PlayerSetSubtitleTrack 切换并记住主字幕（<= 0 时关闭字幕）。
 func (a *App) PlayerSetSubtitleTrack(trackID int) error {
 	return a.rememberPlayerTrack("subtitle", trackID)
+}
+
+// GetPlayerSubtitleCues 读取 AVPlayer 当前所选外挂字幕的时间轴。
+func (a *App) GetPlayerSubtitleCues(revision uint64) []model.PlayerSubtitleCue {
+	return a.player.NativeSubtitleCues(revision)
 }
 
 // PlayerSetSecondarySubtitleTrack 切换双语副字幕轨 ID（<= 0 时关闭副字幕）。
@@ -1598,12 +1619,12 @@ func (a *App) PlayerToggleDanmaku() (bool, error) {
 	return a.player.ToggleDanmaku()
 }
 
-// PlayerLoadLocalSubtitle 弹出文件选择器临时挂载本地外挂字幕文件（.ass/.srt/.vtt/.sup）。
+// PlayerLoadLocalSubtitle 弹出文件选择器并临时挂载当前内核兼容的外挂字幕。
 func (a *App) PlayerLoadLocalSubtitle() (string, error) {
 	picked, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 		Title:     "选择本地字幕文件",
 		Directory: false,
-		Filters:   []mygo.FileFilter{{Name: "字幕文件", Extensions: []string{"ass", "ssa", "srt", "vtt", "sup"}}},
+		Filters:   []mygo.FileFilter{{Name: "字幕文件", Extensions: model.SubtitleFileExtensions()}},
 	})
 	if err != nil || len(picked) == 0 {
 		return "", err

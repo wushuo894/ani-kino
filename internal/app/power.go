@@ -16,7 +16,7 @@ func (a *App) initPowerManagement() {
 		if !st.Active || st.Paused {
 			return
 		}
-		if err := a.player.SetProperty("pause", "yes"); err != nil {
+		if err := a.player.SetPaused(true); err != nil {
 			log.Printf("[Power] %s 自动暂停播放失败：%v", reason, err)
 			return
 		}

@@ -271,7 +271,6 @@ func (a *App) SearchSubtitleTerm(id, providerID, query string, season int, episo
 
 // PlayerDownloadAndLoadSubtitle 下载（并自动解压 ZIP）选中的在线字幕文件，立即热挂载到当前播放器。
 func (a *App) PlayerDownloadAndLoadSubtitle(item model.OnlineSubtitleItem) (string, error) {
-
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 

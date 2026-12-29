@@ -295,12 +295,13 @@ type RelatedMedia struct {
 
 // SubtitleTrack 字幕轨信息（外挂字幕）。
 type SubtitleTrack struct {
-	Title       string `json:"title"`
-	Language    string `json:"language"`
-	Format      string `json:"format"`
-	FilePath    string `json:"filePath"`
-	URL         string `json:"url"`
-	SourceIndex *int   `json:"sourceIndex,omitempty"`
+	Title        string `json:"title"`
+	Language     string `json:"language"`
+	Format       string `json:"format"`
+	FilePath     string `json:"filePath"`
+	URL          string `json:"url"`
+	CompanionURL string `json:"companionUrl,omitempty"` // VobSub 索引引用的 .sub 位图数据。
+	SourceIndex  *int   `json:"sourceIndex,omitempty"`
 }
 
 // MediaTrack 保存详情页展示的媒体轨道信息，与播放时使用的外挂字幕地址独立。
@@ -579,6 +580,7 @@ type AppSettings struct {
 	VideoContrast          int                `json:"videoContrast"`          // 画面对比度微调（-50..50）
 	VideoSaturation        int                `json:"videoSaturation"`        // 画面饱和度微调（-50..50）
 	VideoGamma             int                `json:"videoGamma"`             // 画面伽马微调（-50..50）
+	PlaybackEngine         string             `json:"playbackEngine"`         // libmpv | avplayer
 	LibmpvPath             string             `json:"libmpvPath"`             // 自定义或自动下载的 libmpv 路径
 	AudioNormalize         bool               `json:"audioNormalize"`         // 多声道混音标准化
 	AudioPassthrough       bool               `json:"audioPassthrough"`       // 源码直通（TrueHD/DTS/AC3）
@@ -694,6 +696,7 @@ func DefaultSettings() AppSettings {
 		WindowHeight:           820,
 		WindowX:                -1,
 		WindowY:                -1,
+		PlaybackEngine:         PlaybackEngineMPV,
 		Anime4KMode:            "off",
 		Deband:                 false,
 		HDRMode:                HDRModeAuto,
@@ -895,23 +898,26 @@ type PlayerPreset struct {
 
 // PlayerRuntimeStatus 播放器内核与下载状态快照。
 type PlayerRuntimeStatus struct {
-	LibmpvReady      bool   `json:"libmpvReady"`
-	LibmpvPath       string `json:"libmpvPath"`
-	LibmpvVersion    string `json:"libmpvVersion"`
-	ShadersReady     bool   `json:"shadersReady"`
-	ShaderCount      int    `json:"shaderCount"`
-	FontReady        bool   `json:"fontReady"`
-	Downloading      bool   `json:"downloading"`
-	DownloadStage    string `json:"downloadStage"`
-	DownloadProgress int    `json:"downloadProgress"`
-	DownloadError    string `json:"downloadError"`
-	Playing          bool   `json:"playing"`
-	CurrentTitle     string `json:"currentTitle"`
-	CurrentPreset    string `json:"currentPreset"`
-	Platform         string `json:"platform"`
-	CPU              string `json:"cpu"`
-	GPU              string `json:"gpu"`
-	Memory           string `json:"memory"`
+	AVPlayerAvailable bool   `json:"avPlayerAvailable"`
+	PreferredEngine   string `json:"preferredEngine"`
+	ActiveEngine      string `json:"activeEngine"`
+	LibmpvReady       bool   `json:"libmpvReady"`
+	LibmpvPath        string `json:"libmpvPath"`
+	LibmpvVersion     string `json:"libmpvVersion"`
+	ShadersReady      bool   `json:"shadersReady"`
+	ShaderCount       int    `json:"shaderCount"`
+	FontReady         bool   `json:"fontReady"`
+	Downloading       bool   `json:"downloading"`
+	DownloadStage     string `json:"downloadStage"`
+	DownloadProgress  int    `json:"downloadProgress"`
+	DownloadError     string `json:"downloadError"`
+	Playing           bool   `json:"playing"`
+	CurrentTitle      string `json:"currentTitle"`
+	CurrentPreset     string `json:"currentPreset"`
+	Platform          string `json:"platform"`
+	CPU               string `json:"cpu"`
+	GPU               string `json:"gpu"`
+	Memory            string `json:"memory"`
 }
 
 // PlayerAssetGuide 描述当前平台手动下载与导入播放内核、着色器、字体的指引信息。
@@ -1051,6 +1057,13 @@ type PlayerTrack struct {
 	External bool   `json:"external"`
 }
 
+// PlayerSubtitleCue 表示外挂文本字幕在媒体时间轴上的显示区间。
+type PlayerSubtitleCue struct {
+	StartSec float64 `json:"startSec"`
+	EndSec   float64 `json:"endSec"`
+	Text     string  `json:"text"`
+}
+
 // PlayerChapter 描述当前媒体的章节信息（用于进度条刻度与跳过片头/片尾）。
 type PlayerChapter struct {
 	Title string  `json:"title"`
@@ -1095,6 +1108,8 @@ type SystemUsage struct {
 
 // PlayerPlaybackState 实时播放状态快照，供 Vue 自制播放页高频同步渲染。
 type PlayerPlaybackState struct {
+	Engine           string            `json:"engine"`                     // 当前实际使用的播放内核。
+	SubtitleRevision uint64            `json:"subtitleRevision,omitempty"` // 当前外挂文本字幕数据的版本，零表示由内核渲染或无字幕。
 	Active           bool              `json:"active"`
 	PlaybackReady    bool              `json:"playbackReady"` // 当前媒体已完成起播
 	Paused           bool              `json:"paused"`
@@ -1102,7 +1117,7 @@ type PlayerPlaybackState struct {
 	Muted            bool              `json:"muted"`
 	Fullscreen       bool              `json:"fullscreen"`
 	OfflineLocal     bool              `json:"offlineLocal,omitempty"` // 当前是否命中本地已下载文件进行离线优先播放
-	SeekSerial       uint64            `json:"seekSerial"`             // 仅在 mpv 完成一次跳转后递增。
+	SeekSerial       uint64            `json:"seekSerial"`             // 仅在内核完成一次跳转后递增。
 	PositionSec      float64           `json:"positionSec"`
 	DurationSec      float64           `json:"durationSec"`
 	CacheEndSec      float64           `json:"cacheEndSec"`

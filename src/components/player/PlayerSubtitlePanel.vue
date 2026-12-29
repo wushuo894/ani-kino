@@ -12,6 +12,7 @@ import type { PlayerPlaybackState, PlayerTrack, SubtitleStyleOptions } from '../
 
 const props = defineProps<{
   state: PlayerPlaybackState
+  systemPlayback?: boolean
   subTracks: PlayerTrack[]
   convertingSub: boolean
   translatingSubAI: boolean
@@ -41,7 +42,7 @@ const subOverrideOptions = [
   { id: 'force', label: '强制' },
 ]
 
-const hasMultipleTracks = computed(() => props.subTracks.length > 1)
+const hasMultipleTracks = computed(() => !props.systemPlayback && props.subTracks.length > 1)
 const effectiveTrackSlot = computed<'primary' | 'secondary'>(() =>
   hasMultipleTracks.value ? trackSlot.value : 'primary',
 )
@@ -62,13 +63,14 @@ function formatTrackLabel(track: PlayerTrack): string {
         type="button"
         role="tab"
         class="sp-tab-btn"
-        :class="{ active: activeTab === 'tracks' }"
+        :class="{ active: activeTab === 'tracks' || systemPlayback }"
         @click="activeTab = 'tracks'"
       >
         <span>字幕轨</span>
         <span v-if="subTracks.length > 0" class="sp-tab-count">{{ subTracks.length }}</span>
       </button>
       <button
+        v-if="!systemPlayback"
         type="button"
         role="tab"
         class="sp-tab-btn"
@@ -80,7 +82,7 @@ function formatTrackLabel(track: PlayerTrack): string {
     </div>
 
     <!-- 标签一：主/副字幕轨道 + 紧凑 2x2 工具栏 -->
-    <template v-if="activeTab === 'tracks'">
+    <template v-if="activeTab === 'tracks' || systemPlayback">
       <div v-if="hasMultipleTracks" class="sp-slot-bar">
         <button
           type="button"

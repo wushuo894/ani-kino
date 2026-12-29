@@ -400,6 +400,7 @@ func New(iconPNG []byte) (*App, error) {
 		adminCache:    make(map[string]adminCacheEntry),
 		itemLibCache:  make(map[string]string),
 	}
+	app.player.SetPlaybackHLSHost(srv.MountPlaybackHLS)
 	app.plugins = plugin.NewManager(p.PluginsDir, model.CurrentAppVersion(), app.registry, srv.RemoteImageURL)
 	// 刮削插件留空 accessToken 时，自动复用「设置 → Bangumi 追番同步」已填写的 Token，避免重复配置
 	app.plugins.SetConfigFallback(func(pluginID string, cfg map[string]string) {
@@ -447,6 +448,10 @@ func InitWindowLifecycle(a *App, w *mygo.Window) {
 		}
 		customPath := ""
 		if cfg, err := a.store.GetSettings(); err == nil {
+			// 系统内核起播无需加载 libmpv，兼容性回退时再按需加载。
+			if player.PreferredEngine(cfg.PlaybackEngine) == model.PlaybackEngineAVPlayer {
+				return
+			}
 			customPath = cfg.LibmpvPath
 		}
 		a.player.Preload(customPath)
@@ -499,7 +504,7 @@ func HandleWindowClose(a *App, w *mygo.Window, e *mygo.CloseEvent) {
 	}
 }
 
-// closeWindowAfterPlayback 保持 GTK 或 AppKit 事件循环活跃，直到 libmpv 卸载视频层。
+// closeWindowAfterPlayback 保持 GTK 或 AppKit 事件循环活跃，直到播放器卸载视频层。
 func (a *App) closeWindowAfterPlayback(w *mygo.Window) {
 	if a.windowClosePending {
 		return

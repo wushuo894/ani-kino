@@ -289,7 +289,7 @@ func findRemoteSidecarSubs(entries []mediafs.Entry, videoBase string, season int
 			continue
 		}
 		ext := strings.ToLower(path.Ext(e.Name))
-		if !subExts[ext] {
+		if !model.IsSubtitleExtension(ext) {
 			continue
 		}
 		stem := strings.TrimSuffix(e.Name, path.Ext(e.Name))

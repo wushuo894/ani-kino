@@ -488,7 +488,7 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
               <NIcon :size="15"><SettingsOutline /></NIcon>
             </button>
           </template>
-          设置（{{ playerStatus?.libmpvReady ? 'libmpv 已就绪' : '配置 libmpv' }}）
+          设置（{{ playerStatus?.preferredEngine === 'avplayer' ? 'AVPlayer 已就绪' : playerStatus?.libmpvReady ? 'libmpv 已就绪' : '配置 libmpv' }}）
         </NTooltip>
       </template>
 

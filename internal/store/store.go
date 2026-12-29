@@ -1759,6 +1759,7 @@ func (s *Store) GetSettings() (model.AppSettings, error) {
 	// 清掉默认模式后再读 JSON，旧设置才会按此前的开关迁移。
 	cfg.HDRMode = ""
 	_ = json.Unmarshal([]byte(raw), &cfg)
+	cfg.PlaybackEngine = model.NormalizePlaybackEngine(cfg.PlaybackEngine)
 	cfg.HDRMode = model.NormalizeHDRMode(cfg.HDRMode, cfg.HDRToneMapping)
 	cfg.HDRToneMapping = cfg.HDRMode == model.HDRModeToneMap
 	return cfg, nil
@@ -1766,6 +1767,7 @@ func (s *Store) GetSettings() (model.AppSettings, error) {
 
 // SaveSettings 持久化全局应用设置。
 func (s *Store) SaveSettings(cfg model.AppSettings) error {
+	cfg.PlaybackEngine = model.NormalizePlaybackEngine(cfg.PlaybackEngine)
 	cfg.HDRMode = model.NormalizeHDRMode(cfg.HDRMode, cfg.HDRToneMapping)
 	cfg.HDRToneMapping = cfg.HDRMode == model.HDRModeToneMap
 	raw, err := json.Marshal(cfg)

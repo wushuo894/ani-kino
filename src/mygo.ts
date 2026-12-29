@@ -127,6 +127,8 @@ export interface AppSettings {
   videoSaturation: number;
   /** 画面伽马微调（-50..50） */
   videoGamma: number;
+  /** libmpv | avplayer */
+  playbackEngine: string;
   /** 自定义或自动下载的 libmpv 路径 */
   libmpvPath: string;
   /** 多声道混音标准化 */
@@ -957,6 +959,10 @@ export interface PlayerDanmakuPayload {
 
 /** PlayerPlaybackState 实时播放状态快照，供 Vue 自制播放页高频同步渲染。 */
 export interface PlayerPlaybackState {
+  /** 当前实际使用的播放内核。 */
+  engine: string;
+  /** 当前外挂文本字幕数据的版本，零表示由内核渲染或无字幕。 */
+  subtitleRevision?: number;
   active: boolean;
   /** 当前媒体已完成起播 */
   playbackReady: boolean;
@@ -966,7 +972,7 @@ export interface PlayerPlaybackState {
   fullscreen: boolean;
   /** 当前是否命中本地已下载文件进行离线优先播放 */
   offlineLocal?: boolean;
-  /** 仅在 mpv 完成一次跳转后递增。 */
+  /** 仅在内核完成一次跳转后递增。 */
   seekSerial: number;
   positionSec: number;
   durationSec: number;
@@ -1038,6 +1044,9 @@ export interface PlayerPlaybackState {
 
 /** PlayerRuntimeStatus 播放器内核与下载状态快照。 */
 export interface PlayerRuntimeStatus {
+  avPlayerAvailable: boolean;
+  preferredEngine: string;
+  activeEngine: string;
   libmpvReady: boolean;
   libmpvPath: string;
   libmpvVersion: string;
@@ -1055,6 +1064,13 @@ export interface PlayerRuntimeStatus {
   cpu: string;
   gpu: string;
   memory: string;
+}
+
+/** PlayerSubtitleCue 表示外挂文本字幕在媒体时间轴上的显示区间。 */
+export interface PlayerSubtitleCue {
+  startSec: number;
+  endSec: number;
+  text: string;
 }
 
 /** PlayerTrack 描述播放器当前媒体的音轨或字幕轨。 */
@@ -1340,6 +1356,8 @@ export interface SubtitleTrack {
   format: string;
   filePath: string;
   url: string;
+  /** VobSub 索引引用的 .sub 位图数据。 */
+  companionUrl?: string;
   sourceIndex?: number;
 }
 
@@ -1632,8 +1650,10 @@ export const App = {
   getPlaybackTrackSelection: bind<[PlaybackTrackVersion], PlaybackTrackSelection | null>("App.GetPlaybackTrackSelection", (version: PlaybackTrackVersion) => [version]),
   /** GetPlayerAssetGuide 返回当前平台手动下载与导入播放内核、着色器与兜底字体的指引信息。 */
   getPlayerAssetGuide: bind<[], PlayerAssetGuide>("App.GetPlayerAssetGuide", () => []),
-  /** GetPlayerStatus 返回 libmpv 动态库、着色器、当前播放状态与主机硬件环境信息。 */
+  /** GetPlayerStatus 返回首选和实际播放内核、资源状态与主机硬件环境信息。 */
   getPlayerStatus: bind<[], PlayerRuntimeStatus>("App.GetPlayerStatus", () => []),
+  /** GetPlayerSubtitleCues 读取 AVPlayer 当前所选外挂字幕的时间轴。 */
+  getPlayerSubtitleCues: bind<[number], PlayerSubtitleCue[]>("App.GetPlayerSubtitleCues", (revision: number) => [revision]),
   /** GetPluginConfig 读取指定插件的参数配置（自动补齐 plugin.json 声明的默认值）。 */
   getPluginConfig: bind<[string], Record<string, string>>("App.GetPluginConfig", (pluginID: string) => [pluginID]),
   /** GetPrivacyStatus 返回当前隐私锁启用状态、会话解锁状态及隐藏播放源数量。 */
@@ -1763,11 +1783,11 @@ export const App = {
   pickLocalDirectory: bind<[], string>("App.PickLocalDirectory", () => []),
   /** PickScreenshotDirectory 打开系统目录选择器设置截图保存位置。 */
   pickScreenshotDirectory: bind<[], string>("App.PickScreenshotDirectory", () => []),
-  /** PlayDirectURL 直接通过内置 libmpv 播放任意视频流 URL 或本地文件路径（供 anikino://play 协议使用）。 */
+  /** PlayDirectURL 通过当前选定的内核播放视频流 URL 或本地文件路径（供 anikino://play 协议使用）。 */
   playDirectURL: bind<[string, string, string, number, string], void>("App.PlayDirectURL", (rawURL: string, title: string, subURL: string, startSec: number, presetID: string) => [rawURL, title, subURL, startSec, presetID]),
   /** PlayDownloadedEpisodeAt 在保留作品身份和进度的情况下直接播放本地副本。 */
   playDownloadedEpisodeAt: bind<[string, string, string, string, number], void>("App.PlayDownloadedEpisodeAt", (sourceID: string, itemID: string, episodeID: string, presetID: string, startSec: number) => [sourceID, itemID, episodeID, presetID, startSec]),
-  /** PlayEpisode 调起独立原生 libmpv 窗口播放指定剧集（兼容本地与 Emby/Jellyfin）。 */
+  /** PlayEpisode 在主窗口内使用当前选定的内核播放指定剧集。 */
   playEpisode: bind<[string, string, string, string], void>("App.PlayEpisode", (sourceID: string, itemID: string, episodeID: string, presetID: string) => [sourceID, itemID, episodeID, presetID]),
   /** PlayEpisodeAt 从指定起始秒数起播剧集（startSec < 0 表示按默认历史续播点起播；供时间点分享链接使用）。 */
   playEpisodeAt: bind<[string, string, string, string, number], void>("App.PlayEpisodeAt", (sourceID: string, itemID: string, episodeID: string, presetID: string, startSec: number) => [sourceID, itemID, episodeID, presetID, startSec]),
@@ -1796,7 +1816,7 @@ export const App = {
   playerGetSeekThumbURL: bind<[number], string>("App.PlayerGetSeekThumbURL", (sec: number) => [sec]),
   /** PlayerLoadLocalDanmaku 弹出文件选择器临时挂载本地 XML 弹幕文件并立即叠加显示。 */
   playerLoadLocalDanmaku: bind<[], number>("App.PlayerLoadLocalDanmaku", () => []),
-  /** PlayerLoadLocalSubtitle 弹出文件选择器临时挂载本地外挂字幕文件（.ass/.srt/.vtt/.sup）。 */
+  /** PlayerLoadLocalSubtitle 弹出文件选择器并临时挂载当前内核兼容的外挂字幕。 */
   playerLoadLocalSubtitle: bind<[], string>("App.PlayerLoadLocalSubtitle", () => []),
   /** PlayerResetAudioDelay 重置音频延迟为 0。 */
   playerResetAudioDelay: bind<[], void>("App.PlayerResetAudioDelay", () => []),

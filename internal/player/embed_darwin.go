@@ -78,6 +78,8 @@ type mpvOpenGLFBO struct {
 
 var (
 	darwinInitOnce sync.Once
+	mainQueueOnce  sync.Once
+	mainQueueErr   error
 	darwinInitErr  error
 
 	// 系统库句柄与符号
@@ -156,20 +158,42 @@ type embeddedSurface struct {
 	edrBuffer      *edrFramebuffer // OpenGL 渲染线程持有，退出后归 Detach 清理。
 }
 
-func initDarwinRuntime() error {
-	darwinInitOnce.Do(func() {
+// initDarwinMainQueue 为各个 macOS 视频层提供共享的 AppKit 主线程入口。
+func initDarwinMainQueue() error {
+	mainQueueOnce.Do(func() {
 		sysLib, err := purego.Dlopen("/usr/lib/libSystem.B.dylib", purego.RTLD_NOW|purego.RTLD_GLOBAL)
 		if err != nil {
-			darwinInitErr = fmt.Errorf("加载 libSystem 失败：%w", err)
+			mainQueueErr = fmt.Errorf("加载 libSystem 失败：%w", err)
 			return
 		}
 		mainQueueAddr, err = purego.Dlsym(sysLib, "_dispatch_main_q")
 		if err != nil {
-			darwinInitErr = fmt.Errorf("查找 _dispatch_main_q 失败：%w", err)
+			mainQueueErr = fmt.Errorf("查找 _dispatch_main_q 失败：%w", err)
 			return
 		}
 		purego.RegisterLibFunc(&dispatchSyncF, sysLib, "dispatch_sync_f")
+		selIsMainThread = objc.RegisterName("isMainThread")
+		mainSyncTramp = purego.NewCallback(func(_ uintptr) uintptr {
+			mainTaskMu.Lock()
+			fn := mainTaskFn
+			mainTaskFn = nil
+			mainTaskMu.Unlock()
+			if fn != nil {
+				fn()
+			}
+			return 0
+		})
+	})
+	return mainQueueErr
+}
 
+// initDarwinRuntime 加载 libmpv 所使用的 OpenGL 渲染环境。
+func initDarwinRuntime() error {
+	darwinInitOnce.Do(func() {
+		if err := initDarwinMainQueue(); err != nil {
+			darwinInitErr = err
+			return
+		}
 		glLib, err := purego.Dlopen("/System/Library/Frameworks/OpenGL.framework/OpenGL", purego.RTLD_NOW|purego.RTLD_GLOBAL)
 		if err != nil {
 			darwinInitErr = fmt.Errorf("加载 OpenGL.framework 失败：%w", err)
@@ -204,7 +228,6 @@ func initDarwinRuntime() error {
 		selSetValues = objc.RegisterName("setValues:forParameter:")
 		selCGLContextObj = objc.RegisterName("CGLContextObj")
 		selConvertBack = objc.RegisterName("convertRectToBacking:")
-		selIsMainThread = objc.RegisterName("isMainThread")
 
 		glProcCallback = purego.NewCallback(func(_ uintptr, namePtr *byte) uintptr {
 			name := goStringFromPtr(namePtr)
@@ -216,17 +239,6 @@ func initDarwinRuntime() error {
 				return 0
 			}
 			return sym
-		})
-
-		mainSyncTramp = purego.NewCallback(func(_ uintptr) uintptr {
-			mainTaskMu.Lock()
-			fn := mainTaskFn
-			mainTaskFn = nil
-			mainTaskMu.Unlock()
-			if fn != nil {
-				fn()
-			}
-			return 0
 		})
 
 		// 非阻塞帧合并通知：直接唤醒后台独立渲染线程，绝不占用 AppKit 主线程！

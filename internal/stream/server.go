@@ -58,6 +58,7 @@ type Server struct {
 	proxyMu          sync.RWMutex
 	proxySessions    map[string]*rangeProxySession
 	subtitleProxyKey string
+	playbackHLSDirs  sync.Map // 会话标识到 FFmpeg 输出目录。
 
 	allowedMu     sync.RWMutex
 	allowedRoots  []string
@@ -135,6 +136,7 @@ func Start(st *store.Store, cacheDir string) (*Server, error) {
 	mux.HandleFunc(dashProxyPath, s.handleDASHProxy)
 	mux.HandleFunc("/stream/proxy-subtitle/", s.handleProxySubtitle)
 	mux.HandleFunc("/stream/bluray-iso", s.handleBlurayISO)
+	mux.HandleFunc(playbackHLSPrefix, s.handlePlaybackHLS)
 
 	s.httpSrv = &http.Server{Handler: withCORS(mux)}
 	go func() {

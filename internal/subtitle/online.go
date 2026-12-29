@@ -187,12 +187,10 @@ func inferSubExtFromURL(rawURL string) string {
 		return "srt"
 	}
 	ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(u.Path), "."))
-	switch ext {
-	case "ass", "ssa", "srt", "vtt", "zip":
+	if ext == "zip" || model.IsSubtitleExtension(ext) {
 		return ext
-	default:
-		return "srt"
 	}
+	return "srt"
 }
 
 // OnlineDownloadHint 供在线字幕压缩包解压时按当前播放季/集精准挑选对应分集字幕。
@@ -201,7 +199,7 @@ type OnlineDownloadHint struct {
 	Episode float64
 }
 
-// DownloadOnlineSubtitle 下载在线字幕（自动识别并解压 .zip 压缩包中的最佳中文字幕），落盘到缓存目录供 libmpv 热挂载。
+// DownloadOnlineSubtitle 下载在线字幕，自动从 ZIP 中挑选当前内核兼容的分集字幕。
 func DownloadOnlineSubtitle(
 	ctx context.Context,
 	downloadURL string,
@@ -266,8 +264,9 @@ func DownloadOnlineSubtitle(
 		hint = hints[0]
 	}
 	var ext string
+	var vobSubData []byte
 	if len(data) >= 4 && data[0] == 0x50 && data[1] == 0x4B && data[2] == 0x03 && data[3] == 0x04 {
-		extracted, extractedExt, zErr := extractBestSubtitleFromZIP(data, hint)
+		extracted, extractedExt, zErr := extractBestSubtitleFromZIP(data, hint, &vobSubData)
 		if zErr != nil {
 			return "", zErr
 		}
@@ -287,17 +286,50 @@ func DownloadOnlineSubtitle(
 		}
 	}
 
-	sum := sha1.Sum(data)
-	outPath := filepath.Join(subDir, "online-"+hex.EncodeToString(sum[:8])+"."+ext)
-	tmp := outPath + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return "", err
+	switch ext {
+	case "subrip":
+		ext = "srt"
+	case "webvtt":
+		ext = "vtt"
 	}
-	if err := os.Rename(tmp, outPath); err != nil {
-		_ = os.Remove(tmp)
+	if !model.IsSubtitleExtension(ext) {
+		return "", errors.New("字幕下载源返回了未知格式")
+	}
+	if ext == "idx" && len(vobSubData) == 0 {
+		return "", errors.New("VobSub 字幕需要配套的 IDX 和 SUB 文件")
+	}
+	hash := sha1.New()
+	_, _ = hash.Write(data)
+	_, _ = hash.Write(vobSubData)
+	base := filepath.Join(subDir, "online-"+hex.EncodeToString(hash.Sum(nil)[:8]))
+	if len(vobSubData) != 0 {
+		if err := writeOnlineSubtitle(base+".sub", vobSubData); err != nil {
+			return "", err
+		}
+	}
+	outPath := base + "." + ext
+	if err := writeOnlineSubtitle(outPath, data); err != nil {
 		return "", err
 	}
 	return outPath, nil
+}
+
+// writeOnlineSubtitle 用同目录的独立临时文件原子发布字幕，避免并发下载互相覆盖文件内容。
+func writeOnlineSubtitle(file string, data []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(file), ".subtitle-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	_, err = tmp.Write(data)
+	closeErr := tmp.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(tmp.Name(), file)
 }
 
 var (
@@ -377,7 +409,7 @@ func parseZipSubtitleSeasonEp(name string) (season int, hasSeason bool, episode 
 	return
 }
 
-func extractBestSubtitleFromZIP(zipBytes []byte, hint OnlineDownloadHint) ([]byte, string, error) {
+func extractBestSubtitleFromZIP(zipBytes []byte, hint OnlineDownloadHint, paired ...*[]byte) ([]byte, string, error) {
 	zr, err := zip.NewReader(bytes.NewReader(zipBytes), int64(len(zipBytes)))
 	if err != nil {
 		return nil, "", fmt.Errorf("解压字幕压缩包失败：%w", err)
@@ -385,8 +417,15 @@ func extractBestSubtitleFromZIP(zipBytes []byte, hint OnlineDownloadHint) ([]byt
 
 	type cand struct {
 		file  *zip.File
+		pair  *zip.File
 		ext   string
 		score int
+	}
+	entries := make(map[string]*zip.File, len(zr.File))
+	for _, file := range zr.File {
+		if !file.FileInfo().IsDir() {
+			entries[subtitleArchiveKey(file.Name)] = file
+		}
 	}
 	var cands []cand
 	for _, f := range zr.File {
@@ -394,8 +433,22 @@ func extractBestSubtitleFromZIP(zipBytes []byte, hint OnlineDownloadHint) ([]byt
 			continue
 		}
 		ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(f.Name), "."))
-		if ext != "ass" && ext != "ssa" && ext != "srt" && ext != "vtt" {
+		if !model.IsSubtitleExtension(ext) {
 			continue
+		}
+		key := subtitleArchiveKey(f.Name)
+		stem := strings.TrimSuffix(key, "."+ext)
+		var pair *zip.File
+		switch ext {
+		case "idx":
+			pair = entries[stem+".sub"]
+			if pair == nil {
+				continue
+			}
+		case "sub":
+			if entries[stem+".idx"] != nil {
+				continue
+			}
 		}
 		sc := 0
 		if ext == "ass" || ext == "ssa" {
@@ -440,23 +493,42 @@ func extractBestSubtitleFromZIP(zipBytes []byte, hint OnlineDownloadHint) ([]byt
 			}
 		}
 
-		cands = append(cands, cand{file: f, ext: ext, score: sc})
+		cands = append(cands, cand{file: f, pair: pair, ext: ext, score: sc})
 	}
 	if len(cands) == 0 {
-		return nil, "", errors.New("压缩包内未找到 .ass / .srt / .vtt 字幕文件")
+		return nil, "", errors.New("压缩包内未找到可播放的外挂字幕")
 	}
 	sort.SliceStable(cands, func(i, j int) bool {
 		return cands[i].score > cands[j].score
 	})
 
-	rc, err := cands[0].file.Open()
+	winner := cands[0]
+	if winner.pair != nil && len(paired) != 0 && paired[0] != nil {
+		data, err := readSubtitleArchiveFile(winner.pair)
+		if err != nil {
+			return nil, "", err
+		}
+		*paired[0] = data
+	}
+	raw, err := readSubtitleArchiveFile(winner.file)
+	return raw, winner.ext, err
+}
+
+// subtitleArchiveKey 只用于查找同目录的 VobSub 配对项，ZIP 内的路径从不直接落盘。
+func subtitleArchiveKey(name string) string {
+	return strings.ToLower(strings.ReplaceAll(name, "\\", "/"))
+}
+
+// readSubtitleArchiveFile 限制单个字幕项解压后的大小。
+func readSubtitleArchiveFile(file *zip.File) ([]byte, error) {
+	rc, err := file.Open()
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
 	defer rc.Close()
-	raw, err := io.ReadAll(io.LimitReader(rc, maxOnlineSubtitleBytes))
-	if err != nil {
-		return nil, "", err
+	raw, err := io.ReadAll(io.LimitReader(rc, maxOnlineSubtitleBytes+1))
+	if len(raw) > maxOnlineSubtitleBytes {
+		return nil, errors.New("压缩包中的字幕文件过大")
 	}
-	return raw, cands[0].ext, nil
+	return raw, err
 }

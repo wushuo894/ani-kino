@@ -35,12 +35,12 @@ func (a *App) initMacIsland() {
 		switch cmd {
 		case mygo.MediaPlay:
 			if a.player != nil && a.player.GetPlaybackState().Active {
-				_ = a.player.SetProperty("pause", "no")
+				_ = a.player.SetPaused(false)
 				a.syncNowPlayingState(true)
 			}
 		case mygo.MediaPause:
 			if a.player != nil && a.player.GetPlaybackState().Active {
-				_ = a.player.SetProperty("pause", "yes")
+				_ = a.player.SetPaused(true)
 				a.syncNowPlayingState(true)
 			}
 		case mygo.MediaStop:

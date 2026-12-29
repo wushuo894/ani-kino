@@ -84,6 +84,7 @@ type PlayRequest struct {
 	ItemID           string
 	EpisodeID        string
 	TargetURL        string                // 本地文件路径或直链 URL
+	FormatHint       string                // 代理入口省略文件名时保留原始容器扩展名。
 	Subtitles        []model.SubtitleTrack // 外挂字幕列表（保留标题与语言元数据）
 	TrackSelection   *model.PlaybackTrackSelection
 	TrackVersion     model.PlaybackTrackVersion
@@ -99,6 +100,11 @@ type PlayRequest struct {
 	OnPlaybackSample func(PlaybackSample)
 	OnFinished       func(posSec, durSec float64, naturalEnd, streamFailed bool)
 	OnStreamFailure  func(posSec float64)
+
+	startPaused    bool
+	startSubtitle  string
+	captionHandoff *captionHandoff
+	streamTimeline *mkvLivePlayback
 }
 
 // PlaybackSample 是当前片源的进度及播放状态，Seeked 表示本次跳转已经完成。
@@ -109,16 +115,18 @@ type PlaybackSample struct {
 	Seeked      bool
 }
 
-// Manager 封装同进程 libmpv 动态库加载、单窗口原生视频层嵌入与实时播放控制。
+// Manager 管理单窗口原生播放会话及 libmpv 运行资源。
 type Manager struct {
-	runtimeDir string
-	shaderDir  string
-	fontDir    string
-	cacheDir   string
-	logDir     string
+	runtimeDir       string
+	shaderDir        string
+	fontDir          string
+	cacheDir         string
+	logDir           string
+	mountPlaybackHLS func(dir string) (url string, unmount func())
 
-	starting      chan struct{} // 起播完成或已清理尚未注册的视频层，受 mu 保护。
-	windowClosing bool          // 关闭窗口期间阻止新的原生视频层挂载，受 mu 保护。
+	starting       chan struct{}      // 起播完成或已清理尚未注册的资源，受 mu 保护。
+	cancelStarting context.CancelFunc // 停止或切集时取消起播准备，受 mu 保护。
+	windowClosing  bool               // 关闭窗口期间阻止新的原生视频层挂载，受 mu 保护。
 
 	session                uint64     // 受 mu 保护，与实例注册、停止操作同步。
 	playMu                 sync.Mutex // 串行化 Play 生命周期，杜绝并发起播导致渲染层重叠
@@ -126,10 +134,12 @@ type Manager struct {
 	ctxMu                  sync.RWMutex // 保护 activeCtx 并发读写与销毁，杜绝悬空指针崩溃
 	api                    *libmpvAPI
 	activeCtx              uintptr
+	activeNative           *nativePlayback
 	activeSurface          *embeddedSurface
 	activeDone             chan struct{}
 	activeLoadGen          uint64      // 同一 mpv_handle 内每次 loadfile 递增的世代号（用于复用切集防串集）
 	seekSerial             uint64      // 已完成跳转的序号，受 mu 保护。
+	subtitleRevision       uint64      // 外挂文本字幕版本，受 mu 保护。
 	readyLoadGen           uint64      // 已收到起播完成事件的媒体世代
 	activeReq              PlayRequest // 当前世代对应的播放请求
 	activeReqFinished      bool        // 当前世代 OnFinished 是否已执行，防止重复上报
@@ -154,6 +164,7 @@ type Manager struct {
 	danmakuStatus          string
 	danmakuVersion         int64
 	danmakuMatch           *model.DanmakuMatchInfo
+	handoffDanmakuToken    <-chan struct{}
 	currentMarkers         []model.EpisodeMarker
 	secondarySubID         int
 	seekStepSec            int
@@ -221,19 +232,21 @@ func (m *Manager) Status(customPath string) model.PlayerRuntimeStatus {
 	shaderCount := CountInstalledShaders(m.shaderDir)
 
 	return model.PlayerRuntimeStatus{
-		LibmpvReady:      ready,
-		LibmpvPath:       libPath,
-		LibmpvVersion:    version,
-		ShadersReady:     shaderCount > 0,
-		ShaderCount:      shaderCount,
-		FontReady:        HasFallbackFont(m.fontDir),
-		Downloading:      m.downloading,
-		DownloadStage:    m.downloadStage,
-		DownloadProgress: m.downloadPct,
-		DownloadError:    m.downloadErr,
-		Playing:          m.playing,
-		CurrentTitle:     m.currentTitle,
-		CurrentPreset:    m.currentPreset,
+		AVPlayerAvailable: AVPlayerAvailable(),
+		ActiveEngine:      m.activeEngineLocked(),
+		LibmpvReady:       ready,
+		LibmpvPath:        libPath,
+		LibmpvVersion:     version,
+		ShadersReady:      shaderCount > 0,
+		ShaderCount:       shaderCount,
+		FontReady:         HasFallbackFont(m.fontDir),
+		Downloading:       m.downloading,
+		DownloadStage:     m.downloadStage,
+		DownloadProgress:  m.downloadPct,
+		DownloadError:     m.downloadErr,
+		Playing:           m.playing,
+		CurrentTitle:      m.currentTitle,
+		CurrentPreset:     m.currentPreset,
 	}
 }
 
@@ -425,10 +438,15 @@ func logPlaybackConfiguration(req PlayRequest, presetID string, video model.Vide
 		req.Settings.CacheMode, req.Settings.DemuxerCacheMB, req.StartSec, len(req.Subtitles), req.DanmakuCount)
 }
 
-// Play 在主窗口底层原生视频视图中启动同进程 libmpv 渲染播放。
+// Play 在主窗口底部选择内核并启动原生播放。
 func (m *Manager) Play(req PlayRequest) error {
 	m.playMu.Lock()
 	defer m.playMu.Unlock()
+	return m.playLocked(req)
+}
+
+// playLocked 准备并注册播放，调用方持有 playMu，以便字幕兼容切换沿用同一会话。
+func (m *Manager) playLocked(req PlayRequest) error {
 	// 排队期间可能已退出或切换到了其他播放请求。
 	m.mu.Lock()
 	if m.windowClosing || m.session != req.Session {
@@ -436,13 +454,24 @@ func (m *Manager) Play(req PlayRequest) error {
 		return context.Canceled
 	}
 	m.starting = make(chan struct{})
+	startCtx, cancel := context.WithCancel(context.Background())
+	m.cancelStarting = cancel
 	m.mu.Unlock()
 	defer func() {
+		cancel()
 		m.mu.Lock()
 		close(m.starting)
 		m.starting = nil
+		m.cancelStarting = nil
 		m.mu.Unlock()
 	}()
+
+	if handled, err := m.playSelectedAVPlayer(startCtx, req); handled {
+		return err
+	}
+	if !m.IsCurrent(req.Session) {
+		return context.Canceled
+	}
 
 	preset := ResolvePreset(req.PresetID)
 	hwMode := normalizeHwdecMode(req.Settings.HwdecMode)
@@ -765,6 +794,13 @@ func (m *Manager) registerLoadLocked(req PlayRequest, presetID string, videoOpts
 	} else {
 		m.danmakuStatus = "idle"
 	}
+	m.handoffDanmakuToken = nil
+	if handoff := req.captionHandoff; handoff != nil {
+		m.handoffDanmakuToken = handoff.token
+		m.danmakuVisible = handoff.visible
+		m.danmakuStatus = handoff.status
+		m.danmakuMatch = handoff.match
+	}
 	m.currentMarkers = append([]model.EpisodeMarker(nil), req.Markers...)
 	m.secondarySubID = 0
 	m.seekStepSec = clampInt(req.Settings.SeekStepSec, 1, 60)
@@ -805,7 +841,7 @@ func (m *Manager) EndWindowTransition() {
 func (m *Manager) BeginPlayback() uint64 {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.session++
+	m.advanceSessionLocked()
 	m.transitioning = m.playing || m.transitioning
 	return m.session
 }
@@ -824,7 +860,7 @@ func (m *Manager) BeginPlaybackIfCurrent(expected uint64) (uint64, bool) {
 	if m.session != expected || !m.playing {
 		return 0, false
 	}
-	m.session++
+	m.advanceSessionLocked()
 	m.transitioning = true
 	return m.session, true
 }
@@ -834,6 +870,14 @@ func (m *Manager) IsCurrent(session uint64) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return session == m.session
+}
+
+// advanceSessionLocked 使旧会话及其准备中的转封装进程失效，调用方持有 mu。
+func (m *Manager) advanceSessionLocked() {
+	m.session++
+	if m.cancelStarting != nil {
+		m.cancelStarting()
+	}
 }
 
 // EndTransition 仅允许当前请求清理自己的过渡状态。
@@ -848,7 +892,7 @@ func (m *Manager) EndTransition(session uint64) {
 // Stop 同时取消准备中的请求并捕获待停止的实例，避免误停之后的新播放。
 func (m *Manager) Stop() error {
 	m.mu.Lock()
-	m.session++
+	m.advanceSessionLocked()
 	m.transitioning = false
 	done := m.markStoppedLocked()
 	m.mu.Unlock()
@@ -861,7 +905,7 @@ func (m *Manager) StopForWindowClose() error {
 	deadline := time.Now().Add(timeout)
 	m.mu.Lock()
 	m.windowClosing = true
-	m.session++
+	m.advanceSessionLocked()
 	m.transitioning = false
 	done, starting := m.markStoppedLocked(), m.starting
 	m.mu.Unlock()
@@ -887,7 +931,11 @@ func (m *Manager) StopForWindowClose() error {
 
 // markStoppedLocked 在持有 mu 时标记主动停止，保留结束回调的完成信号。
 func (m *Manager) markStoppedLocked() chan struct{} {
-	if m.activeCtx != 0 {
+	if m.activeNative != nil && !m.stoppedManually {
+		close(m.activeNative.stop)
+		m.activeNative.captions.cancel()
+	}
+	if m.activeCtx != 0 || m.activeNative != nil {
 		m.stoppedManually = true
 	}
 	return m.activeDone
@@ -1007,8 +1055,15 @@ func (m *Manager) applyOptions(api *libmpvAPI, ctx uintptr, req PlayRequest, opt
 			setOpt("mute", "yes")
 		}
 	}
-	if sp := clampFloat(req.Settings.DefaultSpeed, 0.5, 2.0, 1.0); sp != 1.0 {
-		setOpt("speed", fmt.Sprintf("%.2f", sp))
+	speed := clampFloat(req.Settings.DefaultSpeed, 0.5, 2.0, 1.0)
+	if req.captionHandoff != nil {
+		speed = clampFloat(req.Settings.DefaultSpeed, 0.25, 4.0, 1.0)
+	}
+	if speed != 1.0 {
+		setOpt("speed", fmt.Sprintf("%.2f", speed))
+	}
+	if req.startPaused {
+		setOpt("pause", "yes")
 	}
 
 	cacheMB := req.Settings.DemuxerCacheMB
@@ -1089,8 +1144,8 @@ func (m *Manager) applyOptions(api *libmpvAPI, ctx uintptr, req PlayRequest, opt
 		setOpt("sub-ass-force-margins", "no")
 	}
 	setOpt("screenshot-format", normalizeScreenshotFormat(req.Settings.ScreenshotFormat))
-	if req.StartSec > 5 {
-		setOpt("start", fmt.Sprintf("%.1f", req.StartSec))
+	if req.StartSec > 5 || (req.captionHandoff != nil && req.StartSec > 0) {
+		setOpt("start", fmt.Sprintf("%.3f", req.StartSec))
 	}
 }
 
@@ -1321,7 +1376,11 @@ func (m *Manager) runEventLoop(api *libmpvAPI, ctx uintptr, surface *embeddedSur
 			subsCopy := append([]model.SubtitleTrack(nil), curReq.Subtitles...)
 			preferLang := curReq.Settings.PreferSubtitleLang
 			mountGen := curGen
-			go m.mountExternalSubtitlesAsync(api, ctx, mountGen, subsCopy, preferLang, curReq.TrackSelection)
+			selectedSource := curReq.startSubtitle
+			if selectedSource == "" {
+				selectedSource = requestedExternalSubtitle(subsCopy, curReq.TrackSelection)
+			}
+			go m.mountExternalSubtitlesAsync(api, ctx, mountGen, subsCopy, preferLang, selectedSource)
 		}
 		if ev.EventID == mpvEventPlaybackRestart && subsMounted && !recheckedAfterRestart {
 			recheckedAfterRestart = true
@@ -1401,7 +1460,7 @@ func (m *Manager) mountExternalSubtitlesAsync(
 	gen uint64,
 	subs []model.SubtitleTrack,
 	preferLang string,
-	selection *model.PlaybackTrackSelection,
+	selectedSource string,
 ) {
 	isStillCurrent := func() bool {
 		m.mu.Lock()
@@ -1410,7 +1469,6 @@ func (m *Manager) mountExternalSubtitlesAsync(
 		return ok
 	}
 
-	selectedSource := requestedExternalSubtitle(subs, selection)
 	if len(subs) > 1 && (selectedSource != "" || strings.TrimSpace(preferLang) != "") {
 		sort.SliceStable(subs, func(i, j int) bool {
 			first := subtitleSource(subs[i]) == selectedSource && selectedSource != ""
@@ -1441,12 +1499,16 @@ func (m *Manager) mountExternalSubtitlesAsync(
 			if subSrc == "" {
 				continue
 			}
-			subKey := normalizeSubSourceKey(subSrc)
+			mountPath, err := m.prepareMPVSubtitle(sub)
+			if err != nil || !isStillCurrent() {
+				continue
+			}
+			subKey := normalizeSubSourceKey(mountPath)
 			if _, exists := seenSubs[subKey]; exists {
 				if subSrc == selectedSource {
 					m.ctxMu.RLock()
 					if isStillCurrent() && !m.userPickedSub.Load() {
-						if id := findExternalSubtitleTrackID(api, ctx, subSrc); id > 0 && api.setPropertyString(ctx, "sid", strconv.Itoa(id)) >= 0 {
+						if id := findExternalSubtitleTrackID(api, ctx, mountPath); id > 0 && api.setPropertyString(ctx, "sid", strconv.Itoa(id)) >= 0 {
 							m.userPickedSub.Store(true)
 						}
 					}
@@ -1472,7 +1534,7 @@ func (m *Manager) mountExternalSubtitlesAsync(
 				if subSrc == selectedSource && !m.userPickedSub.Load() {
 					mode = "select"
 				}
-				if api.commandString(ctx, "sub-add "+quoteMPV(subSrc)+" "+mode+args) >= 0 && mode == "select" {
+				if api.commandString(ctx, "sub-add "+quoteMPV(mountPath)+" "+mode+args) >= 0 && mode == "select" {
 					m.userPickedSub.Store(true)
 				}
 			}
@@ -1541,6 +1603,7 @@ func (m *Manager) GetPlaybackState() model.PlayerPlaybackState {
 	chaptersAt := m.cachedChaptersAt
 	cachedChapters := m.cachedChapters
 	st := model.PlayerPlaybackState{
+		Engine:           m.activeEngineLocked(),
 		Active:           playingActive || m.transitioning,
 		PlaybackReady:    playingActive && !m.transitioning && m.readyLoadGen == curLoadGen,
 		HDREDR:           playingActive && !m.transitioning && m.readyLoadGen == curLoadGen && hdrOutputDisplayed(m.activeSurface),
@@ -1580,6 +1643,22 @@ func (m *Manager) GetPlaybackState() model.PlayerPlaybackState {
 		Speed:            1.0,
 		Tracks:           []model.PlayerTrack{},
 		Chapters:         []model.PlayerChapter{},
+	}
+	if native := m.activeNative; native != nil {
+		s := native.state
+		st.Active = m.playing || m.transitioning
+		st.PlaybackReady = s.ready && !m.transitioning
+		st.Paused, st.Buffering, st.Muted = s.paused, !s.paused && s.buffering, s.muted
+		st.PositionSec, st.DurationSec, st.CacheEndSec = s.position, s.duration, s.cacheEnd
+		st.CacheDurationSec = max(0, s.cacheEnd-s.position)
+		st.Volume, st.Speed = s.volume, s.speed
+		st.VideoWidth, st.VideoHeight = s.width, s.height
+		st.ABLoopA, st.ABLoopB = -1, -1
+		st.Tracks = native.captions.playbackTracks(s.tracks)
+		st.SubtitleRevision = native.captions.revision
+		applyEpisodeMarkers(&st, m.currentMarkers)
+		m.mu.Unlock()
+		return st
 	}
 	m.mu.Unlock()
 
@@ -1767,21 +1846,7 @@ func (m *Manager) GetPlaybackState() model.PlayerPlaybackState {
 	m.mu.Lock()
 	markers := m.currentMarkers
 	m.mu.Unlock()
-	for _, mk := range markers {
-		if st.PositionSec >= mk.StartSec && st.PositionSec < mk.EndSec-0.5 {
-			if mk.Type == "intro" {
-				st.SkipKind = "op"
-				st.SkipLabel = "跳过片头"
-				st.SkipTargetSec = mk.EndSec
-				break
-			} else if mk.Type == "credits" {
-				st.SkipKind = "ed"
-				st.SkipLabel = "跳过片尾"
-				st.SkipTargetSec = mk.EndSec
-				break
-			}
-		}
-	}
+	applyEpisodeMarkers(&st, markers)
 
 	// 2. 服务端无 Marker 时回退识别本地 MKV 章节标题
 	if st.SkipKind == "" {
@@ -1813,6 +1878,11 @@ func (m *Manager) CurrentSubtitleFile() string {
 	m.ctxMu.RLock()
 	defer m.ctxMu.RUnlock()
 	m.mu.Lock()
+	if native := m.activeNative; native != nil {
+		source := native.captions.currentSource()
+		m.mu.Unlock()
+		return source
+	}
 	api := m.api
 	ctx := m.activeCtx
 	m.mu.Unlock()
@@ -1846,6 +1916,11 @@ func (m *Manager) CurrentTargetURL() string {
 	m.ctxMu.RLock()
 	defer m.ctxMu.RUnlock()
 	m.mu.Lock()
+	if m.activeNative != nil {
+		target := m.activeReq.TargetURL
+		m.mu.Unlock()
+		return target
+	}
 	api := m.api
 	ctx := m.activeCtx
 	m.mu.Unlock()
@@ -1896,12 +1971,22 @@ func (m *Manager) SetProperty(name, value string) error {
 
 // SelectRememberedTrack 切换当前轨道并返回可跨播放会话恢复的轨道标识。
 func (m *Manager) SelectRememberedTrack(kind string, id int) (version model.PlaybackTrackVersion, choice *model.PlaybackTrackChoice, err error) {
+	m.mu.Lock()
+	native, req := m.activeNative, m.activeReq
+	m.mu.Unlock()
+	if native != nil {
+		if kind != "subtitle" {
+			return version, nil, errors.New("当前 AVPlayer 会话未提供手动音轨切换")
+		}
+		choice, err = m.selectNativeCaption(native, id, false)
+		return req.TrackVersion, choice, err
+	}
 	m.ctxMu.RLock()
 	defer m.ctxMu.RUnlock()
 
 	m.mu.Lock()
 	api, ctx, gen := m.api, m.activeCtx, m.activeLoadGen
-	req := m.activeReq
+	req = m.activeReq
 	m.mu.Unlock()
 	if api == nil || ctx == 0 {
 		return version, nil, errors.New("当前没有活动中的播放器")
@@ -1933,9 +2018,20 @@ func (m *Manager) SelectRememberedTrack(kind string, id int) (version model.Play
 
 // LoadExternalSubtitle 播放中临时挂载本地外挂字幕文件并立即选中为主字幕（若已加载同路径则直接切换不重复添加）。
 func (m *Manager) LoadExternalSubtitle(subPath string) error {
-	subPath = strings.TrimSpace(subPath)
+	subPath = resolveVobSubIndex(strings.TrimSpace(subPath))
 	if subPath == "" {
 		return errors.New("字幕路径为空")
+	}
+	m.mu.Lock()
+	native := m.activeNative
+	generation := m.activeLoadGen
+	m.mu.Unlock()
+	if native != nil {
+		return m.loadNativeExternalCaption(native, subPath)
+	}
+	subPath, err := m.prepareMPVSubtitle(model.SubtitleTrack{URL: subPath})
+	if err != nil {
+		return err
 	}
 	m.ctxMu.RLock()
 	defer m.ctxMu.RUnlock()
@@ -1943,7 +2039,7 @@ func (m *Manager) LoadExternalSubtitle(subPath string) error {
 	m.mu.Lock()
 	api := m.api
 	ctx := m.activeCtx
-	active := m.playing && api != nil && ctx != 0
+	active := m.playing && api != nil && ctx != 0 && m.activeLoadGen == generation
 	m.mu.Unlock()
 	if !active {
 		return errors.New("当前未在播放")
@@ -2048,6 +2144,14 @@ func (m *Manager) PlaybackToken() <-chan struct{} {
 	if !m.playing {
 		return nil
 	}
+	return m.playbackTokenLocked()
+}
+
+// playbackTokenLocked 获取逻辑播放的标识，字幕兼容切换保留现有弹幕任务。
+func (m *Manager) playbackTokenLocked() <-chan struct{} {
+	if m.handoffDanmakuToken != nil {
+		return m.handoffDanmakuToken
+	}
 	return m.activeDone
 }
 
@@ -2055,7 +2159,7 @@ func (m *Manager) PlaybackToken() <-chan struct{} {
 func (m *Manager) SetDanmakuStatus(token <-chan struct{}, status string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.playing && token != nil && m.activeDone == token && !m.danmakuLoaded {
+	if m.playing && token != nil && m.playbackTokenLocked() == token && !m.danmakuLoaded {
 		m.danmakuStatus = status
 	}
 }
@@ -2075,7 +2179,7 @@ func (m *Manager) PublishDanmaku(token <-chan struct{}, count int, visible bool,
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if !m.playing || token == nil || m.activeDone != token {
+	if !m.playing || token == nil || m.playbackTokenLocked() != token {
 		return context.Canceled
 	}
 	m.danmakuLoaded = true
@@ -2091,7 +2195,7 @@ func (m *Manager) PublishDanmaku(token <-chan struct{}, count int, visible bool,
 func (m *Manager) BumpDanmakuVersion(token <-chan struct{}, version int64) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if !m.playing || token == nil || m.activeDone != token {
+	if !m.playing || token == nil || m.playbackTokenLocked() != token {
 		return context.Canceled
 	}
 	m.danmakuVersion = version

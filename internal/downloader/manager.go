@@ -316,7 +316,7 @@ func FindCompanionSubtitles(videoSavePath string) []model.SubtitleTrack {
 			continue
 		}
 		ext := strings.ToLower(filepath.Ext(name))
-		if !companionSubtitleExts[ext] {
+		if !model.IsSubtitleExtension(ext) {
 			continue
 		}
 		lang := strings.TrimSuffix(strings.TrimPrefix(name, prefix), filepath.Ext(name))
@@ -551,19 +551,6 @@ func (m *Manager) Delete(taskID string, deleteFile bool) error {
 	return nil
 }
 
-var companionSubtitleExts = map[string]bool{
-	".srt":    true,
-	".ass":    true,
-	".ssa":    true,
-	".vtt":    true,
-	".sub":    true,
-	".idx":    true,
-	".lrc":    true,
-	".sup":    true,
-	".subrip": true,
-	".webvtt": true,
-}
-
 // removeCompanionSubtitles 删除与视频文件同目录、同文件名前缀的配套外挂字幕文件。
 func removeCompanionSubtitles(videoSavePath string) {
 	dir := filepath.Dir(videoSavePath)
@@ -585,7 +572,7 @@ func removeCompanionSubtitles(videoSavePath string) {
 		if name == fileName || !strings.HasPrefix(name, prefix) {
 			continue
 		}
-		if companionSubtitleExts[strings.ToLower(filepath.Ext(name))] {
+		if model.IsSubtitleExtension(filepath.Ext(name)) {
 			_ = os.Remove(filepath.Join(dir, name))
 		}
 	}

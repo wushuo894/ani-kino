@@ -54,6 +54,7 @@ import DanmakuHeatmap from '../components/player/DanmakuHeatmap.vue'
 import PlayerEpisodeDrawer from '../components/player/PlayerEpisodeDrawer.vue'
 import PlayerQualityPanel from '../components/player/PlayerQualityPanel.vue'
 import PlayerSubtitlePanel from '../components/player/PlayerSubtitlePanel.vue'
+import PlayerTextSubtitle from '../components/player/PlayerTextSubtitle.vue'
 import PlayerStatsOverlay from '../components/player/PlayerStatsOverlay.vue'
 import PlayerRecoveryPanel from '../components/player/PlayerRecoveryPanel.vue'
 import WinControlsCapsule from '../components/layout/WinControlsCapsule.vue'
@@ -88,6 +89,7 @@ const emit = defineEmits<{
 const message = useMessage()
 
 const state = ref<PlayerPlaybackState>({
+  engine: '',
   active: true,
   playbackReady: false,
   paused: false,
@@ -484,6 +486,13 @@ async function handleOnlineSubLoaded(fileName: string) {
   await pollState()
 }
 const danmakuCanvasRef = ref<InstanceType<typeof DanmakuCanvas> | null>(null)
+// 按实际内核控制功能入口，片源回退到 libmpv 后立即恢复对应控制项。
+const systemPlayback = computed(() => state.value.engine === 'avplayer')
+const volumeLimit = computed(() => systemPlayback.value ? 100 : 150)
+const activeEngineLabel = computed(() => {
+  if (systemPlayback.value) return 'AVPlayer'
+  return state.value.engine === 'libmpv' ? 'libmpv' : ''
+})
 const screenshotBusy = ref(false)
 const screenshotCooldown = ref(false)
 const { start: startScreenshotCooldown } = useTimeoutFn(() => {
@@ -1281,7 +1290,7 @@ function onStageWheel(e: WheelEvent) {
   }
   if (Math.abs(e.deltaY) < 4) return
   const step = e.deltaY < 0 ? 5 : -5
-  const nextVol = Math.min(150, Math.max(0, state.value.volume + step))
+  const nextVol = Math.min(volumeLimit.value, Math.max(0, state.value.volume + step))
   if (nextVol !== state.value.volume) {
     handleVolumeChange(nextVol)
     showToast(`音量 ${nextVol}%`, 900)
@@ -1289,6 +1298,7 @@ function onStageWheel(e: WheelEvent) {
 }
 
 async function handleScreenshot(fromShortcut = false) {
+  if (systemPlayback.value) return
   if (!videoReady.value) {
     if (fromShortcut) {
       const now = Date.now()
@@ -1379,8 +1389,9 @@ async function handleSelectSub(key: string) {
 }
 
 async function handleVolumeChange(val: number) {
-  state.value.volume = val
-  await Backend.playerSetVolume(val).catch(() => {})
+  const volume = Math.min(volumeLimit.value, val)
+  state.value.volume = volume
+  await Backend.playerSetVolume(volume).catch(() => {})
 }
 
 async function handleToggleMute() {
@@ -1531,8 +1542,8 @@ function handleKeydown(e: KeyboardEvent) {
     startRightHold()
   } else if (matchKey(e, 'volumeUp')) {
     e.preventDefault()
-    handleVolumeChange(Math.min(150, state.value.volume + 5))
-    showToast(`音量 ${Math.min(150, state.value.volume)}%`, 1000)
+    handleVolumeChange(Math.min(volumeLimit.value, state.value.volume + 5))
+    showToast(`音量 ${state.value.volume}%`, 1000)
   } else if (matchKey(e, 'volumeDown')) {
     e.preventDefault()
     handleVolumeChange(Math.max(0, state.value.volume - 5))
@@ -1549,13 +1560,13 @@ function handleKeydown(e: KeyboardEvent) {
   } else if (matchKey(e, 'toggleMute')) {
     e.preventDefault()
     handleToggleMute()
-  } else if (matchKey(e, 'frameBack')) {
+  } else if (!systemPlayback.value && matchKey(e, 'frameBack')) {
     e.preventDefault()
     void handleFrameStep(false)
-  } else if (matchKey(e, 'frameForward')) {
+  } else if (!systemPlayback.value && matchKey(e, 'frameForward')) {
     e.preventDefault()
     void handleFrameStep(true)
-  } else if (matchKey(e, 'abLoop')) {
+  } else if (!systemPlayback.value && matchKey(e, 'abLoop')) {
     e.preventDefault()
     void handleToggleABLoop()
   } else if (matchKey(e, 'toggleMini')) {
@@ -1567,18 +1578,18 @@ function handleKeydown(e: KeyboardEvent) {
   } else if (matchKey(e, 'nextEpisode') && nextEpisode.value) {
     e.preventDefault()
     emit('switch-episode', nextEpisode.value.id)
-  } else if (matchKey(e, 'subDelayMinus') || e.key === 'z' || e.key === 'Z') {
+  } else if (!systemPlayback.value && (matchKey(e, 'subDelayMinus') || e.key === 'z' || e.key === 'Z')) {
     e.preventDefault()
     Backend.playerAddSubDelay(-0.1).catch(() => {})
     showToast(`字幕延迟 ${(state.value.subDelay - 0.1).toFixed(1)}s`, 1200)
-  } else if (matchKey(e, 'subDelayPlus') || e.key === 'x' || e.key === 'X') {
+  } else if (!systemPlayback.value && (matchKey(e, 'subDelayPlus') || e.key === 'x' || e.key === 'X')) {
     e.preventDefault()
     Backend.playerAddSubDelay(0.1).catch(() => {})
     showToast(`字幕延迟 ${(state.value.subDelay + 0.1).toFixed(1)}s`, 1200)
-  } else if (matchKey(e, 'audioDelayMinus')) {
+  } else if (!systemPlayback.value && matchKey(e, 'audioDelayMinus')) {
     e.preventDefault()
     void handleAudioDelay(-0.05)
-  } else if (matchKey(e, 'audioDelayPlus')) {
+  } else if (!systemPlayback.value && matchKey(e, 'audioDelayPlus')) {
     e.preventDefault()
     void handleAudioDelay(0.05)
   }
@@ -1812,7 +1823,7 @@ onBeforeUnmount(() => {
     <div v-else-if="!isVideoReady" class="player-boot-mask">
       <LoadingLogo />
       <span role="status">{{ playbackWaitingText }}</span>
-      <span v-if="!waitingForLocalVideo" class="boot-speed-pill">{{ playbackSpeedText }}</span>
+      <span v-if="!waitingForLocalVideo && !systemPlayback" class="boot-speed-pill">{{ playbackSpeedText }}</span>
     </div>
 
     <!-- 播放中途缓冲提示（缓冲/载入阶段始终显示实时加载速度） -->
@@ -1820,13 +1831,13 @@ onBeforeUnmount(() => {
       <div v-if="!failure && isVideoReady && state.buffering" class="player-buffer-pill">
         <LoadingLogo />
         <span role="status">正在缓冲</span>
-        <span class="buffer-speed-val">{{ playbackSpeedText }}</span>
+        <span v-if="!systemPlayback" class="buffer-speed-val">{{ playbackSpeedText }}</span>
       </div>
     </Transition>
 
     <!-- 播放中常驻加载速度浮标（默认关闭，可在设置 → 播放与操控中开启） -->
     <div
-      v-if="showPlaybackSpeed && isVideoReady && !state.buffering"
+      v-if="showPlaybackSpeed && isVideoReady && !state.buffering && !systemPlayback"
       class="player-speed-hud"
       :class="{ 'controls-open': topControlsVisible }"
     >
@@ -1843,6 +1854,16 @@ onBeforeUnmount(() => {
       :seek-revision="danmakuSeekRevision"
       :speed="state.speed"
       :payload="danmakuPayload"
+    />
+
+    <PlayerTextSubtitle
+      v-if="systemPlayback && isVideoReady && state.subtitleRevision && !failure"
+      :revision="state.subtitleRevision"
+      :position-sec="state.positionSec"
+      :seek-revision="state.seekSerial"
+      :paused="state.paused || state.buffering"
+      :speed="state.speed"
+      :controls-visible="topControlsVisible"
     />
 
     <!-- 中央透明交互画布：直接透出底层原生 4K HDR / Anime4K 视频画面（滚轮调音量） -->
@@ -1877,6 +1898,7 @@ onBeforeUnmount(() => {
           <span class="btn-label">返回</span>
         </button>
         <div class="player-title" :title="displayPlayerTitle">{{ displayPlayerTitle }}</div>
+        <span v-if="activeEngineLabel" class="player-engine-label" title="当前播放内核">{{ activeEngineLabel }}</span>
       </div>
 
       <div class="top-right">
@@ -2079,6 +2101,7 @@ onBeforeUnmount(() => {
     <!-- 实时播放技术统计浮层 (i 键) -->
     <PlayerStatsOverlay
       v-if="showStats"
+      :system-playback="systemPlayback"
       :video-width="state.videoWidth"
       :video-height="state.videoHeight"
       :video-codec="state.videoCodec"
@@ -2241,7 +2264,7 @@ onBeforeUnmount(() => {
               <NSlider
                 :value="state.muted ? 0 : state.volume"
                 :min="0"
-                :max="150"
+                :max="volumeLimit"
                 :step="5"
                 :tooltip="false"
                 @update:value="handleVolumeChange"
@@ -2261,6 +2284,7 @@ onBeforeUnmount(() => {
 
         <div class="controls-right">
           <AppPopover
+            v-if="!systemPlayback"
             v-model:show="showQualityPanel"
             trigger="click"
             placement="top-end"
@@ -2357,6 +2381,7 @@ onBeforeUnmount(() => {
           </AppPopover>
 
           <AppPopover
+            v-if="!systemPlayback"
             v-model:show="showAudioPanel"
             trigger="click"
             placement="top-end"
@@ -2396,7 +2421,7 @@ onBeforeUnmount(() => {
             :show-arrow="false"
           >
             <template #trigger>
-              <button type="button" class="ctrl-pill-btn" title="字幕与音频延迟">
+              <button type="button" class="ctrl-pill-btn" :title="systemPlayback ? '字幕' : '字幕与音频延迟'">
                 <NIcon :size="14"><TextOutline /></NIcon>
                 <span class="btn-label">字幕</span>
               </button>
@@ -2404,6 +2429,7 @@ onBeforeUnmount(() => {
 
             <PlayerSubtitlePanel
               :state="state"
+              :system-playback="systemPlayback"
               :sub-tracks="subTracks"
               :converting-sub="convertingSub"
               :translating-sub-a-i="translatingSubAI"
@@ -2630,6 +2656,7 @@ onBeforeUnmount(() => {
           </AppPopover>
 
           <button
+            v-if="!systemPlayback"
             type="button"
             class="ctrl-icon-btn"
             :disabled="screenshotDisabled"
@@ -2904,6 +2931,12 @@ onBeforeUnmount(() => {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.player-engine-label {
+  flex-shrink: 0;
+  color: rgba(255, 255, 255, 0.72);
+  font-size: 11px;
 }
 
 /* 居中 Toast */

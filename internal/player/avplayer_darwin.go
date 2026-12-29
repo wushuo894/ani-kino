@@ -1,0 +1,421 @@
+//go:build darwin
+
+package player
+
+import (
+	"errors"
+	"fmt"
+	"math"
+	"path/filepath"
+	"sync"
+	"sync/atomic"
+	"unsafe"
+
+	"github.com/ebitengine/purego"
+	"github.com/ebitengine/purego/objc"
+)
+
+// avTime 和 avTimeRange 保持 CoreMedia 的 CMTime / CMTimeRange ABI。
+type avTime struct {
+	value int64
+	scale int32
+	flags uint32
+	epoch int64
+}
+
+type avTimeRange struct {
+	start, duration avTime
+}
+
+const avLayerSizeMask = 1<<1 | 1<<4 // kCALayerWidthSizable | kCALayerHeightSizable
+
+var avRuntime struct {
+	once         sync.Once
+	err          error
+	viewClass    objc.Class
+	endNotice    objc.ID
+	failedNotice objc.ID
+	legible      objc.ID
+}
+
+type avSeek struct {
+	target float64
+	result atomic.Int32 // 0 等待，1 成功，-1 被取消或跳转失败。
+}
+
+// darwinAVPlayer 的 Objective-C 对象只在 AppKit 主线程访问，通知回调只写入原子标记。
+type darwinAVPlayer struct {
+	item, player, view, layer objc.ID
+	center                    objc.ID
+	observers                 [2]objc.ID
+	window                    objc.ID
+	startSec, speed           float64
+	paused, startingSeek      bool
+	controlRevision           uint64
+	pendingSeek               *avSeek
+	ended, failed             atomic.Bool
+	captions                  avCaptionOptions
+	subtitleOverlay           *avSubtitleOverlay
+	streamTimeline            *mkvLivePlayback
+}
+
+// initAVRuntime 加载系统框架和原生宿主视图，通知常量直接取自 AVFoundation。
+func initAVRuntime() error {
+	avRuntime.once.Do(func() {
+		avRuntime.err = initDarwinMainQueue()
+		if avRuntime.err != nil {
+			return
+		}
+		lib, err := purego.Dlopen("/System/Library/Frameworks/AVFoundation.framework/AVFoundation", purego.RTLD_NOW|purego.RTLD_GLOBAL)
+		if err != nil {
+			avRuntime.err = fmt.Errorf("加载 AVFoundation 失败：%w", err)
+			return
+		}
+		end, err := purego.Dlsym(lib, "AVPlayerItemDidPlayToEndTimeNotification")
+		if err != nil {
+			avRuntime.err = err
+			return
+		}
+		failed, err := purego.Dlsym(lib, "AVPlayerItemFailedToPlayToEndTimeNotification")
+		if err != nil {
+			avRuntime.err = err
+			return
+		}
+		avRuntime.endNotice = *(*objc.ID)(unsafe.Pointer(end))
+		avRuntime.failedNotice = *(*objc.ID)(unsafe.Pointer(failed))
+		legible, err := purego.Dlsym(lib, "AVMediaCharacteristicLegible")
+		if err != nil {
+			avRuntime.err = err
+			return
+		}
+		avRuntime.legible = *(*objc.ID)(unsafe.Pointer(legible))
+		// 继续由上层 WKWebView 接收鼠标事件。
+		avRuntime.viewClass, avRuntime.err = objc.RegisterClass("AniKinoAVPlayerView", objc.GetClass("NSView"), nil, nil, []objc.MethodDef{
+			{Cmd: objc.RegisterName("hitTest:"), Fn: func(_ objc.ID, _ objc.SEL, _ nsPoint) objc.ID { return 0 }},
+		})
+	})
+	return avRuntime.err
+}
+
+// avSend 发送 AVFoundation 和 AppKit 使用的 Objective-C 消息。
+func avSend[T any](object objc.ID, selector string, args ...any) T {
+	return objc.Send[T](object, objc.RegisterName(selector), args...)
+}
+
+// onAVMain 串行化原生对象访问并回收每次调用产生的临时 Objective-C 对象。
+func onAVMain(fn func()) {
+	runOnMainSync(func() {
+		pool := avSend[objc.ID](objc.ID(objc.GetClass("NSAutoreleasePool")), "new")
+		defer avSend[struct{}](pool, "drain")
+		fn()
+	})
+}
+
+// openAVPlayer 创建待加载的媒体，保留 URL 原有的转义与鉴权参数。
+func openAVPlayer(req PlayRequest) (nativePlayer, error) {
+	if req.WindowHandle == 0 {
+		return nil, errors.New("主窗口尚未就绪")
+	}
+	if err := initAVRuntime(); err != nil {
+		return nil, err
+	}
+	p := &darwinAVPlayer{
+		window:         objc.ID(req.WindowHandle),
+		startSec:       req.StartSec,
+		speed:          clampFloat(req.Settings.DefaultSpeed, 0.5, 2, 1),
+		streamTimeline: req.streamTimeline,
+	}
+	if p.streamTimeline != nil {
+		p.startSec = max(0, p.startSec-p.streamTimeline.origin)
+	}
+	p.captions.requested = -1
+	p.captions.preferLanguage = req.Settings.PreferSubtitleLang
+	p.captions.startSelection = req.TrackSelection
+	onAVMain(func() {
+		text := avSend[objc.ID](objc.ID(objc.GetClass("NSString")), "stringWithUTF8String:", req.TargetURL)
+		selector := "URLWithString:"
+		if filepath.IsAbs(req.TargetURL) {
+			selector = "fileURLWithPath:"
+		}
+		target := avSend[objc.ID](objc.ID(objc.GetClass("NSURL")), selector, text)
+		if target == 0 {
+			return
+		}
+		p.item = avSend[objc.ID](avSend[objc.ID](objc.ID(objc.GetClass("AVPlayerItem")), "alloc"), "initWithURL:", target)
+		if p.item == 0 {
+			return
+		}
+		p.player = avSend[objc.ID](avSend[objc.ID](objc.ID(objc.GetClass("AVPlayer")), "alloc"), "initWithPlayerItem:", p.item)
+		if p.player != 0 && req.Settings.RememberVolume {
+			avSend[struct{}](p.player, "setVolume:", float32(clampInt(req.Settings.LastVolume, 0, 100))/100)
+			avSend[struct{}](p.player, "setMuted:", req.Settings.LastMuted)
+		}
+	})
+	if p.player == 0 {
+		p.close()
+		return nil, errors.New("无法创建 AVPlayer 播放实例")
+	}
+	return p, nil
+}
+
+// prepareState 返回 AVPlayerItem 的异步装载结果，并按 AVFoundation 错误分类。
+func (p *darwinAVPlayer) prepareState() (ready bool, err error) {
+	onAVMain(func() {
+		status := avSend[int](p.item, "status")
+		if status == 2 {
+			err = avItemError(avSend[objc.ID](p.item, "error"))
+		} else if avSend[int](p.player, "status") == 2 {
+			err = avItemError(avSend[objc.ID](p.player, "error"))
+		}
+		ready = status == 1
+	})
+	return ready, err
+}
+
+// avItemError 保留兼容性错误与普通加载错误的区别，避免把签名 URL 写进日志或界面。
+func avItemError(nativeError objc.ID) error {
+	code := avSend[int](nativeError, "code")
+	domain := avSend[objc.ID](nativeError, "domain")
+	name := avSend[string](domain, "UTF8String")
+	if name == "AVFoundationErrorDomain" {
+		switch code {
+		case -11821, -11822, -11828, -11833, -11838, -11855:
+			return fmt.Errorf("%w（%d）", errAVPlayerUnsupported, code)
+		}
+	}
+	return fmt.Errorf("AVPlayer 无法加载片源（错误码 %d）", code)
+}
+
+// attachAndStart 将 AVPlayerLayer 挂在透明 WKWebView 底部，复用主窗口的布局和全屏。
+func (p *darwinAVPlayer) attachAndStart() error {
+	onAVMain(func() {
+		content := avSend[objc.ID](p.window, "contentView")
+		if content == 0 {
+			return
+		}
+		frame := avSend[nsRect](content, "bounds")
+		view := avSend[objc.ID](avSend[objc.ID](objc.ID(avRuntime.viewClass), "alloc"), "initWithFrame:", frame)
+		if view == 0 {
+			return
+		}
+		layer := avSend[objc.ID](objc.ID(objc.GetClass("AVPlayerLayer")), "playerLayerWithPlayer:", p.player)
+		if layer == 0 {
+			avSend[struct{}](view, "release")
+			return
+		}
+		// AppKit 管理宿主视图，Core Animation 随其 backing layer 改变视频层大小。
+		avSend[struct{}](view, "setWantsLayer:", true)
+		backing := avSend[objc.ID](view, "layer")
+		if backing == 0 {
+			avSend[struct{}](view, "release")
+			return
+		}
+		black := avSend[objc.ID](objc.ID(objc.GetClass("NSColor")), "blackColor")
+		avSend[struct{}](layer, "setBackgroundColor:", avSend[uintptr](black, "CGColor"))
+		avSend[struct{}](layer, "setFrame:", avSend[nsRect](view, "bounds"))
+		avSend[struct{}](layer, "setAutoresizingMask:", uint32(avLayerSizeMask))
+		avSend[struct{}](backing, "addSublayer:", layer)
+		avSend[struct{}](view, "setAutoresizingMask:", nsViewWidthSizable|nsViewHeightSizable)
+		avSend[struct{}](content, "addSubview:positioned:relativeTo:", view, nsWindowBelow, objc.ID(0))
+		p.view, p.layer = view, layer
+		p.observeEnd()
+		p.loadSubtitleGroup()
+		if p.streamTimeline != nil || (p.startSec > 0 && !math.IsInf(p.startSec, 0)) {
+			p.startingSeek = true
+			p.seek(p.startSec)
+		} else {
+			p.applyRate()
+		}
+	})
+	if p.view == 0 {
+		return errors.New("无法挂载 AVPlayerLayer 视频层")
+	}
+	return nil
+}
+
+// observeEnd 订阅精确的播完和播放失败事件，直播与缓冲状态由播放器快照读取。
+func (p *darwinAVPlayer) observeEnd() {
+	p.center = avSend[objc.ID](objc.ID(objc.GetClass("NSNotificationCenter")), "defaultCenter")
+	for i, notice := range []objc.ID{avRuntime.endNotice, avRuntime.failedNotice} {
+		flag := &p.ended
+		if i == 1 {
+			flag = &p.failed
+		}
+		block := objc.NewBlock(func(_ objc.Block, _ objc.ID) { flag.Store(true) })
+		p.observers[i] = avSend[objc.ID](p.center, "addObserverForName:object:queue:usingBlock:", notice, p.item, objc.ID(0), block)
+		block.Release()
+	}
+}
+
+// seconds 把无效、未知或无限时长（例如直播）归一化为前端可序列化的零值。
+func (t avTime) seconds() float64 {
+	if t.flags&1 == 0 || t.flags&28 != 0 || t.scale <= 0 {
+		return 0
+	}
+	return float64(t.value) / float64(t.scale)
+}
+
+// snapshot 读取原生进度。首次续播跳转完成后，才开始出画和上报进度。
+func (p *darwinAVPlayer) snapshot() (s nativePlaybackSnapshot) {
+	onAVMain(func() {
+		if p.player == 0 {
+			return
+		}
+		if pending := p.pendingSeek; pending != nil {
+			if result := pending.result.Load(); result != 0 {
+				s.seeked = result > 0
+				p.pendingSeek = nil
+				if p.startingSeek {
+					p.startingSeek = false
+					p.applyRate()
+				}
+			}
+		}
+		s.position = avSend[avTime](p.player, "currentTime").seconds()
+		s.duration = avSend[avTime](p.item, "duration").seconds()
+		s.ready = !p.startingSeek && avSend[bool](p.layer, "isReadyForDisplay")
+		s.nativeControlState = p.controlState()
+		s.buffering = !p.paused && (p.pendingSeek != nil || avSend[int](p.player, "timeControlStatus") == 1)
+		size := avSend[nsSize](p.item, "presentationSize")
+		s.width, s.height = int(size.Width), int(size.Height)
+		s.cacheEnd = p.loadedRangeEnd(s.position)
+		s.ended = p.ended.Load()
+		s.failed = p.failed.Load() || avSend[int](p.item, "status") == 2 || avSend[int](p.player, "status") == 2
+		if timeline := p.streamTimeline; timeline != nil {
+			s.position += timeline.origin
+			if s.cacheEnd > 0 {
+				s.cacheEnd += timeline.origin
+			}
+			s.duration = timeline.duration
+			s.failed = s.failed || timeline.failed()
+		}
+		s.tracks = p.subtitleSnapshot()
+	})
+	return s
+}
+
+// loadedRangeEnd 返回播放头所在连续缓冲区的结束位置，避免把不相邻的分片算进缓冲条。
+func (p *darwinAVPlayer) loadedRangeEnd(position float64) float64 {
+	ranges := avSend[objc.ID](p.item, "loadedTimeRanges")
+	for i, count := uintptr(0), avSend[uintptr](ranges, "count"); i < count; i++ {
+		item := avSend[objc.ID](ranges, "objectAtIndex:", i)
+		span := avSend[avTimeRange](item, "CMTimeRangeValue")
+		start := span.start.seconds()
+		end := start + span.duration.seconds()
+		if position >= start && position <= end {
+			return end
+		}
+	}
+	return 0
+}
+
+// control 在主线程执行播放操作，实例释放后拒绝迟到的命令。
+func (p *darwinAVPlayer) control(op nativePlayerControl, value float64) (state nativeControlState, err error) {
+	onAVMain(func() {
+		if p.player == 0 {
+			err = errors.New("AVPlayer 播放已结束")
+			return
+		}
+		switch op {
+		case nativeTogglePause:
+			p.paused = !p.paused
+			p.applyRate()
+		case nativeSetPaused:
+			p.paused = value != 0
+			p.applyRate()
+		case nativeSeek:
+			if p.streamTimeline != nil {
+				value -= p.streamTimeline.origin
+			}
+			p.seek(value)
+		case nativeSeekRelative:
+			position := avSend[avTime](p.player, "currentTime").seconds()
+			if p.pendingSeek != nil && p.pendingSeek.result.Load() == 0 {
+				position = p.pendingSeek.target
+			}
+			p.seek(position + value)
+		case nativeSetVolume:
+			avSend[struct{}](p.player, "setVolume:", float32(clampInt(int(value), 0, 100))/100)
+		case nativeToggleMute:
+			avSend[struct{}](p.player, "setMuted:", !avSend[bool](p.player, "isMuted"))
+		case nativeSetSpeed:
+			p.speed = value
+			p.applyRate()
+		}
+		p.controlRevision++
+		state = p.controlState()
+	})
+	return state, err
+}
+
+// controlState 读取当前控制值，命令返回时可直接同步到前端和记忆音量。
+func (p *darwinAVPlayer) controlState() nativeControlState {
+	return nativeControlState{
+		revision: p.controlRevision,
+		speed:    p.speed,
+		paused:   p.paused,
+		volume:   int(math.Round(float64(avSend[float32](p.player, "volume")) * 100)),
+		muted:    avSend[bool](p.player, "isMuted"),
+	}
+}
+
+// applyRate 保留用户设定的倍速，暂停和系统等待缓冲期间仍使用独立的暂停意图。
+func (p *darwinAVPlayer) applyRate() {
+	if p.paused || p.startingSeek {
+		avSend[struct{}](p.player, "pause")
+		return
+	}
+	avSend[struct{}](p.player, "setRate:", float32(p.speed))
+}
+
+// seek 按毫秒精度定位，异步完成后只发布仍有效的最新一次跳转。
+func (p *darwinAVPlayer) seek(sec float64) {
+	sec = max(0, sec)
+	if duration := avSend[avTime](p.item, "duration").seconds(); duration > 0 {
+		sec = min(sec, duration)
+	}
+	// 保证未知时长的直播也不会将超出 CMTime 表示范围的跳转值传给系统。
+	sec = min(sec, float64(1<<50))
+	pending := &avSeek{target: sec}
+	p.pendingSeek = pending
+	block := objc.NewBlock(func(_ objc.Block, finished bool) {
+		if finished {
+			pending.result.Store(1)
+		} else {
+			pending.result.Store(-1)
+		}
+	})
+	defer block.Release()
+	at := avTime{value: int64(math.Round(sec * 1000)), scale: 1000, flags: 1}
+	tolerance := avTime{value: 100, scale: 1000, flags: 1}
+	avSend[struct{}](p.player, "seekToTime:toleranceBefore:toleranceAfter:completionHandler:", at, tolerance, tolerance, block)
+}
+
+// close 取消原生回调并释放所有持有的对象，兼容未挂载即被取消的起播。
+func (p *darwinAVPlayer) close() {
+	onAVMain(func() {
+		p.replaceSubtitleOverlay(nil)
+		p.closeSubtitleGroup()
+		for i, observer := range p.observers {
+			if observer != 0 {
+				avSend[struct{}](p.center, "removeObserver:", observer)
+				p.observers[i] = 0
+			}
+		}
+		if p.player != 0 {
+			avSend[struct{}](p.player, "pause")
+			avSend[struct{}](p.item, "cancelPendingSeeks")
+			avSend[struct{}](p.player, "replaceCurrentItemWithPlayerItem:", objc.ID(0))
+		}
+		if p.view != 0 {
+			avSend[struct{}](p.layer, "setPlayer:", objc.ID(0))
+			avSend[struct{}](p.layer, "removeFromSuperlayer")
+			avSend[struct{}](p.view, "removeFromSuperview")
+			avSend[struct{}](p.view, "release")
+			p.view, p.layer = 0, 0
+		}
+		avSend[struct{}](p.player, "release")
+		avSend[struct{}](p.item, "release")
+		p.player, p.item = 0, 0
+	})
+}

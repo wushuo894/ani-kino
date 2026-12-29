@@ -23,6 +23,13 @@ const anime4kOptions = [
   { id: 'hq', label: '高清' },
 ]
 
+const engineOptions = [
+  { id: 'libmpv', label: 'libmpv' },
+  { id: 'avplayer', label: 'AVPlayer' },
+]
+// 修改待保存的首选内核，当前播放仍由实际内核完成。
+const prefersAVPlayer = computed(() => props.settings.playbackEngine === 'avplayer')
+
 const hwdecOptions = [
   { id: 'auto-safe', label: '自动安全' },
   { id: 'auto-copy', label: '显存拷贝' },
@@ -54,7 +61,7 @@ const runtimeSummary = computed(() => {
   if (readyCount > 0) {
     return `已就绪 ${readyCount} / 3 项资源，可一键补齐或手动导入`
   }
-  return '尚未部署播放内核，点击右侧「一键下载」或「手动导入」'
+  return '尚未安装 libmpv 资源，可一键下载或手动导入'
 })
 
 async function pickLibmpv() {
@@ -79,12 +86,36 @@ function resetVideoColors() {
       <p>管理内置播放引擎、Anime4K 超分着色器与画质解码开关</p>
     </div>
 
+    <div v-if="status?.avPlayerAvailable" class="group-box">
+      <div class="setting-row">
+        <div class="row-text">
+          <div class="row-title">首选播放内核</div>
+          <div class="row-sub">
+            保存后，下次起播生效。{{ prefersAVPlayer ? 'AVPlayer 可使用 libass 渲染 ASS/SSA 特效，并通过 FFmpeg 显示图形字幕。缺少组件或片源不兼容时使用 libmpv。' : 'libmpv 支持 Anime4K、外挂字幕与更多媒体格式。' }}
+          </div>
+        </div>
+        <div class="lang-segment" role="group" aria-label="首选播放内核">
+          <button
+            v-for="engine in engineOptions"
+            :key="engine.id"
+            type="button"
+            class="lang-seg-btn"
+            :class="{ active: (settings.playbackEngine || 'libmpv') === engine.id }"
+            :aria-pressed="(settings.playbackEngine || 'libmpv') === engine.id"
+            @click="settings.playbackEngine = engine.id"
+          >
+            {{ engine.label }}
+          </button>
+        </div>
+      </div>
+    </div>
+
     <!-- 运行时状态卡 -->
     <div class="group-box">
       <div class="runtime-panel">
         <div class="runtime-header">
           <div class="runtime-title-wrap">
-            <div class="runtime-heading">内置播放引擎与资源</div>
+            <div class="runtime-heading">libmpv 内核与资源</div>
             <div class="runtime-sub" :title="status?.libmpvPath || ''">
               {{ runtimeSummary }}
             </div>
@@ -220,7 +251,7 @@ function resetVideoColors() {
       </div>
     </div>
 
-    <div class="sub-heading">画质增强与解码开关</div>
+    <div class="sub-heading">libmpv 画质增强与解码开关</div>
     <div class="group-box">
       <div class="setting-row">
         <div class="row-text">

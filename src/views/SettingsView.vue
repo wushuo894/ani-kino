@@ -115,6 +115,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   videoContrast: 0,
   videoSaturation: 0,
   videoGamma: 0,
+  playbackEngine: 'libmpv',
   libmpvPath: '',
   audioNormalize: true,
   audioPassthrough: false,
@@ -569,7 +570,7 @@ async function startDownloadAssets() {
 async function confirmClearAssets() {
   const ok = await confirmAction({
     title: '删除内核与资源',
-    content: '确定删除已下载的内置播放内核、Anime4K 超分着色器与兜底字体？删除后需重新下载才能播放。',
+    content: '确定删除已下载的 libmpv 内核、Anime4K 超分着色器与兜底字体？使用 libmpv 播放时需重新下载内核。',
     tone: 'danger',
     confirmText: '删除',
   })
