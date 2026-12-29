@@ -302,7 +302,9 @@ func DecodeEnvelope(raw []byte, encryptionPassword string) (SyncPayload, Envelop
 			}
 			plain = decompressed
 		}
-		var payload SyncPayload
+		payload := SyncPayload{
+			Settings: model.DefaultSettings(),
+		}
 		if err := json.Unmarshal(plain, &payload); err != nil {
 			return SyncPayload{}, env, fmt.Errorf("反序列化同步载荷失败：%w", err)
 		}
@@ -380,6 +382,89 @@ func MergeDeviceLocalSettings(local, remote model.AppSettings) model.AppSettings
 	if strings.TrimSpace(merged.AccentColor) == "" {
 		merged.AccentColor = local.AccentColor
 	}
+	return merged
+}
+
+func isLocalShelfKey(key string, localSourceIDs map[string]struct{}) bool {
+	if len(localSourceIDs) == 0 {
+		return false
+	}
+	sourceID, _, ok := strings.Cut(key, ":")
+	if !ok || sourceID == "" {
+		return false
+	}
+	_, isLocal := localSourceIDs[sourceID]
+	return isLocal
+}
+
+func filterOutLocalShelfKeys(keys []string, localSourceIDs map[string]struct{}) []string {
+	out := make([]string, 0, len(keys))
+	seen := make(map[string]struct{}, len(keys))
+	for _, k := range keys {
+		if k == "" || isLocalShelfKey(k, localSourceIDs) {
+			continue
+		}
+		if _, dup := seen[k]; dup {
+			continue
+		}
+		seen[k] = struct{}{}
+		out = append(out, k)
+	}
+	return out
+}
+
+func mergeShelfKeysPreservingLocal(remoteKeys, localKeys []string, localSourceIDs map[string]struct{}) []string {
+	out := filterOutLocalShelfKeys(remoteKeys, localSourceIDs)
+	if len(localSourceIDs) == 0 {
+		return out
+	}
+	seen := make(map[string]struct{}, len(out)+len(localKeys))
+	for _, k := range out {
+		seen[k] = struct{}{}
+	}
+	for _, k := range localKeys {
+		if k == "" || !isLocalShelfKey(k, localSourceIDs) {
+			continue
+		}
+		if _, dup := seen[k]; dup {
+			continue
+		}
+		seen[k] = struct{}{}
+		out = append(out, k)
+	}
+	return out
+}
+
+// StripLocalShelfSettings 打包上传前剔除本地目录播放源的排序与显隐 key，避免污染其他设备。
+func StripLocalShelfSettings(cfg model.AppSettings, localSourceIDs map[string]struct{}) model.AppSettings {
+	cfg.HomeShelfOrder = filterOutLocalShelfKeys(cfg.HomeShelfOrder, localSourceIDs)
+	cfg.HomeHiddenShelves = filterOutLocalShelfKeys(cfg.HomeHiddenShelves, localSourceIDs)
+	if cfg.HomeHiddenMediaShelves != nil {
+		cfg.HomeHiddenMediaShelves = filterOutLocalShelfKeys(cfg.HomeHiddenMediaShelves, localSourceIDs)
+	}
+	cfg.HistoryHiddenShelves = filterOutLocalShelfKeys(cfg.HistoryHiddenShelves, localSourceIDs)
+	cfg.ContinueHiddenShelves = filterOutLocalShelfKeys(cfg.ContinueHiddenShelves, localSourceIDs)
+	cfg.SearchHiddenShelves = filterOutLocalShelfKeys(cfg.SearchHiddenShelves, localSourceIDs)
+	cfg.RelatedHiddenShelves = filterOutLocalShelfKeys(cfg.RelatedHiddenShelves, localSourceIDs)
+	cfg.HeroExcludedShelves = filterOutLocalShelfKeys(cfg.HeroExcludedShelves, localSourceIDs)
+	return cfg
+}
+
+// MergeDeviceLocalShelfSettings 合并远端媒体库排序与显隐设置时，保留本机本地目录源的原有配置。
+func MergeDeviceLocalShelfSettings(merged, local model.AppSettings, localSourceIDs map[string]struct{}) model.AppSettings {
+	// 兼容旧版同步包：未提供「我的媒体」隐藏列表时，继承远端海报行隐藏列表的非本地部分。
+	remoteMediaHidden := merged.HomeHiddenMediaShelves
+	if remoteMediaHidden == nil {
+		remoteMediaHidden = merged.HomeHiddenShelves
+	}
+	merged.HomeShelfOrder = mergeShelfKeysPreservingLocal(merged.HomeShelfOrder, local.HomeShelfOrder, localSourceIDs)
+	merged.HomeHiddenShelves = mergeShelfKeysPreservingLocal(merged.HomeHiddenShelves, local.HomeHiddenShelves, localSourceIDs)
+	merged.HomeHiddenMediaShelves = mergeShelfKeysPreservingLocal(remoteMediaHidden, local.HomeHiddenMediaShelves, localSourceIDs)
+	merged.HistoryHiddenShelves = mergeShelfKeysPreservingLocal(merged.HistoryHiddenShelves, local.HistoryHiddenShelves, localSourceIDs)
+	merged.ContinueHiddenShelves = mergeShelfKeysPreservingLocal(merged.ContinueHiddenShelves, local.ContinueHiddenShelves, localSourceIDs)
+	merged.SearchHiddenShelves = mergeShelfKeysPreservingLocal(merged.SearchHiddenShelves, local.SearchHiddenShelves, localSourceIDs)
+	merged.RelatedHiddenShelves = mergeShelfKeysPreservingLocal(merged.RelatedHiddenShelves, local.RelatedHiddenShelves, localSourceIDs)
+	merged.HeroExcludedShelves = mergeShelfKeysPreservingLocal(merged.HeroExcludedShelves, local.HeroExcludedShelves, localSourceIDs)
 	return merged
 }
 

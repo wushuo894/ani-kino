@@ -336,6 +336,7 @@ func (a *App) buildSyncPayload() (webdavsync.SyncPayload, int, error) {
 	if err != nil {
 		return webdavsync.SyncPayload{}, 0, err
 	}
+	settings = webdavsync.StripLocalShelfSettings(settings, localSourceIDs)
 
 	allFavs, err := a.store.ListFavorites()
 	if err != nil {
@@ -429,10 +430,21 @@ func (a *App) applySyncPayload(payload webdavsync.SyncPayload, env webdavsync.En
 		importedSources++
 	}
 
-	// 合并通用设置并保留本机窗口、硬件解码与本地路径专属配置
+	// 收集本机本地目录源 ID，合并设置时保留其媒体库排序与隐藏配置。
+	localSourceIDs := make(map[string]struct{})
+	if curSources, serr := a.store.ListSources(); serr == nil {
+		for _, s := range curSources {
+			if s.Type == model.SourceLocal {
+				localSourceIDs[s.ID] = struct{}{}
+			}
+		}
+	}
+
+	// 合并通用设置并保留本机窗口、硬件解码、本地路径与本地目录媒体库隐藏配置
 	localSettings, err := a.GetSettings()
 	if err == nil {
 		mergedSettings := webdavsync.MergeDeviceLocalSettings(localSettings, payload.Settings)
+		mergedSettings = webdavsync.MergeDeviceLocalShelfSettings(mergedSettings, localSettings, localSourceIDs)
 		if err := a.store.SaveSettings(mergedSettings); err != nil {
 			warnings = append(warnings, "全局设置写入失败："+err.Error())
 		} else {

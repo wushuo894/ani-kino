@@ -38,6 +38,7 @@ const emit = defineEmits<{
   'update:show': [value: boolean]
   'update:shelfOrder': [value: string[]]
   'update:hiddenShelves': [key: VisibilityKey, value: string[]]
+  done: []
 }>()
 
 const isVisibilityMode = computed(() => props.mode === 'visibility')
@@ -278,7 +279,7 @@ function resetShelfSettings() {
 
       <div class="shelf-modal-foot">
         <span class="shelf-modal-stat">共 {{ orderedHomeShelves.length }} 个媒体库</span>
-        <NButton type="primary" size="small" @click="emit('update:show', false)">完成</NButton>
+        <NButton type="primary" size="small" @click="emit('done')">完成</NButton>
       </div>
     </div>
   </NModal>

@@ -322,3 +322,62 @@ func TestICloudClientAtomicReadWriteAndPlaceholderList(t *testing.T) {
 		t.Fatalf("删除不存在文件应幂等成功：%v", err)
 	}
 }
+
+func TestStripAndMergeDeviceLocalShelfSettings(t *testing.T) {
+	localIDsA := map[string]struct{}{"local-a": {}}
+	cfgA := model.DefaultSettings()
+	cfgA.HomeShelfOrder = []string{"emby-1:anime", "local-a:local-dir:local-a:0", "emby-1:movie"}
+	cfgA.HomeHiddenShelves = []string{"emby-1:anime", "local-a:local-dir:local-a:0"}
+	cfgA.HomeHiddenMediaShelves = []string{"local-a:local-dir:local-a:0"}
+	cfgA.HistoryHiddenShelves = []string{"emby-1:anime", "local-a:local-dir:local-a:1"}
+	cfgA.ContinueHiddenShelves = []string{"emby-1:anime"}
+	cfgA.SearchHiddenShelves = []string{"local-a:local-dir:local-a:1"}
+	cfgA.RelatedHiddenShelves = []string{"emby-1:movie"}
+	cfgA.HeroExcludedShelves = []string{"emby-1:anime", "local-a:local-dir:local-a:0"}
+
+	stripped := StripLocalShelfSettings(cfgA, localIDsA)
+	if len(stripped.HomeShelfOrder) != 2 || stripped.HomeShelfOrder[0] != "emby-1:anime" || stripped.HomeShelfOrder[1] != "emby-1:movie" {
+		t.Fatalf("上传前未剔除本地源排序 key：%+v", stripped.HomeShelfOrder)
+	}
+	if len(stripped.HomeHiddenShelves) != 1 || stripped.HomeHiddenShelves[0] != "emby-1:anime" {
+		t.Fatalf("上传前未剔除本地源海报行隐藏 key：%+v", stripped.HomeHiddenShelves)
+	}
+	if len(stripped.HomeHiddenMediaShelves) != 0 {
+		t.Fatalf("上传前未剔除本地源媒体库隐藏 key：%+v", stripped.HomeHiddenMediaShelves)
+	}
+	if len(stripped.SearchHiddenShelves) != 0 {
+		t.Fatalf("上传前未剔除本地源搜索隐藏 key：%+v", stripped.SearchHiddenShelves)
+	}
+
+	// 设备 B 拥有自己的本地源 local-b，合并后应保留 local-b 的隐藏与排序，同时应用设备 A 的 emby-1 设置。
+	localIDsB := map[string]struct{}{"local-b": {}}
+	cfgB := model.DefaultSettings()
+	cfgB.HomeShelfOrder = []string{"local-b:local-dir:local-b:0", "emby-1:movie"}
+	cfgB.HomeHiddenShelves = []string{"local-b:local-dir:local-b:0", "emby-1:old"}
+	cfgB.HomeHiddenMediaShelves = []string{"local-b:local-dir:local-b:0"}
+	cfgB.HistoryHiddenShelves = []string{"local-b:local-dir:local-b:1"}
+	cfgB.HeroExcludedShelves = []string{"local-b:local-dir:local-b:0"}
+
+	merged := MergeDeviceLocalShelfSettings(stripped, cfgB, localIDsB)
+	if len(merged.HomeHiddenShelves) != 2 || merged.HomeHiddenShelves[0] != "emby-1:anime" || merged.HomeHiddenShelves[1] != "local-b:local-dir:local-b:0" {
+		t.Fatalf("合并后海报行隐藏异常：%+v", merged.HomeHiddenShelves)
+	}
+	if len(merged.HomeHiddenMediaShelves) != 1 || merged.HomeHiddenMediaShelves[0] != "local-b:local-dir:local-b:0" {
+		t.Fatalf("合并后媒体库隐藏未保留本机本地源：%+v", merged.HomeHiddenMediaShelves)
+	}
+	if len(merged.HistoryHiddenShelves) != 2 || merged.HistoryHiddenShelves[0] != "emby-1:anime" || merged.HistoryHiddenShelves[1] != "local-b:local-dir:local-b:1" {
+		t.Fatalf("合并后观看记录隐藏异常：%+v", merged.HistoryHiddenShelves)
+	}
+	if len(merged.ContinueHiddenShelves) != 1 || merged.ContinueHiddenShelves[0] != "emby-1:anime" {
+		t.Fatalf("合并后继续观看隐藏异常：%+v", merged.ContinueHiddenShelves)
+	}
+
+	// 兼容旧版同步包：远端 HomeHiddenMediaShelves 为 nil 时，应继承远端海报行隐藏并保留本机本地源隐藏。
+	legacyRemote := model.DefaultSettings()
+	legacyRemote.HomeHiddenShelves = []string{"emby-1:legacy"}
+	legacyRemote.HomeHiddenMediaShelves = nil
+	mergedLegacy := MergeDeviceLocalShelfSettings(legacyRemote, cfgB, localIDsB)
+	if len(mergedLegacy.HomeHiddenMediaShelves) != 2 || mergedLegacy.HomeHiddenMediaShelves[0] != "emby-1:legacy" || mergedLegacy.HomeHiddenMediaShelves[1] != "local-b:local-dir:local-b:0" {
+		t.Fatalf("旧版同步包媒体库隐藏继承异常：%+v", mergedLegacy.HomeHiddenMediaShelves)
+	}
+}

@@ -413,7 +413,9 @@ func (a *App) ImportConfigBackup() (model.ImportResult, error) {
 	if err != nil {
 		return model.ImportResult{}, fmt.Errorf("读取备份文件失败：%w", err)
 	}
-	var backup model.ConfigBackup
+	backup := model.ConfigBackup{
+		Settings: model.DefaultSettings(),
+	}
 	if err := json.Unmarshal(raw, &backup); err != nil {
 		return model.ImportResult{}, fmt.Errorf("备份文件格式无效：%w", err)
 	}

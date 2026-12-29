@@ -41,6 +41,7 @@ import WebDAVSyncModal from '../components/settings/WebDAVSyncModal.vue'
 import { mergeHomeShelves, readHomeShelfCatalog, writeHomeShelfCatalog } from '../utils/homeShelves'
 import {
   App,
+  events,
   type AppSettings,
   type ImageCacheStats,
   type MediaShelf,
@@ -443,6 +444,24 @@ async function loadAll() {
     if (!Array.isArray(merged.homeHiddenShelves)) {
       merged.homeHiddenShelves = []
     }
+    if (!Array.isArray(merged.homeHiddenMediaShelves)) {
+      merged.homeHiddenMediaShelves = []
+    }
+    if (!Array.isArray(merged.historyHiddenShelves)) {
+      merged.historyHiddenShelves = []
+    }
+    if (!Array.isArray(merged.continueHiddenShelves)) {
+      merged.continueHiddenShelves = []
+    }
+    if (!Array.isArray(merged.searchHiddenShelves)) {
+      merged.searchHiddenShelves = []
+    }
+    if (!Array.isArray(merged.relatedHiddenShelves)) {
+      merged.relatedHiddenShelves = []
+    }
+    if (!Array.isArray(merged.heroExcludedShelves)) {
+      merged.heroExcludedShelves = []
+    }
     settings.value = merged
     savedSnapshot.value = JSON.stringify(settings.value)
   } else if (cfgRes.status === 'rejected') {
@@ -462,6 +481,10 @@ async function loadAll() {
 }
 
 async function handleExportBackup() {
+  if (isDirty.value) {
+    const ok = await handleSave()
+    if (!ok) return
+  }
   try {
     const saved = await App.exportConfigBackup()
     if (saved) message.success(`已导出配置备份：${saved.split(/[/\\]/).pop()}`)
@@ -487,6 +510,21 @@ async function handleImportBackup() {
 }
 
 const showWebDAVSyncModal = ref(false)
+
+async function openWebDAVSyncModal() {
+  if (isDirty.value) {
+    const ok = await handleSave()
+    if (!ok) return
+  }
+  showWebDAVSyncModal.value = true
+}
+
+async function handleShelfModalDone() {
+  showShelfModal.value = false
+  if (isDirty.value) {
+    await handleSave()
+  }
+}
 
 async function handleWebDAVSynced() {
   await loadAll()
@@ -636,8 +674,23 @@ function handleGuideStatusUpdated(st: PlayerRuntimeStatus) {
   emit('status-updated', st)
 }
 
+let stopWebDAVSyncListener: (() => void) | null = null
+
 onMounted(() => {
   void loadAll()
+  // 后台自动云同步拉取完成后，若当前页面没有未保存的本地编辑，则刷新设置副本以免旧值回写远端。
+  stopWebDAVSyncListener = events.webdavSync.on((res) => {
+    if (res?.action === 'auto-pull' || res?.action === 'pull' || res?.action === 'restore') {
+      if (!isDirty.value) {
+        void loadAll()
+      }
+    }
+  })
+})
+
+onBeforeUnmount(() => {
+  stopWebDAVSyncListener?.()
+  stopWebDAVSyncListener = null
 })
 </script>
 
@@ -757,7 +810,7 @@ onMounted(() => {
           :sources="sources"
           :privacy-status="privacyStatus"
           @open-pin-modal="openPrivacyPinModal"
-          @open-webdav-modal="showWebDAVSyncModal = true"
+          @open-webdav-modal="openWebDAVSyncModal"
           @lock-privacy="emit('lock-privacy')"
           @request-unlock="emit('request-unlock')"
           @export-backup="handleExportBackup"
@@ -814,6 +867,7 @@ onMounted(() => {
       :hidden-shelves="settings"
       @update:shelf-order="(v) => (settings.homeShelfOrder = v)"
       @update:hidden-shelves="(key, value) => (settings[key] = value)"
+      @done="handleShelfModalDone"
     />
 
     <WebDAVSyncModal

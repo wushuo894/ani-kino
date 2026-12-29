@@ -1768,6 +1768,27 @@ func normalizeStoredSettings(cfg *model.AppSettings) {
 	if cfg.HomeHiddenMediaShelves == nil {
 		cfg.HomeHiddenMediaShelves = append([]string{}, cfg.HomeHiddenShelves...)
 	}
+	if cfg.HomeShelfOrder == nil {
+		cfg.HomeShelfOrder = []string{}
+	}
+	if cfg.HomeHiddenShelves == nil {
+		cfg.HomeHiddenShelves = []string{}
+	}
+	if cfg.HistoryHiddenShelves == nil {
+		cfg.HistoryHiddenShelves = []string{}
+	}
+	if cfg.ContinueHiddenShelves == nil {
+		cfg.ContinueHiddenShelves = []string{}
+	}
+	if cfg.SearchHiddenShelves == nil {
+		cfg.SearchHiddenShelves = []string{}
+	}
+	if cfg.RelatedHiddenShelves == nil {
+		cfg.RelatedHiddenShelves = []string{}
+	}
+	if cfg.HeroExcludedShelves == nil {
+		cfg.HeroExcludedShelves = []string{}
+	}
 	cfg.PlaybackEngine = model.NormalizePlaybackEngine(cfg.PlaybackEngine)
 	cfg.HDRMode = model.NormalizeHDRMode(cfg.HDRMode)
 }
