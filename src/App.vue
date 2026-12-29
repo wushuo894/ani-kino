@@ -83,6 +83,8 @@ export interface UIPreferences {
   homeSectionOrder: string[]
   homeShelfOrder: string[]
   homeHiddenShelves: string[]
+  homeHiddenMediaShelves: string[]
+  heroExcludedShelves: string[]
   heroAutoPlay: boolean
   heroAutoPlaySec: number
   posterDensity: 'compact' | 'normal' | 'large'
@@ -102,6 +104,8 @@ const uiPrefs = ref<UIPreferences>({
   homeSectionOrder: ['continue', 'schedule', 'mymedia', 'shelves'],
   homeShelfOrder: [],
   homeHiddenShelves: [],
+  homeHiddenMediaShelves: [],
+  heroExcludedShelves: [],
   heroAutoPlay: true,
   heroAutoPlaySec: 8,
   posterDensity: 'normal',
@@ -111,8 +115,18 @@ const uiPrefs = ref<UIPreferences>({
   showOriginalTitle: false,
 })
 
+let historyHiddenShelves: string[] = []
+const continueHiddenShelves = ref(new Set<string>())
+const searchHiddenShelves = ref(new Set<string>())
+const relatedVisibilityKey = ref('')
+const continueVisibilityKey = computed(() => continueHiddenShelves.value.size ? JSON.stringify([...continueHiddenShelves.value]) : '')
+
 function syncUIPrefsFromSettings(cfg: AppSettings | null | undefined) {
   if (!cfg) return
+  historyHiddenShelves = [...(cfg.historyHiddenShelves ?? [])].sort()
+  continueHiddenShelves.value = new Set([...(cfg.continueHiddenShelves ?? [])].sort())
+  searchHiddenShelves.value = new Set([...(cfg.searchHiddenShelves ?? [])].sort())
+  relatedVisibilityKey.value = JSON.stringify([...(cfg.relatedHiddenShelves ?? [])].sort())
   setAccentColor(cfg.accentColor || 'indigo', isDark.value)
   uiPrefs.value = {
     enableMonetBg: cfg.enableMonetBg ?? true,
@@ -127,6 +141,8 @@ function syncUIPrefsFromSettings(cfg: AppSettings | null | undefined) {
         : ['continue', 'schedule', 'mymedia', 'shelves'],
     homeShelfOrder: Array.isArray(cfg.homeShelfOrder) ? [...cfg.homeShelfOrder] : [],
     homeHiddenShelves: Array.isArray(cfg.homeHiddenShelves) ? [...cfg.homeHiddenShelves] : [],
+    homeHiddenMediaShelves: Array.isArray(cfg.homeHiddenMediaShelves) ? [...cfg.homeHiddenMediaShelves] : [],
+    heroExcludedShelves: Array.isArray(cfg.heroExcludedShelves) ? [...cfg.heroExcludedShelves] : [],
     heroAutoPlay: cfg.heroAutoPlay ?? true,
     heroAutoPlaySec: cfg.heroAutoPlaySec > 0 ? cfg.heroAutoPlaySec : 8,
     posterDensity: (cfg.posterDensity as UIPreferences['posterDensity']) || 'normal',
@@ -315,6 +331,11 @@ const shelfRecordMode = computed(() => {
 const actorFilter = ref('')
 const searchKeyword = ref('')
 const searchAll = ref(false)
+const searchIncludeHidden = ref(false)
+const searchShelfBlocked = computed(() => Boolean(activeShelf.value && searchKeyword.value.trim() && !searchIncludeHidden.value &&
+  searchHiddenShelves.value.has(`${activeShelf.value.sourceId}:${activeShelf.value.id}`)))
+const continueShelfBlocked = computed(() => Boolean(activeShelf.value && shelfSubTab.value === 'continue' &&
+  continueHiddenShelves.value.has(`${activeShelf.value.sourceId}:${activeShelf.value.id}`)))
 const localSearchScope = computed(() => activeShelf.value ? '当前媒体库' : activeSourceId.value ? '当前播放源' : undefined)
 const globalSearchActive = computed(() => searchAll.value && Boolean(searchKeyword.value.trim()))
 const shelfSearchKey = computed(() => activeShelf.value && !globalSearchActive.value
@@ -383,6 +404,7 @@ function writeLastBootHints(hints: LastBootHints) {
 interface HomeCacheSnapshot {
   items: MediaItem[]
   continueWatching: ContinueWatchingItem[]
+  continueVisibilityKey?: string
   homeShelves: MediaShelf[]
   aniRSSHomeHero?: MediaItem[]
   animeSchedule?: ScheduleDay[]
@@ -421,7 +443,8 @@ function readHomeCache(sourceId: string): HomeCacheSnapshot | null {
     return {
       items: (parsed.items || []).map((it) => remapMediaItem(it, base)),
       aniRSSHomeHero: (parsed.aniRSSHomeHero || []).map(it => remapMediaItem(it, base)),
-      continueWatching: (parsed.continueWatching || []).map((cw) => ({
+      // 不复用其他显隐配置下的续播快照，等本次请求返回后再显示。
+      continueWatching: (continueVisibilityKey.value === (parsed.continueVisibilityKey ?? '') ? parsed.continueWatching ?? [] : []).map((cw) => ({
         ...cw,
         item: remapMediaItem(cw.item, base),
       })),
@@ -467,6 +490,7 @@ function writeHomeCache(
     const payload: HomeCacheSnapshot = {
       items: list.filter(isPublic).slice(0, 60),
       continueWatching: cw.filter(entry => isPublic(entry.item)).slice(0, 24),
+      continueVisibilityKey: continueVisibilityKey.value,
       homeShelves: shelves.filter(shelf => publicIds.has(shelf.sourceId)),
       aniRSSHomeHero: aniRSSHomeHero.value.filter(isPublic),
       animeSchedule: schedule.map(day => ({ ...day, items: (day.items ?? []).filter(entry => isPublic(entry.item)) })),
@@ -1851,8 +1875,27 @@ function handleFilterActor(name: string) {
   refreshItems()
 }
 
+// 观看记录在后端筛选，保存隐藏设置后让仍在请求中的旧列表失效。
 function handleSettingsSaved(cfg: AppSettings) {
+  const previous = historyHiddenShelves
+  const previousContinue = continueVisibilityKey.value
+  const previousSearch = JSON.stringify([...searchHiddenShelves.value])
   syncUIPrefsFromSettings(cfg)
+  if (JSON.stringify(previous) !== JSON.stringify(historyHiddenShelves)) {
+    watchHistoryRequest++
+    watchHistory.value = []
+    watchHistorySource.value = undefined
+    watchHistoryLoading.value = false
+    if (activeTab.value === 'history') void refreshWatchHistory()
+  }
+  if (previousContinue !== continueVisibilityKey.value) {
+    continueWatching.value = []
+    void refreshItems(true)
+  }
+  if (previousSearch !== JSON.stringify([...searchHiddenShelves.value])) {
+    searchIncludeHidden.value = false
+    searchVisibilityEpoch.value++
+  }
 }
 
 function revealSearchResultsIfNeeded() {
@@ -1927,6 +1970,12 @@ const favoriteBrowseItems = computed(() => {
 })
 
 const remoteSearchKeys = computed(() => new Set([...remoteSearchItems.value, ...allLocalSearchItems.value].map(mediaKey)))
+// 有媒体库排除项时，搜索只展示已筛选的查询结果，避免首页预览把已排除作品带回来。
+const visibleBrowseSearchItems = computed(() => {
+  const items = !globalSearchActive.value && activeTab.value === 'favorites' ? favoriteBrowseItems.value : baseBrowseItems.value
+  if (!searchHiddenShelves.value.size || searchIncludeHidden.value || (!searchKeyword.value.trim() && !actorFilter.value)) return items
+  return items.filter(item => remoteSearchKeys.value.has(mediaKey(item)))
+})
 const visibleSearchSources = computed(() => JSON.stringify(sources.value.map(source => source.id).sort()))
 const searchContext = () => [
   searchKeyword.value,
@@ -1943,7 +1992,7 @@ const indexedSearchFailed = ref(false)
 let searchGeneration = 0
 
 // 关键词、演职员、来源或隐私状态变化都会使旧响应失效。
-const indexedSearchContext = () => [...searchContext(), actorFilter.value] as const
+const indexedSearchContext = () => [...searchContext(), actorFilter.value, searchIncludeHidden.value] as const
 watch(indexedSearchContext, ([value, , shelfKey, , , , actor]) => {
   searchGeneration++
   remoteSearchItems.value = []
@@ -1954,17 +2003,18 @@ watch(indexedSearchContext, ([value, , shelfKey, , , , actor]) => {
   searchFailedSources.value = 0
   searchPending.value = Boolean((value.trim() || actor) && !shelfKey)
   if (!value.trim()) searchAll.value = false
+  if (!value.trim() && !actor) searchIncludeHidden.value = false
 }, { flush: 'sync' })
 
 // 本地索引和演职员查询独立续页，普通远端关键词结果不会重复请求。
 async function loadIndexedSearchPage(start = 0) {
-  const [value, sourceId, shelfKey, all, , , actor] = indexedSearchContext()
+  const [value, sourceId, shelfKey, all, , , actor, includeHidden] = indexedSearchContext()
   if ((!value.trim() && !actor) || shelfKey || indexedSearchLoading.value) return
   const generation = searchGeneration
   indexedSearchLoading.value = true
   indexedSearchFailed.value = false
   try {
-    const page = await Backend.searchIndexedPage(all ? '' : sourceId, value.trim(), actor, start)
+    const page = await Backend.searchIndexedPage(all ? '' : sourceId, value.trim(), actor, start, includeHidden)
     if (generation !== searchGeneration) return
     const entries = [...allLocalSearchItems.value, ...(page.items ?? [])]
     allLocalSearchItems.value = [...new Map(entries.map(item => [mediaKey(item), item])).values()]
@@ -1976,11 +2026,11 @@ async function loadIndexedSearchPage(start = 0) {
   }
 }
 
-watchDebounced(indexedSearchContext, async ([value, sourceId, shelfKey, all, , , actor]) => {
+watchDebounced(indexedSearchContext, async ([value, sourceId, shelfKey, all, , , actor, includeHidden]) => {
   const keyword = value.trim()
   if ((!keyword && !actor) || shelfKey) return
   const generation = searchGeneration
-  const updateRemote = keyword && !actor ? Backend.searchRemoteItemsWithStatus(all ? '' : sourceId, keyword).then(result => {
+  const updateRemote = keyword && !actor ? Backend.searchRemoteItemsWithStatus(all ? '' : sourceId, keyword, includeHidden).then(result => {
     if (generation !== searchGeneration) return
     remoteSearchItems.value = result.items
     searchFailedSources.value += result.failedSources
@@ -2436,7 +2486,7 @@ onBeforeUnmount(() => {
                   v-else
                   :key="homeViewKey"
                   :visible="!settingsOpen && !detailVisible && (!activeShelf || globalSearchActive) && !activePlayer"
-                  :items="!globalSearchActive && activeTab === 'favorites' ? favoriteBrowseItems : baseBrowseItems"
+                  :items="visibleBrowseSearchItems"
                   :favorites-has-more="favoriteResultScope === favoriteBrowseScope && Boolean(browseFavoriteNext)"
                   :favorites-loading="browseFavoritesLoading"
                   @load-more-favorites="loadBrowseFavorites(browseFavoriteNext)"
@@ -2457,6 +2507,8 @@ onBeforeUnmount(() => {
                   :keyword="searchKeyword"
                   :remote-search-keys="remoteSearchKeys"
                   :search-pending="searchPending"
+                  :has-hidden-search-shelves="searchHiddenShelves.size > 0"
+                  :include-hidden-search="searchIncludeHidden"
                   :search-failed-sources="searchFailedSources + Number(indexedSearchFailed)"
                   :indexed-search-has-more="indexedSearchNext > 0"
                   :indexed-search-loading="indexedSearchLoading"
@@ -2473,6 +2525,7 @@ onBeforeUnmount(() => {
                   @clear-actor="actorFilter = ''"
                   @clear-search="handleSearchKeywordUpdate('')"
                   @search-all="handleSearchScopeChange(true)"
+                  @toggle-hidden-search="searchIncludeHidden = !searchIncludeHidden"
                   @switch-tab="handleSelectTab"
                   @refresh="refreshItems()"
                   @retry-home-source="retryHomeShelfSource"
@@ -2496,6 +2549,9 @@ onBeforeUnmount(() => {
                 :has-sources="sources.length > 0"
                 :title="activeShelfTitle ?? activeShelf.title"
                 :keyword="searchKeyword"
+                :include-hidden-search="searchIncludeHidden"
+                :shelf-search-blocked="searchShelfBlocked"
+                :shelf-continue-blocked="continueShelfBlocked"
                 :can-search-all="!searchAll && Boolean(localSearchScope)"
                 mode="library"
                 :shelf-sub-tab="shelfSubTab"
@@ -2527,6 +2583,7 @@ onBeforeUnmount(() => {
                 @quick-play="handleQuickPlay"
                 @clear-search="handleSearchKeywordUpdate('')"
                 @search-all="handleSearchScopeChange(true)"
+                @toggle-hidden-search="searchIncludeHidden = !searchIncludeHidden"
                 @add-source="handleOpenAddSource"
                 @clear-actor="actorFilter = ''"
                 @switch-tab="handleSelectTab"
@@ -2553,6 +2610,7 @@ onBeforeUnmount(() => {
                 :item-id="activeDetail.itemId"
                 :preview-item="activeDetail.preview"
                 :return-state="activeDetail.returnState"
+                :related-visibility-key="relatedVisibilityKey"
                 :sources="detailSources"
                 :default-preset-id="defaultPresetId"
                 :show-original-title="uiPrefs.showOriginalTitle"

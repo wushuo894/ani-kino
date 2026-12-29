@@ -101,6 +101,29 @@ func TestDetailRecommendations(t *testing.T) {
 		t.Fatalf("unexpected hidden or repeated request: hidden=%d current=%d", hiddenCalls.Load(), sameCalls.Load())
 	}
 
+	// 推荐缓存保持原始结果，改变媒体库显隐后直接按新设置过滤。
+	app.itemLibCache = map[string]string{
+		"current:series": "shows", "current:similar": "shows",
+		"other:similar-copy": "shows", "other:new": "excluded",
+	}
+	cfg := model.DefaultSettings()
+	cfg.RelatedHiddenShelves = []string{"other:excluded"}
+	if err := db.SaveSettings(cfg); err != nil {
+		t.Fatal(err)
+	}
+	filtered, err := app.GetExpandedRelatedItems("current", "current", true)
+	if err != nil || len(filtered.CollectionItems) != 1 || len(filtered.SimilarItems) != 2 {
+		t.Fatalf("unexpected shelf-filtered recommendations: %+v, %v", filtered, err)
+	}
+	cfg.RelatedHiddenShelves = nil
+	if err := db.SaveSettings(cfg); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := app.GetExpandedRelatedItems("current", "current", true)
+	if err != nil || len(restored.SimilarItems) != 3 || sameCalls.Load() != 1 {
+		t.Fatalf("raw cache should still contain the original recommendations: %+v, %v", restored, err)
+	}
+
 	// Once locked, cached results and late results from that source cannot be returned.
 	src, err := db.GetSource("other")
 	if err != nil || src == nil {

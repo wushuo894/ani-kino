@@ -326,8 +326,7 @@ function handleAddSource() {
   background: rgba(255, 255, 255, 0.1);
 }
 
-.source-capsule.embedded .src-avatar,
-.source-capsule.embedded .src-dot-badge {
+.source-capsule.embedded .src-avatar {
   width: 20px;
   height: 20px;
 }
@@ -357,20 +356,6 @@ function handleAddSource() {
 .source-capsule.is-dark .src-all-badge {
   color: #fff;
   background: #3b4e83;
-}
-
-.src-dot-badge {
-  width: 22px;
-  height: 22px;
-  border-radius: 999px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 10px;
-  font-weight: 800;
-  color: #fff;
-  background: var(--badge-color);
-  flex-shrink: 0;
 }
 
 .src-label {

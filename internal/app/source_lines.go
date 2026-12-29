@@ -299,7 +299,7 @@ func (a *App) PlayerSwitchSourceLine(lineID string) (model.SourceLine, error) {
 		a.restorePlaybackLine(updated, src.ActiveLineID)
 		return model.SourceLine{}, context.Canceled
 	}
-	if err := a.playEpisodeWithRecovery(seq, st.SourceID, st.ItemID, st.EpisodeID, st.PresetID, max(0, latest.PositionSec), false, false, nil); err != nil {
+	if err := a.playEpisodeWithRecovery(seq, st.SourceID, st.ItemID, st.EpisodeID, st.PresetID, max(0, latest.PositionSec), false, false); err != nil {
 		a.restorePlaybackLine(updated, src.ActiveLineID)
 		return model.SourceLine{}, err
 	}

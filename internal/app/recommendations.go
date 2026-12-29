@@ -96,12 +96,43 @@ func (a *App) GetRelatedItems(sourceID, itemID string, refresh bool) (model.Rela
 	if refresh {
 		a.recommendations.invalidate()
 	}
-	return a.getDetailRecommendations(sourceID, itemID, false, false)
+	return a.getVisibleRecommendations(sourceID, itemID, false, false)
 }
 
 // GetExpandedRelatedItems adds confirmed anime relations and optionally fills the recommendations from other sources.
 func (a *App) GetExpandedRelatedItems(sourceID, itemID string, crossSource bool) (model.RelatedMedia, error) {
-	return a.getDetailRecommendations(sourceID, itemID, true, crossSource)
+	return a.getVisibleRecommendations(sourceID, itemID, true, crossSource)
+}
+
+// getVisibleRecommendations 按当前设置过滤同系列与推荐结果，保留可复用的原始缓存。
+func (a *App) getVisibleRecommendations(sourceID, itemID string, expanded, crossSource bool) (model.RelatedMedia, error) {
+	out, err := a.getDetailRecommendations(sourceID, itemID, expanded, crossSource)
+	cfg, _ := a.store.GetSettings()
+	excluded := excludedShelvesBySource(cfg.RelatedHiddenShelves, "")
+	if len(excluded) == 0 {
+		return out, err
+	}
+	type entry struct {
+		item       model.MediaItem
+		collection bool
+	}
+	entries := make([]entry, 0, len(out.CollectionItems)+len(out.SimilarItems))
+	for _, item := range out.CollectionItems {
+		entries = append(entries, entry{item: item, collection: true})
+	}
+	for _, item := range out.SimilarItems {
+		entries = append(entries, entry{item: item})
+	}
+	out.CollectionItems = []model.MediaItem{}
+	out.SimilarItems = []model.MediaItem{}
+	for _, entry := range filterShelfEntries(a, entries, excluded, func(entry entry) model.MediaItem { return entry.item }) {
+		if entry.collection {
+			out.CollectionItems = append(out.CollectionItems, entry.item)
+		} else {
+			out.SimilarItems = append(out.SimilarItems, entry.item)
+		}
+	}
+	return out, err
 }
 
 func (a *App) getDetailRecommendations(sourceID, itemID string, expanded, crossSource bool) (model.RelatedMedia, error) {
@@ -138,7 +169,7 @@ func (a *App) getDetailRecommendations(sourceID, itemID string, expanded, crossS
 		if !expanded {
 			return a.recommendationsForSource(ctx, *src, cur)
 		}
-		base, _ := a.GetRelatedItems(sourceID, itemID, false)
+		base, _ := a.getDetailRecommendations(sourceID, itemID, false, false)
 		return a.expandRecommendations(ctx, sources, cur, base)
 	})
 

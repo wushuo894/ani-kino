@@ -8,14 +8,9 @@ export function applyMonetFromUrl(url?: string | null) {
   ambientImageUrl.value = (url || '').trim()
 }
 
-export function resetMonetColor() {
-  ambientImageUrl.value = ''
-}
-
 export function useMonetColor() {
   return {
     ambientImageUrl,
     applyMonetFromUrl,
-    resetMonetColor,
   }
 }

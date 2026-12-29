@@ -6,7 +6,7 @@ import { useDocumentVisibility, useIntervalFn, usePreferredReducedMotion, useTim
 import { NIcon } from 'naive-ui'
 import { ChevronBackOutline, ChevronForwardOutline, PlayOutline, Star } from '@vicons/ionicons5'
 import type { MediaItem } from '../../mygo'
-import { applyMonetFromUrl } from '../../composables/useMonetColor'
+import { useMonetColor } from '../../composables/useMonetColor'
 
 const props = withDefaults(
   defineProps<{
@@ -89,6 +89,8 @@ const documentVisibility = useDocumentVisibility()
 const reducedMotion = usePreferredReducedMotion()
 const heroVisible = computed(() => props.active && documentVisibility.value === 'visible')
 const heroEffectsActive = computed(() => heroVisible.value && reducedMotion.value !== 'reduce')
+const { ambientImageUrl, applyMonetFromUrl } = useMonetColor()
+let appliedHeroAmbient = ''
 const heroLowRes = ref(false)
 // 双层交叉淡入淡出背景槽位，切换 Hero 剧照时预加载后平滑过渡（零硬切闪烁）
 const heroBgSlots = ref<[string, string]>(['', ''])
@@ -163,6 +165,7 @@ watch(
     const fallbackLowRes = Boolean(hero && !hero.backdropUrl)
     setHeroBackdrop(src, fallbackLowRes)
     applyMonetFromUrl(src)
+    appliedHeroAmbient = src.trim()
   },
   { immediate: true },
 )
@@ -287,7 +290,10 @@ watch(
 )
 
 onBeforeUnmount(() => {
+  // 撤掉当前轮播写入的底图，并让尚未完成的图片回调失效。
+  heroBgSwitchSeq++
   cancelPrewarmHeroImages()
+  if (appliedHeroAmbient && ambientImageUrl.value === appliedHeroAmbient) ambientImageUrl.value = ''
 })
 </script>
 

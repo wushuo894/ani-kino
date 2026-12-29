@@ -77,8 +77,8 @@ func (a *App) applyLocalFavorites(items []model.MediaItem) {
 	}
 }
 
-// SearchIndexedPage reads the next matching page from each indexed source.
-func (a *App) SearchIndexedPage(sourceID, keyword, actor string, start int) (model.MediaShelfPage, error) {
+// SearchIndexedPage 返回各索引源的搜索页，筛选作品后保留原始分页游标。
+func (a *App) SearchIndexedPage(sourceID, keyword, actor string, start int, includeHiddenShelves bool) (model.MediaShelfPage, error) {
 	out := model.MediaShelfPage{Start: start, Items: []model.MediaItem{}}
 	filter := model.ShelfFilter{Keyword: strings.TrimSpace(keyword), Actor: strings.TrimSpace(actor)}
 	if start < 0 || filter == (model.ShelfFilter{}) {
@@ -103,6 +103,10 @@ func (a *App) SearchIndexedPage(sourceID, keyword, actor string, start int) (mod
 				out.NextStart = start + 50
 			}
 		}
+	}
+	if !includeHiddenShelves {
+		cfg, _ := a.store.GetSettings()
+		out.Items = a.filterMediaShelves(out.Items, cfg.SearchHiddenShelves, sourceID)
 	}
 	return out, nil
 }
@@ -275,7 +279,7 @@ func (a *App) ListAnimeSchedule(sourceID string) ([]model.ScheduleDay, error) {
 	return merged, nil
 }
 
-// ListAniRSSHomeHero loads artwork independently of the homepage shelves and recommendations.
+// ListAniRSSHomeHero 独立补齐公开 ANI-RSS 播放源的首页轮播剧照。
 func (a *App) ListAniRSSHomeHero(sourceID string) ([]model.MediaItem, error) {
 	const limit = 8
 	all, err := a.store.ListSources()
@@ -283,8 +287,8 @@ func (a *App) ListAniRSSHomeHero(sourceID string) ([]model.MediaItem, error) {
 		return nil, err
 	}
 	targets := make([]model.MediaSource, 0)
-	for _, src := range a.filterVisibleSources(all) {
-		if src.Type == model.SourceAniRSS && (sourceID == "" || src.ID == sourceID) {
+	for _, src := range all {
+		if !src.Hidden && src.Type == model.SourceAniRSS && (sourceID == "" || src.ID == sourceID) {
 			targets = append(targets, src)
 		}
 	}
@@ -306,23 +310,11 @@ func (a *App) ListAniRSSHomeHero(sourceID string) ([]model.MediaItem, error) {
 	jobs.Wait()
 	items := make([]model.MediaItem, 0, limit)
 	for i, batch := range batches {
-		if current, err := a.store.GetSource(targets[i].ID); err == nil && current != nil && a.isSourceVisible(*current) {
+		if current, err := a.store.GetSource(targets[i].ID); err == nil && current != nil && !current.Hidden {
 			items = append(items, batch...)
 		}
 	}
 	return items, nil
-}
-
-// ListHomeShelves 返回可用的媒体库列表，供首页排序设置等只需要列表的调用方使用。
-func (a *App) ListHomeShelves(sourceID string) ([]model.MediaShelf, error) {
-	results, err := a.ListHomeShelvesBySource(sourceID)
-	shelves := make([]model.MediaShelf, 0)
-	for _, result := range results {
-		if !result.Unavailable || sourceID != "" {
-			shelves = append(shelves, result.Shelves...)
-		}
-	}
-	return shelves, err
 }
 
 // ListHomeShelvesBySource 按播放源返回结果，区分刷新失败和成功返回空列表。
@@ -591,6 +583,12 @@ func (a *App) ListShelfPlaybackPage(sourceID, shelfID, mode, keyword string, sta
 	src, err := a.store.GetSource(sourceID)
 	if err != nil || src == nil || !a.isSourceVisible(*src) || start < 0 {
 		return out, err
+	}
+	if mode == "continue" {
+		cfg, _ := a.store.GetSettings()
+		if slices.Contains(cfg.ContinueHiddenShelves, sourceID+":"+shelfID) {
+			return out, nil
+		}
 	}
 	belongs := func(item model.MediaItem) bool { return item.LibraryID == shelfID }
 	var members map[string]bool
@@ -1459,6 +1457,18 @@ func (a *App) ListContinueWatching(sourceID string, limit int) ([]model.Continue
 	if limit <= 0 {
 		limit = 24
 	}
+	cfg, _ := a.store.GetSettings()
+	excluded := excludedShelvesBySource(cfg.ContinueHiddenShelves, sourceID)
+	if len(excluded) == 0 {
+		return a.listContinueWatching(sourceID, limit)
+	}
+	list, err := a.listContinueWatching(sourceID, max(limit, min(limit, 50)*4))
+	list = a.filterPlaybackShelves(list, excluded)
+	return list[:min(len(list), limit)], err
+}
+
+// listContinueWatching 读取续播候选并合并待同步进度，随后再按展示设置筛选。
+func (a *App) listContinueWatching(sourceID string, limit int) ([]model.ContinueWatchingItem, error) {
 	list := make([]model.ContinueWatchingItem, 0)
 	seen := map[[2]string]bool{}
 
@@ -1556,6 +1566,20 @@ func (a *App) ListWatchHistory(sourceID string, limit int) ([]model.ContinueWatc
 	if limit <= 0 {
 		limit = 60
 	}
+	cfg, _ := a.store.GetSettings()
+	excluded := excludedShelvesBySource(cfg.HistoryHiddenShelves, sourceID)
+	if len(excluded) == 0 {
+		return a.listWatchHistory(sourceID, limit)
+	}
+
+	// 多取一批最近记录，为被隐藏的条目留出补位空间，避免无限拉取远端历史。
+	list, err := a.listWatchHistory(sourceID, max(limit, min(limit, 50)*4))
+	list = a.filterPlaybackShelves(list, excluded)
+	return list[:min(len(list), limit)], err
+}
+
+// listWatchHistory 聚合并补齐原始记录，媒体库过滤在待同步进度合并之后执行。
+func (a *App) listWatchHistory(sourceID string, limit int) ([]model.ContinueWatchingItem, error) {
 	if sourceID != "" {
 		src, err := a.store.GetSource(sourceID)
 		if err == nil && src != nil {
@@ -2054,7 +2078,11 @@ func (a *App) remapStreamURL(raw string) string {
 const alternateCandidateLimit = 12
 
 // FindAlternateSourceWorks 按 SQLite 索引、ANI-RSS 订阅身份或服务端元数据 ID 查找同一作品。
-func (a *App) FindAlternateSourceWorks(sourceID string, work model.WorkIdentity, originalTitle string) ([]model.MediaItem, error) {
+func (a *App) FindAlternateSourceWorks(sourceID string, work model.WorkIdentity, originalTitle string) (matches []model.MediaItem, err error) {
+	defer func() {
+		cfg, _ := a.store.GetSettings()
+		matches = a.filterMediaShelves(matches, cfg.RelatedHiddenShelves, sourceID)
+	}()
 	src, err := a.store.GetSource(sourceID)
 	if err != nil {
 		return nil, err
@@ -2114,7 +2142,11 @@ func (a *App) FindAlternateSourceWorks(sourceID string, work model.WorkIdentity,
 }
 
 // SearchAlternateSourceCandidates 使用较小的搜索上限，普通全库搜索继续沿用原有范围。
-func (a *App) SearchAlternateSourceCandidates(sourceID, title string) ([]model.MediaItem, error) {
+func (a *App) SearchAlternateSourceCandidates(sourceID, title string) (matches []model.MediaItem, err error) {
+	defer func() {
+		cfg, _ := a.store.GetSettings()
+		matches = a.filterMediaShelves(matches, cfg.RelatedHiddenShelves, sourceID)
+	}()
 	src, err := a.store.GetSource(sourceID)
 	if err != nil {
 		return nil, err

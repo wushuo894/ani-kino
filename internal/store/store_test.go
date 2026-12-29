@@ -10,6 +10,33 @@ import (
 	"github.com/wushuo894/ani-kino/internal/store/dbgen"
 )
 
+// TestHomeShelfVisibilityMigration 覆盖旧设置的共享隐藏列表及新版显式空列表。
+func TestHomeShelfVisibilityMigration(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "settings.db"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	if err := st.q.UpsertAppKV(context.Background(), dbgen.UpsertAppKVParams{
+		Key: "settings", Value: `{"homeHiddenShelves":["disk:nested"]}`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := st.GetSettings()
+	if err != nil || len(cfg.HomeHiddenMediaShelves) != 1 || cfg.HomeHiddenMediaShelves[0] != "disk:nested" {
+		t.Fatalf("legacy visibility was not inherited: %+v (%v)", cfg.HomeHiddenMediaShelves, err)
+	}
+	cfg.HomeHiddenMediaShelves = []string{}
+	if err := st.SaveSettings(cfg); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err = st.GetSettings()
+	if err != nil || len(cfg.HomeHiddenMediaShelves) != 0 || len(cfg.HomeHiddenShelves) != 1 {
+		t.Fatalf("independent visibility was not saved: posters=%v libraries=%v (%v)", cfg.HomeHiddenShelves, cfg.HomeHiddenMediaShelves, err)
+	}
+}
+
 // 旧版开关分别迁移到自动 HDR 和色调映射，显式关闭应始终按原样保存。
 func TestHDRSettingsMigration(t *testing.T) {
 	st, err := Open(filepath.Join(t.TempDir(), "settings.db"), nil)

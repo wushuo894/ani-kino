@@ -624,6 +624,7 @@ func (c *Client) convertContinueItem(src model.MediaSource, m plexMetadata, seen
 			ID:          targetID,
 			SourceID:    src.ID,
 			SourceType:  model.SourcePlex,
+			LibraryID:   strings.TrimSpace(m.LibrarySectionID.String()),
 			MediaType:   mediaType,
 			TMDBID:      tmdbID,
 			BangumiID:   bangumiID,

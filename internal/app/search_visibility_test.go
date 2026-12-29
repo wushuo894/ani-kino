@@ -61,7 +61,7 @@ func TestRemoteSearchRespectsPrivacy(t *testing.T) {
 			t.Fatalf("搜索应保留公开结果和失败数量：%+v, %v", result, err)
 		}
 	}
-	assertVisibleResult(a.SearchRemoteItemsWithStatus("", "match"))
+	assertVisibleResult(a.SearchRemoteItemsWithStatus("", "match", false))
 	select {
 	case <-hiddenStarted:
 		t.Fatal("锁定时调用了隐藏源的搜索接口")
@@ -78,7 +78,7 @@ func TestRemoteSearchRespectsPrivacy(t *testing.T) {
 	done := make(chan outcome, 1)
 	// 保留隐藏源的请求，直到用户重新锁定隐私。
 	go func() {
-		result, err := a.SearchRemoteItemsWithStatus("", "match")
+		result, err := a.SearchRemoteItemsWithStatus("", "match", false)
 		done <- outcome{result, err}
 	}()
 	select {

@@ -220,13 +220,6 @@ func (m *Manager) ResumeIDs(ids []string) {
 	}
 }
 
-// SetRootDir 更新程序设置的下载根目录，用于删除本地文件时限制向上清理空文件夹的边界。
-func (m *Manager) SetRootDir(dir string) {
-	m.mu.Lock()
-	m.rootDir = strings.TrimSpace(dir)
-	m.mu.Unlock()
-}
-
 // effectiveRootDir 返回规范化后的下载根目录（留空时回退至默认下载目录）。
 func (m *Manager) effectiveRootDir() string {
 	m.mu.Lock()

@@ -8,7 +8,6 @@ import SourceChoicePopover, { type SourceChoice } from '../components/common/Sou
 import SourceTypeIcon from '../components/common/SourceTypeIcon.vue'
 import AppPopover from '../components/common/AppPopover.vue'
 import {
-  AddOutline,
   ArrowDownOutline,
   ArrowUpOutline,
   ChatbubbleEllipsesOutline,
@@ -81,6 +80,7 @@ import { usePosterGridWindow } from '../composables/usePosterGridWindow'
 import { getTitleInitial, getTitleSortKey, matchMediaItem } from '../utils/search'
 import { alternateWorkMatch, catalogWorkIdentity, groupContinueWatching, groupCrossSourceWorks, sourceWorkDescription } from '../utils/alternateMediaSources'
 import { formatClock, formatShelfTitle } from '../utils/format'
+import { homeShelfKey as shelfKey, selectHomeHeroItems } from '../utils/homeShelves'
 import { shelfPageStart, supportsShelfFilters, supportsShelfPaging, supportsShelfSort, type ShelfPageOrder, type ShelfRange } from '../utils/shelfPaging'
 
 const props = defineProps<{
@@ -107,6 +107,10 @@ const props = defineProps<{
   indexedSearchHasMore?: boolean
   indexedSearchLoading?: boolean
   searchFailedSources?: number
+  hasHiddenSearchShelves?: boolean
+  includeHiddenSearch?: boolean
+  shelfSearchBlocked?: boolean
+  shelfContinueBlocked?: boolean
   canSearchAll?: boolean
   mode: 'home' | 'library' | 'favorites'
   shelfSubTab?: ShelfSubTab
@@ -142,6 +146,7 @@ const emit = defineEmits<{
   'clear-actor': []
   'clear-search': []
   'search-all': []
+  'toggle-hidden-search': []
   'switch-tab': [tab: 'library' | 'favorites']
   refresh: []
   'history-deleted': []
@@ -428,10 +433,6 @@ const {
   800,
   { immediate: false },
 )
-
-function shelfKey(sh: Pick<MediaShelf, 'sourceId' | 'id'>): string {
-  return `${sh.sourceId}:${sh.id}`
-}
 
 function shelfDanmakuKey(sh: MediaShelf): string {
   const srcType = (sh.sourceType || sh.items?.[0]?.sourceType || '').toLowerCase()
@@ -975,6 +976,8 @@ const prefs = computed<UIPreferences>(() => ({
       : ['continue', 'schedule', 'mymedia', 'shelves'],
   homeShelfOrder: Array.isArray(props.uiPrefs?.homeShelfOrder) ? props.uiPrefs.homeShelfOrder : [],
   homeHiddenShelves: Array.isArray(props.uiPrefs?.homeHiddenShelves) ? props.uiPrefs.homeHiddenShelves : [],
+  homeHiddenMediaShelves: Array.isArray(props.uiPrefs?.homeHiddenMediaShelves) ? props.uiPrefs.homeHiddenMediaShelves : [],
+  heroExcludedShelves: Array.isArray(props.uiPrefs?.heroExcludedShelves) ? props.uiPrefs.heroExcludedShelves : [],
   heroAutoPlay: props.uiPrefs?.heroAutoPlay ?? true,
   heroAutoPlaySec: props.uiPrefs?.heroAutoPlaySec ?? 8,
   posterDensity: props.uiPrefs?.posterDensity ?? 'normal',
@@ -1507,16 +1510,14 @@ onBeforeUnmount(() => {
 const DEFAULT_HOME_SECTION_ORDER = ['continue', 'schedule', 'mymedia', 'shelves'] as const
 type HomeSectionKey = (typeof DEFAULT_HOME_SECTION_ORDER)[number]
 
-// 按用户自定义排序与显隐配置过滤首页展示的媒体库（同时作用于「我的媒体」与下方海报行）
-const visibleShelves = computed<MediaShelf[]>(() => {
-  const hiddenSet = new Set(prefs.value.homeHiddenShelves || [])
+// 海报行与「我的媒体」沿用同一排序，各自应用对应的隐藏选项。
+const orderedShelves = computed<MediaShelf[]>(() => {
   const orderList = prefs.value.homeShelfOrder || []
   const orderIdx = new Map<string, number>()
   orderList.forEach((k, idx) => orderIdx.set(k, idx))
 
   return props.shelves
     .map((sh, origIdx) => ({ sh, origIdx, key: shelfKey(sh) }))
-    .filter((entry) => !hiddenSet.has(entry.key))
     .sort((a, b) => {
       const ia = orderIdx.has(a.key) ? (orderIdx.get(a.key) as number) : Number.MAX_SAFE_INTEGER
       const ib = orderIdx.has(b.key) ? (orderIdx.get(b.key) as number) : Number.MAX_SAFE_INTEGER
@@ -1524,6 +1525,14 @@ const visibleShelves = computed<MediaShelf[]>(() => {
       return a.origIdx - b.origIdx
     })
     .map((entry) => entry.sh)
+})
+const visibleShelves = computed(() => {
+  const hidden = new Set(prefs.value.homeHiddenShelves)
+  return orderedShelves.value.filter(shelf => !hidden.has(shelfKey(shelf)))
+})
+const mediaCardShelves = computed(() => {
+  const hidden = new Set(prefs.value.homeHiddenMediaShelves)
+  return orderedShelves.value.filter(shelf => !hidden.has(shelfKey(shelf)))
 })
 
 // 来源恢复或晚到的媒体库插入时，正在浏览的海报行保持在原位。
@@ -1605,37 +1614,17 @@ function shelfPreviewItems(shelf: MediaShelf) {
   return quarkPreviewItems.value.get(shelfKey(shelf)) ?? shelf.items
 }
 
-const heroSourceItems = computed<MediaItem[]>(() => {
-  const enriched = new Map((props.aniRssHomeHero ?? []).map(item => [JSON.stringify([item.sourceId, item.id]), item]))
-  const candidates = props.items.map(item => enriched.get(JSON.stringify([item.sourceId, item.id])) ?? item)
-  const known = new Set(candidates.map(item => JSON.stringify([item.sourceId, item.id])))
-  for (const [key, item] of enriched) {
-    if (!known.has(key)) candidates.push(item)
-  }
-  if (candidates.some(item => item.backdropUrl || item.posterUrl)) return candidates
-  const seen = new Set<string>()
-  const out: MediaItem[] = []
-  for (const sh of visibleShelves.value.length > 0 ? visibleShelves.value : props.shelves) {
-    for (const it of sh.items || []) {
-      const k = `${it.sourceId}:${it.id}`
-      if (!seen.has(k) && (it.backdropUrl || it.posterUrl)) {
-        seen.add(k)
-        out.push(it)
-      }
-    }
-  }
-  if (out.length === 0) {
-    for (const cw of props.continueWatching) {
-      const it = cw.item
-      const k = `${it.sourceId}:${it.id}`
-      if (!seen.has(k) && (it.backdropUrl || it.posterUrl)) {
-        seen.add(k)
-        out.push(it)
-      }
-    }
-  }
-  return out
-})
+const heroPublicSourceIds = computed(() => (props.sources ?? []).filter(source => !source.hidden).map(source => source.id).sort())
+// 筛选变化时重建轮播，立即丢弃上一轮的淡出剧照和预加载队列。
+const heroFilterKey = computed(() => JSON.stringify([heroPublicSourceIds.value, [...prefs.value.heroExcludedShelves].sort()]))
+const heroSourceItems = computed(() => selectHomeHeroItems({
+  publicSourceIds: heroPublicSourceIds.value,
+  excludedShelfKeys: prefs.value.heroExcludedShelves,
+  shelves: props.shelves,
+  items: props.items,
+  enrichedItems: props.aniRssHomeHero ?? [],
+  continueWatching: props.continueWatching,
+}))
 
 const hasHeroArtwork = computed(() => heroSourceItems.value.length > 0)
 const showHeroBlock = computed(
@@ -1729,7 +1718,7 @@ const showScheduleBlock = computed(
   () => props.mode === 'home' && prefs.value.homeShowSchedule && props.schedule.length > 0 && !props.keyword && !props.actorFilter,
 )
 const showMyMediaBlock = computed(
-  () => props.mode === 'home' && prefs.value.homeShowMyMedia && visibleShelves.value.length > 0 && !props.keyword && !props.actorFilter,
+  () => props.mode === 'home' && prefs.value.homeShowMyMedia && mediaCardShelves.value.length > 0 && !props.keyword && !props.actorFilter,
 )
 
 const ANIRSS_SHELF_IDS = new Set(['recent', 'watching', 'ova', 'all'])
@@ -1748,7 +1737,7 @@ const shelfFanPostersMap = computed<Record<string, { posters: string[]; ambient:
   const result: Record<string, { posters: string[]; ambient: string }> = {}
   const globalUsed = new Set<string>()
 
-  for (const sh of visibleShelves.value) {
+  for (const sh of mediaCardShelves.value) {
     if (!isCustomArtShelf(sh)) continue
     const key = `${sh.sourceId}:${sh.id}`
     const candidates: string[] = []
@@ -2093,11 +2082,25 @@ async function removeFavoriteFromSource(item: MediaItem) {
     <div v-if="actorFilter" class="actor-filter-bar">
       <span>正在筛选演职员 / 声优相关作品：</span>
       <NTag type="info" round closable @close="emit('clear-actor')">{{ actorFilter }}</NTag>
+      <NButton v-if="hasHiddenSearchShelves && !keyword.trim()" size="tiny" secondary @click="emit('toggle-hidden-search')">
+        {{ includeHiddenSearch ? '仅显示可见媒体库' : '显示隐藏媒体库' }}
+      </NButton>
+    </div>
+
+    <div v-if="shelfId && keyword.trim() && includeHiddenSearch" class="actor-filter-bar">
+      <NButton size="tiny" secondary @click="emit('toggle-hidden-search')">仅显示可见媒体库</NButton>
+    </div>
+
+    <div v-if="shelfContinueBlocked || shelfSearchBlocked" class="search-empty shelf-visibility-empty">
+      <h4>{{ shelfContinueBlocked ? '此媒体库的继续观看已隐藏' : '此媒体库的搜索结果已隐藏' }}</h4>
+      <NButton v-if="!shelfContinueBlocked" size="small" secondary @click="emit('toggle-hidden-search')">
+        显示隐藏媒体库
+      </NButton>
     </div>
 
     <!-- 空状态：首页模式下只要货架、继续观看或追番表任意非空就不应误落入空态 -->
     <HomeEmptyState
-      v-if="
+      v-else-if="
         !showSearchHeader && !isShelfBrowser && !homeSourceWarnings.length && !loading && !searchPending &&
         filteredItems.length === 0 &&
         (keyword.trim() || mode !== 'home' || (!showHeroBlock && shelves.length === 0 && continueWatching.length === 0 && schedule.length === 0))
@@ -2117,6 +2120,7 @@ async function removeFavoriteFromSource(item: MediaItem) {
       <!-- 首页专属：全屏 100vh 移轴景深 Hero Banner -->
       <HomeHeroBanner
         v-if="showHeroBlock"
+        :key="heroFilterKey"
         :items="heroSourceItems"
         :is-dark="isDark"
         :auto-play="prefs.heroAutoPlay"
@@ -2233,9 +2237,9 @@ async function removeFavoriteFromSource(item: MediaItem) {
         <div class="section-head">
           <h3>我的媒体</h3>
         </div>
-        <HorizontalShelf :item-count="visibleShelves.length">
+        <HorizontalShelf :item-count="mediaCardShelves.length">
           <article
-            v-for="sh in visibleShelves"
+            v-for="sh in mediaCardShelves"
             :key="shelfKey(sh)"
             class="view-cover-card"
             @click="emit('open-shelf', sh)"
@@ -2614,6 +2618,9 @@ async function removeFavoriteFromSource(item: MediaItem) {
         <div v-if="showSearchHeader" class="section-head search-results-head">
           <h3>搜索结果</h3>
           <div class="search-results-meta">
+            <NButton v-if="hasHiddenSearchShelves" size="tiny" secondary @click="emit('toggle-hidden-search')">
+              {{ includeHiddenSearch ? '仅显示可见媒体库' : '显示隐藏媒体库' }}
+            </NButton>
             <span v-if="posterCards.length" class="section-count">{{ posterCards.length }} 部作品</span>
             <span v-if="searchBusy" class="search-status-chip" :role="posterCards.length ? 'status' : undefined">
               搜索中
@@ -2799,10 +2806,10 @@ async function removeFavoriteFromSource(item: MediaItem) {
     </template>
 
     <PageLoadingLogo
-      :show="showPageLoading"
+      :show="showPageLoading && !shelfContinueBlocked && !shelfSearchBlocked"
       :label="mode === 'library' ? '正在加载媒体库' : mode === 'favorites' ? '正在加载收藏' : '正在加载首页'"
     />
-    <PageLoadingLogo :show="searchWaitingForResults && showSearchLogo" label="正在搜索" compact />
+    <PageLoadingLogo :show="!shelfContinueBlocked && !shelfSearchBlocked && searchWaitingForResults && showSearchLogo" label="正在搜索" compact />
 
     <!-- 封面毛玻璃右键菜单 -->
     <ContextMenu
@@ -3017,145 +3024,6 @@ async function removeFavoriteFromSource(item: MediaItem) {
   outline-offset: 2px;
 }
 
-.floating-topbar {
-  position: fixed;
-  top: 0;
-  left: var(--active-sidebar-width);
-  right: 0;
-  z-index: 35;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  padding: calc(14px + var(--desktop-titlebar-height) * 0.2) 32px 14px;
-  background: linear-gradient(180deg, rgba(11, 14, 20, 0.42) 0%, transparent 100%);
-  pointer-events: none;
-  transition: left 0.24s cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.floating-topbar > * {
-  pointer-events: auto;
-}
-
-.topbar-title {
-  font-size: 16px;
-  font-weight: 600;
-  color: var(--ink-primary);
-}
-
-.search-capsule {
-  width: min(296px, 42vw);
-  height: 36px;
-  padding: 0 10px 0 13px;
-  border-radius: 999px;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  background: var(--bg-search-capsule, color-mix(in srgb, var(--bg-canvas) 36%, rgba(15, 23, 42, 0.24)));
-  backdrop-filter: blur(22px) saturate(160%);
-  -webkit-backdrop-filter: blur(22px) saturate(160%);
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.14);
-  transition: width 0.24s cubic-bezier(0.22, 1, 0.36, 1), background 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
-}
-
-.search-capsule:hover {
-  background: color-mix(in srgb, var(--bg-canvas) 44%, rgba(15, 23, 42, 0.3));
-  border-color: rgba(255, 255, 255, 0.28);
-}
-
-.search-capsule.focused {
-  width: min(368px, 48vw);
-  background: color-mix(in srgb, var(--bg-canvas) 76%, rgba(15, 23, 42, 0.22));
-  border-color: rgba(var(--monet-rgb), 0.65);
-  box-shadow: 0 0 0 3px rgba(var(--monet-rgb), 0.18), 0 10px 28px rgba(0, 0, 0, 0.2);
-}
-
-.search-icon {
-  color: rgba(255, 255, 255, 0.78);
-  flex-shrink: 0;
-  transition: color 0.18s ease;
-}
-
-.search-capsule.focused .search-icon {
-  color: var(--accent);
-}
-
-.search-native-input {
-  flex: 1;
-  min-width: 0;
-  height: 100%;
-  border: none;
-  outline: none;
-  background: transparent;
-  color: #f8fafc;
-  font-size: 13px;
-  font-family: inherit;
-}
-
-.search-native-input::placeholder {
-  color: rgba(241, 245, 249, 0.68);
-}
-
-.search-capsule.focused .search-native-input {
-  color: var(--ink-primary);
-}
-
-.search-capsule.focused .search-native-input::placeholder {
-  color: var(--ink-muted);
-}
-
-.search-clear-btn {
-  width: 20px;
-  height: 20px;
-  border-radius: 999px;
-  border: none;
-  background: rgba(148, 163, 184, 0.26);
-  color: var(--ink-primary);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  flex-shrink: 0;
-}
-
-.search-clear-btn:hover {
-  background: rgba(148, 163, 184, 0.42);
-}
-
-.search-kbd {
-  padding: 2px 6px;
-  border-radius: 6px;
-  font-size: 10.5px;
-  font-family: inherit;
-  font-weight: 600;
-  color: rgba(241, 245, 249, 0.72);
-  background: rgba(255, 255, 255, 0.12);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  flex-shrink: 0;
-  user-select: none;
-}
-
-.search-capsule.focused .search-kbd {
-  color: var(--ink-muted);
-  background: var(--bg-nav-hover);
-  border-color: var(--border-subtle);
-}
-
-.circle-action {
-  width: 34px;
-  height: 34px;
-  border-radius: 999px;
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-glass-pill);
-  backdrop-filter: blur(14px);
-  color: var(--ink-primary);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-}
-
 .actor-filter-bar {
   display: flex;
   align-items: center;
@@ -3163,6 +3031,10 @@ async function removeFavoriteFromSource(item: MediaItem) {
   padding: 72px 36px 12px;
   font-size: 13px;
   color: var(--ink-secondary);
+}
+
+.shelf-visibility-empty {
+  margin: 84px 42px 24px;
 }
 
 .filter-bar {
@@ -3192,10 +3064,6 @@ async function removeFavoriteFromSource(item: MediaItem) {
 
 .library-section.top-safe {
   padding-top: 76px;
-}
-
-.hero-overlap-shelf {
-  margin-top: -66px;
 }
 
 .section-head {
@@ -3361,56 +3229,6 @@ async function removeFavoriteFromSource(item: MediaItem) {
 .search-empty-btn.secondary:hover {
   border-color: var(--border-strong);
   color: var(--ink-primary);
-}
-
-.media-cat-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
-  gap: 14px;
-}
-
-.media-cat-card {
-  position: relative;
-  height: 106px;
-  border-radius: 16px;
-  padding: 16px 18px;
-  color: #ffffff;
-  cursor: pointer;
-  overflow: hidden;
-  display: flex;
-  flex-direction: column;
-  justify-content: flex-end;
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  backdrop-filter: blur(18px);
-  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.26);
-  transition: transform 0.2s ease, box-shadow 0.2s ease;
-}
-
-.media-cat-card:hover {
-  transform: translateY(-3px);
-  box-shadow: 0 16px 34px rgba(0, 0, 0, 0.28);
-}
-
-.cat-title {
-  font-size: 17px;
-  font-weight: 800;
-  letter-spacing: -0.01em;
-}
-
-.cat-sub {
-  font-size: 10px;
-  letter-spacing: 0.18em;
-  opacity: 0.8;
-  margin-top: 2px;
-}
-
-.cat-count {
-  position: absolute;
-  top: 12px;
-  right: 16px;
-  font-size: 26px;
-  font-weight: 800;
-  opacity: 0.26;
 }
 
 .continue-first-shelf {
@@ -4083,31 +3901,6 @@ button.card-source-badge:focus-visible {
   font-size: 28px;
   font-weight: 800;
   color: var(--ink-muted);
-}
-
-.poster-score,
-.poster-ep-badge {
-  position: absolute;
-  padding: 2px 7px;
-  border-radius: 999px;
-  font-size: 11px;
-  font-weight: 600;
-  color: #fff;
-  background: rgba(15, 23, 42, 0.72);
-  backdrop-filter: blur(8px);
-}
-
-.poster-score {
-  top: 8px;
-  left: 8px;
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-}
-
-.poster-ep-badge {
-  bottom: 8px;
-  right: 8px;
 }
 
 .poster-played-badge {

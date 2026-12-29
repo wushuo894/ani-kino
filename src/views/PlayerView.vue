@@ -500,7 +500,6 @@ const {
   danmakuSearching,
   danmakuApplying,
   danmakuApplyingKey,
-  danmakuResults,
   danmakuPayload,
   danmakuHeatmapEnabled,
   danmakuAreaPct,
@@ -517,7 +516,6 @@ const {
   danmakuBadgeText,
   danmakuGroups,
   resetDanmakuPayload,
-  refreshDanmakuPayload,
   syncDanmakuFromPoll,
   toggleDanmakuOrder,
   toggleDanmakuGroup,
@@ -2674,12 +2672,6 @@ onBeforeUnmount(() => {
   white-space: nowrap;
 }
 
-.player-engine-label {
-  flex-shrink: 0;
-  color: rgba(255, 255, 255, 0.72);
-  font-size: 11px;
-}
-
 /* 居中 Toast */
 .player-toast {
   position: absolute;
@@ -3600,8 +3592,7 @@ onBeforeUnmount(() => {
 }
 
 /* 禁止列弹性容器在小窗受限时压扁字幕列表/选项行，统一由外层面板平滑滚动 */
-.quality-popover > *,
-.qp-track-list > * {
+.quality-popover > * {
   flex-shrink: 0;
 }
 
@@ -3957,48 +3948,6 @@ onBeforeUnmount(() => {
   gap: 8px;
   font-size: 11.5px;
   color: #cbd5e1;
-}
-
-/* 使用标准块级流代替列弹性布局，彻底避免 Windows WebView2 在 max-height 下压扁按钮行 */
-.qp-track-list {
-  display: block;
-  max-height: 120px;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-}
-
-.qp-track-btn {
-  display: block;
-  width: 100%;
-  min-height: 28px;
-  line-height: 18px;
-  box-sizing: border-box;
-  text-align: left;
-  padding: 5px 8px;
-  border: none;
-  border-radius: 7px;
-  background: transparent;
-  color: #cbd5e1;
-  font-size: 12px;
-  cursor: pointer;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.qp-track-btn + .qp-track-btn {
-  margin-top: 3px;
-}
-
-.qp-track-btn:hover {
-  background: rgba(255, 255, 255, 0.08);
-  color: #ffffff;
-}
-
-.qp-track-btn.active {
-  background: rgba(79, 70, 229, 0.35);
-  color: #ffffff;
-  font-weight: 600;
 }
 
 .qp-action-btn {

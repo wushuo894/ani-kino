@@ -1,6 +1,61 @@
-import type { HomeShelfSourceResult, MediaShelf, MediaSource } from '../mygo'
+import type { ContinueWatchingItem, HomeShelfSourceResult, MediaItem, MediaShelf, MediaSource } from '../mygo'
 
 const SHELF_CATALOG_PREFIX = 'anikino:home-shelf-catalog:v1:'
+
+// 首页排序、显隐和轮播共用来源与媒体库组合键。
+export function homeShelfKey(shelf: Pick<MediaShelf, 'sourceId' | 'id'>): string {
+  return `${shelf.sourceId}:${shelf.id}`
+}
+
+interface HomeHeroCandidates {
+  publicSourceIds: readonly string[]
+  excludedShelfKeys: readonly string[]
+  shelves: MediaShelf[]
+  items: MediaItem[]
+  enrichedItems: MediaItem[]
+  continueWatching: ContinueWatchingItem[]
+}
+
+// 缓存、补图和续播候选走相同的来源与媒体库过滤；有排除项的来源需要确认作品归属。
+export function selectHomeHeroItems({
+  publicSourceIds, excludedShelfKeys, shelves, items, enrichedItems, continueWatching,
+}: HomeHeroCandidates): MediaItem[] {
+  const publicSources = new Set(publicSourceIds)
+  const excludedShelves = new Set(excludedShelfKeys)
+  const restrictedSources = new Set(publicSourceIds.filter(id => excludedShelfKeys.some(key => key.startsWith(`${id}:`))))
+  const allowedShelves = shelves.filter(shelf => publicSources.has(shelf.sourceId) && !excludedShelves.has(homeShelfKey(shelf)))
+  const allowedShelfKeys = new Set(allowedShelves.map(homeShelfKey))
+  const itemKey = (item: MediaItem) => JSON.stringify([item.sourceId, item.id])
+  const allowedShelfItems = allowedShelves.flatMap(shelf => shelf.items ?? [])
+  const allowedItemKeys = new Set(allowedShelfItems.map(itemKey))
+
+  // 有明确媒体库 ID 时优先判断；其余作品通过当前媒体库预览确认归属。
+  function isEligible(item: MediaItem): boolean {
+    if (!publicSources.has(item.sourceId)) return false
+    if (!restrictedSources.has(item.sourceId)) return true
+    if (item.libraryId) {
+      const key = homeShelfKey({ sourceId: item.sourceId, id: item.libraryId })
+      if (excludedShelves.has(key)) return false
+      if (allowedShelfKeys.has(key)) return true
+    }
+    return allowedItemKeys.has(itemKey(item))
+  }
+
+  // 同一来源的补图可以替换原候选，缺图作品不会阻断后续回退。
+  function collectArtwork(entries: MediaItem[]): MediaItem[] {
+    const artwork = new Map<string, MediaItem>()
+    for (const item of entries) {
+      if (isEligible(item) && (item.backdropUrl || item.posterUrl)) artwork.set(itemKey(item), item)
+    }
+    return [...artwork.values()]
+  }
+
+  const primary = collectArtwork([...items, ...enrichedItems])
+  if (primary.length) return primary
+  const shelfArtwork = collectArtwork(allowedShelfItems)
+  if (shelfArtwork.length) return shelfArtwork
+  return collectArtwork(continueWatching.map(entry => entry.item))
+}
 
 // 目录快照只缓存管理页所需的媒体库资料，空数组代表此前确认过没有媒体库。
 export function readHomeShelfCatalog(sourceId: string, storage?: Storage): MediaShelf[] | null {

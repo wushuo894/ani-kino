@@ -226,22 +226,10 @@ DELETE FROM watch_history;
 -- name: ClearWatchHistoryBySource :exec
 DELETE FROM watch_history WHERE source_id = ?;
 
--- name: DeleteWatchHistoryByItem :exec
-DELETE FROM watch_history WHERE source_id = ? AND item_id = ?;
-
--- name: DeleteWatchHistoryByEpisode :exec
-DELETE FROM watch_history WHERE source_id = ? AND item_id = ? AND episode_id = ?;
-
 -- name: UpsertPlayedItem :exec
 INSERT INTO played_items (id, source_id, item_id, episode_id, played, updated_at)
 VALUES (?, ?, ?, ?, 1, ?)
 ON CONFLICT(id) DO UPDATE SET played = 1, updated_at = excluded.updated_at;
-
--- name: DeletePlayedByItem :exec
-DELETE FROM played_items WHERE source_id = ? AND item_id = ?;
-
--- name: DeletePlayedByID :exec
-DELETE FROM played_items WHERE id = ?;
 
 -- name: CountFavorite :one
 SELECT CAST(COUNT(1) AS INTEGER) AS cnt FROM favorites WHERE source_id = ? AND item_id = ?;

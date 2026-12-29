@@ -19,11 +19,12 @@ import { App, type AppSettings, type MediaShelf } from '../../mygo'
 const props = defineProps<{
   settings: AppSettings
   allHomeShelves: MediaShelf[]
-  homeShelvesSummary: string
+  shelfVisibilitySummary: string
 }>()
 
 const emit = defineEmits<{
   'open-shelf-sort': []
+  'open-shelf-visibility': []
 }>()
 
 const { themeMode, isDark, setThemeMode } = useTheme()
@@ -383,7 +384,7 @@ function resetHomeSectionOrder() {
             secondary
             @click="emit('open-shelf-sort')"
           >
-            管理媒体库
+            排序
           </NButton>
         </div>
       </div>
@@ -398,10 +399,18 @@ function resetHomeSectionOrder() {
 
       <div class="setting-row">
         <div class="row-text">
-          <div class="row-title">首页媒体库排序与展示</div>
-          <div class="row-sub">{{ homeShelvesSummary }}</div>
+          <div class="row-title">首页媒体库排序</div>
+          <div class="row-sub">调整海报行和「我的媒体」的展示顺序</div>
         </div>
         <NButton size="small" secondary @click="emit('open-shelf-sort')">自定义</NButton>
+      </div>
+
+      <div class="setting-row">
+        <div class="row-text">
+          <div class="row-title">媒体库隐藏管理</div>
+          <div class="row-sub">{{ shelfVisibilitySummary }}</div>
+        </div>
+        <NButton size="small" secondary @click="emit('open-shelf-visibility')">管理</NButton>
       </div>
 
       <div class="setting-row">

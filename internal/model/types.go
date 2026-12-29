@@ -551,7 +551,13 @@ type AppSettings struct {
 	MyMediaCoverStyle      string             `json:"myMediaCoverStyle"`      // 我的媒体卡片封面样式（wall | slant | fan | strips | coverflow | filmstrip | bento | polaroid | vinyl | mosaic | spotlight | ticket | minimal）
 	HomeSectionOrder       []string           `json:"homeSectionOrder"`       // 首页模块排序（continue | schedule | mymedia | shelves）
 	HomeShelfOrder         []string           `json:"homeShelfOrder"`         // 首页媒体库自定义排序（key 为 sourceId:shelfId）
-	HomeHiddenShelves      []string           `json:"homeHiddenShelves"`      // 首页隐藏的媒体库 key 列表（sourceId:shelfId）
+	HomeHiddenShelves      []string           `json:"homeHiddenShelves"`      // 首页海报行隐藏的媒体库 key 列表（sourceId:shelfId）
+	HomeHiddenMediaShelves []string           `json:"homeHiddenMediaShelves"` // 「我的媒体」隐藏的媒体库 key 列表（sourceId:shelfId）
+	HistoryHiddenShelves   []string           `json:"historyHiddenShelves"`   // 观看记录隐藏的媒体库 key 列表（sourceId:shelfId）
+	ContinueHiddenShelves  []string           `json:"continueHiddenShelves"`  // 继续观看隐藏的媒体库 key 列表（sourceId:shelfId）
+	SearchHiddenShelves    []string           `json:"searchHiddenShelves"`    // 搜索结果隐藏的媒体库 key 列表（sourceId:shelfId）
+	RelatedHiddenShelves   []string           `json:"relatedHiddenShelves"`   // 详情推荐隐藏的媒体库 key 列表（sourceId:shelfId）
+	HeroExcludedShelves    []string           `json:"heroExcludedShelves"`    // 首页轮播排除的媒体库 key 列表（sourceId:shelfId）
 	HeroAutoPlay           bool               `json:"heroAutoPlay"`           // Hero 自动轮播
 	HeroAutoPlaySec        int                `json:"heroAutoPlaySec"`        // Hero 轮播间隔秒数
 	PosterDensity          string             `json:"posterDensity"`          // compact | normal | large
@@ -690,6 +696,11 @@ func DefaultSettings() AppSettings {
 		HomeSectionOrder:       []string{"continue", "schedule", "mymedia", "shelves"},
 		HomeShelfOrder:         []string{},
 		HomeHiddenShelves:      []string{},
+		HistoryHiddenShelves:   []string{},
+		ContinueHiddenShelves:  []string{},
+		SearchHiddenShelves:    []string{},
+		RelatedHiddenShelves:   []string{},
+		HeroExcludedShelves:    []string{},
 		HeroAutoPlay:           true,
 		HeroAutoPlaySec:        8,
 		PosterDensity:          "normal",
@@ -934,29 +945,29 @@ type PlayerPreset struct {
 type PlayerRuntimeStatus struct {
 	AVPlayerAvailable  bool   `json:"avPlayerAvailable"`
 	AVMetalFXSupported bool   `json:"avMetalFXSupported"`
-	PreferredEngine   string `json:"preferredEngine"`
-	ActiveEngine      string `json:"activeEngine"`
-	LibmpvReady       bool   `json:"libmpvReady"`
-	LibmpvPath        string `json:"libmpvPath"`
-	LibmpvVersion     string `json:"libmpvVersion"`
-	FFmpegReady       bool   `json:"ffmpegReady"`
-	FFmpegPath        string `json:"ffmpegPath"`
-	FFmpegBundled     bool   `json:"ffmpegBundled"`
-	LibassReady       bool   `json:"libassReady"`
-	ShadersReady      bool   `json:"shadersReady"`
-	ShaderCount       int    `json:"shaderCount"`
-	FontReady         bool   `json:"fontReady"`
-	Downloading       bool   `json:"downloading"`
-	DownloadStage     string `json:"downloadStage"`
-	DownloadProgress  int    `json:"downloadProgress"`
-	DownloadError     string `json:"downloadError"`
-	Playing           bool   `json:"playing"`
-	CurrentTitle      string `json:"currentTitle"`
-	CurrentPreset     string `json:"currentPreset"`
-	Platform          string `json:"platform"`
-	CPU               string `json:"cpu"`
-	GPU               string `json:"gpu"`
-	Memory            string `json:"memory"`
+	PreferredEngine    string `json:"preferredEngine"`
+	ActiveEngine       string `json:"activeEngine"`
+	LibmpvReady        bool   `json:"libmpvReady"`
+	LibmpvPath         string `json:"libmpvPath"`
+	LibmpvVersion      string `json:"libmpvVersion"`
+	FFmpegReady        bool   `json:"ffmpegReady"`
+	FFmpegPath         string `json:"ffmpegPath"`
+	FFmpegBundled      bool   `json:"ffmpegBundled"`
+	LibassReady        bool   `json:"libassReady"`
+	ShadersReady       bool   `json:"shadersReady"`
+	ShaderCount        int    `json:"shaderCount"`
+	FontReady          bool   `json:"fontReady"`
+	Downloading        bool   `json:"downloading"`
+	DownloadStage      string `json:"downloadStage"`
+	DownloadProgress   int    `json:"downloadProgress"`
+	DownloadError      string `json:"downloadError"`
+	Playing            bool   `json:"playing"`
+	CurrentTitle       string `json:"currentTitle"`
+	CurrentPreset      string `json:"currentPreset"`
+	Platform           string `json:"platform"`
+	CPU                string `json:"cpu"`
+	GPU                string `json:"gpu"`
+	Memory             string `json:"memory"`
 }
 
 // PlayerAssetGuide 描述当前平台手动下载与导入播放内核、着色器、字体的指引信息。

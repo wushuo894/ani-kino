@@ -36,11 +36,6 @@ func NewEngine(providers ...MetadataProvider) *Engine {
 	return &Engine{providers: list}
 }
 
-// Providers 返回当前引擎按优先级排序的刮削源列表。
-func (e *Engine) Providers() []MetadataProvider {
-	return e.providers
-}
-
 // SearchMedia 按注册顺序在刮削源中搜索候选条目。
 func (e *Engine) SearchMedia(ctx context.Context, query, mediaType string, year int) ([]model.TMDBSearchResult, error) {
 	if len(e.providers) == 0 {

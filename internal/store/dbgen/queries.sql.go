@@ -75,29 +75,6 @@ func (q *Queries) DeleteLocalItemsBySource(ctx context.Context, sourceID string)
 	return err
 }
 
-const deletePlayedByID = `-- name: DeletePlayedByID :exec
-DELETE FROM played_items WHERE id = ?
-`
-
-func (q *Queries) DeletePlayedByID(ctx context.Context, id string) error {
-	_, err := q.db.ExecContext(ctx, deletePlayedByID, id)
-	return err
-}
-
-const deletePlayedByItem = `-- name: DeletePlayedByItem :exec
-DELETE FROM played_items WHERE source_id = ? AND item_id = ?
-`
-
-type DeletePlayedByItemParams struct {
-	SourceID string
-	ItemID   string
-}
-
-func (q *Queries) DeletePlayedByItem(ctx context.Context, arg DeletePlayedByItemParams) error {
-	_, err := q.db.ExecContext(ctx, deletePlayedByItem, arg.SourceID, arg.ItemID)
-	return err
-}
-
 const deleteSource = `-- name: DeleteSource :exec
 DELETE FROM media_sources WHERE id = ?
 `
@@ -113,35 +90,6 @@ DELETE FROM watch_history WHERE id = ?
 
 func (q *Queries) DeleteWatchHistory(ctx context.Context, id string) error {
 	_, err := q.db.ExecContext(ctx, deleteWatchHistory, id)
-	return err
-}
-
-const deleteWatchHistoryByEpisode = `-- name: DeleteWatchHistoryByEpisode :exec
-DELETE FROM watch_history WHERE source_id = ? AND item_id = ? AND episode_id = ?
-`
-
-type DeleteWatchHistoryByEpisodeParams struct {
-	SourceID  string
-	ItemID    string
-	EpisodeID string
-}
-
-func (q *Queries) DeleteWatchHistoryByEpisode(ctx context.Context, arg DeleteWatchHistoryByEpisodeParams) error {
-	_, err := q.db.ExecContext(ctx, deleteWatchHistoryByEpisode, arg.SourceID, arg.ItemID, arg.EpisodeID)
-	return err
-}
-
-const deleteWatchHistoryByItem = `-- name: DeleteWatchHistoryByItem :exec
-DELETE FROM watch_history WHERE source_id = ? AND item_id = ?
-`
-
-type DeleteWatchHistoryByItemParams struct {
-	SourceID string
-	ItemID   string
-}
-
-func (q *Queries) DeleteWatchHistoryByItem(ctx context.Context, arg DeleteWatchHistoryByItemParams) error {
-	_, err := q.db.ExecContext(ctx, deleteWatchHistoryByItem, arg.SourceID, arg.ItemID)
 	return err
 }
 

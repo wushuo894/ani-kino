@@ -450,29 +450,34 @@ func (a *App) isDanmakuDisabledForItem(cfg model.AppSettings, src model.MediaSou
 		if item.LibraryID != "" {
 			return disabledSet[prefix+item.LibraryID]
 		}
-		cacheKey := prefix + item.ID
-		a.itemLibMu.RLock()
-		libID, cached := a.itemLibCache[cacheKey]
-		a.itemLibMu.RUnlock()
-		if !cached && a.emby != nil {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			fetched, err := a.emby.GetItemLibraryID(ctx, src, item.ID)
-			cancel()
-			if err == nil && fetched != "" {
-				libID = fetched
-				a.itemLibMu.Lock()
-				if a.itemLibCache == nil {
-					a.itemLibCache = make(map[string]string)
-				}
-				a.itemLibCache[cacheKey] = libID
-				a.itemLibMu.Unlock()
-			}
-		}
-		if libID != "" {
-			return disabledSet[prefix+libID]
-		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		libID := a.embyItemLibraryID(ctx, src, item.ID)
+		return libID != "" && disabledSet[prefix+libID]
 	}
 	return false
+}
+
+// embyItemLibraryID 复用已确认的作品媒体库归属，查询失败时保留后续重试机会。
+func (a *App) embyItemLibraryID(ctx context.Context, src model.MediaSource, itemID string) string {
+	cacheKey := src.ID + ":" + itemID
+	a.itemLibMu.RLock()
+	libID := a.itemLibCache[cacheKey]
+	a.itemLibMu.RUnlock()
+	if libID != "" || a.emby == nil {
+		return libID
+	}
+	libID, err := a.emby.GetItemLibraryID(ctx, src, itemID)
+	if err != nil || libID == "" {
+		return ""
+	}
+	a.itemLibMu.Lock()
+	if a.itemLibCache == nil {
+		a.itemLibCache = make(map[string]string)
+	}
+	a.itemLibCache[cacheKey] = libID
+	a.itemLibMu.Unlock()
+	return libID
 }
 
 // resolveLocalShelfID 根据本地或远程文件系统源的根目录列表计算作品归属的媒体库货架 ID。
@@ -486,4 +491,3 @@ func resolveLocalShelfID(src model.MediaSource, dirPath string) string {
 	}
 	return fmt.Sprintf("local-dir:%s:other", src.ID)
 }
-

@@ -69,8 +69,20 @@ export interface AppSettings {
   homeSectionOrder: string[];
   /** 首页媒体库自定义排序（key 为 sourceId:shelfId） */
   homeShelfOrder: string[];
-  /** 首页隐藏的媒体库 key 列表（sourceId:shelfId） */
+  /** 首页海报行隐藏的媒体库 key 列表（sourceId:shelfId） */
   homeHiddenShelves: string[];
+  /** 「我的媒体」隐藏的媒体库 key 列表（sourceId:shelfId） */
+  homeHiddenMediaShelves: string[];
+  /** 观看记录隐藏的媒体库 key 列表（sourceId:shelfId） */
+  historyHiddenShelves: string[];
+  /** 继续观看隐藏的媒体库 key 列表（sourceId:shelfId） */
+  continueHiddenShelves: string[];
+  /** 搜索结果隐藏的媒体库 key 列表（sourceId:shelfId） */
+  searchHiddenShelves: string[];
+  /** 详情推荐隐藏的媒体库 key 列表（sourceId:shelfId） */
+  relatedHiddenShelves: string[];
+  /** 首页轮播排除的媒体库 key 列表（sourceId:shelfId） */
+  heroExcludedShelves: string[];
   /** Hero 自动轮播 */
   heroAutoPlay: boolean;
   /** Hero 轮播间隔秒数 */
@@ -1757,7 +1769,7 @@ export const App = {
   installPluginPackage: bind<[], InstalledPlugin>("App.InstallPluginPackage", () => []),
   /** ListAISubtitleModels 从 OpenAI 官方或自定义中转站拉取可用模型列表，供设置页一键选择。 */
   listAISubtitleModels: bind<[string, string], string[]>("App.ListAISubtitleModels", (baseURL: string, apiKey: string) => [baseURL, apiKey]),
-  /** ListAniRSSHomeHero loads artwork independently of the homepage shelves and recommendations. */
+  /** ListAniRSSHomeHero 独立补齐公开 ANI-RSS 播放源的首页轮播剧照。 */
   listAniRSSHomeHero: bind<[string], MediaItem[]>("App.ListAniRSSHomeHero", (sourceID: string) => [sourceID]),
   /** ListAnimeSchedule 返回首页「今日更新 / 追番时间表」（聚合 ANI-RSS 在追番剧按周一至周日分组）。 */
   listAnimeSchedule: bind<[string], ScheduleDay[]>("App.ListAnimeSchedule", (sourceID: string) => [sourceID]),
@@ -1769,8 +1781,6 @@ export const App = {
   listContinueWatching: bind<[string, number], ContinueWatchingItem[]>("App.ListContinueWatching", (sourceID: string, limit: number) => [sourceID, limit]),
   /** ListDownloadTasks 返回当前隐私锁状态下可见的全部下载任务列表。 */
   listDownloadTasks: bind<[], DownloadTask[]>("App.ListDownloadTasks", () => []),
-  /** ListHomeShelves 返回可用的媒体库列表，供首页排序设置等只需要列表的调用方使用。 */
-  listHomeShelves: bind<[string], MediaShelf[]>("App.ListHomeShelves", (sourceID: string) => [sourceID]),
   /** ListHomeShelvesBySource 按播放源返回结果，区分刷新失败和成功返回空列表。 */
   listHomeShelvesBySource: bind<[string], HomeShelfSourceResult[]>("App.ListHomeShelvesBySource", (sourceID: string) => [sourceID]),
   /** ListInstalledPlugins 返回所有已安装的插件列表与运行状态。 */
@@ -1842,8 +1852,6 @@ export const App = {
   playEpisode: bind<[string, string, string, string], void>("App.PlayEpisode", (sourceID: string, itemID: string, episodeID: string, presetID: string) => [sourceID, itemID, episodeID, presetID]),
   /** PlayEpisodeAt 从指定起始秒数起播剧集（startSec < 0 表示按默认历史续播点起播；供时间点分享链接使用）。 */
   playEpisodeAt: bind<[string, string, string, string, number], void>("App.PlayEpisodeAt", (sourceID: string, itemID: string, episodeID: string, presetID: string, startSec: number) => [sourceID, itemID, episodeID, presetID, startSec]),
-  /** PlayEpisodeWithTracks 从详情页起播指定分集，并应用用户为该版本选中的音频和字幕。 */
-  playEpisodeWithTracks: bind<[string, string, string, string, number, PlaybackTrackSelection], void>("App.PlayEpisodeWithTracks", (sourceID: string, itemID: string, episodeID: string, presetID: string, startSec: number, selection: PlaybackTrackSelection) => [sourceID, itemID, episodeID, presetID, startSec, selection]),
   /** PlayerAddAudioDelay 微调音频时间轴延迟（秒，解决蓝牙耳机音画不同步）。 */
   playerAddAudioDelay: bind<[number], void>("App.PlayerAddAudioDelay", (delta: number) => [delta]),
   /** PlayerAddSubDelay 微调字幕时间轴延迟（秒）。 */
@@ -1986,10 +1994,10 @@ export const App = {
   scanMediaLibrary: bind<[string, string], string>("App.ScanMediaLibrary", (sourceID: string, libraryID: string) => [sourceID, libraryID]),
   /** SearchAlternateSourceCandidates 使用较小的搜索上限，普通全库搜索继续沿用原有范围。 */
   searchAlternateSourceCandidates: bind<[string, string], MediaItem[]>("App.SearchAlternateSourceCandidates", (sourceID: string, title: string) => [sourceID, title]),
-  /** SearchIndexedPage reads the next matching page from each indexed source. */
-  searchIndexedPage: bind<[string, string, string, number], MediaShelfPage>("App.SearchIndexedPage", (sourceID: string, keyword: string, actor: string, start: number) => [sourceID, keyword, actor, start]),
-  /** SearchRemoteItemsWithStatus 并行搜索可见源，保留成功来源并报告失败数量。 */
-  searchRemoteItemsWithStatus: bind<[string, string], RemoteSearchResult>("App.SearchRemoteItemsWithStatus", (sourceID: string, keyword: string) => [sourceID, keyword]),
+  /** SearchIndexedPage 返回各索引源的搜索页，筛选作品后保留原始分页游标。 */
+  searchIndexedPage: bind<[string, string, string, number, boolean], MediaShelfPage>("App.SearchIndexedPage", (sourceID: string, keyword: string, actor: string, start: number, includeHiddenShelves: boolean) => [sourceID, keyword, actor, start, includeHiddenShelves]),
+  /** SearchRemoteItemsWithStatus 并行搜索可见源，按本次搜索的媒体库显隐选项筛选结果。 */
+  searchRemoteItemsWithStatus: bind<[string, string, boolean], RemoteSearchResult>("App.SearchRemoteItemsWithStatus", (sourceID: string, keyword: string, includeHiddenShelves: boolean) => [sourceID, keyword, includeHiddenShelves]),
   /** SearchRemoteMatchCandidates 为服务端更改匹配搜索 TMDB 候选列表（优先使用本地 TMDB Key，未配置时对 Emby/Jellyfin 自动回退服务端搜索）。 */
   searchRemoteMatchCandidates: bind<[string, string, string, number], TMDBSearchResult[]>("App.SearchRemoteMatchCandidates", (sourceID: string, query: string, mediaType: string, year: number) => [sourceID, query, mediaType, year]),
   /** SearchScraperCandidates 在指定刮削源（留空按优先级自动选择）中搜索候选作品。 */

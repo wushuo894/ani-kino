@@ -1,6 +1,48 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mergeHomeShelves, pruneHomeShelfCatalog, readHomeShelfCatalog, updateHomeSourceShelves, writeHomeShelfCatalog } from '../src/utils/homeShelves.ts'
+import { mergeHomeShelves, pruneHomeShelfCatalog, readHomeShelfCatalog, selectHomeHeroItems, updateHomeSourceShelves, writeHomeShelfCatalog } from '../src/utils/homeShelves.ts'
+
+// 缓存和独立补图都不能把隐藏源或已排除媒体库的作品重新送进轮播。
+test('home hero filters cached previews and independent artwork by source and shelf', () => {
+  const hidden = { id: 'hidden', sourceId: 'private', posterUrl: 'hidden.jpg' }
+  const excluded = { id: 'film', sourceId: 'server', libraryId: 'movies', posterUrl: 'film.jpg' }
+  const unknown = { id: 'unknown', sourceId: 'server', posterUrl: 'unknown.jpg' }
+  const allowed = { id: 'series', sourceId: 'server', posterUrl: 'series.jpg' }
+  const artwork = { ...allowed, backdropUrl: 'series-wide.jpg' }
+  const otherSource = { ...excluded, sourceId: 'other' }
+  const result = selectHomeHeroItems({
+    publicSourceIds: ['server', 'other'],
+    excludedShelfKeys: ['server:movies'],
+    shelves: [
+      { id: 'movies', sourceId: 'server', items: [excluded] },
+      { id: 'series', sourceId: 'server', items: [allowed] },
+    ],
+    items: [hidden, excluded, allowed, otherSource],
+    enrichedItems: [hidden, excluded, unknown, artwork],
+    continueWatching: [],
+  })
+  assert.deepEqual(result, [artwork, otherSource])
+})
+
+// 媒体库还未载入时，旧续播记录也需要符合公开来源和媒体库筛选。
+test('home hero applies exclusions when falling back to shelf previews or resume records', () => {
+  const hidden = { id: 'hidden', sourceId: 'private', posterUrl: 'hidden.jpg' }
+  const excluded = { id: 'excluded', sourceId: 'server', posterUrl: 'excluded.jpg' }
+  const allowed = { id: 'allowed', sourceId: 'server', posterUrl: 'allowed.jpg' }
+  const resume = { id: 'resume', sourceId: 'other', posterUrl: 'resume.jpg' }
+  const options = {
+    publicSourceIds: ['server', 'other'],
+    excludedShelfKeys: ['server:local-dir:server:0'],
+    items: [],
+    enrichedItems: [],
+    continueWatching: [hidden, excluded, resume].map(item => ({ item })),
+  }
+  const excludedShelf = { id: 'local-dir:server:0', sourceId: 'server', items: [excluded] }
+  const allowedShelf = { id: 'local-dir:server:1', sourceId: 'server', items: [allowed] }
+  assert.deepEqual(selectHomeHeroItems({ ...options, shelves: [excludedShelf, allowedShelf] }), [allowed])
+  assert.deepEqual(selectHomeHeroItems({ ...options, shelves: [] }), [resume])
+  assert.deepEqual(selectHomeHeroItems({ ...options, shelves: [excludedShelf], continueWatching: [{ item: excluded }] }), [])
+})
 
 // 验证失败来源保留快照，成功返回空列表或已不可见的来源不再显示旧货架。
 test('home shelf refresh only falls back for visible sources that failed', () => {

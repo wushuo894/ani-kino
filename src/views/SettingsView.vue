@@ -87,6 +87,12 @@ const DEFAULT_SETTINGS: AppSettings = {
   homeSectionOrder: ['continue', 'schedule', 'mymedia', 'shelves'],
   homeShelfOrder: [],
   homeHiddenShelves: [],
+  homeHiddenMediaShelves: [],
+  historyHiddenShelves: [],
+  continueHiddenShelves: [],
+  searchHiddenShelves: [],
+  relatedHiddenShelves: [],
+  heroExcludedShelves: [],
   heroAutoPlay: true,
   heroAutoPlaySec: 8,
   posterDensity: 'normal',
@@ -349,24 +355,18 @@ async function submitPrivacyPinModal() {
   }
 }
 
-const showShelfSortModal = ref(false)
-
-function shelfUniqueKey(sh: Pick<MediaShelf, 'sourceId' | 'id'>): string {
-  return `${sh.sourceId}:${sh.id}`
-}
-
-
-const homeShelvesSummary = computed(() => {
+const showShelfModal = ref(false)
+const shelfModalMode = ref<'sort' | 'visibility'>('sort')
+const shelfVisibilitySummary = computed(() => {
   const total = allHomeShelves.value.length
   if (loadingHomeShelves.value && total === 0) return '正在读取媒体库列表...'
-  if (total === 0) return '添加并连接播放源后，可在此自定义首页展示的媒体库与顺序'
-  const hiddenSet = new Set(settings.value.homeHiddenShelves || [])
-  const visibleCount = allHomeShelves.value.filter((sh) => !hiddenSet.has(shelfUniqueKey(sh))).length
-  return `共 ${total} 个媒体库，当前在首页展示 ${visibleCount} 个`
+  return '按展示位置设置媒体库显隐'
 })
 
-function openShelfSortModal() {
-  showShelfSortModal.value = true
+// 两个入口共享媒体库列表，各自编辑对应的设置。
+function openShelfModal(mode: 'sort' | 'visibility') {
+  shelfModalMode.value = mode
+  showShelfModal.value = true
   if (!loadingHomeShelves.value) void loadAllHomeShelves()
 }
 
@@ -679,8 +679,9 @@ onMounted(() => {
           v-if="activeGroup === 'appearance'"
           :settings="settings"
           :all-home-shelves="allHomeShelves"
-          :home-shelves-summary="homeShelvesSummary"
-          @open-shelf-sort="openShelfSortModal"
+          :shelf-visibility-summary="shelfVisibilitySummary"
+          @open-shelf-sort="openShelfModal('sort')"
+          @open-shelf-visibility="openShelfModal('visibility')"
         />
 
         <!-- 2. 内核与画质 -->
@@ -803,17 +804,17 @@ onMounted(() => {
       @status-updated="handleGuideStatusUpdated"
     />
 
-    <!-- 首页媒体库排序与展示独立弹窗 -->
+    <!-- 首页媒体库排序和隐藏管理复用列表、搜索与来源筛选。 -->
     <HomeShelfSortModal
-      v-model:show="showShelfSortModal"
+      v-model:show="showShelfModal"
+      :mode="shelfModalMode"
       :shelves="allHomeShelves"
       :sources="sources"
       :loading="loadingHomeShelves"
       :shelf-order="settings.homeShelfOrder || []"
-      :hidden-shelves="settings.homeHiddenShelves || []"
-      :summary="homeShelvesSummary"
+      :hidden-shelves="settings"
       @update:shelf-order="(v) => (settings.homeShelfOrder = v)"
-      @update:hidden-shelves="(v) => (settings.homeHiddenShelves = v)"
+      @update:hidden-shelves="(key, value) => (settings[key] = value)"
     />
 
     <WebDAVSyncModal

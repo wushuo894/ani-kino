@@ -15,6 +15,76 @@ import (
 	"github.com/wushuo894/ani-kino/internal/stream"
 )
 
+// TestWatchHistoryShelfVisibility 验证观看记录独立于海报行设置，并保留原始进度。
+func TestWatchHistoryShelfVisibility(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "history.db"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	app := &App{store: st, registry: source.NewRegistry()}
+	root := t.TempDir()
+	src := model.MediaSource{ID: "disk", Type: model.SourceLocal, LocalPaths: []string{root, filepath.Join(root, "nested")}}
+	if err := st.SaveSource(src); err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range []model.MediaItem{
+		{ID: "visible", Title: "Visible", DirPath: filepath.Join(root, "visible")},
+		{ID: "hidden", Title: "Hidden", DirPath: filepath.Join(root, "nested", "hidden")},
+	} {
+		if err := st.UpsertLocalItemWithEpisodes(src.ID, item, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.UpsertWatchHistory(model.WatchHistoryItem{
+			SourceID: src.ID, SourceType: src.Type, ItemID: item.ID, Title: item.Title, PositionSec: 60,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	cfg := model.DefaultSettings()
+	cfg.HomeHiddenShelves = []string{"disk:local-dir:disk:0"}
+	cfg.HistoryHiddenShelves = []string{"disk:local-dir:disk:1"}
+	if err := st.SaveSettings(cfg); err != nil {
+		t.Fatal(err)
+	}
+	for _, sourceID := range []string{"", src.ID} {
+		list, err := app.ListWatchHistory(sourceID, 1)
+		if err != nil || len(list) != 1 || list[0].Item.ID != "visible" {
+			t.Fatalf("scope %q: expected the visible library record, got %+v (%v)", sourceID, list, err)
+		}
+	}
+	cfg.HistoryHiddenShelves = nil
+	if err := st.SaveSettings(cfg); err != nil {
+		t.Fatal(err)
+	}
+	list, err := app.ListWatchHistory("", 10)
+	if err != nil || len(list) != 2 {
+		t.Fatalf("expected both records after restoring visibility, got %+v (%v)", list, err)
+	}
+
+	// 续播和搜索的隐藏范围各自保存，搜索可以临时恢复被排除的结果。
+	cfg.ContinueHiddenShelves = []string{"disk:local-dir:disk:0"}
+	cfg.SearchHiddenShelves = []string{"disk:local-dir:disk:1"}
+	if err := st.SaveSettings(cfg); err != nil {
+		t.Fatal(err)
+	}
+	resume, err := app.ListContinueWatching(src.ID, 10)
+	if err != nil || len(resume) != 1 || resume[0].Item.ID != "hidden" {
+		t.Fatalf("continue excluded the wrong library: %+v (%v)", resume, err)
+	}
+	for _, tt := range []struct {
+		includeHidden bool
+		count         int
+	}{{false, 0}, {true, 1}} {
+		page, err := app.SearchIndexedPage(src.ID, "Hidden", "", 0, tt.includeHidden)
+		if err != nil || len(page.Items) != tt.count {
+			t.Fatalf("search includeHidden=%v: got %+v (%v)", tt.includeHidden, page.Items, err)
+		}
+	}
+}
+
 // TestContinueWatchingKeepsSourceIdentity 验证同 ID 的作品仍按源保留各自的播放进度。
 func TestContinueWatchingKeepsSourceIdentity(t *testing.T) {
 	st, err := store.Open(filepath.Join(t.TempDir(), "test.db"), nil)

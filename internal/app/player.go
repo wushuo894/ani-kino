@@ -207,12 +207,6 @@ func (a *App) PlayEpisode(sourceID, itemID, episodeID, presetID string) error {
 	return a.playEpisode(a.player.BeginPlayback(), sourceID, itemID, episodeID, presetID, -1)
 }
 
-// PlayEpisodeWithTracks 从详情页起播指定分集，并应用用户为该版本选中的音频和字幕。
-func (a *App) PlayEpisodeWithTracks(sourceID, itemID, episodeID, presetID string, startSec float64, selection model.PlaybackTrackSelection) error {
-	go a.pauseDownloadsForPlayback()
-	return a.playEpisodeWithRecovery(a.player.BeginPlayback(), sourceID, itemID, episodeID, presetID, startSec, true, false, &selection)
-}
-
 // PlayEpisodeAt 从指定起始秒数起播剧集（startSec < 0 表示按默认历史续播点起播；供时间点分享链接使用）。
 func (a *App) PlayEpisodeAt(sourceID, itemID, episodeID, presetID string, startSec float64) error {
 	go a.pauseDownloadsForPlayback()
@@ -414,7 +408,7 @@ func (a *App) prefetchResolveStreamAsync(sourceID, itemID, episodeID string) {
 func (a *App) PlayDownloadedEpisodeAt(sourceID, itemID, episodeID, presetID string, startSec float64) error {
 	go a.pauseDownloadsForPlayback()
 	seq := a.player.BeginPlayback()
-	return a.playEpisodeWithRecovery(seq, sourceID, itemID, episodeID, presetID, startSec, true, true, nil)
+	return a.playEpisodeWithRecovery(seq, sourceID, itemID, episodeID, presetID, startSec, true, true)
 }
 
 // emitPlaybackFailure 将适合显示的中断原因发送给当前播放页。
@@ -429,11 +423,11 @@ func (a *App) emitPlaybackFailure(notice model.PlaybackFailureNotice) {
 
 // playEpisode 自动连播复用原会话，防止迟到的请求覆盖用户的新选择。
 func (a *App) playEpisode(seq uint64, sourceID, itemID, episodeID, presetID string, overrideStartSec float64) error {
-	return a.playEpisodeWithRecovery(seq, sourceID, itemID, episodeID, presetID, overrideStartSec, true, false, nil)
+	return a.playEpisodeWithRecovery(seq, sourceID, itemID, episodeID, presetID, overrideStartSec, true, false)
 }
 
 // playEpisodeWithRecovery 允许单次故障续播，避免多个入口反复中断时循环换线。
-func (a *App) playEpisodeWithRecovery(seq uint64, sourceID, itemID, episodeID, presetID string, overrideStartSec float64, allowRecovery, downloadedOnly bool, selection *model.PlaybackTrackSelection) (playbackErr error) {
+func (a *App) playEpisodeWithRecovery(seq uint64, sourceID, itemID, episodeID, presetID string, overrideStartSec float64, allowRecovery, downloadedOnly bool) (playbackErr error) {
 	if !a.player.IsCurrent(seq) {
 		return context.Canceled
 	}
@@ -518,11 +512,6 @@ func (a *App) playEpisodeWithRecovery(seq uint64, sourceID, itemID, episodeID, p
 	if ep == nil {
 		return errors.New("未找到可播放的剧集")
 	}
-	// 版本缺失而回退到其他视频时，不套用原版本的轨道索引。
-	if selection != nil && selection.EpisodeID != ep.ID {
-		selection = nil
-	}
-
 	if !a.player.IsCurrent(seq) {
 		return context.Canceled
 	}
@@ -531,11 +520,8 @@ func (a *App) playEpisodeWithRecovery(seq uint64, sourceID, itemID, episodeID, p
 		SourceID: item.SourceID, ItemID: item.ID, EpisodeID: ep.ID,
 		FileSize: ep.FileSize, LastModify: ep.LastModify,
 	}
-	startTracks := selection
-	if startTracks == nil {
-		// 记忆失效或无法读取时，继续按全局语言偏好起播。
-		startTracks, _ = a.store.GetPlaybackTrackSelection(trackVersion)
-	}
+	// 按实际起播的视频版本读取选轨记忆，未命中时使用全局语言偏好。
+	startTracks, _ := a.store.GetPlaybackTrackSelection(trackVersion)
 	cfg, err := a.store.GetSettings()
 	if err != nil {
 		cfg = model.DefaultSettings()
@@ -712,7 +698,7 @@ func (a *App) playEpisodeWithRecovery(seq uint64, sourceID, itemID, episodeID, p
 			log.Printf("[AniKino][Playback] recovery session=%d source=%q switched=%t error=%s",
 				seq, sourceID, ok, netproxy.DiagnosticError(cause))
 			if ok && a.player.IsCurrent(seq) {
-				if err := a.playEpisodeWithRecovery(seq, sourceID, itemID, ep.ID, presetID, position, false, false, selection); err == nil {
+				if err := a.playEpisodeWithRecovery(seq, sourceID, itemID, ep.ID, presetID, position, false, false); err == nil {
 					return
 				} else {
 					log.Printf("[AniKino][Playback] recovery_restart_failed session=%d source=%q error=%s",
@@ -829,7 +815,7 @@ func (a *App) playEpisodeWithRecovery(seq uint64, sourceID, itemID, episodeID, p
 			// 单集正常播完且开启自动连播时，自动衔接下一集（含跨季衔接）
 			if naturalEnd && cfg.AutoPlayNext && nextAutoEp != nil {
 				go func(nextID string) {
-					if err := a.playEpisodeWithRecovery(seq, item.SourceID, item.ID, nextID, presetID, -1, true, downloadedOnly, nil); err != nil && !errors.Is(err, context.Canceled) {
+					if err := a.playEpisodeWithRecovery(seq, item.SourceID, item.ID, nextID, presetID, -1, true, downloadedOnly); err != nil && !errors.Is(err, context.Canceled) {
 						log.Printf("[AniKino][Player] 自动连播下一集失败：%v", err)
 					}
 				}(nextAutoEp.ID)
@@ -1059,7 +1045,6 @@ func formatEpisodeLabel(ep model.EpisodeItem) string {
 	}
 	return strings.TrimSpace(ep.EpisodeTitle)
 }
-
 
 func findEpisodeIndexInSlice(eps []model.EpisodeItem, currentEpID string) int {
 	for i, ep := range eps {
@@ -1564,7 +1549,6 @@ func (a *App) RefreshAniRSSItem(sourceID, itemID string) error {
 	return a.anirss.RefreshAni(ctx, *src, itemID)
 }
 
-
 // PlayerToggleAlwaysOnTop 切换主窗口置顶状态并返回切换后的布尔值。
 func (a *App) PlayerToggleAlwaysOnTop() bool {
 	a.winMu.RLock()
@@ -1579,8 +1563,8 @@ func (a *App) PlayerToggleAlwaysOnTop() bool {
 	return next
 }
 
-// SearchRemoteItemsWithStatus 并行搜索可见源，保留成功来源并报告失败数量。
-func (a *App) SearchRemoteItemsWithStatus(sourceID, keyword string) (model.RemoteSearchResult, error) {
+// SearchRemoteItemsWithStatus 并行搜索可见源，按本次搜索的媒体库显隐选项筛选结果。
+func (a *App) SearchRemoteItemsWithStatus(sourceID, keyword string, includeHiddenShelves bool) (model.RemoteSearchResult, error) {
 	out := model.RemoteSearchResult{Items: []model.MediaItem{}}
 	keyword = strings.TrimSpace(keyword)
 	if keyword == "" {
@@ -1649,6 +1633,10 @@ func (a *App) SearchRemoteItemsWithStatus(sourceID, keyword string) (model.Remot
 			}
 		}
 	}
+	if !includeHiddenShelves {
+		cfg, _ := a.store.GetSettings()
+		out.Items = a.filterMediaShelves(out.Items, cfg.SearchHiddenShelves, sourceID)
+	}
 	return out, nil
 }
 
@@ -1700,7 +1688,6 @@ func (a *App) PlexConnectServer(src model.MediaSource, server model.PlexServerRe
 	return a.plex.ConnectServer(ctx, src, server)
 }
 
-
 // PlayerSetVideoOptions 播放中实时热切换独立画质、色彩、比例与解码开关，并防抖保存为全局默认设置。
 func (a *App) PlayerSetVideoOptions(opts model.VideoQualityOptions) error {
 	if err := a.player.ApplyVideoOptionsLive(opts); err != nil {
@@ -1731,7 +1718,6 @@ func (a *App) PlayerToggleFullscreen() error {
 	}
 	return nil
 }
-
 
 // OpenExternalURL 使用系统协议唤起外部播放器或打开链接。
 func (a *App) OpenExternalURL(targetURL string) error {

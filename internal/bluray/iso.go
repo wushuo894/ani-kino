@@ -6,7 +6,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
 
@@ -427,96 +426,4 @@ func findUDFChild(files []udf.File, target string) (udf.File, bool) {
 		}
 	}
 	return udf.File{}, false
-}
-
-// OpenLocalBDMVDir 打开本地解压后的 BDMV 目录（传入包含 BDMV 子目录的路径或 BDMV 目录本身）。
-func OpenLocalBDMVDir(dirPath string) (*Stream, error) {
-	bdmvDir := dirPath
-	if !strings.EqualFold(filepath.Base(bdmvDir), "BDMV") {
-		cand := filepath.Join(dirPath, "BDMV")
-		if info, err := os.Stat(cand); err == nil && info.IsDir() {
-			bdmvDir = cand
-		}
-	}
-	streamDir := filepath.Join(bdmvDir, "STREAM")
-	entries, err := os.ReadDir(streamDir)
-	if err != nil {
-		return nil, fmt.Errorf("无法读取 BDMV/STREAM 目录：%w", err)
-	}
-
-	streamMap := make(map[string]string)
-	type fileSizeEntry struct {
-		path string
-		size int64
-	}
-	var allM2TS []fileSizeEntry
-	for _, e := range entries {
-		if e.IsDir() {
-			continue
-		}
-		upper := strings.ToUpper(e.Name())
-		if !strings.HasSuffix(upper, ".M2TS") && !strings.HasSuffix(upper, ".MTS") {
-			continue
-		}
-		full := filepath.Join(streamDir, e.Name())
-		info, err := e.Info()
-		if err != nil || info.Size() <= 0 {
-			continue
-		}
-		stem := strings.TrimSuffix(upper, filepath.Ext(upper))
-		streamMap[stem] = full
-		allM2TS = append(allM2TS, fileSizeEntry{path: full, size: info.Size()})
-	}
-	if len(allM2TS) == 0 {
-		return nil, errors.New("BDMV/STREAM 中未找到 .m2ts 视频文件")
-	}
-
-	var playlists []Playlist
-	plDir := filepath.Join(bdmvDir, "PLAYLIST")
-	if plEntries, err := os.ReadDir(plDir); err == nil {
-		for _, pe := range plEntries {
-			if pe.IsDir() || !strings.HasSuffix(strings.ToUpper(pe.Name()), ".MPLS") {
-				continue
-			}
-			raw, err := os.ReadFile(filepath.Join(plDir, pe.Name()))
-			if err != nil {
-				continue
-			}
-			if pl, err := ParseMPLS(pe.Name(), raw); err == nil {
-				playlists = append(playlists, pl)
-			}
-		}
-	}
-
-	if mainPL, ok := SelectMainPlaylist(playlists); ok {
-		var segs []segment
-		var closers []io.Closer
-		for _, it := range mainPL.Items {
-			fp, ok := streamMap[strings.ToUpper(it.ClipName)]
-			if !ok {
-				continue
-			}
-			f, err := os.Open(fp)
-			if err != nil {
-				continue
-			}
-			info, err := f.Stat()
-			if err != nil || info.Size() <= 0 {
-				_ = f.Close()
-				continue
-			}
-			segs = append(segs, segment{reader: f, size: info.Size()})
-			closers = append(closers, f)
-		}
-		if len(segs) > 0 {
-			return newConcatStream(segs, mainPL.DurationSec, mainPL.Name, closers...)
-		}
-	}
-
-	sort.Slice(allM2TS, func(i, j int) bool { return allM2TS[i].size > allM2TS[j].size })
-	f, err := os.Open(allM2TS[0].path)
-	if err != nil {
-		return nil, err
-	}
-	return newConcatStream([]segment{{reader: f, size: allM2TS[0].size}}, 0, filepath.Base(allM2TS[0].path), f)
 }

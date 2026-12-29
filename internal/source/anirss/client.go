@@ -340,19 +340,8 @@ func (c *Client) ListShelfItems(ctx context.Context, src model.MediaSource, shel
 	anis := flattenAniList(list)
 	out := make([]model.MediaItem, 0, len(anis))
 	for _, ani := range anis {
-		switch shelfID {
-		case "recent":
-			if ani.LastDownloadTime <= 0 {
-				continue
-			}
-		case "watching":
-			if ani.Ova || !ani.Enable {
-				continue
-			}
-		case "ova":
-			if !ani.Ova {
-				continue
-			}
+		if !aniMatchesShelf(ani, shelfID) {
+			continue
 		}
 		out = append(out, c.convertAniItem(src, ani))
 	}
@@ -363,6 +352,40 @@ func (c *Client) ListShelfItems(ctx context.Context, src model.MediaSource, shel
 		return out[i].Title < out[j].Title
 	})
 	return out, nil
+}
+
+// aniMatchesShelf 复用订阅货架的分类条件来识别观看记录归属。
+func aniMatchesShelf(ani aniItem, shelfID string) bool {
+	switch shelfID {
+	case "recent":
+		return ani.LastDownloadTime > 0
+	case "watching":
+		return ani.Enable && !ani.Ova
+	case "ova":
+		return ani.Ova
+	default:
+		return true
+	}
+}
+
+// ListShelfMemberIDs 通过共享订阅快照一次查询多组 ANI-RSS 虚拟媒体库。
+func (c *Client) ListShelfMemberIDs(ctx context.Context, src model.MediaSource, shelves map[string]bool) (map[string]bool, error) {
+	list, err := c.subscriptionSnapshot(ctx, src)
+	if err != nil {
+		return nil, err
+	}
+	members := make(map[string]bool)
+	for _, ani := range flattenAniList(list) {
+		for shelfID := range shelves {
+			switch shelfID {
+			case "recent", "watching", "ova":
+				if aniMatchesShelf(ani, shelfID) {
+					members[ani.ID] = true
+				}
+			}
+		}
+	}
+	return members, nil
 }
 
 // subscriptionSnapshot 供浏览、跨源匹配和推荐复用一分钟内的订阅响应。

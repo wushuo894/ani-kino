@@ -7,7 +7,7 @@ import { useIntersectionObserver, useIntervalFn, useStorage, useTimeoutFn } from
 import { useCrossSourceGrouping } from '../composables/useCrossSourceGrouping'
 import { useBackdropCarousel } from '../composables/useBackdropCarousel'
 import { useCopy } from '../composables/useCopy'
-import { NButton, NDropdown, NIcon, NModal, NSwitch, useMessage } from 'naive-ui'
+import { NButton, NDropdown, NIcon, NSwitch, useMessage } from 'naive-ui'
 import AppPopover from '../components/common/AppPopover.vue'
 import ClickAwayBackdrop from '../components/common/ClickAwayBackdrop.vue'
 import {
@@ -57,7 +57,7 @@ import HorizontalShelf from '../components/common/HorizontalShelf.vue'
 import PageLoadingLogo from '../components/common/PageLoadingLogo.vue'
 import ShareLinkModal from '../components/common/ShareLinkModal.vue'
 import TmdbRematchModal from '../components/detail/TmdbRematchModal.vue'
-import { App, type DownloadTask, type EpisodeItem, type MediaItem, type MediaTrack, type MediaSource, type PlaybackTrackChoice, type PlaybackTrackPreview, type PlaybackTrackSelection, type PlaybackTrackVersion, type PlayDetail, type RelatedMedia } from '../mygo'
+import { App, type DownloadTask, type EpisodeItem, type MediaItem, type MediaSource, type PlaybackTrackChoice, type PlaybackTrackPreview, type PlaybackTrackSelection, type PlaybackTrackVersion, type PlayDetail, type RelatedMedia } from '../mygo'
 import { applyMonetFromUrl } from '../composables/useMonetColor'
 import { confirmAction } from '../composables/useConfirmDialog'
 import { formatClock, formatDateCN, formatFileSize, formatMediaDuration } from '../utils/format'
@@ -70,6 +70,7 @@ const props = defineProps<{
   visible?: boolean
   previewItem?: MediaItem
   returnState?: DetailNavigationState
+  relatedVisibilityKey?: string
   defaultPresetId: string
   showOriginalTitle?: boolean
   downloadTasks?: DownloadTask[]
@@ -259,10 +260,10 @@ const relatedSourceState = computed(() => props.sources.map(source =>
 
 watch([
   () => props.sourceId, () => props.itemId, () => props.visible !== false, groupRelatedAcrossSources,
-  () => detail.value?.item.id, () => detail.value?.item.sourceId, relatedNearViewport, relatedSourceState,
-], ([sourceId, itemId, visible, crossSource, loadedItem, loadedSource, near, sourceState], previous) => {
+  () => detail.value?.item.id, () => detail.value?.item.sourceId, relatedNearViewport, relatedSourceState, () => props.relatedVisibilityKey,
+], ([sourceId, itemId, visible, crossSource, loadedItem, loadedSource, near, sourceState, visibilityKey], previous) => {
   relatedSequence++
-  if (!visible || (!crossSource && previous[3]) || previous[7] !== sourceState) relatedMedia.value = null
+  if (!visible || (!crossSource && previous[3]) || previous[7] !== sourceState || previous[8] !== visibilityKey) relatedMedia.value = null
   if (visible && near && loadedItem === itemId && loadedSource === sourceId) {
     // 滚出再返回时利用后端短缓存，源列表变化时重新核对卡片。
     void loadRelated()
@@ -344,7 +345,8 @@ async function loadDetail(options: LoadDetailOptions = {}) {
     savedDetailScrollTop = restore.scrollTop
     selectedEpisodeId.value = restore.episodeId
     activeSeason.value = restore.season
-    const related = restore.relatedMedia
+    // 返回详情时只恢复相同显隐设置下的推荐快照。
+    const related = restore.relatedVisibilityKey === props.relatedVisibilityKey ? restore.relatedMedia : null
     if (related) {
       const visibleSources = new Set(props.sources.map(source => source.id))
       const visible = (item: MediaItem) => visibleSources.has(item.sourceId) &&
@@ -462,6 +464,7 @@ function captureNavigationState(): DetailNavigationState {
     episodes: detail.value?.episodes ?? [],
     episodeNextStart: detail.value?.episodeNextStart,
     relatedMedia: relatedMedia.value,
+    relatedVisibilityKey: props.relatedVisibilityKey,
   }
 }
 
@@ -1731,6 +1734,7 @@ function handleShareEpisode(ep: EpisodeItem) {
 
             <div class="hero-playback-options">
               <AlternateSourceMenu
+                :key="relatedVisibilityKey"
                 :item="item"
                 :sources="sources"
                 :visible="visible !== false && Boolean(detail)"
@@ -2253,17 +2257,6 @@ function handleShareEpisode(ep: EpisodeItem) {
   height: 0;
 }
 
-.detail-topbar {
-  position: fixed;
-  top: 0;
-  left: var(--active-sidebar-width);
-  right: 0;
-  z-index: 35;
-  padding: calc(14px + var(--desktop-titlebar-height) * 0.2) 32px 0;
-  pointer-events: none;
-  transition: left 0.24s cubic-bezier(0.22, 1, 0.36, 1);
-}
-
 .back-pill {
   pointer-events: auto;
   display: inline-flex;
@@ -2531,11 +2524,6 @@ function handleShareEpisode(ep: EpisodeItem) {
 .primary-play-btn:disabled {
   opacity: 0.5;
   cursor: not-allowed;
-}
-
-.preset-hint {
-  font-size: 11.5px;
-  color: rgba(226, 232, 240, 0.78);
 }
 
 /* 次级入口按内容宽度居中，无可切换的来源或版本时收起整行。 */
