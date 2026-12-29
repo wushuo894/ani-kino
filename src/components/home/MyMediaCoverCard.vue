@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { imageURL } from '../../utils/imageURL'
+import { homeArtworkURL } from '../../utils/imageURL'
 import { computed } from 'vue'
 import { NIcon } from 'naive-ui'
 import {
@@ -80,8 +80,8 @@ const isArtEligibleShelf = computed(
 const hasArtPosters = computed(() => isArtEligibleShelf.value && props.posters.length >= 2)
 
 // 各种封面布局复用同一批代理地址，保留原始海报在布局中的位置。
-const displayedPosters = computed(() => props.posters.map(imageURL))
-const ambientUrl = computed(() => imageURL(props.ambient || props.posters[0]))
+const displayedPosters = computed(() => props.posters.map(url => homeArtworkURL(url, 'poster')))
+const ambientUrl = computed(() => homeArtworkURL(props.ambient || props.posters[0], 'card'))
 
 const slantSubLabel = computed(() => {
   if (props.customSubtitle !== undefined) {
@@ -406,7 +406,7 @@ const iconCardMeta = computed(() => {
     </div>
 
     <!-- Emby / Jellyfin / Plex 服务端自带封面兜底 -->
-    <img v-else-if="shelf.coverUrl" :src="imageURL(shelf.coverUrl)" :alt="shelf.title" class="mm-single-img" loading="lazy" decoding="async" />
+    <img v-else-if="shelf.coverUrl" :src="homeArtworkURL(shelf.coverUrl, 'card')" :alt="shelf.title" class="mm-single-img" loading="lazy" decoding="async" />
     <div v-else class="mm-fallback">{{ shelf.title }}</div>
   </div>
 </template>

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { imageURL } from '../../utils/imageURL'
+import { homeArtworkURL, imageURL } from '../../utils/imageURL'
 import { computed, ref, watch } from 'vue'
 import { NIcon } from 'naive-ui'
 import { CheckmarkOutline, Star } from '@vicons/ionicons5'
@@ -13,6 +13,7 @@ const props = withDefaults(
     item: MediaItem
     variant?: 'grid' | 'shelf'
     artworkView?: ArtworkView
+    homePreview?: boolean
     showPosterBadges?: boolean
     showRatingBadge?: boolean
     showOriginalTitle?: boolean
@@ -40,7 +41,8 @@ const imageChoices = computed(() => {
     : mode.value === 'logo' ? [backdropUrl, thumbUrl]
       : mode.value === 'banner' ? [bannerUrl, backdropUrl, thumbUrl, posterUrl]
         : [posterUrl || backdropUrl]
-  return [...new Set(urls.map(imageURL).filter((url): url is string => Boolean(url)))]
+  const resolveCover = props.homePreview ? (url: string | undefined) => homeArtworkURL(url, 'poster') : imageURL
+  return [...new Set(urls.map(resolveCover).filter((url): url is string => Boolean(url)))]
 })
 const remainingArtwork = computed(() => imageChoices.value.filter(url => !failedArtwork.value.includes(url)))
 const coverUrl = computed(() => remainingArtwork.value[0])

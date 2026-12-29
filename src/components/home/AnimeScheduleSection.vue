@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { imageURL } from '../../utils/imageURL'
+import { homeArtworkURL } from '../../utils/imageURL'
 import { computed, ref, watch } from 'vue'
 import { NIcon } from 'naive-ui'
 import { PlayOutline, Star } from '@vicons/ionicons5'
@@ -121,7 +121,7 @@ function formatRelativeUpdate(ts: number): string {
         <div class="schedule-poster">
           <img
             v-if="entry.item.posterUrl || entry.item.backdropUrl"
-            :src="imageURL(entry.item.posterUrl || entry.item.backdropUrl)"
+            :src="homeArtworkURL(entry.item.posterUrl || entry.item.backdropUrl, 'poster')"
             :alt="entry.item.title"
             loading="lazy"
             decoding="async"

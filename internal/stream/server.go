@@ -80,6 +80,7 @@ type Server struct {
 	isoStreams map[string]*bluray.Stream
 
 	imgFlights singleflight.Group
+	artworkSem chan struct{}
 
 	imgHeaderMu       sync.RWMutex
 	imgHeaderProvider func(src model.MediaSource, targetURL string) map[string]string
@@ -124,6 +125,7 @@ func Start(st *store.Store, cacheDir string) (*Server, error) {
 		ln:               ln,
 		baseURL:          "http://" + ln.Addr().String(),
 		thumbSem:         make(chan struct{}, 2),
+		artworkSem:       make(chan struct{}, 3),
 		subtitleProxyKey: rand.Text(),
 	}
 	s.SetMaxCacheMB(defaultMaxCacheMB)
@@ -197,6 +199,10 @@ func (s *Server) FileURL(localPath string) string {
 		return ""
 	}
 	encoded := base64.RawURLEncoding.EncodeToString([]byte(localPath))
+	if mediafs.IsRemotePath(localPath) {
+		// 远程 URI 的版本由图片缓存管理，避免把它交给操作系统查询文件状态。
+		return fmt.Sprintf("%s/stream/file?p=%s", s.baseURL, url.QueryEscape(encoded))
+	}
 	if info, err := os.Stat(localPath); err == nil && !info.IsDir() {
 		return fmt.Sprintf("%s/stream/file?p=%s&v=%d", s.baseURL, url.QueryEscape(encoded), info.ModTime().Unix())
 	}
@@ -606,11 +612,14 @@ func (s *Server) handleRemoteImage(w http.ResponseWriter, r *http.Request) {
 	sum := sha256.Sum256([]byte(targetURL))
 	cachePath := filepath.Join(s.cacheDir, hex.EncodeToString(sum[:])+".img")
 
-	// 命中本地磁盘缓存直接返回，并按小时级节流刷新访问时间维持近似 LRU
-	if info, err := os.Stat(cachePath); err == nil && !info.IsDir() && info.Size() > 0 {
-		touchCacheFile(cachePath, info.ModTime())
-		w.Header().Set("Cache-Control", "public, max-age=86400")
-		serveLocalFile(w, r, cachePath)
+	if edge := artworkPreviewEdge(r); edge > 0 {
+		s.serveArtworkPreview(w, r, cachePath, edge, func(ctx context.Context) ([]byte, string, error) {
+			data, ct, _, err := s.fetchRemoteImageSingleflight(ctx, cachePath, srcID, targetURL)
+			return data, ct, err
+		})
+		return
+	}
+	if serveCachedRemoteFile(w, r, cachePath, "") {
 		return
 	}
 
@@ -633,6 +642,10 @@ func (s *Server) handleRemoteImage(w http.ResponseWriter, r *http.Request) {
 // fetchRemoteImageSingleflight 对同一远端图片的并发回源请求做合并去重，避免首页多处引用同一张图时重复向远端下载与写盘。
 func (s *Server) fetchRemoteImageSingleflight(ctx context.Context, cachePath, srcID, targetURL string) ([]byte, string, int, error) {
 	result := s.imgFlights.DoChan(cachePath, func() (any, error) {
+		// 预览和原图共用冷缓存请求，首次缩图可直接读取旧的磁盘缓存。
+		if data, err := os.ReadFile(cachePath); err == nil && len(data) > 0 {
+			return remoteImageResult{data, artworkContentType(data), http.StatusOK}, nil
+		}
 		data, contentType, status, err := s.fetchRemoteImage(cachePath, srcID, targetURL)
 		return remoteImageResult{data, contentType, status}, err
 	})
@@ -704,14 +717,7 @@ func (s *Server) fetchRemoteImage(cachePath, srcID, targetURL string) ([]byte, s
 		return nil, "", resp.StatusCode, err
 	}
 
-	tmp := fmt.Sprintf("%s.%d.tmp", cachePath, time.Now().UnixNano())
-	if os.WriteFile(tmp, data, 0o600) == nil {
-		if os.Rename(tmp, cachePath) == nil {
-			s.recordCacheWrite(int64(len(data)))
-		} else {
-			_ = os.Remove(tmp)
-		}
-	}
+	s.writeRemoteFileCache(cachePath, data)
 	contentType := resp.Header.Get("Content-Type")
 	// 部分代码托管站点的 SVG 图标会以 text/plain 返回。
 	if isSVGImage(data) {
@@ -1014,6 +1020,9 @@ func (s *Server) handleFile(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
+	if edge := artworkPreviewEdge(r); edge > 0 && s.tryLocalArtworkPreview(w, r, target, edge) {
+		return
+	}
 	if s.isTMDBImagePath(target) {
 		if info, err := os.Stat(target); err == nil && !info.IsDir() && info.Size() > 0 {
 			touchCacheFile(target, info.ModTime())
@@ -1036,7 +1045,7 @@ func (s *Server) handleFile(w http.ResponseWriter, r *http.Request) {
 	serveLocalFile(w, r, target)
 }
 
-// serveRemoteFile 代理 WebDAV / SMB / NFS 远端图片、外挂字幕与弹幕 XML，并复用本地磁盘 LRU 缓存。
+// serveRemoteFile 代理已配置远端文件系统上的图片、外挂字幕与弹幕。
 func (s *Server) serveRemoteFile(w http.ResponseWriter, r *http.Request, remotePath string) {
 	scheme, sourceID, relPath, ok := mediafs.ParseRemotePath(remotePath)
 	if !ok || s.store == nil {
@@ -1048,55 +1057,121 @@ func (s *Server) serveRemoteFile(w http.ResponseWriter, r *http.Request, remoteP
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
+	contentType := mime.TypeByExtension(strings.ToLower(path.Ext(relPath)))
 	sum := sha256.Sum256([]byte("remotefs:" + remotePath))
 	cachePath := filepath.Join(s.cacheDir, hex.EncodeToString(sum[:])+".img")
-	if info, statErr := os.Stat(cachePath); statErr == nil && !info.IsDir() && info.Size() > 0 {
-		touchCacheFile(cachePath, info.ModTime())
-		if ct := mime.TypeByExtension(strings.ToLower(path.Ext(relPath))); ct != "" {
-			w.Header().Set("Content-Type", ct)
-		}
-		w.Header().Set("Cache-Control", "public, max-age=86400")
-		serveLocalFile(w, r, cachePath)
+	isArtwork := strings.HasPrefix(contentType, "image/")
+	if edge := artworkPreviewEdge(r); isArtwork && edge > 0 {
+		s.serveArtworkPreview(w, r, cachePath, edge, func(ctx context.Context) ([]byte, string, error) {
+			data, err := s.loadRemoteArtwork(ctx, cli, cachePath, remotePath)
+			return data, contentType, err
+		})
 		return
 	}
+	if serveCachedRemoteFile(w, r, cachePath, contentType) {
+		return
+	}
+	if isArtwork {
+		data, err := s.loadRemoteArtwork(r.Context(), cli, cachePath, remotePath)
+		writeRemoteFileResponse(w, data, contentType, err)
+		return
+	}
+	data, err := cli.readRemoteFile(r.Context(), remotePath)
+	if err == nil {
+		s.writeRemoteFileCache(cachePath, data)
+	}
+	writeRemoteFileResponse(w, data, contentType, err)
+}
 
-	var data []byte
-	switch scheme {
+// loadRemoteArtwork 合并远程文件系统上同一张原图的回源请求，并保留已有磁盘缓存。
+func (s *Server) loadRemoteArtwork(ctx context.Context, cli *cachedRemoteClient, cachePath, remotePath string) ([]byte, error) {
+	result := s.imgFlights.DoChan(cachePath, func() (any, error) {
+		if data, err := os.ReadFile(cachePath); err == nil && len(data) > 0 {
+			return data, nil
+		}
+		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 25*time.Second)
+		defer cancel()
+		data, err := cli.readRemoteFile(fetchCtx, remotePath)
+		if err == nil {
+			s.writeRemoteFileCache(cachePath, data)
+		} else {
+			s.logRemoteImageError(cli.source.ID, http.StatusBadGateway, err)
+		}
+		return data, err
+	})
+	select {
+	case shared := <-result:
+		return shared.Val.([]byte), shared.Err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// readRemoteFile 分派远程文件系统读取，保留各协议自己的鉴权和连接逻辑。
+func (c *cachedRemoteClient) readRemoteFile(ctx context.Context, remotePath string) ([]byte, error) {
+	switch c.scheme {
 	case model.SourceWebDAV:
-		data, err = cli.webdav.ReadFile(r.Context(), remotePath)
+		return c.webdav.ReadFile(ctx, remotePath)
 	case model.SourceOpenList:
-		data, err = cli.openlist.ReadFile(r.Context(), remotePath)
+		return c.openlist.ReadFile(ctx, remotePath)
 	case model.SourceSMB:
-		data, err = cli.smb.ReadFile(r.Context(), remotePath)
+		return c.smb.ReadFile(ctx, remotePath)
 	case model.SourceNFS:
-		data, err = cli.nfs.ReadFile(r.Context(), remotePath)
+		return c.nfs.ReadFile(ctx, remotePath)
 	default:
-		http.Error(w, "unsupported protocol", http.StatusBadRequest)
+		return nil, errors.New("unsupported remote file protocol")
+	}
+}
+
+// serveCachedRemoteFile 保留原格式和文件缓存的访问时间。
+func serveCachedRemoteFile(w http.ResponseWriter, r *http.Request, name, contentType string) bool {
+	info, err := os.Stat(name)
+	if err != nil || info.IsDir() || info.Size() == 0 {
+		return false
+	}
+	touchCacheFile(name, info.ModTime())
+	setRemoteFileHeaders(w, contentType)
+	serveLocalFile(w, r, name)
+	return true
+}
+
+// writeRemoteFileCache 用独立临时文件发布完整数据，避免并发写入同一个临时文件。
+func (s *Server) writeRemoteFileCache(name string, data []byte) {
+	if len(data) == 0 || s.cacheDir == "" {
 		return
 	}
+	tmp, err := os.CreateTemp(s.cacheDir, ".remote-file-*.tmp")
+	if err != nil {
+		return
+	}
+	defer os.Remove(tmp.Name())
+	_, writeErr := tmp.Write(data)
+	closeErr := tmp.Close()
+	if errors.Join(writeErr, closeErr) == nil && os.Rename(tmp.Name(), name) == nil {
+		s.recordCacheWrite(int64(len(data)))
+	}
+}
+
+// writeRemoteFileResponse 统一返回缓存未命中的远端文件或错误。
+func writeRemoteFileResponse(w http.ResponseWriter, data []byte, contentType string, err error) {
 	if err != nil {
 		if errors.Is(err, mediafs.ErrNotExist) {
-			http.NotFound(w, r)
+			http.Error(w, "remote file not found", http.StatusNotFound)
 			return
 		}
 		http.Error(w, "fetch remote file failed", http.StatusBadGateway)
 		return
 	}
-	if len(data) > 0 && s.cacheDir != "" {
-		tmp := cachePath + ".tmp"
-		if os.WriteFile(tmp, data, 0o600) == nil {
-			if os.Rename(tmp, cachePath) == nil {
-				s.recordCacheWrite(int64(len(data)))
-			} else {
-				_ = os.Remove(tmp)
-			}
-		}
-	}
-	if ct := mime.TypeByExtension(strings.ToLower(path.Ext(relPath))); ct != "" {
-		w.Header().Set("Content-Type", ct)
+	setRemoteFileHeaders(w, contentType)
+	_, _ = w.Write(data)
+}
+
+// setRemoteFileHeaders 为回环服务的静态文件使用固定的浏览器缓存期限。
+func setRemoteFileHeaders(w http.ResponseWriter, contentType string) {
+	if contentType != "" {
+		w.Header().Set("Content-Type", contentType)
 	}
 	w.Header().Set("Cache-Control", "public, max-age=86400")
-	_, _ = w.Write(data)
 }
 
 // isAllowedPath 校验请求路径是否位于已配置的本地播放源目录内，防止任意文件读取。
@@ -1162,18 +1237,7 @@ func detectCachedImageContentType(f *os.File) string {
 	if n <= 0 {
 		return ""
 	}
-	b := head[:n]
-	if isSVGImage(b) {
-		return "image/svg+xml"
-	}
-	// 显式识别 WebP（RIFF....WEBP）与 AVIF，防止部分环境 DetectContentType 回落为 application/octet-stream
-	if n >= 12 && string(b[0:4]) == "RIFF" && string(b[8:12]) == "WEBP" {
-		return "image/webp"
-	}
-	if n >= 12 && string(b[4:8]) == "ftyp" && (string(b[8:12]) == "avif" || string(b[8:12]) == "avis") {
-		return "image/avif"
-	}
-	return http.DetectContentType(b)
+	return artworkContentType(head[:n])
 }
 
 // isSVGImage 通过 XML 根元素识别 SVG，让缓存命中与首次回源返回相同的图片类型。

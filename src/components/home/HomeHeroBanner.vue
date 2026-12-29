@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { imageURL } from '../../utils/imageURL'
+import { homeArtworkURL } from '../../utils/imageURL'
 import { stableHash } from '../../utils/stableHash'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useDocumentVisibility, useIntervalFn, usePreferredReducedMotion, useTimeoutFn } from '@vueuse/core'
@@ -136,7 +136,7 @@ function setHeroBackdrop(src: string, fallbackLowRes: boolean) {
     })
   }
 
-  const requestURL = imageURL(src)
+  const requestURL = homeArtworkURL(src, 'backdrop')
   if (!requestURL) {
     commit(fallbackLowRes)
     return
@@ -164,8 +164,8 @@ watch(
     const src = hero?.backdropUrl || hero?.posterUrl || ''
     const fallbackLowRes = Boolean(hero && !hero.backdropUrl)
     setHeroBackdrop(src, fallbackLowRes)
-    applyMonetFromUrl(src)
-    appliedHeroAmbient = src.trim()
+    appliedHeroAmbient = homeArtworkURL(src, 'backdrop') ?? ''
+    applyMonetFromUrl(appliedHeroAmbient)
   },
   { immediate: true },
 )
@@ -199,20 +199,17 @@ const { start: startPrewarmTimer, stop: stopPrewarmTimer } = useTimeoutFn(
     const queue: string[] = []
     for (let offset = 1; offset < len; offset++) {
       const it = list[(activeSlide.value + offset) % len]
-      const bg = it?.backdropUrl || it?.posterUrl || ''
-      if (bg && !prewarmedUrls.has(bg)) {
-        queue.push(bg)
-      }
-      if (it?.logoUrl && !prewarmedUrls.has(it.logoUrl)) {
-        queue.push(it.logoUrl)
-      }
+      const bg = homeArtworkURL(it?.backdropUrl || it?.posterUrl, 'backdrop')
+      const logo = homeArtworkURL(it?.logoUrl, 'card')
+      if (bg && !prewarmedUrls.has(bg)) queue.push(bg)
+      if (logo && !prewarmedUrls.has(logo)) queue.push(logo)
     }
     if (queue.length === 0) return
 
     let idx = 0
     const next = () => {
       if (token !== prewarmToken || !heroEffectsActive.value || idx >= queue.length) return
-      const url = imageURL(queue[idx++])
+      const url = queue[idx++]
       if (!url || prewarmedUrls.has(url)) {
         next()
         return
@@ -309,7 +306,7 @@ onBeforeUnmount(() => {
       v-if="heroBgSlots[0]"
       class="hero-backdrop"
       :class="{ 'is-active': activeHeroBgSlot === 0, 'is-ambient': heroBgLowRes[0] }"
-      :src="imageURL(heroBgSlots[0])"
+      :src="homeArtworkURL(heroBgSlots[0], 'backdrop')"
       alt=""
       fetchpriority="high"
       @load="handleHeroBackdropLoad($event, 0)"
@@ -318,7 +315,7 @@ onBeforeUnmount(() => {
       v-if="heroBgSlots[1]"
       class="hero-backdrop"
       :class="{ 'is-active': activeHeroBgSlot === 1, 'is-ambient': heroBgLowRes[1] }"
-      :src="imageURL(heroBgSlots[1])"
+      :src="homeArtworkURL(heroBgSlots[1], 'backdrop')"
       alt=""
       fetchpriority="high"
       @load="handleHeroBackdropLoad($event, 1)"
@@ -331,7 +328,7 @@ onBeforeUnmount(() => {
       class="hero-poster-showcase"
       @click="emit('open-detail', currentHero.sourceId, currentHero.id)"
     >
-      <img :src="imageURL(currentHero.posterUrl)" :alt="currentHero.title" />
+      <img :src="homeArtworkURL(currentHero.posterUrl, 'poster')" :alt="currentHero.title" />
     </div>
 
     <button v-if="heroCandidates.length > 1" type="button" class="hero-arrow left" @click="stepHero(-1)">
@@ -343,7 +340,7 @@ onBeforeUnmount(() => {
 
     <Transition name="hero-content-fade" mode="out-in">
       <div :key="currentHero.sourceId + ':' + currentHero.id" class="hero-content">
-        <img v-if="imageURL(currentHero.logoUrl)" class="hero-logo" data-image-fallback="title" :src="imageURL(currentHero.logoUrl)" :alt="currentHero.title" fetchpriority="high" />
+        <img v-if="homeArtworkURL(currentHero.logoUrl, 'card')" class="hero-logo" data-image-fallback="title" :src="homeArtworkURL(currentHero.logoUrl, 'card')" :alt="currentHero.title" fetchpriority="high" />
         <h1 class="hero-title">{{ currentHero.title }}</h1>
 
         <div class="hero-meta">

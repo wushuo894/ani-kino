@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { imageURL } from '../utils/imageURL'
+import { homeArtworkURL } from '../utils/imageURL'
 import { stableHash } from '../utils/stableHash'
 import { computed, nextTick, onBeforeUnmount, ref, watch, type ObjectDirective } from 'vue'
 import { useIntervalFn, useStorage, useTimeoutFn } from '@vueuse/core'
@@ -2165,7 +2165,7 @@ async function removeFavoriteFromSource(item: MediaItem) {
             <div class="continue-thumb">
               <img
                 v-if="cw.item.backdropUrl || cw.item.posterUrl"
-                :src="imageURL(cw.item.backdropUrl || cw.item.posterUrl)"
+                :src="homeArtworkURL(cw.item.backdropUrl || cw.item.posterUrl, 'card')"
                 :alt="cw.item.title"
                 loading="lazy"
                 decoding="async"
@@ -2329,6 +2329,7 @@ async function removeFavoriteFromSource(item: MediaItem) {
               :key="item.id"
               :item="item"
               variant="shelf"
+              home-preview
               :show-poster-badges="prefs.showPosterBadges"
               :show-rating-badge="prefs.showRatingBadge"
               :show-original-title="prefs.showOriginalTitle"

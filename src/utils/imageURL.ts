@@ -25,6 +25,15 @@ export function imageURL(raw?: string | null): string | undefined {
   return `${base}/stream/remote-image?u=${encoded}`
 }
 
+// 首页图片按展示位置请求缓存预览，数据快照仍保留原始地址。
+export function homeArtworkURL(raw: string | null | undefined, variant: 'poster' | 'card' | 'backdrop'): string | undefined {
+  const resolved = imageURL(raw)
+  if (!resolved || !loopbackStreamOrigin.test(resolved)) return resolved
+  const url = new URL(resolved)
+  if (url.pathname !== '/stream/file' && url.pathname !== '/stream/remote-image') return resolved
+  url.searchParams.set('preview', variant)
+  return url.href
+}
 
 // 启动快照只重定位应用已有的流地址，保留其他本机 Web 服务的原始地址。
 export function remapStreamImageURL(raw: string, base: string): string {
