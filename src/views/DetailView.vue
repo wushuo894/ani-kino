@@ -3261,22 +3261,25 @@ function handleShareEpisode(ep: EpisodeItem) {
 
 .ep-card {
   flex: 0 0 228px;
-  border-radius: 13px;
+  border-radius: 14px;
   overflow: hidden;
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
   cursor: pointer;
-  transition: all 0.18s ease;
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.2s ease, box-shadow 0.2s ease;
 }
 
 .ep-card:hover {
   border-color: var(--border-strong);
   transform: translateY(-2px);
+  box-shadow: 0 10px 24px rgba(15, 23, 42, 0.14);
 }
 
 .ep-card.selected {
   border-color: var(--accent);
-  box-shadow: 0 0 0 2px var(--accent-soft);
+  box-shadow:
+    0 0 0 2px var(--accent-soft),
+    0 10px 24px color-mix(in srgb, var(--accent) 22%, transparent);
 }
 
 .ep-thumb {
@@ -3291,6 +3294,11 @@ function handleShareEpisode(ep: EpisodeItem) {
   height: 100%;
   object-fit: cover;
   display: block;
+  transition: transform 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ep-card:hover .ep-thumb img {
+  transform: scale(1.04);
 }
 
 .ep-num-tag,

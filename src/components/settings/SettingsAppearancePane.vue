@@ -771,7 +771,7 @@ function resetHomeSectionOrder() {
   border: 1.5px solid var(--border-subtle);
   border-radius: 12px;
   padding: 6px 6px 8px;
-  background: var(--bg-glass);
+  background: var(--bg-nav-hover);
   cursor: pointer;
   display: flex;
   flex-direction: column;
@@ -782,13 +782,13 @@ function resetHomeSectionOrder() {
 
 .cover-style-card:hover {
   border-color: color-mix(in srgb, var(--accent) 48%, var(--border-subtle));
-  background: var(--bg-glass-hover);
+  background: color-mix(in srgb, var(--ink-primary) 8%, transparent);
   transform: translateY(-2px);
 }
 
 .cover-style-card.active {
   border-color: var(--accent);
-  background: color-mix(in srgb, var(--accent-soft) 55%, var(--bg-glass));
+  background: color-mix(in srgb, var(--accent-soft) 65%, var(--bg-nav-hover));
 }
 
 .cover-style-preview {

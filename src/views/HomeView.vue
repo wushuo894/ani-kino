@@ -3234,7 +3234,13 @@ async function removeFavoriteFromSource(item: MediaItem) {
   border-radius: 22px;
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
-  backdrop-filter: blur(20px);
+  backdrop-filter: blur(22px);
+  -webkit-backdrop-filter: blur(22px);
+  box-shadow: 0 18px 42px rgba(15, 23, 42, 0.08);
+}
+
+:root[data-appearance="dark"] .empty-card {
+  box-shadow: 0 22px 48px rgba(0, 0, 0, 0.34);
 }
 
 .empty-kicker {
@@ -3377,13 +3383,20 @@ async function removeFavoriteFromSource(item: MediaItem) {
 .search-empty-card {
   width: min(400px, 100%);
   padding: 28px 24px 24px;
-  border-radius: 18px;
+  border-radius: 20px;
   border: 1px solid var(--border-subtle);
   background: var(--bg-surface);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  box-shadow: 0 16px 36px rgba(15, 23, 42, 0.08);
   display: grid;
   justify-items: center;
   gap: 10px;
   text-align: center;
+}
+
+:root[data-appearance="dark"] .search-empty-card {
+  box-shadow: 0 20px 44px rgba(0, 0, 0, 0.32);
 }
 
 .search-empty-icon {

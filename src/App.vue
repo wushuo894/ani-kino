@@ -2819,18 +2819,34 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(6, 10, 18, 0.56);
-  backdrop-filter: blur(8px);
+  padding: 20px;
+  background: rgba(15, 23, 42, 0.34);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+
+:root[data-appearance="dark"] .unsaved-modal-mask {
+  background: rgba(5, 8, 16, 0.62);
 }
 
 .unsaved-modal-card {
   width: 400px;
   max-width: calc(100vw - 36px);
   padding: 22px 24px 20px;
-  border-radius: 16px;
-  background: var(--bg-surface-strong);
-  border: 1px solid var(--border-strong);
-  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.42);
+  border-radius: 20px;
+  background: var(--bg-modal-surface);
+  border: 1px solid var(--border-subtle);
+  backdrop-filter: blur(28px) saturate(170%);
+  -webkit-backdrop-filter: blur(28px) saturate(170%);
+  box-shadow:
+    0 24px 64px rgba(15, 23, 42, 0.16),
+    0 4px 16px rgba(15, 23, 42, 0.06);
+}
+
+:root[data-appearance="dark"] .unsaved-modal-card {
+  box-shadow:
+    0 32px 80px rgba(0, 0, 0, 0.52),
+    0 2px 10px rgba(0, 0, 0, 0.22);
 }
 
 .unsaved-modal-title {

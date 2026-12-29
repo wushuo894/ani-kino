@@ -948,6 +948,16 @@ onMounted(() => {
   align-items: start;
 }
 
+@media (max-width: 860px) {
+  .settings-viewport {
+    padding: 0 20px 96px;
+  }
+  .settings-container {
+    grid-template-columns: 164px minmax(0, 1fr);
+    gap: 18px;
+  }
+}
+
 .settings-nav {
   position: sticky;
   top: 76px;
@@ -970,6 +980,7 @@ onMounted(() => {
 }
 
 .settings-nav-item {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -983,7 +994,7 @@ onMounted(() => {
   font-weight: 500;
   cursor: pointer;
   text-align: left;
-  transition: all 0.16s ease;
+  transition: background-color 0.16s ease, color 0.16s ease;
 }
 
 .settings-nav-item:hover {
@@ -995,6 +1006,17 @@ onMounted(() => {
   color: var(--accent);
   background: var(--accent-soft);
   font-weight: 600;
+}
+
+.settings-nav-item.active::before {
+  content: '';
+  position: absolute;
+  left: 3px;
+  top: 8px;
+  bottom: 8px;
+  width: 3px;
+  border-radius: 999px;
+  background: var(--accent);
 }
 
 .settings-nav-save {
@@ -1063,10 +1085,15 @@ onMounted(() => {
   gap: 20px;
   padding: 10px 14px 10px 18px;
   border-radius: 999px;
-  background: var(--bg-surface-strong);
+  background: var(--bg-modal-surface);
   border: 1px solid var(--accent-border);
-  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.32);
-  backdrop-filter: blur(18px);
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.14);
+  backdrop-filter: blur(22px) saturate(160%);
+  -webkit-backdrop-filter: blur(22px) saturate(160%);
+}
+
+:root[data-appearance="dark"] .unsaved-bar {
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.42);
 }
 
 .unsaved-bar-text {

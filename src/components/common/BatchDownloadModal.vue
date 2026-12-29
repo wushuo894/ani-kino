@@ -420,7 +420,7 @@ async function handleSubmit() {
   justify-content: center;
   gap: 10px;
   font-size: 13px;
-  color: var(--text-tertiary, #94a3b8);
+  color: var(--ink-muted);
 }
 
 .batch-dl-seasons {
@@ -446,7 +446,7 @@ async function handleSubmit() {
   border-radius: 999px;
   border: none;
   background: rgba(148, 163, 184, 0.1);
-  color: var(--text-secondary, #94a3b8);
+  color: var(--ink-secondary);
   font-size: 12px;
   font-weight: 500;
   white-space: nowrap;
@@ -456,7 +456,7 @@ async function handleSubmit() {
 }
 
 .batch-season-pill:hover:not(.active) {
-  color: var(--text-primary);
+  color: var(--ink-primary);
   background: rgba(148, 163, 184, 0.16);
 }
 
@@ -494,7 +494,7 @@ async function handleSubmit() {
 
 .batch-dl-count {
   font-size: 12px;
-  color: var(--text-tertiary, #94a3b8);
+  color: var(--ink-muted);
 }
 
 .batch-view-toggle {
@@ -511,7 +511,7 @@ async function handleSubmit() {
   border-radius: 6px;
   border: none;
   background: transparent;
-  color: var(--text-secondary, #94a3b8);
+  color: var(--ink-secondary);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -550,12 +550,12 @@ async function handleSubmit() {
 .batch-section-title {
   font-size: 12.5px;
   font-weight: 700;
-  color: var(--text-primary);
+  color: var(--ink-primary);
 }
 
 .batch-section-meta {
   font-size: 11.5px;
-  color: var(--text-tertiary, #94a3b8);
+  color: var(--ink-muted);
   font-variant-numeric: tabular-nums;
 }
 
@@ -599,7 +599,7 @@ async function handleSubmit() {
 
 .batch-dl-size {
   font-size: 11.5px;
-  color: var(--text-tertiary, #94a3b8);
+  color: var(--ink-muted);
   flex-shrink: 0;
 }
 
@@ -628,7 +628,7 @@ async function handleSubmit() {
   border-radius: 10px;
   border: 1px solid transparent;
   background: rgba(148, 163, 184, 0.09);
-  color: var(--text-primary);
+  color: var(--ink-primary);
   cursor: pointer;
   user-select: none;
   transition: all 0.15s ease;
@@ -661,7 +661,7 @@ async function handleSubmit() {
 
 .batch-grid-sub {
   font-size: 10.5px;
-  color: var(--text-tertiary, #94a3b8);
+  color: var(--ink-muted);
   font-variant-numeric: tabular-nums;
 }
 

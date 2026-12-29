@@ -435,11 +435,17 @@ async function handleApply() {
   max-height: 88vh;
   display: flex;
   flex-direction: column;
-  border-radius: 18px;
-  background: var(--bg-elevated, #151924);
-  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.1));
-  box-shadow: 0 28px 64px rgba(0, 0, 0, 0.56);
+  border-radius: 20px;
+  background: var(--bg-modal-surface);
+  border: 1px solid var(--border-subtle);
+  backdrop-filter: blur(28px) saturate(170%);
+  -webkit-backdrop-filter: blur(28px) saturate(170%);
+  box-shadow: 0 28px 64px rgba(15, 23, 42, 0.24);
   overflow: hidden;
+}
+
+:root[data-appearance="dark"] .cover-modal-panel {
+  box-shadow: 0 28px 64px rgba(0, 0, 0, 0.56);
 }
 
 .cover-modal-head {
@@ -461,13 +467,13 @@ async function handleApply() {
 .head-title {
   font-size: 16px;
   font-weight: 700;
-  color: var(--text-primary, #f4f6fb);
+  color: var(--ink-primary);
   line-height: 1.3;
 }
 
 .head-sub {
   font-size: 12px;
-  color: var(--text-secondary, rgba(255, 255, 255, 0.62));
+  color: var(--ink-muted);
   line-height: 1.45;
 }
 
@@ -475,9 +481,9 @@ async function handleApply() {
   width: 30px;
   height: 30px;
   border: none;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--text-secondary, rgba(255, 255, 255, 0.65));
+  border-radius: 999px;
+  background: var(--bg-nav-hover);
+  color: var(--ink-muted);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -487,8 +493,8 @@ async function handleApply() {
 }
 
 .head-close:hover {
-  background: rgba(255, 255, 255, 0.08);
-  color: var(--text-primary, #ffffff);
+  background: color-mix(in srgb, var(--ink-primary) 10%, transparent);
+  color: var(--ink-primary);
 }
 
 .cover-modal-body {
@@ -597,7 +603,7 @@ async function handleApply() {
   align-items: center;
   gap: 7px;
   font-size: 12.5px;
-  color: var(--text-secondary, rgba(255, 255, 255, 0.78));
+  color: var(--ink-secondary);
   cursor: pointer;
   user-select: none;
 }
@@ -620,7 +626,7 @@ async function handleApply() {
 
 .field-label {
   font-size: 12px;
-  color: var(--text-secondary, rgba(255, 255, 255, 0.72));
+  color: var(--ink-secondary);
   white-space: nowrap;
   flex-shrink: 0;
 }
@@ -634,7 +640,7 @@ async function handleApply() {
 .styles-heading {
   font-size: 12.5px;
   font-weight: 600;
-  color: var(--text-secondary, rgba(255, 255, 255, 0.72));
+  color: var(--ink-secondary);
 }
 
 .styles-grid {
@@ -663,13 +669,13 @@ async function handleApply() {
 }
 
 .style-item:hover {
-  background: rgba(255, 255, 255, 0.04);
+  background: var(--bg-nav-hover);
   transform: translateY(-1px);
 }
 
 .style-item.active {
-  border-color: var(--accent-primary, #6d7cff);
-  background: rgba(109, 124, 255, 0.1);
+  border-color: var(--accent);
+  background: var(--accent-soft);
 }
 
 .style-thumb {
@@ -689,7 +695,7 @@ async function handleApply() {
   width: 20px;
   height: 20px;
   border-radius: 999px;
-  background: var(--accent-primary, #6d7cff);
+  background: var(--accent);
   color: #ffffff;
   display: flex;
   align-items: center;
@@ -700,12 +706,12 @@ async function handleApply() {
 .style-name {
   font-size: 11.5px;
   font-weight: 500;
-  color: var(--text-secondary, rgba(255, 255, 255, 0.78));
+  color: var(--ink-secondary);
   line-height: 1.25;
 }
 
 .style-item.active .style-name {
-  color: var(--text-primary, #ffffff);
+  color: var(--ink-primary);
   font-weight: 600;
 }
 
@@ -715,12 +721,12 @@ async function handleApply() {
   justify-content: space-between;
   gap: 12px;
   padding: 14px 20px;
-  border-top: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
+  border-top: 1px solid var(--border-subtle);
 }
 
 .foot-hint {
   font-size: 11.5px;
-  color: var(--text-muted, rgba(255, 255, 255, 0.5));
+  color: var(--ink-muted);
 }
 
 .foot-actions {

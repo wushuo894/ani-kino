@@ -2,7 +2,7 @@
 import { imageURL } from '../utils/imageURL'
 import { computed, ref, watch } from 'vue'
 import { NButton, NIcon, NProgress, NTag, useMessage } from 'naive-ui'
-import { ChevronDownOutline, PlayOutline, TrashOutline } from '@vicons/ionicons5'
+import { ChevronDownOutline, PlayOutline, TimeOutline, TrashOutline } from '@vicons/ionicons5'
 import PageLoadingLogo from '../components/common/PageLoadingLogo.vue'
 import SourceChoicePopover, { type SourceChoice } from '../components/common/SourceChoicePopover.vue'
 import SourceTypeIcon from '../components/common/SourceTypeIcon.vue'
@@ -210,8 +210,12 @@ async function handleClearAll(sourceId: string, remoteIds: string[]) {
       </NButton>
     </div>
 
-    <div v-if="records.length === 0 && !loading" class="empty-tip">
-      暂无观看记录，播放任意番剧或电影后会自动在此显示续播进度。
+    <div v-if="records.length === 0 && !loading" class="empty-history-card">
+      <div class="empty-icon-ring">
+        <NIcon :size="26"><TimeOutline /></NIcon>
+      </div>
+      <h3>还没有观看记录</h3>
+      <p>播放任意番剧或电影后，会自动在此记录你的续播进度与近 7 天观影足迹。</p>
     </div>
 
     <template v-else-if="records.length > 0">
@@ -232,11 +236,11 @@ async function handleClearAll(sourceId: string, remoteIds: string[]) {
         <div class="stat-tile chart-tile">
           <div class="stat-label">近 7 天活跃</div>
           <div class="mini-bars">
-            <div v-for="b in watchStats.dayBuckets" :key="b.label" class="mini-bar-col" :title="`${b.label}：${b.count} 条`">
+            <div v-for="(b, idx) in watchStats.dayBuckets" :key="b.label" class="mini-bar-col" :class="{ 'is-today': idx === watchStats.dayBuckets.length - 1 }" :title="`${b.label}：${b.count} 条`">
               <div class="mini-bar-track">
                 <div
                   class="mini-bar-fill"
-                  :style="{ height: `${Math.max(10, Math.round((b.count / watchStats.maxDayCount) * 100))}%`, opacity: b.count > 0 ? 1 : 0.2 }"
+                  :style="{ height: `${Math.max(12, Math.round((b.count / watchStats.maxDayCount) * 100))}%`, opacity: b.count > 0 ? 1 : 0.18 }"
                 />
               </div>
               <span class="mini-bar-day">{{ b.label }}</span>
@@ -377,14 +381,44 @@ async function handleClearAll(sourceId: string, remoteIds: string[]) {
   color: var(--ink-muted);
 }
 
-.empty-tip {
-  padding: 56px 24px;
-  text-align: center;
-  border-radius: 16px;
+.empty-history-card {
+  margin-top: 28px;
+  padding: 52px 28px;
+  border-radius: 20px;
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
+  backdrop-filter: blur(20px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+}
+
+.empty-icon-ring {
+  width: 58px;
+  height: 58px;
+  border-radius: 18px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 14px;
+}
+
+.empty-history-card h3 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 700;
+  color: var(--ink-primary);
+}
+
+.empty-history-card p {
+  margin: 8px 0 0;
+  max-width: 380px;
+  font-size: 13px;
+  line-height: 1.6;
   color: var(--ink-muted);
-  font-size: 13.5px;
 }
 
 .history-grid {
@@ -395,16 +429,22 @@ async function handleClearAll(sourceId: string, remoteIds: string[]) {
 
 /* 记录卡片与上方统计面板使用同一主题底色。 */
 .history-card {
-  border-radius: 15px;
+  border-radius: 16px;
   overflow: hidden;
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
-  transition: transform 0.18s ease, border-color 0.18s ease;
+  backdrop-filter: blur(18px);
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.2s ease, box-shadow 0.2s ease;
 }
 
 .history-card:hover {
-  transform: translateY(-2px);
-  border-color: var(--border-strong);
+  transform: translateY(-3px);
+  border-color: var(--accent-border);
+  box-shadow: 0 12px 28px rgba(15, 23, 42, 0.12);
+}
+
+:root[data-appearance="dark"] .history-card:hover {
+  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.36);
 }
 
 .thumb-box {
@@ -420,6 +460,11 @@ async function handleClearAll(sourceId: string, remoteIds: string[]) {
   height: 100%;
   object-fit: cover;
   display: block;
+  transition: transform 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.history-card:hover .thumb-box > img {
+  transform: scale(1.045);
 }
 
 .history-source-badge {
@@ -486,16 +531,28 @@ button.history-source-badge[aria-expanded="true"] {
 }
 
 .play-circle {
-  width: 46px;
-  height: 46px;
+  width: 48px;
+  height: 48px;
   border-radius: 999px;
   border: none;
-  background: rgba(255, 255, 255, 0.92);
+  background: rgba(255, 255, 255, 0.94);
   color: #0f172a;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.32);
+  transform: scale(0.92);
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.16s ease;
+}
+
+.thumb-box:hover .play-circle {
+  transform: scale(1);
+}
+
+.play-circle:hover {
+  transform: scale(1.08) !important;
+  background: #ffffff;
 }
 
 .card-body {
@@ -556,17 +613,24 @@ button.history-source-badge[aria-expanded="true"] {
 
 .stat-tile {
   padding: 16px 18px;
-  border-radius: 14px;
+  border-radius: 16px;
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
+  backdrop-filter: blur(18px);
   display: flex;
   flex-direction: column;
   justify-content: space-between;
   gap: 8px;
+  transition: border-color 0.18s ease, transform 0.18s ease;
+}
+
+.stat-tile:hover {
+  border-color: var(--border-strong);
 }
 
 .stat-label {
   font-size: 12px;
+  font-weight: 500;
   color: var(--ink-muted);
 }
 
@@ -575,6 +639,7 @@ button.history-source-badge[aria-expanded="true"] {
   font-weight: 700;
   color: var(--ink-primary);
   letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
 }
 
 .stat-value.accent {
@@ -610,10 +675,20 @@ button.history-source-badge[aria-expanded="true"] {
   width: 100%;
   border-radius: 4px;
   background: var(--accent);
+  transition: height 0.25s ease, opacity 0.2s ease;
+}
+
+.mini-bar-col.is-today .mini-bar-fill {
+  box-shadow: 0 0 10px color-mix(in srgb, var(--accent) 45%, transparent);
 }
 
 .mini-bar-day {
   font-size: 10px;
   color: var(--ink-muted);
+}
+
+.mini-bar-col.is-today .mini-bar-day {
+  color: var(--accent);
+  font-weight: 600;
 }
 </style>

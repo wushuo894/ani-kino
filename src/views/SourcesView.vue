@@ -702,20 +702,22 @@ defineExpose({ openCreate })
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 6px 14px;
+  padding: 7px 16px;
   border-radius: 999px;
-  border: 1px dashed var(--border-subtle, rgba(148, 163, 184, 0.25));
-  background: transparent;
-  color: var(--text-tertiary, #94a3b8);
+  border: 1px dashed var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--ink-muted);
   font-size: 12px;
+  font-weight: 500;
   cursor: pointer;
-  transition: all 0.18s ease;
+  transition: color 0.18s ease, border-color 0.18s ease, background-color 0.18s ease, transform 0.18s ease;
 }
 
 .hidden-unlock-link:hover {
-  color: var(--text-primary);
-  border-color: var(--accent-border, rgba(99, 102, 241, 0.45));
-  background: var(--accent-soft, rgba(99, 102, 241, 0.08));
+  color: var(--accent);
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+  transform: translateY(-1px);
 }
 
 .page-header {
@@ -840,7 +842,17 @@ defineExpose({ openCreate })
   display: flex;
   flex-direction: column;
   gap: 12px;
-  transition: border-color 0.2s ease, transform 0.2s ease, box-shadow 0.2s ease, opacity 0.16s ease;
+  transition: border-color 0.2s ease, transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.2s ease, opacity 0.16s ease;
+}
+
+.source-card:hover:not(.is-sorting) {
+  border-color: var(--accent-border);
+  transform: translateY(-2px);
+  box-shadow: 0 10px 26px rgba(15, 23, 42, 0.09);
+}
+
+:root[data-appearance="dark"] .source-card:hover:not(.is-sorting) {
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.34);
 }
 
 .source-card.is-sorting {

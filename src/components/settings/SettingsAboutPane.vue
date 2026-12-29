@@ -771,9 +771,11 @@ async function handleCopyAppInfo() {
   max-height: 78vh;
   display: flex;
   flex-direction: column;
-  border-radius: 16px;
-  background: var(--bg-elevated, #151926);
+  border-radius: 18px;
+  background: var(--bg-modal-surface);
   border: 1px solid var(--border-subtle);
+  backdrop-filter: blur(28px) saturate(170%);
+  -webkit-backdrop-filter: blur(28px) saturate(170%);
   box-shadow: 0 24px 64px rgba(0, 0, 0, 0.48);
   overflow: hidden;
 }

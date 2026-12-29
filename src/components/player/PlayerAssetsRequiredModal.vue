@@ -316,23 +316,37 @@ function handleManualStatusUpdated(st: PlayerRuntimeStatus) {
   align-items: center;
   justify-content: center;
   padding: 20px;
-  background: rgba(6, 9, 16, 0.56);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+  background: rgba(15, 23, 42, 0.34);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+
+:root[data-appearance="dark"] .assets-modal-mask {
+  background: rgba(5, 8, 16, 0.62);
 }
 
 .assets-modal-card {
   position: relative;
   width: min(480px, 100%);
   padding: 22px 22px 20px;
-  border-radius: 18px;
-  background: var(--bg-elevated, #181d29);
-  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.1));
-  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.42);
-  color: var(--text-primary, #f4f6fb);
+  border-radius: 20px;
+  background: var(--bg-modal-surface, rgba(255, 255, 255, 0.92));
+  border: 1px solid var(--border-subtle);
+  backdrop-filter: blur(28px) saturate(170%);
+  -webkit-backdrop-filter: blur(28px) saturate(170%);
+  box-shadow:
+    0 24px 64px rgba(15, 23, 42, 0.16),
+    0 4px 16px rgba(15, 23, 42, 0.06);
+  color: var(--ink-primary);
   display: flex;
   flex-direction: column;
   gap: 16px;
+}
+
+:root[data-appearance="dark"] .assets-modal-card {
+  box-shadow:
+    0 32px 80px rgba(0, 0, 0, 0.52),
+    0 2px 10px rgba(0, 0, 0, 0.22);
 }
 
 .assets-modal-close {
@@ -343,8 +357,8 @@ function handleManualStatusUpdated(st: PlayerRuntimeStatus) {
   height: 28px;
   border-radius: 50%;
   border: none;
-  background: transparent;
-  color: var(--text-tertiary, rgba(255, 255, 255, 0.52));
+  background: var(--bg-nav-hover);
+  color: var(--ink-muted);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -353,8 +367,8 @@ function handleManualStatusUpdated(st: PlayerRuntimeStatus) {
 }
 
 .assets-modal-close:hover:not(:disabled) {
-  background: var(--bg-hover, rgba(255, 255, 255, 0.08));
-  color: var(--text-primary, #fff);
+  background: color-mix(in srgb, var(--ink-primary) 10%, transparent);
+  color: var(--ink-primary);
 }
 
 .assets-modal-close:disabled {
@@ -392,18 +406,18 @@ function handleManualStatusUpdated(st: PlayerRuntimeStatus) {
   font-size: 16px;
   font-weight: 700;
   line-height: 1.3;
-  color: var(--text-primary);
+  color: var(--ink-primary);
 }
 
 .assets-modal-sub {
   margin: 0;
   font-size: 12.5px;
   line-height: 1.5;
-  color: var(--text-secondary);
+  color: var(--ink-secondary);
 }
 
 .assets-modal-sub strong {
-  color: var(--text-primary);
+  color: var(--ink-primary);
   font-weight: 600;
 }
 
@@ -456,13 +470,13 @@ function handleManualStatusUpdated(st: PlayerRuntimeStatus) {
 .assets-item-name {
   font-size: 13px;
   font-weight: 600;
-  color: var(--text-primary);
+  color: var(--ink-primary);
   line-height: 1.3;
 }
 
 .assets-item-desc {
   font-size: 11.5px;
-  color: var(--text-tertiary, var(--text-secondary));
+  color: var(--ink-muted);
   line-height: 1.4;
   margin-top: 1px;
 }
@@ -504,7 +518,7 @@ function handleManualStatusUpdated(st: PlayerRuntimeStatus) {
 
 .assets-progress-stage {
   font-size: 12px;
-  color: var(--text-secondary);
+  color: var(--ink-secondary);
   line-height: 1.4;
 }
 
@@ -563,23 +577,23 @@ function handleManualStatusUpdated(st: PlayerRuntimeStatus) {
 
 .assets-btn.ghost {
   background: transparent;
-  color: var(--text-secondary);
+  color: var(--ink-secondary);
 }
 
 .assets-btn.ghost:hover:not(:disabled) {
-  background: var(--bg-hover, rgba(255, 255, 255, 0.08));
-  color: var(--text-primary);
+  background: var(--bg-nav-hover);
+  color: var(--ink-primary);
 }
 
 .assets-btn.subtle {
-  background: var(--bg-surface, rgba(255, 255, 255, 0.06));
-  color: var(--text-secondary);
-  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
+  background: var(--bg-nav-hover);
+  color: var(--ink-secondary);
+  border: 1px solid var(--border-subtle);
 }
 
 .assets-btn.subtle:hover:not(:disabled) {
-  background: var(--bg-hover, rgba(255, 255, 255, 0.1));
-  color: var(--text-primary);
+  background: color-mix(in srgb, var(--ink-primary) 10%, transparent);
+  color: var(--ink-primary);
 }
 
 .assets-btn.danger {

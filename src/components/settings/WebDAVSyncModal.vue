@@ -737,14 +737,14 @@ async function handleRestoreSnapshot(item: WebDAVSnapshotItem) {
   margin: 0;
   font-size: 16px;
   font-weight: 700;
-  color: var(--text-primary);
+  color: var(--ink-primary);
 }
 
 .wd-sub {
   margin: 4px 0 0;
   font-size: 12px;
   line-height: 1.5;
-  color: var(--text-secondary);
+  color: var(--ink-secondary);
 }
 
 .wd-close-btn {
@@ -753,8 +753,8 @@ async function handleRestoreSnapshot(item: WebDAVSnapshotItem) {
   height: 30px;
   border: none;
   border-radius: 999px;
-  background: var(--bg-glass);
-  color: var(--text-secondary);
+  background: var(--bg-nav-hover);
+  color: var(--ink-secondary);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -763,8 +763,8 @@ async function handleRestoreSnapshot(item: WebDAVSnapshotItem) {
 }
 
 .wd-close-btn:hover:not(:disabled) {
-  background: var(--bg-glass-hover);
-  color: var(--text-primary);
+  background: color-mix(in srgb, var(--ink-primary) 10%, transparent);
+  color: var(--ink-primary);
 }
 
 .wd-body {
@@ -787,7 +787,7 @@ async function handleRestoreSnapshot(item: WebDAVSnapshotItem) {
   gap: 6px;
   padding: 4px;
   border-radius: 12px;
-  background: var(--bg-glass);
+  background: var(--bg-nav-hover);
   border: 1px solid var(--border-subtle);
 }
 
@@ -797,15 +797,15 @@ async function handleRestoreSnapshot(item: WebDAVSnapshotItem) {
   padding: 7px 12px;
   font-size: 13px;
   font-weight: 600;
-  color: var(--text-secondary);
+  color: var(--ink-secondary);
   background: transparent;
   cursor: pointer;
   transition: background 0.16s ease, color 0.16s ease;
 }
 
 .wd-provider-tab:hover:not(:disabled):not(.active) {
-  color: var(--text-primary);
-  background: var(--bg-glass-hover);
+  color: var(--ink-primary);
+  background: color-mix(in srgb, var(--ink-primary) 10%, transparent);
 }
 
 .wd-provider-tab.active {
@@ -816,7 +816,7 @@ async function handleRestoreSnapshot(item: WebDAVSnapshotItem) {
 .wd-icloud-banner {
   padding: 11px 13px;
   border-radius: 12px;
-  background: var(--bg-glass);
+  background: var(--bg-nav-hover);
   border: 1px solid var(--border-subtle);
   display: flex;
   flex-direction: column;
@@ -833,7 +833,7 @@ async function handleRestoreSnapshot(item: WebDAVSnapshotItem) {
   gap: 7px;
   font-size: 13px;
   font-weight: 600;
-  color: var(--text-primary);
+  color: var(--ink-primary);
 }
 
 .wd-icloud-dot {
@@ -851,7 +851,7 @@ async function handleRestoreSnapshot(item: WebDAVSnapshotItem) {
 .wd-icloud-path {
   font-size: 11.5px;
   line-height: 1.5;
-  color: var(--text-secondary);
+  color: var(--ink-secondary);
   word-break: break-all;
 }
 
@@ -872,7 +872,7 @@ async function handleRestoreSnapshot(item: WebDAVSnapshotItem) {
   gap: 8px;
   font-size: 12px;
   font-weight: 600;
-  color: var(--text-secondary);
+  color: var(--ink-secondary);
 }
 
 .wd-label-tip {
@@ -881,7 +881,7 @@ async function handleRestoreSnapshot(item: WebDAVSnapshotItem) {
   gap: 4px;
   font-size: 11px;
   font-weight: 500;
-  color: var(--text-muted);
+  color: var(--ink-muted);
 }
 
 .wd-switch-row {
@@ -891,26 +891,26 @@ async function handleRestoreSnapshot(item: WebDAVSnapshotItem) {
   gap: 12px;
   padding: 10px 12px;
   border-radius: 12px;
-  background: var(--bg-glass);
+  background: var(--bg-nav-hover);
   border: 1px solid var(--border-subtle);
 }
 
 .wd-switch-title {
   font-size: 13px;
   font-weight: 600;
-  color: var(--text-primary);
+  color: var(--ink-primary);
 }
 
 .wd-switch-sub {
   margin-top: 2px;
   font-size: 11.5px;
-  color: var(--text-secondary);
+  color: var(--ink-secondary);
 }
 
 .wd-status-card {
   padding: 11px 13px;
   border-radius: 12px;
-  background: var(--bg-glass);
+  background: var(--bg-nav-hover);
   border: 1px solid var(--border-subtle);
   display: flex;
   flex-direction: column;
@@ -938,7 +938,7 @@ async function handleRestoreSnapshot(item: WebDAVSnapshotItem) {
   gap: 6px;
   font-size: 12.5px;
   font-weight: 600;
-  color: var(--text-primary);
+  color: var(--ink-primary);
 }
 
 .wd-pill {
@@ -955,12 +955,12 @@ async function handleRestoreSnapshot(item: WebDAVSnapshotItem) {
   flex-wrap: wrap;
   gap: 6px 14px;
   font-size: 11.5px;
-  color: var(--text-secondary);
+  color: var(--ink-secondary);
 }
 
 .wd-snapshots {
   border-radius: 12px;
-  background: var(--bg-glass);
+  background: var(--bg-nav-hover);
   border: 1px solid var(--border-subtle);
   padding: 10px 12px;
   display: flex;
@@ -981,18 +981,18 @@ async function handleRestoreSnapshot(item: WebDAVSnapshotItem) {
   gap: 2px;
   font-size: 13px;
   font-weight: 600;
-  color: var(--text-primary);
+  color: var(--ink-primary);
 }
 
 .wd-snapshots-hint {
   font-size: 11.5px;
   font-weight: 400;
-  color: var(--text-secondary);
+  color: var(--ink-secondary);
 }
 
 .wd-snapshots-empty {
   font-size: 12.5px;
-  color: var(--text-muted);
+  color: var(--ink-muted);
   text-align: center;
   padding: 28px 12px;
 }
@@ -1051,7 +1051,7 @@ async function handleRestoreSnapshot(item: WebDAVSnapshotItem) {
 .wd-snap-name {
   font-size: 12px;
   font-weight: 600;
-  color: var(--text-primary);
+  color: var(--ink-primary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1059,7 +1059,7 @@ async function handleRestoreSnapshot(item: WebDAVSnapshotItem) {
 
 .wd-snap-meta {
   font-size: 11px;
-  color: var(--text-muted);
+  color: var(--ink-muted);
 }
 
 .wd-sync-actions {
