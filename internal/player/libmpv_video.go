@@ -37,7 +37,7 @@ func (m *Manager) ApplyVideoOptionsLive(opts model.VideoQualityOptions) (string,
 	opts.AspectMode = normalizeAspectMode(opts.AspectMode)
 	opts.VideoRotate = normalizeVideoRotate(opts.VideoRotate)
 	// 播放器会话统一使用 HDR 模式，旧开关仅在持久化设置中读取。
-	opts.HDRMode = model.NormalizeHDRMode(opts.HDRMode, false)
+	opts.HDRMode = model.NormalizeHDRMode(opts.HDRMode)
 	opts.HDRTargetPeak = model.NormalizeHDRTargetPeak(opts.HDRTargetPeak)
 	opts.VideoBrightness = clampInt(opts.VideoBrightness, -50, 50)
 	opts.VideoContrast = clampInt(opts.VideoContrast, -50, 50)
@@ -95,7 +95,7 @@ func (m *Manager) ApplyVideoOptionsLive(opts model.VideoQualityOptions) (string,
 
 // applyVideoProperties 将画质选项转换为当前渲染器支持的 mpv 属性。
 func applyVideoProperties(opts model.VideoQualityOptions, gpuNext, edr bool, set func(name, value string)) {
-	hdrMode := model.NormalizeHDRMode(opts.HDRMode, false)
+	hdrMode := model.NormalizeHDRMode(opts.HDRMode)
 	// gpu-next 可自动协商显示器的 HDR 格式；另外两档统一向 SDR 目标输出。
 	if gpuNext {
 		if hdrMode == model.HDRModeAuto {

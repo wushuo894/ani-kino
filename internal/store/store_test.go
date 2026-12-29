@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/wushuo894/ani-kino/internal/model"
@@ -57,8 +58,8 @@ func TestHDRSettingsMigration(t *testing.T) {
 			t.Fatal(err)
 		}
 		cfg, err := st.GetSettings()
-		if err != nil || cfg.HDRMode != tt.mode || cfg.HDRToneMapping != (tt.mode == model.HDRModeToneMap) {
-			t.Fatalf("GetSettings(%s): mode=%q mapping=%t err=%v", tt.raw, cfg.HDRMode, cfg.HDRToneMapping, err)
+		if err != nil || cfg.HDRMode != tt.mode {
+			t.Fatalf("GetSettings(%s): mode=%q err=%v", tt.raw, cfg.HDRMode, err)
 		}
 	}
 	cfg := model.DefaultSettings()
@@ -69,6 +70,10 @@ func TestHDRSettingsMigration(t *testing.T) {
 	cfg, err = st.GetSettings()
 	if err != nil || cfg.HDRMode != model.HDRModeOff {
 		t.Fatalf("saved HDR mode=%q, err=%v", cfg.HDRMode, err)
+	}
+	raw, err := st.rq.GetAppKV(context.Background(), "settings")
+	if err != nil || strings.Contains(raw, `"hdrToneMapping"`) {
+		t.Fatalf("旧 HDR 字段仍被写入，读取错误：%v", err)
 	}
 }
 

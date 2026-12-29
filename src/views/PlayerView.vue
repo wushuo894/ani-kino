@@ -3924,30 +3924,6 @@ onBeforeUnmount(() => {
   margin: 2px 0;
 }
 
-.qp-reset-btn {
-  border: none;
-  background: transparent;
-  color: #818cf8;
-  font-size: 11.5px;
-  font-weight: 600;
-  cursor: pointer;
-  padding: 2px 6px;
-  border-radius: 5px;
-}
-
-.qp-reset-btn:hover {
-  background: rgba(129, 140, 248, 0.16);
-}
-
-.qp-slider-row {
-  display: grid;
-  grid-template-columns: 64px 1fr;
-  align-items: center;
-  gap: 8px;
-  font-size: 11.5px;
-  color: #cbd5e1;
-}
-
 .qp-action-btn {
   width: 100%;
   height: 30px;

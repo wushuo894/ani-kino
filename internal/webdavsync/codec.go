@@ -316,8 +316,6 @@ func DecodeEnvelope(raw []byte, encryptionPassword string) (SyncPayload, Envelop
 		ExportedAt:    env.UpdatedAt,
 		Settings:      model.DefaultSettings(),
 	}
-	// v1.0.0 至 v1.0.5 的同步包只有色调映射开关，默认模式不能盖过该值。
-	payload.Settings.HDRMode = ""
 	// 当前格式始终写入五个模块；缺失或解析失败时禁止以空数据继续合并。
 	for _, part := range []struct {
 		name string
@@ -356,7 +354,7 @@ func validateSyncPayload(payload SyncPayload, env Envelope) (SyncPayload, Envelo
 		len(payload.WatchHistory) != env.Stats.WatchHistory || len(payload.PlayedItems) != env.Stats.PlayedItems {
 		return SyncPayload{}, env, errors.New("同步包内容与清单不一致")
 	}
-	payload.Settings.HDRMode = model.NormalizeHDRMode(payload.Settings.HDRMode, payload.Settings.HDRToneMapping)
+	payload.Settings.HDRMode = model.NormalizeHDRMode(payload.Settings.HDRMode)
 	return payload, env, nil
 }
 

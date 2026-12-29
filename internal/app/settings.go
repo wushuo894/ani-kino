@@ -47,7 +47,7 @@ func logDiagnosticHardware() {
 func logDiagnosticSettings(reason string, cfg model.AppSettings) {
 	log.Printf("[AniKino][Config] %s version=%q platform=%s/%s libmpvConfigured=%t hwdec=%q anime4k=%q hdrMode=%q interpolation=%t audioPassthrough=%t",
 		reason, model.CurrentAppVersion(), runtime.GOOS, runtime.GOARCH, cfg.LibmpvPath != "", cfg.HwdecMode,
-		cfg.Anime4KMode, model.NormalizeHDRMode(cfg.HDRMode, cfg.HDRToneMapping), cfg.Interpolation, cfg.AudioPassthrough)
+		cfg.Anime4KMode, model.NormalizeHDRMode(cfg.HDRMode), cfg.Interpolation, cfg.AudioPassthrough)
 	log.Printf("[AniKino][Config] %s cacheMode=%q demuxerCacheMB=%d multiThread=%t streamConns=%d proxyEnabled=%t seekStepSec=%d autoPlayNext=%t danmaku=%t onlineDanmaku=%t enabledDanmakuSources=%d",
 		reason, cfg.CacheMode, cfg.DemuxerCacheMB, cfg.MultiThreadStream, cfg.MultiThreadConns,
 		cfg.ProxyEnabled, cfg.SeekStepSec, cfg.AutoPlayNext, cfg.DanmakuEnabled,

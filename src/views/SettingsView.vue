@@ -111,7 +111,6 @@ const DEFAULT_SETTINGS: AppSettings = {
   anime4kMode: 'off',
   deband: false,
   hdrMode: 'auto',
-  hdrToneMapping: false,
   hdrTargetPeak: 0,
   highQualityScale: false,
   hwdecMode: 'auto-safe',
@@ -1036,27 +1035,6 @@ onMounted(() => {
   display: flex;
   flex-direction: column;
   gap: 16px;
-}
-
-.pane-head h2 {
-  margin: 0 0 4px;
-  font-size: 20px;
-  font-weight: 700;
-  color: var(--ink-primary);
-}
-
-.pane-head p {
-  margin: 0;
-  font-size: 13px;
-  color: var(--ink-muted);
-}
-
-.sub-heading {
-  margin-top: 4px;
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--ink-muted);
-  padding-left: 4px;
 }
 
 .dirty-dot {

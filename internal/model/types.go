@@ -576,7 +576,6 @@ type AppSettings struct {
 	Anime4KMode            string             `json:"anime4kMode"`            // off | fast | hq
 	Deband                 bool               `json:"deband"`                 // 去色带（修复暗部断层）
 	HDRMode                string             `json:"hdrMode,omitempty"`      // auto | tone-map | off
-	HDRToneMapping         bool               `json:"hdrToneMapping"`         // 兼容旧版设置的色调映射开关
 	HDRTargetPeak          int                `json:"hdrTargetPeak"`          // 显示器峰值亮度（nit，0 表示自动协商，支持 100..4000）
 	HighQualityScale       bool               `json:"highQualityScale"`       // 高质量缩放（ewa_lanczossharp）
 	HwdecMode              string             `json:"hwdecMode"`              // auto-safe | auto-copy | no
@@ -875,15 +874,39 @@ const (
 	HDRModeOff     = "off"
 )
 
-// NormalizeHDRMode 将旧版色调映射开关迁移为明确的输出模式。
-func NormalizeHDRMode(mode string, legacyToneMapping bool) string {
+// UnmarshalJSON 读取正式版的旧 HDR 开关，新的设置只保存 HDRMode。
+func (s *AppSettings) UnmarshalJSON(data []byte) error {
+	type current AppSettings
+	value := struct {
+		*current
+		Mode        *string `json:"hdrMode"`
+		ToneMapping *bool   `json:"hdrToneMapping"`
+	}{current: (*current)(s)}
+	if err := json.Unmarshal(data, &value); err != nil {
+		return err
+	}
+	if value.Mode != nil {
+		s.HDRMode = *value.Mode
+		switch s.HDRMode {
+		case HDRModeAuto, HDRModeToneMap, HDRModeOff:
+			return nil
+		}
+	}
+	if value.ToneMapping != nil {
+		s.HDRMode = HDRModeAuto
+		if *value.ToneMapping {
+			s.HDRMode = HDRModeToneMap
+		}
+	}
+	return nil
+}
+
+// NormalizeHDRMode 为缺省或无效设置选择自动 HDR。
+func NormalizeHDRMode(mode string) string {
 	switch mode {
 	case HDRModeAuto, HDRModeToneMap, HDRModeOff:
 		return mode
 	default:
-		if legacyToneMapping {
-			return HDRModeToneMap
-		}
 		return HDRModeAuto
 	}
 }

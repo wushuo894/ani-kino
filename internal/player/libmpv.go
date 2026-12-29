@@ -301,7 +301,7 @@ func (m *Manager) playLocked(req PlayRequest) error {
 
 	preset := ResolvePreset(req.PresetID)
 	hwMode := normalizeHwdecMode(req.Settings.HwdecMode)
-	hdrMode := model.NormalizeHDRMode(req.Settings.HDRMode, req.Settings.HDRToneMapping)
+	hdrMode := model.NormalizeHDRMode(req.Settings.HDRMode)
 	videoOpts := model.VideoQualityOptions{
 		Anime4KMode:      req.Settings.Anime4KMode,
 		Deband:           req.Settings.Deband,
@@ -893,9 +893,6 @@ func (m *Manager) applyOptions(api *libmpvAPI, ctx uintptr, req PlayRequest, opt
 	if speed != 1.0 {
 		setOpt("speed", fmt.Sprintf("%.2f", speed))
 	}
-	if req.startPaused {
-		setOpt("pause", "yes")
-	}
 
 	cacheMB := req.Settings.DemuxerCacheMB
 	if cacheMB < 64 {
@@ -975,7 +972,7 @@ func (m *Manager) applyOptions(api *libmpvAPI, ctx uintptr, req PlayRequest, opt
 		setOpt("sub-ass-force-margins", "no")
 	}
 	setOpt("screenshot-format", normalizeScreenshotFormat(req.Settings.ScreenshotFormat))
-	if req.StartSec > 5 || (req.captionHandoff != nil && req.StartSec > 0) {
+	if req.StartSec > 5 {
 		setOpt("start", fmt.Sprintf("%.3f", req.StartSec))
 	}
 }
@@ -1444,7 +1441,7 @@ func (m *Manager) GetPlaybackState() model.PlayerPlaybackState {
 		Anime4KMode:      m.currentVideoOpts.Anime4KMode,
 		AVMetalFXUpscale: m.currentVideoOpts.AVMetalFXUpscale,
 		Deband:           m.currentVideoOpts.Deband,
-		HDRMode:          model.NormalizeHDRMode(m.currentVideoOpts.HDRMode, false),
+		HDRMode:          model.NormalizeHDRMode(m.currentVideoOpts.HDRMode),
 		HDRTargetPeak:    model.NormalizeHDRTargetPeak(m.currentVideoOpts.HDRTargetPeak),
 		HighQualityScale: m.currentVideoOpts.HighQualityScale,
 		HwdecMode:        m.currentVideoOpts.HwdecMode,

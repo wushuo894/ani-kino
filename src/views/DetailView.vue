@@ -2280,27 +2280,6 @@ function handleShareEpisode(ep: EpisodeItem) {
   height: 0;
 }
 
-.back-pill {
-  pointer-events: auto;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 7px 15px;
-  border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  background: var(--bg-floating-pill-dark, rgba(15, 23, 42, 0.5));
-  backdrop-filter: blur(14px);
-  color: #f8fafc;
-  font-size: 13px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: all 0.18s ease;
-}
-
-.back-pill:hover {
-  background: rgba(15, 23, 42, 0.72);
-}
-
 .cinema-fixed-bg {
   position: fixed;
   inset: 0;

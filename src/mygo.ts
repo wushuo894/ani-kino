@@ -120,7 +120,6 @@ export interface AppSettings {
   /** auto | tone-map | off */
   hdrMode?: string;
   /** 兼容旧版设置的色调映射开关 */
-  hdrToneMapping: boolean;
   /** 显示器峰值亮度（nit，0 表示自动协商，支持 100..4000） */
   hdrTargetPeak: number;
   /** 高质量缩放（ewa_lanczossharp） */

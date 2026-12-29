@@ -1757,28 +1757,24 @@ func (s *Store) GetSettings() (model.AppSettings, error) {
 	if err != nil {
 		return cfg, err
 	}
-	// 清掉默认模式后再读 JSON，旧设置才会按此前的开关迁移。
-	cfg.HDRMode = ""
-	// 旧版的首页隐藏设置同时作用于海报行和「我的媒体」，拆分时继承同一份初始选择。
 	_ = json.Unmarshal([]byte(raw), &cfg)
+	normalizeStoredSettings(&cfg)
+	return cfg, nil
+}
+
+// normalizeStoredSettings 统一处理本机读取、备份恢复和云同步写入的正式版设置。
+func normalizeStoredSettings(cfg *model.AppSettings) {
+	// 旧版首页隐藏同时控制两处展位；显式空列表仍代表全部展示。
 	if cfg.HomeHiddenMediaShelves == nil {
 		cfg.HomeHiddenMediaShelves = append([]string{}, cfg.HomeHiddenShelves...)
 	}
 	cfg.PlaybackEngine = model.NormalizePlaybackEngine(cfg.PlaybackEngine)
-	cfg.HDRMode = model.NormalizeHDRMode(cfg.HDRMode, cfg.HDRToneMapping)
-	cfg.HDRToneMapping = cfg.HDRMode == model.HDRModeToneMap
-	return cfg, nil
+	cfg.HDRMode = model.NormalizeHDRMode(cfg.HDRMode)
 }
 
 // SaveSettings 持久化全局应用设置。
 func (s *Store) SaveSettings(cfg model.AppSettings) error {
-	// 兼容直接导入旧版备份或云同步设置，显式空列表仍代表全部展示。
-	if cfg.HomeHiddenMediaShelves == nil {
-		cfg.HomeHiddenMediaShelves = append([]string{}, cfg.HomeHiddenShelves...)
-	}
-	cfg.PlaybackEngine = model.NormalizePlaybackEngine(cfg.PlaybackEngine)
-	cfg.HDRMode = model.NormalizeHDRMode(cfg.HDRMode, cfg.HDRToneMapping)
-	cfg.HDRToneMapping = cfg.HDRMode == model.HDRModeToneMap
+	normalizeStoredSettings(&cfg)
 	raw, err := json.Marshal(cfg)
 	if err != nil {
 		return err
