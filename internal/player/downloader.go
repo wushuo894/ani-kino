@@ -3,18 +3,25 @@ package player
 import (
 	"archive/tar"
 	"archive/zip"
+	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/wushuo894/ani-kino/internal/model"
@@ -22,14 +29,36 @@ import (
 )
 
 const (
-	mpvDarwinBuildAPI    = "https://api.github.com/repos/media-kit/libmpv-darwin-build/releases/latest"
-	mpvDarwinReleasePage = "https://github.com/media-kit/libmpv-darwin-build/releases/latest"
-	mpvGitReleaseAPI     = "https://api.github.com/repos/mpv-player/mpv/releases/tags/git-release"
-	mpvGitReleasePage    = "https://github.com/mpv-player/mpv/releases/tag/git-release"
-	anime4kReleaseURL    = "https://github.com/bloc97/Anime4K/releases/download/v4.0.1/Anime4K_v4.0.zip"
-	anime4kReleasePage   = "https://github.com/bloc97/Anime4K/releases/tag/v4.0.1"
-	notoFontURL          = "https://github.com/notofonts/noto-cjk/raw/main/Sans/OTF/SimplifiedChinese/NotoSansCJKsc-Medium.otf"
-	notoFontFileName     = "NotoSansCJKsc-Medium.otf"
+	mpvDarwinBuildAPI     = "https://api.github.com/repos/media-kit/libmpv-darwin-build/releases/latest"
+	mpvDarwinReleasePage  = "https://github.com/media-kit/libmpv-darwin-build/releases/latest"
+	mpvDarwinRepoPath     = "media-kit/libmpv-darwin-build"
+	mpvGitReleaseAPI      = "https://api.github.com/repos/mpv-player/mpv/releases/tags/git-release"
+	mpvGitReleasePage     = "https://github.com/mpv-player/mpv/releases/tag/git-release"
+	mpvGitRepoPath        = "mpv-player/mpv"
+	anime4kReleaseURL     = "https://github.com/bloc97/Anime4K/releases/download/v4.0.1/Anime4K_v4.0.zip"
+	anime4kReleasePage    = "https://github.com/bloc97/Anime4K/releases/tag/v4.0.1"
+	notoFontURL           = "https://github.com/notofonts/noto-cjk/raw/main/Sans/OTF/SimplifiedChinese/NotoSansCJKsc-Medium.otf"
+	notoFontFileName      = "NotoSansCJKsc-Medium.otf"
+	mpvAssetCacheTTL      = 15 * time.Minute
+)
+
+type mpvAssetInfo struct {
+	Name            string
+	URL             string
+	Size            int64
+	SHA256          string // 仅在 GitHub API 实时返回 digest 时填充，绝不硬编码
+	FromWebFallback bool
+}
+
+type mpvAssetCacheEntry struct {
+	info     mpvAssetInfo
+	cachedAt time.Time
+}
+
+var (
+	mpvAssetCacheMu sync.Mutex
+	mpvAssetCache   = map[string]mpvAssetCacheEntry{}
+	ghDownloadRe    = regexp.MustCompile(`href="(/[^"']+/releases/download/[^"']+)"`)
 )
 
 // DownloadMPVRuntime 自动下载对应平台的同进程 libmpv 动态库并解压到 runtimeDir/libmpv。
@@ -37,23 +66,342 @@ func DownloadMPVRuntime(ctx context.Context, runtimeDir string, onProgress func(
 	if runtime.GOOS == "linux" {
 		return installLinuxLibmpv(ctx, onProgress)
 	}
-	libDir := filepath.Join(runtimeDir, "libmpv")
-	if err := os.MkdirAll(libDir, 0o700); err != nil {
+	if err := os.MkdirAll(runtimeDir, 0o700); err != nil {
 		return err
 	}
+	libDir := filepath.Join(runtimeDir, "libmpv")
 	if onProgress != nil {
 		onProgress("正在获取 libmpv 动态库发布信息...", 3)
 	}
 
 	client := netproxy.SharedHTTPClient(false, 5*time.Minute)
-	assetName, downloadURL, err := resolveMPVAssetURL(ctx, client)
+	asset, err := resolveMPVAsset(ctx, client, runtime.GOOS, runtime.GOARCH)
 	if err != nil {
 		return err
 	}
+	if asset.FromWebFallback {
+		log.Printf("[AniKino][Player] GitHub API 受限，已切换网页源下载 %s（跳过 SHA-256 校验，使用本地完整性与加载自检）", asset.Name)
+	}
 
 	if onProgress != nil {
-		onProgress("正在下载 "+assetName+"...", 8)
+		onProgress("正在下载 "+asset.Name+"...", 8)
 	}
+	tmpFile := filepath.Join(runtimeDir, fmt.Sprintf(".libmpv-pkg-%d.tmp", time.Now().UnixNano()))
+	defer os.Remove(tmpFile)
+
+	if err := downloadFileVerified(ctx, client, asset.URL, tmpFile, asset.Size, asset.SHA256, "正在下载 libmpv", 8, 48, onProgress); err != nil {
+		return fmt.Errorf("下载 libmpv 动态库失败：%w", err)
+	}
+
+	if onProgress != nil {
+		onProgress("正在解压并校验 libmpv 动态库...", 58)
+	}
+	stageDir, err := os.MkdirTemp(runtimeDir, ".libmpv-stage-")
+	if err != nil {
+		return fmt.Errorf("创建 libmpv 临时目录失败：%w", err)
+	}
+	stageMoved := false
+	defer func() {
+		if !stageMoved {
+			_ = os.RemoveAll(stageDir)
+		}
+	}()
+
+	if strings.HasSuffix(strings.ToLower(asset.Name), ".tar.gz") {
+		if err := extractTarGzFlatDylibs(tmpFile, stageDir); err != nil {
+			return err
+		}
+	} else {
+		if err := extractRuntimeZip(tmpFile, stageDir); err != nil {
+			return err
+		}
+	}
+
+	// macOS 为所有 .dylib 补齐 @loader_path rpath 并 ad-hoc 重签名、清除隔离属性
+	if runtime.GOOS == "darwin" {
+		finalizeDarwinDylibs(stageDir)
+	}
+	if findLibmpvInDir(stageDir) == "" {
+		return errors.New("解压完成的 libmpv 压缩包中未找到主动态库文件，请重试或手动导入")
+	}
+
+	rollback, cleanupBackup, err := swapDirectoryAtomic(stageDir, libDir)
+	if err != nil {
+		return fmt.Errorf("安装 libmpv 目录失败：%w", err)
+	}
+	stageMoved = true
+
+	// 在最终目录中真实 dlopen + 探测 mpv_client_api_version 符号，确保动态库与依赖链可用；失败则回滚旧库。
+	if onProgress != nil {
+		onProgress("正在验证 libmpv 动态库可加载性...", 62)
+	}
+	mainLib := findLibmpvInDir(libDir)
+	if mainLib == "" {
+		rollback()
+		return errors.New("安装后未在目标目录找到 libmpv 主动态库")
+	}
+	if err := verifySharedLibSymbol(mainLib, "mpv_client_api_version"); err != nil {
+		rollback()
+		return fmt.Errorf("libmpv 动态库加载自检失败，已回滚：%w", err)
+	}
+	cleanupBackup()
+
+	if onProgress != nil {
+		onProgress("libmpv 内核已就绪", 65)
+	}
+	return nil
+}
+
+// findLibmpvInDir 在指定目录中定位当前平台的 libmpv 主动态库。
+func findLibmpvInDir(libDir string) string {
+	var names []string
+	switch runtime.GOOS {
+	case "darwin":
+		names = []string{"libmpv.2.dylib", "libmpv.dylib"}
+	case "windows":
+		names = []string{"libmpv-2.dll", "mpv-2.dll", "mpv-1.dll", "libmpv.dll"}
+	default:
+		names = []string{"libmpv.so.2", "libmpv.so.1", "libmpv.so"}
+	}
+	for _, n := range names {
+		p := filepath.Join(libDir, n)
+		if info, err := os.Stat(p); err == nil && !info.IsDir() && info.Size() > 0 {
+			return p
+		}
+	}
+	return ""
+}
+
+// swapDirectoryAtomic 将已准备好的临时 staging 目录原子切换至 targetDir，返回回滚与清理备份回调。
+func swapDirectoryAtomic(stageDir, targetDir string) (rollback func(), cleanupBackup func(), err error) {
+	backupDir := ""
+	if _, statErr := os.Stat(targetDir); statErr == nil {
+		backupDir = fmt.Sprintf("%s.bak.%d", targetDir, time.Now().UnixNano())
+		if err := os.Rename(targetDir, backupDir); err != nil {
+			return nil, nil, err
+		}
+	}
+	if err := os.Rename(stageDir, targetDir); err != nil {
+		if backupDir != "" {
+			_ = os.Rename(backupDir, targetDir)
+		}
+		return nil, nil, err
+	}
+	rollback = func() {
+		_ = os.RemoveAll(targetDir)
+		if backupDir != "" {
+			_ = os.Rename(backupDir, targetDir)
+		}
+	}
+	cleanupBackup = func() {
+		if backupDir != "" {
+			_ = os.RemoveAll(backupDir)
+		}
+	}
+	return rollback, cleanupBackup, nil
+}
+
+// parseGitHubSHA256Digest 解析 GitHub Release API 资产的 digest 字段（形如 "sha256:<64hex>"）。
+func parseGitHubSHA256Digest(digest string) string {
+	s := strings.TrimSpace(strings.ToLower(digest))
+	hexStr, ok := strings.CutPrefix(s, "sha256:")
+	if !ok || len(hexStr) != 64 {
+		return ""
+	}
+	if _, err := hex.DecodeString(hexStr); err != nil {
+		return ""
+	}
+	return hexStr
+}
+
+func matchMPVAssetName(goos, goarch, assetName string) bool {
+	switch goos {
+	case "darwin":
+		archTag := "amd64"
+		if goarch == "arm64" {
+			archTag = "arm64"
+		}
+		wantSuffix := fmt.Sprintf("_macos-%s-video-full.tar.gz", archTag)
+		return strings.HasPrefix(assetName, "libmpv-libs_") && strings.HasSuffix(assetName, wantSuffix)
+	case "windows":
+		suffix := "-x86_64-w64-mingw32-gpl.zip"
+		if goarch == "arm64" {
+			suffix = "-aarch64-w64-mingw32-gpl.zip"
+		}
+		lower := strings.ToLower(assetName)
+		return strings.HasPrefix(lower, "libmpv-") && strings.HasSuffix(lower, suffix)
+	default:
+		return false
+	}
+}
+
+func resolveMPVAsset(ctx context.Context, client *http.Client, goos, goarch string) (mpvAssetInfo, error) {
+	if goos != "darwin" && goos != "windows" {
+		return mpvAssetInfo{}, errors.New("当前平台暂不支持自动下载预编译 libmpv，请在设置中手动指定路径")
+	}
+	cacheKey := goos + "/" + goarch
+	mpvAssetCacheMu.Lock()
+	if entry, ok := mpvAssetCache[cacheKey]; ok && time.Since(entry.cachedAt) < mpvAssetCacheTTL {
+		mpvAssetCacheMu.Unlock()
+		return entry.info, nil
+	}
+	mpvAssetCacheMu.Unlock()
+
+	apiURL := mpvGitReleaseAPI
+	if goos == "darwin" {
+		apiURL = mpvDarwinBuildAPI
+	}
+	info, rateLimited, err := resolveMPVAssetFromAPI(ctx, client, apiURL, goos, goarch)
+	if err != nil && rateLimited {
+		// GitHub REST API 触发 403/429 流控时，自动降级到网页端解析下载链接并跳过 SHA-256。
+		var webErr error
+		info, webErr = resolveMPVAssetFromWeb(ctx, client, "https://github.com", goos, goarch)
+		if webErr != nil {
+			return mpvAssetInfo{}, fmt.Errorf("GitHub API 触发流控且备用地址解析失败，请稍后重试、开启代理或使用手动导入（%v）", webErr)
+		}
+		err = nil
+	}
+	if err != nil {
+		return mpvAssetInfo{}, err
+	}
+
+	mpvAssetCacheMu.Lock()
+	mpvAssetCache[cacheKey] = mpvAssetCacheEntry{info: info, cachedAt: time.Now()}
+	mpvAssetCacheMu.Unlock()
+	return info, nil
+}
+
+func resolveMPVAssetFromAPI(ctx context.Context, client *http.Client, apiURL, goos, goarch string) (mpvAssetInfo, bool, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiURL, nil)
+	if err != nil {
+		return mpvAssetInfo{}, false, err
+	}
+	req.Header.Set("User-Agent", model.UserAgent())
+	req.Header.Set("Accept", "application/vnd.github+json")
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return mpvAssetInfo{}, false, fmt.Errorf("查询 libmpv 发布信息失败：%w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests {
+		return mpvAssetInfo{}, true, fmt.Errorf("GitHub API 请求受限（HTTP %d）", resp.StatusCode)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return mpvAssetInfo{}, false, fmt.Errorf("查询 libmpv 发布信息返回异常状态码：%d", resp.StatusCode)
+	}
+
+	var release struct {
+		Assets []struct {
+			Name               string `json:"name"`
+			BrowserDownloadURL string `json:"browser_download_url"`
+			Size               int64  `json:"size"`
+			Digest             string `json:"digest"`
+		} `json:"assets"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&release); err != nil {
+		return mpvAssetInfo{}, false, fmt.Errorf("解析发布资产列表失败：%w", err)
+	}
+	for _, asset := range release.Assets {
+		if matchMPVAssetName(goos, goarch, asset.Name) {
+			return mpvAssetInfo{
+				Name:   asset.Name,
+				URL:    asset.BrowserDownloadURL,
+				Size:   asset.Size,
+				SHA256: parseGitHubSHA256Digest(asset.Digest),
+			}, false, nil
+		}
+	}
+	return mpvAssetInfo{}, false, fmt.Errorf("未找到适配 %s/%s 的 libmpv 动态库包", goos, goarch)
+}
+
+// resolveMPVAssetFromWeb 在 GitHub API 触发流控时，通过标准 302 重定向与 /releases/download/ URL 模式解析下载链接，不依赖 HTML DOM 结构。
+func resolveMPVAssetFromWeb(ctx context.Context, client *http.Client, ghBase, goos, goarch string) (mpvAssetInfo, error) {
+	base := strings.TrimRight(ghBase, "/")
+	var repo, tag string
+	switch goos {
+	case "darwin":
+		repo = mpvDarwinRepoPath
+		latestURL := base + "/" + repo + "/releases/latest"
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, latestURL, nil)
+		if err != nil {
+			return mpvAssetInfo{}, err
+		}
+		req.Header.Set("User-Agent", model.UserAgent())
+		resp, err := client.Do(req)
+		if err != nil {
+			return mpvAssetInfo{}, err
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return mpvAssetInfo{}, fmt.Errorf("获取最新版本标签失败（HTTP %d）", resp.StatusCode)
+		}
+		finalPath := resp.Request.URL.Path
+		idx := strings.Index(finalPath, "/releases/tag/")
+		if idx < 0 {
+			return mpvAssetInfo{}, errors.New("无法从重定向地址解析最新版本号")
+		}
+		tag = strings.Trim(finalPath[idx+len("/releases/tag/"):], "/")
+		if tag == "" {
+			return mpvAssetInfo{}, errors.New("最新版本号为空")
+		}
+	case "windows":
+		repo = mpvGitRepoPath
+		tag = "git-release"
+	default:
+		return mpvAssetInfo{}, fmt.Errorf("不支持的平台：%s/%s", goos, goarch)
+	}
+
+	assetsURL := fmt.Sprintf("%s/%s/releases/expanded_assets/%s", base, repo, url.PathEscape(tag))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, assetsURL, nil)
+	if err != nil {
+		return mpvAssetInfo{}, err
+	}
+	req.Header.Set("User-Agent", model.UserAgent())
+	resp, err := client.Do(req)
+	if err != nil {
+		return mpvAssetInfo{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return mpvAssetInfo{}, fmt.Errorf("获取版本资产列表失败（HTTP %d）", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	if err != nil {
+		return mpvAssetInfo{}, err
+	}
+	matches := ghDownloadRe.FindAllStringSubmatch(string(body), -1)
+	for _, m := range matches {
+		if len(m) < 2 {
+			continue
+		}
+		relPath := m[1]
+		name := filepath.Base(relPath)
+		if decoded, decErr := url.PathUnescape(name); decErr == nil && decoded != "" {
+			name = decoded
+		}
+		if matchMPVAssetName(goos, goarch, name) {
+			return mpvAssetInfo{
+				Name:            name,
+				URL:             base + relPath,
+				FromWebFallback: true,
+			}, nil
+		}
+	}
+	return mpvAssetInfo{}, fmt.Errorf("未在网页发布页找到适配 %s/%s 的 libmpv 动态库包", goos, goarch)
+}
+
+// downloadFileVerified 流式下载文件至 dstPath，严格校验 Content-Length/expectedSize 截断，并在存在 expectedSHA256 时校验哈希。
+func downloadFileVerified(
+	ctx context.Context,
+	client *http.Client,
+	downloadURL, dstPath string,
+	expectedSize int64,
+	expectedSHA256 string,
+	progressLabel string,
+	pctStart, pctSpan int,
+	onProgress func(stage string, pct int),
+) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, downloadURL, nil)
 	if err != nil {
 		return err
@@ -61,41 +409,50 @@ func DownloadMPVRuntime(ctx context.Context, runtimeDir string, onProgress func(
 	req.Header.Set("User-Agent", model.UserAgent())
 	resp, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("下载 libmpv 动态库失败：%w", err)
+		return err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusForbidden {
+		return fmt.Errorf("下载触发源站流控（HTTP %d），请稍后重试、开启代理或使用手动导入", resp.StatusCode)
+	}
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("下载 libmpv 动态库返回异常状态码：%d", resp.StatusCode)
+		return fmt.Errorf("返回异常状态码：%d", resp.StatusCode)
 	}
 
-	tmpFile := filepath.Join(libDir, ".libmpv-pkg.tmp")
-	out, err := os.Create(tmpFile)
+	out, err := os.Create(dstPath)
 	if err != nil {
 		return err
 	}
-
 	total := resp.ContentLength
+	if total <= 0 && expectedSize > 0 {
+		total = expectedSize
+	}
 	var downloaded int64
+	hasher := sha256.New()
 	tracker := newDownloadSpeedTracker()
 	buf := make([]byte, 64*1024)
 	for {
 		n, readErr := resp.Body.Read(buf)
 		if n > 0 {
-			if _, writeErr := out.Write(buf[:n]); writeErr != nil {
+			chunk := buf[:n]
+			if _, writeErr := out.Write(chunk); writeErr != nil {
 				_ = out.Close()
-				_ = os.Remove(tmpFile)
+				_ = os.Remove(dstPath)
 				return writeErr
 			}
+			_, _ = hasher.Write(chunk)
 			downloaded += int64(n)
 			if onProgress != nil {
 				spdStr, shouldEmit := tracker.sample(downloaded)
 				if shouldEmit {
+					pct := pctStart + pctSpan/2
 					if total > 0 {
-						pct := 8 + int(downloaded*48/total)
-						onProgress(formatDownloadProgress("正在下载 libmpv", downloaded, total, spdStr), pct)
-					} else {
-						onProgress(formatDownloadProgress("正在下载 libmpv", downloaded, 0, spdStr), 30)
+						pct = pctStart + int(downloaded*int64(pctSpan)/total)
+						if pct > pctStart+pctSpan {
+							pct = pctStart + pctSpan
+						}
 					}
+					onProgress(formatDownloadProgress(progressLabel, downloaded, total, spdStr), pct)
 				}
 			}
 		}
@@ -104,95 +461,34 @@ func DownloadMPVRuntime(ctx context.Context, runtimeDir string, onProgress func(
 		}
 		if readErr != nil {
 			_ = out.Close()
-			_ = os.Remove(tmpFile)
+			_ = os.Remove(dstPath)
 			return readErr
 		}
 	}
-	_ = out.Close()
-	defer os.Remove(tmpFile)
-
-	if onProgress != nil {
-		onProgress("正在解压并配置 libmpv 动态库...", 58)
+	if err := out.Close(); err != nil {
+		_ = os.Remove(dstPath)
+		return err
 	}
-	if strings.HasSuffix(strings.ToLower(assetName), ".tar.gz") {
-		if err := extractTarGzFlatDylibs(tmpFile, libDir); err != nil {
-			return err
+	if downloaded <= 0 {
+		_ = os.Remove(dstPath)
+		return errors.New("下载内容为空")
+	}
+	if resp.ContentLength > 0 && downloaded != resp.ContentLength {
+		_ = os.Remove(dstPath)
+		return fmt.Errorf("文件下载不完整（已下载 %d / 期望 %d 字节）", downloaded, resp.ContentLength)
+	}
+	if expectedSize > 0 && downloaded != expectedSize {
+		_ = os.Remove(dstPath)
+		return fmt.Errorf("文件大小与发布信息不符（已下载 %d / 期望 %d 字节）", downloaded, expectedSize)
+	}
+	if expectedSHA256 != "" {
+		actual := hex.EncodeToString(hasher.Sum(nil))
+		if !strings.EqualFold(actual, expectedSHA256) {
+			_ = os.Remove(dstPath)
+			return fmt.Errorf("文件 SHA-256 校验未通过（期望 %s，实际 %s）", expectedSHA256[:12], actual[:12])
 		}
-	} else {
-		if err := extractRuntimeZip(tmpFile, libDir); err != nil {
-			return err
-		}
-	}
-
-	// macOS 为所有 .dylib 补齐 @loader_path rpath 并 ad-hoc 重签名、清除隔离属性
-	if runtime.GOOS == "darwin" {
-		finalizeDarwinDylibs(libDir)
-	}
-
-	if onProgress != nil {
-		onProgress("libmpv 内核已就绪", 65)
 	}
 	return nil
-}
-
-func resolveMPVAssetURL(ctx context.Context, client *http.Client) (string, string, error) {
-	apiURL := mpvGitReleaseAPI
-	if runtime.GOOS == "darwin" {
-		apiURL = mpvDarwinBuildAPI
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiURL, nil)
-	if err != nil {
-		return "", "", err
-	}
-	req.Header.Set("User-Agent", model.UserAgent())
-	req.Header.Set("Accept", "application/vnd.github+json")
-
-	resp, err := client.Do(req)
-	if err != nil {
-		return "", "", fmt.Errorf("查询 libmpv 发布信息失败：%w", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return "", "", fmt.Errorf("查询 libmpv 发布信息返回异常状态码：%d", resp.StatusCode)
-	}
-
-	var release struct {
-		Assets []struct {
-			Name               string `json:"name"`
-			BrowserDownloadURL string `json:"browser_download_url"`
-		} `json:"assets"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&release); err != nil {
-		return "", "", fmt.Errorf("解析发布资产列表失败：%w", err)
-	}
-
-	switch runtime.GOOS {
-	case "darwin":
-		archTag := "amd64"
-		if runtime.GOARCH == "arm64" {
-			archTag = "arm64"
-		}
-		wantSuffix := fmt.Sprintf("_macos-%s-video-full.tar.gz", archTag)
-		for _, asset := range release.Assets {
-			if strings.HasPrefix(asset.Name, "libmpv-libs_") && strings.HasSuffix(asset.Name, wantSuffix) {
-				return asset.Name, asset.BrowserDownloadURL, nil
-			}
-		}
-	case "windows":
-		suffix := "-x86_64-w64-mingw32-gpl.zip"
-		if runtime.GOARCH == "arm64" {
-			suffix = "-aarch64-w64-mingw32-gpl.zip"
-		}
-		for _, asset := range release.Assets {
-			lower := strings.ToLower(asset.Name)
-			if strings.HasPrefix(lower, "libmpv-") && strings.HasSuffix(lower, suffix) {
-				return asset.Name, asset.BrowserDownloadURL, nil
-			}
-		}
-	default:
-		return "", "", errors.New("当前平台暂不支持自动下载预编译 libmpv，请在设置中手动指定路径")
-	}
-	return "", "", fmt.Errorf("未找到适配 %s/%s 的 libmpv 动态库包", runtime.GOOS, runtime.GOARCH)
 }
 
 func extractTarGzFlatDylibs(tarGzPath, targetDir string) error {
@@ -209,6 +505,7 @@ func extractTarGzFlatDylibs(tarGzPath, targetDir string) error {
 	defer gzr.Close()
 
 	tr := tar.NewReader(gzr)
+	extracted := 0
 	for {
 		hdr, err := tr.Next()
 		if err == io.EOF {
@@ -235,6 +532,10 @@ func extractTarGzFlatDylibs(tarGzPath, targetDir string) error {
 		if copyErr != nil {
 			return copyErr
 		}
+		extracted++
+	}
+	if extracted == 0 {
+		return errors.New("压缩包中未找到任何 .dylib 动态库文件")
 	}
 	return nil
 }
@@ -428,147 +729,92 @@ func DownloadFallbackFont(ctx context.Context, fontDir string, onProgress func(s
 	return lastErr
 }
 
+// validateFontFile 校验字体文件大小与 OpenType/TrueType 文件头魔数，拦截半路断流或代理返回的 HTML 错误页。
+func validateFontFile(path string) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return fmt.Errorf("无法读取字体文件：%w", err)
+	}
+	if info.IsDir() || info.Size() < 100*1024 {
+		return fmt.Errorf("字体文件不完整（仅 %d 字节）", info.Size())
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	var magic [4]byte
+	if _, err := io.ReadFull(f, magic[:]); err != nil {
+		return fmt.Errorf("读取字体文件头失败：%w", err)
+	}
+	valid := bytes.Equal(magic[:], []byte("OTTO")) ||
+		bytes.Equal(magic[:], []byte{0x00, 0x01, 0x00, 0x00}) ||
+		bytes.Equal(magic[:], []byte("true")) ||
+		bytes.Equal(magic[:], []byte("ttcf"))
+	if !valid {
+		return errors.New("下载内容不是有效的 OpenType/TrueType 字体文件，可能被代理拦截或文件损坏")
+	}
+	return nil
+}
+
 func downloadFallbackFontOnce(ctx context.Context, fontDir string, onProgress func(stage string, pct int)) error {
 	if onProgress != nil {
 		onProgress("正在下载思源黑体兜底字体...", 5)
 	}
 	client := netproxy.SharedHTTPClient(false, 5*time.Minute)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, notoFontURL, nil)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("User-Agent", model.UserAgent())
-	resp, err := client.Do(req)
-	if err != nil {
+	tmpPath := filepath.Join(fontDir, fmt.Sprintf(".%s.%d.tmp", notoFontFileName, time.Now().UnixNano()))
+	defer os.Remove(tmpPath)
+
+	if err := downloadFileVerified(ctx, client, notoFontURL, tmpPath, 0, "", "正在下载思源黑体兜底字体", 5, 92, onProgress); err != nil {
 		return fmt.Errorf("下载兜底字体失败：%w", err)
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("下载兜底字体返回异常状态码：%d", resp.StatusCode)
-	}
-
-	tmpPath := filepath.Join(fontDir, "."+notoFontFileName+".tmp")
-	out, err := os.Create(tmpPath)
-	if err != nil {
+	if err := validateFontFile(tmpPath); err != nil {
 		return err
-	}
-
-	total := resp.ContentLength
-	var downloaded int64
-	tracker := newDownloadSpeedTracker()
-	buf := make([]byte, 64*1024)
-	for {
-		n, readErr := resp.Body.Read(buf)
-		if n > 0 {
-			if _, writeErr := out.Write(buf[:n]); writeErr != nil {
-				_ = out.Close()
-				_ = os.Remove(tmpPath)
-				return fmt.Errorf("写入兜底字体失败：%w", writeErr)
-			}
-			downloaded += int64(n)
-			if onProgress != nil {
-				spdStr, shouldEmit := tracker.sample(downloaded)
-				if shouldEmit {
-					pct := 50
-					if total > 0 {
-						pct = 5 + int(downloaded*95/total)
-						if pct > 100 {
-							pct = 100
-						}
-					}
-					onProgress(formatDownloadProgress("正在下载思源黑体兜底字体", downloaded, total, spdStr), pct)
-				}
-			}
-		}
-		if readErr == io.EOF {
-			break
-		}
-		if readErr != nil {
-			_ = out.Close()
-			_ = os.Remove(tmpPath)
-			return fmt.Errorf("读取兜底字体数据中断：%w", readErr)
-		}
-	}
-	if err := out.Close(); err != nil {
-		_ = os.Remove(tmpPath)
-		return err
-	}
-	if downloaded < 100*1024 {
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("下载的兜底字体文件不完整（仅 %d 字节）", downloaded)
 	}
 	return os.Rename(tmpPath, filepath.Join(fontDir, notoFontFileName))
 }
 
-// DownloadShaders 自动下载并解压 Anime4K GLSL 超分着色器包到指定目录。
+// DownloadShaders 自动下载并解压 Anime4K GLSL 超分着色器包到指定目录（临时目录解压校验后原子切换）。
 func DownloadShaders(ctx context.Context, shaderDir string, onProgress func(stage string, pct int)) (int, error) {
+	if err := os.MkdirAll(filepath.Dir(shaderDir), 0o700); err != nil {
+		return 0, err
+	}
 	if onProgress != nil {
 		onProgress("正在下载 Anime4K 超分着色器包...", 10)
 	}
 	client := netproxy.SharedHTTPClient(false, 5*time.Minute)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, anime4kReleaseURL, nil)
-	if err != nil {
-		return 0, err
-	}
-	req.Header.Set("User-Agent", model.UserAgent())
-	resp, err := client.Do(req)
-	if err != nil {
-		return 0, fmt.Errorf("下载着色器包失败：%w", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return 0, fmt.Errorf("下载着色器包返回异常状态码：%d", resp.StatusCode)
-	}
-
-	tmpZip := filepath.Join(shaderDir, ".anime4k.zip.tmp")
-	out, err := os.Create(tmpZip)
-	if err != nil {
-		return 0, err
-	}
-
-	total := resp.ContentLength
-	var downloaded int64
-	tracker := newDownloadSpeedTracker()
-	buf := make([]byte, 32*1024)
-	for {
-		n, readErr := resp.Body.Read(buf)
-		if n > 0 {
-			if _, writeErr := out.Write(buf[:n]); writeErr != nil {
-				_ = out.Close()
-				_ = os.Remove(tmpZip)
-				return 0, writeErr
-			}
-			downloaded += int64(n)
-			if onProgress != nil {
-				spdStr, shouldEmit := tracker.sample(downloaded)
-				if shouldEmit {
-					pct := 45
-					if total > 0 {
-						pct = 10 + int(downloaded*70/total)
-					}
-					onProgress(formatDownloadProgress("正在下载 Anime4K 超分着色器", downloaded, total, spdStr), pct)
-				}
-			}
-		}
-		if readErr == io.EOF {
-			break
-		}
-		if readErr != nil {
-			_ = out.Close()
-			_ = os.Remove(tmpZip)
-			return 0, readErr
-		}
-	}
-	_ = out.Close()
+	tmpZip := filepath.Join(filepath.Dir(shaderDir), fmt.Sprintf(".anime4k-%d.zip.tmp", time.Now().UnixNano()))
 	defer os.Remove(tmpZip)
 
-	if onProgress != nil {
-		onProgress("正在解压 GLSL 着色器文件...", 85)
+	if err := downloadFileVerified(ctx, client, anime4kReleaseURL, tmpZip, 0, "", "正在下载 Anime4K 超分着色器", 10, 70, onProgress); err != nil {
+		return 0, fmt.Errorf("下载着色器包失败：%w", err)
 	}
-	count, err := extractGLSLFromZip(tmpZip, shaderDir)
+
+	if onProgress != nil {
+		onProgress("正在解压并校验 GLSL 着色器文件...", 85)
+	}
+	stageDir, err := os.MkdirTemp(filepath.Dir(shaderDir), ".shaders-stage-")
+	if err != nil {
+		return 0, fmt.Errorf("创建着色器临时目录失败：%w", err)
+	}
+	stageMoved := false
+	defer func() {
+		if !stageMoved {
+			_ = os.RemoveAll(stageDir)
+		}
+	}()
+
+	count, err := extractGLSLFromZip(tmpZip, stageDir)
 	if err != nil {
 		return 0, err
 	}
+	_, cleanupBackup, err := swapDirectoryAtomic(stageDir, shaderDir)
+	if err != nil {
+		return 0, fmt.Errorf("安装着色器目录失败：%w", err)
+	}
+	stageMoved = true
+	cleanupBackup()
+
 	if onProgress != nil {
 		onProgress("着色器安装完成", 100)
 	}
@@ -593,20 +839,27 @@ func extractGLSLFromZip(zipPath, targetDir string) (int, error) {
 		base := filepath.Base(f.Name)
 		rc, err := f.Open()
 		if err != nil {
-			continue
+			return 0, fmt.Errorf("读取着色器条目 %s 失败：%w", base, err)
 		}
 		dstPath := filepath.Join(targetDir, base)
 		dst, err := os.Create(dstPath)
 		if err != nil {
 			_ = rc.Close()
-			continue
+			return 0, fmt.Errorf("创建着色器文件 %s 失败：%w", base, err)
 		}
-		_, copyErr := io.Copy(dst, rc)
-		_ = dst.Close()
+		written, copyErr := io.Copy(dst, rc)
+		closeErr := dst.Close()
 		_ = rc.Close()
-		if copyErr == nil {
-			count++
+		if copyErr != nil || closeErr != nil {
+			return 0, fmt.Errorf("写入着色器文件 %s 失败：%w", base, errors.Join(copyErr, closeErr))
 		}
+		if written == 0 {
+			return 0, fmt.Errorf("着色器文件 %s 内容为空", base)
+		}
+		count++
+	}
+	if count == 0 {
+		return 0, errors.New("着色器压缩包中未包含有效的 .glsl 文件")
 	}
 	return count, nil
 }
@@ -917,8 +1170,8 @@ func ImportFallbackFont(filePath, fontDir string) (string, error) {
 	if !isFontFileName(base) {
 		return "", errors.New("不支持的字体格式，请选择 .otf、.ttf、.ttc 或包含字体的 .zip 文件")
 	}
-	if info.Size() < 100*1024 {
-		return "", errors.New("所选字体文件过小，请确认文件已完整下载")
+	if err := validateFontFile(filePath); err != nil {
+		return "", err
 	}
 	dst := filepath.Join(fontDir, base)
 	if err := copyFile(filePath, dst, 0o644); err != nil {

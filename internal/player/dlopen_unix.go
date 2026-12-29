@@ -19,3 +19,15 @@ func openSharedLib(path string) (uintptr, error) {
 	}
 	return h, err
 }
+
+// verifySharedLibSymbol 真实 dlopen 动态库并探测核心导出符号，确保文件完整、架构匹配且依赖链可用。
+func verifySharedLibSymbol(path, sym string) error {
+	h, err := openSharedLib(path)
+	if err != nil {
+		return err
+	}
+	if _, err := purego.Dlsym(h, sym); err != nil {
+		return err
+	}
+	return nil
+}
