@@ -352,7 +352,8 @@ async function handleRestoreSnapshot(item: WebDAVSnapshotItem) {
 <template>
   <Teleport to="body">
     <Transition name="wd-modal-fade">
-      <div v-if="show" class="wd-backdrop" @click.self="handleClose">
+      <div v-if="show" class="wd-layer">
+        <div class="wd-backdrop" @click="handleClose" />
         <div class="wd-modal" role="dialog" aria-modal="true" aria-labelledby="wd-sync-title">
           <div class="wd-header">
             <div>
@@ -699,7 +700,7 @@ async function handleRestoreSnapshot(item: WebDAVSnapshotItem) {
 </template>
 
 <style scoped>
-.wd-backdrop {
+.wd-layer {
   position: fixed;
   inset: 0;
   z-index: 1200;
@@ -707,21 +708,39 @@ async function handleRestoreSnapshot(item: WebDAVSnapshotItem) {
   align-items: center;
   justify-content: center;
   padding: 20px;
-  background: rgba(8, 10, 16, 0.54);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+}
+
+.wd-backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.32);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+
+:root[data-appearance="dark"] .wd-backdrop {
+  background: rgba(6, 10, 18, 0.56);
 }
 
 .wd-modal {
+  position: relative;
+  z-index: 1;
   width: min(600px, 100%);
   max-height: calc(100vh - 48px);
   display: flex;
   flex-direction: column;
-  border-radius: 18px;
-  background: var(--bg-surface-strong);
+  border-radius: 20px;
+  background: var(--bg-modal-surface, rgba(255, 255, 255, 0.92));
   border: 1px solid var(--border-subtle);
-  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.34);
+  backdrop-filter: blur(28px) saturate(165%);
+  -webkit-backdrop-filter: blur(28px) saturate(165%);
+  box-shadow: 0 24px 64px rgba(15, 23, 42, 0.16);
   overflow: hidden;
+}
+
+:root[data-appearance="dark"] .wd-modal {
+  border-color: rgba(255, 255, 255, 0.08);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.48);
 }
 
 .wd-header {

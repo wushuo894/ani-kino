@@ -296,7 +296,7 @@ function resetShelfSettings() {
   flex-direction: column;
   border-radius: 20px;
   overflow: hidden;
-  background: var(--bg-surface-strong);
+  background: var(--bg-modal-surface, rgba(255, 255, 255, 0.92));
   border: 1px solid var(--border-subtle);
   box-shadow: 0 24px 64px rgba(0, 0, 0, 0.36);
   backdrop-filter: blur(28px) saturate(160%);

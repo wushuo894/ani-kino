@@ -588,8 +588,9 @@ async function handleOpenRuntimeDir() {
   max-height: calc(100vh - 76px);
   border-radius: 20px;
   border: 1px solid var(--border-subtle);
-  background: var(--bg-surface-strong);
-  backdrop-filter: blur(32px);
+  background: var(--bg-modal-surface, rgba(255, 255, 255, 0.92));
+  backdrop-filter: blur(28px) saturate(165%);
+  -webkit-backdrop-filter: blur(28px) saturate(165%);
   box-shadow: 0 28px 72px rgba(0, 0, 0, 0.48);
   display: flex;
   flex-direction: column;

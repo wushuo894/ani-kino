@@ -75,7 +75,8 @@ async function handleSave() {
 <template>
   <Teleport to="body">
     <Transition name="pcfg-fade">
-      <div v-if="show" class="pcfg-mask" @mousedown.self="closeModal">
+      <div v-if="show" class="pcfg-layer">
+        <div class="pcfg-backdrop" @mousedown="closeModal" />
         <div class="pcfg-card" role="dialog" aria-modal="true" :aria-label="pluginName || '插件参数配置'">
           <!-- 头部：图标 + 标题 + 副标题 + 关闭按钮 -->
           <div class="pcfg-head">
@@ -157,30 +158,48 @@ async function handleSave() {
 </template>
 
 <style scoped>
-.pcfg-mask {
+.pcfg-layer {
   position: fixed;
   inset: 0;
   z-index: 2400;
-  background: rgba(6, 10, 18, 0.56);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
   display: flex;
   align-items: center;
   justify-content: center;
   padding: 20px;
 }
 
+.pcfg-backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.32);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+
+:root[data-appearance="dark"] .pcfg-backdrop {
+  background: rgba(6, 10, 18, 0.56);
+}
+
 .pcfg-card {
+  position: relative;
+  z-index: 1;
   width: 472px;
   max-width: 94vw;
   max-height: 86vh;
   display: flex;
   flex-direction: column;
-  border-radius: 18px;
-  background: var(--bg-floating-popover, var(--bg-surface-strong));
+  border-radius: 20px;
+  background: var(--bg-modal-surface, rgba(255, 255, 255, 0.92));
   border: 1px solid var(--border-subtle);
-  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.42);
+  backdrop-filter: blur(28px) saturate(165%);
+  -webkit-backdrop-filter: blur(28px) saturate(165%);
+  box-shadow: 0 24px 64px rgba(15, 23, 42, 0.16);
   overflow: hidden;
+}
+
+:root[data-appearance="dark"] .pcfg-card {
+  border-color: rgba(255, 255, 255, 0.08);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.48);
 }
 
 .pcfg-head {

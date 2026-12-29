@@ -299,9 +299,9 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
     <Transition name="batch-modal-fade">
       <div
         v-if="show"
-        class="batch-mask"
-        @mousedown.self="handleClose"
+        class="batch-layer"
       >
+        <div class="batch-backdrop" @mousedown="handleClose" />
         <div
           class="batch-shell"
           role="dialog"
@@ -495,7 +495,7 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
 </template>
 
 <style scoped>
-.batch-mask {
+.batch-layer {
   position: fixed;
   inset: 0;
   z-index: 3100;
@@ -503,16 +503,23 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
   align-items: center;
   justify-content: center;
   padding: 20px;
+}
+
+.batch-backdrop {
+  position: absolute;
+  inset: 0;
   background: rgba(15, 23, 42, 0.32);
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
 }
 
-:root[data-appearance="dark"] .batch-mask {
+:root[data-appearance="dark"] .batch-backdrop {
   background: rgba(6, 10, 18, 0.56);
 }
 
 .batch-shell {
+  position: relative;
+  z-index: 1;
   width: 600px;
   max-width: 92vw;
   max-height: 82vh;

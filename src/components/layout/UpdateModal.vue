@@ -276,14 +276,21 @@ function handleOpenReleasePage() {
 .upd-dialog {
   position: relative;
   width: min(496px, 92vw);
-  border-radius: 18px;
-  background: var(--bg-surface-strong, rgba(20, 24, 36, 0.96));
+  border-radius: 20px;
+  background: var(--bg-modal-surface, rgba(255, 255, 255, 0.92));
   border: 1px solid var(--border-subtle);
-  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.48);
+  backdrop-filter: blur(28px) saturate(165%);
+  -webkit-backdrop-filter: blur(28px) saturate(165%);
+  box-shadow: 0 24px 60px rgba(15, 23, 42, 0.16);
   padding: 26px 24px 22px;
   display: flex;
   flex-direction: column;
   gap: 16px;
+}
+
+:root[data-appearance="dark"] .upd-dialog {
+  border-color: rgba(255, 255, 255, 0.08);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.48);
 }
 
 .upd-close-btn {

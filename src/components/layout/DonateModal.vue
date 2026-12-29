@@ -33,7 +33,8 @@ function handleLater() {
 <template>
   <Teleport to="body">
     <Transition name="donate-fade">
-      <div v-if="show" class="donate-backdrop">
+      <div v-if="show" class="donate-layer">
+        <div class="donate-backdrop" />
         <div class="donate-modal" role="dialog" aria-modal="true" aria-labelledby="donate-modal-title">
           <button
             type="button"
@@ -85,7 +86,7 @@ function handleLater() {
 </template>
 
 <style scoped>
-.donate-backdrop {
+.donate-layer {
   position: fixed;
   inset: 0;
   z-index: 2600;
@@ -93,26 +94,32 @@ function handleLater() {
   align-items: center;
   justify-content: center;
   padding: 20px;
-  background: rgba(15, 23, 42, 0.3);
+}
+
+.donate-backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.32);
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
 }
 
 :root[data-appearance='dark'] .donate-backdrop {
-  background: rgba(6, 8, 16, 0.56);
+  background: rgba(6, 10, 18, 0.56);
 }
 
 .donate-modal {
   position: relative;
+  z-index: 1;
   width: 100%;
   max-width: 404px;
   padding: 28px 26px 22px;
-  border-radius: 22px;
-  background: var(--bg-surface-strong);
+  border-radius: 20px;
+  background: var(--bg-modal-surface, rgba(255, 255, 255, 0.92));
   border: 1px solid var(--border-subtle);
   box-shadow: 0 24px 60px rgba(15, 23, 42, 0.16);
-  backdrop-filter: blur(28px) saturate(160%);
-  -webkit-backdrop-filter: blur(28px) saturate(160%);
+  backdrop-filter: blur(28px) saturate(165%);
+  -webkit-backdrop-filter: blur(28px) saturate(165%);
   display: flex;
   flex-direction: column;
   align-items: center;

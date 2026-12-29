@@ -301,11 +301,11 @@ const socialChannels: { id: SocialSharePlatform; label: string; color: string }[
 .share-sheet {
   width: min(464px, calc(100vw - 32px));
   padding: 20px;
-  border-radius: 18px;
+  border-radius: 20px;
   border: 1px solid var(--border-subtle);
-  background: var(--bg-surface-strong, var(--bg-surface));
-  backdrop-filter: blur(26px) saturate(150%);
-  -webkit-backdrop-filter: blur(26px) saturate(150%);
+  background: var(--bg-modal-surface, rgba(255, 255, 255, 0.92));
+  backdrop-filter: blur(28px) saturate(165%);
+  -webkit-backdrop-filter: blur(28px) saturate(165%);
   box-shadow: 0 24px 64px rgba(0, 0, 0, 0.34);
   color: var(--ink-primary);
   display: flex;
