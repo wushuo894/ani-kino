@@ -48,6 +48,9 @@ var webdavSyncEvent = mygo.NewEvent[model.WebDAVSyncResult]("webdavSync")
 // playbackFailureEvent 在正常播放意外中断时通知前端保留播放器。
 var playbackFailureEvent = mygo.NewEvent[model.PlaybackFailureNotice]("playbackFailure")
 
+// playbackEndedEvent 在单集或直链自然播完且不自动连播时通知前端立即遮盖背景并退出播放页。
+var playbackEndedEvent = mygo.NewEvent[uint64]("playbackEnded")
+
 // playbackProgressSavedEvent 通知前端补传或远端停止上报已完成。
 var playbackProgressSavedEvent = mygo.NewEvent[string]("playbackProgressSaved")
 

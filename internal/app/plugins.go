@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -98,6 +100,23 @@ func (a *App) InstallPluginPackage() (model.InstalledPlugin, error) {
 		return model.InstalledPlugin{}, err
 	}
 	info, err := a.plugins.InstallPackageFile(entries[0], "")
+	if err == nil {
+		a.invalidatePlayDetailCache("", "")
+		a.invalidateSourceAdminCache("")
+	}
+	return info, err
+}
+
+// InstallLocalPluginPackage 安装经系统文件关联或拖入的本地 .akpkg 插件包（由前端二次确认后调用）。
+func (a *App) InstallLocalPluginPackage(filePath string) (model.InstalledPlugin, error) {
+	if a.plugins == nil {
+		return model.InstalledPlugin{}, errors.New("插件管理器未初始化")
+	}
+	clean := strings.TrimSpace(filePath)
+	if clean == "" || !filepath.IsAbs(clean) || !strings.EqualFold(filepath.Ext(clean), ".akpkg") {
+		return model.InstalledPlugin{}, errors.New("无效的本地 .akpkg 插件包路径")
+	}
+	info, err := a.plugins.InstallPackageFile(clean, "")
 	if err == nil {
 		a.invalidatePlayDetailCache("", "")
 		a.invalidateSourceAdminCache("")

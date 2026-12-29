@@ -25,6 +25,7 @@ var (
 	videoExts = map[string]bool{
 		".mkv": true, ".mp4": true, ".webm": true, ".mov": true,
 		".avi": true, ".ts": true, ".m2ts": true, ".flv": true, ".m4v": true,
+		".wmv": true, ".rmvb": true, ".mpg": true, ".mpeg": true, ".ogv": true, ".mk3d": true,
 		".strm": true, ".iso": true,
 	}
 	imageExts = []string{".jpg", ".jpeg", ".png", ".webp"}

@@ -224,9 +224,11 @@ func (a *App) handleOpenFiles(paths []string) {
 	}
 	videoExts := map[string]bool{
 		".mkv": true, ".mp4": true, ".webm": true, ".mov": true,
-		".avi": true, ".ts": true, ".m2ts": true, ".flv": true, ".m4v": true, ".strm": true, ".iso": true,
+		".avi": true, ".ts": true, ".m2ts": true, ".flv": true, ".m4v": true,
+		".wmv": true, ".rmvb": true, ".mpg": true, ".mpeg": true, ".ogv": true, ".mk3d": true,
+		".strm": true, ".iso": true,
 	}
-	var videoPath, subPath, xmlPath string
+	var videoPath, subPath, xmlPath, akpkgPath string
 	for _, p := range paths {
 		clean := strings.TrimSpace(p)
 		if clean == "" {
@@ -234,6 +236,8 @@ func (a *App) handleOpenFiles(paths []string) {
 		}
 		ext := strings.ToLower(filepath.Ext(clean))
 		switch {
+		case ext == ".akpkg" && akpkgPath == "":
+			akpkgPath = clean
 		case videoExts[ext] && videoPath == "":
 			videoPath = clean
 		case ext == ".idx" && strings.EqualFold(filepath.Ext(subPath), ".sub") &&
@@ -244,6 +248,14 @@ func (a *App) handleOpenFiles(paths []string) {
 		case ext == ".xml" && xmlPath == "":
 			xmlPath = clean
 		}
+	}
+
+	if akpkgPath != "" && videoPath == "" {
+		a.dispatchDeepLinkAction(&model.DeepLinkAction{
+			Action:     "plugin_install",
+			PluginPath: akpkgPath,
+		})
+		return
 	}
 
 	if videoPath != "" {
@@ -296,7 +308,14 @@ func (a *App) handleDeepLink(rawURL string) {
 		return
 	}
 	log.Printf("[AniKino] 收到协议唤起：action=%s source=%s item=%s", act.Action, act.Source, act.ItemID)
+	a.dispatchDeepLinkAction(act)
+}
 
+// dispatchDeepLinkAction 缓存并将协议或文件关联动作派发给主窗口前端。
+func (a *App) dispatchDeepLinkAction(act *model.DeepLinkAction) {
+	if act == nil {
+		return
+	}
 	a.dlMu.Lock()
 	a.pendingDeepLink = act
 	a.dlMu.Unlock()
@@ -387,9 +406,12 @@ func (a *App) PlayDirectURL(rawURL, title, subURL string, startSec float64, pres
 		OnProgress: func(_, _ float64) {
 			a.syncNowPlayingState(false)
 		},
-		OnFinished: func(_, _ float64, _, _ bool) {
+		OnFinished: func(_, _ float64, naturalEnd, _ bool) {
 			if a.player.IsCurrent(seq) {
 				a.clearNowPlaying()
+				if naturalEnd {
+					a.emitPlaybackEnded(seq)
+				}
 			}
 		},
 	})

@@ -25,7 +25,7 @@ func ClassifyAVPlayerFormat(ext string) AVPlayerFormat {
 		return AVPlayerMPEGTS
 	case ".iso":
 		return AVPlayerISO
-	case ".mk3d", ".avi", ".flv", ".wmv", ".rmvb", ".webm", ".mpd":
+	case ".mk3d", ".avi", ".flv", ".wmv", ".rmvb", ".webm", ".mpg", ".mpeg", ".ogv", ".mpd":
 		return AVPlayerRequiresMPV
 	default:
 		return AVPlayerNative

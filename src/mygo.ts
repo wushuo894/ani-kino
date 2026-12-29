@@ -43,7 +43,10 @@ export interface Actor {
   type: string;
 }
 
-/** AppSettings 全局应用与播放器设置。 */
+/**
+ * AppSettings 全局应用与播放器设置。
+ * AppSettings 保存应用配置，cloud:"local" 表示云同步包省略该字段，拉取时保留本机值。
+ */
 export interface AppSettings {
   /** system | dark | light */
   theme: string;
@@ -151,7 +154,7 @@ export interface AppSettings {
   avAllowAirPlay: boolean;
   /** AVPlayer MKV 多音轨策略：auto（无缝秒切）| single（单轨省流） */
   avMultiAudioMode: string;
-  /** AVPlayer 多声道转码策略：spatial（E-AC-3 5.1 空间音频）| stereo（AAC 2.0） */
+  /** AVPlayer 多声道输出：spatial | lossless | stereo */
   avSurroundMode: string;
   /** AVPlayer FLAC 音轨策略：alac（无损直通）| aac（轻量转码） */
   avFlacMode: string;
@@ -458,6 +461,8 @@ export interface DeepLinkAction {
   pluginId?: string;
   /** 外部 .akpkg 下载链接 */
   pluginUrl?: string;
+  /** 本机拖入或双击打开的 .akpkg 路径（仅内部文件关联产生） */
+  pluginPath?: string;
   /** source_add 预填添加播放源参数（由用户确认保存） */
   sourceType?: string;
   /** 播放源名称 */
@@ -1756,6 +1761,8 @@ export const App = {
   importPlayerShaders: bind<[], number>("App.ImportPlayerShaders", () => []),
   /** InstallAppUpdate 异步下载并安装 mygo.Updater 发现的新版本，实时更新下载进度。 */
   installAppUpdate: bind<[], void>("App.InstallAppUpdate", () => []),
+  /** InstallLocalPluginPackage 安装经系统文件关联或拖入的本地 .akpkg 插件包（由前端二次确认后调用）。 */
+  installLocalPluginPackage: bind<[string], InstalledPlugin>("App.InstallLocalPluginPackage", (filePath: string) => [filePath]),
   /** InstallPluginFromStore 从官方插件商店一键下载并安装/升级指定插件。 */
   installPluginFromStore: bind<[string], InstalledPlugin>("App.InstallPluginFromStore", (pluginID: string) => [pluginID]),
   /** InstallPluginFromURL 从外部 http/https 链接下载并安装 .akpkg 插件包（供 anikino://plugin/install?url=... 调用）。 */
@@ -1975,6 +1982,7 @@ export const App = {
   savePluginConfig: bind<[string, Record<string, string>], void>("App.SavePluginConfig", (pluginID: string, values: Record<string, string>) => [pluginID, values]),
   /** SaveSettings 保存全局应用与播放器设置。 */
   saveSettings: bind<[AppSettings], void>("App.SaveSettings", (cfg: AppSettings) => [cfg]),
+  /** SaveSettingsEdit 根据页面打开时的值判断主题和代理有没有被用户编辑。 */
   saveSettingsEdit: bind<[AppSettings, AppSettings], AppSettings>("App.SaveSettingsEdit", (cfg: AppSettings, base: AppSettings) => [cfg, base]),
   /** SaveSource 新增或更新播放源，返回保存后的实体；未填写名称时自动按地址或目录推导默认名称。 */
   saveSource: bind<[MediaSource], MediaSource>("App.SaveSource", (src: MediaSource) => [src]),
@@ -2064,6 +2072,8 @@ export const events = {
   webdavSync: event<WebDAVSyncResult>("webdavSync"),
   /** playbackFailureEvent 在正常播放意外中断时通知前端保留播放器。 */
   playbackFailure: event<PlaybackFailureNotice>("playbackFailure"),
+  /** playbackEndedEvent 在单集或直链自然播完且不自动连播时通知前端立即遮盖背景并退出播放页。 */
+  playbackEnded: event<number>("playbackEnded"),
   /** playbackProgressSavedEvent 通知前端补传或远端停止上报已完成。 */
   playbackProgressSaved: event<string>("playbackProgressSaved"),
   /** windowFrameChangedEvent 同步同一次读取的原生窗口全屏和最大化状态。 */

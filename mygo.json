@@ -6,7 +6,11 @@
   "fileAssociations": [
     {
       "name": "AniKino 视频文件",
-      "ext": ["mkv", "mp4", "webm", "mov", "avi", "ts", "m2ts", "flv", "m4v", "strm"]
+      "ext": ["mkv", "mp4", "webm", "mov", "avi", "ts", "m2ts", "flv", "m4v", "wmv", "rmvb", "mpg", "mpeg", "ogv", "mk3d", "strm", "iso"]
+    },
+    {
+      "name": "AniKino 插件包",
+      "ext": ["akpkg"]
     }
   ],
   "icon": "resources/icon.png",

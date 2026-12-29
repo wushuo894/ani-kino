@@ -2144,6 +2144,7 @@ let stopScanProgressListener: (() => void) | null = null
 let stopWebDAVSyncListener: (() => void) | null = null
 let stopPlaybackProgressListener: (() => void) | null = null
 let stopPlaybackFailureListener: (() => void) | null = null
+let stopPlaybackEndedListener: (() => void) | null = null
 let stopSourceLineSwitchedListener: (() => void) | null = null
 let stopSourceStatsListener: (() => void) | null = null
 let stopHomeContinueListener: (() => void) | undefined
@@ -2324,6 +2325,12 @@ onMounted(async () => {
       playerFailure.value = failure
     }
   })
+  // 自然播完且无下一集自动连播时，立刻走不透明退出流程，避免等待轮询期间露出透明窗口。
+  stopPlaybackEndedListener = events.playbackEnded.on(() => {
+    if (activePlayer.value && !playerLaunching.value && !playerFailure.value) {
+      void handlePlayerClosed()
+    }
+  })
   // 停止上报或补传晚于播放器关闭时，重新读取服务器进度。
   stopPlaybackProgressListener = events.playbackProgressSaved.on((sourceId) => {
     if (activePlayer.value || playerLaunching.value) return
@@ -2394,6 +2401,7 @@ onBeforeUnmount(() => {
     stopWebDAVSyncListener = null
   }
   stopPlaybackFailureListener?.()
+  stopPlaybackEndedListener?.()
   stopPlaybackProgressListener?.()
   stopPlaybackProgressListener = null
   if (stopSourceLineSwitchedListener) {

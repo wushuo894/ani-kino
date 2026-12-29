@@ -1298,7 +1298,8 @@ type DeepLinkAction struct {
 
 	// plugin_install 插件安装参数（前端必须先弹确认框）
 	PluginID  string `json:"pluginId,omitempty"`  // 官方商店插件 ID
-	PluginURL string `json:"pluginUrl,omitempty"` // 外部 .akpkg 下载链接
+	PluginURL  string `json:"pluginUrl,omitempty"`  // 外部 .akpkg 下载链接
+	PluginPath string `json:"pluginPath,omitempty"` // 本机拖入或双击打开的 .akpkg 路径（仅内部文件关联产生）
 
 	// source_add 预填添加播放源参数（由用户确认保存）
 	SourceType     string `json:"sourceType,omitempty"`     // emby | jellyfin | plex | anirss | webdav | openlist | smb | nfs | local | 插件源 ID

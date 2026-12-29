@@ -141,29 +141,39 @@ export function useDeepLinkHandler(ctx: DeepLinkContext) {
       return
     }
 
-    // 4. 一键安装插件（必须弹出二次确认框）：anikino://plugin/install?id=... 或 ?url=...
+    // 4. 一键安装插件（必须弹出二次确认框）：支持官方商店 ID、外部链接或本机双击/拖入的 .akpkg
     if (act.action === 'plugin_install') {
       const isStore = Boolean(act.pluginId)
-      const targetLabel = isStore ? `官方插件商店：${act.pluginId}` : `外部链接：${act.pluginUrl}`
+      const isLocal = Boolean(act.pluginPath)
+      const localName = isLocal ? act.pluginPath!.split(/[/\\]/).pop() || act.pluginPath! : ''
+      const targetLabel = isStore
+        ? `官方插件商店：${act.pluginId}`
+        : isLocal
+          ? `本地插件包：${localName}`
+          : `外部链接：${act.pluginUrl}`
       const ok = await confirmAction({
-        title: isStore ? '确认安装插件' : '确认从外部链接安装插件',
+        title: isStore ? '确认安装插件' : isLocal ? '确认安装本地插件包' : '确认从外部链接安装插件',
         content: isStore
           ? `外部链接请求安装以下插件，确认后将从官方插件商店下载并安装：\n${targetLabel}`
-          : `外部链接请求从第三方地址下载并安装插件包，请仅安装来源可信的插件：\n${targetLabel}`,
+          : isLocal
+            ? `确认安装以下本地插件包？请仅安装来源可信的插件：\n${targetLabel}`
+            : `外部链接请求从第三方地址下载并安装插件包，请仅安装来源可信的插件：\n${targetLabel}`,
         tone: isStore ? 'info' : 'warning',
         confirmText: '确认安装',
         cancelText: '取消',
       })
       if (!ok) return
       try {
-        ctx.notifyInfo('正在下载并安装插件...')
+        ctx.notifyInfo(isLocal ? '正在安装本地插件包...' : '正在下载并安装插件...')
         const installed = isStore
           ? await Backend.installPluginFromStore(act.pluginId!)
-          : await Backend.installPluginFromURL(act.pluginUrl!)
+          : isLocal
+            ? await Backend.installLocalPluginPackage(act.pluginPath!)
+            : await Backend.installPluginFromURL(act.pluginUrl!)
         void reconcileInstalled()
         await ctx.refreshSources()
         void ctx.applyActivePluginTheme()
-        ctx.notifyInfo(`插件「${installed.manifest?.name || installed.manifest?.id || act.pluginId || '已安装'}」安装成功`)
+        ctx.notifyInfo(`插件「${installed.manifest?.name || installed.manifest?.id || act.pluginId || localName || '已安装'}」安装成功`)
       } catch (err: any) {
         ctx.notifyError(err?.message || '安装插件失败')
       }

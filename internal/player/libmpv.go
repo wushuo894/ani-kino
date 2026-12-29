@@ -147,6 +147,7 @@ type Manager struct {
 	api                    *libmpvAPI
 	activeCtx              uintptr
 	activeNative           *nativePlayback
+	closingStop            chan struct{} // 自然播完等待前端覆盖背景后再释放视频层的提前唤醒通道
 	activeSurface          *embeddedSurface
 	activeDone             chan struct{}
 	activeLoadGen          uint64      // 同一 mpv_handle 内每次 loadfile 递增的世代号（用于复用切集防串集）
@@ -775,6 +776,10 @@ func (m *Manager) markStoppedLocked() chan struct{} {
 	if m.activeNative != nil && !m.stoppedManually {
 		close(m.activeNative.stop)
 		m.activeNative.captions.cancel()
+	}
+	if m.closingStop != nil {
+		close(m.closingStop)
+		m.closingStop = nil
 	}
 	if m.activeCtx != 0 || m.activeNative != nil {
 		m.stoppedManually = true

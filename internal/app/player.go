@@ -437,6 +437,16 @@ func (a *App) emitPlaybackFailure(notice model.PlaybackFailureNotice) {
 	}
 }
 
+// emitPlaybackEnded 在单集或直链自然播完且无后续连播时立即通知前端执行不透明退出。
+func (a *App) emitPlaybackEnded(seq uint64) {
+	a.winMu.RLock()
+	w := a.mainWin
+	a.winMu.RUnlock()
+	if w != nil && !w.IsDestroyed() {
+		_ = playbackEndedEvent.Emit(w, seq)
+	}
+}
+
 // playEpisode 自动连播复用原会话，防止迟到的请求覆盖用户的新选择。
 func (a *App) playEpisode(seq uint64, sourceID, itemID, episodeID, presetID string, overrideStartSec float64) error {
 	return a.playEpisodeWithRecovery(seq, sourceID, itemID, episodeID, presetID, overrideStartSec, true, false)
@@ -874,6 +884,9 @@ func (a *App) playEpisodeAttempt(seq uint64, sourceID, itemID, episodeID, preset
 				}(nextAutoEp.ID)
 			} else if a.player.IsCurrent(seq) {
 				a.clearNowPlaying()
+				if naturalEnd {
+					a.emitPlaybackEnded(seq)
+				}
 			}
 		},
 	})

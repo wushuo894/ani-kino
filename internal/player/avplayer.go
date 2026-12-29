@@ -580,7 +580,7 @@ func (m *Manager) runAVPlayer(active *nativePlayback, done chan struct{}, req Pl
 	}
 }
 
-// finishAVPlayer 先移除视频层，再落盘旧集进度，最后释放下一次起播的等待。
+// finishAVPlayer 清理会话状态与原生视频层；自然播完且无后续连播时先通知前端遮盖背景再释放视频层，避免窗口短暂透明。
 func (m *Manager) finishAVPlayer(active *nativePlayback, done chan struct{}, req PlayRequest, s nativePlaybackSnapshot) {
 	m.mu.Lock()
 	manual := m.stoppedManually
@@ -588,6 +588,12 @@ func (m *Manager) finishAVPlayer(active *nativePlayback, done chan struct{}, req
 	active.handoffFinished = handoff
 	naturalEnd := s.ended && !s.failed && !manual
 	streamFailed := s.failed && !manual
+	holdLayerForExit := naturalEnd && !req.WillAutoPlayNext && !handoff
+	var wakeClose chan struct{}
+	if holdLayerForExit {
+		wakeClose = make(chan struct{})
+		m.closingStop = wakeClose
+	}
 	m.activeNative = nil
 	m.activeReqFinished = true
 	m.playing = false
@@ -597,6 +603,27 @@ func (m *Manager) finishAVPlayer(active *nativePlayback, done chan struct{}, req
 	}
 	m.mu.Unlock()
 
+	if !s.ready && s.position == 0 && req.StartSec > 0 && !math.IsInf(req.StartSec, 0) {
+		s.position = req.StartSec
+	}
+	if holdLayerForExit {
+		// 先通知前端关闭播放页并绘出不透明退出底色，等待前端调用 StopPlayback（或最多 250ms）后再卸载底层视频视图。
+		if req.OnFinished != nil {
+			req.OnFinished(s.position, s.duration, naturalEnd, streamFailed)
+		}
+		timer := time.NewTimer(250 * time.Millisecond)
+		select {
+		case <-wakeClose:
+		case <-timer.C:
+		}
+		timer.Stop()
+		m.mu.Lock()
+		if m.closingStop == wakeClose {
+			m.closingStop = nil
+		}
+		m.mu.Unlock()
+	}
+
 	active.driver.close()
 	active.captions.cancel()
 	active.files.close()
@@ -604,10 +631,7 @@ func (m *Manager) finishAVPlayer(active *nativePlayback, done chan struct{}, req
 		cacheDir := m.cacheDir
 		go pruneMKVFontCache(cacheDir, mkvFontCacheMaxBytes, mkvFontCacheMaxAge, time.Now())
 	}
-	if !s.ready && s.position == 0 && req.StartSec > 0 && !math.IsInf(req.StartSec, 0) {
-		s.position = req.StartSec
-	}
-	if req.OnFinished != nil && !handoff {
+	if !holdLayerForExit && req.OnFinished != nil && !handoff {
 		req.OnFinished(s.position, s.duration, naturalEnd, streamFailed)
 	}
 	m.mu.Lock()
