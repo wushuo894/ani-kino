@@ -21,12 +21,18 @@ type segment struct {
 
 // Stream 将蓝光主正片的一个或多个 .m2ts 片段虚拟拼接为单一可随机定位的 io.ReadSeeker。
 type Stream struct {
-	segments    []segment
-	totalSize   int64
-	pos         int64
-	durationSec float64
-	playlist    string
-	closers     []io.Closer
+	segments     []segment
+	totalSize    int64
+	pos          int64
+	durationSec  float64
+	playlist     string
+	mainPlaylist *Playlist
+	closers      []io.Closer
+}
+
+// SingleClipPlaylist 仅返回完整读到的单片段正片，供依赖连续时间轴的 AVPlayer 转封装使用。
+func (s *Stream) SingleClipPlaylist() (*Playlist, bool) {
+	return s.mainPlaylist, len(s.segments) == 1 && s.mainPlaylist != nil && len(s.mainPlaylist.Items) == 1
 }
 
 // Size 返回虚拟拼接流的总字节数。
@@ -387,7 +393,11 @@ func OpenISO(r io.ReaderAt, closer io.Closer) (*Stream, error) {
 			})
 		}
 		if len(segs) > 0 {
-			return newConcatStream(segs, mainPL.DurationSec, mainPL.Name, closer)
+			stream, err := newConcatStream(segs, mainPL.DurationSec, mainPL.Name, closer)
+			if err == nil {
+				stream.mainPlaylist = &mainPL
+			}
+			return stream, err
 		}
 	}
 

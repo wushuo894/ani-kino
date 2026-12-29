@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -18,9 +19,10 @@ type PlayItem struct {
 
 // Playlist 描述解析后的单个蓝光 .mpls 播放列表。
 type Playlist struct {
-	Name        string
-	Items       []PlayItem
-	DurationSec float64
+	Name         string
+	Items        []PlayItem
+	DurationSec  float64
+	ChapterTimes []float64
 }
 
 // ParseMPLS 解析蓝光 BDMV/PLAYLIST/*.mpls 二进制数据，提取 PlayItem 序列与总时长。
@@ -77,10 +79,46 @@ func ParseMPLS(name string, data []byte) (Playlist, error) {
 		return Playlist{}, errors.New("MPLS 未包含有效 PlayItem")
 	}
 	return Playlist{
-		Name:        name,
-		Items:       items,
-		DurationSec: totalSec,
+		Name:         name,
+		Items:        items,
+		DurationSec:  totalSec,
+		ChapterTimes: parsePlaylistChapters(data, items),
 	}, nil
+}
+
+// parsePlaylistChapters 将入口标记从剪辑的 45kHz 时钟换算为主播放列表的秒数。
+func parsePlaylistChapters(data []byte, items []PlayItem) []float64 {
+	start := int(binary.BigEndian.Uint32(data[12:16]))
+	if start < 40 || start > len(data)-6 {
+		return nil
+	}
+	size := int(binary.BigEndian.Uint32(data[start : start+4]))
+	if size < 2 || size > len(data)-start-4 {
+		return nil
+	}
+	count := int(binary.BigEndian.Uint16(data[start+4 : start+6]))
+	if count > (size-2)/14 {
+		return nil
+	}
+	offsets := make([]float64, len(items))
+	for i := 1; i < len(items); i++ {
+		offsets[i] = offsets[i-1] + items[i-1].DurationSec
+	}
+	var chapters []float64
+	for i := 0; i < count; i++ {
+		mark := data[start+6+i*14:][:14]
+		index := int(binary.BigEndian.Uint16(mark[2:4]))
+		if mark[1] != 1 || index >= len(items) {
+			continue
+		}
+		item := items[index]
+		pts := binary.BigEndian.Uint32(mark[4:8])
+		if pts >= item.InTime && pts < item.OutTime {
+			chapters = append(chapters, offsets[index]+float64(pts-item.InTime)/45000)
+		}
+	}
+	slices.Sort(chapters)
+	return slices.Compact(chapters)
 }
 
 // SelectMainPlaylist 从多个 MPLS 播放列表中挑出最可能为主正片的一条（总有效时长最长，规避纯循环重复短片）。

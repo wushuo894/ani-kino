@@ -66,6 +66,22 @@ func TestParseMPLSAndSelectMainPlaylist(t *testing.T) {
 	}
 }
 
+// TestParseMPLSChapters 验证章节相对正片起点，而非蓝光剪辑的绝对 PTS。
+func TestParseMPLSChapters(t *testing.T) {
+	raw := buildTestMPLS([]PlayItem{{ClipName: "00001", InTime: 45000 * 600, OutTime: 45000 * 620}})
+	binary.BigEndian.PutUint32(raw[12:16], uint32(len(raw)))
+	marks := make([]byte, 6+14*2)
+	binary.BigEndian.PutUint32(marks[:4], uint32(len(marks)-4))
+	binary.BigEndian.PutUint16(marks[4:6], 2)
+	marks[7], marks[21] = 1, 1
+	binary.BigEndian.PutUint32(marks[10:14], 45000*600)
+	binary.BigEndian.PutUint32(marks[24:28], 45000*609)
+	pl, err := ParseMPLS("00001.mpls", append(raw, marks...))
+	if err != nil || len(pl.ChapterTimes) != 2 || pl.ChapterTimes[0] != 0 || pl.ChapterTimes[1] != 9 {
+		t.Fatalf("章节时间错误：%v %v", pl.ChapterTimes, err)
+	}
+}
+
 func TestConcatStreamReadAndSeek(t *testing.T) {
 	part1 := []byte("HELLO-BLURAY-")
 	part2 := []byte("SEAMLESS-STREAM-123456")

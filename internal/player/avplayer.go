@@ -206,6 +206,9 @@ func requiresMPV(req PlayRequest) bool {
 		default:
 			return true
 		}
+		if isBlurayPlaybackURL(req.TargetURL) {
+			return false
+		}
 		if target == "/stream/bluray-iso" || strings.HasPrefix(target, "/stream/proxy-range/dash/") {
 			return true
 		}
@@ -292,11 +295,13 @@ func (m *Manager) playAVPlayer(ctx context.Context, req PlayRequest) error {
 	}
 	startAt := time.Now()
 	var remuxMs, itemMs, firstFrameMs int64
-	isMKV := strings.EqualFold(TargetFormatHint(req.TargetURL, req.FormatHint), ".mkv")
-	if isMKV {
+	isBluray := isBlurayPlaybackURL(req.TargetURL)
+	needsRemux := isBluray || strings.EqualFold(TargetFormatHint(req.TargetURL, req.FormatHint), ".mkv")
+	if needsRemux {
 		remuxStarted := time.Now()
 		m.mu.Lock()
 		mount := m.mountPlaybackHLS
+		readPlaylist := m.localBlurayPlaylist
 		m.mu.Unlock()
 		var onMKVSpeed func(func() int64)
 		if isRemote && !viaStreamProxy {
@@ -311,8 +316,12 @@ func (m *Manager) playAVPlayer(ctx context.Context, req PlayRequest) error {
 			driver, openErr = openAVPlayer(nativeReq)
 			return openErr
 		}
-		mkv, err = remuxMKV(ctx, req.TargetURL, m.cacheDir, assPath, req.StartSec,
-			req.Settings.PreferAudioLang, req.TrackSelection, mkvRemuxOptionsFromSettings(req.Settings), mount, onMKVSpeed, m.setStartupProgress, openPlaylist)
+		if isBluray {
+			mkv, err = remuxLocalBluray(ctx, req, m.cacheDir, readPlaylist, mount, m.setStartupProgress, openPlaylist)
+		} else {
+			mkv, err = remuxMKV(ctx, req.TargetURL, m.cacheDir, assPath, req.StartSec,
+				req.Settings.PreferAudioLang, req.TrackSelection, mkvRemuxOptionsFromSettings(req.Settings), mount, onMKVSpeed, m.setStartupProgress, openPlaylist)
+		}
 		if err != nil {
 			return &avPlayerStartError{stage: "remux", cause: err}
 		}
@@ -323,7 +332,7 @@ func (m *Manager) playAVPlayer(ctx context.Context, req PlayRequest) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if isMKV {
+	if needsRemux {
 		m.setStartupProgress("正在加载媒体信息", 80)
 	} else {
 		m.setStartupProgress("正在加载媒体信息", 35)
@@ -362,7 +371,7 @@ func (m *Manager) playAVPlayer(ctx context.Context, req PlayRequest) error {
 	if !m.IsCurrent(req.Session) {
 		return context.Canceled
 	}
-	if isMKV {
+	if needsRemux {
 		m.setStartupProgress("正在解码首帧画面", 92)
 	} else {
 		m.setStartupProgress("正在解码首帧画面", 75)

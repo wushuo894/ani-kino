@@ -13,6 +13,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/wushuo894/ani-kino/internal/bluray"
 )
 
 var (
@@ -91,10 +93,11 @@ func (s *mkvLivePlayback) speedBytes() int64 {
 	return s.rate.SpeedBytes(time.Now())
 }
 
-// SetPlaybackHLSHost 连接应用回环服务，为 AVPlayer 提供本机 MKV 分片地址。
-func (m *Manager) SetPlaybackHLSHost(mount func(string) (string, func())) {
+// SetPlaybackHLSHost 连接回环分片服务和本地蓝光播放列表读取器。
+func (m *Manager) SetPlaybackHLSHost(mount func(string) (string, func()), playlist func(string) (*bluray.Playlist, error)) {
 	m.mu.Lock()
 	m.mountPlaybackHLS = mount
+	m.localBlurayPlaylist = playlist
 	m.mu.Unlock()
 }
 
@@ -137,7 +140,7 @@ func startMKVLive(ctx context.Context, ffmpeg, ffprobe string, input []string, t
 	}
 	dir, err := os.MkdirTemp(cacheDir, "avplayer-mkv-hls-")
 	if err != nil {
-		return mkvPlaybackFiles{}, errors.New("无法创建 MKV 分片缓存")
+		return mkvPlaybackFiles{}, errors.New("无法创建视频分片缓存")
 	}
 	files := mkvPlaybackFiles{dir: dir}
 	ready := false
@@ -156,7 +159,7 @@ func startMKVLive(ctx context.Context, ffmpeg, ffprobe string, input []string, t
 	cmd := exec.CommandContext(worker, ffmpeg, args...)
 	if err := cmd.Start(); err != nil {
 		cancel()
-		return mkvPlaybackFiles{}, errors.New("无法启动 MKV 分片转封装")
+		return mkvPlaybackFiles{}, errors.New("无法启动视频分片转封装")
 	}
 	mediaPlaylist := filepath.Join(dir, "index.m3u8")
 	masterPlaylist := mediaPlaylist
@@ -367,13 +370,13 @@ func (s *mkvLivePlayback) waitForStartup(ctx context.Context, ffprobe string, st
 			return err
 		}
 		if s.failed() {
-			return errors.New("远端 MKV 分片转封装失败")
+			return errors.New("视频分片转封装失败")
 		}
 		generated, segCount, ended := s.available()
 		if generated == 0 {
 			select {
 			case <-s.done:
-				return errors.New("远端 MKV 未生成视频分片")
+				return errors.New("转封装未生成视频分片")
 			default:
 			}
 		}
@@ -452,7 +455,7 @@ func mkvFragmentOrigin(ctx context.Context, ffprobe, dir string) (float64, error
 	cmd.Dir = dir
 	out, err := cmd.Output()
 	if err != nil {
-		return 0, errors.New("无法读取 MKV 首分片的时间戳")
+		return 0, errors.New("无法读取首分片的时间戳")
 	}
 	stamp, err := strconv.ParseFloat(strings.TrimSpace(string(out)), 64)
 	if err != nil || math.IsNaN(stamp) || math.IsInf(stamp, 0) {

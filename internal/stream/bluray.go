@@ -29,6 +29,27 @@ func (s *Server) BlurayISOURL(isoPath string) string {
 	return fmt.Sprintf("%s/stream/bluray-iso?p=%s", s.baseURL, url.QueryEscape(encoded))
 }
 
+// LocalBlurayPlaylist 只接受本实例的蓝光入口，并读取本地单片段正片的时间信息。
+func (s *Server) LocalBlurayPlaylist(target string) (*bluray.Playlist, error) {
+	u, err := url.Parse(target)
+	if err != nil || u.User != nil || u.Scheme+"://"+u.Host != s.baseURL || u.Path != "/stream/bluray-iso" {
+		return nil, errors.New("此地址不是本机蓝光播放流")
+	}
+	path, err := base64.RawURLEncoding.DecodeString(u.Query().Get("p"))
+	if err != nil || !filepath.IsAbs(string(path)) || !strings.EqualFold(filepath.Ext(string(path)), ".iso") {
+		return nil, errors.New("AVPlayer 目前只支持本地蓝光 ISO")
+	}
+	st, err := s.getOrOpenBlurayISO(string(path))
+	if err != nil {
+		return nil, err
+	}
+	playlist, ok := st.SingleClipPlaylist()
+	if !ok || playlist.DurationSec <= 0 {
+		return nil, errors.New("AVPlayer 目前只支持有明确时间轴的单片段蓝光正片")
+	}
+	return playlist, nil
+}
+
 // handleBlurayISO 处理 /stream/bluray-iso?p=<base64(path)> 蓝光 ISO 播放流请求。
 func (s *Server) handleBlurayISO(w http.ResponseWriter, r *http.Request) {
 	encoded := r.URL.Query().Get("p")

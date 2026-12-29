@@ -288,7 +288,15 @@ func episodeFormatHint(target string, ep model.EpisodeItem) string {
 // resolvePlayTarget 让远端 HTTP 播放经 Go 回源，使每次请求和重定向都遵循全局代理策略，
 // 并为 AVPlayer 远端 MKV 提供持久 Keep-Alive 连接池与首尾元数据块内存缓存加速起播和 Seek。
 func (a *App) resolvePlayTarget(target, formatHint string, cfg model.AppSettings, src model.MediaSource, headers map[string]string) string {
-	if a.stream == nil || (!strings.HasPrefix(target, "http://") && !strings.HasPrefix(target, "https://")) {
+	if a.stream == nil {
+		return target
+	}
+	// 蓝光读取服务已提供 Range，避免再套上远程预读代理导致播放器失去 ISO 时间信息。
+	if filepath.IsAbs(target) && strings.EqualFold(filepath.Ext(target), ".iso") {
+		return a.stream.BlurayISOURL(target)
+	}
+	if strings.HasPrefix(target, a.stream.BaseURL()+"/stream/bluray-iso?") ||
+		(!strings.HasPrefix(target, "http://") && !strings.HasPrefix(target, "https://")) {
 		return target
 	}
 	// 远程文件系统已有本地流入口，沿用各自的回源传输。
@@ -601,9 +609,6 @@ func (a *App) playEpisodeWithRecovery(seq uint64, sourceID, itemID, episodeID, p
 				return resolveErr
 			}
 			target = resolved
-		} else if strings.EqualFold(filepath.Ext(target), ".iso") && a.stream != nil {
-			// 本地蓝光 ISO 经由本机 UDF 2.50 / MPLS 拼接流提供给 libmpv
-			target = a.stream.BlurayISOURL(target)
 		}
 		// 带鉴权的文件接口常省略扩展名，优先保留服务端提供的媒体格式。
 		formatHint = episodeFormatHint(target, *ep)

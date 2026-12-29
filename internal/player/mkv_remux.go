@@ -422,6 +422,15 @@ func probeMKVManifest(ctx, prepare context.Context, ffprobe, target string, inpu
 		putCachedMKVManifest(target, parsed)
 		return parsed, "ebml", nil
 	}
+	manifest, err := probeRemuxManifest(ctx, prepare, ffprobe, inputArgs, remote)
+	if err == nil && len(manifest.Tracks) > 0 && manifest.Duration > 0 {
+		putCachedMKVManifest(target, manifest)
+	}
+	return manifest, "ffprobe", err
+}
+
+// probeRemuxManifest 读取 FFmpeg 转封装前需要的轨道、时长和时间轴信息。
+func probeRemuxManifest(ctx, prepare context.Context, ffprobe string, inputArgs []string, remote bool) (mkvManifest, error) {
 	// 先用 256 KiB / 0.2s 极速窗口探测，若缺少关键视频像素格式再以 1 MiB / 1s 兜底。
 	for i, window := range [][2]string{{"262144", "200000"}, {"1000000", "1000000"}} {
 		probeArgs := []string{"-v", "error", "-probesize", window[0], "-analyzeduration", window[1]}
@@ -437,7 +446,7 @@ func probeMKVManifest(ctx, prepare context.Context, ffprobe, target string, inpu
 			if i == 0 && prepare.Err() == nil {
 				continue
 			}
-			return mkvManifest{}, "ffprobe", mkvPreparationError(ctx, prepare, "无法读取 MKV 轨道信息")
+			return mkvManifest{}, mkvPreparationError(ctx, prepare, "无法读取媒体轨道信息")
 		}
 		var raw struct {
 			Tracks []mkvTrack `json:"streams"`
@@ -453,7 +462,7 @@ func probeMKVManifest(ctx, prepare context.Context, ffprobe, target string, inpu
 			} `json:"chapters"`
 		}
 		if err := json.Unmarshal(info, &raw); err != nil {
-			return mkvManifest{}, "ffprobe", fmt.Errorf("%w：无法解析 MKV 轨道信息", errAVPlayerUnsupported)
+			return mkvManifest{}, fmt.Errorf("%w：无法解析媒体轨道信息", errAVPlayerUnsupported)
 		}
 		duration, _ := strconv.ParseFloat(raw.Format.Duration, 64)
 		sourceStart, _ := strconv.ParseFloat(raw.Format.Start, 64)
@@ -491,12 +500,9 @@ func probeMKVManifest(ctx, prepare context.Context, ffprobe, target string, inpu
 			chapters = append(chapters, model.PlayerChapter{Title: title, Time: sec})
 		}
 		manifest := mkvManifest{Tracks: raw.Tracks, Chapters: chapters, Duration: duration, SourceStart: sourceStart}
-		if len(manifest.Tracks) > 0 && manifest.Duration > 0 {
-			putCachedMKVManifest(target, manifest)
-		}
-		return manifest, "ffprobe", nil
+		return manifest, nil
 	}
-	return mkvManifest{}, "ffprobe", mkvPreparationError(ctx, prepare, "无法读取 MKV 轨道信息")
+	return mkvManifest{}, mkvPreparationError(ctx, prepare, "无法读取媒体轨道信息")
 }
 
 // mkvEffectArgs 同次读取提取原始 ASS/SSA 事件及字体附件，并复用已提取的共享字体目录避免重复落盘。

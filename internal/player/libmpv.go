@@ -17,6 +17,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/wushuo894/ani-kino/internal/bluray"
 	"github.com/wushuo894/ani-kino/internal/logger"
 	"github.com/wushuo894/ani-kino/internal/model"
 	"github.com/wushuo894/ani-kino/internal/paths"
@@ -120,6 +121,7 @@ type Manager struct {
 	cacheDir              string
 	logDir                string
 	mountPlaybackHLS      func(dir string) (url string, unmount func())
+	localBlurayPlaylist   func(target string) (*bluray.Playlist, error)
 	playbackSpeedProvider func() int64
 	startingSpeed         func() int64 // 起播准备阶段实时网速来源，受 mu 保护。
 	startupStage          string       // 起播准备阶段文案，受 mu 保护。

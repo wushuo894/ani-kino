@@ -400,7 +400,7 @@ func New(iconPNG []byte) (*App, error) {
 		adminCache:    make(map[string]adminCacheEntry),
 		itemLibCache:  make(map[string]string),
 	}
-	app.player.SetPlaybackHLSHost(srv.MountPlaybackHLS)
+	app.player.SetPlaybackHLSHost(srv.MountPlaybackHLS, srv.LocalBlurayPlaylist)
 	app.player.SetPlaybackSpeedProvider(srv.PlaybackSpeedBytes)
 	srv.SetFFmpegResolver(player.FindFFmpegBinary)
 	app.plugins = plugin.NewManager(p.PluginsDir, model.CurrentAppVersion(), app.registry, srv.RemoteImageURL)
