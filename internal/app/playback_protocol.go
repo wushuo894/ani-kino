@@ -8,6 +8,7 @@ import (
 
 	"github.com/wushuo894/ani-kino/internal/model"
 	"github.com/wushuo894/ani-kino/internal/source"
+	"github.com/wushuo894/ani-kino/internal/source/emby"
 )
 
 // sendPlaybackReport 保留各媒体服务器的生命周期协议及兼容回退。
@@ -16,6 +17,9 @@ func (a *App) sendPlaybackReport(ctx context.Context, src model.MediaSource, rep
 	session := report.pending.SessionID
 	switch src.Type {
 	case model.SourceEmby, model.SourceJellyfin:
+		if report.pending.Transcoded {
+			ctx = emby.WithTranscodedPlaybackReport(ctx)
+		}
 		switch {
 		case report.stop:
 			return a.emby.ReportPlaybackEnd(ctx, src, h.EpisodeID, session, h.PositionSec, h.Completed, report.pending.Failed)

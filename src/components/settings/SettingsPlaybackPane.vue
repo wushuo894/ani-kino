@@ -44,7 +44,14 @@ const screenshotFormatOptions = [
 
 const avSurroundOptions = [
   { id: 'spatial', label: '空间音频 5.1' },
+  { id: 'lossless', label: '多声道无损' },
   { id: 'stereo', label: '立体声 2.0' },
+]
+
+// 原画优先仍允许失败后自动尝试较低码率。
+const embyBitrateOptions = [
+  { value: 0, label: '原画优先' },
+  ...[2, 4, 6, 8, 12, 20, 40].map(value => ({ value, label: `${value} Mbps` })),
 ]
 
 const avFlacOptions = [
@@ -164,7 +171,7 @@ function resetKeybindings() {
       <div v-if="isAvPlayer" class="setting-row">
         <div class="row-text">
           <div class="row-title">多声道音频输出</div>
-          <div class="row-sub">5.1 / 7.1 音轨默认转为 E-AC-3 激活空间音频，使用普通耳机可选立体声</div>
+          <div class="row-sub">无损模式将 TrueHD 和 DTS 音轨转为最多 8 声道的 ALAC，Atmos 和 DTS:X 对象音频不随转换保留</div>
         </div>
         <div class="lang-segment" role="radiogroup" aria-label="多声道音频输出">
           <button
@@ -294,6 +301,22 @@ function resetKeybindings() {
           <div class="row-sub">缓冲阶段始终显示；开启后正常播放时也会在右上角显示网速</div>
         </div>
         <NSwitch v-model:value="settings.showPlaybackSpeed" />
+      </div>
+    </div>
+
+    <div class="sub-heading">网络播放</div>
+    <div class="group-box">
+      <div class="setting-row">
+        <div class="row-text">
+          <div class="row-title">Emby 播放码率上限</div>
+          <div class="row-sub">片源码率超过上限时请求服务器转码。原画优先会在播放失败时尝试降码率</div>
+        </div>
+        <NSelect
+          v-model:value="settings.embyMaxBitrateMbps"
+          :options="embyBitrateOptions"
+          style="width: 148px"
+          aria-label="Emby 播放码率上限"
+        />
       </div>
     </div>
 

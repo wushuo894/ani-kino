@@ -20,6 +20,7 @@ import (
 	"github.com/wushuo894/ani-kino/internal/model"
 	"github.com/wushuo894/ani-kino/internal/netproxy"
 	"github.com/wushuo894/ani-kino/internal/player"
+	"github.com/wushuo894/ani-kino/internal/source/emby"
 	"github.com/wushuo894/ani-kino/internal/source/local"
 	"github.com/wushuo894/ani-kino/internal/source/plex"
 	"github.com/wushuo894/ani-kino/internal/sysinfo"
@@ -442,7 +443,12 @@ func (a *App) playEpisode(seq uint64, sourceID, itemID, episodeID, presetID stri
 }
 
 // playEpisodeWithRecovery 允许单次故障续播，避免多个入口反复中断时循环换线。
-func (a *App) playEpisodeWithRecovery(seq uint64, sourceID, itemID, episodeID, presetID string, overrideStartSec float64, allowRecovery, downloadedOnly bool) (playbackErr error) {
+func (a *App) playEpisodeWithRecovery(seq uint64, sourceID, itemID, episodeID, presetID string, overrideStartSec float64, allowRecovery, downloadedOnly bool) error {
+	return a.playEpisodeAttempt(seq, sourceID, itemID, episodeID, presetID, overrideStartSec, allowRecovery, downloadedOnly, false)
+}
+
+// playEpisodeAttempt 在原画、已设上限的转码和单次降码率恢复之间保留同一个作品和进度。
+func (a *App) playEpisodeAttempt(seq uint64, sourceID, itemID, episodeID, presetID string, overrideStartSec float64, allowRecovery, downloadedOnly, lowerBitrate bool) (playbackErr error) {
 	if !a.player.IsCurrent(seq) {
 		return context.Canceled
 	}
@@ -571,6 +577,7 @@ func (a *App) playEpisodeWithRecovery(seq uint64, sourceID, itemID, episodeID, p
 	target := ep.FilePath
 	offlineFile := ""
 	formatHint := ""
+	transcodeSession := ""
 	if item.SourceType != model.SourceLocal && a.downloader != nil {
 		offlineFile = a.downloader.FindCompletedFile(item.SourceID, item.ID, ep.ID)
 	}
@@ -619,7 +626,27 @@ func (a *App) playEpisodeWithRecovery(seq uint64, sourceID, itemID, episodeID, p
 		}
 		// 带鉴权的文件接口常省略扩展名，优先保留服务端提供的媒体格式。
 		formatHint = episodeFormatHint(target, *ep)
-		target = a.resolvePlayTarget(target, formatHint, cfg, playSrc, ep.StreamHeaders)
+		bitrate := embyPlaybackBitrate(cfg, *ep, lowerBitrate)
+		if playSrc.Type == model.SourceEmby && bitrate > 0 {
+			stage = "transcode"
+			playback, err := a.openEmbyPlaybackStream(playSrc, *ep, startTracks, bitrate)
+			if err != nil {
+				log.Printf("[AniKino][Playback] Emby 转码协商失败：session=%d error=%s", seq, netproxy.DiagnosticError(err))
+				return errors.New("Emby 未能提供降码率播放流")
+			}
+			target, formatHint, transcodeSession = playback.URL, ".m3u8", playback.SessionID
+			defer func() {
+				if playbackErr != nil {
+					// 首帧前失败或请求被替换时，结束已创建但尚未交给进度任务的会话。
+					ctx, cancel := context.WithTimeout(context.Background(), playbackReportTimeout)
+					defer cancel()
+					_ = a.emby.ReportPlaybackEnd(emby.WithTranscodedPlaybackReport(ctx), playSrc, ep.ID, transcodeSession, startSec, false, true)
+				}
+			}()
+			log.Printf("[AniKino][Playback] Emby 服务端转码：session=%d maxBitrate=%d", seq, bitrate)
+		} else {
+			target = a.resolvePlayTarget(target, formatHint, cfg, playSrc, ep.StreamHeaders)
+		}
 		// 若走了本地 Range 预读代理，立刻后台并发拉取前 256 KiB 首块，与 libmpv 初始化及原生视图挂载并行
 		if a.stream != nil && strings.Contains(target, "/stream/proxy-range?id=") {
 			go a.stream.WarmupRangeProxy(target)
@@ -670,6 +697,9 @@ func (a *App) playEpisodeWithRecovery(seq uint64, sourceID, itemID, episodeID, p
 	}
 
 	progress := a.newPlaybackProgress(playSrc, reporter, makeHistorySnapshot(startSec, ep.DurationSec, false))
+	if transcodeSession != "" {
+		progress.id, progress.transcoded = transcodeSession, true
+	}
 	if offlineDetail {
 		pending, _ := a.store.GetPlaybackCheckpoint(context.Background(), sourceID, progress.key)
 		if pending != nil && pending.Account == playbackAccount(playSrc) {
@@ -681,6 +711,12 @@ func (a *App) playEpisodeWithRecovery(seq uint64, sourceID, itemID, episodeID, p
 		}
 	}
 
+	// 保留原画优先及一次转码恢复；已转码的会话不会重复降码率。
+	canLowerBitrate := allowRecovery && playSrc.Type == model.SourceEmby && offlineFile == "" && transcodeSession == "" &&
+		embyPlaybackBitrate(cfg, *ep, true) > 0
+	lowerBitrateRetry := func(position float64) error {
+		return a.playEpisodeAttempt(seq, sourceID, itemID, ep.ID, presetID, position, false, false, true)
+	}
 	// 播放器保留最后位置，自动恢复用尽后让用户在原地选择重试方式。
 	onStreamFailure := func(position float64) {
 		defer a.player.EndTransition(seq)
@@ -719,6 +755,11 @@ func (a *App) playEpisodeWithRecovery(seq uint64, sourceID, itemID, episodeID, p
 			}
 			if netproxy.IsConnectionFailure(cause) {
 				message = "播放线路连接中断，暂未恢复"
+			}
+		}
+		if canLowerBitrate && a.player.IsCurrent(seq) {
+			if err := lowerBitrateRetry(position); err == nil {
+				return
 			}
 		}
 		if a.player.IsCurrent(seq) && a.isSourceVisible(playSrc) {
@@ -836,6 +877,12 @@ func (a *App) playEpisodeWithRecovery(seq uint64, sourceID, itemID, episodeID, p
 			}
 		},
 	})
+	if playErr != nil && !errors.Is(playErr, context.Canceled) && canLowerBitrate && a.player.IsCurrent(seq) {
+		retryErr := lowerBitrateRetry(startSec)
+		if retryErr == nil || errors.Is(retryErr, context.Canceled) {
+			return retryErr
+		}
+	}
 	if playErr == nil {
 		// 若开启下一集静默预热，延迟 8 秒待当前集首帧稳态播放后后台预热下一集首分片与在线弹幕
 		if cfg.PrefetchNextEpisode && !downloadedOnly {

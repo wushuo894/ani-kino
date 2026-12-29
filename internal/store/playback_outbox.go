@@ -44,6 +44,7 @@ type PendingPlayback struct {
 	Revision   string
 	Account    string
 	SessionID  string
+	Transcoded bool `json:",omitempty"`
 	Base       *model.PlaybackBookmark
 	Failed     bool
 }

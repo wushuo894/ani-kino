@@ -599,7 +599,7 @@ type AppSettings struct {
 	AVMetalFXUpscale       bool               `json:"avMetalFXUpscale" cloud:"local"`     // AVPlayer Apple MetalFX 硬件超分
 	AVAllowAirPlay         bool               `json:"avAllowAirPlay" cloud:"local"`       // AVPlayer 允许 AirPlay 隔空播放
 	AVMultiAudioMode       string             `json:"avMultiAudioMode" cloud:"local"`     // AVPlayer MKV 多音轨策略：auto（无缝秒切）| single（单轨省流）
-	AVSurroundMode         string             `json:"avSurroundMode" cloud:"local"`       // AVPlayer 多声道转码策略：spatial（E-AC-3 5.1 空间音频）| stereo（AAC 2.0）
+	AVSurroundMode         string             `json:"avSurroundMode" cloud:"local"`       // AVPlayer 多声道输出：spatial | lossless | stereo
 	AVFlacMode             string             `json:"avFlacMode" cloud:"local"`           // AVPlayer FLAC 音轨策略：alac（无损直通）| aac（轻量转码）
 	AVForwardBufferSec     int                `json:"avForwardBufferSec" cloud:"local"`   // AVPlayer 前置缓冲秒数：0（系统自动）| 15 | 30 | 60 | 120
 	AVLiveCacheLimitMB     int                `json:"avLiveCacheLimitMb" cloud:"local"`   // AVPlayer MKV 长播分片磁盘滑窗上限（MB，512/1536/3072）
@@ -620,6 +620,7 @@ type AppSettings struct {
 	PrefetchNextEpisode    bool               `json:"prefetchNextEpisode" cloud:"local"`  // 播放中后台静默预热下一集
 	MultiThreadStream      bool               `json:"multiThreadStream" cloud:"local"`    // 本地 HTTP Range 多线程分片预读代理
 	MultiThreadConns       int                `json:"multiThreadConns" cloud:"local"`     // 多线程分片预读并发数（2..8）
+	EmbyMaxBitrateMbps     int                `json:"embyMaxBitrateMbps" cloud:"local"`   // Emby 播放码率上限，0 表示优先原画
 	PreferAudioLang        string             `json:"preferAudioLang"`                    // 首选音轨语言（默认 jpn,ja）
 	PreferSubtitleLang     string             `json:"preferSubtitleLang"`                 // 首选字幕语言（默认 chs,sc...）
 	SubScale               float64            `json:"subScale" cloud:"local"`             // 字幕缩放倍率（0.5..2.0）

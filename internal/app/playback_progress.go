@@ -30,13 +30,14 @@ type playbackReport struct {
 
 // playbackProgress 持有单集播放的采样和上报队列。正在发送的请求结束后，只发送最新待发快照。
 type playbackProgress struct {
-	app      *App
-	src      model.MediaSource
-	reporter source.PlaybackReporter
-	history  model.WatchHistoryItem
-	key      string
-	id       string
-	ctx      context.Context
+	app        *App
+	src        model.MediaSource
+	reporter   source.PlaybackReporter
+	history    model.WatchHistoryItem
+	key        string
+	id         string
+	transcoded bool
+	ctx        context.Context
 
 	mu       sync.Mutex
 	started  bool
@@ -177,7 +178,7 @@ func (p *playbackProgress) saveLocked(pos, dur float64, completed, failed, stop,
 	}
 	pending := store.PendingPlayback{
 		History: history, EpisodeKey: p.key, Account: playbackAccount(p.src),
-		SessionID: p.id, Base: p.base, Failed: failed,
+		SessionID: p.id, Transcoded: p.transcoded, Base: p.base, Failed: failed,
 	}
 	if checkpoint {
 		pending.Revision = newID()
@@ -205,7 +206,7 @@ func (p *playbackProgress) run(previous *playbackProgress, start player.Playback
 	p.refreshBase(nil)
 	initial := playbackReport{pending: store.PendingPlayback{
 		History:   model.WatchHistoryItem{EpisodeID: p.history.EpisodeID, PositionSec: start.PositionSec, DurationSec: start.DurationSec},
-		SessionID: p.id,
+		SessionID: p.id, Transcoded: p.transcoded,
 	}, event: "start", paused: start.Paused}
 	opened := p.send(initial)
 	if opened && isRemoteHistorySource(p.src.Type) {

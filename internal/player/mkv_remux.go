@@ -113,7 +113,7 @@ type mkvRemuxOptions struct {
 	mpegTSInput           bool   // MPEG-TS 的 AAC 直拷贝需要转换 ADTS 封装。
 	dolbyVisionMode       string // auto | hdr10
 	multiAudioMode        string // auto | single
-	surroundMode          string // spatial | stereo
+	surroundMode          string // spatial | lossless | stereo
 	flacMode              string // alac | aac
 	liveCacheMaxBytes     int64
 	bluraySelect          string // 按 MPLS 区间排除解码预卷。
@@ -130,7 +130,7 @@ func mkvRemuxOptionsFromSettings(cfg model.AppSettings) mkvRemuxOptions {
 		multiAudio = "auto"
 	}
 	surround := strings.ToLower(strings.TrimSpace(cfg.AVSurroundMode))
-	if surround != "stereo" {
+	if surround != "stereo" && surround != "lossless" {
 		surround = "spatial"
 	}
 	flac := strings.ToLower(strings.TrimSpace(cfg.AVFlacMode))
@@ -621,6 +621,14 @@ func mkvAudioCodecArgs(specifier string, track mkvTrack, opts mkvRemuxOptions) [
 		// Apple 原生支持 2.0 / 5.1 / 7.1 多声道 ALAC 无损直通。
 		return []string{"-c" + specifier, "alac"}
 	default:
+		if opts.surroundMode == "lossless" && (track.Codec == "truehd" || track.Codec == "dts" || track.Codec == "mlp") {
+			// 明确锁定声道数，避免 ALAC 自动匹配布局时将普通 7.1 降成 6.1。
+			args := []string{"-c" + specifier, "alac"}
+			if track.Channels > 0 {
+				args = append(args, "-ac"+specifier, strconv.Itoa(min(track.Channels, 8)))
+			}
+			return args
+		}
 		if opts.surroundMode == "stereo" && track.Channels > 2 {
 			return []string{"-c" + specifier, "aac", "-ac" + specifier, "2", "-b" + specifier, "256k"}
 		}

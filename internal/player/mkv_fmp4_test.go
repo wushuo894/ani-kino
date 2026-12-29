@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/wushuo894/ani-kino/internal/model"
 )
 
 // TestMKVPlaylistOpensBeforePlaybackGate 覆盖首片触发预加载、累计十秒才放行的顺序。
@@ -286,5 +288,19 @@ func TestDolbyVisionConfigAndRemuxArgs(t *testing.T) {
 				t.Fatalf("video policy = %+v, want %+v", got, tt.want)
 			}
 		})
+	}
+}
+
+// TestAVPlayerLosslessSurround verifies that lossless mode keeps the source channel count.
+func TestAVPlayerLosslessSurround(t *testing.T) {
+	for _, codec := range []string{"truehd", "dts"} {
+		track := mkvTrack{Codec: codec, Channels: 8}
+		opts := mkvRemuxOptionsFromSettings(model.AppSettings{AVSurroundMode: "lossless"})
+		if got := mkvAudioCodecArgs(":a:0", track, opts); !slices.Equal(got, []string{"-c:a:0", "alac", "-ac:a:0", "8"}) {
+			t.Fatalf("%s lossless output = %v", codec, got)
+		}
+		if got := mkvAudioCodecArgs(":a:0", track, mkvRemuxOptionsFromSettings(model.DefaultSettings())); !slices.Contains(got, "eac3") || !slices.Contains(got, "6") {
+			t.Fatalf("%s spatial output = %v", codec, got)
+		}
 	}
 }

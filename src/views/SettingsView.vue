@@ -149,6 +149,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   prefetchNextEpisode: false,
   multiThreadStream: false,
   multiThreadConns: 4,
+  embyMaxBitrateMbps: 0,
   preferAudioLang: 'jpn,ja,jp',
   preferSubtitleLang: 'chs,sc,zh-hans,zho,chi,zh',
   subScale: 1.0,

@@ -202,7 +202,7 @@ func (c *Client) ReportPlaybackStart(ctx context.Context, src model.MediaSource,
 		"ItemId":        realID,
 		"MediaSourceId": mediaSourceID,
 		"PlaySessionId": playSessionID,
-		"PlayMethod":    "DirectPlay",
+		"PlayMethod":    playbackReportMethod(ctx),
 		"CanSeek":       true,
 		"IsPaused":      false,
 		"IsMuted":       false,
@@ -237,7 +237,7 @@ func (c *Client) ReportPlaybackState(ctx context.Context, src model.MediaSource,
 		"ItemId":        realID,
 		"MediaSourceId": mediaSourceID,
 		"PlaySessionId": playSessionID,
-		"PlayMethod":    "DirectPlay",
+		"PlayMethod":    playbackReportMethod(ctx),
 		"CanSeek":       true,
 		"IsPaused":      paused,
 		"IsMuted":       false,
@@ -269,7 +269,7 @@ func (c *Client) ReportPlaybackEnd(ctx context.Context, src model.MediaSource, t
 		"ItemId":        realID,
 		"MediaSourceId": mediaSourceID,
 		"PlaySessionId": playSessionID,
-		"PlayMethod":    "DirectPlay",
+		"PlayMethod":    playbackReportMethod(ctx),
 		"PositionTicks": ticks,
 		"Failed":        failed,
 	})
@@ -332,4 +332,3 @@ func pickResumeEpisode(eps []model.EpisodeItem) (string, float64) {
 	}
 	return "", 0
 }
-

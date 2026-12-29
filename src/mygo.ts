@@ -193,6 +193,8 @@ export interface AppSettings {
   multiThreadStream: boolean;
   /** 多线程分片预读并发数（2..8） */
   multiThreadConns: number;
+  /** Emby 播放码率上限，0 表示优先原画 */
+  embyMaxBitrateMbps: number;
   /** 首选音轨语言（默认 jpn,ja） */
   preferAudioLang: string;
   /** 首选字幕语言（默认 chs,sc...） */
