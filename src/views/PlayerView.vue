@@ -879,15 +879,27 @@ function setupMediaSession() {
       if (nextEpisode.value) emit('switch-episode', nextEpisode.value.id)
     })
     navigator.mediaSession.setActionHandler('seekbackward', () => {
-      const step = state.value.seekStepSec || 5
-      Backend.playerSeekRelative(-step).catch(() => {})
+      handleSeekRelative(-seekStepSec.value, false)
     })
     navigator.mediaSession.setActionHandler('seekforward', () => {
-      const step = state.value.seekStepSec || 5
-      Backend.playerSeekRelative(step).catch(() => {})
+      handleSeekRelative(seekStepSec.value, false)
     })
   } catch {
     // 忽略不支持 MediaSession 的环境
+  }
+}
+
+const seekStepSec = computed(() => Math.max(1, Math.round(state.value.seekStepSec || 5)))
+const canStepSeek = computed(() => state.value.durationSec > 0)
+
+function handleSeekRelative(deltaSec: number, showFeedback = true) {
+  if (!canStepSeek.value || !deltaSec) return
+  wakeUI()
+  const targetSec = state.value.positionSec + deltaSec
+  void performSeek(targetSec, () => Backend.playerSeekRelative(deltaSec))
+  if (showFeedback) {
+    const absSec = Math.round(Math.abs(deltaSec))
+    showToast(deltaSec > 0 ? `快进 ${absSec} 秒` : `快退 ${absSec} 秒`, 900)
   }
 }
 
@@ -1921,6 +1933,43 @@ onBeforeUnmount(() => {
           </button>
 
           <button
+            v-if="canStepSeek"
+            type="button"
+            class="ctrl-icon-btn hide-compact"
+            :title="`快退 ${seekStepSec} 秒 (←)`"
+            :aria-label="`快退 ${seekStepSec} 秒`"
+            @click="handleSeekRelative(-seekStepSec)"
+          >
+            <svg class="seek-step-svg" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <path
+                d="M5.5 9.25A7.5 7.5 0 1 0 12 5.5H9.6"
+                stroke="currentColor"
+                stroke-width="1.85"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+              <path
+                d="M11.7 3.3L9.3 5.5l2.4 2.2"
+                stroke="currentColor"
+                stroke-width="1.85"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+              <text
+                x="12"
+                y="13.9"
+                text-anchor="middle"
+                dominant-baseline="central"
+                fill="currentColor"
+                class="seek-step-num"
+                :class="{ 'is-double': seekStepSec >= 10 }"
+              >
+                {{ seekStepSec }}
+              </text>
+            </svg>
+          </button>
+
+          <button
             type="button"
             class="ctrl-play-btn"
             :title="state.paused ? '播放 (Space)' : '暂停 (Space)'"
@@ -1930,6 +1979,43 @@ onBeforeUnmount(() => {
               <Play v-if="state.paused" />
               <Pause v-else />
             </NIcon>
+          </button>
+
+          <button
+            v-if="canStepSeek"
+            type="button"
+            class="ctrl-icon-btn hide-compact"
+            :title="`快进 ${seekStepSec} 秒 (→)`"
+            :aria-label="`快进 ${seekStepSec} 秒`"
+            @click="handleSeekRelative(seekStepSec)"
+          >
+            <svg class="seek-step-svg" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <path
+                d="M18.5 9.25A7.5 7.5 0 1 1 12 5.5h2.4"
+                stroke="currentColor"
+                stroke-width="1.85"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+              <path
+                d="M12.3 3.3l2.4 2.2-2.4 2.2"
+                stroke="currentColor"
+                stroke-width="1.85"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+              <text
+                x="12"
+                y="13.9"
+                text-anchor="middle"
+                dominant-baseline="central"
+                fill="currentColor"
+                class="seek-step-num"
+                :class="{ 'is-double': seekStepSec >= 10 }"
+              >
+                {{ seekStepSec }}
+              </text>
+            </svg>
           </button>
 
           <button
@@ -2954,6 +3040,24 @@ onBeforeUnmount(() => {
 .ctrl-icon-btn:disabled {
   opacity: 0.36;
   cursor: not-allowed;
+}
+
+.seek-step-svg {
+  width: 21px;
+  height: 21px;
+  display: block;
+}
+
+.seek-step-num {
+  font-size: 8.2px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+}
+
+.seek-step-num.is-double {
+  font-size: 7.1px;
+  letter-spacing: -0.3px;
 }
 
 .volume-group {
