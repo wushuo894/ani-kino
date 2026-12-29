@@ -213,9 +213,13 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
   align-items: center;
   justify-content: center;
   padding: 20px;
-  background: rgba(15, 23, 42, 0.42);
+  background: rgba(15, 23, 42, 0.32);
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
+}
+
+:root[data-appearance="dark"] .ak-plugin-mask {
+  background: rgba(6, 10, 18, 0.56);
 }
 
 .ak-plugin-card {
@@ -223,17 +227,21 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
   width: 100%;
   max-width: 448px;
   padding: 22px 22px 18px;
-  border-radius: 18px;
-  background: var(--glass-bg-strong, var(--bg-elevated));
-  border: 1px solid var(--border-subtle);
-  box-shadow:
-    0 24px 56px rgba(15, 23, 42, 0.24),
-    0 2px 10px rgba(15, 23, 42, 0.08);
-  backdrop-filter: blur(24px) saturate(1.4);
-  -webkit-backdrop-filter: blur(24px) saturate(1.4);
+  border-radius: 20px;
+  color: var(--ink-primary);
+  background: var(--bg-modal-surface, rgba(255, 255, 255, 0.92));
+  border: 1px solid var(--border-subtle, rgba(15, 23, 42, 0.08));
+  box-shadow: 0 24px 60px rgba(15, 23, 42, 0.16);
+  backdrop-filter: blur(28px) saturate(170%);
+  -webkit-backdrop-filter: blur(28px) saturate(170%);
   display: flex;
   flex-direction: column;
   gap: 14px;
+}
+
+:root[data-appearance="dark"] .ak-plugin-card {
+  border-color: rgba(255, 255, 255, 0.08);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.48);
 }
 
 .ak-plugin-close {

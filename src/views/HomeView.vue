@@ -59,10 +59,12 @@ import PosterPlaceholder from '../components/common/PosterPlaceholder.vue'
 import ShelfCollectionsBrowser from '../components/home/ShelfCollectionsBrowser.vue'
 import ShelfFolderBrowser from '../components/home/ShelfFolderBrowser.vue'
 import TmdbRematchModal from '../components/detail/TmdbRematchModal.vue'
+import MovieDownloadConfirmModal from '../components/detail/MovieDownloadConfirmModal.vue'
 import type { ShelfSubTab } from '../components/layout/TopNavBar.vue'
 import {
   App,
   type ContinueWatchingItem,
+  type EpisodeItem,
   type ForceScrapeOptions,
   type LibraryScanProgress,
   type MediaItem,
@@ -835,6 +837,47 @@ async function handleDeleteCoverHistory(it: MediaItem) {
   }
 }
 
+const movieDownloadShow = ref(false)
+const movieDownloadItem = ref<MediaItem | null>(null)
+const movieDownloadEpisode = ref<EpisodeItem | null>(null)
+const movieDownloadResolving = ref(false)
+const movieDownloadSubmitting = ref(false)
+let movieDownloadSeq = 0
+
+function openMovieDownloadConfirm(it: MediaItem) {
+  const seq = ++movieDownloadSeq
+  movieDownloadItem.value = it
+  movieDownloadEpisode.value = null
+  movieDownloadResolving.value = true
+  movieDownloadShow.value = true
+  void App.getPlayDetail(it.sourceId, it.id)
+    .then((detail) => {
+      if (seq !== movieDownloadSeq || !movieDownloadShow.value) return
+      if (detail?.item) movieDownloadItem.value = detail.item
+      const eps = detail?.episodes || []
+      movieDownloadEpisode.value = eps.find((e) => e.id === detail.lastEpisodeId) ?? eps[0] ?? null
+    })
+    .catch(() => {})
+    .finally(() => {
+      if (seq === movieDownloadSeq) movieDownloadResolving.value = false
+    })
+}
+
+async function handleConfirmHomeMovieDownload(ep: EpisodeItem | null) {
+  const it = movieDownloadItem.value
+  if (!it || movieDownloadSubmitting.value) return
+  movieDownloadSubmitting.value = true
+  try {
+    await App.enqueueDownloads([{ sourceId: it.sourceId, itemId: it.id, episodeId: ep?.id || '' }])
+    message.success(`已加入下载队列：${it.title}`)
+    movieDownloadShow.value = false
+  } catch (err: any) {
+    message.error(err?.message || '添加下载任务失败')
+  } finally {
+    movieDownloadSubmitting.value = false
+  }
+}
+
 async function handleCoverMenuSelect(key: string) {
   ctxMenuShow.value = false
   const target = ctxMenuTarget.value
@@ -847,19 +890,7 @@ async function handleCoverMenuSelect(key: string) {
   } else if (key === 'batch-download') {
     emit('open-batch-download', it.sourceId, it.id)
   } else if (key === 'download-movie') {
-    const ok = await confirmAction({
-      title: '确认下载影片',
-      content: `确定要将电影「${it.title}」加入下载队列吗？`,
-      tone: 'info',
-      confirmText: '开始下载',
-    })
-    if (!ok) return
-    try {
-      await App.enqueueDownloads([{ sourceId: it.sourceId, itemId: it.id, episodeId: '' }])
-      message.success(`已加入下载队列：${it.title}`)
-    } catch (err: any) {
-      message.error(err?.message || '添加下载任务失败')
-    }
+    openMovieDownloadConfirm(it)
   } else if (key === 'remote-refresh-item' || key === 'remote-force-item') {
     if (!isRemoteAdminForItem(it)) return
     const force = key === 'remote-force-item'
@@ -2960,6 +2991,16 @@ async function removeFavoriteFromSource(item: MediaItem) {
       :submitting="forceModalSubmitting"
       :show-include-locked="forceModalTarget?.kind === 'shelf'"
       @confirm="handleConfirmForceScrape"
+    />
+
+    <!-- 电影单文件下载确认弹窗 -->
+    <MovieDownloadConfirmModal
+      v-model:show="movieDownloadShow"
+      :item="movieDownloadItem"
+      :episode="movieDownloadEpisode"
+      :resolving-meta="movieDownloadResolving"
+      :loading="movieDownloadSubmitting"
+      @confirm="handleConfirmHomeMovieDownload"
     />
   </div>
 </template>

@@ -69,7 +69,20 @@ export function useSourceCapabilities(getShelves: () => MediaShelf[]) {
 
   function canDownloadItem(item: MediaItem): boolean {
     if (!item.sourceId || item.sourceType === 'local') return false
-    return Boolean(sourceDownloadMap.value[item.sourceId])
+    if (item.sourceId in sourceDownloadMap.value) {
+      return Boolean(sourceDownloadMap.value[item.sourceId])
+    }
+    // OpenList / WebDAV / SMB / NFS / ANI-RSS 无需向远端查账号权限，直接允许下载，避免首次右键菜单缺失下载项。
+    switch (item.sourceType) {
+      case 'openlist':
+      case 'webdav':
+      case 'smb':
+      case 'nfs':
+      case 'anirss':
+        return true
+      default:
+        return false
+    }
   }
 
   function isRemoteAdminForItem(item: MediaItem): boolean {

@@ -4,14 +4,16 @@ import { computed, ref, watch } from 'vue'
 import { useStorage } from '@vueuse/core'
 import { NButton, NCheckbox, NIcon, NModal, NSpin, useMessage } from 'naive-ui'
 import { CheckmarkOutline, GridOutline, ListOutline } from '@vicons/ionicons5'
-import { App, type DownloadTask, type EpisodeItem } from '../../mygo'
+import { App, type DownloadTask, type EpisodeItem, type MediaItem } from '../../mygo'
 import { formatFileSize } from '../../utils/format'
+import MovieDownloadConfirmModal from '../detail/MovieDownloadConfirmModal.vue'
 
 const props = defineProps<{
   show: boolean
   sourceId: string
   itemId: string
   title: string
+  posterUrl?: string
   /** 若调用方（如详情页）已加载分集列表则直接复用，免二次请求；否则弹窗打开时自动拉取 */
   episodes?: EpisodeItem[]
   initialSeason?: number
@@ -27,7 +29,19 @@ const loading = ref(false)
 const submitting = ref(false)
 const fetchedEpisodes = ref<EpisodeItem[]>([])
 const fetchedTitle = ref('')
+const fetchedItem = ref<MediaItem | null>(null)
 const canDownloadSource = ref(false)
+const confirmBatchShow = ref(false)
+const pendingBatchEpisodes = ref<EpisodeItem[]>([])
+
+const confirmMediaInfo = computed(() => {
+  if (fetchedItem.value) return fetchedItem.value
+  return {
+    title: displayTitle.value,
+    posterUrl: props.posterUrl || '',
+    mediaType: 'series',
+  }
+})
 
 const seasonFilter = ref<number | 'all'>('all')
 const viewMode = useStorage<'list' | 'grid'>('anikino:batch-download-view-mode', 'grid')
@@ -136,6 +150,9 @@ watch(
     if (!vis || !sid || !iid) return
     fetchedEpisodes.value = []
     fetchedTitle.value = ''
+    fetchedItem.value = null
+    confirmBatchShow.value = false
+    pendingBatchEpisodes.value = []
     selectedIds.value = []
     lastClickedId.value = ''
     canDownloadSource.value = false
@@ -161,6 +178,7 @@ watch(
       canDownloadSource.value = Boolean(allowed)
       fetchedEpisodes.value = Array.isArray(detail?.episodes) ? detail.episodes : []
       fetchedTitle.value = detail?.item?.title || ''
+      fetchedItem.value = detail?.item ?? null
       initDefaultSelection()
     } catch (err: any) {
       message.error(err?.message || '加载剧集列表失败')
@@ -224,13 +242,21 @@ function handleItemClick(ep: EpisodeItem, e?: MouseEvent) {
   lastClickedId.value = ep.id
 }
 
-async function handleSubmit() {
+function handleSubmit() {
   if (submitting.value || selectedIds.value.length === 0) return
   const idSet = new Set(selectedIds.value)
   const picked = episodeGroups.value
     .map((g) => g.primary)
     .filter((ep) => idSet.has(ep.id))
   if (picked.length === 0) return
+
+  pendingBatchEpisodes.value = picked
+  confirmBatchShow.value = true
+}
+
+async function handleConfirmBatchSubmit() {
+  const picked = pendingBatchEpisodes.value
+  if (submitting.value || picked.length === 0) return
 
   submitting.value = true
   try {
@@ -245,6 +271,7 @@ async function handleSubmit() {
         ? `已加入下载队列：${picked[0].episodeTitle || displayTitle.value}`
         : `已添加 ${added.length} 集到下载队列`,
     )
+    confirmBatchShow.value = false
     emit('update:show', false)
   } catch (err: any) {
     message.error(err?.message || '添加下载任务失败')
@@ -410,6 +437,14 @@ async function handleSubmit() {
       </div>
     </template>
   </NModal>
+
+  <MovieDownloadConfirmModal
+    v-model:show="confirmBatchShow"
+    :item="confirmMediaInfo"
+    :episodes="pendingBatchEpisodes"
+    :loading="submitting"
+    @confirm="handleConfirmBatchSubmit"
+  />
 </template>
 
 <style scoped>

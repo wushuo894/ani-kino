@@ -1117,11 +1117,39 @@ func (s *Store) ListLocalItems(sourceID string) ([]model.MediaItem, error) {
 	return items, nil
 }
 
-// hydrateLocalExtraFields 批量回填扩展列（剧集组 ID、Bangumi ID 等），保持与 sqlc 生成查询解耦。
+// hydrateLocalExtraFields 批量回填真实播放源类型（如 openlist/webdav/smb/nfs）及扩展列（剧集组 ID、Bangumi ID），保持与 sqlc 生成查询解耦。
 func (s *Store) hydrateLocalExtraFields(ctx context.Context, sourceID string, items []model.MediaItem) {
 	if len(items) == 0 {
 		return
 	}
+	// 1. 回填真实播放源类型，避免 OpenList / WebDAV / SMB / NFS 作品被误标为 local。
+	var (
+		srcRows *sql.Rows
+		srcErr  error
+	)
+	if sourceID != "" {
+		srcRows, srcErr = s.readDB.QueryContext(ctx, `SELECT id, type FROM media_sources WHERE id = ?`, sourceID)
+	} else {
+		srcRows, srcErr = s.readDB.QueryContext(ctx, `SELECT id, type FROM media_sources`)
+	}
+	if srcErr == nil {
+		srcTypeMap := make(map[string]string)
+		for srcRows.Next() {
+			var sid, stype string
+			if srcRows.Scan(&sid, &stype) == nil && sid != "" && stype != "" {
+				srcTypeMap[sid] = stype
+			}
+		}
+		_ = srcRows.Close()
+		if len(srcTypeMap) > 0 {
+			for i := range items {
+				if stype, ok := srcTypeMap[items[i].SourceID]; ok {
+					items[i].SourceType = stype
+				}
+			}
+		}
+	}
+
 	var (
 		rows *sql.Rows
 		err  error
@@ -1209,15 +1237,22 @@ func (s *Store) GetLocalItem(itemID string) (*model.MediaItem, error) {
 		r.TotalEpisodes, r.UpdatedAt, r.TmdbID, r.ScrapeStatus, r.MetadataLocked,
 		r.Fingerprint, r.LastScrapedAt, r.EpCount, r.Fav, r.Played,
 	)
-	var bpRaw, egID string
+	var bpRaw, egID, srcType string
 	var bgmID int
-	if scanErr := s.readDB.QueryRowContext(context.Background(), `SELECT COALESCE(backdrop_paths_json, '[]'), COALESCE(episode_group_id, ''), COALESCE(bangumi_id, 0) FROM local_items WHERE id = ?`, itemID).Scan(&bpRaw, &egID, &bgmID); scanErr == nil {
+	if scanErr := s.readDB.QueryRowContext(
+		context.Background(),
+		`SELECT COALESCE(li.backdrop_paths_json, '[]'), COALESCE(li.episode_group_id, ''), COALESCE(li.bangumi_id, 0), COALESCE(ms.type, '') FROM local_items li LEFT JOIN media_sources ms ON ms.id = li.source_id WHERE li.id = ?`,
+		itemID,
+	).Scan(&bpRaw, &egID, &bgmID, &srcType); scanErr == nil {
 		if bpRaw != "" {
 			_ = json.Unmarshal([]byte(bpRaw), &item.BackdropPaths)
 		}
 		item.EpisodeGroupID = strings.TrimSpace(egID)
 		if bgmID > 0 {
 			item.BangumiID = bgmID
+		}
+		if st := strings.TrimSpace(srcType); st != "" {
+			item.SourceType = st
 		}
 	}
 	return &item, nil

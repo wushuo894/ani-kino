@@ -833,6 +833,10 @@ func (c *Client) GetPlayDetail(ctx context.Context, src model.MediaSource, itemI
 		if ep.Filename != "" {
 			epID = fmt.Sprintf("anirss:%s:%s:%s", src.ID, itemID, base64.RawURLEncoding.EncodeToString([]byte(ep.Name)))
 		}
+		fileSize := ep.Size
+		if fileSize <= 0 {
+			fileSize = parseFormattedSize(ep.FormatSize)
+		}
 		episodes = append(episodes, model.EpisodeItem{
 			ID:           epID,
 			ItemID:       itemID,
@@ -845,6 +849,7 @@ func (c *Client) GetPlayDetail(ctx context.Context, src model.MediaSource, itemI
 			Runtime:      strings.TrimSpace(ep.Runtime),
 			FileName:     ep.Name,
 			ExtName:      ext,
+			FileSize:     fileSize,
 			ThumbURL:     thumbURL,
 			StreamURL:    streamURL,
 			VersionLabel: strings.TrimSpace(ep.FormatSize),
@@ -970,6 +975,7 @@ type aniPlayItem struct {
 	Name         string  `json:"name"`
 	LastModify   int64   `json:"lastModify"`
 	Episode      float64 `json:"episode"`
+	Size         int64   `json:"size"`
 	FormatSize   string  `json:"formatSize"`
 	ExtName      string  `json:"extName"`
 	EpisodeTitle string  `json:"episodeTitle"`
@@ -977,6 +983,48 @@ type aniPlayItem struct {
 	Aired        string  `json:"aired"`
 	Runtime      string  `json:"runtime"`
 	Thumb        string  `json:"thumb"`
+}
+
+// parseFormattedSize 解析 ANI-RSS 返回的格式化文件大小（如 "352.4 MB" / "1.45 GiB"）为字节数。
+func parseFormattedSize(raw string) int64 {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 0
+	}
+	// 提取开头的数字部分与后面的单位部分
+	end := 0
+	for end < len(s) {
+		c := s[end]
+		if (c >= '0' && c <= '9') || c == '.' {
+			end++
+		} else {
+			break
+		}
+	}
+	if end == 0 {
+		return 0
+	}
+	val, err := strconv.ParseFloat(s[:end], 64)
+	if err != nil || val <= 0 {
+		return 0
+	}
+	unit := strings.ToUpper(strings.TrimSpace(s[end:]))
+	var mult float64
+	switch unit {
+	case "", "B", "BYTE", "BYTES":
+		mult = 1
+	case "K", "KB", "KIB":
+		mult = 1024
+	case "M", "MB", "MIB":
+		mult = 1024 * 1024
+	case "G", "GB", "GIB":
+		mult = 1024 * 1024 * 1024
+	case "T", "TB", "TIB":
+		mult = 1024 * 1024 * 1024 * 1024
+	default:
+		return 0
+	}
+	return int64(val * mult)
 }
 
 func (c *Client) fetchListAni(ctx context.Context, src model.MediaSource) (*listAniResp, error) {

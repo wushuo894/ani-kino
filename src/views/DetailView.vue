@@ -47,6 +47,7 @@ import {
   VolumeMediumOutline,
 } from '@vicons/ionicons5'
 import BatchDownloadModal from '../components/common/BatchDownloadModal.vue'
+import MovieDownloadConfirmModal from '../components/detail/MovieDownloadConfirmModal.vue'
 import AlternateSourceMenu from '../components/detail/AlternateSourceMenu.vue'
 import ContextMenu, { type ContextMenuItem } from '../components/common/ContextMenu.vue'
 import DeleteMetadataModal from '../components/common/DeleteMetadataModal.vue'
@@ -537,6 +538,8 @@ const canBatchDownloadSeries = computed(() => {
 
 const downloadingAction = ref(false)
 const batchDownloadShow = ref(false)
+const movieDownloadShow = ref(false)
+const movieDownloadTarget = ref<EpisodeItem | null>(null)
 
 async function handleDownloadEpisodes(eps: EpisodeItem[]) {
   if (!item.value || eps.length === 0 || downloadingAction.value) return
@@ -565,22 +568,16 @@ function openBatchDownloadModal() {
   batchDownloadShow.value = true
 }
 
-async function confirmDownloadMovie(ep: EpisodeItem | null) {
+function confirmDownloadMovie(ep: EpisodeItem | null) {
   if (!ep || !item.value) return
-  const meta: string[] = []
-  if (ep.videoResolution) meta.push(ep.videoResolution)
-  if (ep.videoRange && ep.videoRange !== 'SDR') meta.push(ep.videoRange === 'DV' ? '杜比视界' : ep.videoRange)
-  if (ep.fileSize > 0) meta.push(formatFileSize(ep.fileSize))
-  const suffix = meta.length > 0 ? `（${meta.join(' · ')}）` : ''
-  const ok = await confirmAction({
-    title: '确认下载影片',
-    content: `确定要下载电影「${item.value.title}」${suffix} 吗？`,
-    tone: 'info',
-    confirmText: '开始下载',
-  })
-  if (ok) {
-    void handleDownloadEpisodes([ep])
-  }
+  movieDownloadTarget.value = ep
+  movieDownloadShow.value = true
+}
+
+async function handleConfirmMovieDownload(ep: EpisodeItem | null) {
+  if (!ep) return
+  await handleDownloadEpisodes([ep])
+  movieDownloadShow.value = false
 }
 const remoteScraping = ref(false)
 const backdropLowRes = ref(false)
@@ -1311,7 +1308,7 @@ function handleEpisodeMenuSelect(key: string) {
   else if (key === 'delete-watch-history') void handleDeleteMediaHistory(ep)
   else if (key === 'download-ep') {
     if (isEpisodeDownloaded(ep)) emit('open-downloads')
-    else void handleDownloadEpisodes([ep])
+    else confirmDownloadMovie(ep)
   }
   else if (key === 'remote-refresh-ep') void handleRemoteScrape(ep.id, 'episode', false)
   else if (key === 'remote-force-ep') void handleRemoteScrape(ep.id, 'episode', true)
@@ -2213,12 +2210,22 @@ function handleShareEpisode(ep: EpisodeItem) {
         :episode-title="shareTargetEpisode?.episodeTitle"
       />
 
+      <!-- 电影单文件下载确认弹窗 -->
+      <MovieDownloadConfirmModal
+        v-model:show="movieDownloadShow"
+        :item="item"
+        :episode="movieDownloadTarget"
+        :loading="downloadingAction"
+        @confirm="handleConfirmMovieDownload"
+      />
+
       <!-- 剧集批量下载弹窗（与封面右键共享同一组件） -->
       <BatchDownloadModal
         v-model:show="batchDownloadShow"
         :source-id="sourceId"
         :item-id="itemId"
         :title="item.title"
+        :poster-url="item.posterUrl"
         :episodes="episodes"
         :initial-season="activeSeason"
         :download-tasks="downloadTasks"
