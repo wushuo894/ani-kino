@@ -409,8 +409,13 @@ async function handleApplyIdentify(providerId: string, externalId: string, media
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(6, 10, 18, 0.62);
+  background: rgba(15, 23, 42, 0.32);
   backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+
+:root[data-appearance="dark"] .identify-modal-mask {
+  background: rgba(6, 10, 18, 0.56);
 }
 
 .identify-modal-card {
@@ -420,11 +425,18 @@ async function handleApplyIdentify(providerId: string, externalId: string, media
   flex-direction: column;
   gap: 12px;
   padding: 20px 22px;
-  border-radius: 16px;
-  background: rgba(18, 23, 35, 0.94);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.5);
-  color: #f1f5f9;
+  border-radius: 20px;
+  background: var(--bg-modal-surface, rgba(255, 255, 255, 0.92));
+  border: 1px solid var(--border-subtle);
+  backdrop-filter: blur(28px) saturate(165%);
+  -webkit-backdrop-filter: blur(28px) saturate(165%);
+  box-shadow: 0 24px 60px rgba(15, 23, 42, 0.16);
+  color: var(--ink-primary);
+}
+
+:root[data-appearance="dark"] .identify-modal-card {
+  border-color: rgba(255, 255, 255, 0.08);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.5);
 }
 
 .identify-modal-head {
@@ -438,13 +450,13 @@ async function handleApplyIdentify(providerId: string, externalId: string, media
   margin: 0;
   font-size: 16px;
   font-weight: 700;
-  color: #f8fafc;
+  color: var(--ink-primary);
 }
 
 .identify-modal-sub {
   margin: 4px 0 0;
   font-size: 12px;
-  color: #94a3b8;
+  color: var(--ink-muted);
 }
 
 .identify-close-btn {
@@ -452,16 +464,16 @@ async function handleApplyIdentify(providerId: string, externalId: string, media
   height: 28px;
   border: none;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.08);
-  color: #cbd5e1;
+  background: var(--bg-nav-hover);
+  color: var(--ink-secondary);
   font-size: 18px;
   line-height: 1;
   cursor: pointer;
 }
 
 .identify-close-btn:hover {
-  background: rgba(255, 255, 255, 0.16);
-  color: #ffffff;
+  background: var(--border-subtle);
+  color: var(--ink-primary);
 }
 
 .identify-search-bar {
@@ -475,8 +487,8 @@ async function handleApplyIdentify(providerId: string, externalId: string, media
   display: inline-flex;
   padding: 3px;
   border-radius: 9px;
-  background: rgba(255, 255, 255, 0.07);
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: var(--bg-nav-hover);
+  border: 1px solid var(--border-subtle);
 }
 
 .identify-seg-btn {
@@ -485,7 +497,7 @@ async function handleApplyIdentify(providerId: string, externalId: string, media
   border: none;
   border-radius: 6px;
   background: transparent;
-  color: #cbd5e1;
+  color: var(--ink-secondary);
   font-size: 12.5px;
   cursor: pointer;
 }
@@ -502,9 +514,9 @@ async function handleApplyIdentify(providerId: string, externalId: string, media
   height: 34px;
   padding: 0 11px;
   border-radius: 9px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  background: rgba(255, 255, 255, 0.06);
-  color: #f8fafc;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-nav-hover);
+  color: var(--ink-primary);
   font-size: 13px;
   outline: none;
 }
@@ -540,7 +552,7 @@ async function handleApplyIdentify(providerId: string, externalId: string, media
   align-items: center;
   gap: 7px;
   font-size: 12px;
-  color: #94a3b8;
+  color: var(--ink-muted);
   cursor: pointer;
 }
 
@@ -557,7 +569,7 @@ async function handleApplyIdentify(providerId: string, externalId: string, media
   padding: 36px 12px;
   text-align: center;
   font-size: 13px;
-  color: #94a3b8;
+  color: var(--ink-muted);
 }
 
 .identify-item {
@@ -567,10 +579,10 @@ async function handleApplyIdentify(providerId: string, externalId: string, media
   align-items: flex-start;
   gap: 12px;
   padding: 10px;
-  border: 1px solid rgba(255, 255, 255, 0.07);
+  border: 1px solid var(--border-subtle);
   border-radius: 11px;
-  background: rgba(255, 255, 255, 0.04);
-  color: #f1f5f9;
+  background: var(--bg-nav-hover);
+  color: var(--ink-primary);
   text-align: left;
   cursor: pointer;
 }
@@ -580,7 +592,6 @@ async function handleApplyIdentify(providerId: string, externalId: string, media
 }
 
 .identify-item:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.09);
   border-color: var(--accent-border);
 }
 
@@ -594,7 +605,7 @@ async function handleApplyIdentify(providerId: string, externalId: string, media
 .identify-provider-label {
   font-size: 12px;
   font-weight: 600;
-  color: #94a3b8;
+  color: var(--ink-muted);
   flex-shrink: 0;
 }
 
@@ -608,9 +619,9 @@ async function handleApplyIdentify(providerId: string, externalId: string, media
 .identify-provider-pill {
   padding: 4px 11px;
   border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  background: rgba(255, 255, 255, 0.05);
-  color: #cbd5e1;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-nav-hover);
+  color: var(--ink-secondary);
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
@@ -618,14 +629,14 @@ async function handleApplyIdentify(providerId: string, externalId: string, media
 }
 
 .identify-provider-pill:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.1);
-  color: #f8fafc;
+  border-color: var(--border-strong);
+  color: var(--ink-primary);
 }
 
 .identify-provider-pill.active {
-  background: color-mix(in srgb, var(--accent) 26%, rgba(255, 255, 255, 0.08));
+  background: var(--accent-soft);
   border-color: var(--accent);
-  color: #ffffff;
+  color: var(--accent);
   font-weight: 600;
 }
 
@@ -635,7 +646,7 @@ async function handleApplyIdentify(providerId: string, externalId: string, media
 }
 
 .identify-item.selected {
-  background: color-mix(in srgb, var(--accent) 22%, rgba(255, 255, 255, 0.05));
+  background: var(--accent-soft);
   border-color: var(--accent);
 }
 
@@ -645,7 +656,7 @@ async function handleApplyIdentify(providerId: string, externalId: string, media
   border-radius: 7px;
   object-fit: cover;
   flex-shrink: 0;
-  background: rgba(255, 255, 255, 0.08);
+  background: var(--bg-nav-hover);
 }
 
 .identify-poster.placeholder {
@@ -653,7 +664,7 @@ async function handleApplyIdentify(providerId: string, externalId: string, media
   align-items: center;
   justify-content: center;
   font-size: 11px;
-  color: #64748b;
+  color: var(--ink-muted);
 }
 
 .identify-meta {
@@ -668,7 +679,7 @@ async function handleApplyIdentify(providerId: string, externalId: string, media
   gap: 6px;
   font-size: 14px;
   font-weight: 600;
-  color: #f8fafc;
+  color: var(--ink-primary);
 }
 
 .identify-year-tag,
@@ -677,21 +688,22 @@ async function handleApplyIdentify(providerId: string, externalId: string, media
   font-weight: 500;
   padding: 1px 6px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.1);
-  color: #cbd5e1;
+  background: var(--bg-nav-hover);
+  border: 1px solid var(--border-subtle);
+  color: var(--ink-secondary);
 }
 
 .identify-orig {
   margin-top: 2px;
   font-size: 12px;
-  color: #94a3b8;
+  color: var(--ink-muted);
 }
 
 .identify-overview {
   margin-top: 5px;
   font-size: 12px;
   line-height: 1.45;
-  color: #cbd5e1;
+  color: var(--ink-secondary);
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
@@ -711,20 +723,20 @@ async function handleApplyIdentify(providerId: string, externalId: string, media
   gap: 10px;
   padding: 10px 12px;
   border-radius: 10px;
-  background: rgba(255, 255, 255, 0.05);
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: var(--bg-nav-hover);
+  border: 1px solid var(--border-subtle);
 }
 
 .identify-group-title {
   font-size: 13px;
   font-weight: 600;
-  color: #f8fafc;
+  color: var(--ink-primary);
 }
 
 .identify-group-sub {
   margin-top: 2px;
   font-size: 11.5px;
-  color: #94a3b8;
+  color: var(--ink-muted);
 }
 
 .identify-back-link {

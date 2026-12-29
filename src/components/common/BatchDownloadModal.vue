@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { getEpisodeSeasons, groupEpisodeVersions, type EpisodeGroup } from '../../utils/episodes'
+import { formatEpisodeNumber, getEpisodeSeasons, groupEpisodeVersions, type EpisodeGroup } from '../../utils/episodes'
 import { computed, ref, watch } from 'vue'
-import { useStorage } from '@vueuse/core'
-import { NButton, NCheckbox, NIcon, NModal, NSpin, useMessage } from 'naive-ui'
-import { CheckmarkOutline, GridOutline, ListOutline } from '@vicons/ionicons5'
+import { useEventListener, useStorage } from '@vueuse/core'
+import { NButton, NCheckbox, NIcon, NSpin, useMessage } from 'naive-ui'
+import { CheckmarkOutline, CloseOutline, CloudDownloadOutline, GridOutline, ListOutline } from '@vicons/ionicons5'
 import { App, type DownloadTask, type EpisodeItem, type MediaItem } from '../../mygo'
 import { formatFileSize } from '../../utils/format'
+import { isComposingKey } from '../../utils/keyboard'
 import MovieDownloadConfirmModal from '../detail/MovieDownloadConfirmModal.vue'
 
 const props = defineProps<{
@@ -279,17 +280,52 @@ async function handleConfirmBatchSubmit() {
     submitting.value = false
   }
 }
+function handleClose() {
+  if (submitting.value || confirmBatchShow.value) return
+  emit('update:show', false)
+}
+
+useEventListener(window, 'keydown', (e: KeyboardEvent) => {
+  if (!props.show || confirmBatchShow.value || e.defaultPrevented || isComposingKey(e)) return
+  if (e.key === 'Escape') {
+    e.preventDefault()
+    handleClose()
+  }
+})
 </script>
 
 <template>
-  <NModal
-    :show="show"
-    preset="card"
-    :bordered="false"
-    style="width: 580px; max-width: 92vw"
-    :title="`批量下载 · ${displayTitle}`"
-    @update:show="emit('update:show', $event)"
-  >
+  <Teleport to="body">
+    <Transition name="batch-modal-fade">
+      <div
+        v-if="show"
+        class="batch-mask"
+        @mousedown.self="handleClose"
+      >
+        <div
+          class="batch-shell"
+          role="dialog"
+          aria-modal="true"
+          :aria-label="`批量下载 · ${displayTitle}`"
+        >
+          <header class="batch-head">
+            <div class="batch-head-copy">
+              <h3 class="batch-head-title" :title="`批量下载 · ${displayTitle}`">
+                批量下载 · {{ displayTitle }}
+              </h3>
+            </div>
+            <button
+              type="button"
+              class="batch-head-close"
+              :disabled="submitting"
+              aria-label="关闭"
+              @click="handleClose"
+            >
+              <NIcon :size="16"><CloseOutline /></NIcon>
+            </button>
+          </header>
+
+          <div class="batch-body">
     <div v-if="loading" class="batch-dl-loading">
       <NSpin size="small" />
       <span>正在加载分集列表...</span>
@@ -389,7 +425,7 @@ async function handleConfirmBatchSubmit() {
                 :disabled="!canDownloadEpisode(grp.primary)"
                 style="pointer-events: none"
               />
-              <span class="batch-dl-ep">EP {{ grp.primary.episode }}</span>
+              <span class="batch-dl-ep">EP {{ formatEpisodeNumber(grp.primary) }}</span>
               <span class="batch-dl-title" :title="grp.primary.episodeTitle">{{ grp.primary.episodeTitle }}</span>
               <span v-if="isEpisodeDownloaded(grp.primary)" class="batch-dl-done">已下载</span>
               <span v-else-if="grp.primary.fileSize" class="batch-dl-size">{{ formatFileSize(grp.primary.fileSize) }}</span>
@@ -411,7 +447,7 @@ async function handleConfirmBatchSubmit() {
               :title="`${grp.primary.episodeTitle}${grp.primary.fileSize ? ' · ' + formatFileSize(grp.primary.fileSize) : ''}${isEpisodeDownloaded(grp.primary) ? '（已下载）' : ''}`"
               @click="handleItemClick(grp.primary, $event)"
             >
-              <span class="batch-grid-ep">EP {{ grp.primary.episode }}</span>
+              <span class="batch-grid-ep">EP {{ formatEpisodeNumber(grp.primary) }}</span>
               <span v-if="isEpisodeDownloaded(grp.primary)" class="batch-grid-sub is-done">已下载</span>
               <span v-else-if="grp.primary.fileSize" class="batch-grid-sub">{{ formatFileSize(grp.primary.fileSize) }}</span>
               <span v-if="selectedIds.includes(grp.primary.id)" class="batch-grid-check">
@@ -423,20 +459,31 @@ async function handleConfirmBatchSubmit() {
       </div>
     </template>
 
-    <template #footer>
-      <div style="display: flex; justify-content: flex-end; gap: 10px">
-        <NButton @click="emit('update:show', false)">取消</NButton>
-        <NButton
-          type="primary"
-          :disabled="loading || selectedIds.length === 0"
-          :loading="submitting"
-          @click="handleSubmit"
-        >
-          加入下载队列（{{ selectedIds.length }} 集）
-        </NButton>
+          </div>
+
+          <footer class="batch-foot">
+            <button
+              type="button"
+              class="batch-foot-btn secondary"
+              :disabled="submitting"
+              @click="handleClose"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              class="batch-foot-btn primary"
+              :disabled="loading || selectedIds.length === 0 || submitting"
+              @click="handleSubmit"
+            >
+              <NIcon :size="15"><CloudDownloadOutline /></NIcon>
+              <span>{{ submitting ? '正在加入队列…' : `加入下载队列（${selectedIds.length} 集）` }}</span>
+            </button>
+          </footer>
+        </div>
       </div>
-    </template>
-  </NModal>
+    </Transition>
+  </Teleport>
 
   <MovieDownloadConfirmModal
     v-model:show="confirmBatchShow"
@@ -448,6 +495,170 @@ async function handleConfirmBatchSubmit() {
 </template>
 
 <style scoped>
+.batch-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 3100;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(15, 23, 42, 0.32);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+
+:root[data-appearance="dark"] .batch-mask {
+  background: rgba(6, 10, 18, 0.56);
+}
+
+.batch-shell {
+  width: 600px;
+  max-width: 92vw;
+  max-height: 82vh;
+  display: flex;
+  flex-direction: column;
+  border-radius: 20px;
+  overflow: hidden;
+  color: var(--ink-primary);
+  background: var(--bg-modal-surface, rgba(255, 255, 255, 0.92));
+  border: 1px solid var(--border-subtle, rgba(15, 23, 42, 0.08));
+  backdrop-filter: blur(28px) saturate(165%);
+  -webkit-backdrop-filter: blur(28px) saturate(165%);
+  box-shadow: 0 24px 64px rgba(15, 23, 42, 0.16);
+}
+
+:root[data-appearance="dark"] .batch-shell {
+  border-color: rgba(255, 255, 255, 0.08);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.5);
+}
+
+.batch-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 18px 20px 14px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.batch-head-copy {
+  flex: 1;
+  min-width: 0;
+}
+
+.batch-head-title {
+  margin: 0;
+  font-size: 15.5px;
+  font-weight: 700;
+  line-height: 1.35;
+  color: var(--ink-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.batch-head-close {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  border: none;
+  background: transparent;
+  color: var(--ink-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.batch-head-close:hover:not(:disabled) {
+  background: var(--bg-nav-hover);
+  color: var(--ink-primary);
+}
+
+.batch-body {
+  padding: 14px 20px 12px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.batch-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  padding: 12px 20px 16px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.batch-foot-btn {
+  height: 36px;
+  padding: 0 16px;
+  border-radius: 11px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  border: 1px solid transparent;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  transition: transform 0.12s ease, background-color 0.15s ease, border-color 0.15s ease, filter 0.15s ease;
+}
+
+.batch-foot-btn:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.batch-foot-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.batch-foot-btn.secondary {
+  background: var(--bg-nav-hover);
+  border-color: var(--border-subtle);
+  color: var(--ink-secondary);
+}
+
+.batch-foot-btn.secondary:hover:not(:disabled) {
+  color: var(--ink-primary);
+  border-color: var(--border-strong);
+}
+
+.batch-foot-btn.primary {
+  background: var(--accent, #6366f1);
+  color: #fff;
+  box-shadow: 0 8px 20px rgba(99, 102, 241, 0.28);
+}
+
+.batch-foot-btn.primary:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+
+.batch-modal-fade-enter-active,
+.batch-modal-fade-leave-active {
+  transition: opacity 0.18s ease;
+}
+
+.batch-modal-fade-enter-active .batch-shell,
+.batch-modal-fade-leave-active .batch-shell {
+  transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.18s ease;
+}
+
+.batch-modal-fade-enter-from,
+.batch-modal-fade-leave-to {
+  opacity: 0;
+}
+
+.batch-modal-fade-enter-from .batch-shell,
+.batch-modal-fade-leave-to .batch-shell {
+  transform: scale(0.96) translateY(6px);
+  opacity: 0;
+}
+
 .batch-dl-loading {
   height: 180px;
   display: flex;

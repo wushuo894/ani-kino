@@ -258,8 +258,13 @@ async function handleApplyEpisodeGroup() {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(6, 10, 18, 0.62);
+  background: rgba(15, 23, 42, 0.32);
   backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+
+:root[data-appearance="dark"] .eg-modal-mask {
+  background: rgba(6, 10, 18, 0.56);
 }
 
 .eg-modal-card {
@@ -269,11 +274,18 @@ async function handleApplyEpisodeGroup() {
   flex-direction: column;
   gap: 12px;
   padding: 20px 22px;
-  border-radius: 16px;
-  background: rgba(18, 23, 35, 0.94);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.5);
-  color: #f1f5f9;
+  border-radius: 20px;
+  background: var(--bg-modal-surface, rgba(255, 255, 255, 0.92));
+  border: 1px solid var(--border-subtle);
+  backdrop-filter: blur(28px) saturate(165%);
+  -webkit-backdrop-filter: blur(28px) saturate(165%);
+  box-shadow: 0 24px 60px rgba(15, 23, 42, 0.16);
+  color: var(--ink-primary);
+}
+
+:root[data-appearance="dark"] .eg-modal-card {
+  border-color: rgba(255, 255, 255, 0.08);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.5);
 }
 
 .eg-modal-head {
@@ -287,13 +299,13 @@ async function handleApplyEpisodeGroup() {
   margin: 0;
   font-size: 16px;
   font-weight: 700;
-  color: #f8fafc;
+  color: var(--ink-primary);
 }
 
 .eg-modal-sub {
   margin: 4px 0 0;
   font-size: 12px;
-  color: #94a3b8;
+  color: var(--ink-muted);
 }
 
 .eg-close-btn {
@@ -301,16 +313,16 @@ async function handleApplyEpisodeGroup() {
   height: 28px;
   border: none;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.08);
-  color: #cbd5e1;
+  background: var(--bg-nav-hover);
+  color: var(--ink-secondary);
   font-size: 18px;
   line-height: 1;
   cursor: pointer;
 }
 
 .eg-close-btn:hover {
-  background: rgba(255, 255, 255, 0.16);
-  color: #ffffff;
+  background: var(--border-subtle);
+  color: var(--ink-primary);
 }
 
 .eg-custom-row {
@@ -325,9 +337,9 @@ async function handleApplyEpisodeGroup() {
   height: 34px;
   padding: 0 11px;
   border-radius: 9px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  background: rgba(255, 255, 255, 0.06);
-  color: #f8fafc;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-nav-hover);
+  color: var(--ink-primary);
   font-size: 13px;
   outline: none;
 }
@@ -341,17 +353,17 @@ async function handleApplyEpisodeGroup() {
   padding: 0 12px;
   height: 36px;
   border-radius: 10px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  background: rgba(255, 255, 255, 0.06);
-  color: #cbd5e1;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-nav-hover);
+  color: var(--ink-secondary);
   font-size: 12.5px;
   cursor: pointer;
   transition: background 0.16s ease, color 0.16s ease;
 }
 
 .eg-clear-btn:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.13);
-  color: #ffffff;
+  border-color: var(--border-strong);
+  color: var(--ink-primary);
 }
 
 .eg-nfo-opt {
@@ -359,7 +371,7 @@ async function handleApplyEpisodeGroup() {
   align-items: center;
   gap: 7px;
   font-size: 12px;
-  color: #94a3b8;
+  color: var(--ink-muted);
   cursor: pointer;
 }
 
@@ -376,7 +388,7 @@ async function handleApplyEpisodeGroup() {
   padding: 36px 12px;
   text-align: center;
   font-size: 13px;
-  color: #94a3b8;
+  color: var(--ink-muted);
 }
 
 .eg-item {
@@ -386,10 +398,10 @@ async function handleApplyEpisodeGroup() {
   align-items: flex-start;
   gap: 12px;
   padding: 10px;
-  border: 1px solid rgba(255, 255, 255, 0.07);
+  border: 1px solid var(--border-subtle);
   border-radius: 11px;
-  background: rgba(255, 255, 255, 0.04);
-  color: #f1f5f9;
+  background: var(--bg-nav-hover);
+  color: var(--ink-primary);
   text-align: left;
   cursor: pointer;
 }
@@ -399,12 +411,11 @@ async function handleApplyEpisodeGroup() {
 }
 
 .eg-item:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.09);
   border-color: var(--accent-border);
 }
 
 .eg-item.selected {
-  background: color-mix(in srgb, var(--accent) 22%, rgba(255, 255, 255, 0.05));
+  background: var(--accent-soft);
   border-color: var(--accent);
 }
 
@@ -420,7 +431,7 @@ async function handleApplyEpisodeGroup() {
   gap: 6px;
   font-size: 14px;
   font-weight: 600;
-  color: #f8fafc;
+  color: var(--ink-primary);
 }
 
 .eg-year-tag,
@@ -429,15 +440,16 @@ async function handleApplyEpisodeGroup() {
   font-weight: 500;
   padding: 1px 6px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.1);
-  color: #cbd5e1;
+  background: var(--bg-nav-hover);
+  border: 1px solid var(--border-subtle);
+  color: var(--ink-secondary);
 }
 
 .eg-overview {
   margin-top: 5px;
   font-size: 12px;
   line-height: 1.45;
-  color: #cbd5e1;
+  color: var(--ink-secondary);
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
@@ -456,16 +468,17 @@ async function handleApplyEpisodeGroup() {
   height: 36px;
   padding: 0 16px;
   border-radius: 10px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  background: rgba(255, 255, 255, 0.06);
-  color: #e2e8f0;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-nav-hover);
+  color: var(--ink-secondary);
   font-size: 13px;
   cursor: pointer;
-  transition: background 0.16s ease;
+  transition: background 0.16s ease, color 0.16s ease, border-color 0.16s ease;
 }
 
 .eg-cancel-btn:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.12);
+  border-color: var(--border-strong);
+  color: var(--ink-primary);
 }
 
 .eg-submit-btn {

@@ -258,6 +258,31 @@ textarea {
   border: 1px solid var(--border-subtle) !important;
 }
 
+/* 统一 Naive UI NModal 遮罩与卡片弹窗的全局毛玻璃质感 */
+.n-modal-mask {
+  background: rgba(15, 23, 42, 0.32) !important;
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+
+:root[data-appearance="dark"] .n-modal-mask {
+  background: rgba(6, 10, 18, 0.56) !important;
+}
+
+.n-modal.n-card {
+  border-radius: 20px !important;
+  background: var(--bg-modal-surface, rgba(255, 255, 255, 0.92)) !important;
+  border: 1px solid var(--border-subtle) !important;
+  backdrop-filter: blur(28px) saturate(165%);
+  -webkit-backdrop-filter: blur(28px) saturate(165%);
+  box-shadow: 0 24px 64px rgba(15, 23, 42, 0.16) !important;
+}
+
+:root[data-appearance="dark"] .n-modal.n-card {
+  border-color: rgba(255, 255, 255, 0.08) !important;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.5) !important;
+}
+
 /* MessageProvider 把提示挂到 body，使用全局主题变量和独立容器类。 */
 .app-toast-stack {
   pointer-events: none;
