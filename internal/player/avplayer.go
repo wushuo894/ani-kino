@@ -53,6 +53,7 @@ type nativePlayer interface {
 	control(nativePlayerControl, float64) (nativeControlState, error)
 	setAspectMode(string) error
 	setVideoTransform(int, bool) error
+	setVideoEnhancements(bool, int, int, int, int) error
 	stepFrame(int) (nativeControlState, error)
 	setSubDelay(float64)
 	setSubStyle(float64, int)
@@ -114,14 +115,31 @@ func (m *Manager) ApplyAVRuntimeSettings(cfg model.AppSettings) {
 		m.activeReq.Settings.AVAllowAirPlay = cfg.AVAllowAirPlay
 		m.activeReq.Settings.AVForwardBufferSec = cfg.AVForwardBufferSec
 		m.activeReq.Settings.AVDolbyVisionMode = cfg.AVDolbyVisionMode
+		m.activeReq.Settings.AVMetalFXUpscale = cfg.AVMetalFXUpscale
 		m.activeReq.Settings.AVMultiAudioMode = cfg.AVMultiAudioMode
 		m.activeReq.Settings.AVSurroundMode = cfg.AVSurroundMode
 		m.activeReq.Settings.AVFlacMode = cfg.AVFlacMode
 		m.activeReq.Settings.AVLiveCacheLimitMB = cfg.AVLiveCacheLimitMB
+		m.activeReq.Settings.VideoBrightness = clampInt(cfg.VideoBrightness, -50, 50)
+		m.activeReq.Settings.VideoContrast = clampInt(cfg.VideoContrast, -50, 50)
+		m.activeReq.Settings.VideoSaturation = clampInt(cfg.VideoSaturation, -50, 50)
+		m.activeReq.Settings.VideoGamma = clampInt(cfg.VideoGamma, -50, 50)
+		m.currentVideoOpts.AVMetalFXUpscale = cfg.AVMetalFXUpscale
+		m.currentVideoOpts.VideoBrightness = clampInt(cfg.VideoBrightness, -50, 50)
+		m.currentVideoOpts.VideoContrast = clampInt(cfg.VideoContrast, -50, 50)
+		m.currentVideoOpts.VideoSaturation = clampInt(cfg.VideoSaturation, -50, 50)
+		m.currentVideoOpts.VideoGamma = clampInt(cfg.VideoGamma, -50, 50)
 	}
 	m.mu.Unlock()
 	if native != nil {
 		native.driver.applyRuntimeSettings(cfg.AVAllowAirPlay, cfg.AVForwardBufferSec)
+		_ = native.driver.setVideoEnhancements(
+			cfg.AVMetalFXUpscale,
+			clampInt(cfg.VideoBrightness, -50, 50),
+			clampInt(cfg.VideoContrast, -50, 50),
+			clampInt(cfg.VideoSaturation, -50, 50),
+			clampInt(cfg.VideoGamma, -50, 50),
+		)
 	}
 }
 
@@ -136,13 +154,16 @@ func PreferredEngine(setting string) string {
 	return model.PlaybackEngineMPV
 }
 
-// activeEngineLocked 返回实际持有原生播放对象的内核，调用方持有 mu。
+// activeEngineLocked 返回当前播放或起播中的内核（不做自动回退，过渡阶段直接以配置为准），调用方持有 mu。
 func (m *Manager) activeEngineLocked() string {
 	if m.activeNative != nil {
 		return model.PlaybackEngineAVPlayer
 	}
 	if m.activeCtx != 0 {
 		return model.PlaybackEngineMPV
+	}
+	if m.transitioning {
+		return PreferredEngine(m.activeReq.Settings.PlaybackEngine)
 	}
 	return ""
 }
@@ -386,9 +407,14 @@ func (m *Manager) playAVPlayer(ctx context.Context, req PlayRequest) error {
 		initSubPos = 100
 	}
 	m.registerLoadLocked(req, "original", model.VideoQualityOptions{
-		AspectMode:  normalizeAspectMode(req.Settings.AspectMode),
-		VideoRotate: initRotate,
-		VideoMirror: initMirror,
+		AVMetalFXUpscale: req.Settings.AVMetalFXUpscale,
+		AspectMode:       normalizeAspectMode(req.Settings.AspectMode),
+		VideoRotate:      initRotate,
+		VideoMirror:      initMirror,
+		VideoBrightness:  clampInt(req.Settings.VideoBrightness, -50, 50),
+		VideoContrast:    clampInt(req.Settings.VideoContrast, -50, 50),
+		VideoSaturation:  clampInt(req.Settings.VideoSaturation, -50, 50),
+		VideoGamma:       clampInt(req.Settings.VideoGamma, -50, 50),
 	}, model.SubtitleStyleOptions{
 		SubScale: initSubScale,
 		SubPos:   initSubPos,

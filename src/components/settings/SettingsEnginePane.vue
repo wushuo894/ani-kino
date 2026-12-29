@@ -299,6 +299,14 @@ function resetVideoColors() {
 
       <div class="sub-heading">画质与原生输出</div>
       <div class="group-box">
+        <div v-if="status?.avMetalFXSupported !== false" class="setting-row">
+          <div class="row-text">
+            <div class="row-title">MetalFX 超分</div>
+            <div class="row-sub">通过硬件超分提升低分辨率画面清晰度；开启时真杜比视界会暂降为 HDR10</div>
+          </div>
+          <NSwitch v-model:value="settings.avMetalFXUpscale" />
+        </div>
+
         <div class="setting-row">
           <div class="row-text">
             <div class="row-title">杜比视界输出</div>
@@ -658,8 +666,11 @@ function resetVideoColors() {
       </div>
     </div>
 
+    </template>
+
+    <!-- 双核共享：画面色彩微调 -->
     <div class="sub-heading-row">
-      <span class="sub-heading" style="margin: 0">默认画面色彩微调</span>
+      <span class="sub-heading" style="margin: 0">画面色彩</span>
       <button
         v-if="settings.videoBrightness || settings.videoContrast || settings.videoSaturation || settings.videoGamma"
         type="button"
@@ -694,14 +705,13 @@ function resetVideoColors() {
         </div>
         <div class="color-item">
           <div class="color-item-head">
-            <span>伽马（Gamma）</span>
+            <span>伽马</span>
             <span class="color-val">{{ settings.videoGamma }}</span>
           </div>
           <NSlider v-model:value="settings.videoGamma" :min="-50" :max="50" :step="1" :tooltip="false" />
         </div>
       </div>
     </div>
-    </template>
   </section>
 </template>
 

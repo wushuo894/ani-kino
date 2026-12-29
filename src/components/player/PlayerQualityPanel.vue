@@ -17,6 +17,7 @@ const emit = defineEmits<{
 
 // 顶部分段：将画质增强、色彩微调、解码与显示拆开，避免单列过长
 const activeTab = ref<'enhance' | 'color' | 'display'>('enhance')
+const avActiveTab = ref<'display' | 'color'>('display')
 
 const anime4kOptions = [
   { id: 'off', label: '关闭' },
@@ -67,57 +68,170 @@ function formatSigned(val: number): string {
 <template>
   <div class="quality-popover">
     <template v-if="systemPlayback">
-      <div class="qp-row col">
-        <span class="qp-label">画面填充</span>
-        <div class="qp-segment">
-          <button
-            v-for="opt in aspectOptions"
-            :key="opt.id"
-            type="button"
-            class="qp-seg-btn"
-            :class="{ active: (state.aspectMode || 'auto') === opt.id }"
-            @click="emit('apply-patch', { aspectMode: opt.id }, `画面填充：${opt.label}`)"
-          >
-            {{ opt.label }}
-          </button>
+      <div class="qp-tabs" role="tablist">
+        <button
+          type="button"
+          role="tab"
+          class="qp-tab-btn"
+          :class="{ active: avActiveTab === 'display' }"
+          @click="avActiveTab = 'display'"
+        >
+          <span>画质显示</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          class="qp-tab-btn"
+          :class="{ active: avActiveTab === 'color' }"
+          @click="avActiveTab = 'color'"
+        >
+          <span>画面色彩</span>
+          <span v-if="hasColorAdjusted" class="qp-tab-dot" />
+        </button>
+      </div>
+
+      <template v-if="avActiveTab === 'display'">
+        <div class="qp-feature-card" :class="{ active: Boolean(state.avMetalFXUpscale) }">
+          <div class="qp-feature-text">
+            <span class="qp-feature-title">MetalFX 超分</span>
+            <span class="qp-feature-sub">硬件提升低分辨率画面清晰度</span>
+          </div>
+          <NSwitch
+            size="small"
+            :value="Boolean(state.avMetalFXUpscale)"
+            @update:value="(v: boolean) => emit('apply-patch', { avMetalFXUpscale: v }, v ? '已开启 MetalFX 超分' : '已关闭 MetalFX 超分')"
+          />
         </div>
-      </div>
 
-      <div class="qp-row col">
-        <span class="qp-label">画面旋转</span>
-        <div class="qp-segment">
-          <button
-            v-for="opt in rotateOptions"
-            :key="opt.deg"
-            type="button"
-            class="qp-seg-btn"
-            :class="{ active: currentRotate === opt.deg }"
-            @click="emit('apply-patch', { videoRotate: opt.deg }, opt.deg ? `画面旋转：${opt.label}` : '已恢复正常方向')"
-          >
-            {{ opt.label }}
-          </button>
+        <div class="qp-row col">
+          <span class="qp-label">画面填充</span>
+          <div class="qp-segment">
+            <button
+              v-for="opt in aspectOptions"
+              :key="opt.id"
+              type="button"
+              class="qp-seg-btn"
+              :class="{ active: (state.aspectMode || 'auto') === opt.id }"
+              @click="emit('apply-patch', { aspectMode: opt.id }, `画面填充：${opt.label}`)"
+            >
+              {{ opt.label }}
+            </button>
+          </div>
         </div>
-      </div>
 
-      <div class="qp-row">
-        <span class="qp-label">水平镜像</span>
-        <NSwitch
-          size="small"
-          :value="Boolean(state.videoMirror)"
-          @update:value="(v: boolean) => emit('apply-patch', { videoMirror: v }, v ? '已开启水平镜像' : '已关闭水平镜像')"
-        />
-      </div>
+        <div class="qp-row col">
+          <span class="qp-label">画面旋转</span>
+          <div class="qp-segment">
+            <button
+              v-for="opt in rotateOptions"
+              :key="opt.deg"
+              type="button"
+              class="qp-seg-btn"
+              :class="{ active: currentRotate === opt.deg }"
+              @click="emit('apply-patch', { videoRotate: opt.deg }, opt.deg ? `画面旋转：${opt.label}` : '已恢复正常方向')"
+            >
+              {{ opt.label }}
+            </button>
+          </div>
+        </div>
 
-      <div class="qp-divider" />
+        <div class="qp-row">
+          <span class="qp-label">水平镜像</span>
+          <NSwitch
+            size="small"
+            :value="Boolean(state.videoMirror)"
+            @update:value="(v: boolean) => emit('apply-patch', { videoMirror: v }, v ? '已开启水平镜像' : '已关闭水平镜像')"
+          />
+        </div>
 
-      <div class="qp-row">
-        <span class="qp-label">常驻加载速度</span>
-        <NSwitch
-          size="small"
-          :value="showPlaybackSpeed"
-          @update:value="(v: boolean) => emit('toggle-playback-speed', v)"
-        />
-      </div>
+        <div class="qp-divider" />
+
+        <div class="qp-row">
+          <span class="qp-label">常驻加载速度</span>
+          <NSwitch
+            size="small"
+            :value="showPlaybackSpeed"
+            @update:value="(v: boolean) => emit('toggle-playback-speed', v)"
+          />
+        </div>
+      </template>
+
+      <template v-else>
+        <div class="qp-slider-row">
+          <div class="qp-slider-head">
+            <span class="qp-label">亮度</span>
+            <span class="qp-val">{{ formatSigned(state.videoBrightness) }}</span>
+          </div>
+          <NSlider
+            :value="state.videoBrightness"
+            :min="-50"
+            :max="50"
+            :step="1"
+            :tooltip="false"
+            @update:value="(v: number) => emit('apply-patch', { videoBrightness: v })"
+          />
+        </div>
+
+        <div class="qp-slider-row">
+          <div class="qp-slider-head">
+            <span class="qp-label">对比度</span>
+            <span class="qp-val">{{ formatSigned(state.videoContrast) }}</span>
+          </div>
+          <NSlider
+            :value="state.videoContrast"
+            :min="-50"
+            :max="50"
+            :step="1"
+            :tooltip="false"
+            @update:value="(v: number) => emit('apply-patch', { videoContrast: v })"
+          />
+        </div>
+
+        <div class="qp-slider-row">
+          <div class="qp-slider-head">
+            <span class="qp-label">饱和度</span>
+            <span class="qp-val">{{ formatSigned(state.videoSaturation) }}</span>
+          </div>
+          <NSlider
+            :value="state.videoSaturation"
+            :min="-50"
+            :max="50"
+            :step="1"
+            :tooltip="false"
+            @update:value="(v: number) => emit('apply-patch', { videoSaturation: v })"
+          />
+        </div>
+
+        <div class="qp-slider-row">
+          <div class="qp-slider-head">
+            <span class="qp-label">伽马</span>
+            <span class="qp-val">{{ formatSigned(state.videoGamma) }}</span>
+          </div>
+          <NSlider
+            :value="state.videoGamma"
+            :min="-50"
+            :max="50"
+            :step="1"
+            :tooltip="false"
+            @update:value="(v: number) => emit('apply-patch', { videoGamma: v })"
+          />
+        </div>
+
+        <button
+          v-if="hasColorAdjusted"
+          type="button"
+          class="qp-reset-btn"
+          @click="
+            emit(
+              'apply-patch',
+              { videoBrightness: 0, videoContrast: 0, videoSaturation: 0, videoGamma: 0 },
+              '已重置色彩',
+            )
+          "
+        >
+          重置色彩
+        </button>
+      </template>
     </template>
 
     <template v-else>
@@ -425,16 +539,19 @@ function formatSigned(val: number): string {
 }
 
 .qp-tabs {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  display: flex;
+  align-items: center;
   gap: 4px;
   padding: 3px;
-  border-radius: 9px;
+  border-radius: 10px;
   background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.06);
 }
 
 .qp-tab-btn {
-  height: 28px;
+  flex: 1;
+  min-width: 0;
+  height: 29px;
   border: none;
   border-radius: 7px;
   background: transparent;
@@ -444,9 +561,9 @@ function formatSigned(val: number): string {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 4px;
+  gap: 5px;
   cursor: pointer;
-  transition: background-color 0.15s ease, color 0.15s ease;
+  transition: background-color 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
 }
 
 .qp-tab-btn:hover:not(.active) {
@@ -455,9 +572,47 @@ function formatSigned(val: number): string {
 }
 
 .qp-tab-btn.active {
-  background: #4f46e5;
+  background: var(--accent, #4f46e5);
   color: #ffffff;
   font-weight: 600;
+  box-shadow: 0 2px 10px color-mix(in srgb, var(--accent, #4f46e5) 40%, transparent);
+}
+
+.qp-feature-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  transition: border-color 0.18s ease, background-color 0.18s ease;
+}
+
+.qp-feature-card.active {
+  background: color-mix(in srgb, var(--accent, #4f46e5) 16%, rgba(255, 255, 255, 0.04));
+  border-color: color-mix(in srgb, var(--accent, #4f46e5) 48%, transparent);
+}
+
+.qp-feature-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.qp-feature-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #f8fafc;
+  line-height: 1.3;
+}
+
+.qp-feature-sub {
+  font-size: 11px;
+  color: rgba(203, 213, 225, 0.72);
+  line-height: 1.3;
 }
 
 .qp-tab-dot {

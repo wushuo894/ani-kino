@@ -57,6 +57,15 @@ func (m *Manager) ApplyVideoOptionsLive(opts model.VideoQualityOptions) error {
 		if err := native.driver.setVideoTransform(opts.VideoRotate, opts.VideoMirror); err != nil {
 			return err
 		}
+		if err := native.driver.setVideoEnhancements(
+			opts.AVMetalFXUpscale,
+			opts.VideoBrightness,
+			opts.VideoContrast,
+			opts.VideoSaturation,
+			opts.VideoGamma,
+		); err != nil {
+			return err
+		}
 		m.mu.Lock()
 		m.currentVideoOpts = opts
 		m.mu.Unlock()

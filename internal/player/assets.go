@@ -36,7 +36,8 @@ func (m *Manager) Status(customPath string) model.PlayerRuntimeStatus {
 	libassReady := AVPlayerAvailable() && canRenderASS(m.findSubtitleRenderer(customPath))
 
 	return model.PlayerRuntimeStatus{
-		AVPlayerAvailable: AVPlayerAvailable(),
+		AVPlayerAvailable:  AVPlayerAvailable(),
+		AVMetalFXSupported: AVMetalFXSupported(),
 		ActiveEngine:      m.activeEngineLocked(),
 		LibmpvReady:       ready,
 		LibmpvPath:        libPath,

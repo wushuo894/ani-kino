@@ -2322,6 +2322,7 @@ onBeforeUnmount(() => {
             :media="activePlayer.media"
             :episodes="activePlayer.episodes"
             :initial-preset-id="activePlayer.presetId"
+            :preferred-engine="playerStatus?.avPlayerAvailable ? playerStatus.preferredEngine : 'libmpv'"
             @close="handlePlayerClosed"
             @switch-episode="handlePlayerSwitchEpisode"
           />

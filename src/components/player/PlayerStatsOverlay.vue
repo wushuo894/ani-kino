@@ -6,6 +6,7 @@ import { App as Backend } from '../../mygo'
 
 const props = defineProps<{
   systemPlayback?: boolean
+  engineLabel?: string
   videoWidth: number
   videoHeight: number
   videoCodec: string
@@ -111,6 +112,10 @@ const avSyncText = computed(() => {
   <aside class="stats-card">
     <div class="stats-title">AniKino 实时渲染统计</div>
 
+    <div v-if="engineLabel" class="stats-row">
+      <span>播放内核</span>
+      <span class="mono">{{ engineLabel }}</span>
+    </div>
     <div v-if="offlineLocal" class="stats-row">
       <span>播放来源</span>
       <span class="decode-pill hw">本地离线</span>

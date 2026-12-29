@@ -584,6 +584,7 @@ type AppSettings struct {
 	PlaybackEngine         string             `json:"playbackEngine"`         // libmpv | avplayer
 	LibmpvPath             string             `json:"libmpvPath"`             // 自定义或自动下载的 libmpv 路径
 	AVDolbyVisionMode      string             `json:"avDolbyVisionMode"`      // AVPlayer 杜比视界策略：auto | hdr10
+	AVMetalFXUpscale       bool               `json:"avMetalFXUpscale"`       // AVPlayer Apple MetalFX 硬件超分
 	AVAllowAirPlay         bool               `json:"avAllowAirPlay"`         // AVPlayer 允许 AirPlay 隔空播放
 	AVMultiAudioMode       string             `json:"avMultiAudioMode"`       // AVPlayer MKV 多音轨策略：auto（无缝秒切）| single（单轨省流）
 	AVSurroundMode         string             `json:"avSurroundMode"`         // AVPlayer 多声道转码策略：spatial（E-AC-3 5.1 空间音频）| stereo（AAC 2.0）
@@ -893,6 +894,7 @@ func NormalizeHDRTargetPeak(peak int) int {
 // VideoQualityOptions 播放画质、色彩与解码独立开关组（支持播放中实时热切换）。
 type VideoQualityOptions struct {
 	Anime4KMode      string `json:"anime4kMode"`       // off | fast | hq
+	AVMetalFXUpscale bool   `json:"avMetalFXUpscale"`  // AVPlayer Apple MetalFX 超分
 	Deband           bool   `json:"deband"`            // 去色带
 	HDRMode          string `json:"hdrMode,omitempty"` // auto | tone-map | off
 	HDRToneMapping   bool   `json:"hdrToneMapping"`    // 兼容旧版调用
@@ -930,7 +932,8 @@ type PlayerPreset struct {
 
 // PlayerRuntimeStatus 播放器内核与下载状态快照。
 type PlayerRuntimeStatus struct {
-	AVPlayerAvailable bool   `json:"avPlayerAvailable"`
+	AVPlayerAvailable  bool   `json:"avPlayerAvailable"`
+	AVMetalFXSupported bool   `json:"avMetalFXSupported"`
 	PreferredEngine   string `json:"preferredEngine"`
 	ActiveEngine      string `json:"activeEngine"`
 	LibmpvReady       bool   `json:"libmpvReady"`
@@ -1181,6 +1184,7 @@ type PlayerPlaybackState struct {
 	PipActive        bool              `json:"pipActive,omitempty"` // AVPlayer macOS 原生画中画激活状态
 	PresetID         string            `json:"presetId"`
 	Anime4KMode      string            `json:"anime4kMode"`
+	AVMetalFXUpscale bool              `json:"avMetalFXUpscale"`
 	Deband           bool              `json:"deband"`
 	HDRMode          string            `json:"hdrMode"`
 	HDRToneMapping   bool              `json:"hdrToneMapping"`

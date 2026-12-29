@@ -143,20 +143,20 @@ func (p *darwinAVPlayer) setAspectMode(mode string) error {
 			err = errors.New("AVPlayer 播放已结束")
 			return
 		}
-		p.aspectMode = normalizeAspectMode(mode)
+		mode = normalizeAspectMode(mode)
+		if p.aspectMode == mode {
+			return
+		}
+		p.aspectMode = mode
 		p.applyAspectModeLocked()
+		p.syncMetalFXLocked()
 	})
 	return err
 }
 
-// ---- 零拷贝画面旋转与水平镜像（CoreAnimation 双层 KVC 变换，不破坏杜比视界/HDR EDR） ----
-
+// applyTransformLocked 把镜像应用于独立视频容器，避免在热切画质时移动 AppKit 的宿主层。
 func (p *darwinAVPlayer) applyTransformLocked() {
-	if p.view == 0 || p.layer == 0 {
-		return
-	}
-	backing := avSend[objc.ID](p.view, "layer")
-	if backing == 0 {
+	if p.view == 0 || p.layer == 0 || p.videoContainer == 0 {
 		return
 	}
 	tx := objc.ID(objc.GetClass("CATransaction"))
@@ -167,7 +167,7 @@ func (p *darwinAVPlayer) applyTransformLocked() {
 	vb := avSend[nsRect](p.view, "bounds")
 	p.lastViewBounds = vb
 
-	// 1. 宿主 backing 层单独承担水平镜像，与子层旋转完全解耦避免 KVC 矩阵覆盖。
+	// 容器承担两条视频路径的水平镜像，子层独立处理旋转。
 	scaleX := 1.0
 	if p.mirror {
 		scaleX = -1.0
@@ -177,9 +177,10 @@ func (p *darwinAVPlayer) applyTransformLocked() {
 	kScaleX := avSend[objc.ID](strClass, "stringWithUTF8String:", "transform.scale.x")
 	kRotZ := avSend[objc.ID](strClass, "stringWithUTF8String:", "transform.rotation.z")
 
-	avSend[struct{}](backing, "setPosition:", nsPoint{X: vb.Size.Width / 2, Y: vb.Size.Height / 2})
-	avSend[struct{}](backing, "setBounds:", nsRect{Size: vb.Size})
-	avSend[struct{}](backing, "setValue:forKeyPath:", avSend[objc.ID](numClass, "numberWithDouble:", scaleX), kScaleX)
+	avSend[struct{}](p.videoContainer, "setAnchorPoint:", nsPoint{X: 0.5, Y: 0.5})
+	avSend[struct{}](p.videoContainer, "setPosition:", nsPoint{X: vb.Origin.X + vb.Size.Width/2, Y: vb.Origin.Y + vb.Size.Height/2})
+	avSend[struct{}](p.videoContainer, "setBounds:", nsRect{Size: vb.Size})
+	avSend[struct{}](p.videoContainer, "setValue:forKeyPath:", avSend[objc.ID](numClass, "numberWithDouble:", scaleX), kScaleX)
 
 	// 2. AVPlayerLayer 承担顺时针旋转（90°/270° 时对调宽高 bounds 以完整填满窗口不裁边）。
 	deg := normalizeVideoRotate(p.rotateDeg)
@@ -188,6 +189,7 @@ func (p *darwinAVPlayer) applyTransformLocked() {
 		rad = -rad
 	}
 	avSend[struct{}](p.layer, "setValue:forKeyPath:", avSend[objc.ID](numClass, "numberWithDouble:", 0.0), kRotZ)
+	avSend[struct{}](p.layer, "setAnchorPoint:", nsPoint{X: 0.5, Y: 0.5})
 	if deg == 90 || deg == 270 {
 		avSend[struct{}](p.layer, "setAutoresizingMask:", uint32(0))
 		avSend[struct{}](p.layer, "setBounds:", nsRect{Size: nsSize{Width: vb.Size.Height, Height: vb.Size.Width}})
@@ -209,9 +211,14 @@ func (p *darwinAVPlayer) setVideoTransform(rotateDeg int, mirror bool) error {
 			err = errors.New("AVPlayer 播放已结束")
 			return
 		}
-		p.rotateDeg = normalizeVideoRotate(rotateDeg)
+		rotateDeg = normalizeVideoRotate(rotateDeg)
+		if p.rotateDeg == rotateDeg && p.mirror == mirror {
+			return
+		}
+		p.rotateDeg = rotateDeg
 		p.mirror = mirror
 		p.applyTransformLocked()
+		p.syncMetalFXLocked()
 	})
 	return err
 }

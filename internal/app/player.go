@@ -1313,6 +1313,7 @@ func (a *App) flushPlayerSettingsPatch() {
 	}
 	if videoOpts != nil {
 		cfg.Anime4KMode = videoOpts.Anime4KMode
+		cfg.AVMetalFXUpscale = videoOpts.AVMetalFXUpscale
 		cfg.Deband = videoOpts.Deband
 		cfg.HDRMode = videoOpts.HDRMode
 		cfg.HDRToneMapping = videoOpts.HDRToneMapping

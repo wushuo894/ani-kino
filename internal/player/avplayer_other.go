@@ -9,3 +9,6 @@ func openAVPlayer(_ PlayRequest) (nativePlayer, error) {
 
 // canRenderASS 的原生字幕渲染仅用于 macOS AVPlayer。
 func canRenderASS(_ string) bool { return false }
+
+// AVMetalFXSupported 仅在支持 MetalFX 的 macOS 设备返回 true。
+func AVMetalFXSupported() bool { return false }

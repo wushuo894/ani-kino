@@ -119,6 +119,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   playbackEngine: 'libmpv',
   libmpvPath: '',
   avDolbyVisionMode: 'auto',
+  avMetalFXUpscale: false,
   avAllowAirPlay: true,
   avMultiAudioMode: 'auto',
   avSurroundMode: 'spatial',

@@ -135,6 +135,8 @@ export interface AppSettings {
   libmpvPath: string;
   /** AVPlayer 杜比视界策略：auto | hdr10 */
   avDolbyVisionMode: string;
+  /** AVPlayer Apple MetalFX 硬件超分 */
+  avMetalFXUpscale: boolean;
   /** AVPlayer 允许 AirPlay 隔空播放 */
   avAllowAirPlay: boolean;
   /** AVPlayer MKV 多音轨策略：auto（无缝秒切）| single（单轨省流） */
@@ -1023,6 +1025,7 @@ export interface PlayerPlaybackState {
   pipActive?: boolean;
   presetId: string;
   anime4kMode: string;
+  avMetalFXUpscale: boolean;
   deband: boolean;
   hdrMode: string;
   hdrToneMapping: boolean;
@@ -1074,6 +1077,7 @@ export interface PlayerPlaybackState {
 /** PlayerRuntimeStatus 播放器内核与下载状态快照。 */
 export interface PlayerRuntimeStatus {
   avPlayerAvailable: boolean;
+  avMetalFXSupported: boolean;
   preferredEngine: string;
   activeEngine: string;
   libmpvReady: boolean;
@@ -1447,6 +1451,8 @@ export interface URLSchemeStatus {
 export interface VideoQualityOptions {
   /** off | fast | hq */
   anime4kMode: string;
+  /** AVPlayer Apple MetalFX 超分 */
+  avMetalFXUpscale: boolean;
   /** 去色带 */
   deband: boolean;
   /** auto | tone-map | off */

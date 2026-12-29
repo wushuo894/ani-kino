@@ -61,6 +61,13 @@ type darwinAVPlayer struct {
 	aspectMode                string
 	rotateDeg                 int
 	mirror                    bool
+	metalFXUpscale            bool
+	videoBrightness           int
+	videoContrast             int
+	videoSaturation           int
+	videoGamma                int
+	metalFXSession            metalFXHandle
+	videoContainer            objc.ID // 承载原生和 Metal 视频层，几何与 AppKit 的 backing layer 独立。
 	lastViewBounds            nsRect
 	subDelayMs                atomic.Int64
 	subScaleBits              atomic.Uint64
@@ -153,6 +160,11 @@ func openAVPlayer(req PlayRequest) (nativePlayer, error) {
 		speed:             clampFloat(req.Settings.DefaultSpeed, 0.25, 8.0, 1.0),
 		paused:            req.startPaused,
 		aspectMode:        normalizeAspectMode(req.Settings.AspectMode),
+		metalFXUpscale:    req.Settings.AVMetalFXUpscale,
+		videoBrightness:   clampInt(req.Settings.VideoBrightness, -50, 50),
+		videoContrast:     clampInt(req.Settings.VideoContrast, -50, 50),
+		videoSaturation:   clampInt(req.Settings.VideoSaturation, -50, 50),
+		videoGamma:        clampInt(req.Settings.VideoGamma, -50, 50),
 		useAccessLogSpeed: !filepath.IsAbs(req.TargetURL) && !isLoopbackStreamURL(req.TargetURL) && req.streamTimeline == nil,
 		streamTimeline:    req.streamTimeline,
 	}
@@ -264,7 +276,7 @@ func (p *darwinAVPlayer) attachAndStart() error {
 			avSend[struct{}](view, "release")
 			return
 		}
-		// AppKit 管理宿主视图，Core Animation 随其 backing layer 改变视频层大小。
+		// AppKit 管理 backing layer，播放变换仅作用于自行管理的视频容器。
 		avSend[struct{}](view, "setWantsLayer:", true)
 		backing := avSend[objc.ID](view, "layer")
 		if backing == 0 {
@@ -273,14 +285,16 @@ func (p *darwinAVPlayer) attachAndStart() error {
 		}
 		black := avSend[objc.ID](objc.ID(objc.GetClass("NSColor")), "blackColor")
 		avSend[struct{}](layer, "setBackgroundColor:", avSend[uintptr](black, "CGColor"))
-		avSend[struct{}](layer, "setFrame:", avSend[nsRect](view, "bounds"))
-		avSend[struct{}](layer, "setAutoresizingMask:", uint32(avLayerSizeMask))
-		avSend[struct{}](backing, "addSublayer:", layer)
+		container := avSend[objc.ID](objc.ID(objc.GetClass("CALayer")), "layer")
+		avSend[struct{}](container, "setAutoresizingMask:", uint32(avLayerSizeMask))
+		avSend[struct{}](backing, "addSublayer:", container)
+		avSend[struct{}](container, "addSublayer:", layer)
 		avSend[struct{}](view, "setAutoresizingMask:", nsViewWidthSizable|nsViewHeightSizable)
 		avSend[struct{}](content, "addSubview:positioned:relativeTo:", view, nsWindowBelow, objc.ID(0))
-		p.view, p.layer = view, layer
+		p.view, p.layer, p.videoContainer = view, layer, container
 		p.applyAspectModeLocked()
 		p.applyTransformLocked()
+		p.syncMetalFXLocked()
 		p.initPiPLocked()
 		p.observeEnd()
 		p.loadSubtitleGroup()
@@ -514,6 +528,7 @@ func (p *darwinAVPlayer) seek(sec float64) {
 // close 取消原生回调并释放所有持有的对象，兼容未挂载即被取消的起播。
 func (p *darwinAVPlayer) close() {
 	onAVMain(func() {
+		p.destroyMetalFXLocked()
 		p.replaceSubtitleOverlay(nil)
 		p.closeSubtitleGroup()
 		p.closeAudioGroupLocked()
@@ -535,7 +550,7 @@ func (p *darwinAVPlayer) close() {
 			avSend[struct{}](p.layer, "removeFromSuperlayer")
 			avSend[struct{}](p.view, "removeFromSuperview")
 			avSend[struct{}](p.view, "release")
-			p.view, p.layer = 0, 0
+			p.view, p.layer, p.videoContainer = 0, 0, 0
 		}
 		avSend[struct{}](p.player, "release")
 		avSend[struct{}](p.item, "release")

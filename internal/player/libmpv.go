@@ -1443,6 +1443,7 @@ func (m *Manager) GetPlaybackState() model.PlayerPlaybackState {
 		Title:            m.currentTitle,
 		PresetID:         m.currentPreset,
 		Anime4KMode:      m.currentVideoOpts.Anime4KMode,
+		AVMetalFXUpscale: m.currentVideoOpts.AVMetalFXUpscale,
 		Deband:           m.currentVideoOpts.Deband,
 		HDRMode:          model.NormalizeHDRMode(m.currentVideoOpts.HDRMode, m.currentVideoOpts.HDRToneMapping),
 		HDRToneMapping:   m.currentVideoOpts.HDRToneMapping,

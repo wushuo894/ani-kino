@@ -81,6 +81,7 @@ const props = defineProps<{
   media?: MediaItem
   episodes: EpisodeItem[]
   initialPresetId: string
+  preferredEngine?: string
 }>()
 
 const emit = defineEmits<{
@@ -121,6 +122,7 @@ const state = ref<PlayerPlaybackState>({
   miniMode: false,
   presetId: props.initialPresetId || 'original',
   anime4kMode: 'off',
+  avMetalFXUpscale: false,
   deband: false,
   hdrMode: 'auto',
   hdrToneMapping: false,
@@ -243,14 +245,12 @@ async function handleOnlineSubLoaded(fileName: string) {
   await pollState()
 }
 const danmakuCanvasRef = ref<InstanceType<typeof DanmakuCanvas> | null>(null)
-// 按实际内核控制功能入口，AVPlayer 音量上限锁 100%，libmpv 联动设置项最大音量上限。
-const systemPlayback = computed(() => state.value.engine === 'avplayer')
+// 内核不做自动回退，直接以设置中配置的首选内核为准；AVPlayer 音量上限锁 100%，libmpv 联动设置项最大音量上限。
+const resolvedEngine = computed(() => props.preferredEngine || state.value.engine || 'libmpv')
+const systemPlayback = computed(() => resolvedEngine.value === 'avplayer')
 const configuredMaxVolume = ref(150)
 const volumeLimit = computed(() => (systemPlayback.value ? 100 : configuredMaxVolume.value))
-const activeEngineLabel = computed(() => {
-  if (systemPlayback.value) return 'AVPlayer'
-  return state.value.engine === 'libmpv' ? 'libmpv' : ''
-})
+const activeEngineLabel = computed(() => (systemPlayback.value ? 'AVPlayer' : 'libmpv'))
 const screenshotBusy = ref(false)
 const screenshotCooldown = ref(false)
 const { start: startScreenshotCooldown } = useTimeoutFn(() => {
@@ -917,6 +917,7 @@ async function applyVideoOptionPatch(
   const hdrMode = resolveHDRMode(patch.hdrMode ?? state.value.hdrMode, state.value.hdrToneMapping)
   const next = {
     anime4kMode: patch.anime4kMode ?? state.value.anime4kMode ?? 'off',
+    avMetalFXUpscale: patch.avMetalFXUpscale ?? Boolean(state.value.avMetalFXUpscale),
     deband: patch.deband ?? state.value.deband,
     hdrMode,
     hdrToneMapping: hdrMode === 'tone-map',
@@ -1548,7 +1549,6 @@ onBeforeUnmount(() => {
           <span class="btn-label">返回</span>
         </button>
         <div class="player-title" :title="displayPlayerTitle">{{ displayPlayerTitle }}</div>
-        <span v-if="activeEngineLabel" class="player-engine-label" title="当前播放内核">{{ activeEngineLabel }}</span>
       </div>
 
       <div class="top-right">
@@ -1775,6 +1775,7 @@ onBeforeUnmount(() => {
     <PlayerStatsOverlay
       v-if="showStats"
       :system-playback="systemPlayback"
+      :engine-label="activeEngineLabel"
       :video-width="state.videoWidth"
       :video-height="state.videoHeight"
       :video-codec="state.videoCodec"
@@ -1975,11 +1976,11 @@ onBeforeUnmount(() => {
               <button
                 type="button"
                 class="ctrl-pill-btn"
-                :class="{ accent: !systemPlayback }"
-                :title="systemPlayback ? '画面填充与显示' : `画质与超分：${qualitySummaryLabel}`"
+                :class="{ accent: !systemPlayback || Boolean(state.avMetalFXUpscale) }"
+                :title="systemPlayback ? (state.avMetalFXUpscale ? '画面显示与色彩（MetalFX 超分已开启）' : '画面显示与色彩') : `画质与超分：${qualitySummaryLabel}`"
               >
                 <NIcon :size="14"><SparklesOutline /></NIcon>
-                <span class="btn-label">{{ systemPlayback ? '画面' : qualitySummaryLabel }}</span>
+                <span class="btn-label">{{ systemPlayback ? (state.avMetalFXUpscale ? 'MetalFX' : '画面') : qualitySummaryLabel }}</span>
               </button>
             </template>
 
