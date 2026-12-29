@@ -31,7 +31,8 @@ func normalizeVideoRotate(deg int) int {
 	}
 }
 
-func (m *Manager) ApplyVideoOptionsLive(opts model.VideoQualityOptions) error {
+// ApplyVideoOptionsLive 返回真正应用选项的内核，供防抖保存时区分专属设置。
+func (m *Manager) ApplyVideoOptionsLive(opts model.VideoQualityOptions) (string, error) {
 	opts.HwdecMode = normalizeHwdecMode(opts.HwdecMode)
 	opts.AspectMode = normalizeAspectMode(opts.AspectMode)
 	opts.VideoRotate = normalizeVideoRotate(opts.VideoRotate)
@@ -52,10 +53,10 @@ func (m *Manager) ApplyVideoOptionsLive(opts model.VideoQualityOptions) error {
 
 	if native != nil {
 		if err := native.driver.setAspectMode(opts.AspectMode); err != nil {
-			return err
+			return "", err
 		}
 		if err := native.driver.setVideoTransform(opts.VideoRotate, opts.VideoMirror); err != nil {
-			return err
+			return "", err
 		}
 		if err := native.driver.setVideoEnhancements(
 			opts.AVMetalFXUpscale,
@@ -64,12 +65,12 @@ func (m *Manager) ApplyVideoOptionsLive(opts model.VideoQualityOptions) error {
 			opts.VideoSaturation,
 			opts.VideoGamma,
 		); err != nil {
-			return err
+			return "", err
 		}
 		m.mu.Lock()
 		m.currentVideoOpts = opts
 		m.mu.Unlock()
-		return nil
+		return model.PlaybackEngineAVPlayer, nil
 	}
 
 	m.selectAnime4KShaders(ResolveAnime4KShaders(m.shaderDir, opts.Anime4KMode))
@@ -89,7 +90,7 @@ func (m *Manager) ApplyVideoOptionsLive(opts model.VideoQualityOptions) error {
 	m.mu.Lock()
 	m.currentVideoOpts = opts
 	m.mu.Unlock()
-	return nil
+	return model.PlaybackEngineMPV, nil
 }
 
 // applyVideoProperties 将画质选项转换为当前渲染器支持的 mpv 属性。

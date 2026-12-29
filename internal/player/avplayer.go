@@ -413,7 +413,8 @@ func (m *Manager) playAVPlayer(ctx context.Context, req PlayRequest) error {
 	}
 	initSubScale := clampFloat(req.Settings.SubScale, 0.5, 2.0, 1.0)
 	initSubPos := clampInt(req.Settings.SubPos, 0, 100)
-	if req.Settings.SubPos == 0 {
+	// 仅为未初始化的旧设置回退到底部，0% 是有效的位置。
+	if req.Settings.SubPos == 0 && req.Settings.SubScale == 0 {
 		initSubPos = 100
 	}
 	m.registerLoadLocked(req, "original", model.VideoQualityOptions{

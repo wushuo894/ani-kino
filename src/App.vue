@@ -46,7 +46,7 @@ import { useAccent, applyAccentCssVars } from './composables/useAccent'
 import { useMonetColor } from './composables/useMonetColor'
 import { formatShelfTitle } from './utils/format'
 import { usePlaybackAssetsGate } from './composables/app/usePlaybackAssetsGate'
-import { pruneHomeShelfCatalog, updateHomeSourceShelves, writeHomeShelfCatalog } from './utils/homeShelves'
+import { filterSearchPreviews, pruneHomeShelfCatalog, updateHomeSourceShelves, writeHomeShelfCatalog } from './utils/homeShelves'
 import { SHELF_PAGE_SIZE, shelfPageStart, supportsShelfFilters, supportsShelfPaging, type ShelfPageOrder, type ShelfRange } from './utils/shelfPaging'
 import {
   App as Backend,
@@ -1970,11 +1970,11 @@ const favoriteBrowseItems = computed(() => {
 })
 
 const remoteSearchKeys = computed(() => new Set([...remoteSearchItems.value, ...allLocalSearchItems.value].map(mediaKey)))
-// 有媒体库排除项时，搜索只展示已筛选的查询结果，避免首页预览把已排除作品带回来。
+// 保留未被排除的缓存作品，也允许后端确认可见的结果补全未知归属。
 const visibleBrowseSearchItems = computed(() => {
   const items = !globalSearchActive.value && activeTab.value === 'favorites' ? favoriteBrowseItems.value : baseBrowseItems.value
   if (!searchHiddenShelves.value.size || searchIncludeHidden.value || (!searchKeyword.value.trim() && !actorFilter.value)) return items
-  return items.filter(item => remoteSearchKeys.value.has(mediaKey(item)))
+  return filterSearchPreviews(items, homeShelves.value, searchHiddenShelves.value, remoteSearchKeys.value)
 })
 const visibleSearchSources = computed(() => JSON.stringify(sources.value.map(source => source.id).sort()))
 const searchContext = () => [

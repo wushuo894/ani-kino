@@ -7,6 +7,27 @@ export function homeShelfKey(shelf: Pick<MediaShelf, 'sourceId' | 'id'>): string
   return `${shelf.sourceId}:${shelf.id}`
 }
 
+// 搜索回退只限制设置了排除项的来源，优先使用作品的媒体库 ID，其次使用首页书架的归属。
+export function filterSearchPreviews<T extends MediaItem>(
+  items: T[], shelves: MediaShelf[], hiddenShelves: ReadonlySet<string>, matchedKeys: ReadonlySet<string>,
+): T[] {
+  const restrictedSources = new Set([...hiddenShelves].map(key => key.slice(0, key.indexOf(':'))))
+  const visiblePreviews = new Set<string>()
+  const hiddenPreviews = new Set<string>()
+  for (const shelf of shelves) {
+    if (!restrictedSources.has(shelf.sourceId)) continue
+    const previews = hiddenShelves.has(homeShelfKey(shelf)) ? hiddenPreviews : visiblePreviews
+    for (const item of shelf.items ?? []) previews.add(JSON.stringify([shelf.sourceId, item.id]))
+  }
+  return items.filter(item => {
+    if (!restrictedSources.has(item.sourceId)) return true
+    const key = JSON.stringify([item.sourceId, item.id])
+    if (item.libraryId) return !hiddenShelves.has(homeShelfKey({ sourceId: item.sourceId, id: item.libraryId }))
+    if (hiddenPreviews.has(key)) return false
+    return visiblePreviews.has(key) || matchedKeys.has(key)
+  })
+}
+
 interface HomeHeroCandidates {
   publicSourceIds: readonly string[]
   excludedShelfKeys: readonly string[]

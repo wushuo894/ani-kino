@@ -1353,7 +1353,7 @@ func (a *App) SetPlayed(sourceID, itemID, episodeID string, played bool) error {
 func (a *App) markUnplayedAndResetProgress(sourceID, itemID, episodeID string) error {
 	if sourceID != "" {
 		if src, err := a.store.GetSource(sourceID); err == nil && src != nil {
-			if hp, ok := a.registry.AsHistory(src.Type); ok {
+			if hp, ok := a.registry.AsWatchHistoryClearer(src.Type); ok {
 				if err := a.clearRemoteWatchTargets(src, hp, itemID, episodeID); err != nil {
 					return err
 				}

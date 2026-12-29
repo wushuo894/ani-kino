@@ -12,9 +12,57 @@ import (
 
 	"github.com/wushuo894/ani-kino/internal/danmaku"
 	"github.com/wushuo894/ani-kino/internal/model"
+	"github.com/wushuo894/ani-kino/internal/source"
 	"github.com/wushuo894/ani-kino/internal/source/plex"
 	"github.com/wushuo894/ani-kino/internal/store"
 )
+
+// TestPlayerVideoSettingsPatchPreservesEngineOptions 验证单内核与快速切换内核时只保存对应的选项。
+func TestPlayerVideoSettingsPatchPreservesEngineOptions(t *testing.T) {
+	cfg := model.AppSettings{AVMetalFXUpscale: true, Anime4KMode: "hq"}
+	var patch playerVideoSettingsPatch
+	patch.set(model.PlaybackEngineAVPlayer, model.VideoQualityOptions{AVMetalFXUpscale: false, VideoBrightness: 5})
+	patch.apply(&cfg)
+	if cfg.Anime4KMode != "hq" || cfg.AVMetalFXUpscale || cfg.VideoBrightness != 5 {
+		t.Fatalf("AVPlayer 修改覆盖了 libmpv 设置或未生效：%+v", cfg)
+	}
+	patch.set(model.PlaybackEngineAVPlayer, model.VideoQualityOptions{AVMetalFXUpscale: true})
+	patch.set(model.PlaybackEngineMPV, model.VideoQualityOptions{Anime4KMode: "off", VideoBrightness: 9})
+	patch.apply(&cfg)
+	if cfg.Anime4KMode != "off" || !cfg.AVMetalFXUpscale || cfg.VideoBrightness != 9 {
+		t.Fatalf("同一批次未保留两个内核的修改：%+v", cfg)
+	}
+}
+
+type readOnlyHistoryPlugin struct {
+	source.Provider
+	source.HistoryProvider
+	source.PlaybackReporter
+	marked string
+}
+
+func (p *readOnlyHistoryPlugin) Types() []string            { return []string{"test-plugin"} }
+func (p *readOnlyHistoryPlugin) CanClearWatchHistory() bool { return false }
+func (p *readOnlyHistoryPlugin) SetPlayed(_ context.Context, _ model.MediaSource, _, episode string, _ bool) error {
+	p.marked = episode
+	return nil
+}
+func (p *readOnlyHistoryPlugin) ReportStopped(context.Context, model.MediaSource, string, float64, float64, bool) error {
+	return nil
+}
+
+// TestMarkUnplayedWithReadOnlyPluginHistory 验证只提供历史读取的插件仍可通过原有回调标记未看。
+func TestMarkUnplayedWithReadOnlyPluginHistory(t *testing.T) {
+	a := openLineTestApp(t)
+	p := &readOnlyHistoryPlugin{}
+	a.registry = source.NewRegistry(p)
+	if err := a.store.SaveSource(model.MediaSource{ID: "test", Type: "test-plugin"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.SetPlayed("test", "series", "episode", false); err != nil || p.marked != "episode" {
+		t.Fatalf("未通过插件回调标记分集：episode=%q err=%v", p.marked, err)
+	}
+}
 
 // 未在弹窗确认的服务器不应收到任何请求，确认后的失败必须向用户报告。
 func TestHistoryScopeAndFailure(t *testing.T) {

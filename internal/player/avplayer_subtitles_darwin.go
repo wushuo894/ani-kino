@@ -99,6 +99,11 @@ func (p *darwinAVPlayer) listSubtitleOptions(group objc.ID) {
 			bestID = matched
 		}
 	}
+	// 全局关闭时，只有匹配到的手动内封轨可以覆盖这个偏好。
+	if p.captions.preferLanguage == "" && bestID == 0 {
+		_ = p.applySubtitleOption(group, 0)
+		return
+	}
 	if bestID == 0 && len(p.captions.options) > 0 {
 		current := avSend[objc.ID](p.item, "currentMediaSelection")
 		if avSend[objc.ID](current, "selectedMediaOptionInMediaSelectionGroup:", group) == 0 {

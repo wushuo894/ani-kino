@@ -627,6 +627,12 @@ func (a *SourceAdapter) ListWatchHistory(ctx context.Context, src model.MediaSou
 	return items, nil
 }
 
+// CanClearWatchHistory 检查插件是否实现清除回调，该能力独立于读取历史的声明。
+func (a *SourceAdapter) CanClearWatchHistory() bool {
+	rt, err := a.ensureRuntime()
+	return err == nil && rt.HasFunction("clearWatchHistory")
+}
+
 func (a *SourceAdapter) ClearWatchHistory(ctx context.Context, src model.MediaSource, itemID string) error {
 	rt, err := a.ensureRuntime()
 	if err != nil {

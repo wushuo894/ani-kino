@@ -1254,8 +1254,49 @@ func (a *App) queuePlayerSettingsPatch(mutate func()) {
 	a.settingsPatchMu.Unlock()
 }
 
+// playerVideoSettingsPatch 保留同一批次内各内核最后一次调整和最新的共用选项。
+type playerVideoSettingsPatch struct {
+	common *model.VideoQualityOptions
+	av     *model.VideoQualityOptions
+	mpv    *model.VideoQualityOptions
+}
+
+func (p *playerVideoSettingsPatch) set(engine string, opts model.VideoQualityOptions) {
+	p.common = &opts
+	if engine == model.PlaybackEngineAVPlayer {
+		p.av = &opts
+	} else {
+		p.mpv = &opts
+	}
+}
+
+// apply 只覆盖本批次有修改的内核设置，另一内核的设置沿用数据库中的值。
+func (p playerVideoSettingsPatch) apply(cfg *model.AppSettings) {
+	if p.av != nil {
+		cfg.AVMetalFXUpscale = p.av.AVMetalFXUpscale
+	}
+	if opts := p.mpv; opts != nil {
+		cfg.Anime4KMode = opts.Anime4KMode
+		cfg.Deband = opts.Deband
+		cfg.HDRMode = opts.HDRMode
+		cfg.HDRTargetPeak = model.NormalizeHDRTargetPeak(opts.HDRTargetPeak)
+		cfg.HighQualityScale = opts.HighQualityScale
+		cfg.HwdecMode = opts.HwdecMode
+		cfg.Interpolation = opts.Interpolation
+		cfg.ICCProfileAuto = opts.ICCProfileAuto
+	}
+	if opts := p.common; opts != nil {
+		cfg.AspectMode = opts.AspectMode
+		cfg.VideoBrightness = opts.VideoBrightness
+		cfg.VideoContrast = opts.VideoContrast
+		cfg.VideoSaturation = opts.VideoSaturation
+		cfg.VideoGamma = opts.VideoGamma
+	}
+}
+
 func (a *App) flushPlayerSettingsPatch() {
 	a.settingsPatchMu.Lock()
+	defer a.settingsPatchMu.Unlock()
 	if a.settingsPatchTimer != nil {
 		a.settingsPatchTimer.Stop()
 		a.settingsPatchTimer = nil
@@ -1267,10 +1308,8 @@ func (a *App) flushPlayerSettingsPatch() {
 	a.pendingVol = nil
 	a.pendingMuted = nil
 	a.pendingSubStyle = nil
-	a.pendingVideoOpts = nil
-	a.settingsPatchMu.Unlock()
-
-	if vol == nil && muted == nil && subStyle == nil && videoOpts == nil {
+	a.pendingVideoOpts = playerVideoSettingsPatch{}
+	if vol == nil && muted == nil && subStyle == nil && videoOpts.common == nil {
 		return
 	}
 	if a.store == nil {
@@ -1296,21 +1335,8 @@ func (a *App) flushPlayerSettingsPatch() {
 		cfg.SubUseMargins = subStyle.SubUseMargins
 		changed = true
 	}
-	if videoOpts != nil {
-		cfg.Anime4KMode = videoOpts.Anime4KMode
-		cfg.AVMetalFXUpscale = videoOpts.AVMetalFXUpscale
-		cfg.Deband = videoOpts.Deband
-		cfg.HDRMode = videoOpts.HDRMode
-		cfg.HDRTargetPeak = model.NormalizeHDRTargetPeak(videoOpts.HDRTargetPeak)
-		cfg.HighQualityScale = videoOpts.HighQualityScale
-		cfg.HwdecMode = videoOpts.HwdecMode
-		cfg.Interpolation = videoOpts.Interpolation
-		cfg.ICCProfileAuto = videoOpts.ICCProfileAuto
-		cfg.AspectMode = videoOpts.AspectMode
-		cfg.VideoBrightness = videoOpts.VideoBrightness
-		cfg.VideoContrast = videoOpts.VideoContrast
-		cfg.VideoSaturation = videoOpts.VideoSaturation
-		cfg.VideoGamma = videoOpts.VideoGamma
+	if videoOpts.common != nil {
+		videoOpts.apply(&cfg)
 		changed = true
 	}
 	if changed {
@@ -1689,12 +1715,12 @@ func (a *App) PlexConnectServer(src model.MediaSource, server model.PlexServerRe
 
 // PlayerSetVideoOptions 播放中实时热切换独立画质、色彩、比例与解码开关，并防抖保存为全局默认设置。
 func (a *App) PlayerSetVideoOptions(opts model.VideoQualityOptions) error {
-	if err := a.player.ApplyVideoOptionsLive(opts); err != nil {
+	engine, err := a.player.ApplyVideoOptionsLive(opts)
+	if err != nil {
 		return err
 	}
-	o := opts
 	a.queuePlayerSettingsPatch(func() {
-		a.pendingVideoOpts = &o
+		a.pendingVideoOpts.set(engine, opts)
 	})
 	return nil
 }

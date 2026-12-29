@@ -1,6 +1,19 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mergeHomeShelves, pruneHomeShelfCatalog, readHomeShelfCatalog, selectHomeHeroItems, updateHomeSourceShelves, writeHomeShelfCatalog } from '../src/utils/homeShelves.ts'
+import { filterSearchPreviews, mergeHomeShelves, pruneHomeShelfCatalog, readHomeShelfCatalog, selectHomeHeroItems, updateHomeSourceShelves, writeHomeShelfCatalog } from '../src/utils/homeShelves.ts'
+
+// 后端没有返回结果时，保留可见书架和其他来源的预览，继续隐藏被排除的作品。
+test('search retains visible cached previews with a library exclusion', () => {
+  const hidden = { id: 'hidden', sourceId: 'nas' }
+  const visible = { id: 'visible', sourceId: 'nas' }
+  const unknown = { id: 'unknown', sourceId: 'nas' }
+  const other = { id: 'hidden', sourceId: 'other' }
+  const shelves = [
+    { sourceId: 'nas', id: 'excluded', items: [hidden] },
+    { sourceId: 'nas', id: 'included', items: [visible] },
+  ]
+  assert.deepEqual(filterSearchPreviews([hidden, visible, unknown, other], shelves, new Set(['nas:excluded']), new Set()), [visible, other])
+})
 
 // 缓存和独立补图都不能把隐藏源或已排除媒体库的作品重新送进轮播。
 test('home hero filters cached previews and independent artwork by source and shelf', () => {

@@ -220,7 +220,7 @@ type App struct {
 	pendingVol         *int
 	pendingMuted       *bool
 	pendingSubStyle    *model.SubtitleStyleOptions
-	pendingVideoOpts   *model.VideoQualityOptions
+	pendingVideoOpts   playerVideoSettingsPatch
 }
 
 // setMainWindow 注入主窗口实例，供单窗口同进程 libmpv 视频层嵌入，并监听原生窗口状态避免轮询抢占主线程。

@@ -190,6 +190,15 @@ func (r *Registry) AsHistory(sourceType string) (HistoryProvider, bool) {
 	return hp, ok
 }
 
+// AsWatchHistoryClearer 区分能读取历史的插件和实际支持清除历史的插件。
+func (r *Registry) AsWatchHistoryClearer(sourceType string) (HistoryProvider, bool) {
+	hp, ok := r.AsHistory(sourceType)
+	if checker, dynamic := hp.(interface{ CanClearWatchHistory() bool }); dynamic && !checker.CanClearWatchHistory() {
+		return nil, false
+	}
+	return hp, ok
+}
+
 // AsResumeHider 返回支持原生「移出继续观看」能力的适配器。
 func (r *Registry) AsResumeHider(sourceType string) (ResumeHider, bool) {
 	p, err := r.Get(sourceType)

@@ -210,6 +210,18 @@ func (m *Manager) autoSelectNativeCaption(active *nativePlayback, req PlayReques
 		return
 	}
 	wanted := requestedExternalSubtitle(req.Subtitles, selection)
+	// 先恢复手动选轨；全局关闭时，找不到该轨就保持关闭。
+	if wanted != "" {
+		for i, sub := range sources {
+			if subtitleSource(sub) == wanted {
+				_, _ = m.selectNativeCaption(active, firstOverlayCaptionID+i, true)
+				return
+			}
+		}
+	}
+	if req.Settings.PreferSubtitleLang == "" {
+		return
+	}
 	id, score := 0, -1
 	for i, sub := range sources {
 		source := subtitleSource(sub)
@@ -219,12 +231,9 @@ func (m *Manager) autoSelectNativeCaption(active *nativePlayback, req PlayReques
 		rank := scoreSubtitleTrack(
 			mpvTrackItem{Title: sub.Title, Lang: sub.Language, External: i < embeddedFrom || i >= embeddedEnd}, req.Settings.PreferSubtitleLang,
 		)
-		if source == wanted || rank > score {
+		if rank > score {
 			id = firstOverlayCaptionID + i
 			score = rank
-			if source == wanted {
-				break
-			}
 		}
 	}
 	if id > 0 {
