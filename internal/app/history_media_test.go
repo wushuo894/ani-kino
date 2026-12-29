@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"encoding/base64"
 	"net/url"
 	"path/filepath"
@@ -112,5 +113,44 @@ func TestRemapStreamURLAndHydrateHistoryItemMedia(t *testing.T) {
 	app.hydrateHistoryItemMedia(&webdavItem)
 	if webdavItem.PosterURL == "" || !strings.HasPrefix(webdavItem.PosterURL, srv.BaseURL()) {
 		t.Fatalf("WebDAV 同步历史封面被误清空或未重映射: %q", webdavItem.PosterURL)
+	}
+}
+
+// TestSetPlayedUnwatchedResetsProgress 验证标记为未看时同步清零观看进度与离线断点。
+func TestSetPlayedUnwatchedResetsProgress(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "test.db"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	app := &App{store: st, registry: source.NewRegistry()}
+	if err := st.SaveSource(model.MediaSource{ID: "rss", Type: model.SourceAniRSS}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpsertWatchHistory(model.WatchHistoryItem{
+		SourceID: "rss", SourceType: model.SourceAniRSS, ItemID: "show1", EpisodeID: "ep1",
+		Title: "测试番剧", PositionSec: 420, DurationSec: 1440, Completed: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SavePendingPlayback(context.Background(), store.PendingPlayback{
+		History: model.WatchHistoryItem{
+			SourceID: "rss", SourceType: model.SourceAniRSS, ItemID: "show1", EpisodeID: "ep1",
+			Title: "测试番剧", PositionSec: 420, DurationSec: 1440,
+		},
+		EpisodeKey: playbackEpisodeKey(model.SourceAniRSS, "ep1"),
+		Revision:   "r1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := app.SetPlayed("rss", "show1", "ep1", false); err != nil {
+		t.Fatalf("SetPlayed(false) failed: %v", err)
+	}
+	if hist, err := st.GetWatchHistoryEpisode("rss", "show1", "ep1"); err != nil || hist != nil {
+		t.Fatalf("watch history should be cleared on unplayed: hist=%+v err=%v", hist, err)
+	}
+	if cp, err := st.GetPlaybackCheckpoint(context.Background(), "rss", playbackEpisodeKey(model.SourceAniRSS, "ep1")); err != nil || cp != nil {
+		t.Fatalf("playback checkpoint should be cleared on unplayed: cp=%+v err=%v", cp, err)
 	}
 }

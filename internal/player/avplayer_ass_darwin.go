@@ -8,7 +8,6 @@ import (
 	"image/png"
 	"math"
 	"os"
-	"sort"
 	"time"
 	"unsafe"
 
@@ -77,6 +76,7 @@ func (p *darwinAVPlayer) renderSubtitleOverlay(overlay *avSubtitleOverlay) {
 			if p.streamTimeline != nil {
 				milliseconds += int64(math.Round(p.streamTimeline.origin * 1000))
 			}
+			milliseconds -= p.subDelayMs.Load()
 		})
 		if size.X == 0 {
 			continue
@@ -137,20 +137,21 @@ func (p *darwinAVPlayer) showSubtitleFrame(layer objc.ID, frame *image.RGBA, vid
 type avBitmapPainter struct {
 	subtitle *bitmapSubtitle
 	index    int
+	lastFile string
 }
 
-// renderAt 只在字幕位图时间段切换时解码透明 PNG，跳转后直接定位到对应画面。
+// renderAt 只在字幕位图时间段切换时解码透明 PNG，跳转及增量帧追加后自动定位到对应画面。
 func (r *avBitmapPainter) renderAt(ms int64, _, _ image.Point) (*image.RGBA, image.Point, bool) {
-	frames := r.subtitle.frames
-	index := sort.Search(len(frames), func(i int) bool { return frames[i].ms > ms }) - 1
-	if index == r.index {
+	filePath, index := r.subtitle.frameAt(ms)
+	if index == r.index && filePath == r.lastFile {
 		return nil, image.Point{}, false
 	}
 	r.index = index
-	if index < 0 {
+	r.lastFile = filePath
+	if index < 0 || filePath == "" {
 		return nil, image.Point{}, true
 	}
-	file, err := os.Open(frames[index].file)
+	file, err := os.Open(filePath)
 	if err != nil {
 		return nil, image.Point{}, true
 	}

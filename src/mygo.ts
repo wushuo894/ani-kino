@@ -145,11 +145,11 @@ export interface AppSettings {
   lastVolume: number;
   /** 上次记忆静音状态 */
   lastMuted: boolean;
-  /** 默认播放倍速（0.5..2.0） */
+  /** 默认播放倍速（0.25..8.0） */
   defaultSpeed: number;
   /** 方向键快进/快退步长（秒） */
   seekStepSec: number;
-  /** 长按右方向键临时倍速（2.0 / 2.5 / 3.0） */
+  /** 长按右方向键临时倍速（1.5..8.0） */
   holdSpeed: number;
   /** 播放中常驻显示视频流实时加载速度（默认关闭；载入与缓冲阶段始终显示） */
   showPlaybackSpeed: boolean;
@@ -966,6 +966,10 @@ export interface PlayerPlaybackState {
   active: boolean;
   /** 当前媒体已完成起播 */
   playbackReady: boolean;
+  /** 起播阶段中文说明（如解析轨道、准备分片、解码首帧） */
+  startupStage?: string;
+  /** 起播进度百分比（0~100） */
+  startupProgress?: number;
   paused: boolean;
   buffering: boolean;
   muted: boolean;
@@ -995,6 +999,8 @@ export interface PlayerPlaybackState {
   /** -1 表示未设置 */
   abLoopB: number;
   miniMode: boolean;
+  /** AVPlayer macOS 原生画中画激活状态 */
+  pipActive?: boolean;
   presetId: string;
   anime4kMode: string;
   deband: boolean;
@@ -1005,6 +1011,8 @@ export interface PlayerPlaybackState {
   interpolation: boolean;
   iccProfileAuto: boolean;
   aspectMode: string;
+  videoRotate?: number;
+  videoMirror?: boolean;
   videoBrightness: number;
   videoContrast: number;
   videoSaturation: number;
@@ -1430,6 +1438,10 @@ export interface VideoQualityOptions {
   iccProfileAuto: boolean;
   /** auto | fill | stretch */
   aspectMode: string;
+  /** 0 | 90 | 180 | 270（会话级顺时针旋转度数） */
+  videoRotate: number;
+  /** 会话级水平镜像翻转 */
+  videoMirror: boolean;
   /** -50..50 */
   videoBrightness: number;
   /** -50..50 */
@@ -1577,7 +1589,7 @@ export const App = {
   cleanupOrphanDatabase: bind<[], DBCleanupReport>("App.CleanupOrphanDatabase", () => []),
   /** ClearCompletedDownloads 批量清理已完成的下载任务记录（可选连同文件删除）。 */
   clearCompletedDownloads: bind<[boolean], void>("App.ClearCompletedDownloads", (deleteFiles: boolean) => [deleteFiles]),
-  /** ClearImageCache 清空本地图片缓存。 */
+  /** ClearImageCache 清空本地图片缓存，并在非播放状态下同步清理媒体临时字体与缩略图缓存。 */
   clearImageCache: bind<[], void>("App.ClearImageCache", () => []),
   /** ClearPlayerAssets 删除已下载的内置播放内核、超分着色器与兜底字体。 */
   clearPlayerAssets: bind<[], void>("App.ClearPlayerAssets", () => []),
@@ -1836,7 +1848,7 @@ export const App = {
   playerSetPaused: bind<[boolean], void>("App.PlayerSetPaused", (paused: boolean) => [paused]),
   /** PlayerSetSecondarySubtitleTrack 切换双语副字幕轨 ID（<= 0 时关闭副字幕）。 */
   playerSetSecondarySubtitleTrack: bind<[number], void>("App.PlayerSetSecondarySubtitleTrack", (trackID: number) => [trackID]),
-  /** PlayerSetSpeed 设置播放倍速。 */
+  /** PlayerSetSpeed 设置播放倍速（0.25x ~ 8.0x）。 */
   playerSetSpeed: bind<[number], void>("App.PlayerSetSpeed", (speed: number) => [speed]),
   /** PlayerSetSubtitleStyle 播放中实时热调整字幕缩放、垂直位置、ASS 覆盖与黑边显示，并防抖持久化。 */
   playerSetSubtitleStyle: bind<[SubtitleStyleOptions], void>("App.PlayerSetSubtitleStyle", (opts: SubtitleStyleOptions) => [opts]),
@@ -1862,6 +1874,8 @@ export const App = {
   playerToggleMute: bind<[], void>("App.PlayerToggleMute", () => []),
   /** PlayerTogglePause 切换播放 / 暂停。 */
   playerTogglePause: bind<[], void>("App.PlayerTogglePause", () => []),
+  /** PlayerTogglePiP 切换 macOS 原生 AVPlayer 画中画。 */
+  playerTogglePiP: bind<[], boolean>("App.PlayerTogglePiP", () => []),
   /** PlayerTranslateSubtitleAI 使用配置的 AI 翻译引擎（OpenAI 兼容 API 或 macOS 端侧模型）翻译当前外挂字幕并热挂载。 */
   playerTranslateSubtitleAI: bind<[], string>("App.PlayerTranslateSubtitleAI", () => []),
   /** PlexConnectServer 验证所选服务器的地址、身份和媒体库权限，只返回预填用的配置。 */
@@ -1949,7 +1963,10 @@ export const App = {
   setLocalMetadataLocked: bind<[string, string, boolean], void>("App.SetLocalMetadataLocked", (sourceID: string, itemID: string, locked: boolean) => [sourceID, itemID, locked]),
   /** SetMainWindow 注入主窗口实例，供单窗口同进程 libmpv 视频层嵌入，并监听原生窗口状态避免轮询抢占主线程。 */
   setMainWindow: bind<[Window | null], void>("App.SetMainWindow", (w: Window | null) => [w]),
-  /** SetPlayed 设置剧集/电影或单集为已看 / 未看（episodeID 为空表示操作整部作品，非空表示操作单集）。 */
+  /**
+   * SetPlayed 设置剧集/电影或单集为已看 / 未看（episodeID 为空表示操作整部作品，非空表示操作单集）。
+   * 标记为未看时同时将远端与本地的观看进度归零。
+   */
   setPlayed: bind<[string, string, string, boolean], void>("App.SetPlayed", (sourceID: string, itemID: string, episodeID: string, played: boolean) => [sourceID, itemID, episodeID, played]),
   /** SetPluginEnabled 启用或禁用指定插件，媒体源插件立即热生效。 */
   setPluginEnabled: bind<[string, boolean], InstalledPlugin>("App.SetPluginEnabled", (pluginID: string, enabled: boolean) => [pluginID, enabled]),

@@ -1,0 +1,194 @@
+package player
+
+import (
+	"context"
+	"math"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+func TestParseFMP4FirstVideoPTSMatchesFFprobe(t *testing.T) {
+	ffmpeg := findMKVTool("ffmpeg")
+	ffprobe := findMKVTool("ffprobe")
+	if ffmpeg == "" || ffprobe == "" {
+		t.Skip("本机未安装 ffmpeg/ffprobe，跳过 fMP4 对照测试")
+	}
+
+	assertMatchesFFprobe := func(t *testing.T, dir string) {
+		t.Helper()
+		got, ok := parseFMP4FirstVideoPTS(dir)
+		if !ok {
+			t.Fatalf("parseFMP4FirstVideoPTS 返回失败")
+		}
+		probe := exec.CommandContext(context.Background(), ffprobe,
+			"-v", "error", "-protocol_whitelist", "file,concat",
+			"-select_streams", "V:0", "-read_intervals", "%+#1",
+			"-show_entries", "packet=pts_time",
+			"-of", "default=nokey=1:noprint_wrappers=1",
+			"concat:init.mp4|part-000000.m4s",
+		)
+		probe.Dir = dir
+		raw, err := probe.Output()
+		if err != nil {
+			t.Fatalf("ffprobe 读取对照 PTS 失败: %v", err)
+		}
+		want, err := strconv.ParseFloat(strings.TrimSpace(string(raw)), 64)
+		if err != nil {
+			t.Fatalf("解析 ffprobe 输出失败: %v (%q)", err, string(raw))
+		}
+		if math.Abs(got-want) > 0.001 {
+			t.Fatalf("parseFMP4FirstVideoPTS = %.6f, ffprobe = %.6f", got, want)
+		}
+	}
+
+	t.Run("带B帧与片头偏移", func(t *testing.T) {
+		dir := t.TempDir()
+		cmd := exec.Command(ffmpeg,
+			"-nostdin", "-v", "error", "-y",
+			"-f", "lavfi", "-i", "testsrc=duration=3:size=320x240:rate=24",
+			"-vf", "setpts=PTS+5.25/TB",
+			"-c:v", "libx264", "-bf", "2",
+			"-f", "hls", "-hls_init_time", "1", "-hls_time", "2",
+			"-hls_segment_type", "fmp4", "-hls_playlist_type", "event",
+			"-hls_flags", "temp_file+independent_segments",
+			"-hls_segment_filename", filepath.Join(dir, "part-%06d.m4s"),
+			filepath.Join(dir, "index.m3u8"),
+		)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("生成测试 fMP4 失败: %v (%s)", err, string(out))
+		}
+		assertMatchesFFprobe(t, dir)
+	})
+
+	t.Run("MKV续播copyts与ss", func(t *testing.T) {
+		dir := t.TempDir()
+		srcMKV := filepath.Join(dir, "sample.mkv")
+		gen := exec.Command(ffmpeg,
+			"-nostdin", "-v", "error", "-y",
+			"-f", "lavfi", "-i", "testsrc=duration=8:size=320x240:rate=24",
+			"-c:v", "libx264", "-g", "24", "-bf", "2",
+			srcMKV,
+		)
+		if out, err := gen.CombinedOutput(); err != nil {
+			t.Fatalf("生成测试 MKV 失败: %v (%s)", err, string(out))
+		}
+		outDir := t.TempDir()
+		remux := exec.Command(ffmpeg,
+			"-nostdin", "-v", "error", "-y", "-copyts", "-ss", "3.500",
+			"-i", srcMKV, "-c", "copy",
+			"-f", "hls", "-hls_init_time", "1", "-hls_time", "2",
+			"-hls_segment_type", "fmp4", "-hls_playlist_type", "event",
+			"-hls_flags", "temp_file+independent_segments",
+			"-hls_segment_filename", filepath.Join(outDir, "part-%06d.m4s"),
+			filepath.Join(outDir, "index.m3u8"),
+		)
+		remux.Dir = outDir
+		if out, err := remux.CombinedOutput(); err != nil {
+			t.Fatalf("MKV 转封装 fMP4 失败: %v (%s)", err, string(out))
+		}
+		assertMatchesFFprobe(t, outDir)
+	})
+}
+
+func TestMKVLiveArgsStartupAcceleration(t *testing.T) {
+	tracks := []mkvTrack{
+		{Index: 0, Type: "video", Codec: "h264", PixelFormat: "yuv420p"},
+		{Index: 1, Type: "audio", Codec: "aac", Channels: 2},
+	}
+	files := mkvPlaybackFiles{dir: t.TempDir()}
+
+	remoteArgs, multi, err := mkvLiveArgs(&files, []string{"-i", "https://example.com/a.mkv"}, tracks, "", 0, 1, 1, true, true, true)
+	if err != nil || multi {
+		t.Fatalf("remote mkvLiveArgs failed: multi=%v err=%v", multi, err)
+	}
+	if !slices.Contains(remoteArgs, "-readrate_initial_burst") {
+		t.Fatalf("remote args missing -readrate_initial_burst: %v", remoteArgs)
+	}
+	if !slices.Contains(remoteArgs, "-hls_time") {
+		t.Fatalf("remote args missing -hls_time: %v", remoteArgs)
+	}
+
+	localArgs, _, err := mkvLiveArgs(&files, []string{"-i", "/tmp/a.mkv"}, tracks, "", 0, 1, 1, false, true, true)
+	if err != nil {
+		t.Fatalf("local mkvLiveArgs failed: %v", err)
+	}
+	if slices.Contains(localArgs, "-readrate") {
+		t.Fatalf("local args should not throttle with -readrate: %v", localArgs)
+	}
+
+	// 验证多音轨（含 7.1 DTS 多声道与内封 SRT 字幕）自动生成 HLS 多音频变体组、EAC3 5.1 640k 与增量 WebVTT
+	var multiTracks []mkvTrack
+	v := mkvTrack{Index: 0, Type: "video", Codec: "hevc", PixelFormat: "yuv420p10le"}
+	a1 := mkvTrack{Index: 1, Type: "audio", Codec: "dts", Channels: 8}
+	a1.Tags.Language = "jpn"
+	a2 := mkvTrack{Index: 2, Type: "audio", Codec: "flac", Channels: 6}
+	a2.Tags.Language = "chi"
+	s1 := mkvTrack{Index: 3, Type: "subtitle", Codec: "subrip"}
+	multiTracks = append(multiTracks, v, a1, a2, s1)
+	if !streamableMKVTracks(multiTracks) {
+		t.Fatalf("MKV with embedded subrip should be streamable")
+	}
+	multiFiles := mkvPlaybackFiles{dir: t.TempDir()}
+	mArgs, isMulti, err := mkvLiveArgs(&multiFiles, []string{"-i", "/tmp/multi.mkv"}, multiTracks, "", 0, 2, 2, false, false, true)
+	if err != nil || !isMulti {
+		t.Fatalf("multi-audio mkvLiveArgs failed: isMulti=%v err=%v", isMulti, err)
+	}
+	if !slices.Contains(mArgs, "-var_stream_map") || !slices.Contains(mArgs, "eac3") || !slices.Contains(mArgs, "640k") || !slices.Contains(mArgs, "alac") || !slices.Contains(mArgs, "webvtt") {
+		t.Fatalf("unexpected multi-audio/surround/srt args: %v", mArgs)
+	}
+	if len(multiFiles.effects) != 1 || multiFiles.effects[0].Format != "vtt" {
+		t.Fatalf("expected incremental vtt effect track, got %+v", multiFiles.effects)
+	}
+}
+
+func TestDolbyVisionConfigAndRemuxArgs(t *testing.T) {
+	// 1. 测试标准 DOVIDecoderConfigurationRecord 位域解析（Profile 5 / 8.1 / 8.4 / 7）。
+	makeRec := func(profile, compatID int) []byte {
+		w := uint16((profile&0x7F)<<9 | (6 << 3) | 0x05)
+		return []byte{1, 0, byte(w >> 8), byte(w), byte((compatID & 0x0F) << 4)}
+	}
+	for _, tc := range []struct {
+		prof, compat int
+	}{{5, 0}, {8, 1}, {8, 4}, {7, 6}} {
+		p, c, ok := parseDOVIConfigRecord(makeRec(tc.prof, tc.compat))
+		if !ok || p != tc.prof || c != tc.compat {
+			t.Fatalf("parseDOVIConfigRecord(%d.%d) = (%d, %d, %v)", tc.prof, tc.compat, p, c, ok)
+		}
+	}
+
+	// 2. Profile 8.1 MKV 应生成 -tag:v:0 dvh1 和 -strict unofficial 保留真杜比视界元数据。
+	p8Tracks := []mkvTrack{
+		{Index: 0, Type: "video", Codec: "hevc", PixelFormat: "yuv420p10le", DVProfile: 8, DVCompatID: 1},
+		{Index: 1, Type: "audio", Codec: "aac"},
+	}
+	args8, err := mkvOutputArgs(p8Tracks, false, 1, true)
+	if err != nil {
+		t.Fatalf("p8 mkvOutputArgs failed: %v", err)
+	}
+	if !slices.Contains(args8, "dvh1") || !slices.Contains(args8, "unofficial") {
+		t.Fatalf("p8 args should contain dvh1 and unofficial: %v", args8)
+	}
+	if got := formatMKVDolbyVisionLabel(p8Tracks); got != "Dolby Vision (Profile 8.1)" {
+		t.Fatalf("p8 label = %q", got)
+	}
+
+	// 3. Profile 7 双层 MKV 在支持 dovi_split 时应使用 hvc1 + dovi_split=mode=bl 安全剥离 EL。
+	p7Tracks := []mkvTrack{
+		{Index: 0, Type: "video", Codec: "hevc", PixelFormat: "yuv420p10le", DVProfile: 7, DVCompatID: 6},
+	}
+	args7, err := mkvOutputArgs(p7Tracks, false, -1, true)
+	if err != nil {
+		t.Fatalf("p7 mkvOutputArgs failed: %v", err)
+	}
+	if !slices.Contains(args7, "hvc1") || !slices.Contains(args7, "dovi_split=mode=bl") {
+		t.Fatalf("p7 args should contain hvc1 and dovi_split=mode=bl: %v", args7)
+	}
+	if got := formatMKVDolbyVisionLabel(p7Tracks); got != "Dolby Vision P7 → HDR10" {
+		t.Fatalf("p7 label = %q", got)
+	}
+}

@@ -589,9 +589,9 @@ type AppSettings struct {
 	RememberVolume         bool               `json:"rememberVolume"`         // 记忆上次退出时的音量与静音状态
 	LastVolume             int                `json:"lastVolume"`             // 上次记忆音量（0..MaxVolume）
 	LastMuted              bool               `json:"lastMuted"`              // 上次记忆静音状态
-	DefaultSpeed           float64            `json:"defaultSpeed"`           // 默认播放倍速（0.5..2.0）
+	DefaultSpeed           float64            `json:"defaultSpeed"`           // 默认播放倍速（0.25..8.0）
 	SeekStepSec            int                `json:"seekStepSec"`            // 方向键快进/快退步长（秒）
-	HoldSpeed              float64            `json:"holdSpeed"`              // 长按右方向键临时倍速（2.0 / 2.5 / 3.0）
+	HoldSpeed              float64            `json:"holdSpeed"`              // 长按右方向键临时倍速（1.5..8.0）
 	ShowPlaybackSpeed      bool               `json:"showPlaybackSpeed"`      // 播放中常驻显示视频流实时加载速度（默认关闭；载入与缓冲阶段始终显示）
 	DemuxerCacheMB         int                `json:"demuxerCacheMb"`         // 高码率缓冲（MB）
 	CacheMode              string             `json:"cacheMode"`              // memory | disk（磁盘缓存适合 4K Remux）
@@ -872,6 +872,8 @@ type VideoQualityOptions struct {
 	Interpolation    bool   `json:"interpolation"`     // 补帧平滑
 	ICCProfileAuto   bool   `json:"iccProfileAuto"`    // ICC 自动校色
 	AspectMode       string `json:"aspectMode"`        // auto | fill | stretch
+	VideoRotate      int    `json:"videoRotate"`       // 0 | 90 | 180 | 270（会话级顺时针旋转度数）
+	VideoMirror      bool   `json:"videoMirror"`       // 会话级水平镜像翻转
 	VideoBrightness  int    `json:"videoBrightness"`   // -50..50
 	VideoContrast    int    `json:"videoContrast"`     // -50..50
 	VideoSaturation  int    `json:"videoSaturation"`   // -50..50
@@ -1111,7 +1113,9 @@ type PlayerPlaybackState struct {
 	Engine           string            `json:"engine"`                     // 当前实际使用的播放内核。
 	SubtitleRevision uint64            `json:"subtitleRevision,omitempty"` // 当前外挂文本字幕数据的版本，零表示由内核渲染或无字幕。
 	Active           bool              `json:"active"`
-	PlaybackReady    bool              `json:"playbackReady"` // 当前媒体已完成起播
+	PlaybackReady    bool              `json:"playbackReady"`             // 当前媒体已完成起播
+	StartupStage     string            `json:"startupStage,omitempty"`    // 起播阶段中文说明（如解析轨道、准备分片、解码首帧）
+	StartupProgress  int               `json:"startupProgress,omitempty"` // 起播进度百分比（0~100）
 	Paused           bool              `json:"paused"`
 	Buffering        bool              `json:"buffering"`
 	Muted            bool              `json:"muted"`
@@ -1136,6 +1140,7 @@ type PlayerPlaybackState struct {
 	ABLoopA          float64           `json:"abLoopA"` // -1 表示未设置
 	ABLoopB          float64           `json:"abLoopB"` // -1 表示未设置
 	MiniMode         bool              `json:"miniMode"`
+	PipActive        bool              `json:"pipActive,omitempty"` // AVPlayer macOS 原生画中画激活状态
 	PresetID         string            `json:"presetId"`
 	Anime4KMode      string            `json:"anime4kMode"`
 	Deband           bool              `json:"deband"`
@@ -1146,6 +1151,8 @@ type PlayerPlaybackState struct {
 	Interpolation    bool              `json:"interpolation"`
 	ICCProfileAuto   bool              `json:"iccProfileAuto"`
 	AspectMode       string            `json:"aspectMode"`
+	VideoRotate      int               `json:"videoRotate,omitempty"`
+	VideoMirror      bool              `json:"videoMirror,omitempty"`
 	VideoBrightness  int               `json:"videoBrightness"`
 	VideoContrast    int               `json:"videoContrast"`
 	VideoSaturation  int               `json:"videoSaturation"`

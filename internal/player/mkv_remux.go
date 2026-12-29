@@ -2,26 +2,89 @@ package player
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/wushuo894/ani-kino/internal/model"
 )
+
+const (
+	mkvProbeCacheMax = 16
+	mkvProbeCacheTTL = 30 * time.Minute
+)
+
+type mkvProbeCacheEntry struct {
+	manifest mkvManifest
+	cachedAt time.Time
+}
+
+var (
+	mkvProbeCacheMu sync.Mutex
+	mkvProbeCache   = map[string]mkvProbeCacheEntry{}
+)
+
+func getCachedMKVManifest(key string) (mkvManifest, bool) {
+	mkvProbeCacheMu.Lock()
+	defer mkvProbeCacheMu.Unlock()
+	entry, ok := mkvProbeCache[key]
+	if !ok {
+		return mkvManifest{}, false
+	}
+	if time.Since(entry.cachedAt) > mkvProbeCacheTTL {
+		delete(mkvProbeCache, key)
+		return mkvManifest{}, false
+	}
+	m := entry.manifest
+	m.Tracks = append([]mkvTrack(nil), m.Tracks...)
+	return m, true
+}
+
+func putCachedMKVManifest(key string, manifest mkvManifest) {
+	mkvProbeCacheMu.Lock()
+	defer mkvProbeCacheMu.Unlock()
+	if len(mkvProbeCache) >= mkvProbeCacheMax {
+		var oldestKey string
+		var oldestAt time.Time
+		for k, v := range mkvProbeCache {
+			if oldestKey == "" || v.cachedAt.Before(oldestAt) {
+				oldestKey, oldestAt = k, v.cachedAt
+			}
+		}
+		if oldestKey != "" {
+			delete(mkvProbeCache, oldestKey)
+		}
+	}
+	cp := manifest
+	cp.Tracks = append([]mkvTrack(nil), manifest.Tracks...)
+	mkvProbeCache[key] = mkvProbeCacheEntry{manifest: cp, cachedAt: time.Now()}
+}
 
 type mkvTrack struct {
 	Index       int    `json:"index"`
 	Type        string `json:"codec_type"`
 	Codec       string `json:"codec_name"`
 	PixelFormat string `json:"pix_fmt"`
-	Tags        struct {
+	Channels    int    `json:"channels"`
+	DVProfile   int    `json:"-"` // 杜比视界 Profile（如 5 / 7 / 8 / 10；0 表示非杜比视界）
+	DVCompatID  int    `json:"-"` // 杜比视界基础层兼容信号 ID（如 8.1 -> 1，8.4 -> 4）
+	SideData    []struct {
+		Type       string `json:"side_data_type"`
+		DVProfile  int    `json:"dv_profile"`
+		DVCompatID int    `json:"dv_bl_signal_compatibility_id"`
+	} `json:"side_data_list"`
+	Tags struct {
 		Title    string `json:"title"`
 		Language string `json:"language"`
 		Filename string `json:"filename"`
@@ -34,12 +97,151 @@ type mkvTrack struct {
 type mkvPlaybackFiles struct {
 	dir, video, fonts string
 	effects           []model.SubtitleTrack
+	chapters          []model.PlayerChapter
+	audioTracks       []model.PlayerTrack
+	dvLabel           string // 杜比视界展示标签（如 "Dolby Vision (Profile 8.1)"）
 	live              *mkvLivePlayback
+}
+
+// formatMKVDolbyVisionLabel 生成用于实时统计面板的杜比视界 Profile 标签。
+func formatMKVDolbyVisionLabel(tracks []mkvTrack) string {
+	for _, tr := range tracks {
+		if tr.Type != "video" || tr.Disposition.AttachedPicture != 0 || tr.DVProfile <= 0 {
+			continue
+		}
+		switch tr.DVProfile {
+		case 5:
+			return "Dolby Vision (Profile 5)"
+		case 7:
+			return "Dolby Vision P7 → HDR10"
+		case 8:
+			if tr.DVCompatID > 0 {
+				return fmt.Sprintf("Dolby Vision (Profile 8.%d)", tr.DVCompatID)
+			}
+			return "Dolby Vision (Profile 8)"
+		default:
+			return fmt.Sprintf("Dolby Vision (Profile %d)", tr.DVProfile)
+		}
+	}
+	return ""
+}
+
+// scoreAudioTrack 按用户首选音频语言评分，供 AVPlayer 原生音轨与 MKV 音轨共用。
+func scoreAudioTrack(t mpvTrackItem, preferLang string) int {
+	pref := strings.ToLower(strings.TrimSpace(preferLang))
+	if pref == "" {
+		return 0
+	}
+	lang := strings.ToLower(strings.TrimSpace(t.Lang))
+	title := strings.ToLower(strings.TrimSpace(t.Title))
+	for _, token := range strings.Split(pref, ",") {
+		tok := strings.TrimSpace(token)
+		if tok == "" {
+			continue
+		}
+		if lang == tok || strings.HasPrefix(lang, tok+"-") || strings.HasPrefix(lang, tok+"_") {
+			return 100
+		}
+		if strings.Contains(title, tok) {
+			return 60
+		}
+	}
+	return 0
+}
+
+// selectMKVAudioTrack 根据用户手动选轨记忆或首选语言确定 MKV 映射音轨，并返回完整音轨列表与 1-based 选中序号。
+func selectMKVAudioTrack(tracks []mkvTrack, preferLang string, selection *model.PlaybackTrackSelection) (selectedStreamIdx int, chosenOrdinal int, list []model.PlayerTrack) {
+	selectedStreamIdx = -1
+	var candidates []mpvTrackItem
+	var streamIndices []int
+	for _, tr := range tracks {
+		if tr.Type != "audio" {
+			continue
+		}
+		id := len(list) + 1
+		title := strings.TrimSpace(tr.Tags.Title)
+		if title == "" {
+			title = strings.TrimSpace(tr.Tags.Language)
+		}
+		if title == "" {
+			if tr.Channels >= 6 {
+				title = fmt.Sprintf("音轨 %d (%s %d.%d)", id, strings.ToUpper(tr.Codec), tr.Channels-1, 1)
+			} else {
+				title = fmt.Sprintf("音轨 %d (%s)", id, strings.ToUpper(tr.Codec))
+			}
+		}
+		list = append(list, model.PlayerTrack{
+			ID:    id,
+			Type:  "audio",
+			Title: title,
+			Lang:  tr.Tags.Language,
+			Codec: tr.Codec,
+		})
+		streamIdx := tr.Index
+		candidates = append(candidates, mpvTrackItem{
+			ID:    id,
+			Type:  "audio",
+			Title: tr.Tags.Title,
+			Lang:  tr.Tags.Language,
+			Codec: tr.Codec,
+			Index: &streamIdx,
+		})
+		streamIndices = append(streamIndices, tr.Index)
+	}
+	if len(list) == 0 {
+		return -1, 0, nil
+	}
+	chosenID := 1
+	if selection != nil && selection.Audio != nil {
+		if matched := requestedTrackID(candidates, "audio", selection.Audio); matched > 0 {
+			chosenID = matched
+		}
+	} else if preferLang != "" {
+		bestScore := 0
+		for _, c := range candidates {
+			if sc := scoreAudioTrack(c, preferLang); sc > bestScore {
+				bestScore = sc
+				chosenID = c.ID
+			}
+		}
+	}
+	list[chosenID-1].Selected = true
+	return streamIndices[chosenID-1], chosenID, list
+}
+
+// mkvSharedFontDir 返回按片源地址复用的字体缓存目录，避免跳转进度或切音轨时重复提取几十 MB 字体。
+func mkvSharedFontDir(cacheDir, target string) string {
+	sum := sha256.Sum256([]byte(target))
+	return filepath.Join(cacheDir, "mkv-fonts-"+hex.EncodeToString(sum[:8]))
+}
+
+// WarmupMediaProbe 在后台静默对即将连播的 MKV 片源执行纯 Go EBML 头部轨探并写入内存缓存，
+// 使连播切集时直接以 probeMs=0 命中缓存，且不拉起任何外部子进程。
+func (m *Manager) WarmupMediaProbe(ctx context.Context, target, formatHint string) {
+	if m == nil || !strings.EqualFold(TargetFormatHint(target, formatHint), ".mkv") {
+		return
+	}
+	input, remote, err := mkvInput(target)
+	if err != nil {
+		return
+	}
+	if _, ok := getCachedMKVManifest(input); ok {
+		return
+	}
+	var sharedFonts string
+	if m.cacheDir != "" {
+		sharedFonts = mkvSharedFontDir(m.cacheDir, target)
+	}
+	if parsed, ok := probeMKVEBML(ctx, input, remote, sharedFonts); ok {
+		putCachedMKVManifest(input, parsed)
+	}
 }
 
 // remuxMKV 按片源能力选择分片式起播或可任意拖动的临时 MP4。
 func remuxMKV(ctx context.Context, target, cacheDir, assPath string, startSec float64,
-	mount func(string) (string, func()),
+	preferAudioLang string, selection *model.PlaybackTrackSelection,
+	mount func(string) (string, func()), onSpeedReady func(func() int64),
+	onProgress func(stage string, pct int),
 ) (mkvPlaybackFiles, error) {
 	input, remote, err := mkvInput(target)
 	if err != nil {
@@ -61,23 +263,16 @@ func remuxMKV(ctx context.Context, target, cacheDir, assPath string, startSec fl
 	defer cancel()
 	inputArgs = append(inputArgs, "-f", "matroska", "-i", input)
 
-	probeArgs := append([]string{"-v", "error", "-show_entries",
-		"format=start_time,duration:stream=index,codec_type,codec_name,pix_fmt:stream_disposition=attached_pic:stream_tags=title,language,filename",
-		"-of", "json"}, inputArgs...)
-	info, err := exec.CommandContext(prepare, ffprobe, probeArgs...).Output()
+	sharedFonts := mkvSharedFontDir(cacheDir, target)
+	if onProgress != nil {
+		onProgress("正在解析视频轨道", 20)
+	}
+	probeStarted := time.Now()
+	manifest, probeSrc, err := probeMKVManifest(ctx, prepare, ffprobe, input, inputArgs, remote, sharedFonts)
 	if err != nil {
-		return mkvPlaybackFiles{}, mkvPreparationError(ctx, prepare, "无法读取 MKV 轨道信息")
+		return mkvPlaybackFiles{}, err
 	}
-	var manifest struct {
-		Tracks []mkvTrack `json:"streams"`
-		Format struct {
-			Duration string `json:"duration"`
-			Start    string `json:"start_time"`
-		} `json:"format"`
-	}
-	if err := json.Unmarshal(info, &manifest); err != nil {
-		return mkvPlaybackFiles{}, fmt.Errorf("%w：无法解析 MKV 轨道信息", errAVPlayerUnsupported)
-	}
+	probeMs := time.Since(probeStarted).Milliseconds()
 	hasASS, hasBitmap := false, false
 	for _, track := range manifest.Tracks {
 		if track.Type != "subtitle" {
@@ -90,21 +285,42 @@ func remuxMKV(ctx context.Context, target, cacheDir, assPath string, startSec fl
 			hasBitmap = true
 		}
 	}
-	trackArgs, err := mkvOutputArgs(manifest.Tracks, hasASS && canRenderASS(assPath))
+	selectedAudioIdx, chosenAudioID, audioTracks := selectMKVAudioTrack(manifest.Tracks, preferAudioLang, selection)
+	doviSplit := ffmpegSupportsDoviSplit(ffmpeg)
+	trackArgs, err := mkvOutputArgs(manifest.Tracks, hasASS && canRenderASS(assPath), selectedAudioIdx, doviSplit)
 	if err != nil {
 		return mkvPlaybackFiles{}, err
 	}
-	duration, _ := strconv.ParseFloat(manifest.Format.Duration, 64)
-	sourceStart, _ := strconv.ParseFloat(manifest.Format.Start, 64)
-	if remote && mount != nil && duration > 0 && !hasBitmap && streamableMKVTracks(manifest.Tracks) {
-		return startMKVLive(prepare, ffmpeg, ffprobe, inputArgs, manifest.Tracks, cacheDir, startSec, duration, sourceStart, mount)
+	dvLabel := formatMKVDolbyVisionLabel(manifest.Tracks)
+	duration := manifest.Duration
+	sourceStart := manifest.SourceStart
+	if mount != nil && duration > 0 && streamableMKVTracks(manifest.Tracks) {
+		liveStarted := time.Now()
+		files, err := startMKVLive(prepare, ffmpeg, ffprobe, inputArgs, manifest.Tracks, cacheDir, sharedFonts, startSec, duration, sourceStart, selectedAudioIdx, chosenAudioID, remote, mount, onSpeedReady, onProgress)
+		if err == nil {
+			files.chapters = append([]model.PlayerChapter(nil), manifest.Chapters...)
+			files.audioTracks = audioTracks
+			files.dvLabel = dvLabel
+			log.Printf("[AniKino][Player] MKV 流式起播准备：remote=%t probeSrc=%s probeMs=%d firstSegMs=%d chapters=%d audios=%d multiAudio=%t dv=%q",
+				remote, probeSrc, probeMs, time.Since(liveStarted).Milliseconds(), len(files.chapters), len(files.audioTracks), files.live != nil && files.live.multiAudio, dvLabel)
+		}
+		return files, err
+	}
+	if onProgress != nil {
+		onProgress("正在转封装视频", 45)
 	}
 
 	dir, err := os.MkdirTemp(cacheDir, "avplayer-mkv-")
 	if err != nil {
 		return mkvPlaybackFiles{}, fmt.Errorf("%w：无法创建 MKV 播放缓存", errAVPlayerUnsupported)
 	}
-	files := mkvPlaybackFiles{dir: dir, video: filepath.Join(dir, "video.mp4")}
+	files := mkvPlaybackFiles{
+		dir:         dir,
+		video:       filepath.Join(dir, "video.mp4"),
+		chapters:    append([]model.PlayerChapter(nil), manifest.Chapters...),
+		audioTracks: audioTracks,
+		dvLabel:     dvLabel,
+	}
 	ready := false
 	defer func() {
 		if !ready {
@@ -115,7 +331,7 @@ func remuxMKV(ctx context.Context, target, cacheDir, assPath string, startSec fl
 	args := []string{"-nostdin", "-v", "error", "-y"}
 	var effectArgs []string
 	if hasASS || hasBitmap {
-		fontArgs, subtitleArgs, err := mkvEffectArgs(&files, manifest.Tracks, false)
+		fontArgs, subtitleArgs, err := mkvEffectArgs(&files, manifest.Tracks, sharedFonts, false)
 		if err != nil {
 			return mkvPlaybackFiles{}, err
 		}
@@ -136,12 +352,107 @@ func remuxMKV(ctx context.Context, target, cacheDir, assPath string, startSec fl
 	return files, nil
 }
 
-// mkvEffectArgs 同次读取提取原始 ASS/SSA 事件及字体附件，输出文件名只使用受控的流索引。
-func mkvEffectArgs(files *mkvPlaybackFiles, tracks []mkvTrack, progressive bool) (inputs, outputs []string, err error) {
-	files.fonts = filepath.Join(files.dir, "fonts")
-	if err := os.Mkdir(files.fonts, 0o700); err != nil {
+// probeMKVManifest 依次尝试内存缓存、纯 Go EBML 头部解析和紧凑 ffprobe，最大限度压缩探测耗时。
+func probeMKVManifest(ctx, prepare context.Context, ffprobe, target string, inputArgs []string, remote bool, sharedFontDirs ...string) (mkvManifest, string, error) {
+	if cached, ok := getCachedMKVManifest(target); ok {
+		return cached, "cache", nil
+	}
+	var sharedFontDir string
+	if len(sharedFontDirs) > 0 {
+		sharedFontDir = sharedFontDirs[0]
+	}
+	if parsed, ok := probeMKVEBML(prepare, target, remote, sharedFontDir); ok {
+		putCachedMKVManifest(target, parsed)
+		return parsed, "ebml", nil
+	}
+	// 先用 256 KiB / 0.2s 极速窗口探测，若缺少关键视频像素格式再以 1 MiB / 1s 兜底。
+	for i, window := range [][2]string{{"262144", "200000"}, {"1000000", "1000000"}} {
+		probeArgs := []string{"-v", "error", "-probesize", window[0], "-analyzeduration", window[1]}
+		if remote {
+			probeArgs = append(probeArgs, "-rw_timeout", "12000000")
+		}
+		probeArgs = append(probeArgs, "-show_chapters", "-show_entries",
+			"format=start_time,duration:stream=index,codec_type,codec_name,pix_fmt,channels:stream_disposition=attached_pic:stream_tags=title,language,filename:stream_side_data=side_data_type,dv_profile,dv_bl_signal_compatibility_id:chapter=start_time:chapter_tags=title",
+			"-of", "json")
+		probeArgs = append(probeArgs, inputArgs...)
+		info, err := exec.CommandContext(prepare, ffprobe, probeArgs...).Output()
+		if err != nil {
+			if i == 0 && prepare.Err() == nil {
+				continue
+			}
+			return mkvManifest{}, "ffprobe", mkvPreparationError(ctx, prepare, "无法读取 MKV 轨道信息")
+		}
+		var raw struct {
+			Tracks []mkvTrack `json:"streams"`
+			Format struct {
+				Duration string `json:"duration"`
+				Start    string `json:"start_time"`
+			} `json:"format"`
+			Chapters []struct {
+				StartTime string `json:"start_time"`
+				Tags      struct {
+					Title string `json:"title"`
+				} `json:"tags"`
+			} `json:"chapters"`
+		}
+		if err := json.Unmarshal(info, &raw); err != nil {
+			return mkvManifest{}, "ffprobe", fmt.Errorf("%w：无法解析 MKV 轨道信息", errAVPlayerUnsupported)
+		}
+		duration, _ := strconv.ParseFloat(raw.Format.Duration, 64)
+		sourceStart, _ := strconv.ParseFloat(raw.Format.Start, 64)
+		needRetry := false
+		if i == 0 {
+			for _, tr := range raw.Tracks {
+				if tr.Type == "video" && tr.Disposition.AttachedPicture == 0 && tr.PixelFormat == "" {
+					needRetry = true
+					break
+				}
+			}
+		}
+		if needRetry {
+			continue
+		}
+		for i := range raw.Tracks {
+			for _, sd := range raw.Tracks[i].SideData {
+				if sd.DVProfile > 0 {
+					raw.Tracks[i].DVProfile = sd.DVProfile
+					raw.Tracks[i].DVCompatID = sd.DVCompatID
+					break
+				}
+			}
+		}
+		var chapters []model.PlayerChapter
+		for idx, ch := range raw.Chapters {
+			sec, err := strconv.ParseFloat(strings.TrimSpace(ch.StartTime), 64)
+			if err != nil || sec < 0 {
+				continue
+			}
+			title := strings.TrimSpace(ch.Tags.Title)
+			if title == "" {
+				title = fmt.Sprintf("第 %d 章", idx+1)
+			}
+			chapters = append(chapters, model.PlayerChapter{Title: title, Time: sec})
+		}
+		manifest := mkvManifest{Tracks: raw.Tracks, Chapters: chapters, Duration: duration, SourceStart: sourceStart}
+		if len(manifest.Tracks) > 0 && manifest.Duration > 0 {
+			putCachedMKVManifest(target, manifest)
+		}
+		return manifest, "ffprobe", nil
+	}
+	return mkvManifest{}, "ffprobe", mkvPreparationError(ctx, prepare, "无法读取 MKV 轨道信息")
+}
+
+// mkvEffectArgs 同次读取提取原始 ASS/SSA 事件及字体附件，并复用已提取的共享字体目录避免重复落盘。
+func mkvEffectArgs(files *mkvPlaybackFiles, tracks []mkvTrack, sharedFontDir string, progressive bool) (inputs, outputs []string, err error) {
+	fontDir := sharedFontDir
+	if fontDir == "" {
+		fontDir = filepath.Join(files.dir, "fonts")
+	}
+	files.fonts = fontDir
+	if err := os.MkdirAll(fontDir, 0o700); err != nil {
 		return nil, nil, fmt.Errorf("%w：无法创建 MKV 字体缓存", errAVPlayerUnsupported)
 	}
+	touchMKVFontDir(fontDir)
 	for _, track := range tracks {
 		index := strconv.Itoa(track.Index)
 		switch track.Type {
@@ -155,35 +466,73 @@ func mkvEffectArgs(files *mkvPlaybackFiles, tracks []mkvTrack, progressive bool)
 				}
 				ext = "." + track.Codec
 			}
-			inputs = append(inputs, "-dump_attachment:"+index, filepath.Join(files.fonts, "font-"+index+ext))
-		case "subtitle":
-			isBitmap := isBitmapSubtitle(track.Codec)
-			if track.Codec != "ass" && track.Codec != "ssa" && !isBitmap {
+			fontFile := filepath.Join(fontDir, "font-"+index+ext)
+			// 已有缓存字体时直接复用，跳过重复 dump_attachment。
+			if info, statErr := os.Stat(fontFile); statErr == nil && info.Size() > 0 {
 				continue
 			}
-			container, ext := "ass", ".ass"
+			inputs = append(inputs, "-dump_attachment:"+index, fontFile)
+		case "subtitle":
+			isBitmap := isBitmapSubtitle(track.Codec)
+			isASS := track.Codec == "ass" || track.Codec == "ssa"
+			isText := progressive && isMKVStreamTextSubtitle(track.Codec)
+			if !isASS && !isBitmap && !isText {
+				continue
+			}
+			container, ext, subCodec, effectFormat := "ass", ".ass", "copy", track.Codec
 			if isBitmap {
-				container, ext = "matroska", ".mks"
+				container, ext, subCodec, effectFormat = "matroska", ".mks", "copy", track.Codec
+			} else if isText {
+				container, ext, subCodec, effectFormat = "webvtt", ".vtt", "webvtt", "vtt"
 			}
 			file := filepath.Join(files.dir, "subtitle-"+index+ext)
-			outputs = append(outputs, "-map", "0:"+index, "-c:s", "copy", "-f", container)
+			outputs = append(outputs, "-map", "0:"+index, "-c:s", subCodec, "-f", container)
 			if progressive {
 				outputs = append(outputs, "-flush_packets", "1")
 			}
 			outputs = append(outputs, file)
 			sourceIndex := track.Index
 			files.effects = append(files.effects, model.SubtitleTrack{
-				FilePath: file, Format: track.Codec, Title: track.Tags.Title, Language: track.Tags.Language, SourceIndex: &sourceIndex,
+				FilePath: file, Format: effectFormat, Title: track.Tags.Title, Language: track.Tags.Language, SourceIndex: &sourceIndex,
 			})
 		}
 	}
 	return inputs, outputs, nil
 }
 
-// mkvOutputArgs 保留兼容的视频和音轨，并转换可安全装入 MP4 的内封文本字幕。
-func mkvOutputArgs(tracks []mkvTrack, extractASS bool) ([]string, error) {
+// mkvAudioCodecArgs 按音轨原编码与声道数选择最优 Apple 原生封装/转码参数，兼顾无损直通与 5.1/7.1 空间音频。
+func mkvAudioCodecArgs(specifier string, track mkvTrack) []string {
+	switch track.Codec {
+	case "aac", "alac", "ac3", "eac3":
+		// 系统原生支持硬解/多声道空间音频的格式直接零拷贝封装。
+		return nil
+	case "flac":
+		// Apple 原生支持 2.0 / 5.1 / 7.1 多声道 ALAC 无损直通。
+		return []string{"-c" + specifier, "alac"}
+	default:
+		// DTS / TrueHD / Opus / Vorbis 等按声道数自适应：
+		// >= 6 声道（5.1 / 7.1）转 640kbps E-AC-3 (Dolby Digital Plus 5.1) 以激活 macOS 空间音频；
+		// 3~5 声道转 384kbps AAC；双声道/单声道保持 256kbps AAC。
+		if track.Channels >= 6 {
+			args := []string{"-c" + specifier, "eac3", "-b" + specifier, "640k"}
+			if track.Channels > 6 {
+				args = append(args, "-ac"+specifier, "6")
+			}
+			return args
+		}
+		if track.Channels > 2 {
+			return []string{"-c" + specifier, "aac", "-b" + specifier, "384k"}
+		}
+		return []string{"-c" + specifier, "aac", "-b" + specifier, "256k"}
+	}
+}
+
+// mkvOutputArgs 保留兼容的视频（含真杜比视界 dvh1 + dvcC/dvvC 元数据）和目标音轨，并转换可安全装入 MP4 的内封文本字幕。
+// 当 selectedAudioIdx < 0 时，保留全部音轨（用于 HLS 多音频变体组无缝秒切）。
+func mkvOutputArgs(tracks []mkvTrack, extractASS bool, selectedAudioIdx int, allowDoviSplit bool) ([]string, error) {
 	args := []string{"-c", "copy", "-c:s", "mov_text"}
 	hasVideo := false
+	hasDolbyVision := false
 	audioIndex := 0
 	for _, track := range tracks {
 		index := "0:" + strconv.Itoa(track.Index)
@@ -198,20 +547,36 @@ func mkvOutputArgs(tracks []mkvTrack, extractASS bool) ([]string, error) {
 			}
 			hasVideo = true
 			args = append(args, "-map", index)
-			if track.Codec == "hevc" {
-				args = append(args, "-tag:v:0", "hvc1")
+			switch track.Codec {
+			case "hevc":
+				switch track.DVProfile {
+				case 5, 8:
+					// Profile 5 / 8.1 / 8.4 使用 dvh1 + -strict unofficial 保留 dvcC/dvvC 盒与逐帧 RPU，
+					// 使 macOS AVPlayer 原生点亮真杜比视界（同时消除 Profile 5 偏紫/偏绿）。
+					args = append(args, "-tag:v:0", "dvh1")
+					hasDolbyVision = true
+				case 7:
+					// macOS AVPlayer 原生不支持 Profile 7 双层 EL，剥离 EL 后稳定以 HDR10 EDR 播放。
+					args = append(args, "-tag:v:0", "hvc1")
+					if allowDoviSplit {
+						args = append(args, "-bsf:v:0", "dovi_split=mode=bl")
+					}
+				default:
+					args = append(args, "-tag:v:0", "hvc1")
+				}
+			case "av1":
+				args = append(args, "-tag:v:0", "av01")
+				if track.DVProfile > 0 {
+					hasDolbyVision = true
+				}
 			}
 		case "audio":
+			if selectedAudioIdx >= 0 && track.Index != selectedAudioIdx {
+				continue
+			}
 			args = append(args, "-map", index)
 			specifier := ":a:" + strconv.Itoa(audioIndex)
-			switch track.Codec {
-			case "aac", "alac", "ac3", "eac3":
-				// 系统可播放的音轨直接复制。
-			case "flac":
-				args = append(args, "-c"+specifier, "alac")
-			default:
-				args = append(args, "-c"+specifier, "aac", "-b"+specifier, "256k")
-			}
+			args = append(args, mkvAudioCodecArgs(specifier, track)...)
 			audioIndex++
 		case "subtitle":
 			switch track.Codec {
@@ -228,15 +593,19 @@ func mkvOutputArgs(tracks []mkvTrack, extractASS bool) ([]string, error) {
 	if !hasVideo {
 		return nil, fmt.Errorf("%w：MKV 没有可用于 AVPlayer 的视频轨", errAVPlayerUnsupported)
 	}
+	if hasDolbyVision {
+		// FFmpeg 需要 -strict unofficial 才会在 fMP4/MP4 中完整写入 dvcC/dvvC 杜比视界配置盒。
+		args = append(args, "-strict", "unofficial")
+	}
 	return args, nil
 }
 
-// supportsMKVVideo 判断是否能将压缩视频包直接交给系统解码。
+// supportsMKVVideo 判断是否能将压缩视频包直接交给系统解码（含 Apple Silicon 原生 AV1 硬解）。
 func supportsMKVVideo(track mkvTrack) bool {
 	switch track.Codec {
 	case "h264":
 		return track.PixelFormat == "yuv420p" || track.PixelFormat == "yuvj420p"
-	case "hevc":
+	case "hevc", "av1":
 		return track.PixelFormat == "yuv420p" || track.PixelFormat == "yuv420p10le"
 	default:
 		return false

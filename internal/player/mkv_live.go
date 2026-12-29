@@ -9,16 +9,80 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 )
 
+var (
+	ffmpegBurstSupportCache sync.Map // ffmpeg 路径 -> bool（是否支持 -readrate_initial_burst）
+	ffmpegDoviSplitCache    sync.Map // ffmpeg 路径 -> bool（是否支持 dovi_split bsf）
+)
+
+// ffmpegSupportsReadrateBurst 检测 FFmpeg 是否支持起播全速突发参数并缓存结果，兼容旧版 FFmpeg。
+func ffmpegSupportsReadrateBurst(ffmpeg string) bool {
+	if cached, ok := ffmpegBurstSupportCache.Load(ffmpeg); ok {
+		return cached.(bool)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, ffmpeg, "-hide_banner", "-h", "full").Output()
+	supported := err == nil && strings.Contains(string(out), "-readrate_initial_burst")
+	ffmpegBurstSupportCache.Store(ffmpeg, supported)
+	return supported
+}
+
+// ffmpegSupportsDoviSplit 检测 FFmpeg 是否内置 dovi_split 码流滤镜（用于安全剥离 Profile 7 双层 EL）。
+func ffmpegSupportsDoviSplit(ffmpeg string) bool {
+	if cached, ok := ffmpegDoviSplitCache.Load(ffmpeg); ok {
+		return cached.(bool)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, ffmpeg, "-hide_banner", "-bsfs").Output()
+	supported := err == nil && strings.Contains(string(out), "dovi_split")
+	ffmpegDoviSplitCache.Store(ffmpeg, supported)
+	return supported
+}
+
+const maxLiveMultiAudioTracks = 4 // 2..4 条音轨启用 HLS 多音频变体组原生秒切；超多配音轨保持按需单轨映射节省 CPU
+
 type mkvLivePlayback struct {
 	playlist                      string
+	masterPlaylist                string
+	multiAudio                    bool
+	initialAudioID                int
 	origin, duration, sourceStart float64
 	done                          chan struct{}
+	stopWindow                    chan struct{}
 	err                           error // 子进程结束后通过 done 发布。
 	cancel                        context.CancelFunc
 	unmount                       func()
+	rate                          avByteRateMeter
+	currentPosBits                atomic.Uint64
+	evictedUntilBits              atomic.Uint64
+}
+
+func (s *mkvLivePlayback) updatePlaybackPosition(pos float64) {
+	if s == nil || math.IsNaN(pos) || math.IsInf(pos, 0) || pos < 0 {
+		return
+	}
+	s.currentPosBits.Store(math.Float64bits(pos))
+}
+
+func (s *mkvLivePlayback) evictedUntil() float64 {
+	if s == nil {
+		return 0
+	}
+	return math.Float64frombits(s.evictedUntilBits.Load())
+}
+
+// speedBytes 返回 FFmpeg 实时拉流转封装的平滑字节速率（bytes/s）。
+func (s *mkvLivePlayback) speedBytes() int64 {
+	if s == nil {
+		return 0
+	}
+	return s.rate.SpeedBytes(time.Now())
 }
 
 // SetPlaybackHLSHost 连接应用回环服务，为 AVPlayer 提供本机 MKV 分片地址。
@@ -28,19 +92,35 @@ func (m *Manager) SetPlaybackHLSHost(mount func(string) (string, func())) {
 	m.mu.Unlock()
 }
 
+// isMKVStreamTextSubtitle 判断 MKV 内封文本字幕是否可在流式播放中实时转为增量 WebVTT。
+func isMKVStreamTextSubtitle(codec string) bool {
+	switch strings.ToLower(strings.TrimSpace(codec)) {
+	case "subrip", "srt", "text", "webvtt", "vtt", "mov_text":
+		return true
+	default:
+		return false
+	}
+}
+
 // streamableMKVTracks 判断现有分片和增量字幕路径能否完整保留这个 MKV 的轨道。
 func streamableMKVTracks(tracks []mkvTrack) bool {
 	for _, track := range tracks {
-		if track.Type == "subtitle" && track.Codec != "ass" && track.Codec != "ssa" {
-			return false
+		if track.Type != "subtitle" {
+			continue
 		}
+		if track.Codec == "ass" || track.Codec == "ssa" || isMKVStreamTextSubtitle(track.Codec) || isBitmapSubtitle(track.Codec) {
+			continue
+		}
+		return false
 	}
 	return true
 }
 
 // startMKVLive 用 FFmpeg 持续写入分片，从首批可播放的数据开始加载同一个事件清单。
 func startMKVLive(ctx context.Context, ffmpeg, ffprobe string, input []string, tracks []mkvTrack,
-	cacheDir string, startSec, duration, sourceStart float64, mount func(string) (string, func()),
+	cacheDir, sharedFontDir string, startSec, duration, sourceStart float64, selectedAudioIdx, chosenAudioID int,
+	remote bool, mount func(string) (string, func()),
+	onSpeedReady func(func() int64), onProgress func(stage string, pct int),
 ) (mkvPlaybackFiles, error) {
 	if startSec < 0 || math.IsNaN(startSec) || math.IsInf(startSec, 0) {
 		startSec = 0
@@ -59,7 +139,9 @@ func startMKVLive(ctx context.Context, ffmpeg, ffprobe string, input []string, t
 			files.close()
 		}
 	}()
-	args, err := mkvLiveArgs(&files, input, tracks, startSec)
+	burst := remote && ffmpegSupportsReadrateBurst(ffmpeg)
+	doviSplit := ffmpegSupportsDoviSplit(ffmpeg)
+	args, multiAudio, err := mkvLiveArgs(&files, input, tracks, sharedFontDir, startSec, selectedAudioIdx, chosenAudioID, remote, burst, doviSplit)
 	if err != nil {
 		return mkvPlaybackFiles{}, err
 	}
@@ -69,63 +151,197 @@ func startMKVLive(ctx context.Context, ffmpeg, ffprobe string, input []string, t
 		cancel()
 		return mkvPlaybackFiles{}, errors.New("无法启动 MKV 分片转封装")
 	}
+	mediaPlaylist := filepath.Join(dir, "index.m3u8")
+	masterPlaylist := mediaPlaylist
+	if multiAudio {
+		mediaPlaylist = filepath.Join(dir, "stream-vid.m3u8")
+	}
 	live := &mkvLivePlayback{
-		playlist: filepath.Join(dir, "index.m3u8"), duration: duration, sourceStart: sourceStart,
-		done: make(chan struct{}), cancel: cancel,
+		playlist:       mediaPlaylist,
+		masterPlaylist: masterPlaylist,
+		multiAudio:     multiAudio,
+		initialAudioID: chosenAudioID,
+		duration:       duration,
+		sourceStart:    sourceStart,
+		done:           make(chan struct{}),
+		stopWindow:     make(chan struct{}),
+		cancel:         cancel,
+	}
+	live.updatePlaybackPosition(startSec)
+	live.rate.Reset(time.Now())
+	if remote && onSpeedReady != nil {
+		onSpeedReady(live.speedBytes)
 	}
 	files.live = live
 	go func() {
 		live.err = cmd.Wait()
 		close(live.done)
 	}()
-	if err := live.waitForStartup(ctx, ffprobe, startSec, sourceStart); err != nil {
+	if remote {
+		go live.trackOutputBytes(dir)
+	}
+	if onProgress != nil {
+		onProgress("正在准备视频分片", 35)
+	}
+	if err := live.waitForStartup(ctx, ffprobe, startSec, sourceStart, onProgress); err != nil {
 		return mkvPlaybackFiles{}, err
 	}
+	go live.maintainDiskWindow(dir)
 	files.video, live.unmount = mount(dir)
 	ready = true
 	return files, nil
 }
 
-// mkvLiveArgs 复制兼容的视频码流，同时按时间追加内封 ASS 和字体附件。
-func mkvLiveArgs(files *mkvPlaybackFiles, input []string, tracks []mkvTrack, startSec float64) ([]string, error) {
-	audiovisual := make([]mkvTrack, 0, len(tracks))
-	hasASS := false
-	for _, track := range tracks {
-		if track.Type == "subtitle" {
-			hasASS = true
-		} else {
-			audiovisual = append(audiovisual, track)
+// trackOutputBytes 定期统计 FFmpeg 正在写入的 fMP4 分片累计字节数，估算直连远端 MKV 的实时拉流速度。
+func (s *mkvLivePlayback) trackOutputBytes(dir string) {
+	ticker := time.NewTicker(250 * time.Millisecond)
+	defer ticker.Stop()
+	var highWater int64
+	sample := func() {
+		if total := mkvMediaDirBytes(dir); total > highWater {
+			highWater = total
+			s.rate.UpdateTotal(time.Now(), highWater)
 		}
 	}
-	output, err := mkvOutputArgs(audiovisual, false)
-	if err != nil {
-		return nil, err
+	for {
+		select {
+		case <-s.done:
+			sample()
+			return
+		case <-ticker.C:
+			sample()
+		}
 	}
-	args := []string{"-nostdin", "-v", "error", "-y", "-copyts", "-readrate", "2", "-rw_timeout", "12000000"}
-	if startSec > 2 {
-		args = append(args, "-ss", strconv.FormatFloat(startSec-2, 'f', 3, 64))
+}
+
+// mkvMediaDirBytes 统计分片目录中音视频分片（含写入中的 .tmp）的总字节数。
+func mkvMediaDirBytes(dir string) int64 {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return 0
+	}
+	var total int64
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if !strings.HasPrefix(name, "part-") && !strings.HasPrefix(name, "init") {
+			continue
+		}
+		if info, err := entry.Info(); err == nil && info.Size() > 0 {
+			total += info.Size()
+		}
+	}
+	return total
+}
+
+// sanitizeHLSLangTag 过滤音轨语言标签中的非安全字符，防止污染 FFmpeg -var_stream_map 语法。
+func sanitizeHLSLangTag(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	var b strings.Builder
+	for i := 0; i < len(raw) && b.Len() < 16; i++ {
+		c := raw[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' {
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
+}
+
+// mkvLiveArgs 复制兼容的视频码流，支持 2~4 条音轨封装为 HLS 多音频变体组原生秒切，并按时间追加内封字幕和字体附件。
+func mkvLiveArgs(files *mkvPlaybackFiles, input []string, tracks []mkvTrack, sharedFontDir string, startSec float64, selectedAudioIdx, chosenAudioID int, remote, readrateBurst, allowDoviSplit bool) ([]string, bool, error) {
+	audiovisual := make([]mkvTrack, 0, len(tracks))
+	var audioTracks []mkvTrack
+	hasStreamSubs := false
+	for _, track := range tracks {
+		if track.Type == "subtitle" {
+			hasStreamSubs = true
+		} else {
+			audiovisual = append(audiovisual, track)
+			if track.Type == "audio" {
+				audioTracks = append(audioTracks, track)
+			}
+		}
+	}
+	multiAudio := len(audioTracks) >= 2 && len(audioTracks) <= maxLiveMultiAudioTracks
+	mapAudioIdx := selectedAudioIdx
+	if multiAudio {
+		mapAudioIdx = -1 // 映射全部音轨到 HLS 多音频变体组
+	}
+	output, err := mkvOutputArgs(audiovisual, false, mapAudioIdx, allowDoviSplit)
+	if err != nil {
+		return nil, false, err
+	}
+	// 轨道信息已在前置探测阶段确认，收紧 probesize / analyzeduration 避免 FFmpeg 默认缓冲 5MB/5s 才吐首帧。
+	args := []string{"-nostdin", "-v", "error", "-y", "-copyts", "-probesize", "262144", "-analyzeduration", "200000"}
+	if remote {
+		// 远端拉流允许前 8 秒全速突发以秒出首片，随后按 8 倍速拉取以覆盖最高 8.0x 倍速播放。
+		args = append(args, "-readrate", "8")
+		if readrateBurst {
+			args = append(args, "-readrate_initial_burst", "8")
+		}
+		args = append(args, "-rw_timeout", "12000000")
+	}
+	if startSec > 0.5 {
+		args = append(args, "-ss", strconv.FormatFloat(startSec, 'f', 3, 64))
 	}
 	var subs []string
-	if hasASS {
-		fonts, subtitles, err := mkvEffectArgs(files, tracks, true)
+	if hasStreamSubs {
+		fonts, subtitles, err := mkvEffectArgs(files, tracks, sharedFontDir, true)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		args, subs = append(args, fonts...), subtitles
 	}
 	args = append(args, input...)
 	args = append(args, output...)
-	args = append(args, "-f", "hls", "-hls_time", "2", "-hls_segment_type", "fmp4",
-		"-hls_playlist_type", "event", "-hls_flags", "temp_file+independent_segments",
-		"-hls_segment_filename", filepath.Join(files.dir, "part-%06d.m4s"), filepath.Join(files.dir, "index.m3u8"))
-	return append(args, subs...), nil
+	if multiAudio {
+		var streamMaps []string
+		defaultIdx := 0
+		if chosenAudioID >= 1 && chosenAudioID <= len(audioTracks) {
+			defaultIdx = chosenAudioID - 1
+		}
+		for i, atr := range audioTracks {
+			def := "no"
+			if i == defaultIdx {
+				def = "yes"
+			}
+			entry := "a:" + strconv.Itoa(i) + ",agroup:aud,name:aud" + strconv.Itoa(i) + ",default:" + def
+			if lang := sanitizeHLSLangTag(atr.Tags.Language); lang != "" {
+				entry += ",language:" + lang
+			}
+			streamMaps = append(streamMaps, entry)
+		}
+		streamMaps = append(streamMaps, "v:0,agroup:aud,name:vid")
+		args = append(args,
+			"-var_stream_map", strings.Join(streamMaps, " "),
+			"-master_pl_name", "index.m3u8",
+			"-f", "hls", "-hls_time", "2", "-hls_segment_type", "fmp4",
+			"-hls_playlist_type", "event", "-hls_flags", "temp_file+independent_segments",
+			"-hls_fmp4_init_filename", "init-%v.mp4",
+			"-hls_segment_filename", filepath.Join(files.dir, "part-%v-%06d.m4s"),
+			filepath.Join(files.dir, "stream-%v.m3u8"),
+		)
+	} else {
+		args = append(args, "-f", "hls", "-hls_time", "2", "-hls_segment_type", "fmp4",
+			"-hls_playlist_type", "event", "-hls_flags", "temp_file+independent_segments",
+			"-hls_segment_filename", filepath.Join(files.dir, "part-%06d.m4s"), filepath.Join(files.dir, "index.m3u8"))
+	}
+	return append(args, subs...), multiAudio, nil
 }
 
 // waitForStartup 等到包含续播位置的初始分片，并从实际首分片得到源时间轴原点。
-func (s *mkvLivePlayback) waitForStartup(ctx context.Context, ffprobe string, startSec, sourceStart float64) error {
-	ticker := time.NewTicker(60 * time.Millisecond)
+func (s *mkvLivePlayback) waitForStartup(ctx context.Context, ffprobe string, startSec, sourceStart float64,
+	onProgress func(stage string, pct int),
+) error {
+	ticker := time.NewTicker(20 * time.Millisecond)
 	defer ticker.Stop()
 	originReady := false
+	lastPct := 35
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -133,7 +349,7 @@ func (s *mkvLivePlayback) waitForStartup(ctx context.Context, ffprobe string, st
 		if s.failed() {
 			return errors.New("远端 MKV 分片转封装失败")
 		}
-		generated, ended := s.available()
+		generated, segCount, ended := s.available()
 		if generated == 0 {
 			select {
 			case <-s.done:
@@ -150,7 +366,27 @@ func (s *mkvLivePlayback) waitForStartup(ctx context.Context, ffprobe string, st
 			originReady = true
 		}
 		needed := max(2, startSec-s.origin+0.5)
-		if originReady && (generated >= needed || ended) {
+		if onProgress != nil && needed > 0 {
+			ratio := min(1.0, max(0.0, generated/needed))
+			if !ended && segCount < 2 && ratio > 0.85 {
+				ratio = 0.85
+			}
+			pct := 35 + int(math.Round(ratio*38))
+			if pct > lastPct {
+				lastPct = pct
+				onProgress("正在准备视频分片", pct)
+			}
+		}
+		// 确保 HLS Event 清单在未结束前至少包含 2 个分片（多音轨时 Master 清单也已落盘），防止 AVPlayer 仅见单分片触发 2s 轮询休眠。
+		masterReady := true
+		if s.multiAudio && s.masterPlaylist != "" {
+			info, statErr := os.Stat(s.masterPlaylist)
+			masterReady = statErr == nil && info.Size() > 0
+		}
+		if originReady && masterReady && ((segCount >= 2 && generated >= needed) || ended) {
+			if onProgress != nil && lastPct < 75 {
+				onProgress("正在准备视频分片", 75)
+			}
 			return nil
 		}
 		select {
@@ -161,11 +397,18 @@ func (s *mkvLivePlayback) waitForStartup(ctx context.Context, ffprobe string, st
 	}
 }
 
-// mkvFragmentOrigin 读取首视频包的 PTS，避免把 FFmpeg 实际回退的关键帧误当成精确的请求起点。
+// mkvFragmentOrigin 读取首视频包的 PTS，优先使用纯 Go 解析 fMP4 盒子，失败时回退 ffprobe。
 func mkvFragmentOrigin(ctx context.Context, ffprobe, dir string) (float64, error) {
+	if pts, ok := parseFMP4FirstVideoPTS(dir); ok {
+		return pts, nil
+	}
+	concatSpec := "concat:init.mp4|part-000000.m4s"
+	if _, err := os.Stat(filepath.Join(dir, "init-vid.mp4")); err == nil {
+		concatSpec = "concat:init-vid.mp4|part-vid-000000.m4s"
+	}
 	cmd := exec.CommandContext(ctx, ffprobe, "-v", "error", "-protocol_whitelist", "file,concat",
 		"-select_streams", "V:0", "-read_intervals", "%+#1", "-show_entries", "packet=pts_time",
-		"-of", "default=nokey=1:noprint_wrappers=1", "concat:init.mp4|part-000000.m4s")
+		"-of", "default=nokey=1:noprint_wrappers=1", concatSpec)
 	cmd.Dir = dir
 	out, err := cmd.Output()
 	if err != nil {
@@ -178,11 +421,11 @@ func mkvFragmentOrigin(ctx context.Context, ffprobe, dir string) (float64, error
 	return stamp, nil
 }
 
-// available 返回已发布的分片时间范围及完整清单状态，忽略尚未写完的临时文件。
-func (s *mkvLivePlayback) available() (duration float64, ended bool) {
+// available 返回已发布的分片时间范围、分片数量及完整清单状态，忽略尚未写完的临时文件。
+func (s *mkvLivePlayback) available() (duration float64, segCount int, ended bool) {
 	raw, err := os.ReadFile(s.playlist)
 	if err != nil {
-		return 0, false
+		return 0, 0, false
 	}
 	for _, line := range strings.Split(string(raw), "\n") {
 		if value, ok := strings.CutPrefix(line, "#EXTINF:"); ok {
@@ -190,12 +433,13 @@ func (s *mkvLivePlayback) available() (duration float64, ended bool) {
 			sec, err := strconv.ParseFloat(field, 64)
 			if err == nil && sec > 0 && !math.IsInf(sec, 0) {
 				duration += sec
+				segCount++
 			}
 		} else if line == "#EXT-X-ENDLIST" {
 			ended = true
 		}
 	}
-	return duration, ended
+	return duration, segCount, ended
 }
 
 // failed 检测转封装子进程已经异常结束。
@@ -208,10 +452,36 @@ func (s *mkvLivePlayback) failed() bool {
 	}
 }
 
+// maintainDiskWindow 在长播大码率 4K 原盘或低磁盘余量时自动滑窗清理早于当前播放位置 90s 的旧分片。
+func (s *mkvLivePlayback) maintainDiskWindow(dir string) {
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-s.stopWindow:
+			return
+		case <-ticker.C:
+			budget := mkvLiveDefaultMaxBytes
+			if free := queryDiskFreeBytes(dir); free > 0 && free < mkvLiveLowDiskGuard {
+				budget = mkvLiveLowDiskMaxBytes
+			}
+			curPos := math.Float64frombits(s.currentPosBits.Load())
+			prevEvicted := s.evictedUntil()
+			nextEvicted := trimLiveHLSSegments(s.playlist, s.origin, curPos, prevEvicted, mkvLiveKeepBehindSec, budget)
+			if nextEvicted > prevEvicted {
+				s.evictedUntilBits.Store(math.Float64bits(nextEvicted))
+			}
+		}
+	}
+}
+
 // close 停止子进程并撤销分片服务，再清理本次会话的缓存。
 func (files mkvPlaybackFiles) close() {
 	if files.live != nil {
 		live := files.live
+		if live.stopWindow != nil {
+			close(live.stopWindow)
+		}
 		if live.unmount != nil {
 			live.unmount()
 		}
@@ -221,8 +491,9 @@ func (files mkvPlaybackFiles) close() {
 	removeRemuxDir(files.dir)
 }
 
-// seekable 检查目标是不是已经发布的时间范围，播放器只能在此范围内直接跳转。
+// seekable 检查目标是否处于当前已发布且未被滑窗回收的分片时间范围内。
 func (s *mkvLivePlayback) seekable(position float64) bool {
-	duration, _ := s.available()
-	return position >= s.origin && position <= s.origin+duration
+	duration, _, _ := s.available()
+	minPos := max(s.origin, s.evictedUntil())
+	return position >= minPos && position <= s.origin+duration
 }

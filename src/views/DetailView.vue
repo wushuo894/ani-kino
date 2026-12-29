@@ -3,8 +3,9 @@ import { imageURL } from '../utils/imageURL'
 import type { DetailNavigationState } from '../utils/detailNavigation'
 import { getEpisodeSeasons, groupEpisodeVersions } from '../utils/episodes'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { useDocumentVisibility, useIntersectionObserver, useIntervalFn, usePreferredReducedMotion, useStorage, useTimeoutFn } from '@vueuse/core'
+import { useIntersectionObserver, useIntervalFn, useStorage, useTimeoutFn } from '@vueuse/core'
 import { useCrossSourceGrouping } from '../composables/useCrossSourceGrouping'
+import { useBackdropCarousel } from '../composables/useBackdropCarousel'
 import { useCopy } from '../composables/useCopy'
 import { NButton, NDropdown, NIcon, NModal, NSwitch, useMessage } from 'naive-ui'
 import AppPopover from '../components/common/AppPopover.vue'
@@ -58,6 +59,7 @@ import { App, type DownloadTask, type EpisodeItem, type MediaItem, type MediaTra
 import { applyMonetFromUrl } from '../composables/useMonetColor'
 import { confirmAction } from '../composables/useConfirmDialog'
 import { formatClock, formatDateCN, formatFileSize, formatMediaDuration } from '../utils/format'
+import { buildMediaTrackRows, formatBitrate, formatVideoRangeLabel, videoRangeBadgeClass } from '../utils/mediaTrackFormat'
 import { formatSubtitleLanguage, formatTrackLanguage } from '../utils/subtitleSearch'
 
 const props = defineProps<{
@@ -695,135 +697,18 @@ function handleMoreActionSelect(key: string) {
   }
 }
 
-const backdropList = computed<string[]>(() => {
-  const val = item.value
-  if (!val) return []
-  const seen = new Set<string>()
-  const out: string[] = []
-  const push = (u?: string) => {
-    const s = (u || '').trim()
-    if (!s || seen.has(s)) return
-    seen.add(s)
-    out.push(s)
-  }
-  if (Array.isArray(val.backdropUrls)) {
-    for (const u of val.backdropUrls) push(u)
-  }
-  if (out.length === 0) {
-    push(val.backdropUrl || val.posterUrl)
-  }
-  return out
+const {
+  backdropSlots,
+  activeBackdropSlot,
+  backdropVisible,
+  handleDetailBackdropLoad,
+} = useBackdropCarousel({
+  item,
+  isVisible: () => props.visible !== false,
+  imageURL,
+  applyMonetFromUrl,
+  backdropLowRes,
 })
-
-// 双层交叉淡入淡出背景槽位（每 15 秒后台预加载下一张后平滑切换，零闪烁）
-const backdropSlots = ref<[string, string]>(['', ''])
-const activeBackdropSlot = ref<0 | 1>(0)
-const documentVisibility = useDocumentVisibility()
-const reducedMotion = usePreferredReducedMotion()
-const backdropVisible = computed(() => props.visible !== false && documentVisibility.value === 'visible')
-const backdropEffectsActive = computed(() => backdropVisible.value && reducedMotion.value !== 'reduce')
-let backdropIndex = 0
-let backdropSwitchSeq = 0
-
-const { pause: pauseBackdropTimer, resume: resumeBackdropTimer } = useIntervalFn(
-  advanceBackdrop,
-  15000,
-  { immediate: false },
-)
-
-function stopBackdropCarousel() {
-  pauseBackdropTimer()
-  backdropSwitchSeq++
-}
-
-function advanceBackdrop() {
-  const list = backdropList.value
-  if (list.length <= 1) return
-  const nextIdx = (backdropIndex + 1) % list.length
-  const nextSrc = list[nextIdx]
-  if (!nextSrc || nextSrc === backdropSlots.value[activeBackdropSlot.value]) return
-
-  const requestURL = imageURL(nextSrc)
-  if (!requestURL) return
-
-  const seq = ++backdropSwitchSeq
-  const preloader = new Image()
-  preloader.onload = () => {
-    if (seq !== backdropSwitchSeq) return
-    const nextSlot: 0 | 1 = activeBackdropSlot.value === 0 ? 1 : 0
-    const nextSlots: [string, string] = [...backdropSlots.value] as [string, string]
-    nextSlots[nextSlot] = nextSrc
-    backdropSlots.value = nextSlots
-    backdropIndex = nextIdx
-    // 下一帧切换活动层触发 CSS opacity 交叉淡入淡出
-    requestAnimationFrame(() => {
-      if (seq !== backdropSwitchSeq) return
-      activeBackdropSlot.value = nextSlot
-      applyMonetFromUrl(nextSrc)
-    })
-  }
-  preloader.onerror = () => {
-    if (seq !== backdropSwitchSeq) return
-    backdropIndex = nextIdx
-  }
-  preloader.src = requestURL
-}
-
-function startBackdropCarousel() {
-  stopBackdropCarousel()
-  if (!backdropEffectsActive.value || backdropList.value.length <= 1) return
-  resumeBackdropTimer()
-}
-
-// 详情隐藏、窗口隐藏或系统要求减少动态效果时停止背景轮播。
-watch(backdropEffectsActive, startBackdropCarousel)
-
-watch(
-  backdropList,
-  (list) => {
-    stopBackdropCarousel()
-    if (list.length === 0) {
-      backdropSlots.value = ['', '']
-      activeBackdropSlot.value = 0
-      backdropIndex = 0
-      return
-    }
-    const curActiveSrc = backdropSlots.value[activeBackdropSlot.value]
-    // 若当前已在展示列表中的某张图（如 previewItem 切到完整 detail），保持当前图无缝衔接并仅启动轮播
-    const existingIdx = curActiveSrc ? list.indexOf(curActiveSrc) : -1
-    if (existingIdx >= 0) {
-      backdropIndex = existingIdx
-    } else {
-      backdropIndex = 0
-      const nextSlots: [string, string] = [...backdropSlots.value] as [string, string]
-      nextSlots[activeBackdropSlot.value] = list[0]
-      backdropSlots.value = nextSlots
-    }
-    startBackdropCarousel()
-  },
-  { immediate: true },
-)
-
-onBeforeUnmount(() => {
-  stopBackdropCarousel()
-})
-
-watch(
-  [item, backdropVisible],
-  ([val, visible]) => {
-    backdropLowRes.value = Boolean(val && !val.backdropUrl)
-    if (val && visible) applyMonetFromUrl(backdropSlots.value[activeBackdropSlot.value] || val.backdropUrl || val.posterUrl)
-  },
-  { immediate: true },
-)
-
-function handleDetailBackdropLoad(e: Event, slotIdx: number) {
-  if (slotIdx !== activeBackdropSlot.value) return
-  const img = e.target as HTMLImageElement | null
-  if (!img || !img.naturalWidth || !img.naturalHeight) return
-  // 仅竖版海报或极低清缩略图才启用放大模糊，避免预览横图(如 800px)切详情原图时发生 scale 闪烁
-  backdropLowRes.value = img.naturalWidth < img.naturalHeight || img.naturalWidth < 480
-}
 const episodes = computed(() => detail.value?.episodes ?? [])
 
 const episodeGroups = computed(() => groupEpisodeVersions(episodes.value))
@@ -1099,29 +984,7 @@ const trackInfoMenus = computed(() => trackInfoKinds.map(menu => {
   }
 }))
 
-// 只展示来源提供的数值。分集级的动态范围和分辨率只补到主视频轨。
-function mediaTrackRows(track: MediaTrack, episode?: EpisodeItem) {
-  const width = track.width || episode?.videoWidth
-  const height = track.height || episode?.videoHeight
-  const rows = [
-    { label: '标题', value: track.title },
-    { label: '语言', value: track.language },
-    { label: '编解码器', value: (track.codec || episode?.videoCodec)?.toUpperCase() },
-    { label: '配置', value: track.profile },
-    { label: '分辨率', value: width && height ? `${width} × ${height}` : episode?.videoResolution },
-    { label: '动态范围', value: episode?.videoRange ? formatVideoRangeLabel(episode.videoRange) : '' },
-    { label: '帧率', value: track.frameRate ? `${Number(track.frameRate.toFixed(3))} fps` : '' },
-    { label: '码率', value: track.bitrate ? formatBitrate(track.bitrate) : '' },
-    { label: '声道布局', value: track.layout },
-    { label: '声道数', value: track.channels ? `${track.channels} ch` : '' },
-    { label: '采样率', value: track.sampleRate ? `${track.sampleRate.toLocaleString()} Hz` : '' },
-    { label: '位深度', value: track.bitDepth ? `${track.bitDepth} bit` : '' },
-    { label: '默认', value: track.isDefault === undefined ? '' : track.isDefault ? '是' : '否' },
-    { label: '强制', value: track.isForced === undefined ? '' : track.isForced ? '是' : '否' },
-    { label: '来源', value: track.type === 'subtitle' || track.type === 'audio' ? (track.external ? '外挂' : '内封') : '' },
-  ]
-  return rows.filter(row => row.value)
-}
+const mediaTrackRows = buildMediaTrackRows
 
 const displayEpisodeTotal = computed(() => {
   if (!item.value) return 0
@@ -1159,32 +1022,6 @@ const metaSummary = computed(() => {
   }
   return parts.join(' · ')
 })
-
-function formatBitrate(bps?: number): string {
-  if (!bps || bps <= 0) return ''
-  if (bps >= 1_000_000) {
-    const mbps = bps / 1_000_000
-    return mbps >= 100 ? `${Math.round(mbps)} Mbps` : `${mbps.toFixed(1)} Mbps`
-  }
-  if (bps >= 1_000) {
-    return `${Math.round(bps / 1_000)} kbps`
-  }
-  return `${bps} bps`
-}
-
-function formatVideoRangeLabel(vr?: string): string {
-  if (!vr) return ''
-  if (vr === 'DV') return '杜比视界'
-  return vr
-}
-
-function videoRangeBadgeClass(vr?: string): string {
-  if (!vr) return ''
-  if (vr === 'DV') return 'is-dolby'
-  if (vr === 'HDR10+' || vr === 'HDR Vivid') return 'is-hdr-plus'
-  if (vr === 'HDR10' || vr === 'HLG' || vr === 'HDR') return 'is-hdr'
-  return 'is-sdr'
-}
 
 const movieHeroSpecs = computed(() => {
   if (item.value?.mediaType !== 'movie' || !selectedEpisode.value) return null
@@ -1310,13 +1147,19 @@ async function handleToggleItemPlayed() {
     await App.setPlayed(item.value.sourceId, item.value.id, '', next)
     item.value.played = next
     if (detail.value) {
+      detail.value.item.played = next
+      if (!next) {
+        detail.value.lastPosition = 0
+        detail.value.lastEpisodeId = ''
+      }
       for (const ep of detail.value.episodes) {
         ep.played = next
         if (!next) ep.positionSec = 0
       }
     }
     emit('favorite-changed')
-    message.success(next ? '已标记为已看' : '已标记为未看')
+    if (!next) emit('history-deleted')
+    message.success(next ? '已标记为已看' : '已标记为未看并重置观看进度')
   } catch (err: any) {
     message.error(err?.message || '更新观看状态失败')
   }
@@ -1327,16 +1170,27 @@ async function handleToggleEpisodePlayed(ep: EpisodeItem, played: boolean) {
   try {
     await App.setPlayed(item.value.sourceId, item.value.id, ep.id, played)
     if (detail.value) {
+      let clearedLastEp = false
       for (const e of detail.value.episodes) {
         if (e.season === ep.season && e.episode === ep.episode) {
           e.played = played
-          if (!played) e.positionSec = 0
+          if (!played) {
+            e.positionSec = 0
+            if (detail.value.lastEpisodeId === e.id) {
+              clearedLastEp = true
+            }
+          }
         }
+      }
+      if (!played && clearedLastEp) {
+        detail.value.lastPosition = 0
+        detail.value.lastEpisodeId = ''
       }
       detail.value.item.played = detail.value.episodes.length > 0 && detail.value.episodes.every((e) => e.played)
     }
     emit('favorite-changed')
-    message.success(played ? `第 ${ep.episode} 集已标记为已看` : `第 ${ep.episode} 集已标记为未看`)
+    if (!played) emit('history-deleted')
+    message.success(played ? `第 ${ep.episode} 集已标记为已看` : `第 ${ep.episode} 集已标记为未看并重置进度`)
   } catch (err: any) {
     message.error(err?.message || '更新单集观看状态失败')
   }

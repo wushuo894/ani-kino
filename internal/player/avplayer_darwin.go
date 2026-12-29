@@ -9,10 +9,12 @@ import (
 	"path/filepath"
 	"sync"
 	"sync/atomic"
+	"time"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
 	"github.com/ebitengine/purego/objc"
+	"github.com/wushuo894/ani-kino/internal/model"
 )
 
 // avTime 和 avTimeRange 保持 CoreMedia 的 CMTime / CMTimeRange ABI。
@@ -54,6 +56,20 @@ type darwinAVPlayer struct {
 	controlRevision           uint64
 	pendingSeek               *avSeek
 	ended, failed             atomic.Bool
+	useAccessLogSpeed         bool
+	speedMeter                avByteRateMeter
+	aspectMode                string
+	rotateDeg                 int
+	mirror                    bool
+	lastViewBounds            nsRect
+	subDelayMs                atomic.Int64
+	videoOutput               objc.ID
+	pipController             objc.ID
+	audioOpts                 avAudioOptions
+	cachedStats               nativeMediaStats
+	statsSampledAt            time.Time
+	cachedChapters            []model.PlayerChapter
+	chaptersLoaded            bool
 	captions                  avCaptionOptions
 	subtitleOverlay           *avSubtitleOverlay
 	streamTimeline            *mkvLivePlayback
@@ -89,6 +105,7 @@ func initAVRuntime() error {
 			return
 		}
 		avRuntime.legible = *(*objc.ID)(unsafe.Pointer(legible))
+		initAVExtrasRuntime(lib)
 		// 继续由上层 WKWebView 接收鼠标事件。
 		avRuntime.viewClass, avRuntime.err = objc.RegisterClass("AniKinoAVPlayerView", objc.GetClass("NSView"), nil, nil, []objc.MethodDef{
 			{Cmd: objc.RegisterName("hitTest:"), Fn: func(_ objc.ID, _ objc.SEL, _ nsPoint) objc.ID { return 0 }},
@@ -120,10 +137,16 @@ func openAVPlayer(req PlayRequest) (nativePlayer, error) {
 		return nil, err
 	}
 	p := &darwinAVPlayer{
-		window:         objc.ID(req.WindowHandle),
-		startSec:       req.StartSec,
-		speed:          clampFloat(req.Settings.DefaultSpeed, 0.5, 2, 1),
-		streamTimeline: req.streamTimeline,
+		window:            objc.ID(req.WindowHandle),
+		startSec:          req.StartSec,
+		speed:             clampFloat(req.Settings.DefaultSpeed, 0.25, 8.0, 1.0),
+		paused:            req.startPaused,
+		aspectMode:        normalizeAspectMode(req.Settings.AspectMode),
+		useAccessLogSpeed: !filepath.IsAbs(req.TargetURL) && !isLoopbackStreamURL(req.TargetURL) && req.streamTimeline == nil,
+		streamTimeline:    req.streamTimeline,
+	}
+	if p.useAccessLogSpeed {
+		p.speedMeter.Reset(time.Now())
 	}
 	if p.streamTimeline != nil {
 		p.startSec = max(0, p.startSec-p.streamTimeline.origin)
@@ -131,6 +154,12 @@ func openAVPlayer(req PlayRequest) (nativePlayer, error) {
 	p.captions.requested = -1
 	p.captions.preferLanguage = req.Settings.PreferSubtitleLang
 	p.captions.startSelection = req.TrackSelection
+	p.audioOpts.requested = -1
+	if p.streamTimeline != nil && p.streamTimeline.multiAudio && p.streamTimeline.initialAudioID > 0 {
+		p.audioOpts.requested = p.streamTimeline.initialAudioID
+	}
+	p.audioOpts.preferLanguage = req.Settings.PreferAudioLang
+	p.audioOpts.startSelection = req.TrackSelection
 	onAVMain(func() {
 		text := avSend[objc.ID](objc.ID(objc.GetClass("NSString")), "stringWithUTF8String:", req.TargetURL)
 		selector := "URLWithString:"
@@ -145,10 +174,22 @@ func openAVPlayer(req PlayRequest) (nativePlayer, error) {
 		if p.item == 0 {
 			return
 		}
+		// 高倍速（>2x）下使用 TimeDomain 保持清晰人声，关闭音调校正时使用 Varispeed。
+		pitchAlgo := avExtrasRuntime.pitchVarispeed
+		if req.Settings.AudioPitchCorrection {
+			pitchAlgo = avExtrasRuntime.pitchTimeDomain
+		}
+		if pitchAlgo != 0 {
+			avSend[struct{}](p.item, "setAudioTimePitchAlgorithm:", pitchAlgo)
+		}
 		p.player = avSend[objc.ID](avSend[objc.ID](objc.ID(objc.GetClass("AVPlayer")), "alloc"), "initWithPlayerItem:", p.item)
-		if p.player != 0 && req.Settings.RememberVolume {
-			avSend[struct{}](p.player, "setVolume:", float32(clampInt(req.Settings.LastVolume, 0, 100))/100)
-			avSend[struct{}](p.player, "setMuted:", req.Settings.LastMuted)
+		if p.player != 0 {
+			// 允许 macOS 原生 AirPlay 2 隔空播放输出。
+			avSend[struct{}](p.player, "setAllowsExternalPlayback:", true)
+			if req.Settings.RememberVolume {
+				avSend[struct{}](p.player, "setVolume:", float32(clampInt(req.Settings.LastVolume, 0, 100))/100)
+				avSend[struct{}](p.player, "setMuted:", req.Settings.LastMuted)
+			}
 		}
 	})
 	if p.player == 0 {
@@ -161,6 +202,9 @@ func openAVPlayer(req PlayRequest) (nativePlayer, error) {
 // prepareState 返回 AVPlayerItem 的异步装载结果，并按 AVFoundation 错误分类。
 func (p *darwinAVPlayer) prepareState() (ready bool, err error) {
 	onAVMain(func() {
+		if p.useAccessLogSpeed {
+			p.sampleAccessLogSpeed()
+		}
 		status := avSend[int](p.item, "status")
 		if status == 2 {
 			err = avItemError(avSend[objc.ID](p.item, "error"))
@@ -218,8 +262,12 @@ func (p *darwinAVPlayer) attachAndStart() error {
 		avSend[struct{}](view, "setAutoresizingMask:", nsViewWidthSizable|nsViewHeightSizable)
 		avSend[struct{}](content, "addSubview:positioned:relativeTo:", view, nsWindowBelow, objc.ID(0))
 		p.view, p.layer = view, layer
+		p.applyAspectModeLocked()
+		p.applyTransformLocked()
+		p.initPiPLocked()
 		p.observeEnd()
 		p.loadSubtitleGroup()
+		p.loadAudioGroupLocked()
 		if p.streamTimeline != nil || (p.startSec > 0 && !math.IsInf(p.startSec, 0)) {
 			p.startingSeek = true
 			p.seek(p.startSec)
@@ -261,17 +309,29 @@ func (p *darwinAVPlayer) snapshot() (s nativePlaybackSnapshot) {
 		if p.player == 0 {
 			return
 		}
+		if p.view != 0 && (p.rotateDeg != 0 || p.mirror) {
+			vb := avSend[nsRect](p.view, "bounds")
+			if vb != p.lastViewBounds {
+				p.applyTransformLocked()
+			}
+		}
 		if pending := p.pendingSeek; pending != nil {
 			if result := pending.result.Load(); result != 0 {
 				s.seeked = result > 0
 				p.pendingSeek = nil
 				if p.startingSeek {
 					p.startingSeek = false
-					p.applyRate()
 				}
+				// 跳转完成后按用户真实的暂停意图恢复播放或保持暂停。
+				p.applyRate()
 			}
 		}
-		s.position = avSend[avTime](p.player, "currentTime").seconds()
+		if p.pendingSeek != nil {
+			// 异步跳转尚未完成前保持上报目标时间，防止界面进度条短暂弹回旧位置。
+			s.position = p.pendingSeek.target
+		} else {
+			s.position = avSend[avTime](p.player, "currentTime").seconds()
+		}
 		s.duration = avSend[avTime](p.item, "duration").seconds()
 		s.ready = !p.startingSeek && avSend[bool](p.layer, "isReadyForDisplay")
 		s.nativeControlState = p.controlState()
@@ -279,6 +339,9 @@ func (p *darwinAVPlayer) snapshot() (s nativePlaybackSnapshot) {
 		size := avSend[nsSize](p.item, "presentationSize")
 		s.width, s.height = int(size.Width), int(size.Height)
 		s.cacheEnd = p.loadedRangeEnd(s.position)
+		if p.useAccessLogSpeed {
+			s.cacheSpeedBytes = p.sampleAccessLogSpeed()
+		}
 		s.ended = p.ended.Load()
 		s.failed = p.failed.Load() || avSend[int](p.item, "status") == 2 || avSend[int](p.player, "status") == 2
 		if timeline := p.streamTimeline; timeline != nil {
@@ -290,8 +353,44 @@ func (p *darwinAVPlayer) snapshot() (s nativePlaybackSnapshot) {
 			s.failed = s.failed || timeline.failed()
 		}
 		s.tracks = p.subtitleSnapshot()
+		s.audioTracks = p.audioSnapshotLocked()
+		s.stats = p.sampleMediaStatsLocked()
+		s.chapters = p.readAssetChaptersLocked()
+		s.pipActive = p.pipActiveLocked()
 	})
 	return s
+}
+
+// networkSpeed 返回直连远端流当前的平滑拉流速度（bytes/s），供起播阶段无锁读取。
+func (p *darwinAVPlayer) networkSpeed() int64 {
+	if !p.useAccessLogSpeed {
+		return 0
+	}
+	return p.speedMeter.SpeedBytes(time.Now())
+}
+
+// sampleAccessLogSpeed 仅对直连远端 HTTP/HLS 读取 AVPlayerItemAccessLog 真实累计传输字节。
+func (p *darwinAVPlayer) sampleAccessLogSpeed() int64 {
+	if !p.useAccessLogSpeed || p.item == 0 {
+		return 0
+	}
+	accessLog := avSend[objc.ID](p.item, "accessLog")
+	var totalBytes int64
+	if accessLog != 0 {
+		events := avSend[objc.ID](accessLog, "events")
+		if events != 0 {
+			for i, count := uintptr(0), avSend[uintptr](events, "count"); i < count; i++ {
+				ev := avSend[objc.ID](events, "objectAtIndex:", i)
+				if ev == 0 {
+					continue
+				}
+				if transferred := avSend[int64](ev, "numberOfBytesTransferred"); transferred > 0 {
+					totalBytes += transferred
+				}
+			}
+		}
+	}
+	return p.speedMeter.UpdateTotal(time.Now(), totalBytes)
 }
 
 // loadedRangeEnd 返回播放头所在连续缓冲区的结束位置，避免把不相邻的分片算进缓冲条。
@@ -376,6 +475,10 @@ func (p *darwinAVPlayer) seek(sec float64) {
 	}
 	// 保证未知时长的直播也不会将超出 CMTime 表示范围的跳转值传给系统。
 	sec = min(sec, float64(1<<50))
+	// 跳转发起瞬间暂停底层输出，防止目标帧尚未就绪前旧画面和音频继续播放拖尾。
+	if !p.paused {
+		avSend[struct{}](p.player, "pause")
+	}
 	pending := &avSeek{target: sec}
 	p.pendingSeek = pending
 	block := objc.NewBlock(func(_ objc.Block, finished bool) {
@@ -396,6 +499,9 @@ func (p *darwinAVPlayer) close() {
 	onAVMain(func() {
 		p.replaceSubtitleOverlay(nil)
 		p.closeSubtitleGroup()
+		p.closeAudioGroupLocked()
+		p.releasePiPLocked()
+		p.releaseVideoOutputLocked()
 		for i, observer := range p.observers {
 			if observer != 0 {
 				avSend[struct{}](p.center, "removeObserver:", observer)

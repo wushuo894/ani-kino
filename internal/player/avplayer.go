@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"image"
 	"log"
 	"math"
 	"net/url"
@@ -19,7 +20,6 @@ import (
 var errAVPlayerUnsupported = errors.New("AVPlayer 不支持此片源的格式或解码器")
 
 const (
-	avPlayerFallbackBudget = 8 * time.Second // 有备用内核时，远端读取和首帧共同使用此时限。
 	avPlayerFirstFrameWait = 10 * time.Second
 )
 
@@ -49,7 +49,15 @@ type nativePlayer interface {
 	prepareState() (bool, error)
 	attachAndStart() error
 	snapshot() nativePlaybackSnapshot
+	networkSpeed() int64
 	control(nativePlayerControl, float64) (nativeControlState, error)
+	setAspectMode(string) error
+	setVideoTransform(int, bool) error
+	stepFrame(int) (nativeControlState, error)
+	setSubDelay(float64)
+	captureFrame() (*image.RGBA, error)
+	selectAudio(int) (*model.PlaybackTrackChoice, error)
+	togglePiP() (bool, error)
 	selectSubtitle(int, *avASSInput, *bitmapSubtitle) error
 	close()
 }
@@ -57,10 +65,15 @@ type nativePlayer interface {
 type nativePlaybackSnapshot struct {
 	nativeControlState
 	position, duration, cacheEnd float64
+	cacheSpeedBytes              int64
 	width, height                int
 	ready, buffering             bool
 	seeked, ended, failed        bool
+	pipActive                    bool
+	stats                        nativeMediaStats
 	tracks                       []model.PlayerTrack
+	audioTracks                  []model.PlayerTrack
+	chapters                     []model.PlayerChapter
 }
 
 type nativeControlState struct {
@@ -76,7 +89,19 @@ type nativePlayback struct {
 	state                    nativePlaybackSnapshot // 由 Manager.mu 保护，供前端轮询直接读取。
 	files                    mkvPlaybackFiles       // AVPlayer 释放资源后关闭分片服务并清理。
 	captions                 nativeCaptionSession
-	handoff, handoffFinished bool // 受 Manager.mu 保护，切换字幕内核时保留逻辑播放会话。
+	chapters                 []model.PlayerChapter // MKV 探测阶段得到的章节列表。
+	mkvAudioTracks           []model.PlayerTrack   // MKV 原始音频轨列表，供 AVPlayer 切音轨展示与重映射。
+	dvLabel                  string                // MKV 探测阶段识别到的杜比视界 Profile 标签。
+	remote                   bool                  // 标记当前播放是否为网络流，本地文件不上报网速。
+	viaStreamProxy           bool                  // 标记原始片源是否经由本机回环流服务拉取。
+	handoff, handoffFinished bool                  // 受 Manager.mu 保护，切换同内核重定位时保留逻辑播放会话。
+}
+
+// SetPlaybackSpeedProvider 连接本地流服务，为原生内核及起播阶段提供实时回源网速（bytes/s）。
+func (m *Manager) SetPlaybackSpeedProvider(provider func() int64) {
+	m.mu.Lock()
+	m.playbackSpeedProvider = provider
+	m.mu.Unlock()
 }
 
 // AVPlayerAvailable 返回当前平台是否提供原生内核。
@@ -122,10 +147,6 @@ func applyEpisodeMarkers(st *model.PlayerPlaybackState, markers []model.EpisodeM
 
 // requiresMPV 保留只能使用 libmpv 的传输、容器和字幕工作流。
 func requiresMPV(req PlayRequest) bool {
-	selection := req.TrackSelection
-	if selection != nil && selection.Audio != nil {
-		return true
-	}
 	for _, sub := range req.Subtitles {
 		if subtitleSource(sub) != "" && !isNativeTextSubtitle(sub) && !isASSSubtitle(sub) && !isBitmapSubtitle(nativeSubtitleFormat(sub)) {
 			return true
@@ -171,10 +192,40 @@ func TargetFormatHint(target, fileName string) string {
 	return path.Ext(fileName)
 }
 
+// setStartingSpeed 登记当前起播准备阶段的实时测速来源，防止首帧出现前一直显示 0。
+func (m *Manager) setStartingSpeed(fn func() int64) {
+	m.mu.Lock()
+	m.startingSpeed = fn
+	m.mu.Unlock()
+}
+
+// setStartupProgress 更新起播阶段文案与百分比进度（0~100），供前端起播幕布实时展示。
+func (m *Manager) setStartupProgress(stage string, pct int) {
+	if pct < 0 {
+		pct = 0
+	} else if pct > 100 {
+		pct = 100
+	}
+	m.mu.Lock()
+	if !m.hasPendingSeek {
+		m.startupStage = stage
+		m.startupProgress = pct
+	}
+	m.mu.Unlock()
+}
+
 // playAVPlayer 确认媒体和首帧均就绪后发布会话，失败时只清理尚未发布的实例。
 // 调用方持有 playMu。
 func (m *Manager) playAVPlayer(ctx context.Context, req PlayRequest) error {
 	nativeReq := req
+	isRemote := !filepath.IsAbs(req.TargetURL)
+	viaStreamProxy := isLoopbackStreamURL(req.TargetURL)
+	defer m.setStartingSpeed(nil)
+	if isRemote && viaStreamProxy {
+		m.mu.Lock()
+		m.startingSpeed = m.playbackSpeedProvider
+		m.mu.Unlock()
+	}
 	var mkv mkvPlaybackFiles
 	published := false
 	defer func() {
@@ -193,20 +244,35 @@ func (m *Manager) playAVPlayer(ctx context.Context, req PlayRequest) error {
 			}
 		}
 	}
-	if strings.EqualFold(TargetFormatHint(req.TargetURL, req.FormatHint), ".mkv") {
+	startAt := time.Now()
+	var remuxMs, itemMs, firstFrameMs int64
+	isMKV := strings.EqualFold(TargetFormatHint(req.TargetURL, req.FormatHint), ".mkv")
+	if isMKV {
+		remuxStarted := time.Now()
 		m.mu.Lock()
 		mount := m.mountPlaybackHLS
 		m.mu.Unlock()
+		var onMKVSpeed func(func() int64)
+		if isRemote && !viaStreamProxy {
+			onMKVSpeed = m.setStartingSpeed
+		}
 		var err error
-		mkv, err = remuxMKV(ctx, req.TargetURL, m.cacheDir, assPath, req.StartSec, mount)
+		mkv, err = remuxMKV(ctx, req.TargetURL, m.cacheDir, assPath, req.StartSec,
+			req.Settings.PreferAudioLang, req.TrackSelection, mount, onMKVSpeed, m.setStartupProgress)
 		if err != nil {
 			return &avPlayerStartError{stage: "remux", cause: err}
 		}
+		remuxMs = time.Since(remuxStarted).Milliseconds()
 		nativeReq.TargetURL = mkv.video
 		nativeReq.streamTimeline = mkv.live
 	}
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if isMKV {
+		m.setStartupProgress("正在加载媒体信息", 80)
+	} else {
+		m.setStartupProgress("正在加载媒体信息", 35)
 	}
 	driver, err := openAVPlayer(nativeReq)
 	if err != nil {
@@ -217,28 +283,61 @@ func (m *Manager) playAVPlayer(ctx context.Context, req PlayRequest) error {
 			driver.close()
 		}
 	}()
+	if isRemote && !viaStreamProxy && mkv.live == nil {
+		m.setStartingSpeed(driver.networkSpeed)
+	}
 
-	if err := waitForAVPlayerItem(ctx, driver); err != nil {
-		return &avPlayerStartError{stage: "item", cause: err}
+	m.mu.Lock()
+	hasActive := m.activeNative != nil || m.activeCtx != 0
+	m.mu.Unlock()
+	needsInitialSeek := mkv.live != nil || (req.StartSec > 0 && !math.IsInf(req.StartSec, 0))
+	// 首次从头起播且无旧播放器需保底时，跳过串行等待 item 就绪，直接挂载图层并行解码首帧。
+	if hasActive || needsInitialSeek {
+		itemStarted := time.Now()
+		if err := waitForAVPlayerItem(ctx, driver); err != nil {
+			return &avPlayerStartError{stage: "item", cause: err}
+		}
+		itemMs = time.Since(itemStarted).Milliseconds()
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := m.stopAndWait(6 * time.Second); err != nil {
-		return err
+	if hasActive {
+		if err := m.stopAndWait(6 * time.Second); err != nil {
+			return err
+		}
 	}
 	if !m.IsCurrent(req.Session) {
 		return context.Canceled
+	}
+	if isMKV {
+		m.setStartupProgress("正在解码首帧画面", 92)
+	} else {
+		m.setStartupProgress("正在解码首帧画面", 75)
 	}
 	if err := driver.attachAndStart(); err != nil {
 		return &avPlayerStartError{stage: "surface", cause: err}
 	}
 
+	firstFrameStarted := time.Now()
 	state, err := waitForAVPlayerFirstFrame(ctx, driver)
 	if err != nil {
 		return &avPlayerStartError{stage: "first_frame", cause: err}
 	}
-	active := &nativePlayback{driver: driver, stop: make(chan struct{}), state: state, files: mkv}
+	firstFrameMs = time.Since(firstFrameStarted).Milliseconds()
+	log.Printf("[AniKino][Player] AVPlayer 起播分解：session=%d remuxMs=%d itemMs=%d firstFrameMs=%d totalMs=%d",
+		req.Session, remuxMs, itemMs, firstFrameMs, time.Since(startAt).Milliseconds())
+	active := &nativePlayback{
+		driver:         driver,
+		stop:           make(chan struct{}),
+		state:          state,
+		files:          mkv,
+		chapters:       mkv.chapters,
+		mkvAudioTracks: mkv.audioTracks,
+		dvLabel:        mkv.dvLabel,
+		remote:         isRemote,
+		viaStreamProxy: viaStreamProxy,
+	}
 	done := make(chan struct{})
 	m.mu.Lock()
 	if m.windowClosing || m.session != req.Session {
@@ -250,13 +349,28 @@ func (m *Manager) playAVPlayer(ctx context.Context, req PlayRequest) error {
 		return err
 	}
 	active.captions.init(req.Subtitles, mkv.effects, assPath, []string{m.fontDir, mkv.fonts})
+	if m.nativeSubDelay != 0 {
+		driver.setSubDelay(m.nativeSubDelay)
+	}
 	m.activeNative = active
 	m.activeDone = done
-	m.registerLoadLocked(req, "original", model.VideoQualityOptions{}, model.SubtitleStyleOptions{})
+	initRotate, initMirror := 0, false
+	if req.captionHandoff != nil {
+		initRotate = normalizeVideoRotate(m.currentVideoOpts.VideoRotate)
+		initMirror = m.currentVideoOpts.VideoMirror
+	}
+	m.registerLoadLocked(req, "original", model.VideoQualityOptions{
+		AspectMode:  normalizeAspectMode(req.Settings.AspectMode),
+		VideoRotate: initRotate,
+		VideoMirror: initMirror,
+	}, model.SubtitleStyleOptions{})
 	if state.seeked {
 		m.seekSerial++
 	}
 	m.mu.Unlock()
+	if initRotate != 0 || initMirror {
+		_ = driver.setVideoTransform(initRotate, initMirror)
+	}
 	published = true
 
 	if req.OnStarted != nil {
@@ -269,7 +383,7 @@ func (m *Manager) playAVPlayer(ctx context.Context, req PlayRequest) error {
 
 // waitForAVPlayerItem 等待系统加载媒体属性，同时允许停止或下一次起播取消等待。
 func waitForAVPlayerItem(ctx context.Context, driver nativePlayer) error {
-	ticker := time.NewTicker(100 * time.Millisecond)
+	ticker := time.NewTicker(20 * time.Millisecond)
 	defer ticker.Stop()
 	timeout := time.NewTimer(15 * time.Second)
 	defer timeout.Stop()
@@ -292,7 +406,7 @@ func waitForAVPlayerItem(ctx context.Context, driver nativePlayer) error {
 
 // waitForAVPlayerFirstFrame 区分媒体打开成功和实际出画，也覆盖首次 seek 卡住的情况。
 func waitForAVPlayerFirstFrame(ctx context.Context, driver nativePlayer) (nativePlaybackSnapshot, error) {
-	ticker := time.NewTicker(50 * time.Millisecond)
+	ticker := time.NewTicker(15 * time.Millisecond)
 	defer ticker.Stop()
 	timeout := time.NewTimer(avPlayerFirstFrameWait)
 	defer timeout.Stop()
@@ -331,6 +445,7 @@ func (m *Manager) runAVPlayer(active *nativePlayback, done chan struct{}, req Pl
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
 	var lastSample time.Time
+	var lastABJump time.Time
 	for {
 		select {
 		case <-active.stop:
@@ -346,10 +461,18 @@ func (m *Manager) runAVPlayer(active *nativePlayback, done chan struct{}, req Pl
 			if s.seeked {
 				m.seekSerial++
 			}
+			abA, abB := m.nativeABLoopA, m.nativeABLoopB
 			m.mu.Unlock()
+			if active.files.live != nil && s.ready {
+				active.files.live.updatePlaybackPosition(s.position)
+			}
 			if s.ended || s.failed {
 				m.finishAVPlayer(active, done, req, s)
 				return
+			}
+			if s.ready && !s.paused && abA >= 0 && abB > abA && s.position >= abB && now.Sub(lastABJump) >= 400*time.Millisecond {
+				lastABJump = now
+				go func(target float64) { _ = m.Seek(target, false) }(abA)
 			}
 			// 防止续播 seek 尚未完成时写入零进度。
 			if s.ready && (s.seeked || now.Sub(lastSample) >= time.Second) {
@@ -386,6 +509,10 @@ func (m *Manager) finishAVPlayer(active *nativePlayback, done chan struct{}, req
 	active.driver.close()
 	active.captions.cancel()
 	active.files.close()
+	if m.cacheDir != "" {
+		cacheDir := m.cacheDir
+		go pruneMKVFontCache(cacheDir, mkvFontCacheMaxBytes, mkvFontCacheMaxAge, time.Now())
+	}
 	if !s.ready && s.position == 0 && req.StartSec > 0 && !math.IsInf(req.StartSec, 0) {
 		s.position = req.StartSec
 	}
@@ -401,28 +528,16 @@ func (m *Manager) finishAVPlayer(active *nativePlayback, done chan struct{}, req
 	}
 }
 
-// playSelectedAVPlayer 在 AVPlayer 起播失败时尝试一次已安装的 libmpv，正常取消直接结束。
+// playSelectedAVPlayer 在首选内核为 AVPlayer 时始终由 AVPlayer 处理，不再自动回退到 libmpv。
 func (m *Manager) playSelectedAVPlayer(ctx context.Context, req PlayRequest) (handled bool, err error) {
 	if PreferredEngine(req.Settings.PlaybackEngine) != model.PlaybackEngineAVPlayer {
 		return false, nil
 	}
-	libmpvReady := m.discoverLibmpv(req.Settings.LibmpvPath) != ""
 	if requiresMPV(req) {
-		if !libmpvReady {
-			return true, errors.New("此片源或字幕需要 libmpv，请在「内核与画质」安装 libmpv")
-		}
-		return false, nil
-	}
-	attempt := ctx
-	if libmpvReady {
-		if target, parseErr := url.Parse(req.TargetURL); parseErr == nil && (target.Scheme == "http" || target.Scheme == "https") {
-			var cancel context.CancelFunc
-			attempt, cancel = context.WithTimeout(ctx, avPlayerFallbackBudget)
-			defer cancel()
-		}
+		return true, errors.New("当前片源、音轨或字幕不受 AVPlayer 支持，请手动切换内核为 libmpv 后重试")
 	}
 	started := time.Now()
-	err = m.playAVPlayer(attempt, req)
+	err = m.playAVPlayer(ctx, req)
 	if err == nil {
 		log.Printf("[AniKino][Player] AVPlayer 首帧就绪：session=%d elapsedMs=%d", req.Session, time.Since(started).Milliseconds())
 		return true, nil
@@ -432,20 +547,14 @@ func (m *Manager) playSelectedAVPlayer(ctx context.Context, req PlayRequest) (ha
 	}
 
 	var startup *avPlayerStartError
-	if !errors.As(err, &startup) && !errors.Is(err, errAVPlayerUnsupported) && !errors.Is(err, context.DeadlineExceeded) {
-		return true, err
-	}
 	stage := "prepare"
-	if startup != nil {
+	if errors.As(err, &startup) && startup != nil {
 		stage = startup.stage
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		err = errors.New("AVPlayer 起播超时")
 	}
-	log.Printf("[AniKino][Player] AVPlayer 起播未完成：session=%d stage=%s elapsedMs=%d fallback=%t reason=%q",
-		req.Session, stage, time.Since(started).Milliseconds(), libmpvReady, err.Error())
-	if !libmpvReady {
-		return true, fmt.Errorf("%w，请在「内核与画质」安装 libmpv 后重试", err)
-	}
-	return false, nil
+	log.Printf("[AniKino][Player] AVPlayer 起播未完成：session=%d stage=%s elapsedMs=%d reason=%q",
+		req.Session, stage, time.Since(started).Milliseconds(), err.Error())
+	return true, fmt.Errorf("%w，如需播放可手动切换内核为 libmpv", err)
 }

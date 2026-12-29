@@ -33,7 +33,7 @@ func (s *Server) handlePlaybackHLS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
-	case name == "index.m3u8":
+	case name == "index.m3u8", strings.HasPrefix(name, "stream-") && filepath.Ext(name) == ".m3u8":
 		w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
 		w.Header().Set("Cache-Control", "no-store")
 		// 每次都发送完整清单，避免一秒内多次更新被 If-Modified-Since 合并。
@@ -46,7 +46,9 @@ func (s *Server) handlePlaybackHLS(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
 			_, _ = w.Write(content)
 		}
-	case name == "init.mp4", strings.HasPrefix(name, "part-") && filepath.Ext(name) == ".m4s":
+	case name == "init.mp4",
+		strings.HasPrefix(name, "init-") && filepath.Ext(name) == ".mp4",
+		strings.HasPrefix(name, "part-") && filepath.Ext(name) == ".m4s":
 		w.Header().Set("Content-Type", "video/mp4")
 		http.ServeFile(w, r, filepath.Join(dir.(string), name))
 	default:

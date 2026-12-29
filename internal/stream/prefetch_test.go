@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -58,5 +59,82 @@ func TestRangeProxy_MultiThreadPrefetchAndServe(t *testing.T) {
 	want := payload[start : end+1]
 	if !bytes.Equal(got, want) {
 		t.Fatalf("range bytes mismatch: got %d bytes, want %d bytes", len(got), len(want))
+	}
+}
+
+func TestRangeProxy_SingleConnEdgeCache(t *testing.T) {
+	payload := make([]byte, 3<<20) // 3 MiB
+	for i := range payload {
+		payload[i] = byte((i*7 + 3) % 253)
+	}
+	var headHits, tailHits atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rng := r.Header.Get("Range")
+		if rng == "bytes=0-524287" || rng == "bytes=0-262143" {
+			headHits.Add(1)
+		}
+		if rng == "bytes=2097152-3145727" {
+			tailHits.Add(1)
+		}
+		http.ServeContent(w, r, "episode.mkv", time.Unix(1700000000, 0), bytes.NewReader(payload))
+	}))
+	defer upstream.Close()
+
+	srv, err := Start(nil, t.TempDir())
+	if err != nil {
+		t.Fatalf("Start stream server failed: %v", err)
+	}
+	defer srv.Close()
+
+	// conns=1 单连接模式（AVPlayer MKV 默认路径）
+	proxyURL := srv.RegisterRangeProxy(upstream.URL+"/episode.mkv", 1, model.MediaSource{})
+
+	fetchRange := func(hdr string) []byte {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodGet, proxyURL, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Range", hdr)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusPartialContent {
+			t.Fatalf("Range %s: expected 206, got %d", hdr, resp.StatusCode)
+		}
+		b, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+
+	// 连续两次读取首块与尾块（模拟 probeMKVEBML + FFmpeg 起播 + FFmpeg Seek 重启）
+	if got := fetchRange("bytes=0-65535"); !bytes.Equal(got, payload[:65536]) {
+		t.Fatalf("head slice 1 mismatch")
+	}
+	if got := fetchRange("bytes=1024-262143"); !bytes.Equal(got, payload[1024:262144]) {
+		t.Fatalf("head slice 2 mismatch")
+	}
+	if headHits.Load() != 1 {
+		t.Fatalf("head should only hit upstream once, got %d", headHits.Load())
+	}
+
+	tailStart := len(payload) - 16384
+	if got := fetchRange("bytes=3129344-"); !bytes.Equal(got, payload[tailStart:]) {
+		t.Fatalf("tail slice 1 mismatch")
+	}
+	if got := fetchRange("bytes=3129344-3145727"); !bytes.Equal(got, payload[tailStart:]) {
+		t.Fatalf("tail slice 2 mismatch")
+	}
+	if tailHits.Load() != 1 {
+		t.Fatalf("tail should only hit upstream once, got %d", tailHits.Load())
+	}
+
+	// 验证从 0 开始跨过 512 KiB 首块边界的流式无缝拼接
+	if got := fetchRange("bytes=0-1048575"); !bytes.Equal(got, payload[:1048576]) {
+		t.Fatalf("stitched prefix+stream bytes mismatch")
 	}
 }

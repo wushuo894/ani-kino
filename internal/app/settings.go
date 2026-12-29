@@ -106,8 +106,11 @@ func (a *App) GetImageCacheStats() model.ImageCacheStats {
 	return model.ImageCacheStats{FileCount: count, TotalSize: total}
 }
 
-// ClearImageCache 清空本地图片缓存。
+// ClearImageCache 清空本地图片缓存，并在非播放状态下同步清理媒体临时字体与缩略图缓存。
 func (a *App) ClearImageCache() error {
+	if a.player != nil {
+		a.player.ClearMediaTempCache()
+	}
 	return a.stream.ClearCache()
 }
 

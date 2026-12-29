@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import defaultKeybindings from '../../internal/model/default_keybindings.json'
 import { groupEpisodeVersions } from '../utils/episodes'
-import { defineAsyncComponent, computed, markRaw, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
-import { useDebounceFn, useEventListener, useIntervalFn, useStorage, useTimeoutFn } from '@vueuse/core'
+import { defineAsyncComponent, computed, markRaw, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useDebounceFn, useEventListener, useIntervalFn, useTimeoutFn } from '@vueuse/core'
 import { NButton, NIcon, NInput, NSlider, NSwitch, useMessage } from 'naive-ui'
 import {
   ArrowBackOutline,
@@ -37,16 +37,10 @@ import {
 } from '@vicons/ionicons5'
 import {
   App as Backend,
-  events,
-  type DanmakuSearchEpisode,
   type EpisodeItem,
   type MediaItem,
-  type MediaSource,
-  type PlayerDanmakuPayload,
   type PlayerPlaybackState,
   type PlaybackFailureNotice,
-  type SourceLine,
-  type SourceLineProbeResult,
   type VideoQualityOptions,
 } from '../mygo'
 import DanmakuCanvas from '../components/player/DanmakuCanvas.vue'
@@ -64,6 +58,13 @@ import ShareLinkModal from '../components/common/ShareLinkModal.vue'
 import { formatClock } from '../utils/format'
 import { PLAYBACK_STATE_INTERVAL_MS } from '../utils/playbackTiming'
 import { resolveHDRMode } from '../utils/playbackHDR'
+import {
+  findChapterIndexAt,
+  resolveChapterSpanAt,
+  resolveSpecialChapterSpans,
+} from '../utils/playerChapters'
+import { usePlayerSourceLines } from '../composables/usePlayerSourceLines'
+import { danmakuAreaOptions, usePlayerDanmaku } from '../composables/usePlayerDanmaku'
 
 const props = defineProps<{
   immersiveWindow: boolean
@@ -92,6 +93,8 @@ const state = ref<PlayerPlaybackState>({
   engine: '',
   active: true,
   playbackReady: false,
+  startupStage: '',
+  startupProgress: 0,
   paused: false,
   buffering: false,
   muted: false,
@@ -165,261 +168,12 @@ const showChapterPanel = ref(false)
 const showSpeedPanel = ref(false)
 const showAudioPanel = ref(false)
 const showVersionPanel = ref(false)
-const showLinePanel = ref(false)
-const currentSourceObj = ref<MediaSource | null>(null)
-const lineProbeMap = ref<Record<string, SourceLineProbeResult>>({})
-const lineProbing = ref(false)
-const lineSwitching = ref(false)
 let stopLineSwitchListener: (() => void) | undefined
-
-const availableSourceLines = computed<SourceLine[]>(() => currentSourceObj.value?.lines || [])
-const activeSourceLineId = computed(() => currentSourceObj.value?.activeLineId || '')
-// 恢复面板只列出可切换的线路，本地播放中断时不显示网络线路。
-const recoveryBackupLines = computed(() => props.offlineOnly || state.value.offlineLocal || availableSourceLines.value.length <= 1
-  ? []
-  : availableSourceLines.value.filter(line => line.id !== activeSourceLineId.value))
-const activeSourceLineName = computed(() => {
-  const cur = availableSourceLines.value.find((l) => l.id === activeSourceLineId.value)
-  return cur?.name || '线路'
-})
-
-async function refreshCurrentSourceLines() {
-  const sid = (state.value.sourceId || props.sourceId || '').trim()
-  if (!sid) {
-    currentSourceObj.value = null
-    return
-  }
-  try {
-    const list = (await Backend.listSources()) || []
-    if ((state.value.sourceId || props.sourceId || '').trim() === sid) {
-      currentSourceObj.value = list.find((s) => s.id === sid) || null
-    }
-  } catch {
-    if ((state.value.sourceId || props.sourceId || '').trim() === sid) {
-      currentSourceObj.value = null
-    }
-  }
-}
-
-async function handleProbePlayerLines() {
-  if (lineProbing.value || !currentSourceObj.value || availableSourceLines.value.length <= 1) return
-  lineProbing.value = true
-  try {
-    const res = (await Backend.testSourceLines(currentSourceObj.value)) || []
-    const nextMap: Record<string, SourceLineProbeResult> = {}
-    for (const r of res) {
-      nextMap[r.lineId] = r
-    }
-    lineProbeMap.value = nextMap
-  } catch {
-    // 忽略测速异常
-  } finally {
-    lineProbing.value = false
-  }
-}
-
-async function handleSwitchPlayerLine(line: SourceLine) {
-  if (lineSwitching.value || line.id === activeSourceLineId.value) return
-  lineSwitching.value = true
-  showLinePanel.value = false
-  showToast(`正在切换线路「${line.name}」并续播...`, 2400)
-  try {
-    const switched = await Backend.playerSwitchSourceLine(line.id)
-    if (currentSourceObj.value) {
-      currentSourceObj.value = { ...currentSourceObj.value, activeLineId: switched.id, url: switched.url }
-    }
-    showToast(`已切换至线路「${switched.name || line.name}」`, 1800)
-  } catch (err: any) {
-    message.error(err?.message || '切换线路失败')
-    void refreshCurrentSourceLines()
-  } finally {
-    lineSwitching.value = false
-  }
-}
-
-function shortLineHost(raw?: string): string {
-  const s = (raw || '').trim()
-  if (!s) return ''
-  return s.replace(/^https?:\/\//i, '').replace(/\/+$/, '')
-}
-
-async function handleAutoPickPlayerFastestLine() {
-  if (lineSwitching.value || lineProbing.value || availableSourceLines.value.length <= 1) return
-  if (Object.keys(lineProbeMap.value).length === 0) {
-    await handleProbePlayerLines()
-  }
-  const best = availableSourceLines.value
-    .filter((line) => lineProbeMap.value[line.id]?.ok)
-    .sort((a, b) => (lineProbeMap.value[a.id]?.latencyMs ?? 999999) - (lineProbeMap.value[b.id]?.latencyMs ?? 999999))[0]
-  if (!best) {
-    message.warning('暂无可用线路')
-    return
-  }
-  if (best.id === activeSourceLineId.value) {
-    showLinePanel.value = false
-    showToast(`当前线路「${best.name}」已是最快（${lineProbeMap.value[best.id].latencyMs}ms）`, 1800)
-    return
-  }
-  await handleSwitchPlayerLine(best)
-}
-
-watch(
-  () => props.sourceId,
-  () => {
-    lineProbeMap.value = {}
-    void refreshCurrentSourceLines()
-  },
-  { immediate: true },
-)
-
-watch(
-  () => props.failure,
-  async (next) => {
-    if (!next) return
-    await refreshCurrentSourceLines()
-    if (props.failure && recoveryBackupLines.value.length > 0) {
-      void handleProbePlayerLines()
-    }
-  },
-)
-
-watch(showLinePanel, async (open) => {
-  if (open) {
-    // 播放源管理和后台回退都可能在面板关闭时改变线路。
-    await refreshCurrentSourceLines()
-    if (showLinePanel.value) void handleProbePlayerLines()
-  }
-})
 const showSubPanel = ref(false)
 const showDanmakuPanel = ref(false)
 const showEpisodeDrawer = ref(false)
 const alwaysOnTop = ref(false)
-const danmakuOffset = ref(0)
-const danmakuKeyword = ref('')
-const danmakuSearching = ref(false)
-const danmakuApplying = ref(false)
-const danmakuApplyingKey = ref('')
-const danmakuResults = ref<DanmakuSearchEpisode[]>([])
-const danmakuPayload = shallowRef<PlayerDanmakuPayload | null>(null)
-const danmakuHeatmapEnabled = ref(false)
 const showPlaybackSpeed = ref(false)
-const danmakuAreaPct = ref(50)
-const danmakuAreaOptions = [
-  { id: 25, label: '1/4 屏' },
-  { id: 50, label: '半屏' },
-  { id: 75, label: '3/4 屏' },
-  { id: 100, label: '全屏' },
-]
-let loadedDanmakuVersion = 0
-let fetchingDanmakuVersion = 0
-let danmakuPayloadFetchSeq = 0
-
-function resetDanmakuPayload() {
-  danmakuPayloadFetchSeq++
-  danmakuPayload.value = null
-  loadedDanmakuVersion = 0
-  fetchingDanmakuVersion = 0
-}
-
-async function refreshDanmakuPayload(expectedVersion?: number) {
-  const seq = ++danmakuPayloadFetchSeq
-  const targetVer = expectedVersion || 0
-  // 无论是否传入 expectedVersion，始终覆盖当前在途版本标记，避免并发请求失败导致旧版本卡死无法重试
-  fetchingDanmakuVersion = targetVer
-  try {
-    const payload = await Backend.playerGetDanmakuPayload()
-    if (seq !== danmakuPayloadFetchSeq) return
-    danmakuPayload.value = payload ? markRaw(payload) : null
-    if (payload?.areaPct) {
-      danmakuAreaPct.value = payload.areaPct
-    }
-    loadedDanmakuVersion = payload.version || targetVer || loadedDanmakuVersion
-  } catch {
-    // 拉取失败不更新 loadedDanmakuVersion，下次 500ms 轮询会自动重试
-  } finally {
-    if (seq === danmakuPayloadFetchSeq) {
-      fetchingDanmakuVersion = 0
-    }
-  }
-}
-
-// 弹幕综合状态：区分 loading / on / off / disabled / empty 五态，方便按钮图标与面板直观反馈
-const danmakuBusy = computed(
-  () => danmakuApplying.value || (!state.value.danmakuLoaded && state.value.danmakuStatus === 'loading'),
-)
-const danmakuUiState = computed<'loading' | 'on' | 'off' | 'disabled' | 'empty'>(() => {
-  if (danmakuBusy.value) return 'loading'
-  if (state.value.danmakuLoaded) return state.value.danmakuVisible ? 'on' : 'off'
-  if (state.value.danmakuStatus === 'disabled') return 'disabled'
-  return 'empty'
-})
-const danmakuBtnLabel = computed(() => {
-  switch (danmakuUiState.value) {
-    case 'loading':
-      return '加载中'
-    case 'on':
-      return '弹幕开'
-    case 'off':
-    case 'disabled':
-      return '弹幕关'
-    default:
-      return '无弹幕'
-  }
-})
-const danmakuMatchInfo = computed(() => state.value.danmakuMatch || danmakuPayload.value?.match || null)
-
-function formatDanmakuMatchSummary(m?: { animeTitle?: string; episodeTitle?: string } | null): string {
-  if (!m) return ''
-  const anime = (m.animeTitle || '').trim()
-  const ep = (m.episodeTitle || '').trim()
-  if (anime && ep) return `${anime} · ${ep}`
-  return anime || ep
-}
-
-const danmakuMatchSummary = computed(() => formatDanmakuMatchSummary(danmakuMatchInfo.value))
-
-const danmakuMatchModeLabel = computed(() => {
-  switch (danmakuMatchInfo.value?.matchMode) {
-    case 'title':
-      return '标题匹配'
-    case 'file':
-      return '文件特征'
-    case 'derived':
-      return '切集推导'
-    case 'manual':
-      return '手动选择'
-    case 'local':
-      return '本地文件'
-    default:
-      return ''
-  }
-})
-
-const danmakuBtnTitle = computed(() => {
-  if (danmakuUiState.value === 'loading') return '正在匹配并加载弹幕...'
-  const matchSuffix = danmakuMatchSummary.value ? ` · ${danmakuMatchSummary.value}` : ''
-  if (danmakuUiState.value === 'on') {
-    return `弹幕已开启（${state.value.danmakuCount} 条${matchSuffix}） · 点击管理 (d 快速开关)`
-  }
-  if (danmakuUiState.value === 'off') {
-    return `弹幕已关闭（已加载 ${state.value.danmakuCount} 条${matchSuffix}） · 点击管理 (d 快速开关)`
-  }
-  if (danmakuUiState.value === 'disabled') {
-    return '已关闭自动弹幕 · 点击可手动搜索或导入本地弹幕'
-  }
-  if (state.value.danmakuStatus === 'empty') {
-    return '未自动匹配到弹幕 · 点击手动搜索或导入本地弹幕'
-  }
-  return '未加载弹幕 · 点击搜索或导入本地弹幕'
-})
-const danmakuBadgeText = computed(() => {
-  if (danmakuUiState.value === 'loading') return '正在匹配弹幕...'
-  if (danmakuUiState.value === 'on') return `已加载 ${state.value.danmakuCount} 条`
-  if (danmakuUiState.value === 'off') return `已关闭 · ${state.value.danmakuCount} 条`
-  if (danmakuUiState.value === 'disabled') return '已关闭自动弹幕'
-  if (state.value.danmakuStatus === 'empty') return '未自动匹配到弹幕'
-  return '未加载弹幕'
-})
 const hoveringControls = ref(false)
 const toastText = ref('')
 const holdingSpeed = ref(false)
@@ -616,51 +370,43 @@ const hoverActiveSec = computed(() => {
 const hoverPreviewTime = computed(() => formatClock(hoverActiveSec.value))
 
 // 悬浮或拖拽进度条时命中的章节信息（含章节名与进度条高亮区间）
-const hoverChapterInfo = computed(() => {
-  const dur = state.value.durationSec
-  const chs = state.value.chapters || []
-  if (dur <= 0 || chs.length === 0) return null
-  const sec = hoverActiveSec.value
-  let hitIdx = 0
-  for (let i = chs.length - 1; i >= 0; i--) {
-    if (sec >= chs[i].time) {
-      hitIdx = i
-      break
-    }
-  }
-  const cur = chs[hitIdx]
-  const nextStart = hitIdx + 1 < chs.length ? Math.min(dur, chs[hitIdx + 1].time) : dur
-  const startSec = Math.max(0, Math.min(dur, cur.time))
-  const startPct = (startSec / dur) * 100
-  const widthPct = Math.max(0, ((nextStart - startSec) / dur) * 100)
-  return {
-    index: hitIdx,
-    title: cur.title?.trim() || `第 ${hitIdx + 1} 章`,
-    startPct,
-    widthPct,
-  }
-})
+const hoverChapterInfo = computed(() =>
+  resolveChapterSpanAt(state.value.chapters, state.value.durationSec, hoverActiveSec.value),
+)
+
+// 进度条上常驻高亮的 OP / ED 章节色段
+const specialChapterSpans = computed(() =>
+  resolveSpecialChapterSpans(state.value.chapters, state.value.durationSec),
+)
 
 // 当前播放时间点命中的章节下标（用于章节列表高亮）
-const currentChapterIndex = computed(() => {
+const currentChapterIndex = computed(() =>
+  findChapterIndexAt(state.value.chapters, state.value.positionSec, 0.25),
+)
+
+async function handleStepChapter(delta: -1 | 1) {
   const chs = state.value.chapters || []
-  if (chs.length === 0) return -1
-  const pos = state.value.positionSec
-  for (let i = chs.length - 1; i >= 0; i--) {
-    if (pos + 0.25 >= chs[i].time) {
-      return i
+  if (chs.length === 0) return
+  let idx = currentChapterIndex.value
+  if (delta < 0) {
+    // 若已在当前章播放超过 3 秒，PageUp 先回到本章开头；否则跳到上一章
+    if (idx >= 0 && state.value.positionSec - chs[idx].time > 3 && idx > 0) {
+      await handleJumpChapter(chs[idx].time, chs[idx].title, idx)
+      return
     }
+    idx = Math.max(0, idx - 1)
+  } else {
+    idx = Math.min(chs.length - 1, idx + 1)
   }
-  return 0
-})
+  await handleJumpChapter(chs[idx].time, chs[idx].title, idx)
+}
 
 async function handleJumpChapter(timeSec: number, title: string, idx: number) {
   showChapterPanel.value = false
   const target = Math.max(0, timeSec)
-  state.value.positionSec = target
-  await Backend.playerSeek(target).catch(() => {})
   const label = title?.trim() || `第 ${idx + 1} 章`
   showToast(`跳转章节：${label} (${formatClock(target)})`, 1400)
+  await performSeek(target, (sec) => Backend.playerSeek(sec))
 }
 
 // 当前播放集的多版本列表（同季同集不同清晰度/字幕组）
@@ -685,8 +431,8 @@ const qualitySummaryLabel = computed(() => {
 })
 
 const speedOptions = computed(() =>
-  [0.5, 0.75, 1.0, 1.25, 1.5, 2.0].map((sp) => ({
-    label: `${sp}x${Math.abs(state.value.speed - sp) < 0.05 ? ' ✓' : ''}`,
+  [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 8.0].map((sp) => ({
+    label: `${sp}x${Math.abs(state.value.speed - sp) < 0.03 ? ' ✓' : ''}`,
     key: String(sp),
   })),
 )
@@ -718,6 +464,68 @@ function showToast(msg: string, ms = 1800) {
   toastDelayMs.value = ms
   startToastHide()
 }
+
+const {
+  showLinePanel,
+  currentSourceObj,
+  lineProbeMap,
+  lineProbing,
+  lineSwitching,
+  availableSourceLines,
+  activeSourceLineId,
+  recoveryBackupLines,
+  activeSourceLineName,
+  handleProbePlayerLines,
+  handleSwitchPlayerLine,
+  shortLineHost,
+  handleAutoPickPlayerFastestLine,
+  subscribeSourceLineEvents,
+} = usePlayerSourceLines({
+  state,
+  getSourceIdProp: () => props.sourceId,
+  isOfflineOnly: () => Boolean(props.offlineOnly),
+  getFailure: () => props.failure,
+  showToast,
+  onError: (msg) => message.error(msg),
+  onWarn: (msg) => message.warning(msg),
+})
+
+const {
+  danmakuOffset,
+  danmakuKeyword,
+  danmakuSearching,
+  danmakuApplying,
+  danmakuApplyingKey,
+  danmakuResults,
+  danmakuPayload,
+  danmakuHeatmapEnabled,
+  danmakuAreaPct,
+  expandedDanmakuGroups,
+  selectedDanmakuKey,
+  danmakuReverseOrder,
+  danmakuBusy,
+  danmakuUiState,
+  danmakuBtnLabel,
+  danmakuMatchInfo,
+  danmakuMatchSummary,
+  danmakuMatchModeLabel,
+  danmakuBtnTitle,
+  danmakuBadgeText,
+  danmakuGroups,
+  resetDanmakuPayload,
+  refreshDanmakuPayload,
+  syncDanmakuFromPoll,
+  toggleDanmakuOrder,
+  toggleDanmakuGroup,
+  handleLoadLocalDanmaku,
+  handleSearchDanmaku,
+  handlePickRemoteDanmaku,
+  handleDanmakuOffsetChange,
+} = usePlayerDanmaku({
+  state,
+  mediaTitle,
+  showToast,
+})
 
 const showShareModal = ref(false)
 const shareSnapshotPos = ref(0)
@@ -801,14 +609,47 @@ const { start: startRightHold, stop: stopRightHold } = useTimeoutFn(
 )
 
 let inactivePollStreak = 0
-let lastDanmakuEpID = ''
-let lastDanmakuStatus = ''
 let pollInFlight = false
 let pollRevision = 0
 let playbackCommandInFlight = false
 let pendingFrameStepFrom: number | null = null
 const danmakuSeekRevision = ref(0)
 let lastMediaSessionState: MediaSessionPlaybackState | '' = ''
+// 跳转进行中锁定目标进度，防止在途或缓冲期间的旧轮询把进度条拉回原位置。
+let pendingSeekLock: { target: number; baseSerial: number; inFlight: boolean; until: number } | null = null
+
+function beginOptimisticSeek(targetSec: number): { target: number; baseSerial: number; inFlight: boolean; until: number } {
+  const dur = state.value.durationSec
+  const clamped = dur > 0 ? Math.min(dur, Math.max(0, targetSec)) : Math.max(0, targetSec)
+  const lock = {
+    target: clamped,
+    baseSerial: state.value.seekSerial,
+    inFlight: true,
+    until: Date.now() + 12000,
+  }
+  pendingSeekLock = lock
+  state.value.positionSec = clamped
+  // 丢弃跳转命令发出前仍在途的旧轮询响应。
+  pollRevision++
+  return lock
+}
+
+async function performSeek(targetSec: number, run: (clamped: number) => Promise<void>) {
+  const lock = beginOptimisticSeek(targetSec)
+  try {
+    await run(lock.target)
+  } catch {
+    if (pendingSeekLock === lock) {
+      pendingSeekLock = null
+    }
+  } finally {
+    lock.inFlight = false
+    if (pendingSeekLock === lock) {
+      lock.until = Math.min(lock.until, Date.now() + 2500)
+    }
+    void pollState(true)
+  }
+}
 
 async function pollState(force = false) {
   if (!force && (pollInFlight || playbackCommandInFlight)) return
@@ -818,11 +659,28 @@ async function pollState(force = false) {
     const next = await Backend.getPlaybackState()
     // 命令发出前的旧快照不能覆盖随后确认的暂停状态或进度。
     if (revision !== pollRevision) return
-    if (props.launching && next.episodeId && props.episodeId && next.episodeId !== props.episodeId) return
+    if (props.launching && next.episodeId && props.episodeId && next.episodeId !== props.episodeId) {
+      // 切集期间旧会话已停止、新会话尚在拉流准备时，允许同步新会话的起播进度与实时加载速度
+      if (!next.playbackReady) {
+        state.value.startupStage = next.startupStage || ''
+        state.value.startupProgress = next.startupProgress || 0
+        if (!waitingForLocalVideo.value) {
+          state.value.cacheSpeedBytes = next.cacheSpeedBytes || 0
+        }
+      }
+      return
+    }
     if (!next.active) {
-      // 后端尚在建立播放会话/拉流起播期间，保持加载幕布不误退播放页
+      // 后端尚在建立播放会话/拉流起播期间，保持加载幕布不误退播放页，同时同步起播进度与实时加载速度
       if (props.launching || props.failure) {
         inactivePollStreak = 0
+        if (props.launching && !props.failure) {
+          state.value.startupStage = next.startupStage || ''
+          state.value.startupProgress = next.startupProgress || 0
+          if (!waitingForLocalVideo.value) {
+            state.value.cacheSpeedBytes = next.cacheSpeedBytes || 0
+          }
+        }
         return
       }
       inactivePollStreak++
@@ -833,45 +691,21 @@ async function pollState(force = false) {
       return
     }
     inactivePollStreak = 0
-
-    // 同一集内追踪后台自动拉取弹幕的完成态，弹出直观轻提示；切集时立即失效在途请求并清空旧集弹幕防串集
-    const curEpID = next.episodeId || props.episodeId
-    const nextDmStatus = next.danmakuStatus || (next.danmakuLoaded ? 'loaded' : 'idle')
-    if (curEpID && lastDanmakuEpID && curEpID !== lastDanmakuEpID) {
-      resetDanmakuPayload()
-      danmakuOffset.value = 0
-    }
-    if (curEpID && curEpID === lastDanmakuEpID && lastDanmakuStatus === 'loading' && !danmakuApplying.value) {
-      if (nextDmStatus === 'loaded' && next.danmakuCount > 0) {
-        const summary = formatDanmakuMatchSummary(next.danmakuMatch)
-        showToast(
-          summary
-            ? `已加载弹幕：${summary}（${next.danmakuCount} 条）`
-            : `已自动加载弹幕（${next.danmakuCount} 条）`,
-          2600,
-        )
-      } else if (nextDmStatus === 'empty') {
-        showToast('未自动匹配到弹幕，可点击弹幕按钮手动搜索', 2200)
-      }
-    }
-    lastDanmakuEpID = curEpID
-    lastDanmakuStatus = nextDmStatus
-
-    // 按版本号按需拉取前端 Canvas 弹幕数据，避免每次 500ms 轮询重复传输全量弹幕
-    if (!next.danmakuLoaded || next.danmakuCount <= 0) {
-      if (danmakuPayload.value !== null || loadedDanmakuVersion !== 0 || fetchingDanmakuVersion !== 0) {
-        resetDanmakuPayload()
-      }
-    } else if (
-      next.danmakuVersion > 0 &&
-      next.danmakuVersion !== loadedDanmakuVersion &&
-      next.danmakuVersion !== fetchingDanmakuVersion
-    ) {
-      void refreshDanmakuPayload(next.danmakuVersion)
-    }
+    syncDanmakuFromPoll(next, props.episodeId)
 
     const frameStepped = pendingFrameStepFrom !== null && next.paused && next.positionSec !== pendingFrameStepFrom
     if (frameStepped || !next.paused) pendingFrameStepFrom = null
+    if (pendingSeekLock) {
+      const settled =
+        next.seekSerial !== pendingSeekLock.baseSerial ||
+        (!pendingSeekLock.inFlight && !next.buffering && Math.abs(next.positionSec - pendingSeekLock.target) <= 2.0) ||
+        Date.now() > pendingSeekLock.until
+      if (settled) {
+        pendingSeekLock = null
+      } else {
+        next.positionSec = pendingSeekLock.target
+      }
+    }
     if (next.seekSerial !== state.value.seekSerial || frameStepped) danmakuSeekRevision.value++
     state.value = next
     if ('mediaSession' in navigator) {
@@ -961,6 +795,16 @@ async function handleToggleMiniMode() {
   showToast(mini ? '已进入迷你置顶浮窗' : '已退出迷你浮窗', 1200)
 }
 
+async function handleTogglePiP() {
+  try {
+    const active = await Backend.playerTogglePiP()
+    state.value.pipActive = active
+    showToast(active ? '已开启系统画中画' : '已退出系统画中画', 1200)
+  } catch (err: any) {
+    message.warning(err?.message || '切换系统画中画失败')
+  }
+}
+
 async function handleConvertSubToSC() {
   convertingSub.value = true
   try {
@@ -1036,16 +880,14 @@ async function handleSkipOpEd() {
   if (!state.value.skipKind) return
   const label = state.value.skipLabel || '跳过'
   const target = state.value.skipTargetSec
-  if (target > 0) {
-    state.value.positionSec = target
-    await Backend.playerSeek(target).catch(() => {})
-  } else if (state.value.durationSec > 2) {
-    const endTarget = state.value.durationSec - 0.5
-    state.value.positionSec = endTarget
-    await Backend.playerSeek(endTarget).catch(() => {})
-  }
   state.value.skipKind = ''
   showToast(`已${label}`)
+  if (target > 0) {
+    await performSeek(target, (sec) => Backend.playerSeek(sec))
+  } else if (state.value.durationSec > 2) {
+    const endTarget = state.value.durationSec - 0.5
+    await performSeek(endTarget, (sec) => Backend.playerSeek(sec))
+  }
 }
 
 async function applyVideoOptionPatch(
@@ -1064,6 +906,8 @@ async function applyVideoOptionPatch(
     interpolation: patch.interpolation ?? state.value.interpolation,
     iccProfileAuto: patch.iccProfileAuto ?? state.value.iccProfileAuto,
     aspectMode: patch.aspectMode ?? state.value.aspectMode ?? 'auto',
+    videoRotate: patch.videoRotate ?? state.value.videoRotate ?? 0,
+    videoMirror: patch.videoMirror ?? Boolean(state.value.videoMirror),
     videoBrightness: patch.videoBrightness ?? state.value.videoBrightness ?? 0,
     videoContrast: patch.videoContrast ?? state.value.videoContrast ?? 0,
     videoSaturation: patch.videoSaturation ?? state.value.videoSaturation ?? 0,
@@ -1119,162 +963,6 @@ async function handleLoadLocalSubtitle() {
   }
 }
 
-async function handleLoadLocalDanmaku() {
-  if (danmakuApplying.value) return
-  danmakuApplying.value = true
-  try {
-    const cnt = await Backend.playerLoadLocalDanmaku()
-    if (cnt > 0) {
-      state.value.danmakuLoaded = true
-      state.value.danmakuVisible = true
-      state.value.danmakuCount = cnt
-      state.value.danmakuStatus = 'loaded'
-      danmakuOffset.value = 0
-      void refreshDanmakuPayload()
-      showToast(`已加载本地弹幕（${cnt} 条）`, 1800)
-    }
-  } catch (err: any) {
-    showToast(err?.message || '加载本地弹幕失败', 1600)
-  } finally {
-    danmakuApplying.value = false
-  }
-}
-
-interface DanmakuAnimeGroup {
-  key: string
-  animeTitle: string
-  sourceName: string
-  episodes: DanmakuSearchEpisode[]
-}
-
-const expandedDanmakuGroups = ref<Record<string, boolean>>({})
-const selectedDanmakuKey = ref('')
-// 弹幕分集列表是否倒序展示（持久化至 localStorage，方便长篇番剧快速定位最新集）
-const danmakuReverseOrder = useStorage('anikino:player-danmaku-reverse-order', false)
-
-// 按番剧标题 + 来源分组，消除每行重复番名前缀
-const danmakuGroups = computed<DanmakuAnimeGroup[]>(() => {
-  const map = new Map<string, DanmakuAnimeGroup>()
-  for (const ep of danmakuResults.value) {
-    const title = (ep.animeTitle || '未命名番剧').trim()
-    const key = `${ep.sourceUrl}|${title}`
-    let grp = map.get(key)
-    if (!grp) {
-      grp = {
-        key,
-        animeTitle: title,
-        sourceName: ep.sourceName || '',
-        episodes: [],
-      }
-      map.set(key, grp)
-    }
-    grp.episodes.push(ep)
-  }
-  const groups = Array.from(map.values())
-  if (danmakuReverseOrder.value) {
-    for (const grp of groups) {
-      grp.episodes.reverse()
-    }
-  }
-  return groups
-})
-
-function toggleDanmakuOrder() {
-  danmakuReverseOrder.value = !danmakuReverseOrder.value
-}
-
-function toggleDanmakuGroup(key: string) {
-  expandedDanmakuGroups.value = {
-    ...expandedDanmakuGroups.value,
-    [key]: !expandedDanmakuGroups.value[key],
-  }
-}
-
-async function handleSearchDanmaku() {
-  const kw = (danmakuKeyword.value || mediaTitle.value).trim()
-  if (!kw) return
-  danmakuKeyword.value = kw
-  danmakuSearching.value = true
-  try {
-    danmakuResults.value = await Backend.playerSearchDanmaku(kw)
-    const nextExpanded: Record<string, boolean> = {}
-    const groups = danmakuGroups.value
-    // 结果总条数不多时全部展开；多季/多源结果较多时默认仅展开第一组，其余点击即开
-    const expandAll = danmakuResults.value.length <= 24 || groups.length === 1
-    groups.forEach((g, idx) => {
-      nextExpanded[g.key] = expandAll || idx === 0
-    })
-    expandedDanmakuGroups.value = nextExpanded
-    if (danmakuResults.value.length === 0) {
-      showToast('未搜到匹配的弹幕番剧', 1400)
-    }
-  } catch (err: any) {
-    showToast(err?.message || '搜索弹幕失败', 1800)
-  } finally {
-    danmakuSearching.value = false
-  }
-}
-
-async function handlePickRemoteDanmaku(ep: DanmakuSearchEpisode) {
-  if (danmakuApplying.value) return
-  const key = `${ep.sourceUrl}:${ep.episodeId}`
-  danmakuApplying.value = true
-  danmakuApplyingKey.value = key
-  try {
-    const cnt = await Backend.playerApplyRemoteDanmaku(
-      ep.sourceUrl,
-      ep.apiKey || '',
-      ep.episodeId,
-      ep.sourceName || '',
-      ep.animeTitle || '',
-      ep.episodeTitle || '',
-    )
-    selectedDanmakuKey.value = key
-    state.value.danmakuLoaded = cnt > 0
-    state.value.danmakuVisible = cnt > 0
-    state.value.danmakuCount = cnt
-    state.value.danmakuStatus = cnt > 0 ? 'loaded' : 'empty'
-    state.value.danmakuMatch =
-      cnt > 0
-        ? {
-            sourceName: ep.sourceName || '',
-            animeTitle: ep.animeTitle || '',
-            episodeTitle: ep.episodeTitle || '',
-            episodeId: ep.episodeId,
-            matchMode: 'manual',
-          }
-        : undefined
-    danmakuOffset.value = 0
-    if (cnt > 0) void refreshDanmakuPayload()
-    const pickedSummary = formatDanmakuMatchSummary(ep)
-    showToast(
-      cnt > 0
-        ? pickedSummary
-          ? `已切换弹幕：${pickedSummary}（${cnt} 条）`
-          : `已切换弹幕（${cnt} 条）`
-        : '该分集暂无弹幕',
-      2000,
-    )
-  } catch (err: any) {
-    showToast(err?.message || '加载弹幕失败', 1600)
-  } finally {
-    danmakuApplying.value = false
-    danmakuApplyingKey.value = ''
-  }
-}
-
-async function handleDanmakuOffsetChange(delta: number) {
-  const next = delta === 0 ? 0 : Math.round((danmakuOffset.value + delta) * 10) / 10
-  danmakuOffset.value = next
-  try {
-    await Backend.playerSetDanmakuOffset(next)
-    void refreshDanmakuPayload()
-    showToast(`弹幕偏移 ${next >= 0 ? '+' : ''}${next.toFixed(1)}s`, 1200)
-  } catch (err: any) {
-    showToast(err?.message || '调整弹幕偏移失败', 1500)
-  }
-}
-
 function onStageWheel(e: WheelEvent) {
   if (
     showEpisodeDrawer.value ||
@@ -1298,7 +986,6 @@ function onStageWheel(e: WheelEvent) {
 }
 
 async function handleScreenshot(fromShortcut = false) {
-  if (systemPlayback.value) return
   if (!videoReady.value) {
     if (fromShortcut) {
       const now = Date.now()
@@ -1329,9 +1016,18 @@ async function handleScreenshot(fromShortcut = false) {
 async function handleSelectSpeed(key: string) {
   const sp = Number(key)
   if (!Number.isFinite(sp)) return
-  await Backend.playerSetSpeed(sp).catch(() => {})
-  state.value.speed = sp
-  showToast(`播放倍速：${sp}x`)
+  const clamped = Math.min(8.0, Math.max(0.25, Math.round(sp * 100) / 100))
+  await Backend.playerSetSpeed(clamped).catch(() => {})
+  state.value.speed = clamped
+  showToast(`播放倍速：${clamped}x`)
+}
+
+async function handleStepSpeed(direction: -1 | 1) {
+  const cur = Number.isFinite(state.value.speed) && state.value.speed > 0 ? state.value.speed : 1
+  const step = cur > 4 || (cur === 4 && direction > 0) ? 1.0 : cur > 2 || (cur === 2 && direction > 0) ? 0.5 : 0.25
+  const next = Math.min(8.0, Math.max(0.25, Math.round((cur + direction * step) * 100) / 100))
+  if (Math.abs(next - cur) < 0.001) return
+  await handleSelectSpeed(String(next))
 }
 
 async function handleSelectAudio(key: string) {
@@ -1439,8 +1135,7 @@ async function onSeekDragUp(e: MouseEvent) {
   draggingSeek.value = false
   if (state.value.durationSec > 0) {
     const targetSec = pct * state.value.durationSec
-    state.value.positionSec = targetSec
-    await Backend.playerSeek(targetSec).catch(() => {})
+    await performSeek(targetSec, (sec) => Backend.playerSeek(sec))
   }
 }
 
@@ -1530,9 +1225,9 @@ function handleKeydown(e: KeyboardEvent) {
     e.preventDefault()
     wakeUI()
     const step = state.value.seekStepSec || 5
-    state.value.positionSec = Math.max(0, state.value.positionSec - step)
-    Backend.playerSeekRelative(-step).catch(() => {})
+    const targetSec = Math.max(0, state.value.positionSec - step)
     showToast(`快退 ${step} 秒`, 1000)
+    void performSeek(targetSec, () => Backend.playerSeekRelative(-step))
   } else if (matchKey(e, 'seekForward')) {
     e.preventDefault()
     wakeUI()
@@ -1560,13 +1255,13 @@ function handleKeydown(e: KeyboardEvent) {
   } else if (matchKey(e, 'toggleMute')) {
     e.preventDefault()
     handleToggleMute()
-  } else if (!systemPlayback.value && matchKey(e, 'frameBack')) {
+  } else if (matchKey(e, 'frameBack')) {
     e.preventDefault()
     void handleFrameStep(false)
-  } else if (!systemPlayback.value && matchKey(e, 'frameForward')) {
+  } else if (matchKey(e, 'frameForward')) {
     e.preventDefault()
     void handleFrameStep(true)
-  } else if (!systemPlayback.value && matchKey(e, 'abLoop')) {
+  } else if (matchKey(e, 'abLoop')) {
     e.preventDefault()
     void handleToggleABLoop()
   } else if (matchKey(e, 'toggleMini')) {
@@ -1578,14 +1273,22 @@ function handleKeydown(e: KeyboardEvent) {
   } else if (matchKey(e, 'nextEpisode') && nextEpisode.value) {
     e.preventDefault()
     emit('switch-episode', nextEpisode.value.id)
-  } else if (!systemPlayback.value && (matchKey(e, 'subDelayMinus') || e.key === 'z' || e.key === 'Z')) {
+  } else if (matchKey(e, 'subDelayMinus') || e.key === 'z' || e.key === 'Z') {
     e.preventDefault()
     Backend.playerAddSubDelay(-0.1).catch(() => {})
-    showToast(`字幕延迟 ${(state.value.subDelay - 0.1).toFixed(1)}s`, 1200)
-  } else if (!systemPlayback.value && (matchKey(e, 'subDelayPlus') || e.key === 'x' || e.key === 'X')) {
+    state.value.subDelay = Number(((state.value.subDelay || 0) - 0.1).toFixed(1))
+    showToast(`字幕延迟 ${state.value.subDelay.toFixed(1)}s`, 1200)
+  } else if (matchKey(e, 'subDelayPlus') || e.key === 'x' || e.key === 'X') {
     e.preventDefault()
     Backend.playerAddSubDelay(0.1).catch(() => {})
-    showToast(`字幕延迟 ${(state.value.subDelay + 0.1).toFixed(1)}s`, 1200)
+    state.value.subDelay = Number(((state.value.subDelay || 0) + 0.1).toFixed(1))
+    showToast(`字幕延迟 ${state.value.subDelay.toFixed(1)}s`, 1200)
+  } else if (e.key === 'PageUp' && state.value.chapters.length > 0) {
+    e.preventDefault()
+    void handleStepChapter(-1)
+  } else if (e.key === 'PageDown' && state.value.chapters.length > 0) {
+    e.preventDefault()
+    void handleStepChapter(1)
   } else if (!systemPlayback.value && matchKey(e, 'audioDelayMinus')) {
     e.preventDefault()
     void handleAudioDelay(-0.05)
@@ -1607,9 +1310,9 @@ function handleKeyup(e: KeyboardEvent) {
   } else {
     const step = state.value.seekStepSec || 5
     const nextPos = state.value.positionSec + step
-    state.value.positionSec = state.value.durationSec > 0 ? Math.min(state.value.durationSec, nextPos) : nextPos
-    Backend.playerSeekRelative(step).catch(() => {})
+    const targetSec = state.value.durationSec > 0 ? Math.min(state.value.durationSec, nextPos) : nextPos
     showToast(`快进 ${step} 秒`, 1000)
+    void performSeek(targetSec, () => Backend.playerSeekRelative(step))
   }
 }
 
@@ -1618,7 +1321,10 @@ watch(
   (val, oldVal) => {
     // 重试或切集时先丢掉上一条流的缓冲状态，避免旧网速出现在新连接上。
     if (val) {
+      pendingSeekLock = null
       state.value.playbackReady = false
+      state.value.startupStage = ''
+      state.value.startupProgress = 0
       state.value.buffering = false
       state.value.cacheDurationSec = 0
       state.value.cacheSpeedBytes = 0
@@ -1642,6 +1348,7 @@ watch(
   () => props.episodeId,
   () => {
     // 手动切集时立即失效在途弹幕请求并清空旧弹幕，同时重置视频就绪态防止切集瞬间误截图
+    pendingSeekLock = null
     resetDanmakuPayload()
     danmakuOffset.value = 0
     state.value.playbackReady = false
@@ -1713,11 +1420,17 @@ const isVideoReady = computed(() => !props.launching && state.value.playbackRead
 const waitingForLocalVideo = computed(() =>
   props.offlineOnly || state.value.offlineLocal || currentSourceObj.value?.type === 'local',
 )
-// 依据播放器已经报告的缓存和流量区分连接阶段与首帧缓冲。
+// 依据后端实时起播阶段以及播放器缓冲和流量区分连接、解析、转封装与首帧解码。
 const playbackWaitingText = computed(() => {
+  if (state.value.startupStage) return state.value.startupStage
   if (waitingForLocalVideo.value) return '正在读取本地视频'
   if (state.value.buffering || state.value.cacheDurationSec > 0 || state.value.cacheSpeedBytes > 0) return '正在缓冲视频'
   return '正在连接播放源'
+})
+const startupProgressPct = computed(() => {
+  const pct = state.value.startupProgress || 0
+  if (!Number.isFinite(pct) || pct <= 0) return 0
+  return Math.min(100, Math.max(0, Math.round(pct)))
 })
 // 预计播完时间（按剩余时长与当前倍速动态计算）
 const estimatedEndTimeText = computed(() => {
@@ -1753,11 +1466,7 @@ useEventListener(window, 'keyup', handleKeyup)
 useIntervalFn(pollState, PLAYBACK_STATE_INTERVAL_MS)
 
 onMounted(() => {
-  stopLineSwitchListener = events.sourceLineSwitched.on((event) => {
-    if (event.sourceId === (state.value.sourceId || props.sourceId)) {
-      void refreshCurrentSourceLines()
-    }
-  })
+  stopLineSwitchListener = subscribeSourceLineEvents()
   wakeUI()
   setupMediaSession()
   Backend.getSettings()
@@ -1772,12 +1481,12 @@ onMounted(() => {
       }
     })
     .catch(() => {})
-  // 首次延迟 350ms 待视频流初始化后立即拉一次
+  // 首次延迟 120ms 尽快拉取起播阶段进度与加载速度
   setTimeout(() => {
     pollState().catch(() => {
       message.warning('正在连接播放内核...')
     })
-  }, 350)
+  }, 120)
 })
 
 onBeforeUnmount(() => {
@@ -1819,11 +1528,16 @@ onBeforeUnmount(() => {
       @close="handleClose"
     />
 
-    <!-- 视频首帧未就绪前的深色防透底幕布（载入阶段始终显示实时加载速度），出画后瞬间切全透明 -->
+    <!-- 视频首帧未就绪前的深色防透底幕布（载入阶段始终显示起播进度与实时加载速度），出画后瞬间切全透明 -->
     <div v-else-if="!isVideoReady" class="player-boot-mask">
       <LoadingLogo />
-      <span role="status">{{ playbackWaitingText }}</span>
-      <span v-if="!waitingForLocalVideo && !systemPlayback" class="boot-speed-pill">{{ playbackSpeedText }}</span>
+      <span role="status" class="boot-stage-text">
+        {{ playbackWaitingText }}<template v-if="startupProgressPct > 0"> · {{ startupProgressPct }}%</template>
+      </span>
+      <div v-if="startupProgressPct > 0" class="boot-progress-track" aria-hidden="true">
+        <div class="boot-progress-fill" :style="{ width: `${startupProgressPct}%` }" />
+      </div>
+      <span v-if="!waitingForLocalVideo" class="boot-speed-pill">{{ playbackSpeedText }}</span>
     </div>
 
     <!-- 播放中途缓冲提示（缓冲/载入阶段始终显示实时加载速度） -->
@@ -1831,13 +1545,13 @@ onBeforeUnmount(() => {
       <div v-if="!failure && isVideoReady && state.buffering" class="player-buffer-pill">
         <LoadingLogo />
         <span role="status">正在缓冲</span>
-        <span v-if="!systemPlayback" class="buffer-speed-val">{{ playbackSpeedText }}</span>
+        <span v-if="!waitingForLocalVideo" class="buffer-speed-val">{{ playbackSpeedText }}</span>
       </div>
     </Transition>
 
     <!-- 播放中常驻加载速度浮标（默认关闭，可在设置 → 播放与操控中开启） -->
     <div
-      v-if="showPlaybackSpeed && isVideoReady && !state.buffering && !systemPlayback"
+      v-if="showPlaybackSpeed && isVideoReady && !state.buffering && !waitingForLocalVideo"
       class="player-speed-hud"
       :class="{ 'controls-open': topControlsVisible }"
     >
@@ -1863,6 +1577,7 @@ onBeforeUnmount(() => {
       :seek-revision="state.seekSerial"
       :paused="state.paused || state.buffering"
       :speed="state.speed"
+      :sub-delay="state.subDelay"
       :controls-visible="topControlsVisible"
     />
 
@@ -2029,6 +1744,29 @@ onBeforeUnmount(() => {
           @click="handleToggleABLoop"
         >
           <NIcon :size="16"><RepeatOutline /></NIcon>
+        </button>
+        <button
+          v-if="systemPlayback"
+          type="button"
+          class="top-icon-btn"
+          :class="{ active: state.pipActive }"
+          :title="state.pipActive ? '退出系统画中画' : '系统画中画 (PiP)'"
+          @click="handleTogglePiP"
+        >
+          <svg
+            width="16"
+            height="16"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.9"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <rect x="3" y="4" width="18" height="14" rx="2" />
+            <rect x="12" y="10" width="7" height="5" rx="1" fill="currentColor" />
+          </svg>
         </button>
         <button
           type="button"
@@ -2199,6 +1937,14 @@ onBeforeUnmount(() => {
         <div class="seek-track" :class="{ expanded: hoverSeek || draggingSeek }">
           <div class="seek-cache" :style="{ width: `${cachePct}%` }" />
           <div
+            v-for="sp in specialChapterSpans"
+            :key="`sp-${sp.index}`"
+            class="seek-chapter-special"
+            :class="`is-${sp.kind}`"
+            :style="{ left: `${sp.startPct}%`, width: `${sp.widthPct}%` }"
+            :title="sp.title"
+          />
+          <div
             v-if="(hoverSeek || draggingSeek) && hoverChapterInfo"
             class="seek-chapter-highlight"
             :style="{
@@ -2284,7 +2030,6 @@ onBeforeUnmount(() => {
 
         <div class="controls-right">
           <AppPopover
-            v-if="!systemPlayback"
             v-model:show="showQualityPanel"
             trigger="click"
             placement="top-end"
@@ -2292,15 +2037,21 @@ onBeforeUnmount(() => {
             :show-arrow="false"
           >
             <template #trigger>
-              <button type="button" class="ctrl-pill-btn accent" :title="`画质与超分：${qualitySummaryLabel}`">
+              <button
+                type="button"
+                class="ctrl-pill-btn"
+                :class="{ accent: !systemPlayback }"
+                :title="systemPlayback ? '画面填充与显示' : `画质与超分：${qualitySummaryLabel}`"
+              >
                 <NIcon :size="14"><SparklesOutline /></NIcon>
-                <span class="btn-label">{{ qualitySummaryLabel }}</span>
+                <span class="btn-label">{{ systemPlayback ? '画面' : qualitySummaryLabel }}</span>
               </button>
             </template>
 
             <PlayerQualityPanel
               :state="state"
               :show-playback-speed="showPlaybackSpeed"
+              :system-playback="systemPlayback"
               @apply-patch="applyVideoOptionPatch"
               @toggle-playback-speed="handleTogglePlaybackSpeed"
             />
@@ -2326,17 +2077,45 @@ onBeforeUnmount(() => {
             </template>
             <div class="quality-popover player-list-popover speed-popover">
               <div class="qp-head">播放倍速</div>
+              <div class="speed-stepper">
+                <button
+                  type="button"
+                  class="speed-step-btn"
+                  title="降低倍速"
+                  :disabled="state.speed <= 0.25"
+                  @click="handleStepSpeed(-1)"
+                >
+                  −
+                </button>
+                <button
+                  type="button"
+                  class="speed-step-val"
+                  title="恢复 1.0x"
+                  @click="handleSelectSpeed('1')"
+                >
+                  {{ Number(state.speed.toFixed(2)) }}x
+                </button>
+                <button
+                  type="button"
+                  class="speed-step-btn"
+                  title="提高倍速"
+                  :disabled="state.speed >= 8.0"
+                  @click="handleStepSpeed(1)"
+                >
+                  +
+                </button>
+              </div>
               <div class="player-list-items">
                 <button
                   v-for="opt in speedOptions"
                   :key="opt.key"
                   type="button"
                   class="player-list-item"
-                  :class="{ active: Math.abs(state.speed - Number(opt.key)) < 0.05 }"
+                  :class="{ active: Math.abs(state.speed - Number(opt.key)) < 0.03 }"
                   @click="handleSelectSpeed(opt.key); showSpeedPanel = false"
                 >
                   <span class="player-list-label">{{ opt.key }}x</span>
-                  <span v-if="Math.abs(state.speed - Number(opt.key)) < 0.05" class="player-list-check">✓</span>
+                  <span v-if="Math.abs(state.speed - Number(opt.key)) < 0.03" class="player-list-check">✓</span>
                 </button>
               </div>
             </div>
@@ -2381,7 +2160,6 @@ onBeforeUnmount(() => {
           </AppPopover>
 
           <AppPopover
-            v-if="!systemPlayback"
             v-model:show="showAudioPanel"
             trigger="click"
             placement="top-end"
@@ -2656,7 +2434,6 @@ onBeforeUnmount(() => {
           </AppPopover>
 
           <button
-            v-if="!systemPlayback"
             type="button"
             class="ctrl-icon-btn"
             :disabled="screenshotDisabled"
@@ -2741,6 +2518,25 @@ onBeforeUnmount(() => {
   color: rgba(226, 232, 240, 0.82);
   font-size: 13px;
   pointer-events: none;
+}
+
+.boot-stage-text {
+  font-variant-numeric: tabular-nums;
+}
+
+.boot-progress-track {
+  width: 200px;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+
+.boot-progress-fill {
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #60a5fa, #93c5fd);
+  transition: width 180ms ease-out;
 }
 
 .boot-speed-pill {
@@ -3090,6 +2886,22 @@ onBeforeUnmount(() => {
   background: rgba(165, 180, 252, 0.42);
   pointer-events: none;
   transition: left 0.12s ease, width 0.12s ease;
+}
+
+.seek-chapter-special {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-radius: 999px;
+  pointer-events: none;
+}
+
+.seek-chapter-special.is-op {
+  background: rgba(56, 189, 248, 0.36);
+}
+
+.seek-chapter-special.is-ed {
+  background: rgba(251, 191, 36, 0.36);
 }
 
 .seek-track {
@@ -3455,7 +3267,49 @@ onBeforeUnmount(() => {
 }
 
 .speed-popover {
-  width: 142px;
+  width: 154px;
+}
+
+.speed-stepper {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.speed-step-btn,
+.speed-step-val {
+  height: 26px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: #e2e8f0;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 120ms ease;
+}
+
+.speed-step-btn {
+  width: 28px;
+  font-size: 14px;
+}
+
+.speed-step-val {
+  flex: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.speed-step-btn:hover:not(:disabled),
+.speed-step-val:hover {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.speed-step-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
 }
 
 .audio-popover {

@@ -7,6 +7,7 @@ import { hdrModeOptions, resolveHDRMode } from '../../utils/playbackHDR'
 const props = defineProps<{
   state: PlayerPlaybackState
   showPlaybackSpeed: boolean
+  systemPlayback?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -34,6 +35,18 @@ const aspectOptions = [
   { id: 'fill', label: '裁剪铺满' },
   { id: 'stretch', label: '拉伸' },
 ]
+
+const rotateOptions = [
+  { deg: 0, label: '0°' },
+  { deg: 90, label: '90°' },
+  { deg: 180, label: '180°' },
+  { deg: 270, label: '270°' },
+]
+
+const currentRotate = computed(() => {
+  const r = Number(props.state.videoRotate || 0)
+  return [90, 180, 270].includes(r) ? r : 0
+})
 const hdrMode = computed(() => resolveHDRMode(props.state.hdrMode, props.state.hdrToneMapping))
 
 const hasColorAdjusted = computed(
@@ -53,6 +66,61 @@ function formatSigned(val: number): string {
 
 <template>
   <div class="quality-popover">
+    <template v-if="systemPlayback">
+      <div class="qp-row col">
+        <span class="qp-label">画面填充</span>
+        <div class="qp-segment">
+          <button
+            v-for="opt in aspectOptions"
+            :key="opt.id"
+            type="button"
+            class="qp-seg-btn"
+            :class="{ active: (state.aspectMode || 'auto') === opt.id }"
+            @click="emit('apply-patch', { aspectMode: opt.id }, `画面填充：${opt.label}`)"
+          >
+            {{ opt.label }}
+          </button>
+        </div>
+      </div>
+
+      <div class="qp-row col">
+        <span class="qp-label">画面旋转</span>
+        <div class="qp-segment">
+          <button
+            v-for="opt in rotateOptions"
+            :key="opt.deg"
+            type="button"
+            class="qp-seg-btn"
+            :class="{ active: currentRotate === opt.deg }"
+            @click="emit('apply-patch', { videoRotate: opt.deg }, opt.deg ? `画面旋转：${opt.label}` : '已恢复正常方向')"
+          >
+            {{ opt.label }}
+          </button>
+        </div>
+      </div>
+
+      <div class="qp-row">
+        <span class="qp-label">水平镜像</span>
+        <NSwitch
+          size="small"
+          :value="Boolean(state.videoMirror)"
+          @update:value="(v: boolean) => emit('apply-patch', { videoMirror: v }, v ? '已开启水平镜像' : '已关闭水平镜像')"
+        />
+      </div>
+
+      <div class="qp-divider" />
+
+      <div class="qp-row">
+        <span class="qp-label">常驻加载速度</span>
+        <NSwitch
+          size="small"
+          :value="showPlaybackSpeed"
+          @update:value="(v: boolean) => emit('toggle-playback-speed', v)"
+        />
+      </div>
+    </template>
+
+    <template v-else>
     <div class="qp-tabs" role="tablist">
       <button
         type="button"
@@ -293,6 +361,31 @@ function formatSigned(val: number): string {
         </div>
       </div>
 
+      <div class="qp-row col">
+        <span class="qp-label">画面旋转</span>
+        <div class="qp-segment">
+          <button
+            v-for="opt in rotateOptions"
+            :key="opt.deg"
+            type="button"
+            class="qp-seg-btn"
+            :class="{ active: currentRotate === opt.deg }"
+            @click="emit('apply-patch', { videoRotate: opt.deg }, opt.deg ? `画面旋转：${opt.label}` : '已恢复正常方向')"
+          >
+            {{ opt.label }}
+          </button>
+        </div>
+      </div>
+
+      <div class="qp-row">
+        <span class="qp-label">水平镜像</span>
+        <NSwitch
+          size="small"
+          :value="Boolean(state.videoMirror)"
+          @update:value="(v: boolean) => emit('apply-patch', { videoMirror: v }, v ? '已开启水平镜像' : '已关闭水平镜像')"
+        />
+      </div>
+
       <div class="qp-divider" />
 
       <div class="qp-row">
@@ -303,6 +396,7 @@ function formatSigned(val: number): string {
           @update:value="(v: boolean) => emit('toggle-playback-speed', v)"
         />
       </div>
+    </template>
     </template>
   </div>
 </template>

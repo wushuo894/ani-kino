@@ -21,6 +21,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -235,8 +236,22 @@ func (a *App) resolveStreamCached(ctx context.Context, src model.MediaSource, it
 	return resolved, err
 }
 
-// resolvePlayTarget 让远端 HTTP 播放经 Go 回源，使每次请求和重定向都遵循全局代理策略。
-func (a *App) resolvePlayTarget(target string, cfg model.AppSettings, src model.MediaSource, headers map[string]string) string {
+// episodeFormatHint 结合服务端扩展名、文件名与目标地址推断媒体容器提示。
+func episodeFormatHint(target string, ep model.EpisodeItem) string {
+	container := strings.ToLower(strings.Trim(strings.TrimSpace(ep.ExtName), "."))
+	filename := ep.FileName
+	switch container {
+	case "matroska":
+		filename = ".mkv"
+	case "mkv", "mp4", "mov", "m4v", "m3u8", "mpd", "iso", "webm", "avi", "flv", "wmv", "rmvb", "ts", "m2ts":
+		filename = "." + container
+	}
+	return player.TargetFormatHint(target, filename)
+}
+
+// resolvePlayTarget 让远端 HTTP 播放经 Go 回源，使每次请求和重定向都遵循全局代理策略，
+// 并为 AVPlayer 远端 MKV 提供持久 Keep-Alive 连接池与首尾元数据块内存缓存加速起播和 Seek。
+func (a *App) resolvePlayTarget(target, formatHint string, cfg model.AppSettings, src model.MediaSource, headers map[string]string) string {
 	if a.stream == nil || (!strings.HasPrefix(target, "http://") && !strings.HasPrefix(target, "https://")) {
 		return target
 	}
@@ -248,7 +263,9 @@ func (a *App) resolvePlayTarget(target string, cfg model.AppSettings, src model.
 		return a.stream.RegisterRangeProxyWithHeaders(target, cfg.MultiThreadConns, src, headers)
 	}
 	skipTLS := src.SkipTLSVerifyForActiveLine()
-	if cfg.ProxyEnabled || skipTLS || len(headers) != 0 {
+	isAVPlayerMKV := player.PreferredEngine(cfg.PlaybackEngine) == model.PlaybackEngineAVPlayer &&
+		strings.EqualFold(player.TargetFormatHint(target, formatHint), ".mkv")
+	if cfg.ProxyEnabled || skipTLS || len(headers) != 0 || isAVPlayerMKV {
 		return a.stream.RegisterRangeProxyWithHeaders(target, 1, src, headers)
 	}
 	return target
@@ -561,16 +578,8 @@ func (a *App) playEpisodeWithRecovery(seq uint64, sourceID, itemID, episodeID, p
 			target = a.stream.BlurayISOURL(target)
 		}
 		// 带鉴权的文件接口常省略扩展名，优先保留服务端提供的媒体格式。
-		container := strings.ToLower(strings.Trim(strings.TrimSpace(ep.ExtName), "."))
-		filename := ep.FileName
-		switch container {
-		case "matroska":
-			filename = ".mkv"
-		case "mkv", "mp4", "mov", "m4v", "m3u8", "mpd", "iso", "webm", "avi", "flv", "wmv", "rmvb", "ts", "m2ts":
-			filename = "." + container
-		}
-		formatHint = player.TargetFormatHint(target, filename)
-		target = a.resolvePlayTarget(target, cfg, playSrc, ep.StreamHeaders)
+		formatHint = episodeFormatHint(target, *ep)
+		target = a.resolvePlayTarget(target, formatHint, cfg, playSrc, ep.StreamHeaders)
 		// 若走了本地 Range 预读代理，立刻后台并发拉取前 256 KiB 首块，与 libmpv 初始化及原生视图挂载并行
 		if a.stream != nil && strings.Contains(target, "/stream/proxy-range?id=") {
 			go a.stream.WarmupRangeProxy(target)
@@ -681,6 +690,7 @@ func (a *App) playEpisodeWithRecovery(seq uint64, sourceID, itemID, episodeID, p
 		}
 	}
 	var autoDM danmakuRequest
+	var tailPrefetched atomic.Bool
 	stage = "player"
 	// 传给播放器的地址可能含签名，仅记录传输分类和准备耗时。
 	log.Printf("[AniKino][Playback] target_ready session=%d source=%q type=%q offline=%t elapsedMs=%d",
@@ -742,6 +752,17 @@ func (a *App) playEpisodeWithRecovery(seq uint64, sourceID, itemID, episodeID, p
 		OnPlaybackSample: func(sample player.PlaybackSample) {
 			a.syncNowPlayingState(false)
 			progress.sample(sample)
+			// 自动连播开启时，在本集进入最后 90 秒（片尾阶段）自动静默预热下一集直链、弹幕与 MKV 轨道头。
+			if cfg.AutoPlayNext && !cfg.PrefetchNextEpisode && !downloadedOnly && nextAutoEp != nil &&
+				sample.DurationSec > 120 && sample.PositionSec > 0 && sample.DurationSec-sample.PositionSec <= 90 {
+				if tailPrefetched.CompareAndSwap(false, true) {
+					nextCopy := *nextAutoEp
+					itemCopy := item
+					cfgCopy := cfg
+					srcCopy := playSrc
+					go a.prefetchNextEpisodeAsync(itemCopy, nextCopy, cfgCopy, srcCopy, 0)
+				}
+			}
 		},
 		OnStreamFailure: onStreamFailure,
 		OnFinished: func(posSec, durSec float64, naturalEnd, streamFailed bool) {
@@ -779,11 +800,12 @@ func (a *App) playEpisodeWithRecovery(seq uint64, sourceID, itemID, episodeID, p
 		// 若开启下一集静默预热，延迟 8 秒待当前集首帧稳态播放后后台预热下一集首分片与在线弹幕
 		if cfg.PrefetchNextEpisode && !downloadedOnly {
 			if nextEp := findNextEpisodeInSlice(allEpisodes, ep.ID); nextEp != nil {
+				tailPrefetched.Store(true)
 				nextCopy := *nextEp
 				itemCopy := item
 				cfgCopy := cfg
 				srcCopy := playSrc
-				go a.prefetchNextEpisodeAsync(itemCopy, nextCopy, cfgCopy, srcCopy)
+				go a.prefetchNextEpisodeAsync(itemCopy, nextCopy, cfgCopy, srcCopy, 8*time.Second)
 			}
 		}
 
@@ -1403,10 +1425,14 @@ func (a *App) PlayerToggleMute() error {
 	return nil
 }
 
-// PlayerSetSpeed 设置播放倍速。
+// PlayerSetSpeed 设置播放倍速（0.25x ~ 8.0x）。
 func (a *App) PlayerSetSpeed(speed float64) error {
 	if speed <= 0 {
 		speed = 1.0
+	} else if speed < 0.25 {
+		speed = 0.25
+	} else if speed > 8.0 {
+		speed = 8.0
 	}
 	err := a.player.SetSpeed(speed)
 	if err == nil {
@@ -1508,7 +1534,7 @@ func (a *App) PickScreenshotDirectory() (string, error) {
 
 // PlayerAddSubDelay 微调字幕时间轴延迟（秒）。
 func (a *App) PlayerAddSubDelay(delta float64) error {
-	return a.player.Command(fmt.Sprintf("add sub-delay %.2f", delta))
+	return a.player.AddSubDelay(delta)
 }
 
 // PlayerAddAudioDelay 微调音频时间轴延迟（秒，解决蓝牙耳机音画不同步）。
@@ -1523,15 +1549,17 @@ func (a *App) PlayerResetAudioDelay() error {
 
 // PlayerToggleABLoop 依次循环切换 A 点 -> B 点 -> 清除 A-B 循环。
 func (a *App) PlayerToggleABLoop() error {
-	return a.player.Command("ab-loop")
+	return a.player.ToggleABLoop()
 }
 
 // PlayerFrameStep 逐帧前进或逐帧后退一帧。
 func (a *App) PlayerFrameStep(forward bool) error {
-	if forward {
-		return a.player.Command("frame-step")
-	}
-	return a.player.Command("frame-back-step")
+	return a.player.FrameStep(forward)
+}
+
+// PlayerTogglePiP 切换 macOS 原生 AVPlayer 画中画。
+func (a *App) PlayerTogglePiP() (bool, error) {
+	return a.player.TogglePiP()
 }
 
 // PlayerToggleMiniMode 切换极简迷你置顶浮窗模式（缩小并置顶；再次调用恢复原窗口尺寸与置顶态）。
@@ -2136,26 +2164,48 @@ func (a *App) OpenExternalURL(targetURL string) error {
 
 // ---- 全局设置与工具 ----
 
-// prefetchNextEpisodeAsync 在当前集稳定播放后后台静默预热下一集（解析 .strm、预热多线程首分片与弹幕）。
-func (a *App) prefetchNextEpisodeAsync(item model.MediaItem, nextEp model.EpisodeItem, cfg model.AppSettings, src model.MediaSource) {
-	time.Sleep(8 * time.Second)
+// prefetchNextEpisodeAsync 在当前集稳定播放或进入尾声后后台静默预热下一集（解析插件直链/.strm、预热首块、MKV EBML 轨探与弹幕）。
+func (a *App) prefetchNextEpisodeAsync(item model.MediaItem, nextEp model.EpisodeItem, cfg model.AppSettings, src model.MediaSource, delay time.Duration) {
+	if delay > 0 {
+		time.Sleep(delay)
+	}
 	st := a.player.GetPlaybackState()
 	if !st.Active || st.ItemID != item.ID {
 		return
 	}
 
 	nextTarget := nextEp.FilePath
+	nextHeaders := nextEp.StreamHeaders
 	if item.SourceType != model.SourceLocal || nextTarget == "" {
 		nextTarget = nextEp.StreamURL
+		if nextTarget == "" {
+			resolveCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			resolved, err := a.resolveStreamCached(resolveCtx, src, item.ID, nextEp.ID)
+			cancel()
+			if err == nil && resolved != nil && strings.TrimSpace(resolved.URL) != "" {
+				nextTarget = strings.TrimSpace(resolved.URL)
+				if len(resolved.Headers) > 0 {
+					nextHeaders = resolved.Headers
+				}
+			}
+		}
 	} else if strings.EqualFold(filepath.Ext(nextTarget), ".strm") {
 		if resolved, err := local.ResolveSTRMTarget(nextTarget); err == nil {
 			nextTarget = resolved
 		}
 	}
 	// 远程文件系统（WebDAV / SMB / NFS）禁止后台预热下一集视频流，避免同时拉取两集触发网盘风控
-	if !isRemoteFSSource(src.Type) && cfg.MultiThreadStream && (strings.HasPrefix(nextTarget, "http://") || strings.HasPrefix(nextTarget, "https://")) {
-		proxyURL := a.stream.RegisterRangeProxy(nextTarget, cfg.MultiThreadConns, src)
-		a.stream.WarmupRangeProxy(proxyURL)
+	if !isRemoteFSSource(src.Type) && (strings.HasPrefix(nextTarget, "http://") || strings.HasPrefix(nextTarget, "https://")) {
+		nextHint := episodeFormatHint(nextTarget, nextEp)
+		playTarget := a.resolvePlayTarget(nextTarget, nextHint, cfg, src, nextHeaders)
+		if a.stream != nil && strings.Contains(playTarget, "/stream/proxy-range?id=") {
+			a.stream.WarmupRangeProxy(playTarget)
+		}
+		if player.PreferredEngine(cfg.PlaybackEngine) == model.PlaybackEngineAVPlayer && strings.EqualFold(nextHint, ".mkv") {
+			probeCtx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+			a.player.WarmupMediaProbe(probeCtx, playTarget, nextHint)
+			cancel()
+		}
 	}
 
 	// 若开启了在线弹幕且当前库未禁用弹幕、下一集无本地 XML，提前拉取结构化弹幕到内存缓存供 Canvas 引擎切集秒开复用

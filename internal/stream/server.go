@@ -59,6 +59,7 @@ type Server struct {
 	proxySessions    map[string]*rangeProxySession
 	subtitleProxyKey string
 	playbackHLSDirs  sync.Map // 会话标识到 FFmpeg 输出目录。
+	playbackSpeed    playbackSpeedMeter
 
 	allowedMu     sync.RWMutex
 	allowedRoots  []string
@@ -897,7 +898,11 @@ func (s *Server) serveRemoteVideo(w http.ResponseWriter, r *http.Request, remote
 		}
 		w.WriteHeader(resp.StatusCode)
 		if r.Method != http.MethodHead {
-			if _, err := io.Copy(w, resp.Body); err != nil {
+			var src io.Reader = resp.Body
+			if isPlayback {
+				src = countingReader{r: resp.Body, onAdd: s.recordPlaybackBytes}
+			}
+			if _, err := io.Copy(w, src); err != nil {
 				cli.logVideoOriginError(r.Context(), resp.StatusCode, err)
 			}
 		}
@@ -913,7 +918,11 @@ func (s *Server) serveRemoteVideo(w http.ResponseWriter, r *http.Request, remote
 			return
 		}
 		defer rc.Close()
-		http.ServeContent(w, r, name, modTime, rc)
+		out := w
+		if r.UserAgent() != model.DownloadUserAgent() {
+			out = &countingResponseWriter{ResponseWriter: w, onAdd: s.recordPlaybackBytes}
+		}
+		http.ServeContent(out, r, name, modTime, rc)
 	case model.SourceNFS:
 		rc, name, modTime, err := cli.nfs.OpenSeekable(r.Context(), remotePath)
 		if err != nil {
@@ -926,7 +935,11 @@ func (s *Server) serveRemoteVideo(w http.ResponseWriter, r *http.Request, remote
 			return
 		}
 		defer rc.Close()
-		http.ServeContent(w, r, name, modTime, rc)
+		out := w
+		if r.UserAgent() != model.DownloadUserAgent() {
+			out = &countingResponseWriter{ResponseWriter: w, onAdd: s.recordPlaybackBytes}
+		}
+		http.ServeContent(out, r, name, modTime, rc)
 	default:
 		http.NotFound(w, r)
 	}

@@ -9,6 +9,7 @@ import (
 	"github.com/wushuo894/ani-kino/internal/mediafs"
 	"github.com/wushuo894/ani-kino/internal/model"
 	"github.com/wushuo894/ani-kino/internal/scraper"
+	"github.com/wushuo894/ani-kino/internal/source"
 	"log"
 	"math/rand/v2"
 	"net/url"
@@ -1315,7 +1316,11 @@ func (a *App) RemoveFavorite(sourceID, itemID string) error {
 }
 
 // SetPlayed 设置剧集/电影或单集为已看 / 未看（episodeID 为空表示操作整部作品，非空表示操作单集）。
+// 标记为未看时同时将远端与本地的观看进度归零。
 func (a *App) SetPlayed(sourceID, itemID, episodeID string, played bool) error {
+	if !played {
+		return a.markUnplayedAndResetProgress(sourceID, itemID, episodeID)
+	}
 	if sourceID != "" {
 		if src, err := a.store.GetSource(sourceID); err == nil && src != nil {
 			if rp, ok := a.registry.AsReporter(src.Type); ok {
@@ -1326,11 +1331,11 @@ func (a *App) SetPlayed(sourceID, itemID, episodeID string, played bool) error {
 				}
 				ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 				defer cancel()
-				if err := rp.SetPlayed(ctx, *src, itemID, targetEp, played); err != nil {
+				if err := rp.SetPlayed(ctx, *src, itemID, targetEp, true); err != nil {
 					return err
 				}
 				a.invalidatePlayDetailCache(sourceID, itemID)
-				if err := a.store.SetPlayed(sourceID, itemID, episodeID, played); err != nil {
+				if err := a.store.SetPlayed(sourceID, itemID, episodeID, true); err != nil {
 					return err
 				}
 				a.scheduleAutoWebDAVPushForSource(sourceID, "set-played")
@@ -1338,11 +1343,114 @@ func (a *App) SetPlayed(sourceID, itemID, episodeID string, played bool) error {
 			}
 		}
 	}
-	if err := a.store.SetPlayed(sourceID, itemID, episodeID, played); err != nil {
+	if err := a.store.SetPlayed(sourceID, itemID, episodeID, true); err != nil {
 		return err
 	}
 	a.invalidatePlayDetailCache(sourceID, itemID)
 	a.scheduleAutoWebDAVPushForSource(sourceID, "set-played")
+	return nil
+}
+
+// markUnplayedAndResetProgress 在标记为未观看时同步重置远端与本地的已看状态、观看进度及离线断点。
+func (a *App) markUnplayedAndResetProgress(sourceID, itemID, episodeID string) error {
+	if sourceID != "" {
+		if src, err := a.store.GetSource(sourceID); err == nil && src != nil {
+			if hp, ok := a.registry.AsHistory(src.Type); ok {
+				if err := a.clearRemoteWatchTargets(src, hp, itemID, episodeID); err != nil {
+					return err
+				}
+			} else if rp, ok := a.registry.AsReporter(src.Type); ok {
+				targetEp := episodeID
+				if src.Type == model.SourcePlex && targetEp != "" {
+					targetEp = strings.Split(targetEp, "::")[0]
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+				defer cancel()
+				if err := rp.SetPlayed(ctx, *src, itemID, targetEp, false); err != nil {
+					return err
+				}
+				// 对支持进度上报的插件源补发 0 进度停止事件，确保远端续播进度同步归零。
+				stopID := targetEp
+				if stopID == "" {
+					stopID = itemID
+				}
+				_ = rp.ReportStopped(ctx, *src, stopID, 0, 0, false)
+			}
+			if episodeID != "" {
+				_ = a.store.DeletePlaybackCheckpoint(context.Background(), src.ID, playbackEpisodeKey(src.Type, episodeID))
+			} else {
+				_ = a.store.DeletePlaybackCheckpointsByItem(context.Background(), src.ID, itemID)
+			}
+		}
+	}
+	if err := a.store.SetPlayed(sourceID, itemID, episodeID, false); err != nil {
+		return err
+	}
+	a.invalidatePlayDetailCache(sourceID, itemID)
+	a.scheduleAutoWebDAVPushForSource(sourceID, "set-played")
+	return nil
+}
+
+// clearRemoteWatchTargets 清除远端源指定作品或单集的已看标记与续播进度。
+func (a *App) clearRemoteWatchTargets(src *model.MediaSource, hp source.HistoryProvider, itemID, episodeID string) error {
+	a.playbackSendMu.Lock()
+	defer a.playbackSendMu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	targets := []string{episodeID}
+	if episodeID == "" {
+		provider, err := a.registry.Get(src.Type)
+		if err != nil {
+			return err
+		}
+		detail, err := provider.GetPlayDetail(ctx, *src, itemID)
+		if err != nil {
+			return err
+		}
+		if detail == nil {
+			return errors.New("未找到对应的作品")
+		}
+		targets = targets[:0]
+		bulkSeriesReset := src.Type == model.SourceEmby || src.Type == model.SourceJellyfin || src.Type == model.SourcePlex
+		if bulkSeriesReset {
+			targets = append(targets, itemID)
+			if detail.Item.MediaType == "series" {
+				for _, ep := range detail.Episodes {
+					if ep.PositionSec > 0 {
+						targets = append(targets, ep.ID)
+					}
+				}
+			}
+		} else {
+			if detail.Item.MediaType == "series" {
+				for _, ep := range detail.Episodes {
+					if ep.Played || ep.PositionSec > 0 {
+						targets = append(targets, ep.ID)
+					}
+				}
+			}
+			targets = append(targets, itemID)
+		}
+	}
+
+	seen := map[string]bool{}
+	for _, id := range targets {
+		switch src.Type {
+		case model.SourceEmby, model.SourceJellyfin, model.SourcePlex:
+			id, _, _ = strings.Cut(id, "::")
+		}
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		if err := hp.ClearWatchHistory(ctx, *src, id); err != nil {
+			return fmt.Errorf("未能重置全部选定记录：%w", err)
+		}
+		_ = a.store.DeletePlaybackCheckpoint(context.Background(), src.ID, playbackEpisodeKey(src.Type, id))
+	}
+	if episodeID == "" {
+		_ = a.store.DeletePlaybackCheckpointsByItem(context.Background(), src.ID, itemID)
+	}
 	return nil
 }
 

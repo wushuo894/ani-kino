@@ -121,8 +121,20 @@ type Manager struct {
 	shaderDir        string
 	fontDir          string
 	cacheDir         string
-	logDir           string
-	mountPlaybackHLS func(dir string) (url string, unmount func())
+	logDir                string
+	mountPlaybackHLS      func(dir string) (url string, unmount func())
+	playbackSpeedProvider func() int64
+	startingSpeed         func() int64 // 起播准备阶段实时网速来源，受 mu 保护。
+	startupStage          string       // 起播准备阶段文案，受 mu 保护。
+	startupProgress       int          // 起播准备阶段百分比（0~100），受 mu 保护。
+	hasPendingSeek        bool         // 同内核重定位跳转进行中标记，受 mu 保护。
+	pendingSeekSeq        uint64       // 连续点击进度条时用于取消并让位给最新跳转，受 mu 保护。
+	pendingSeekTarget     float64
+	pendingSeekDuration   float64
+	pendingSeekPaused     bool    // 记录跳转前用户真实的暂停意图，避免跳转中途暂停旧实例后丢失播放态。
+	nativeSubDelay        float64 // AVPlayer 字幕时间轴偏移（秒），受 mu 保护。
+	nativeABLoopA         float64 // AVPlayer A-B 循环起点（-1 表示未设置），受 mu 保护。
+	nativeABLoopB         float64 // AVPlayer A-B 循环终点（-1 表示未设置），受 mu 保护。
 
 	starting       chan struct{}      // 起播完成或已清理尚未注册的资源，受 mu 保护。
 	cancelStarting context.CancelFunc // 停止或切集时取消起播准备，受 mu 保护。
@@ -203,6 +215,9 @@ type Manager struct {
 
 // NewManager 创建播放器管理器。
 func NewManager(runtimeDir, shaderDir, fontDir, cacheDir, logDir string) *Manager {
+	if cacheDir != "" {
+		go cleanStaleMKVTempDirs(cacheDir)
+	}
 	return &Manager{
 		runtimeDir:    runtimeDir,
 		shaderDir:     shaderDir,
@@ -210,6 +225,8 @@ func NewManager(runtimeDir, shaderDir, fontDir, cacheDir, logDir string) *Manage
 		cacheDir:      cacheDir,
 		logDir:        logDir,
 		currentPreset: "anime4k",
+		nativeABLoopA: -1,
+		nativeABLoopB: -1,
 	}
 }
 
@@ -456,6 +473,10 @@ func (m *Manager) playLocked(req PlayRequest) error {
 	m.starting = make(chan struct{})
 	startCtx, cancel := context.WithCancel(context.Background())
 	m.cancelStarting = cancel
+	if !m.hasPendingSeek {
+		m.startupStage = "正在连接播放源"
+		m.startupProgress = 10
+	}
 	m.mu.Unlock()
 	defer func() {
 		cancel()
@@ -463,6 +484,8 @@ func (m *Manager) playLocked(req PlayRequest) error {
 		close(m.starting)
 		m.starting = nil
 		m.cancelStarting = nil
+		m.startupStage = ""
+		m.startupProgress = 0
 		m.mu.Unlock()
 	}()
 
@@ -776,6 +799,9 @@ func (m *Manager) registerLoadLocked(req PlayRequest, presetID string, videoOpts
 	m.stoppedManually = false
 	m.playing = true
 	m.transitioning = false
+	m.hasPendingSeek = false
+	m.startupStage = ""
+	m.startupProgress = 0
 	m.currentTitle = req.Title
 	m.currentPreset = presetID
 	m.currentVideoOpts = videoOpts
@@ -800,6 +826,11 @@ func (m *Manager) registerLoadLocked(req PlayRequest, presetID string, videoOpts
 		m.danmakuVisible = handoff.visible
 		m.danmakuStatus = handoff.status
 		m.danmakuMatch = handoff.match
+	} else {
+		// 非同集重定位（新起播/切集）时重置原生字幕延迟与 A-B 循环点。
+		m.nativeSubDelay = 0
+		m.nativeABLoopA = -1
+		m.nativeABLoopB = -1
 	}
 	m.currentMarkers = append([]model.EpisodeMarker(nil), req.Markers...)
 	m.secondarySubID = 0
@@ -807,7 +838,7 @@ func (m *Manager) registerLoadLocked(req PlayRequest, presetID string, videoOpts
 	if m.seekStepSec <= 0 {
 		m.seekStepSec = 5
 	}
-	m.holdSpeed = clampFloat(req.Settings.HoldSpeed, 1.5, 4.0, 2.0)
+	m.holdSpeed = clampFloat(req.Settings.HoldSpeed, 1.5, 8.0, 2.0)
 	m.screenshotFmt = normalizeScreenshotFormat(req.Settings.ScreenshotFormat)
 	m.screenshotSub = req.Settings.ScreenshotIncludeSub
 	m.cachedMediaInfoAt = time.Time{}
@@ -1055,10 +1086,7 @@ func (m *Manager) applyOptions(api *libmpvAPI, ctx uintptr, req PlayRequest, opt
 			setOpt("mute", "yes")
 		}
 	}
-	speed := clampFloat(req.Settings.DefaultSpeed, 0.5, 2.0, 1.0)
-	if req.captionHandoff != nil {
-		speed = clampFloat(req.Settings.DefaultSpeed, 0.25, 4.0, 1.0)
-	}
+	speed := clampFloat(req.Settings.DefaultSpeed, 0.25, 8.0, 1.0)
 	if speed != 1.0 {
 		setOpt("speed", fmt.Sprintf("%.2f", speed))
 	}
@@ -1619,6 +1647,8 @@ func (m *Manager) GetPlaybackState() model.PlayerPlaybackState {
 		Interpolation:    m.currentVideoOpts.Interpolation,
 		ICCProfileAuto:   m.currentVideoOpts.ICCProfileAuto,
 		AspectMode:       m.currentVideoOpts.AspectMode,
+		VideoRotate:      m.currentVideoOpts.VideoRotate,
+		VideoMirror:      m.currentVideoOpts.VideoMirror,
 		VideoBrightness:  m.currentVideoOpts.VideoBrightness,
 		VideoContrast:    m.currentVideoOpts.VideoContrast,
 		VideoSaturation:  m.currentVideoOpts.VideoSaturation,
@@ -1646,23 +1676,130 @@ func (m *Manager) GetPlaybackState() model.PlayerPlaybackState {
 	}
 	if native := m.activeNative; native != nil {
 		s := native.state
+		speedProvider := m.playbackSpeedProvider
+		startingSpeed := m.startingSpeed
+		isRemote := native.remote
+		viaProxy := native.viaStreamProxy
+		live := native.files.live
+		pendingSeek := m.hasPendingSeek
+		pendingTarget := m.pendingSeekTarget
+		pendingPaused := m.pendingSeekPaused
+		startupStage := m.startupStage
+		startupProgress := m.startupProgress
 		st.Active = m.playing || m.transitioning
-		st.PlaybackReady = s.ready && !m.transitioning
-		st.Paused, st.Buffering, st.Muted = s.paused, !s.paused && s.buffering, s.muted
+		st.PlaybackReady = s.ready && (!m.transitioning || pendingSeek)
+		st.Paused, st.Buffering, st.Muted = s.paused, (!s.paused && s.buffering) || pendingSeek, s.muted
 		st.PositionSec, st.DurationSec, st.CacheEndSec = s.position, s.duration, s.cacheEnd
 		st.CacheDurationSec = max(0, s.cacheEnd-s.position)
+		if pendingSeek {
+			st.Paused = pendingPaused
+			st.PositionSec = pendingTarget
+			st.CacheEndSec = pendingTarget
+			st.CacheDurationSec = 0
+		} else if !st.PlaybackReady {
+			st.StartupStage = startupStage
+			st.StartupProgress = startupProgress
+		}
 		st.Volume, st.Speed = s.volume, s.speed
 		st.VideoWidth, st.VideoHeight = s.width, s.height
-		st.ABLoopA, st.ABLoopB = -1, -1
-		st.Tracks = native.captions.playbackTracks(s.tracks)
+		st.VideoCodec = s.stats.videoCodec
+		st.FPS = s.stats.fps
+		st.ColorInfo = s.stats.colorInfo
+		if native.dvLabel != "" {
+			if strings.HasPrefix(st.ColorInfo, "Dolby Vision") {
+				st.ColorInfo = strings.Replace(st.ColorInfo, "Dolby Vision", native.dvLabel, 1)
+			} else if st.ColorInfo != "" {
+				st.ColorInfo = native.dvLabel + " · " + st.ColorInfo
+			} else {
+				st.ColorInfo = native.dvLabel
+			}
+		}
+		st.HDREDR = s.stats.hdrEDR
+		st.AudioInfo = s.stats.audioInfo
+		st.VideoBitrate = s.stats.videoBitrate
+		if s.width > 0 {
+			st.HwdecCurrent = "videotoolbox"
+		}
+		st.SubDelay = m.nativeSubDelay
+		st.ABLoopA, st.ABLoopB = m.nativeABLoopA, m.nativeABLoopB
+		st.PipActive = s.pipActive
+		audioTracks := s.audioTracks
+		if len(native.mkvAudioTracks) > 0 {
+			copied := make([]model.PlayerTrack, len(native.mkvAudioTracks))
+			copy(copied, native.mkvAudioTracks)
+			if len(s.audioTracks) == len(copied) {
+				hasNativeSel := false
+				for _, nt := range s.audioTracks {
+					if nt.Selected {
+						hasNativeSel = true
+						break
+					}
+				}
+				if hasNativeSel {
+					for i := range copied {
+						copied[i].Selected = s.audioTracks[i].Selected
+					}
+				}
+			}
+			audioTracks = copied
+		}
+		subTracks := native.captions.playbackTracks(s.tracks)
+		tracks := make([]model.PlayerTrack, 0, len(audioTracks)+len(subTracks))
+		tracks = append(tracks, audioTracks...)
+		tracks = append(tracks, subTracks...)
+		st.Tracks = tracks
+		if len(native.chapters) > 0 {
+			st.Chapters = append([]model.PlayerChapter(nil), native.chapters...)
+		} else if len(s.chapters) > 0 {
+			st.Chapters = append([]model.PlayerChapter(nil), s.chapters...)
+		}
 		st.SubtitleRevision = native.captions.revision
 		applyEpisodeMarkers(&st, m.currentMarkers)
 		m.mu.Unlock()
+		// 严格按片源传输路径选择唯一真实网速来源，禁止将本机 127.0.0.1 回环读速当作网速。
+		if isRemote {
+			switch {
+			case pendingSeek && startingSpeed != nil:
+				st.CacheSpeedBytes = startingSpeed()
+			case viaProxy:
+				if speedProvider != nil {
+					st.CacheSpeedBytes = speedProvider()
+				}
+			case live != nil:
+				st.CacheSpeedBytes = live.speedBytes()
+			default:
+				st.CacheSpeedBytes = s.cacheSpeedBytes
+			}
+		}
 		return st
 	}
+	startingSpeed := m.startingSpeed
+	speedProvider := m.playbackSpeedProvider
+	isStarting := m.starting != nil
+	startupStage := m.startupStage
+	startupProgress := m.startupProgress
+	pendingSeek := m.hasPendingSeek
+	pendingTarget := m.pendingSeekTarget
+	pendingDuration := m.pendingSeekDuration
 	m.mu.Unlock()
 
 	if !playingActive {
+		if pendingSeek {
+			st.Engine = model.PlaybackEngineAVPlayer
+			st.PlaybackReady = true
+			st.Buffering = true
+			st.PositionSec = pendingTarget
+			st.DurationSec = pendingDuration
+			st.CacheEndSec = pendingTarget
+		} else if isStarting || st.Active {
+			st.StartupStage = startupStage
+			st.StartupProgress = startupProgress
+		}
+		if startingSpeed != nil {
+			st.CacheSpeedBytes = startingSpeed()
+		} else if (st.Active || isStarting) && speedProvider != nil {
+			st.CacheSpeedBytes = speedProvider()
+		}
 		return st
 	}
 
@@ -1975,8 +2112,16 @@ func (m *Manager) SelectRememberedTrack(kind string, id int) (version model.Play
 	native, req := m.activeNative, m.activeReq
 	m.mu.Unlock()
 	if native != nil {
+		if kind == "audio" {
+			if len(native.mkvAudioTracks) > 0 {
+				choice, err = m.switchNativeMKVAudio(native, id)
+				return req.TrackVersion, choice, err
+			}
+			choice, err = native.driver.selectAudio(id)
+			return req.TrackVersion, choice, err
+		}
 		if kind != "subtitle" {
-			return version, nil, errors.New("当前 AVPlayer 会话未提供手动音轨切换")
+			return version, nil, errors.New("不支持的轨道类型")
 		}
 		choice, err = m.selectNativeCaption(native, id, false)
 		return req.TrackVersion, choice, err
@@ -2299,7 +2444,8 @@ func (m *Manager) TakeScreenshot(screenshotDir, formatOverride string, includeSu
 	api := m.api
 	ctx := m.activeCtx
 	surface := m.activeSurface
-	active := m.playing && api != nil && ctx != 0
+	native := m.activeNative
+	active := m.playing && ((api != nil && ctx != 0) || native != nil)
 	dir := strings.TrimSpace(screenshotDir)
 	ext := normalizeScreenshotFormat(formatOverride)
 	if formatOverride == "" {
@@ -2309,6 +2455,34 @@ func (m *Manager) TakeScreenshot(screenshotDir, formatOverride string, includeSu
 
 	if !active {
 		return "", errors.New("当前未在播放")
+	}
+	if native != nil {
+		if dir == "" {
+			var err error
+			dir, err = paths.DesktopDir()
+			if err != nil {
+				return "", fmt.Errorf("无法获取系统桌面，请在设置中选择截图目录：%w", err)
+			}
+		}
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return "", fmt.Errorf("创建截图目录失败：%w", err)
+		}
+		img, err := native.driver.captureFrame()
+		if err != nil {
+			return "", err
+		}
+		if includeSub {
+			if overlayPNG := decodeOverlayPNG(overlayBase64); len(overlayPNG) > 0 {
+				if compErr := compositePNGOverlay(img, overlayPNG); compErr != nil {
+					log.Printf("[AniKino][Player] AVPlayer 合成弹幕图层失败（已回退为无弹幕截图）：%v", compErr)
+				}
+			}
+		}
+		fullPath := filepath.Join(dir, fmt.Sprintf("AniKino_%s.%s", time.Now().Format("20060102_150405"), ext))
+		if err := saveRGBAImage(fullPath, img, ext); err != nil {
+			return "", fmt.Errorf("写入截图文件失败：%w", err)
+		}
+		return fullPath, nil
 	}
 	// 视频尚未解码出有效帧时禁止截图，避免返回底层错误码
 	vw := int(readFloatProp(api, ctx, "width"))
@@ -2399,9 +2573,24 @@ func (m *Manager) TakeScreenshot(screenshotDir, formatOverride string, includeSu
 }
 
 // ApplyVideoOptionsLive 播放中实时热切换独立画质、色彩、比例与解码开关。
+func normalizeVideoRotate(deg int) int {
+	d := ((deg % 360) + 360) % 360
+	switch {
+	case d >= 45 && d < 135:
+		return 90
+	case d >= 135 && d < 225:
+		return 180
+	case d >= 225 && d < 315:
+		return 270
+	default:
+		return 0
+	}
+}
+
 func (m *Manager) ApplyVideoOptionsLive(opts model.VideoQualityOptions) error {
 	opts.HwdecMode = normalizeHwdecMode(opts.HwdecMode)
 	opts.AspectMode = normalizeAspectMode(opts.AspectMode)
+	opts.VideoRotate = normalizeVideoRotate(opts.VideoRotate)
 	opts.HDRMode = model.NormalizeHDRMode(opts.HDRMode, opts.HDRToneMapping)
 	opts.HDRToneMapping = opts.HDRMode == model.HDRModeToneMap
 	opts.VideoBrightness = clampInt(opts.VideoBrightness, -50, 50)
@@ -2410,15 +2599,37 @@ func (m *Manager) ApplyVideoOptionsLive(opts model.VideoQualityOptions) error {
 	opts.VideoGamma = clampInt(opts.VideoGamma, -50, 50)
 
 	m.mu.Lock()
+	prevMirror := m.currentVideoOpts.VideoMirror
 	m.cachedMediaInfoAt = time.Time{}
 	surface := m.activeSurface
+	native := m.activeNative
 	m.mu.Unlock()
+
+	if native != nil {
+		if err := native.driver.setAspectMode(opts.AspectMode); err != nil {
+			return err
+		}
+		if err := native.driver.setVideoTransform(opts.VideoRotate, opts.VideoMirror); err != nil {
+			return err
+		}
+		m.mu.Lock()
+		m.currentVideoOpts = opts
+		m.mu.Unlock()
+		return nil
+	}
 
 	m.selectAnime4KShaders(ResolveAnime4KShaders(m.shaderDir, opts.Anime4KMode))
 
 	applyVideoProperties(opts, runtime.GOOS == "windows", hdrOutputConfigured(surface), func(name, value string) {
 		_ = m.SetProperty(name, value)
 	})
+	if opts.VideoMirror != prevMirror {
+		if opts.VideoMirror {
+			_ = m.Command("vf add @anikino_mirror:hflip")
+		} else {
+			_ = m.Command("vf remove @anikino_mirror")
+		}
+	}
 	_ = m.SetProperty("hwdec", resolveEffectiveHwdec(opts.HwdecMode))
 
 	m.mu.Lock()
@@ -2487,6 +2698,7 @@ func applyVideoProperties(opts model.VideoQualityOptions, gpuNext, edr bool, set
 		set("keepaspect", "yes")
 		set("panscan", "0.0")
 	}
+	set("video-rotate", strconv.Itoa(normalizeVideoRotate(opts.VideoRotate)))
 	set("brightness", strconv.Itoa(opts.VideoBrightness))
 	set("contrast", strconv.Itoa(opts.VideoContrast))
 	set("saturation", strconv.Itoa(opts.VideoSaturation))

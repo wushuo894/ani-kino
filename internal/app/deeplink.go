@@ -352,7 +352,7 @@ func (a *App) PlayDirectURL(rawURL, title, subURL string, startSec float64, pres
 	}
 
 	formatHint := player.TargetFormatHint(target, "")
-	target = a.resolvePlayTarget(target, cfg, model.MediaSource{}, nil)
+	target = a.resolvePlayTarget(target, formatHint, cfg, model.MediaSource{}, nil)
 	subs = a.proxyPlaybackSubtitles(subs, cfg, model.MediaSource{})
 
 	return a.player.Play(player.PlayRequest{

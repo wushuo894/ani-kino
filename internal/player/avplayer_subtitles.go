@@ -26,6 +26,7 @@ const firstOverlayCaptionID = 1 << 20
 type nativeCaptionSession struct {
 	ctx                       context.Context
 	cancel                    context.CancelFunc
+	watchCancel               context.CancelFunc
 	commit                    sync.Mutex
 	sources                   []model.SubtitleTrack
 	request                   uint64
@@ -36,6 +37,13 @@ type nativeCaptionSession struct {
 	fontDirs                  []string
 	embeddedFrom, embeddedEnd int
 	manualSelection           bool
+}
+
+func (s *nativeCaptionSession) stopWatchLocked() {
+	if s.watchCancel != nil {
+		s.watchCancel()
+		s.watchCancel = nil
+	}
 }
 
 // avASSInput 将完整的 ASS/SSA 脚本和字体目录交给原生 libass 渲染器。
@@ -238,10 +246,10 @@ func (m *Manager) loadNativeExternalCaption(active *nativePlayback, source strin
 	}
 	sub := model.SubtitleTrack{URL: source, Title: title}
 	if !isNativeTextSubtitle(sub) && !isASSSubtitle(sub) && !isBitmapSubtitle(nativeSubtitleFormat(sub)) {
-		return m.switchToMPVForCaption(active, source)
+		return errors.New("当前字幕格式不受 AVPlayer 支持，请手动切换内核为 libmpv 后重试")
 	}
 	if isASSSubtitle(sub) && !canRenderASS(active.captions.assPath) {
-		return m.switchToMPVForCaption(active, source)
+		return errors.New("ASS/SSA 字幕需要 libass，请先安装或在「内核与画质」手动切换为 libmpv")
 	}
 	_, err := m.applyNativeCaption(active, 0, &sub, false)
 	return err
@@ -280,21 +288,17 @@ func (m *Manager) applyNativeCaption(active *nativePlayback, id int, newSource *
 	var cues []model.PlayerSubtitleCue
 	var effect *avASSInput
 	var bitmap *bitmapSubtitle
+	growingText := false
 	source := subtitleSource(sub)
 	if source != "" {
 		if isBitmapSubtitle(nativeSubtitleFormat(sub)) {
 			var err error
-			bitmap, err = prepareBitmapSubtitle(captions.ctx, sub, m.cacheDir)
+			if extracted && active.files.live != nil {
+				bitmap, err = openGrowingBitmapSubtitle(captions.ctx, sub, m.cacheDir, active.files.live.done, active.files.live.sourceStart)
+			} else {
+				bitmap, err = prepareBitmapSubtitle(captions.ctx, sub, m.cacheDir)
+			}
 			if err != nil {
-				m.mu.Lock()
-				current := m.activeNative == active && !m.stoppedManually && captions.request == request
-				m.mu.Unlock()
-				if current && captions.ctx.Err() == nil {
-					if extracted {
-						return nil, m.switchToMPVForEmbeddedCaption(active, sub)
-					}
-					return nil, m.switchToMPVForCaption(active, source)
-				}
 				return nil, err
 			}
 		} else if extracted && active.files.live != nil && isASSSubtitle(sub) {
@@ -302,6 +306,9 @@ func (m *Manager) applyNativeCaption(active *nativePlayback, id int, newSource *
 				growingFile: source, lib: captions.assPath, fonts: captions.fontDirs,
 				sourceStart: active.files.live.sourceStart,
 			}
+		} else if extracted && active.files.live != nil && isNativeTextSubtitle(sub) {
+			growingText = true
+			cues = parseGrowingTextCaptionFile(source, active.files.live.sourceStart)
 		} else {
 			raw, err := readNativeCaption(captions.ctx, source)
 			if err != nil {
@@ -346,6 +353,7 @@ func (m *Manager) applyNativeCaption(active *nativePlayback, id int, newSource *
 	if m.activeNative != active || m.stoppedManually {
 		return nil, context.Canceled
 	}
+	captions.stopWatchLocked()
 	captions.selected, captions.revision, captions.cues = 0, 0, nil
 	captions.manualSelection = !automatic
 	if source != "" {
@@ -354,9 +362,17 @@ func (m *Manager) applyNativeCaption(active *nativePlayback, id int, newSource *
 			captions.sources = append(captions.sources, sub)
 		}
 		captions.selected = id
-		if len(cues) != 0 {
+		if len(cues) != 0 || growingText {
 			m.subtitleRevision++
+			if cues == nil {
+				cues = []model.PlayerSubtitleCue{}
+			}
 			captions.revision, captions.cues = m.subtitleRevision, cues
+		}
+		if growingText && active.files.live != nil {
+			watchCtx, watchCancel := context.WithCancel(captions.ctx)
+			captions.watchCancel = watchCancel
+			go m.watchGrowingTextCaption(watchCtx, active, request, source, active.files.live.sourceStart, active.files.live.done)
 		}
 	}
 	if captions.isExtracted(id) {
@@ -425,4 +441,69 @@ func readNativeCaption(ctx context.Context, source string) ([]byte, error) {
 		return nil, errors.New("读取外挂字幕失败或字幕文件过大")
 	}
 	return raw, nil
+}
+
+// parseGrowingTextCaptionFile 解析后台持续追加的增量 WebVTT/SRT 文本字幕，并对齐片源起始时间。
+func parseGrowingTextCaptionFile(filePath string, sourceStart float64) []model.PlayerSubtitleCue {
+	raw, err := os.ReadFile(filePath)
+	if err != nil || len(raw) == 0 {
+		return nil
+	}
+	cues, err := subtitle.ParseTextCues(raw)
+	if err != nil || len(cues) == 0 {
+		return nil
+	}
+	if sourceStart > 0 {
+		for i := range cues {
+			cues[i].StartSec = max(0, cues[i].StartSec-sourceStart)
+			cues[i].EndSec = max(cues[i].StartSec, cues[i].EndSec-sourceStart)
+		}
+	}
+	return cues
+}
+
+// watchGrowingTextCaption 监听 FFmpeg 流式写入的增量文本字幕文件，有新台词落盘时自动刷新前端字幕列表。
+func (m *Manager) watchGrowingTextCaption(ctx context.Context, active *nativePlayback, request uint64, filePath string, sourceStart float64, liveDone <-chan struct{}) {
+	ticker := time.NewTicker(350 * time.Millisecond)
+	defer ticker.Stop()
+	var lastSize int64 = -1
+	if info, err := os.Stat(filePath); err == nil {
+		lastSize = info.Size()
+	}
+	refresh := func(force bool) {
+		info, err := os.Stat(filePath)
+		if err != nil {
+			return
+		}
+		if !force && info.Size() == lastSize {
+			return
+		}
+		lastSize = info.Size()
+		parsed := parseGrowingTextCaptionFile(filePath, sourceStart)
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if m.activeNative != active || m.stoppedManually || active.captions.request != request {
+			return
+		}
+		if len(parsed) == len(active.captions.cues) && !force {
+			return
+		}
+		if parsed == nil {
+			parsed = []model.PlayerSubtitleCue{}
+		}
+		m.subtitleRevision++
+		active.captions.revision = m.subtitleRevision
+		active.captions.cues = parsed
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-liveDone:
+			refresh(true)
+			return
+		case <-ticker.C:
+			refresh(false)
+		}
+	}
 }

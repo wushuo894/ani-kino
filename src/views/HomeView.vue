@@ -74,6 +74,7 @@ import {
 import type { UIPreferences } from '../App.vue'
 import { useCopy } from '../composables/useCopy'
 import { useCrossSourceGrouping } from '../composables/useCrossSourceGrouping'
+import { isRemoteServerType, useSourceCapabilities } from '../composables/useSourceCapabilities'
 import { confirmAction } from '../composables/useConfirmDialog'
 import { usePosterGridWindow } from '../composables/usePosterGridWindow'
 import { getTitleInitial, getTitleSortKey, matchMediaItem } from '../utils/search'
@@ -231,8 +232,6 @@ const ctxMenuX = ref(0)
 const ctxMenuY = ref(0)
 const ctxMenuTarget = ref<{ item: MediaItem; episodeId?: string; fromContinueWatching?: boolean; posterGridKey?: string } | null>(null)
 const scanningItemKey = ref('')
-const sourceAdminMap = ref<Record<string, boolean>>({})
-const sourceAdminPending = new Set<string>()
 
 // 服务端右键更改匹配（TMDB）与 Emby 剧集组弹窗状态
 const remoteRematchShow = ref(false)
@@ -240,118 +239,15 @@ const remoteRematchTarget = ref<MediaItem | null>(null)
 const remoteEgShow = ref(false)
 const remoteEgTarget = ref<MediaItem | null>(null)
 
-function isRemoteServerType(srcType?: string): boolean {
-  return srcType === 'emby' || srcType === 'jellyfin' || srcType === 'plex'
-}
-
-function ensureSourceAdminChecked(sourceId: string, srcType?: string) {
-  if (!sourceId || !isRemoteServerType(srcType)) return
-  if (sourceId in sourceAdminMap.value || sourceAdminPending.has(sourceId)) return
-  // 若首页 shelves 已经带回 canScan，则直接同步无需额外请求
-  const matchedShelf = props.shelves.find((s) => s.sourceId === sourceId)
-  if (matchedShelf) {
-    sourceAdminMap.value = { ...sourceAdminMap.value, [sourceId]: Boolean(matchedShelf.canScan) }
-    return
-  }
-  sourceAdminPending.add(sourceId)
-  void App.checkSourceAdmin(sourceId)
-    .then((ok) => {
-      sourceAdminMap.value = { ...sourceAdminMap.value, [sourceId]: Boolean(ok) }
-    })
-    .catch(() => {})
-    .finally(() => {
-      sourceAdminPending.delete(sourceId)
-    })
-}
-
-const sourceDownloadMap = ref<Record<string, boolean>>({})
-const sourceDownloadPending = new Set<string>()
-const sourceHideResumeMap = ref<Record<string, boolean>>({})
-const sourceHideResumePending = new Set<string>()
-
-// 当首页书架数据刷新（如编辑播放源或重新加载）时清空前端权限缓存，避免旧结果长期滞留
-watch(
-  () => props.shelves,
-  () => {
-    sourceAdminMap.value = {}
-    sourceDownloadMap.value = {}
-    sourceHideResumeMap.value = {}
-  },
-)
-
-function ensureSourceHideResumeChecked(sourceId: string) {
-  if (!sourceId) return
-  if (sourceId in sourceHideResumeMap.value || sourceHideResumePending.has(sourceId)) return
-  sourceHideResumePending.add(sourceId)
-  void App.canHideFromContinueWatching(sourceId)
-    .then((ok) => {
-      sourceHideResumeMap.value = { ...sourceHideResumeMap.value, [sourceId]: Boolean(ok) }
-    })
-    .catch(() => {})
-    .finally(() => {
-      sourceHideResumePending.delete(sourceId)
-    })
-}
-
-function ensureSourceDownloadChecked(sourceId: string, srcType?: string) {
-  if (!sourceId || srcType === 'local') return
-  if (sourceId in sourceDownloadMap.value || sourceDownloadPending.has(sourceId)) return
-  sourceDownloadPending.add(sourceId)
-  void App.canDownloadSource(sourceId)
-    .then((ok) => {
-      sourceDownloadMap.value = { ...sourceDownloadMap.value, [sourceId]: Boolean(ok) }
-    })
-    .catch(() => {})
-    .finally(() => {
-      sourceDownloadPending.delete(sourceId)
-    })
-}
-
-function canDownloadItem(item: MediaItem): boolean {
-  if (!item.sourceId || item.sourceType === 'local') return false
-  return Boolean(sourceDownloadMap.value[item.sourceId])
-}
-
-function isRemoteAdminForItem(item: MediaItem): boolean {
-  if (!isRemoteServerType(item.sourceType)) return false
-  const matchedShelf = props.shelves.find((s) => s.sourceId === item.sourceId)
-  if (matchedShelf) return Boolean(matchedShelf.canScan)
-  return Boolean(sourceAdminMap.value[item.sourceId])
-}
-
-function canHideFromContinueWatching(item: MediaItem): boolean {
-  if (!item.sourceId) return false
-  if (item.sourceId in sourceHideResumeMap.value) {
-    return Boolean(sourceHideResumeMap.value[item.sourceId])
-  }
-  switch (item.sourceType) {
-    case 'emby':
-    case 'plex':
-    case 'local':
-    case 'webdav':
-    case 'openlist':
-    case 'smb':
-    case 'nfs':
-    case 'anirss':
-      return true
-    default:
-      return false
-  }
-}
-
-function canScanItem(item: MediaItem): boolean {
-  if (
-    item.sourceType === 'local' ||
-    item.sourceType === 'webdav' ||
-    item.sourceType === 'openlist' ||
-    item.sourceType === 'smb' ||
-    item.sourceType === 'nfs' ||
-    item.sourceType === 'anirss'
-  ) {
-    return true
-  }
-  return isRemoteAdminForItem(item)
-}
+const {
+  ensureSourceAdminChecked,
+  ensureSourceHideResumeChecked,
+  ensureSourceDownloadChecked,
+  canDownloadItem,
+  isRemoteAdminForItem,
+  canHideFromContinueWatching,
+  canScanItem,
+} = useSourceCapabilities(() => props.shelves)
 
 const ctxMenuItems = computed<ContextMenuItem[]>(() => {
   const target = ctxMenuTarget.value
@@ -1029,7 +925,7 @@ async function handleCoverMenuSelect(key: string) {
     try {
       await App.setPlayed(it.sourceId, it.id, '', next)
       it.played = next
-      message.success(next ? `「${it.title}」已标记为已看` : `「${it.title}」已标记为未看`)
+      message.success(next ? `「${it.title}」已标记为已看` : `「${it.title}」已标记为未看并重置进度`)
       emit('refresh')
     } catch (err: any) {
       message.error(err?.message || '更新观看状态失败')

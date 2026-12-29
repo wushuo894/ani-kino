@@ -10,6 +10,7 @@ const props = defineProps<{
   paused: boolean
   seekRevision: number
   controlsVisible: boolean
+  subDelay?: number
 }>()
 
 const cues = shallowRef<PlayerSubtitleCue[]>([])
@@ -49,7 +50,7 @@ const endPrefix = computed(() => {
 
 const caption = computed(() => {
   const rows = cues.value
-  const time = position.value
+  const time = position.value - (props.subDelay || 0)
   let lo = 0
   let hi = rows.length
   while (lo < hi) {

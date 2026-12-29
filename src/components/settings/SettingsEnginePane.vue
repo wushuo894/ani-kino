@@ -91,7 +91,7 @@ function resetVideoColors() {
         <div class="row-text">
           <div class="row-title">首选播放内核</div>
           <div class="row-sub">
-            保存后，下次起播生效。{{ prefersAVPlayer ? 'AVPlayer 可使用 libass 渲染 ASS/SSA 特效，并通过 FFmpeg 显示图形字幕。缺少组件或片源不兼容时使用 libmpv。' : 'libmpv 支持 Anime4K、外挂字幕与更多媒体格式。' }}
+            保存后，下次起播生效。{{ prefersAVPlayer ? 'AVPlayer 可使用 libass 渲染 ASS/SSA 特效，并通过 FFmpeg 显示图形字幕。不会自动切换内核，如需播放不受支持的片源请手动切回 libmpv。' : 'libmpv 支持 Anime4K、外挂字幕与更多媒体格式。' }}
           </div>
         </div>
         <div class="lang-segment" role="group" aria-label="首选播放内核">

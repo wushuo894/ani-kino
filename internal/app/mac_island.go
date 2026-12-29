@@ -13,6 +13,7 @@ import (
 	"github.com/egoist/mygo"
 
 	"github.com/wushuo894/ani-kino/internal/model"
+	"github.com/wushuo894/ani-kino/internal/netproxy"
 )
 
 type nowPlayingMeta struct {
@@ -66,6 +67,7 @@ func (a *App) initMacIsland() {
 		case mygo.MediaSeek:
 			if a.player != nil && a.player.GetPlaybackState().Active {
 				_ = a.PlayerSeek(position.Seconds())
+				a.syncNowPlayingState(true)
 			}
 		}
 	})
@@ -245,8 +247,7 @@ func loadArtworkBytes(src string) []byte {
 		return nil
 	}
 	req.Header.Set("User-Agent", model.UserAgent())
-	client := &http.Client{Timeout: 5 * time.Second}
-	resp, err := client.Do(req)
+	resp, err := netproxy.SharedHTTPClient(false, 5*time.Second).Do(req)
 	if err != nil {
 		return nil
 	}

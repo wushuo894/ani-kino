@@ -15,54 +15,139 @@ type captionHandoff struct {
 	match   *model.DanmakuMatchInfo
 }
 
-// switchToMPVForCaption 在 AVPlayer 无法渲染手动加载的字幕时，从原位置迁移到 libmpv。
-// 继续使用当前播放进度回调和弹幕数据，下一次起播仍以用户保存的内核为准。
-func (m *Manager) switchToMPVForCaption(active *nativePlayback, source string) error {
-	return m.switchFromNative(active, source, nil, nil)
+// seekNativeMKVLive 在 MKV 流式转封装跳转超出已生成分片范围时，
+// 保持 AVPlayer 内核不变，立即暂停旧画面并从目标时间点重建分片会话。
+func (m *Manager) seekNativeMKVLive(active *nativePlayback, target float64) error {
+	return m.relaunchNativeSession(active, &target, nil)
 }
 
-// switchToMPVForEmbeddedCaption 通过原始流索引在 libmpv 中选择内封字幕。
-func (m *Manager) switchToMPVForEmbeddedCaption(active *nativePlayback, sub model.SubtitleTrack) error {
-	choice := &model.PlaybackTrackChoice{Track: model.MediaTrack{
-		Type: "subtitle", Title: sub.Title, Language: sub.Language, Codec: sub.Format, SourceIndex: sub.SourceIndex,
-	}}
-	return m.switchFromNative(active, "", choice, nil)
+// switchNativeMKVAudio 在 AVPlayer 播放 MKV 时切换到目标音轨：
+// 若当前会话已封装为 HLS 多音频变体组，则直接通过 AVPlayer 原生音轨组毫秒级无缝秒切；
+// 否则（如超多配音轨按需单轨映射）回退同内核重定位保留进度与弹幕状态。
+func (m *Manager) switchNativeMKVAudio(active *nativePlayback, trackID int) (*model.PlaybackTrackChoice, error) {
+	m.mu.Lock()
+	if m.activeNative != active || trackID <= 0 || trackID > len(active.mkvAudioTracks) {
+		m.mu.Unlock()
+		return nil, errors.New("未找到指定音轨")
+	}
+	t := active.mkvAudioTracks[trackID-1]
+	pos := active.state.position
+	multiAudio := active.files.live != nil && active.files.live.multiAudio
+	m.mu.Unlock()
+
+	choice := &model.PlaybackTrackChoice{
+		Track:   model.MediaTrack{Type: "audio", Title: t.Title, Language: t.Lang, Codec: t.Codec},
+		Ordinal: trackID - 1,
+	}
+	if multiAudio {
+		if _, err := active.driver.selectAudio(trackID); err == nil {
+			m.mu.Lock()
+			if m.activeNative == active && trackID <= len(active.mkvAudioTracks) {
+				for i := range active.mkvAudioTracks {
+					active.mkvAudioTracks[i].Selected = (i == trackID-1)
+				}
+				if m.activeReq.TrackSelection == nil {
+					m.activeReq.TrackSelection = &model.PlaybackTrackSelection{EpisodeID: m.activeReq.EpisodeID}
+				}
+				m.activeReq.TrackSelection.Audio = choice
+			}
+			m.mu.Unlock()
+			return choice, nil
+		}
+	}
+	if err := m.relaunchNativeSession(active, &pos, choice); err != nil {
+		return nil, err
+	}
+	return choice, nil
 }
 
-// switchFromNative 在字幕或分片范围需要时移交同一个播放会话，保留弹幕和进度回调。
-func (m *Manager) switchFromNative(active *nativePlayback, source string, choice *model.PlaybackTrackChoice, seekTo *float64) error {
+func (m *Manager) relaunchNativeSession(active *nativePlayback, targetPtr *float64, audioChoice *model.PlaybackTrackChoice) error {
+	// 立即更新跳转序号与目标进度；若已有上一次未完成的重定位，立刻取消以便本次操作抢占。
+	m.mu.Lock()
+	if m.activeNative != active || m.stoppedManually || m.session != m.activeReq.Session {
+		m.mu.Unlock()
+		return context.Canceled
+	}
+	firstSeek := !m.hasPendingSeek
+	m.pendingSeekSeq++
+	mySeq := m.pendingSeekSeq
+	state := active.state
+	target := state.position
+	if targetPtr != nil {
+		target = *targetPtr
+	}
+	if state.duration > 1 && target > state.duration-1 {
+		target = state.duration - 1
+	}
+	if target < 0 {
+		target = 0
+	}
+	if firstSeek {
+		m.pendingSeekPaused = state.paused
+	}
+	m.hasPendingSeek = true
+	m.pendingSeekTarget = target
+	m.pendingSeekDuration = state.duration
+	cancelPrev := m.cancelStarting
+	m.mu.Unlock()
+
+	// 第一时间暂停旧播放器，杜绝新分片准备期间旧画面与音频继续播放。
+	if firstSeek && !state.paused {
+		_, _ = active.driver.control(nativeSetPaused, 1)
+	}
+	if !firstSeek && cancelPrev != nil {
+		cancelPrev()
+	}
+
 	m.playMu.Lock()
 	defer m.playMu.Unlock()
-	m.mu.Lock()
-	req := m.activeReq
-	if m.activeNative != active || m.stoppedManually || m.session != req.Session || m.transitioning {
-		m.mu.Unlock()
-		return context.Canceled
-	}
-	m.mu.Unlock()
-	if m.discoverLibmpv(req.Settings.LibmpvPath) == "" {
-		if seekTo != nil {
-			return errors.New("目标位置的 MKV 分片尚未就绪，请稍后跳转或安装 libmpv")
-		}
-		return errors.New("此字幕需要 libmpv，请在「内核与画质」安装 libmpv")
-	}
 
 	m.mu.Lock()
-	if m.activeNative != active || m.stoppedManually || m.session != req.Session || m.transitioning {
+	req := m.activeReq
+	if m.activeNative != active || m.stoppedManually || m.session != req.Session || m.pendingSeekSeq != mySeq {
 		m.mu.Unlock()
 		return context.Canceled
 	}
-	state := active.state
-	if seekTo != nil {
-		source, choice = active.captions.handoffSelection()
-		if source != "" || choice != nil {
-			req.TrackSelection = nil
-		} else if active.captions.manualSelection {
-			req.TrackSelection = &model.PlaybackTrackSelection{EpisodeID: req.EpisodeID, SubtitlesOff: true}
+	state = active.state
+	restorePaused := m.pendingSeekPaused
+
+	// 保留当前字幕选择及已有/新指定的音轨选择。
+	var prevAudio *model.PlaybackTrackChoice
+	if req.TrackSelection != nil {
+		prevAudio = req.TrackSelection.Audio
+	}
+	if audioChoice != nil {
+		prevAudio = audioChoice
+	}
+	source, choice := active.captions.handoffSelection()
+	selection := &model.PlaybackTrackSelection{EpisodeID: req.EpisodeID, Audio: prevAudio}
+	if choice != nil {
+		selection.Subtitle = choice
+	} else if source != "" {
+		hasSub := false
+		for _, sub := range req.Subtitles {
+			if subtitleSource(sub) == source {
+				hasSub = true
+				break
+			}
 		}
+		if !hasSub {
+			req.Subtitles = append(append([]model.SubtitleTrack(nil), req.Subtitles...), model.SubtitleTrack{
+				URL: source, Title: filepath.Base(source),
+			})
+		}
+		selection.Subtitle = &model.PlaybackTrackChoice{
+			Track: model.MediaTrack{Type: "subtitle", External: true, Title: filepath.Base(source)},
+		}
+	} else if active.captions.manualSelection {
+		selection.SubtitlesOff = true
+	}
+	if selection.Audio != nil || selection.Subtitle != nil || selection.SubtitlesOff {
+		req.TrackSelection = selection
 	} else {
 		req.TrackSelection = nil
 	}
+
 	req.captionHandoff = &captionHandoff{
 		token: m.playbackTokenLocked(), visible: m.danmakuVisible,
 		status: m.danmakuStatus, match: cloneDanmakuMatch(m.danmakuMatch),
@@ -73,33 +158,32 @@ func (m *Manager) switchFromNative(active *nativePlayback, source string, choice
 	m.transitioning = true
 	m.mu.Unlock()
 
-	req.StartSec, req.startPaused = state.position, state.paused
-	if seekTo != nil {
-		req.StartSec = *seekTo
-	}
-	req.Settings.PlaybackEngine = model.PlaybackEngineMPV
+	req.StartSec = target
+	req.startPaused = restorePaused
+	req.Settings.PlaybackEngine = model.PlaybackEngineAVPlayer
 	req.Settings.LastVolume, req.Settings.LastMuted, req.Settings.RememberVolume = state.volume, state.muted, true
 	req.Settings.DefaultSpeed = state.speed
+	req.Settings.AspectMode = m.currentVideoOpts.AspectMode
 	req.OnStarted = nil
-	if choice != nil {
-		req.TrackSelection = &model.PlaybackTrackSelection{EpisodeID: req.EpisodeID, Subtitle: choice}
-	}
-	if source != "" {
-		req.startSubtitle = source
-		req.Subtitles = append(append([]model.SubtitleTrack(nil), req.Subtitles...), model.SubtitleTrack{
-			URL: source, Title: filepath.Base(source),
-		})
-	}
+
 	if err := m.playLocked(req); err != nil {
 		m.mu.Lock()
-		if m.session == req.Session {
-			m.transitioning = false
-		}
-		active.handoff = false
+		superseded := m.pendingSeekSeq != mySeq
 		stopped := active.handoffFinished
+		if !superseded {
+			if m.session == req.Session {
+				m.transitioning = false
+			}
+			m.hasPendingSeek = false
+			active.handoff = false
+		}
 		m.mu.Unlock()
-		if stopped && req.OnFinished != nil {
-			req.OnFinished(state.position, state.duration, false, false)
+		if !superseded {
+			if stopped && req.OnFinished != nil {
+				req.OnFinished(state.position, state.duration, false, false)
+			} else if !stopped && !restorePaused {
+				_, _ = active.driver.control(nativeSetPaused, 0)
+			}
 		}
 		return err
 	}

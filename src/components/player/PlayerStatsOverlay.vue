@@ -121,7 +121,7 @@ const avSyncText = computed(() => {
       <span>播放来源</span>
       <span class="decode-pill hw">本地离线</span>
     </div>
-    <div v-if="!systemPlayback" class="stats-row">
+    <div class="stats-row">
       <span>解码方式</span>
       <span class="decode-pill" :class="decodeModeInfo.isHW ? 'hw' : 'sw'">
         {{ decodeModeInfo.label }}
@@ -142,7 +142,7 @@ const avSyncText = computed(() => {
       <span>分辨率</span>
       <span class="mono">{{ videoWidth || '-' }} × {{ videoHeight || '-' }}</span>
     </div>
-    <div v-if="!systemPlayback" class="stats-row">
+    <div class="stats-row">
       <span>帧率</span>
       <span class="mono">{{ fps ? fps.toFixed(2) + ' fps' : '-' }}</span>
     </div>
@@ -152,9 +152,9 @@ const avSyncText = computed(() => {
     </div>
     <div v-if="hdrEdr" class="stats-row">
       <span>显示输出</span>
-      <span>HDR · macOS EDR</span>
+      <span>{{ colorInfo.includes('Dolby Vision') && !colorInfo.includes('→ HDR10') ? 'Dolby Vision · macOS EDR' : 'HDR · macOS EDR' }}</span>
     </div>
-    <div v-if="!systemPlayback" class="stats-row">
+    <div class="stats-row">
       <span>视频编码</span>
       <span class="val-ellipsis" :title="videoCodecLabel">{{ videoCodecLabel }}</span>
     </div>
@@ -169,19 +169,19 @@ const avSyncText = computed(() => {
       <span>音频规格</span>
       <span class="val-ellipsis" :title="audioInfo">{{ audioInfo }}</span>
     </div>
-    <div v-if="!systemPlayback" class="stats-row">
+    <div class="stats-row">
       <span>实时码率</span>
       <span class="mono">{{ bitrateSummary }}</span>
     </div>
     <div class="stats-row">
-      <span>{{ systemPlayback ? '缓冲' : '缓冲 / 网速' }}</span>
-      <span class="mono">{{ systemPlayback ? `+${Math.round(cacheDurationSec)}s` : cacheSummary }}</span>
+      <span>缓冲 / 网速</span>
+      <span class="mono">{{ cacheSummary }}</span>
     </div>
     <div v-if="!systemPlayback" class="stats-row">
       <span>音画同步</span>
       <span class="mono" :class="{ 'sync-warn': Math.abs(avSyncSec) > 0.05 }">{{ avSyncText }}</span>
     </div>
-    <div v-if="!systemPlayback" class="stats-row">
+    <div class="stats-row">
       <span>字幕延迟</span>
       <span class="mono">{{ subDelay.toFixed(1) }}s</span>
     </div>

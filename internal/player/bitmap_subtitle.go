@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/wushuo894/ani-kino/internal/model"
@@ -26,7 +28,24 @@ type bitmapSubtitleFrame struct {
 
 type bitmapSubtitle struct {
 	dir    string
+	cancel context.CancelFunc
+	mu     sync.RWMutex
 	frames []bitmapSubtitleFrame
+	rev    uint64
+}
+
+// frameAt 线程安全地按毫秒时间戳二分查找当前应显示的位图帧路径与唯一版本号。
+func (s *bitmapSubtitle) frameAt(ms int64) (file string, token int) {
+	if s == nil {
+		return "", -1
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	idx := sort.Search(len(s.frames), func(i int) bool { return s.frames[i].ms > ms }) - 1
+	if idx < 0 {
+		return "", -1
+	}
+	return s.frames[idx].file, idx
 }
 
 // isBitmapSubtitle 判断 FFmpeg 能按原始位图及时间戳导出的字幕格式。
@@ -159,6 +178,81 @@ func prepareBitmapSubtitle(ctx context.Context, track model.SubtitleTrack, cache
 	return &bitmapSubtitle{dir: dir, frames: frames}, nil
 }
 
+// openGrowingBitmapSubtitle 为流式 MKV 增量抽取的 .mks 图形字幕启动后台按需解码，不阻塞起播与选轨。
+func openGrowingBitmapSubtitle(ctx context.Context, track model.SubtitleTrack, cacheDir string, liveDone <-chan struct{}, sourceStart float64) (*bitmapSubtitle, error) {
+	bin := findMKVTool("ffmpeg")
+	if bin == "" {
+		return nil, errors.New("图形字幕需要 FFmpeg")
+	}
+	source := subtitleSource(track)
+	dir, err := os.MkdirTemp(cacheDir, "avplayer-bitmap-live-")
+	if err != nil {
+		return nil, errors.New("无法创建图形字幕缓存")
+	}
+	watchCtx, cancel := context.WithCancel(ctx)
+	sub := &bitmapSubtitle{dir: dir, cancel: cancel}
+	offsetMs := int64(math.Round(sourceStart * 1000))
+
+	decodeAvailable := func(lastDecodedSec float64) float64 {
+		info, err := os.Stat(source)
+		if err != nil || info.Size() == 0 {
+			return lastDecodedSec
+		}
+		decCtx, decCancel := context.WithTimeout(watchCtx, 10*time.Second)
+		defer decCancel()
+		args := []string{"-nostdin", "-v", "error", "-y", "-copyts"}
+		if lastDecodedSec > 2.0 {
+			args = append(args, "-ss", strconv.FormatFloat(lastDecodedSec-1.5, 'f', 3, 64))
+		}
+		args = append(args, "-protocol_whitelist", "file", "-i", source,
+			"-filter_complex", "[0:s:0]format=rgba[caption]",
+			"-map", "[caption]", "-c:v", "png", "-compression_level", "1",
+			"-fps_mode", "passthrough", "-enc_time_base", "1:1000", "-frame_pts", "1",
+			filepath.Join(dir, "frame-%d.png"))
+		_ = exec.CommandContext(decCtx, bin, args...).Run()
+		if watchCtx.Err() != nil {
+			return lastDecodedSec
+		}
+		frames, lErr := listBitmapFrames(dir)
+		if lErr != nil || len(frames) == 0 {
+			return lastDecodedSec
+		}
+		maxRawMs := frames[len(frames)-1].ms
+		if offsetMs > 0 {
+			for i := range frames {
+				frames[i].ms = max(0, frames[i].ms-offsetMs)
+			}
+		}
+		sub.mu.Lock()
+		sub.frames = frames
+		sub.rev++
+		sub.mu.Unlock()
+		return float64(maxRawMs) / 1000.0
+	}
+
+	go func() {
+		ticker := time.NewTicker(600 * time.Millisecond)
+		defer ticker.Stop()
+		var lastSize int64
+		var lastSec float64
+		for {
+			select {
+			case <-watchCtx.Done():
+				return
+			case <-liveDone:
+				decodeAvailable(lastSec)
+				return
+			case <-ticker.C:
+				if info, err := os.Stat(source); err == nil && info.Size() > lastSize {
+					lastSize = info.Size()
+					lastSec = decodeAvailable(lastSec)
+				}
+			}
+		}
+	}()
+	return sub, nil
+}
+
 // writeVobSubPart 通过现有网络策略取回一个配对文件，避免把签名地址写入错误消息。
 func writeVobSubPart(ctx context.Context, source, output string) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, source, nil)
@@ -208,9 +302,12 @@ func listBitmapFrames(dir string) ([]bitmapSubtitleFrame, error) {
 	return frames, nil
 }
 
-// close 清理独立字幕缓存，避免切轨时在磁盘积累历史图形帧。
+// close 停止后台增量解码并清理独立字幕缓存，避免切轨时在磁盘积累历史图形帧。
 func (s *bitmapSubtitle) close() {
 	if s != nil {
+		if s.cancel != nil {
+			s.cancel()
+		}
 		_ = os.RemoveAll(s.dir)
 	}
 }
