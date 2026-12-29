@@ -195,6 +195,37 @@ func TestParseFMP4FirstVideoPTSMatchesFFprobe(t *testing.T) {
 	})
 }
 
+// TestMKVLiveASSMuxerOptions 验证续播所需的 ReadOrder 选项只作用于流式 ASS/SSA 输出。
+func TestMKVLiveASSMuxerOptions(t *testing.T) {
+	tracks := []mkvTrack{
+		{Index: 2, Type: "subtitle", Codec: "ass"},
+		{Index: 3, Type: "subtitle", Codec: "ssa"},
+		{Index: 4, Type: "subtitle", Codec: "subrip"},
+	}
+	files := mkvPlaybackFiles{dir: t.TempDir()}
+	_, args, err := mkvEffectArgs(&files, tracks, "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"-map", "0:2", "-c:s", "copy", "-f", "ass", "-ignore_readorder", "1", "-flush_packets", "1", filepath.Join(files.dir, "subtitle-2.ass"),
+		"-map", "0:3", "-c:s", "copy", "-f", "ass", "-ignore_readorder", "1", "-flush_packets", "1", filepath.Join(files.dir, "subtitle-3.ass"),
+		"-map", "0:4", "-c:s", "webvtt", "-f", "webvtt", "-flush_packets", "1", filepath.Join(files.dir, "subtitle-4.vtt"),
+	}
+	if !slices.Equal(args, want) {
+		t.Fatalf("流式字幕输出参数有误：%v", args)
+	}
+
+	files = mkvPlaybackFiles{dir: t.TempDir()}
+	_, args, err = mkvEffectArgs(&files, tracks, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(args, "-ignore_readorder") {
+		t.Fatalf("完整字幕提取应保留默认事件顺序：%v", args)
+	}
+}
+
 func TestMKVLiveArgsStartupAcceleration(t *testing.T) {
 	tracks := []mkvTrack{
 		{Index: 0, Type: "video", Codec: "h264", PixelFormat: "yuv420p"},

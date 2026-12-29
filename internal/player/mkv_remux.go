@@ -707,6 +707,10 @@ func mkvEffectArgs(files *mkvPlaybackFiles, tracks []mkvTrack, sharedFontDir str
 			}
 			file := filepath.Join(files.dir, "subtitle-"+index+ext)
 			outputs = append(outputs, "-map", "0:"+index, "-c:s", subCodec, "-f", container)
+			// 从中途续播时 ASS 的 ReadOrder 不从零开始；立即写出事件，避免等到 FFmpeg 退出。
+			if progressive && isASS {
+				outputs = append(outputs, "-ignore_readorder", "1")
+			}
 			if progressive {
 				outputs = append(outputs, "-flush_packets", "1")
 			}
