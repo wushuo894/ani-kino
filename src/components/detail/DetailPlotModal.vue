@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
 import { useEventListener } from '@vueuse/core'
 import { NIcon, useMessage } from 'naive-ui'
 import {
@@ -8,6 +7,7 @@ import {
   CloseOutline,
   CopyOutline,
 } from '@vicons/ionicons5'
+import { useCopy } from '../../composables/useCopy'
 import { imageURL } from '../../utils/imageURL'
 import { isComposingKey } from '../../utils/keyboard'
 
@@ -23,21 +23,7 @@ const emit = defineEmits<{
 }>()
 
 const message = useMessage()
-const copied = ref(false)
-let copyTimer: number | null = null
-
-watch(
-  () => props.show,
-  (visible) => {
-    if (!visible) {
-      copied.value = false
-      if (copyTimer !== null) {
-        window.clearTimeout(copyTimer)
-        copyTimer = null
-      }
-    }
-  },
-)
+const { copyText, copied } = useCopy()
 
 function closeModal() {
   emit('update:show', false)
@@ -46,16 +32,10 @@ function closeModal() {
 async function copyPlot() {
   const text = props.paragraphs.join('\n\n').trim()
   if (!text) return
-  try {
-    await navigator.clipboard.writeText(text)
-    copied.value = true
+  const ok = await copyText(text)
+  if (ok) {
     message.success('已复制剧情简介')
-    if (copyTimer !== null) window.clearTimeout(copyTimer)
-    copyTimer = window.setTimeout(() => {
-      copied.value = false
-      copyTimer = null
-    }, 1800)
-  } catch {
+  } else {
     message.error('复制失败')
   }
 }
