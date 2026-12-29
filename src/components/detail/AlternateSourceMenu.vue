@@ -171,7 +171,7 @@ onBeforeUnmount(() => { requestId++ })
 
 .alternate-source-count {
   flex: none;
-  color: rgba(226, 232, 240, 0.8);
+  color: var(--ink-secondary);
   font-size: 10px;
   font-variant-numeric: tabular-nums;
 }

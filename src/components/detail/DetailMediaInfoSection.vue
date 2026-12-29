@@ -204,7 +204,7 @@ const emit = defineEmits<{
   padding: 2px 8px;
   border: 0;
   border-radius: 6px;
-  background: rgba(255, 255, 255, 0.045);
+  background: var(--bg-nav-hover);
   color: var(--ink-secondary);
   font: inherit;
   font-size: 12px;
@@ -212,7 +212,7 @@ const emit = defineEmits<{
 }
 
 .media-info-link:hover {
-  background: rgba(255, 255, 255, 0.1);
+  background: var(--accent-soft);
   color: var(--ink-primary);
 }
 
@@ -224,7 +224,8 @@ const emit = defineEmits<{
   gap: 12px 24px;
   padding: 16px 18px;
   border-radius: 14px;
-  background: rgba(15, 20, 30, 0.72);
+  background: var(--bg-surface-strong);
+  border: 1px solid var(--border-subtle);
 }
 
 .media-info-file {
@@ -263,7 +264,7 @@ const emit = defineEmits<{
 .media-info-format {
   padding: 1px 6px;
   border-radius: 4px;
-  background: rgba(255, 255, 255, 0.09);
+  background: var(--bg-nav-hover);
   color: var(--ink-primary);
   font-weight: 650;
 }
@@ -277,6 +278,10 @@ const emit = defineEmits<{
   color: #a7f3d0;
 }
 
+:root[data-appearance="light"] .media-info-danmaku {
+  color: #047857;
+}
+
 .media-info-button {
   display: inline-flex;
   align-items: center;
@@ -285,7 +290,7 @@ const emit = defineEmits<{
   padding: 5px 10px;
   border: 0;
   border-radius: 8px;
-  background: rgba(255, 255, 255, 0.045);
+  background: var(--bg-nav-hover);
   color: var(--ink-primary);
   font: inherit;
   font-size: 12px;
@@ -295,7 +300,7 @@ const emit = defineEmits<{
 
 .media-info-button:hover,
 .media-info-button[aria-pressed="true"] {
-  background: color-mix(in srgb, var(--accent) 22%, rgba(255, 255, 255, 0.06));
+  background: var(--accent-soft);
 }
 
 .media-info-button:focus-visible,
@@ -322,7 +327,8 @@ const emit = defineEmits<{
   min-width: 0;
   padding: 15px 16px 16px;
   border-radius: 14px;
-  background: rgba(15, 20, 30, 0.86);
+  background: var(--bg-surface-strong);
+  border: 1px solid var(--border-subtle);
 }
 
 .media-track-card[data-track-type="audio"] {
@@ -331,6 +337,19 @@ const emit = defineEmits<{
 
 .media-track-card[data-track-type="subtitle"] {
   --track-tint: #f0c995;
+}
+
+/* 浅色卡片使用更深的轨道图标色，与浅色底保持对比度。 */
+:root[data-appearance="light"] .media-track-card[data-track-type="video"] {
+  --track-tint: #4338ca;
+}
+
+:root[data-appearance="light"] .media-track-card[data-track-type="audio"] {
+  --track-tint: #047857;
+}
+
+:root[data-appearance="light"] .media-track-card[data-track-type="subtitle"] {
+  --track-tint: #92400e;
 }
 
 .media-track-card h4 {

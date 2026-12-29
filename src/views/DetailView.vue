@@ -1371,7 +1371,7 @@ function handleShareEpisode(ep: EpisodeItem) {
       <!-- 上方留白区：首屏清晰呈现固定背景剧照主体 -->
       <div class="cinema-top-spacer" aria-hidden="true" />
 
-      <!-- 随页面一起滚动上升的连续内容幕布：从 Hero 信息区顶部开始渐进毛玻璃模糊 + 暗度渐变，与下方剧集/演职员零接缝 -->
+      <!-- 内容幕布随页面滚动，用当前主题的底色衔接剧照与正文。 -->
       <div class="cinema-scroll-sheet">
         <div class="sheet-blur-veil" aria-hidden="true" />
 
@@ -1823,7 +1823,7 @@ function handleShareEpisode(ep: EpisodeItem) {
 
             <div class="rating-meta-line">
               <span v-if="item.rating > 0" class="score-chip">
-                <NIcon :size="14" color="#fbbf24"><Star /></NIcon>
+                <NIcon :size="14"><Star /></NIcon>
                 {{ item.rating.toFixed(1) }}
               </span>
               <span v-if="metaSummary" class="meta-text">{{ metaSummary }}</span>
@@ -2235,13 +2235,16 @@ function handleShareEpisode(ep: EpisodeItem) {
 
 .detail-page {
   --loading-logo-ink: currentColor;
-  /* 详情单页固定全屏剧照为深色剧场氛围，确保浅色/深色模式下前景文字与卡片均清晰高对比 */
-  --ink-primary: #f1f5f9;
-  --ink-secondary: #cbd5e1;
-  --ink-muted: #94a3b8;
-  --bg-surface: rgba(15, 20, 30, 0.56);
-  --border-subtle: rgba(255, 255, 255, 0.1);
-  --border-strong: rgba(255, 255, 255, 0.2);
+  /* 浅色与深色模式共用平滑渐进模糊与多段非线性渐变，避免出现生硬横切线。 */
+  --detail-sheet-rgb: 243 245 249;
+  --detail-sheet-s1: 0.06;
+  --detail-sheet-s2: 0.24;
+  --detail-sheet-s3: 0.58;
+  --detail-sheet-s4: 0.86;
+  --detail-sheet-s5: 0.95;
+  --detail-scrim-start: 0.48;
+  --detail-gold: #854d0e;
+  --detail-shadow: rgba(15, 23, 42, 0.16);
   position: relative;
   width: 100%;
   height: 100%;
@@ -2249,6 +2252,26 @@ function handleShareEpisode(ep: EpisodeItem) {
   overflow-x: hidden;
   overscroll-behavior-y: none;
   scrollbar-width: none;
+  background: var(--bg-canvas);
+  color: var(--ink-primary);
+}
+
+:root[data-appearance="dark"] .detail-page {
+  --detail-sheet-rgb: 11 14 20;
+  --detail-sheet-s1: 0.04;
+  --detail-sheet-s2: 0.18;
+  --detail-sheet-s3: 0.46;
+  --detail-sheet-s4: 0.76;
+  --detail-sheet-s5: 0.92;
+  --detail-scrim-start: 0.22;
+  --detail-gold: #fbbf24;
+  --detail-shadow: rgba(0, 0, 0, 0.32);
+  --ink-primary: #f1f5f9;
+  --ink-secondary: #cbd5e1;
+  --ink-muted: #94a3b8;
+  --bg-surface: rgba(15, 20, 30, 0.56);
+  --border-subtle: rgba(255, 255, 255, 0.1);
+  --border-strong: rgba(255, 255, 255, 0.2);
 }
 
 .detail-page::-webkit-scrollbar {
@@ -2309,12 +2332,45 @@ function handleShareEpisode(ep: EpisodeItem) {
   pointer-events: none;
   background: linear-gradient(
     180deg,
-    rgba(11, 14, 20, 0) 0px,
-    rgba(11, 14, 20, 0.34) 110px,
-    rgba(11, 14, 20, 0.72) 250px,
-    rgba(11, 14, 20, 0.86) 380px,
-    rgba(11, 14, 20, 0.9) 100%
+    rgb(var(--detail-sheet-rgb) / 0) 0px,
+    rgb(var(--detail-sheet-rgb) / var(--detail-sheet-s1)) 64px,
+    rgb(var(--detail-sheet-rgb) / var(--detail-sheet-s2)) 136px,
+    rgb(var(--detail-sheet-rgb) / var(--detail-sheet-s3)) 214px,
+    rgb(var(--detail-sheet-rgb) / var(--detail-sheet-s4)) 300px,
+    rgb(var(--detail-sheet-rgb) / var(--detail-sheet-s5)) 410px,
+    rgb(var(--detail-sheet-rgb) / 0.985) 100%
   );
+}
+
+/* 渐进式高斯模糊层：随垂直蒙版由 0 平滑增至全模糊，消除剧照线条透出与硬边断层。 */
+.sheet-blur-veil::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  backdrop-filter: blur(28px) saturate(135%);
+  -webkit-backdrop-filter: blur(28px) saturate(135%);
+  mask-image: linear-gradient(
+    180deg,
+    transparent 0px,
+    rgba(0, 0, 0, 0.05) 54px,
+    rgba(0, 0, 0, 0.26) 124px,
+    rgba(0, 0, 0, 0.67) 206px,
+    #000000 296px
+  );
+  -webkit-mask-image: linear-gradient(
+    180deg,
+    transparent 0px,
+    rgba(0, 0, 0, 0.05) 54px,
+    rgba(0, 0, 0, 0.26) 124px,
+    rgba(0, 0, 0, 0.67) 206px,
+    #000000 296px
+  );
+}
+
+:root[data-platform="linux"] .sheet-blur-veil::before {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 .cinema-hero {
@@ -2365,12 +2421,12 @@ function handleShareEpisode(ep: EpisodeItem) {
 .cinema-scrim {
   position: absolute;
   inset: 0;
-  /* 固定层仅保留顶部顶栏防刺眼微暗，主渐进模糊遮罩由随滚动上升的 sheet-blur-veil 承担 */
+  /* 在顶栏下方增加主题色遮罩，保留剧照主体。 */
   background: linear-gradient(
     180deg,
-    rgba(11, 14, 20, 0.22) 0%,
-    rgba(11, 14, 20, 0.02) 24%,
-    rgba(11, 14, 20, 0.04) 100%
+    rgb(var(--detail-sheet-rgb) / var(--detail-scrim-start)) 0%,
+    rgb(var(--detail-sheet-rgb) / 0.02) 24%,
+    rgb(var(--detail-sheet-rgb) / 0.04) 100%
   );
 }
 
@@ -2410,13 +2466,18 @@ function handleShareEpisode(ep: EpisodeItem) {
   filter: drop-shadow(0 6px 20px rgba(0, 0, 0, 0.55));
 }
 
+/* 保留透明 Logo 的原色，同时给浅色背景上的白色字标加描边。 */
+:root[data-appearance="light"] .clear-logo {
+  filter: drop-shadow(0 1px 2px rgba(15, 23, 42, 0.65)) drop-shadow(0 4px 10px rgba(15, 23, 42, 0.24));
+}
+
 .fallback-title {
   margin: 0;
   text-align: center;
   font-size: 24px;
   font-weight: 800;
-  color: #ffffff;
-  text-shadow: 0 4px 18px rgba(0, 0, 0, 0.55);
+  color: var(--ink-primary);
+  text-shadow: 0 4px 18px var(--detail-shadow);
   overflow-wrap: anywhere;
 }
 
@@ -2433,10 +2494,10 @@ function handleShareEpisode(ep: EpisodeItem) {
   width: 42px;
   height: 42px;
   border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.22);
-  background: rgba(255, 255, 255, 0.14);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
   backdrop-filter: blur(12px);
-  color: #ffffff;
+  color: var(--ink-primary);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -2445,7 +2506,7 @@ function handleShareEpisode(ep: EpisodeItem) {
 }
 
 .tool-circle:hover {
-  background: rgba(255, 255, 255, 0.24);
+  background: var(--bg-surface-strong);
   transform: translateY(-1px);
 }
 
@@ -2456,8 +2517,8 @@ function handleShareEpisode(ep: EpisodeItem) {
   left: 50%;
   padding: 4px 8px;
   border-radius: 6px;
-  background: #171b25;
-  color: #fff;
+  background: var(--bg-surface-strong);
+  color: var(--ink-primary);
   font-size: 12px;
   line-height: 1.4;
   white-space: nowrap;
@@ -2503,8 +2564,8 @@ function handleShareEpisode(ep: EpisodeItem) {
   height: 46px;
   border-radius: 13px;
   border: none;
-  background: #ffffff;
-  color: #0f172a;
+  background: var(--ink-primary);
+  color: var(--bg-canvas);
   font-size: 14.5px;
   font-weight: 700;
   display: inline-flex;
@@ -2512,13 +2573,13 @@ function handleShareEpisode(ep: EpisodeItem) {
   justify-content: center;
   gap: 8px;
   cursor: pointer;
-  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.32);
+  box-shadow: 0 12px 30px var(--detail-shadow);
   transition: all 0.18s ease;
 }
 
 .primary-play-btn:hover:not(:disabled) {
   transform: translateY(-1px);
-  box-shadow: 0 16px 36px rgba(0, 0, 0, 0.4);
+  box-shadow: 0 16px 36px var(--detail-shadow);
 }
 
 .primary-play-btn:disabled {
@@ -2544,9 +2605,9 @@ function handleShareEpisode(ep: EpisodeItem) {
   height: 28px;
   padding: 0 8px;
   border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  background: rgba(15, 20, 30, 0.52);
-  color: #f1f5f9;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--ink-primary);
   font-size: 11px;
   font-weight: 500;
   display: inline-flex;
@@ -2560,8 +2621,8 @@ function handleShareEpisode(ep: EpisodeItem) {
 .hero-version-pill.open,
 .hero-playback-options :deep(.alternate-source-trigger:hover),
 .hero-playback-options :deep(.alternate-source-trigger.open) {
-  background: rgba(15, 20, 30, 0.82);
-  border-color: rgba(255, 255, 255, 0.26);
+  background: var(--bg-surface-strong);
+  border-color: var(--border-strong);
 }
 
 .hero-version-text {
@@ -2574,7 +2635,7 @@ function handleShareEpisode(ep: EpisodeItem) {
 }
 
 .hero-right-col {
-  color: #f8fafc;
+  color: var(--ink-primary);
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -2610,9 +2671,9 @@ function handleShareEpisode(ep: EpisodeItem) {
   position: relative;
   min-width: 212px;
   padding: 6px;
-  --popover-background: var(--bg-floating-dark-menu, rgba(15, 20, 32, 0.78));
+  --popover-background: var(--bg-floating-popover);
   --popover-backdrop-filter: blur(26px) saturate(150%);
-  --popover-border: 1px solid rgba(255, 255, 255, 0.14);
+  --popover-border: 1px solid var(--border-strong);
   box-shadow: 0 18px 44px rgba(0, 0, 0, 0.52);
   display: flex;
   flex-direction: column;
@@ -2626,7 +2687,7 @@ function handleShareEpisode(ep: EpisodeItem) {
   border: none;
   border-radius: 9px;
   background: transparent;
-  color: rgba(241, 245, 249, 0.92);
+  color: var(--ink-primary);
   font-size: 13px;
   font-weight: 500;
   display: flex;
@@ -2641,7 +2702,7 @@ function handleShareEpisode(ep: EpisodeItem) {
 .track-info-popover {
   width: 248px;
   padding: 10px 12px;
-  color: #f1f5f9;
+  color: var(--ink-primary);
 }
 
 .track-info-popover h3 {
@@ -2665,7 +2726,7 @@ function handleShareEpisode(ep: EpisodeItem) {
   padding: 6px 8px;
   border: 0;
   border-radius: 6px;
-  background: rgba(255, 255, 255, 0.06);
+  background: var(--bg-nav-hover);
   color: inherit;
   font: inherit;
   font-size: 13px;
@@ -2687,12 +2748,12 @@ function handleShareEpisode(ep: EpisodeItem) {
 
 .track-info-option:hover,
 .track-info-option.is-selected {
-  background: rgba(255, 255, 255, 0.14);
+  background: var(--accent-soft);
 }
 
 .track-info-selected {
   flex-shrink: 0;
-  color: #e2e8f0;
+  color: var(--accent);
 }
 
 .track-info-meta {
@@ -2704,7 +2765,7 @@ function handleShareEpisode(ep: EpisodeItem) {
 
 .track-info-meta,
 .track-info-empty {
-  color: #cbd5e1;
+  color: var(--ink-secondary);
   font-size: 12px;
 }
 
@@ -2713,8 +2774,8 @@ function handleShareEpisode(ep: EpisodeItem) {
 }
 
 .more-menu-item:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.11);
-  color: #ffffff;
+  background: var(--bg-nav-hover);
+  color: var(--ink-primary);
 }
 
 .more-menu-item:disabled {
@@ -2723,12 +2784,12 @@ function handleShareEpisode(ep: EpisodeItem) {
 }
 
 .more-menu-icon {
-  color: rgba(203, 213, 225, 0.84);
+  color: var(--ink-secondary);
   flex-shrink: 0;
 }
 
 .more-menu-item:hover:not(:disabled) .more-menu-icon {
-  color: #ffffff;
+  color: var(--ink-primary);
 }
 
 .more-menu-label {
@@ -2743,8 +2804,8 @@ function handleShareEpisode(ep: EpisodeItem) {
   font-size: 11px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
-  color: rgba(148, 163, 184, 0.85);
-  background: rgba(255, 255, 255, 0.07);
+  color: var(--ink-secondary);
+  background: var(--bg-nav-hover);
   padding: 1px 6px;
   border-radius: 5px;
   flex-shrink: 0;
@@ -2753,7 +2814,7 @@ function handleShareEpisode(ep: EpisodeItem) {
 .more-menu-divider {
   height: 1px;
   margin: 4px 6px;
-  background: rgba(255, 255, 255, 0.09);
+  background: var(--border-subtle);
 }
 
 .version-glass-menu {
@@ -2770,8 +2831,8 @@ function handleShareEpisode(ep: EpisodeItem) {
 }
 
 .more-menu-item.is-selected {
-  background: rgba(129, 140, 248, 0.16);
-  color: #ffffff;
+  background: var(--accent-soft);
+  color: var(--ink-primary);
 }
 
 .hero-version-chevron {
@@ -2783,7 +2844,7 @@ function handleShareEpisode(ep: EpisodeItem) {
 }
 
 .genre-text {
-  color: rgba(241, 245, 249, 0.9);
+  color: var(--ink-secondary);
 }
 
 .hero-tagline {
@@ -2799,7 +2860,7 @@ function handleShareEpisode(ep: EpisodeItem) {
   margin: 0;
   font-size: 14px;
   line-height: 1.72;
-  color: rgba(241, 245, 249, 0.92);
+  color: var(--ink-primary);
   display: -webkit-box;
   -webkit-line-clamp: 3;
   -webkit-box-orient: vertical;
@@ -2821,7 +2882,7 @@ function handleShareEpisode(ep: EpisodeItem) {
   flex-wrap: wrap;
   gap: 14px;
   font-size: 13px;
-  color: rgba(226, 232, 240, 0.86);
+  color: var(--ink-secondary);
 }
 
 .estimated-end-time {
@@ -2834,7 +2895,7 @@ function handleShareEpisode(ep: EpisodeItem) {
   align-items: center;
   gap: 4px;
   font-weight: 700;
-  color: #fbbf24;
+  color: var(--detail-gold);
 }
 
 .hero-tech-badges {
@@ -2988,10 +3049,10 @@ function handleShareEpisode(ep: EpisodeItem) {
   height: 30px;
   padding: 0 12px;
   border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  background: rgba(15, 20, 30, 0.56);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
   backdrop-filter: blur(12px);
-  color: #f8fafc;
+  color: var(--ink-primary);
   font-size: 12.5px;
   font-weight: 600;
   cursor: pointer;
@@ -2999,8 +3060,8 @@ function handleShareEpisode(ep: EpisodeItem) {
 }
 
 .season-dropdown-btn:hover {
-  background: rgba(15, 20, 30, 0.76);
-  border-color: rgba(255, 255, 255, 0.3);
+  background: var(--bg-surface-strong);
+  border-color: var(--border-strong);
 }
 
 .season-dropdown-btn.static {
@@ -3008,8 +3069,8 @@ function handleShareEpisode(ep: EpisodeItem) {
 }
 
 .season-dropdown-btn.static:hover {
-  background: rgba(15, 20, 30, 0.56);
-  border-color: rgba(255, 255, 255, 0.18);
+  background: var(--bg-surface);
+  border-color: var(--border-subtle);
 }
 
 .episodes-head h3 {
@@ -3337,13 +3398,13 @@ function handleShareEpisode(ep: EpisodeItem) {
   flex: 0 0 248px;
   border-radius: 14px;
   overflow: hidden;
-  background: rgba(255, 255, 255, 0.05);
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
 }
 
 .ep-skeleton-thumb {
   aspect-ratio: 16 / 9;
-  background: rgba(255, 255, 255, 0.07);
+  background: var(--bg-nav-hover);
 }
 
 .ep-skeleton-body {
@@ -3356,7 +3417,7 @@ function handleShareEpisode(ep: EpisodeItem) {
 .ep-skeleton-line {
   height: 12px;
   border-radius: 6px;
-  background: rgba(255, 255, 255, 0.08);
+  background: var(--bg-nav-hover);
 }
 
 .ep-skeleton-line.lg {
@@ -3369,9 +3430,9 @@ function handleShareEpisode(ep: EpisodeItem) {
 
 /* 手动重新识别（TMDB）毛玻璃弹窗 */
 .more-menu-meta.is-accent {
-  color: #a5b4fc;
-  background: rgba(129, 140, 248, 0.22);
-  border-color: rgba(129, 140, 248, 0.38);
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
 }
 
 .more-menu-item.is-danger {
@@ -3383,6 +3444,19 @@ function handleShareEpisode(ep: EpisodeItem) {
   color: #fecaca;
 }
 
+/* 菜单挂载到页面外层，因此直接从全局外观选择器取浅色语义色。 */
+:root[data-appearance="light"] .more-menu-item.is-danger,
+:root[data-appearance="light"] .more-menu-item.is-danger:hover {
+  color: #b91c1c;
+}
+
+:root[data-appearance="light"] .spec-badge:not(.is-dolby, .is-hdr, .is-hdr-plus) {
+  color: var(--ink-primary);
+  background: var(--bg-nav-hover);
+  border-color: var(--border-strong);
+  box-shadow: none;
+}
+
 /* 所属系列徽章 */
 .collection-pill {
   display: inline-flex;
@@ -3391,9 +3465,9 @@ function handleShareEpisode(ep: EpisodeItem) {
   border-radius: 999px;
   font-size: 11.5px;
   font-weight: 600;
-  background: color-mix(in srgb, var(--accent) 22%, rgba(15, 23, 42, 0.45));
+  background: var(--accent-soft);
   border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
-  color: #e2e8f0;
+  color: var(--ink-primary);
   max-width: 240px;
   overflow: hidden;
   text-overflow: ellipsis;
