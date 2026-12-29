@@ -353,6 +353,7 @@ const sources = ref<MediaSource[]>([])
 const items = ref<MediaItem[]>([])
 const remoteSearchItems = ref<MediaItem[]>([])
 const continueWatching = ref<ContinueWatchingItem[]>([])
+let homeContinueCandidates: ContinueWatchingItem[] = []
 const watchHistory = ref<ContinueWatchingItem[]>([])
 const homeShelves = ref<MediaShelf[]>([])
 const homeShelfFailures = ref(new Set<string>())
@@ -404,6 +405,7 @@ function writeLastBootHints(hints: LastBootHints) {
 interface HomeCacheSnapshot {
   items: MediaItem[]
   continueWatching: ContinueWatchingItem[]
+  continueCandidates?: ContinueWatchingItem[]
   continueVisibilityKey?: string
   homeShelves: MediaShelf[]
   aniRSSHomeHero?: MediaItem[]
@@ -440,14 +442,17 @@ function readHomeCache(sourceId: string): HomeCacheSnapshot | null {
     const parsed = JSON.parse(raw) as HomeCacheSnapshot
     if (!parsed || !hasHomeContent(parsed)) return null
     const base = streamBaseURL.value
+    // 媒体库显隐配置一致时才复用已筛选的续播候选。
+    const remapContinue = (records: ContinueWatchingItem[] = []) =>
+      continueVisibilityKey.value === (parsed.continueVisibilityKey ?? '') ? records.map(cw => ({
+        ...cw,
+        item: remapMediaItem(cw.item, base),
+      })) : []
     return {
       items: (parsed.items || []).map((it) => remapMediaItem(it, base)),
       aniRSSHomeHero: (parsed.aniRSSHomeHero || []).map(it => remapMediaItem(it, base)),
-      // 不复用其他显隐配置下的续播快照，等本次请求返回后再显示。
-      continueWatching: (continueVisibilityKey.value === (parsed.continueVisibilityKey ?? '') ? parsed.continueWatching ?? [] : []).map((cw) => ({
-        ...cw,
-        item: remapMediaItem(cw.item, base),
-      })),
+      continueWatching: remapContinue(parsed.continueWatching),
+      continueCandidates: remapContinue(parsed.continueCandidates ?? parsed.continueWatching),
       homeShelves: (parsed.homeShelves || []).map((sh) => ({
         ...sh,
         coverUrl: remapStreamImageURL(sh.coverUrl, base),
@@ -490,6 +495,7 @@ function writeHomeCache(
     const payload: HomeCacheSnapshot = {
       items: list.filter(isPublic).slice(0, 60),
       continueWatching: cw.filter(entry => isPublic(entry.item)).slice(0, 24),
+      continueCandidates: sourceId ? undefined : homeContinueCandidates.filter(entry => isPublic(entry.item)),
       continueVisibilityKey: continueVisibilityKey.value,
       homeShelves: shelves.filter(shelf => publicIds.has(shelf.sourceId)),
       aniRSSHomeHero: aniRSSHomeHero.value.filter(isPublic),
@@ -506,6 +512,7 @@ function writeHomeCache(
 }
 
 function clearAllHomeCache() {
+  homeContinueCandidates = []
   try {
     for (let i = localStorage.length - 1; i >= 0; i--) {
       const k = localStorage.key(i)
@@ -522,17 +529,26 @@ function applyHomeCache(sourceId: string): boolean {
   const cached = readHomeCache(sourceId)
   if (!cached) return false
   items.value = cached.items
-  continueWatching.value = cached.continueWatching
+  applyCachedContinue(sourceId, cached)
   homeShelves.value = cached.homeShelves
   aniRSSHomeHero.value = cached.aniRSSHomeHero ?? []
   animeSchedule.value = cached.animeSchedule || []
   return true
 }
 
+// 确认当前源可见后再展示快照里的续播记录，冷启动时先等本机来源列表。
+function applyCachedContinue(sourceId: string, cached: HomeCacheSnapshot) {
+  const visible = new Set(sources.value.filter(source => !source.hidden).map(source => source.id))
+  const isVisible = (entry: ContinueWatchingItem) => visible.has(entry.item.sourceId)
+  continueWatching.value = cached.continueWatching.filter(isVisible)
+  homeContinueCandidates = sourceId ? [] : (cached.continueCandidates ?? []).filter(isVisible)
+}
+
 // 切到另一来源且无对应快照时，避免在新来源下显示旧来源的数据。
 function resetHomeSections() {
   items.value = []
   continueWatching.value = []
+  homeContinueCandidates = []
   homeShelves.value = []
   aniRSSHomeHero.value = []
   animeSchedule.value = []
@@ -913,6 +929,7 @@ watchDebounced(() => searchKeyword.value.trim(), () => {
 }, { debounce: 250 })
 
 let homeRefreshRevision = 0
+let onHomeContinueUpdate: ((revision: number, items: ContinueWatchingItem[]) => void) | undefined
 let homeShelvesRevision = 0
 let homeShelvesScope: string | undefined
 const confirmedHomeSources = new Set<string>()
@@ -989,6 +1006,34 @@ async function refreshItems(silent = false) {
     if (hasContent && !activeShelf.value) loadingItems.value = false
   }
 
+  // 同一绘制帧内合并逐源结果，切换范围或更改显隐配置后丢弃上一轮事件。
+  const visibility = continueVisibilityKey.value
+  const canUpdateContinue = () => isCurrent() && visibility === continueVisibilityKey.value
+  const showContinue = (list: ContinueWatchingItem[]) => {
+    if (!canUpdateContinue()) return
+    const visible = new Set(sources.value.filter(source => !source.hidden || privacyStatus.value.unlocked).map(source => source.id))
+    const candidates = list.filter(entry => visible.has(entry.item.sourceId))
+    if (!sid) homeContinueCandidates = candidates
+    continueWatching.value = candidates.slice(0, 24)
+    showReadySection(continueWatching.value.length > 0)
+  }
+  let queuedContinue: ContinueWatchingItem[] | undefined
+  let continueFrame = 0
+  const handleProgress = (updateRevision: number, list: ContinueWatchingItem[]) => {
+    if (updateRevision !== revision || !canUpdateContinue()) return
+    queuedContinue = list
+    if (!continueFrame) {
+      continueFrame = requestAnimationFrame(() => {
+        continueFrame = 0
+        if (queuedContinue) showContinue(queuedContinue)
+      })
+    }
+  }
+  onHomeContinueUpdate = sid ? undefined : handleProgress
+  const continueRequest = sid
+    ? Backend.listContinueWatching(sid, 24)
+    : Backend.refreshHomeContinueWatching(revision, homeContinueCandidates, [...continueHiddenShelves.value])
+
   // 轮播补图单独返回，远端详情慢时仍可先显示媒体库和续播。
   if (uiPrefs.value.homeShowHero && (!sid || sources.value.some(source => source.id === sid && source.type === 'anirss'))) {
     void Backend.listAniRSSHomeHero(sid).then(items => {
@@ -999,11 +1044,10 @@ async function refreshItems(silent = false) {
     }).catch(() => {})
   }
   await Promise.all([
-    Backend.listContinueWatching(sid, 24).then(list => {
-      if (!isCurrent()) return
-      continueWatching.value = list ?? []
-      showReadySection(continueWatching.value.length > 0)
-    }).catch(() => {}),
+    continueRequest.then(list => showContinue(list ?? [])).catch(() => {}).finally(() => {
+      if (continueFrame) cancelAnimationFrame(continueFrame)
+      if (onHomeContinueUpdate === handleProgress) onHomeContinueUpdate = undefined
+    }),
     refreshHomeShelves(sid, undefined, () => {
       if (!isCurrent()) return
       if (homeShelves.value.length > 0 || homeShelfFailures.value.size > 0) loadingItems.value = false
@@ -1054,7 +1098,12 @@ async function bootstrap() {
     if (cfg?.theme === 'system' || cfg?.theme === 'dark' || cfg?.theme === 'light') {
       setThemeMode(cfg.theme as ThemeMode)
     }
+    const previousContinueVisibility = continueVisibilityKey.value
     syncUIPrefsFromSettings(cfg)
+    if (previousContinueVisibility !== continueVisibilityKey.value) {
+      continueWatching.value = []
+      homeContinueCandidates = []
+    }
 
     // 应用默认启动页面
     const startTab: NavTab =
@@ -1088,6 +1137,9 @@ async function bootstrap() {
     if (!hasCache) {
       hasCache = applyHomeCache(preferredSourceId)
       if (!hasCache && sourceChanged) resetHomeSections()
+    } else {
+      const cached = readHomeCache(preferredSourceId)
+      if (cached) applyCachedContinue(preferredSourceId, cached)
     }
     if (hasCache) {
       loadingItems.value = false
@@ -1890,6 +1942,7 @@ function handleSettingsSaved(cfg: AppSettings) {
   }
   if (previousContinue !== continueVisibilityKey.value) {
     continueWatching.value = []
+    homeContinueCandidates = []
     void refreshItems(true)
   }
   if (previousSearch !== JSON.stringify([...searchHiddenShelves.value])) {
@@ -2093,6 +2146,7 @@ let stopPlaybackProgressListener: (() => void) | null = null
 let stopPlaybackFailureListener: (() => void) | null = null
 let stopSourceLineSwitchedListener: (() => void) | null = null
 let stopSourceStatsListener: (() => void) | null = null
+let stopHomeContinueListener: (() => void) | undefined
 let stopWindowFrameListener: (() => void) | undefined
 const scanTasks = ref<ScanProgress[]>([])
 const scanLiveRefreshAt = new Map<string, number>()
@@ -2224,6 +2278,7 @@ onMounted(async () => {
     upsertScanTask(prog)
   })
   stopSourceStatsListener = events.sourceStatsUpdated.on(scheduleSourceStatsRefresh)
+  stopHomeContinueListener = events.homeContinueUpdated.on(update => onHomeContinueUpdate?.(update.revision, update.items ?? []))
   // 后台事件和页面操作共用同一个消息队列，避免同时出现时互相遮挡。
   const appMessage = appMessageProvider.value
   notifyAppError = (msg: string) => {
@@ -2346,6 +2401,8 @@ onBeforeUnmount(() => {
     stopSourceLineSwitchedListener = null
   }
   stopSourceStatsListener?.()
+  stopHomeContinueListener?.()
+  onHomeContinueUpdate = undefined
   clearTimeout(sourceStatsRefreshTimer)
   if (stopDownloadListener) {
     stopDownloadListener()

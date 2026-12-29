@@ -448,6 +448,12 @@ type ContinueWatchingItem struct {
 	UpdatedAt    int64     `json:"updatedAt"`
 }
 
+// HomeContinueUpdate 是一次首页刷新中已经就绪的继续观看列表。
+type HomeContinueUpdate struct {
+	Revision int                    `json:"revision"`
+	Items    []ContinueWatchingItem `json:"items"`
+}
+
 // PlayDetail 剧场详情页完整聚合数据结构（与 ani-rss 详情页布局对齐）。
 type PlayDetail struct {
 	Item             MediaItem     `json:"item"`

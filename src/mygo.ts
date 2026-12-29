@@ -648,6 +648,12 @@ export interface ForceScrapeOptions {
   includeLocked: boolean;
 }
 
+/** HomeContinueUpdate 是一次首页刷新中已经就绪的继续观看列表。 */
+export interface HomeContinueUpdate {
+  revision: number;
+  items: ContinueWatchingItem[];
+}
+
 /** HomeShelfSourceResult 描述单个可见播放源的首页货架与刷新结果。 */
 export interface HomeShelfSourceResult {
   sourceId: string;
@@ -1932,6 +1938,8 @@ export const App = {
   recordDonatePromptAction: bind<[string], void>("App.RecordDonatePromptAction", (action: string) => [action]),
   /** RefreshAniRSSItem 在详情页一键触发 ANI-RSS 刷新指定订阅。 */
   refreshAniRSSItem: bind<[string, string], void>("App.RefreshAniRSSItem", (sourceID: string, itemID: string) => [sourceID, itemID]),
+  /** RefreshHomeContinueWatching 逐源推送首页续播，并返回用于下一次刷新的每源候选记录。 */
+  refreshHomeContinueWatching: bind<[number, ContinueWatchingItem[], string[]], ContinueWatchingItem[]>("App.RefreshHomeContinueWatching", (revision: number, cached: ContinueWatchingItem[], cachedExcluded: string[]) => [revision, cached, cachedExcluded]),
   /** RefreshPluginStoreStatus updates local versions and compatibility without contacting the store. */
   refreshPluginStoreStatus: bind<[PluginStoreCatalog], PluginStoreCatalog>("App.RefreshPluginStoreStatus", (catalog: PluginStoreCatalog) => [catalog]),
   /**
@@ -2060,6 +2068,8 @@ export const events = {
   windowFrameChanged: event<WindowFrameState>("windowFrameChanged"),
   /** downloadProgressEvent 向前端实时推送媒体下载任务队列的进度、速率与状态变更。 */
   downloadProgress: event<DownloadSummaryEvent>("downloadProgress"),
+  /** homeContinueUpdatedEvent 发布已经就绪的首页续播列表，前端按刷新编号丢弃迟到结果。 */
+  homeContinueUpdated: event<HomeContinueUpdate>("home-continue-updated"),
   /** sourceLineSwitchedEvent 在后台自动故障回退切换线路时向前端广播，供提示与刷新顶栏状态。 */
   sourceLineSwitched: event<SourceLineSwitchNotice>("source-line-switched"),
   /** sourceStatsUpdatedEvent 通知前端有单个播放源的后台统计变更。 */

@@ -1455,6 +1455,10 @@ func (a *App) ListContinueWatching(sourceID string, limit int) ([]model.Continue
 	if limit <= 0 {
 		limit = 24
 	}
+	if sourceID == "" {
+		items, err := a.aggregateHomeContinueWatching(limit, nil, nil, nil)
+		return items[:min(len(items), limit)], err
+	}
 	cfg, _ := a.store.GetSettings()
 	excluded := excludedShelvesBySource(cfg.ContinueHiddenShelves, sourceID)
 	if len(excluded) == 0 {
@@ -1468,70 +1472,6 @@ func (a *App) ListContinueWatching(sourceID string, limit int) ([]model.Continue
 // listContinueWatching 读取续播候选并合并待同步进度，随后再按展示设置筛选。
 func (a *App) listContinueWatching(sourceID string, limit int) ([]model.ContinueWatchingItem, error) {
 	list := make([]model.ContinueWatchingItem, 0)
-	seen := map[[2]string]bool{}
-
-	if sourceID == "" {
-		hiddenSet := a.hiddenSourceIDSet()
-		// 本机记录已在 SQL 限量前排除服务端快照，随后与各服务端的续播结果合并。
-		if localList, err := a.store.ListContinueWatchingForSource("", limit); err == nil {
-			for i := range localList {
-				if isRemoteHistorySource(localList[i].Item.SourceType) {
-					continue
-				}
-				if hiddenSet[localList[i].Item.SourceID] {
-					continue
-				}
-				a.hydrateHistoryItemMedia(&localList[i].Item)
-				seen[[2]string{localList[i].Item.SourceID, localList[i].Item.ID}] = true
-				list = append(list, localList[i])
-			}
-		}
-		rawSources, _ := a.store.ListSources()
-		sources := a.filterVisibleSources(rawSources)
-		if len(sources) > 0 {
-			results := make([][]model.ContinueWatchingItem, len(sources))
-			var wg sync.WaitGroup
-			for idx, src := range sources {
-				hp, ok := a.registry.AsHistory(src.Type)
-				if !ok {
-					continue
-				}
-				wg.Add(1)
-				go func(i int, s model.MediaSource, p interface {
-					ListContinueWatching(context.Context, model.MediaSource, int) ([]model.ContinueWatchingItem, error)
-				}) {
-					defer wg.Done()
-					if remote, _, err := readHistoryWithSourceLine(a, s, 10*time.Second, func(ctx context.Context, candidate model.MediaSource) ([]model.ContinueWatchingItem, error) {
-						return p.ListContinueWatching(ctx, candidate, limit)
-					}); err == nil {
-						results[i] = remote
-					}
-				}(idx, src, hp)
-			}
-			wg.Wait()
-			for i, remote := range results {
-				if !a.isSourceVisible(sources[i]) {
-					continue
-				}
-				for _, r := range remote {
-					// 查询用的播放源是续播记录的归属，服务端作品 ID 只在该源内唯一。
-					r.Item.SourceID = sources[i].ID
-					k := [2]string{r.Item.SourceID, r.Item.ID}
-					if !seen[k] {
-						seen[k] = true
-						list = append(list, r)
-					}
-				}
-			}
-		}
-		sort.SliceStable(list, func(i, j int) bool {
-			return list[i].UpdatedAt > list[j].UpdatedAt
-		})
-		if len(list) > limit {
-			list = list[:limit]
-		}
-		return a.withPendingPlayback(list, sourceID, limit, true), nil
-	}
 
 	src, err := a.store.GetSource(sourceID)
 	if err != nil || src == nil || !a.isSourceVisible(*src) {
