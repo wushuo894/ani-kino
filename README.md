@@ -11,6 +11,8 @@
 
 <p align="center">
   <a href="https://ani-kino.wushuo.top"><img src="https://img.shields.io/badge/Website-ani--kino.wushuo.top-4f46e5" alt="Website" /></a>
+  <a href="https://ani-kino.wushuo.top/docs/getting-started"><img src="https://img.shields.io/badge/Docs-使用文档-4f46e5" alt="Docs" /></a>
+  <a href="https://ani-kino-plugins-sources.wushuo.top/"><img src="https://img.shields.io/badge/Plugins-插件商店-6366f1" alt="Plugins" /></a>
   <a href="https://github.com/wushuo894/ani-kino/releases"><img src="https://img.shields.io/github/v/release/wushuo894/ani-kino?color=4f46e5&label=Release" alt="Release" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-CC%20BY--NC--ND%204.0-4f46e5" alt="License: CC BY-NC-ND 4.0" /></a>
   <img src="https://img.shields.io/badge/Platform-macOS%20%7C%20Windows%20%7C%20Linux-6366f1" alt="Platform" />
@@ -21,10 +23,10 @@
 ## 核心特性
 
 ### 1. 统一多源媒体库
-- **Emby / Jellyfin**：支持账号密码与 API Key 认证、自签名 HTTPS 放行、HTTP/SOCKS5 代理、服务端全库搜索、收藏与已看/未看状态同步、外挂/内封字幕及多版本切换。
+- **Emby / Jellyfin**：支持账号密码与 API Key 认证、自签名 HTTPS 放行、多线路测速与故障切换、全库搜索、收藏与观看进度双向同步、外挂/内封字幕及多版本切换。
 - **Plex**：支持手动 `X-Plex-Token` 和网页 PIN 授权后选择服务器，支持电影/剧集库、继续观看、多版本、外挂字幕、演职员表与已看同步。
-- **ANI-RSS 与播放源插件**：内置 ANI-RSS 播放源，可在「设置 → 插件与商店」安装飞牛影视、极空间、IPTV、夸克网盘等播放源插件。
-- **本地刮削目录**：支持多目录按文件夹自动拆分为独立媒体库（仿 Emby 媒体库体验），自动解析 `tvshow.nfo` / `movie.nfo` / 单集 `.nfo`、海报剧照与同名外挂字幕及 `.xml` 弹幕，未刮削文件自动跳过。
+- **OpenList / WebDAV / SMB / NFS 与本地目录**：支持直接挂载网盘、局域网 NAS 或本机硬盘，按文件夹自动拆分为独立媒体库；兼容本地 `tvshow.nfo` / `movie.nfo` / 单集 `.nfo`，并支持开启**在线自动刮削与多源字段混合补全**（内置 TMDB，可按库独立配置 Bangumi、AniList、TheTVDB、TVmaze、MyAnimeList、Fanart.tv 插件优先级）。
+- **ANI-RSS 与播放源插件**：内置 ANI-RSS 追番时间表与订阅直链播放；可在「设置 → 插件与商店」安装飞牛影视、极空间、IPTV、夸克网盘等播放源插件。
 - **跨源合并与切换**：继续观看、搜索、收藏和观看记录可合并同一作品。详情页发现其他播放源也有该作品时，可直接切换。默认开启跨源合并，可在「设置 → 外观与首页」关闭。
 - **大媒体库浏览**：按滚动位置分页加载，支持海报、缩略图、徽标和横幅视图。图片样式与标题首字母跳转随播放源能力提供，文件夹支持网格和列表。
 - **首页持久化缓存与本地图片代理**：远端海报与剧照自动写入磁盘缓存，再次启动时优先显示缓存内容，并在后台刷新。
@@ -47,8 +49,9 @@
 
 ### 4. 现代桌面与插件生态
 - **`.akpkg` 插件生态**：内置官方与网页插件商店，涵盖媒体源、刮削源、字幕源与主题换肤，支持一键安装与在线升级。
+- **自动化与系统联动**：支持 **`anikino://` 自定义协议**（作品与时间点分享、直链播放、网页一键装插件及 Raycast / 快捷指令遥控）与 **Bangumi 播完自动标记已看**。
 - **离线下载与隐私保护**：多线程离线下载与断点续传、隐私锁（macOS 支持触控 ID）、按媒体库精细隐藏管理。
-- **跨设备同步与诊断**：WebDAV 与 iCloud Drive 支持加密云同步，支持配置 JSON 导入导出、脱敏诊断包一键导出与全自定义自动更新。
+- **跨设备同步与诊断**：WebDAV 与 iCloud Drive 支持加密云同步，支持配置 JSON 导入导出、全局代理与直连规则、脱敏诊断包一键导出与全自定义自动更新。
 
 各版本的变更见 [GitHub Releases](https://github.com/wushuo894/ani-kino/releases)，本次发行说明见 [UPDATE.md](./UPDATE.md)。
 
