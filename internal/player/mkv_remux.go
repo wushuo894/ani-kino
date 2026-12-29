@@ -648,8 +648,14 @@ func mkvOutputArgs(tracks []mkvTrack, extractASS bool, selectedAudioIdx int, all
 			case "subrip", "text", "webvtt", "mov_text":
 				args = append(args, "-map", index)
 			default:
-				if isBitmapSubtitle(track.Codec) || (extractASS && (track.Codec == "ass" || track.Codec == "ssa")) {
+				if isBitmapSubtitle(track.Codec) {
 					continue
+				}
+				if track.Codec == "ass" || track.Codec == "ssa" {
+					if extractASS {
+						continue
+					}
+					return nil, fmt.Errorf("%w：MKV 内封 ASS/SSA 字幕需要 libass 渲染库", errAVPlayerUnsupported)
 				}
 				return nil, fmt.Errorf("%w：此 MKV 的内封字幕需要 libmpv", errAVPlayerUnsupported)
 			}

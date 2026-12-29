@@ -80,13 +80,16 @@ const runtimeSummary = computed(() => {
 const avRuntimeSummary = computed(() => {
   const st = props.status
   if (!st) return '正在检测原生引擎与组件状态...'
-  if (st.ffmpegReady && st.fontReady) {
-    return '原生视频管线、FFmpeg 与兜底字体均已就绪'
+  if (st.ffmpegReady && st.libassReady && st.fontReady) {
+    return '原生管线、FFmpeg、libass 与兜底字体均已就绪'
   }
   if (!st.ffmpegReady) {
-    return '缺少 FFmpeg（用于 MKV 播放、图形字幕与进度预览），建议一键下载'
+    return '缺少 FFmpeg（用于 MKV 播放、图形字幕与进度预览），建议一键补全'
   }
-  return '原生管线与 FFmpeg 已就绪，可按需补齐字幕兜底字体'
+  if (!st.libassReady) {
+    return '缺少 libass（播放 ASS/SSA 特效字幕必需），可一键补全'
+  }
+  return '核心组件已就绪，可按需补齐字幕兜底字体'
 })
 
 async function pickLibmpv() {
@@ -160,21 +163,25 @@ function resetVideoColors() {
               <button
                 type="button"
                 class="runtime-btn"
-                :class="status?.ffmpegReady && status?.fontReady ? 'secondary' : 'primary'"
+                :class="status?.ffmpegReady && status?.libassReady && status?.fontReady ? 'secondary' : 'primary'"
                 :disabled="status?.downloading"
-                title="一键下载内置 FFmpeg/ffprobe 与思源黑体兜底字体"
-                @click="emit('start-download-av')"
+                :title="!status?.libassReady ? '一键补全 libass（ASS 字幕引擎）、FFmpeg 与兜底字体' : '一键下载内置 FFmpeg 与兜底字体'"
+                @click="!status?.libassReady ? emit('start-download') : emit('start-download-av')"
               >
                 <NIcon :size="15"><CloudDownloadOutline /></NIcon>
                 <span>
                   {{
                     status?.downloading
                       ? '下载中...'
-                      : !status?.ffmpegReady
-                        ? '一键下载 FFmpeg'
-                        : !status?.fontReady
-                          ? '补齐兜底字体'
-                          : '检查 / 补齐'
+                      : !status?.ffmpegReady && !status?.libassReady
+                        ? '一键补全组件'
+                        : !status?.ffmpegReady
+                          ? '一键下载 FFmpeg'
+                          : !status?.libassReady
+                            ? '补全 libass'
+                            : !status?.fontReady
+                              ? '补齐兜底字体'
+                              : '检查 / 补齐'
                   }}
                 </span>
               </button>
@@ -210,7 +217,7 @@ function resetVideoColors() {
             </div>
           </div>
 
-          <div class="runtime-metrics">
+          <div class="runtime-metrics mpv-metrics">
             <div class="metric-tile ready static">
               <div class="metric-label">
                 <span class="metric-dot" />
@@ -228,10 +235,26 @@ function resetVideoColors() {
             >
               <div class="metric-label">
                 <span class="metric-dot" />
-                <span>FFmpeg 组件</span>
+                <span>FFmpeg</span>
               </div>
               <div class="metric-val">
                 {{ status?.ffmpegReady ? (status.ffmpegBundled ? '内置就绪' : '系统就绪') : '未安装' }}
+              </div>
+            </button>
+
+            <button
+              type="button"
+              class="metric-tile"
+              :class="{ ready: status?.libassReady }"
+              title="渲染 ASS/SSA 番剧特效字幕必需，点击查看手动导入"
+              @click="emit('open-manual-import')"
+            >
+              <div class="metric-label">
+                <span class="metric-dot" />
+                <span>ASS (libass)</span>
+              </div>
+              <div class="metric-val">
+                {{ status?.libassReady ? '已就绪' : '未安装' }}
               </div>
             </button>
 
@@ -244,7 +267,7 @@ function resetVideoColors() {
             >
               <div class="metric-label">
                 <span class="metric-dot" />
-                <span>字幕兜底字体</span>
+                <span>兜底字体</span>
               </div>
               <div class="metric-val">
                 {{ status?.fontReady ? '已安装' : '未安装' }}

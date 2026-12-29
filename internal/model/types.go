@@ -923,6 +923,7 @@ type PlayerRuntimeStatus struct {
 	FFmpegReady       bool   `json:"ffmpegReady"`
 	FFmpegPath        string `json:"ffmpegPath"`
 	FFmpegBundled     bool   `json:"ffmpegBundled"`
+	LibassReady       bool   `json:"libassReady"`
 	ShadersReady      bool   `json:"shadersReady"`
 	ShaderCount       int    `json:"shaderCount"`
 	FontReady         bool   `json:"fontReady"`

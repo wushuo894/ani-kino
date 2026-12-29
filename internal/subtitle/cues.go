@@ -7,10 +7,15 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/wushuo894/ani-kino/internal/model"
-	"golang.org/x/text/encoding/unicode"
+	"golang.org/x/text/encoding"
+	"golang.org/x/text/encoding/japanese"
+	"golang.org/x/text/encoding/simplifiedchinese"
+	"golang.org/x/text/encoding/traditionalchinese"
+	encunicode "golang.org/x/text/encoding/unicode"
 )
 
 var (
@@ -18,19 +23,81 @@ var (
 	cueTag   = regexp.MustCompile(`<[^<>\n]+>|\{\\[^{}]+\}`)
 )
 
-// ParseTextCues 将 SRT / WebVTT 转为播放器可按视频时间渲染的纯文本区间。
-func ParseTextCues(raw []byte) ([]model.PlayerSubtitleCue, error) {
+// DecodeSubtitleBytes 将常见字幕编码（UTF-8、带 BOM 的 UTF-16、GB18030/GBK、Big5、Shift-JIS）统一解码为无 BOM 的 UTF-8。
+func DecodeSubtitleBytes(raw []byte) ([]byte, error) {
+	if len(raw) == 0 {
+		return raw, nil
+	}
 	if len(raw) >= 2 && ((raw[0] == 0xff && raw[1] == 0xfe) || (raw[0] == 0xfe && raw[1] == 0xff)) {
-		var err error
-		raw, err = unicode.UTF16(unicode.LittleEndian, unicode.ExpectBOM).NewDecoder().Bytes(raw)
+		decoded, err := encunicode.UTF16(encunicode.LittleEndian, encunicode.ExpectBOM).NewDecoder().Bytes(raw)
 		if err != nil {
 			return nil, errors.New("无法读取 UTF-16 字幕")
 		}
+		return []byte(strings.TrimPrefix(string(decoded), "\ufeff")), nil
 	}
-	if !utf8.Valid(raw) {
-		return nil, errors.New("请将外挂字幕保存为 UTF-8 或带 BOM 的 UTF-16")
+	if utf8.Valid(raw) {
+		return []byte(strings.TrimPrefix(string(raw), "\ufeff")), nil
 	}
-	normalized := strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(strings.TrimPrefix(string(raw), "\ufeff"))
+	candidates := []struct {
+		enc   encoding.Encoding
+		bonus int
+	}{
+		{simplifiedchinese.GB18030, 12}, // 简体老番最常见，同分优先
+		{traditionalchinese.Big5, 6},
+		{japanese.ShiftJIS, 4},
+	}
+	var best []byte
+	bestScore := -1 << 30
+	for _, c := range candidates {
+		out, err := c.enc.NewDecoder().Bytes(raw)
+		if err != nil || !utf8.Valid(out) {
+			continue
+		}
+		sc := scoreDecodedSubtitleText(string(out)) + c.bonus
+		if sc > bestScore {
+			bestScore = sc
+			best = out
+		}
+	}
+	if len(best) == 0 || bestScore <= 0 {
+		return nil, errors.New("无法识别外挂字幕编码，请将其转换为 UTF-8 后重试")
+	}
+	return []byte(strings.TrimPrefix(string(best), "\ufeff")), nil
+}
+
+// scoreDecodedSubtitleText 评估解码后的字幕文本可读性：合法汉字/假名/ASCII 标点加分，替换符与异常控制字符重扣分。
+func scoreDecodedSubtitleText(s string) int {
+	score := 0
+	for _, r := range s {
+		switch {
+		case r == utf8.RuneError:
+			score -= 80
+		case r == '\n' || r == '\r' || r == '\t':
+			score += 1
+		case r < 0x20 || (r >= 0x7f && r < 0xa0):
+			score -= 30
+		case r <= 0x7e:
+			score += 1
+		case unicode.In(r, unicode.Han):
+			score += 4
+		case unicode.In(r, unicode.Hiragana, unicode.Katakana):
+			score += 5
+		case unicode.IsPunct(r) || unicode.IsSymbol(r) || unicode.IsSpace(r):
+			score += 2
+		default:
+			score -= 4
+		}
+	}
+	return score
+}
+
+// ParseTextCues 将 SRT / WebVTT 转为播放器可按视频时间渲染的纯文本区间。
+func ParseTextCues(raw []byte) ([]model.PlayerSubtitleCue, error) {
+	decoded, err := DecodeSubtitleBytes(raw)
+	if err != nil {
+		return nil, err
+	}
+	normalized := strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(string(decoded))
 	lines := strings.Split(normalized, "\n")
 	var cues []model.PlayerSubtitleCue
 	for i := 0; i < len(lines); {

@@ -440,6 +440,9 @@ func readNativeCaption(ctx context.Context, source string) ([]byte, error) {
 	if err != nil || len(raw) > maxBytes {
 		return nil, errors.New("读取外挂字幕失败或字幕文件过大")
 	}
+	if decoded, decErr := subtitle.DecodeSubtitleBytes(raw); decErr == nil {
+		return decoded, nil
+	}
 	return raw, nil
 }
 

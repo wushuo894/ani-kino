@@ -1,19 +1,21 @@
 <script setup lang="ts">
+import { computed, onBeforeUnmount, ref } from 'vue'
 import {
   AlertCircleOutline,
   ChevronForwardOutline,
   CloseOutline,
+  CloudDownloadOutline,
   FolderOpenOutline,
   GlobeOutline,
   SpeedometerOutline,
   SyncOutline,
   TimeOutline,
 } from '@vicons/ionicons5'
-import { NIcon } from 'naive-ui'
-import type { PlaybackFailureNotice, SourceLine, SourceLineProbeResult } from '../../mygo'
+import { NIcon, NProgress } from 'naive-ui'
+import { App, type PlaybackFailureNotice, type SourceLine, type SourceLineProbeResult } from '../../mygo'
 import { formatClock } from '../../utils/format'
 
-defineProps<{
+const props = defineProps<{
   failure: PlaybackFailureNotice
   backupLines: SourceLine[]
   probeMap?: Record<string, SourceLineProbeResult>
@@ -26,6 +28,83 @@ const emit = defineEmits<{
   probe: []
   close: []
 }>()
+
+const missingAsset = computed<'libass' | 'ffmpeg' | ''>(() => {
+  const msg = (props.failure?.message || '').toLowerCase()
+  if (msg.includes('libass')) return 'libass'
+  if (msg.includes('ffmpeg') || msg.includes('ffprobe')) return 'ffmpeg'
+  return ''
+})
+
+const installingAsset = ref(false)
+const installStage = ref('')
+const installProgress = ref(0)
+const installError = ref('')
+let pollTimer: ReturnType<typeof setInterval> | null = null
+
+function stopInstallPoll() {
+  if (pollTimer) {
+    clearInterval(pollTimer)
+    pollTimer = null
+  }
+}
+
+onBeforeUnmount(() => {
+  stopInstallPoll()
+})
+
+async function handleInstallMissingAsset() {
+  if (installingAsset.value || !missingAsset.value) return
+  installingAsset.value = true
+  installError.value = ''
+  installProgress.value = 2
+  installStage.value = missingAsset.value === 'libass' ? '正在准备下载 libass 与运行时组件...' : '正在准备下载 FFmpeg 媒体组件...'
+
+  try {
+    if (missingAsset.value === 'libass') {
+      await App.downloadPlayerAssets()
+    } else {
+      await App.downloadPlayerAVAssets()
+    }
+  } catch (err: any) {
+    installingAsset.value = false
+    installError.value = err?.message || '启动组件下载失败'
+    return
+  }
+
+  stopInstallPoll()
+  pollTimer = setInterval(async () => {
+    try {
+      const st = await App.getPlayerStatus()
+      installStage.value = st.downloadStage || installStage.value
+      installProgress.value = st.downloadProgress || installProgress.value
+      if (!st.downloading) {
+        stopInstallPoll()
+        installingAsset.value = false
+        if (st.downloadError) {
+          installError.value = st.downloadError
+          return
+        }
+        const ok = missingAsset.value === 'libass' ? st.libassReady : st.ffmpegReady
+        if (!ok) {
+          installError.value = '组件下载已完成，但尚未检测到目标运行库，请前往设置页手动导入'
+          return
+        }
+        emit('retry')
+      }
+    } catch {
+      // 忽略单次轮询抖动
+    }
+  }, 400)
+}
+
+function handleCancelInstall() {
+  stopInstallPoll()
+  installingAsset.value = false
+  installStage.value = ''
+  installProgress.value = 0
+  void App.cancelPlayerDownload().catch(() => {})
+}
 
 function shortHost(raw?: string): string {
   const s = (raw || '').trim()
@@ -67,8 +146,43 @@ function pingClass(res?: SourceLineProbeResult): string {
         <p class="recovery-message selectable-text" role="alert">{{ failure.message }}</p>
       </div>
 
+      <div v-if="installingAsset || installError" class="recovery-install-box">
+        <template v-if="installingAsset">
+          <div class="recovery-install-head">
+            <span class="recovery-install-stage">{{ installStage || '正在下载缺失组件...' }}</span>
+            <button type="button" class="recovery-install-cancel" @click="handleCancelInstall">取消</button>
+          </div>
+          <NProgress type="line" :percentage="installProgress" :show-indicator="true" />
+        </template>
+        <p v-else-if="installError" class="recovery-install-err">{{ installError }}</p>
+      </div>
+
       <div class="recovery-actions">
-        <button type="button" class="recovery-button primary" :disabled="retrying" @click="emit('retry')">
+        <button
+          v-if="missingAsset"
+          type="button"
+          class="recovery-button primary"
+          :disabled="installingAsset || retrying"
+          @click="handleInstallMissingAsset"
+        >
+          <NIcon :size="16" aria-hidden="true"><CloudDownloadOutline /></NIcon>
+          <span>
+            {{
+              installingAsset
+                ? '正在补全组件…'
+                : missingAsset === 'libass'
+                  ? '一键补全 libass 并重播'
+                  : '一键补全 FFmpeg 并重播'
+            }}
+          </span>
+        </button>
+        <button
+          type="button"
+          class="recovery-button"
+          :class="missingAsset ? 'secondary' : 'primary'"
+          :disabled="retrying || installingAsset"
+          @click="emit('retry')"
+        >
           <NIcon :size="16" :class="{ 'is-spinning': retrying }" aria-hidden="true"><SyncOutline /></NIcon>
           <span>{{ retrying ? '正在重试…' : '重试播放' }}</span>
         </button>
@@ -76,7 +190,7 @@ function pingClass(res?: SourceLineProbeResult): string {
           v-if="failure.hasLocalCopy"
           type="button"
           class="recovery-button secondary"
-          :disabled="retrying"
+          :disabled="retrying || installingAsset"
           @click="emit('retry', true)"
         >
           <NIcon :size="16" aria-hidden="true"><FolderOpenOutline /></NIcon>
@@ -236,6 +350,54 @@ function pingClass(res?: SourceLineProbeResult): string {
   font-size: 12.5px;
   line-height: 1.62;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+.recovery-install-box {
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.04);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.recovery-install-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.recovery-install-stage {
+  font-size: 12px;
+  color: #e2e8f0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.recovery-install-cancel {
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: transparent;
+  color: #94a3b8;
+  font-size: 11.5px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.recovery-install-cancel:hover {
+  color: #f87171;
+  border-color: rgba(248, 113, 113, 0.4);
+}
+
+.recovery-install-err {
+  margin: 0;
+  font-size: 12px;
+  color: #fca5a5;
+  line-height: 1.45;
 }
 
 .recovery-actions {

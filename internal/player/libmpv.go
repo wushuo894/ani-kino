@@ -255,6 +255,7 @@ func (m *Manager) Status(customPath string) model.PlayerRuntimeStatus {
 	ffmpegReady := ffmpegPath != "" && ffprobePath != ""
 	bundledDir := filepath.Join(m.runtimeDir, "ffmpeg")
 	ffmpegBundled := ffmpegPath != "" && strings.HasPrefix(filepath.Clean(ffmpegPath), filepath.Clean(bundledDir)+string(filepath.Separator))
+	libassReady := AVPlayerAvailable() && canRenderASS(m.findSubtitleRenderer(customPath))
 
 	return model.PlayerRuntimeStatus{
 		AVPlayerAvailable: AVPlayerAvailable(),
@@ -265,6 +266,7 @@ func (m *Manager) Status(customPath string) model.PlayerRuntimeStatus {
 		FFmpegReady:       ffmpegReady,
 		FFmpegPath:        ffmpegPath,
 		FFmpegBundled:     ffmpegBundled,
+		LibassReady:       libassReady,
 		ShadersReady:      shaderCount > 0,
 		ShaderCount:       shaderCount,
 		FontReady:         HasFallbackFont(m.fontDir),

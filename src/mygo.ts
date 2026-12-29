@@ -1079,6 +1079,7 @@ export interface PlayerRuntimeStatus {
   ffmpegReady: boolean;
   ffmpegPath: string;
   ffmpegBundled: boolean;
+  libassReady: boolean;
   shadersReady: boolean;
   shaderCount: number;
   fontReady: boolean;
