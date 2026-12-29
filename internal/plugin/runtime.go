@@ -124,18 +124,21 @@ func (r *Runtime) initVM(parent context.Context, scriptSrc string) error {
 
 	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 	defer cancel()
-	done := make(chan struct{})
-	go func() {
-		select {
-		case <-ctx.Done():
-			vm.Interrupt("插件初始化超时")
-		case <-done:
+	interrupted := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		vm.Interrupt("插件初始化超时")
+		close(interrupted)
+	})
+	// 初始化结束时先停掉回调。若回调已开始，等它写完中断再清理 VM。
+	defer func() {
+		if !stop() {
+			<-interrupted
 		}
+		vm.ClearInterrupt()
 	}()
 
 	r.callCtx = ctx
 	defer func() { r.callCtx = nil }()
-	defer close(done)
 	if r.manifest.SourceType != "" {
 		if _, err := vm.RunScript("shelf_pager.js", shelfPagerScript); err != nil {
 			return fmt.Errorf("初始化插件分页工具失败：%w", err)
@@ -153,6 +156,9 @@ func (r *Runtime) initVM(parent context.Context, scriptSrc string) error {
 	exportedObj := exportedVal.ToObject(vm)
 	if exportedObj == nil {
 		return errors.New("插件 module.exports 必须为对象")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 
 	r.vm = vm
