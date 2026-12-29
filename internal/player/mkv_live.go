@@ -53,10 +53,21 @@ const maxLiveMultiAudioTracks = 4 // 2..4 条音轨启用 HLS 多音频变体组
 // 转封装仍在原始关键帧处切片。缩短目标间隔可提前发布首批分片，无需重编码视频。
 const mkvLiveSegmentTime = "1"
 const mkvStartupBufferSeconds = 10.0
+const mkvSDRStartupBufferSeconds = 5.0
+const mkvSingleAudioStartupBufferSeconds = 4.0
 
 type mkvLivePlayback struct {
 	playlist                      string
 	masterPlaylist                string
+	videoRange                    string  // 主清单使用实际视频输出的动态范围。
+	colorInfo                     string  // 初始化分片报告的解码色彩。
+	videoCodec                    string  // 初始化分片的视频样本编码 FourCC。
+	bitDepth                      int     // 初始化分片的亮度位深。
+	fps                           float64 // 首批视频分片的平均帧率。
+	canConvertToSDR               bool    // 仅验证过的 HDR HEVC 格式可启用 VideoToolbox 转换。
+	checkHDRDisplay               bool
+	sdrMultiAudio                 bool
+	fastSingleAudio               bool
 	multiAudio                    bool
 	initialAudioID                int
 	maxDiskBytes                  int64
@@ -156,16 +167,19 @@ func startMKVLive(ctx context.Context, ffmpeg, ffprobe string, input []string, t
 		mediaPlaylist = filepath.Join(dir, "stream-vid.m3u8")
 	}
 	live := &mkvLivePlayback{
-		playlist:       mediaPlaylist,
-		masterPlaylist: masterPlaylist,
-		multiAudio:     multiAudio,
-		initialAudioID: chosenAudioID,
-		maxDiskBytes:   opts.liveCacheMaxBytes,
-		duration:       duration,
-		sourceStart:    sourceStart,
-		done:           make(chan struct{}),
-		stopWindow:     make(chan struct{}),
-		cancel:         cancel,
+		playlist:        mediaPlaylist,
+		masterPlaylist:  masterPlaylist,
+		multiAudio:      multiAudio,
+		checkHDRDisplay: opts.checkHDRDisplay,
+		sdrMultiAudio:   opts.sdrMultiAudio,
+		fastSingleAudio: opts.fastSingleAudio,
+		initialAudioID:  chosenAudioID,
+		maxDiskBytes:    opts.liveCacheMaxBytes,
+		duration:        duration,
+		sourceStart:     sourceStart,
+		done:            make(chan struct{}),
+		stopWindow:      make(chan struct{}),
+		cancel:          cancel,
 	}
 	live.updatePlaybackPosition(startSec)
 	live.rate.Reset(time.Now())
@@ -310,7 +324,12 @@ func mkvLiveArgs(files *mkvPlaybackFiles, input []string, tracks []mkvTrack, sha
 		// 远端拉流允许前 8 秒全速突发以秒出首片，随后按 8 倍速拉取以覆盖最高 8.0x 倍速播放。
 		args = append(args, "-readrate", "8")
 		if readrateBurst {
-			args = append(args, "-readrate_initial_burst", "8")
+			burstSeconds := "8"
+			if startSec > 0.5 && opts.fastSingleAudio {
+				// 续播经常从较远的关键帧开始，允许首批分片越过长 GOP 后再限速。
+				burstSeconds = "30"
+			}
+			args = append(args, "-readrate_initial_burst", burstSeconds)
 		}
 		args = append(args, "-rw_timeout", "12000000")
 	}
@@ -324,6 +343,15 @@ func mkvLiveArgs(files *mkvPlaybackFiles, input []string, tracks []mkvTrack, sha
 			return nil, false, err
 		}
 		args, subs = append(args, fonts...), subtitles
+	}
+	if multiAudio && opts.sdrMultiAudio {
+		// 让 VideoToolbox 在 HDR 解码后转换至 BT.709，再输出有独立音轨组的 SDR HLS。
+		args = append(args, "-hwaccel", "videotoolbox", "-hwaccel_output_format", "videotoolbox_vld")
+		output = append(output,
+			"-vf", "scale_vt=color_primaries=bt709:color_transfer=bt709:color_matrix=bt709,hwdownload,format=p010le",
+			"-c:v:0", "hevc_videotoolbox", "-b:v:0", "20000k", "-g:v:0", "24",
+			"-color_primaries:v:0", "bt709", "-color_trc:v:0", "bt709", "-colorspace:v:0", "bt709",
+		)
 	}
 	args = append(args, input...)
 	args = append(args, output...)
@@ -370,6 +398,8 @@ func (s *mkvLivePlayback) waitForStartup(ctx context.Context, ffprobe string, st
 	defer ticker.Stop()
 	originReady := false
 	playlistOpened := false
+	masterPrepared := false
+	var videoTrack fmp4VideoTrack
 	waitStarted := time.Now()
 	var firstPublished time.Time
 	lastPct := 35
@@ -395,12 +425,20 @@ func (s *mkvLivePlayback) waitForStartup(ctx context.Context, ffprobe string, st
 				return err
 			}
 			s.origin = max(0, origin-sourceStart)
+			// 单轨和多轨都在 AVPlayer 打开媒体前读取实际转封装后的色彩。
+			initName := "init.mp4"
+			if s.multiAudio {
+				initName = "init-vid.mp4"
+			}
+			if data, err := os.ReadFile(filepath.Join(filepath.Dir(s.playlist), initName)); err == nil {
+				s.videoRange, s.canConvertToSDR, s.colorInfo, s.videoCodec, s.bitDepth = fmp4HLSVideoColor(data)
+				videoTrack, _ = parseFMP4VideoTrack(data)
+			}
 			originReady = true
 		}
-		// 首片覆盖续播位置时允许提前打开媒体，起播门槛按实际可播秒数和分片数判断。
+		// 进度与交付条件共用起播缓冲门槛，续播时从目标时间计算可播长度。
 		offset := max(0, startSec-s.origin)
-		seekBuffer := offset + 0.5
-		needed := offset + mkvStartupBufferSeconds
+		needed := offset + s.startupBufferSeconds()
 		bufferReady := s.startupBufferReady(generated, segCount, ended, startSec)
 		if onProgress != nil && needed > 0 {
 			ratio := min(1.0, max(0.0, generated/needed))
@@ -413,13 +451,36 @@ func (s *mkvLivePlayback) waitForStartup(ctx context.Context, ffprobe string, st
 				onProgress("正在准备视频分片", pct)
 			}
 		}
-		// 多音轨播放需要先有主清单，才能加载正确的音频变体。
-		masterReady := true
-		if s.multiAudio && s.masterPlaylist != "" {
-			info, statErr := os.Stat(s.masterPlaylist)
-			masterReady = statErr == nil && info.Size() > 0
+		// 先检查多轨主清单的 HDR 信令，显示不兼容时无需等齐缓冲就可重建 SDR 流。
+		if s.multiAudio && originReady && !masterPrepared {
+			if info, err := os.Stat(s.masterPlaylist); err == nil && info.Size() > 0 {
+				if err := s.declareVideoRange(); err != nil {
+					return err
+				}
+				if s.checkHDRDisplay && (s.videoRange == "PQ" || s.videoRange == "HLG") && !avPlayerEligibleForHDR() {
+					if s.canConvertToSDR {
+						return &avPlayerHDRHLSNeedsSDR{videoRange: s.videoRange}
+					}
+					// 单轨媒体清单可绕开 AVPlayer 对 HDR 主清单的选流限制。
+					return errAVPlayerHDRHLSNeedsSingleAudio
+				}
+				masterPrepared = true
+			}
 		}
-		if originReady && masterReady && !playlistOpened && (generated >= seekBuffer || ended) {
+		// AVPlayer 可能在过短的 EVENT 清单上停止刷新，单轨和多轨都等缓冲就绪。
+		if originReady && (!s.multiAudio || masterPrepared) && bufferReady && !playlistOpened {
+			if videoTrack.trackID != 0 && segCount > 0 {
+				prefix := "part-"
+				if s.multiAudio {
+					prefix = "part-vid-"
+				}
+				var singleFragmentDuration float64
+				if segCount == 1 {
+					// 清单只有首片时，已发布时长就是该片的时长。
+					singleFragmentDuration = generated
+				}
+				s.fps = fmp4StartupFrameRate(filepath.Dir(s.playlist), prefix, videoTrack, singleFragmentDuration)
+			}
 			if err := onPlaylistReady(); err != nil {
 				return err
 			}
@@ -441,10 +502,44 @@ func (s *mkvLivePlayback) waitForStartup(ctx context.Context, ffprobe string, st
 	}
 }
 
+// declareVideoRange 在 AVPlayer 第一次请求主清单前，补齐 FFmpeg 未写出的 VIDEO-RANGE。
+func (s *mkvLivePlayback) declareVideoRange() error {
+	if s.videoRange == "" {
+		return nil
+	}
+	master, err := os.ReadFile(s.masterPlaylist)
+	if err != nil {
+		return errors.New("无法读取 HLS 主清单")
+	}
+	const variant = "#EXT-X-STREAM-INF:"
+	lines := strings.Split(string(master), "\n")
+	for i, line := range lines {
+		if attributes, ok := strings.CutPrefix(line, variant); ok && !strings.Contains(attributes, "VIDEO-RANGE=") {
+			lines[i] = variant + "VIDEO-RANGE=" + s.videoRange + "," + attributes
+		}
+	}
+	// 主清单由 FFmpeg 一次性发布，此时 AVPlayer 尚未开始读取。
+	if err := os.WriteFile(s.masterPlaylist, []byte(strings.Join(lines, "\n")), 0o600); err != nil {
+		return errors.New("无法更新 HLS 主清单的动态范围")
+	}
+	return nil
+}
+
+// startupBufferSeconds 为单轨和 SDR 转码采用较短的缓冲门槛，以减少长 GOP 的起播等待。
+func (s *mkvLivePlayback) startupBufferSeconds() float64 {
+	if s.sdrMultiAudio {
+		return mkvSDRStartupBufferSeconds
+	}
+	if !s.multiAudio && s.fastSingleAudio {
+		return mkvSingleAudioStartupBufferSeconds
+	}
+	return mkvStartupBufferSeconds
+}
+
 // startupBufferReady 按起播位置之后的可播时长放行，片尾不足阈值时允许完整清单起播。
 func (s *mkvLivePlayback) startupBufferReady(generated float64, segments int, ended bool, startSec float64) bool {
 	offset := max(0, startSec-s.origin)
-	return ended || (generated-offset >= mkvStartupBufferSeconds &&
+	return ended || (generated-offset >= s.startupBufferSeconds() &&
 		(segments >= 2 || (!s.multiAudio && segments == 1)))
 }
 

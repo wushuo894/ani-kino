@@ -30,15 +30,6 @@ type audioStreamBasicDesc struct {
 	reserved         uint32
 }
 
-type nativeMediaStats struct {
-	videoCodec   string
-	fps          float64
-	colorInfo    string
-	hdrEDR       bool
-	audioInfo    string
-	videoBitrate float64
-}
-
 var avExtrasRuntime struct {
 	once sync.Once
 
@@ -633,6 +624,28 @@ func isDolbyVisionFourCC(fourCC string) bool {
 	}
 }
 
+// avFormatBitDepth 从 CoreMedia 暴露的样本描述配置盒提取位深，供直放视频使用。
+func avFormatBitDepth(desc uintptr) int {
+	if avExtrasRuntime.extAtomsKey == 0 || desc == 0 {
+		return 0
+	}
+	atoms := avExtrasRuntime.cmExtension(desc, avExtrasRuntime.extAtomsKey)
+	if atoms == 0 {
+		return 0
+	}
+	for _, key := range []string{"hvcC", "av1C", "avcC"} {
+		name := avSend[objc.ID](objc.ID(objc.GetClass("NSString")), "stringWithUTF8String:", key)
+		config := avSend[objc.ID](atoms, "objectForKey:", name)
+		if config != 0 {
+			length := min(avSend[uintptr](config, "length"), 23)
+			if ptr := avSend[unsafe.Pointer](config, "bytes"); ptr != nil {
+				return codedVideoBitDepth(key, unsafe.Slice((*byte)(ptr), length))
+			}
+		}
+	}
+	return 0
+}
+
 // hasDolbyVisionExtAtom 检查 CMFormatDescription 扩展盒中是否存在 dvcC / dvvC 杜比视界配置盒。
 func hasDolbyVisionExtAtom(desc uintptr) bool {
 	if !avExtrasRuntime.hasCoreMedia || avExtrasRuntime.extAtomsKey == 0 || desc == 0 {
@@ -714,12 +727,15 @@ func normalizeAVColorTag(raw string) string {
 
 func (p *darwinAVPlayer) sampleMediaStatsLocked() nativeMediaStats {
 	now := time.Now()
+	p.sampleAccessMetricsLocked(now)
 	if !p.statsSampledAt.IsZero() && now.Sub(p.statsSampledAt) < 3*time.Second && p.cachedStats.videoCodec != "" {
 		stats := p.cachedStats
-		stats.videoBitrate = p.readAccessLogBitrateLocked()
+		stats.videoBitrate, stats.accessMetrics = p.accessBitrate, p.accessMetrics
 		return stats
 	}
 	var stats nativeMediaStats
+	var isHDR, isSDR bool
+	var bitDepth int
 	if avExtrasRuntime.hasCoreMedia && p.item != 0 {
 		asset := avSend[objc.ID](p.item, "asset")
 		if asset != 0 {
@@ -734,6 +750,7 @@ func (p *darwinAVPlayer) sampleMediaStatsLocked() nativeMediaStats {
 					if descs != 0 && avSend[uintptr](descs, "count") > 0 {
 						desc := uintptr(avSend[objc.ID](descs, "objectAtIndex:", uintptr(0)))
 						fourCC := fourCCToString(avExtrasRuntime.cmSubType(desc))
+						bitDepth = avFormatBitDepth(desc)
 						isDV := isDolbyVisionFourCC(fourCC) || hasDolbyVisionExtAtom(desc)
 						stats.videoCodec = formatAVCodecName(fourCC)
 						if isDV && !strings.Contains(stats.videoCodec, "Dolby Vision") && stats.videoCodec != "" {
@@ -741,7 +758,7 @@ func (p *darwinAVPlayer) sampleMediaStatsLocked() nativeMediaStats {
 						}
 
 						var parts []string
-						isHDR := isDV
+						isHDR = isDV
 						if isDV {
 							parts = append(parts, "Dolby Vision")
 						}
@@ -756,21 +773,13 @@ func (p *darwinAVPlayer) sampleMediaStatsLocked() nativeMediaStats {
 							if v := avExtrasRuntime.cmExtension(desc, avExtrasRuntime.transferFunc); v != 0 {
 								if tag := normalizeAVColorTag(avSend[string](v, "UTF8String")); tag != "" {
 									parts = append(parts, tag)
-									if tag == "PQ" || tag == "HLG" {
-										isHDR = true
-									}
+									isHDR = isHDR || tag == "PQ" || tag == "HLG"
+									isSDR = tag == "BT.709" || tag == "SMPTE-C"
 								}
 							}
 						}
 						if len(parts) > 0 {
 							stats.colorInfo = strings.Join(parts, " · ")
-						}
-						if isHDR && p.window != 0 {
-							if screen := avSend[objc.ID](p.window, "screen"); screen != 0 {
-								if edr := avSend[float64](screen, "maximumExtendedDynamicRangeColorComponentValue"); edr > 1.05 {
-									stats.hdrEDR = true
-								}
-							}
 						}
 					}
 				}
@@ -800,42 +809,115 @@ func (p *darwinAVPlayer) sampleMediaStatsLocked() nativeMediaStats {
 			}
 		}
 	}
-	stats.videoBitrate = p.readAccessLogBitrateLocked()
+	// HLS 可能暂未暴露视频轨道描述。SDR 转码和屏幕状态仍可独立判断。
+	if timeline := p.streamTimeline; timeline != nil {
+		// 轨道描述缺失时，初始化分片的 PQ/HLG 信令仍参与屏幕输出判断。
+		isHDR = isHDR || timeline.videoRange == "PQ" || timeline.videoRange == "HLG"
+		if bitDepth == 0 {
+			bitDepth = timeline.bitDepth
+			if bitDepth == 0 && timeline.sdrMultiAudio {
+				// SDR 转码固定使用 p010le，配置盒暂未返回时保留已知位深。
+				bitDepth = 10
+			}
+		}
+		if stats.fps <= 0 {
+			stats.fps = timeline.fps
+		}
+		if stats.videoCodec == "" {
+			stats.videoCodec = formatAVCodecName(timeline.videoCodec)
+		}
+		if stats.colorInfo == "" {
+			stats.colorInfo = timeline.colorInfo
+			if timeline.sdrMultiAudio && stats.colorInfo == "" {
+				stats.colorInfo = "BT.709 · SDR"
+			}
+		}
+	}
+	if bitDepth > 0 {
+		if stats.colorInfo == "" {
+			stats.colorInfo = fmt.Sprintf("%d-bit", bitDepth)
+		} else {
+			stats.colorInfo += fmt.Sprintf(" · %d-bit", bitDepth)
+		}
+	}
+	stats.displayOutput = p.detectDisplayOutputLocked(isHDR, isSDR)
+	stats.videoBitrate, stats.accessMetrics = p.accessBitrate, p.accessMetrics
 	p.cachedStats = stats
 	p.statsSampledAt = now
 	return stats
 }
 
-func (p *darwinAVPlayer) readAccessLogBitrateLocked() float64 {
-	if p.item == 0 {
-		return 0
+// detectDisplayOutputLocked 按视频传输曲线和窗口所在屏幕的 EDR 余量判断当前显示范围。
+func (p *darwinAVPlayer) detectDisplayOutputLocked(isHDR, isSDR bool) string {
+	if p.streamTimeline != nil && p.streamTimeline.sdrMultiAudio {
+		return "sdr"
 	}
-	accessLog := avSend[objc.ID](p.item, "accessLog")
-	if accessLog == 0 {
-		return 0
+	if isSDR && !isHDR {
+		return "sdr"
 	}
-	events := avSend[objc.ID](accessLog, "events")
-	if events == 0 {
-		return 0
+	if p.window == 0 {
+		return ""
 	}
+	screen := avSend[objc.ID](p.window, "screen")
+	if screen == 0 {
+		return ""
+	}
+	headroom := avSend[float64](screen, "maximumExtendedDynamicRangeColorComponentValue")
+	switch {
+	case isHDR && headroom > 1:
+		return "hdr-edr"
+	case headroom == 1:
+		return "sdr"
+	default:
+		return ""
+	}
+}
+
+// sampleAccessMetricsLocked 每秒读取一次访问日志，保留未知值并避免重复查询。
+func (p *darwinAVPlayer) sampleAccessMetricsLocked(now time.Time) {
+	if p.item == 0 || now.Sub(p.accessMetricsAt) < time.Second {
+		return
+	}
+	p.accessMetricsAt = now
+	log := avSend[objc.ID](p.item, "accessLog")
+	if log == 0 {
+		return
+	}
+	events := avSend[objc.ID](log, "events")
 	count := avSend[uintptr](events, "count")
 	if count == 0 {
+		return
+	}
+	event := avSend[objc.ID](events, "objectAtIndex:", count-1)
+	if event == 0 {
+		return
+	}
+	readBitrate := func(selector string) float64 {
+		if bitrate := avSend[float64](event, selector); bitrate > 0 && !math.IsInf(bitrate, 0) {
+			return bitrate
+		}
 		return 0
 	}
-	ev := avSend[objc.ID](events, "objectAtIndex:", count-1)
-	if ev == 0 {
-		return 0
+
+	metrics := model.AVPlayerPlaybackMetrics{
+		AverageVideoBitrate: readBitrate("averageVideoBitrate"),
+		AverageAudioBitrate: readBitrate("averageAudioBitrate"),
 	}
-	if br := avSend[float64](ev, "averageVideoBitrate"); br > 0 && !math.IsNaN(br) && !math.IsInf(br, 0) {
-		return br
+	if dropped := avSend[int](event, "numberOfDroppedVideoFrames"); dropped >= 0 {
+		metrics.DroppedFrames = &dropped
 	}
-	if br := avSend[float64](ev, "indicatedAverageBitrate"); br > 0 && !math.IsNaN(br) && !math.IsInf(br, 0) {
-		return br
+	if stalls := avSend[int](event, "numberOfStalls"); stalls >= 0 {
+		metrics.Stalls = &stalls
 	}
-	if br := avSend[float64](ev, "indicatedBitrate"); br > 0 && !math.IsNaN(br) && !math.IsInf(br, 0) {
-		return br
+	p.accessMetrics = metrics
+	// 总码率可用时优先使用总码率，避免将音频码率重复计入。
+	p.accessBitrate = readBitrate("indicatedAverageBitrate")
+	if p.accessBitrate == 0 {
+		p.accessBitrate = readBitrate("indicatedBitrate")
 	}
-	return 0
+	if p.accessBitrate == 0 {
+		p.accessBitrate = metrics.AverageVideoBitrate + metrics.AverageAudioBitrate
+	}
 }
 
 // ---- 原生 MP4/MOV 章节读取 ----

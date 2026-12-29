@@ -25,7 +25,7 @@ func (m *Manager) seekNativeMKVLive(active *nativePlayback, target float64, rela
 }
 
 // switchNativeMKVAudio 在 AVPlayer 播放 MKV 时切换到目标音轨：
-// 若当前会话已封装为 HLS 多音频变体组，则直接通过 AVPlayer 原生音轨组毫秒级无缝秒切；
+// HLS 多音频变体组与完整多音轨 MP4 都使用 AVPlayer 原生音轨组切换；
 // 否则（如超多配音轨按需单轨映射）回退同内核重定位保留进度与弹幕状态。
 func (m *Manager) switchNativeMKVAudio(active *nativePlayback, trackID int) (*model.PlaybackTrackChoice, error) {
 	m.mu.Lock()
@@ -35,7 +35,8 @@ func (m *Manager) switchNativeMKVAudio(active *nativePlayback, trackID int) (*mo
 	}
 	t := active.mkvAudioTracks[trackID-1]
 	pos := active.state.position
-	multiAudio := active.files.live != nil && active.files.live.multiAudio
+	multiAudioMP4 := active.files.multiAudioMP4
+	multiAudio := multiAudioMP4 || active.files.live != nil && active.files.live.multiAudio
 	m.mu.Unlock()
 
 	choice := &model.PlaybackTrackChoice{
@@ -43,7 +44,8 @@ func (m *Manager) switchNativeMKVAudio(active *nativePlayback, trackID int) (*mo
 		Ordinal: trackID - 1,
 	}
 	if multiAudio {
-		if _, err := active.driver.selectAudio(trackID); err == nil {
+		_, err := active.driver.selectAudio(trackID)
+		if err == nil {
 			m.mu.Lock()
 			if m.activeNative == active && trackID <= len(active.mkvAudioTracks) {
 				for i := range active.mkvAudioTracks {
@@ -56,6 +58,10 @@ func (m *Manager) switchNativeMKVAudio(active *nativePlayback, trackID int) (*mo
 			}
 			m.mu.Unlock()
 			return choice, nil
+		}
+		// 完整 MP4 已含全部音轨，音轨组暂不可用时无需重新封装整个文件。
+		if multiAudioMP4 {
+			return nil, err
 		}
 	}
 	if err := m.relaunchNativeSession(active, pos, false, choice); err != nil {

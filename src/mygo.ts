@@ -27,6 +27,16 @@ export interface AISubtitleTranslateProgress {
   error?: string;
 }
 
+/** AVPlayerPlaybackMetrics 描述原生播放的首帧耗时和最近一条访问日志的监测值。 */
+export interface AVPlayerPlaybackMetrics {
+  firstFrameMs: number;
+  /** nil 表示系统未提供，0 表示没有掉帧。 */
+  droppedFrames?: number;
+  stalls?: number;
+  averageVideoBitrate?: number;
+  averageAudioBitrate?: number;
+}
+
 /** ActiveThemePlugin 描述当前生效的主题插件及其注入 CSS 内容。 */
 export interface ActiveThemePlugin {
   pluginId: string;
@@ -1084,8 +1094,12 @@ export interface PlayerPlaybackState {
   audioBitrate: number;
   avSyncSec: number;
   colorInfo: string;
-  /** macOS 原生视频层已呈现 EDR 帧 */
+  /** 当前渲染路径报告使用 macOS EDR。 */
   hdrEDR?: boolean;
+  /** 转封装前从原片读取的色彩信息。 */
+  sourceColorInfo?: string;
+  /** 原生显示范围，sdr、hdr-edr 或未知。 */
+  displayOutput?: string;
   audioInfo: string;
   volume: number;
   speed: number;
@@ -1146,6 +1160,7 @@ export interface PlayerPlaybackState {
   skipLabel: string;
   /** 跳转目标秒数（片尾无下一章时为 0） */
   skipTargetSec: number;
+  avPlayerMetrics?: AVPlayerPlaybackMetrics;
 }
 
 /** PlayerRuntimeStatus 播放器内核与下载状态快照。 */

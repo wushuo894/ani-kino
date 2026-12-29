@@ -832,6 +832,7 @@ func (a *App) playEpisodeAttempt(seq uint64, sourceID, itemID, episodeID, preset
 		SourceType:       item.SourceType,
 		TargetURL:        target,
 		FormatHint:       formatHint,
+		SourceVideoRange: ep.VideoRange,
 		Subtitles:        subs,
 		TrackSelection:   startTracks,
 		TrackVersion:     trackVersion,

@@ -12,6 +12,22 @@ import (
 	"github.com/wushuo894/ani-kino/internal/model"
 )
 
+// TestAVPlayerHEVCMP4Remux 验证普通 HEVC 转封装只接管兼容的 hev1 视频轨。
+func TestAVPlayerHEVCMP4Remux(t *testing.T) {
+	track := mkvTrack{Type: "video", Codec: "hevc", CodecTag: "hev1", PixelFormat: "yuv420p10le"}
+	if !needsAVPlayerMP4Remux(track) {
+		t.Fatal("兼容的 hev1 视频应转封装")
+	}
+	track.PixelFormat = "yuv422p10le"
+	if needsAVPlayerMP4Remux(track) {
+		t.Fatal("不支持的像素格式应保留原生播放路径")
+	}
+	track.CodecTag, track.PixelFormat = "hvc1", "yuv420p10le"
+	if needsAVPlayerMP4Remux(track) {
+		t.Fatal("普通 hvc1 视频可以直接播放")
+	}
+}
+
 // TestAVPlayerOptionalSubtitlesDoNotBlockVideo 覆盖发版审查中关闭字幕仍不能起播的情况。
 func TestAVPlayerOptionalSubtitlesDoNotBlockVideo(t *testing.T) {
 	req := PlayRequest{

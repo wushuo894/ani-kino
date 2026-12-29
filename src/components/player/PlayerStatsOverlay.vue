@@ -2,7 +2,8 @@
 import { computed, ref } from 'vue'
 import { useIntervalFn } from '@vueuse/core'
 import { formatSpeed } from '../../utils/downloadDisplay'
-import { App as Backend } from '../../mygo'
+import { formatVideoRangeLabel } from '../../utils/mediaTrackFormat'
+import { App as Backend, type AVPlayerPlaybackMetrics } from '../../mygo'
 
 const props = defineProps<{
   systemPlayback?: boolean
@@ -14,9 +15,12 @@ const props = defineProps<{
   fps: number
   colorInfo: string
   hdrEdr?: boolean
+  sourceColorInfo?: string
+  displayOutput?: string
   audioInfo: string
   videoBitrate: number
   audioBitrate: number
+  avPlayerMetrics?: AVPlayerPlaybackMetrics
   cacheDurationSec: number
   cacheSpeedBytes: number
   avSyncSec: number
@@ -91,9 +95,23 @@ const videoCodecLabel = computed(() =>
   (props.videoCodec ?? '').trim().replace(/(?:\s*\(\s*(?:\(\s*null\s*\)|null)\s*\)|^null)$/i, '') || '-',
 )
 
+// 输出范围来自原生渲染状态，解码色彩不用于推断显示器的杜比信号。
+const displayOutputLabel = computed(() => {
+  if (props.displayOutput === 'hdr-edr' || props.hdrEdr) return 'HDR · macOS EDR'
+  if (props.displayOutput === 'sdr') return 'SDR'
+  return '未检测到'
+})
+
 const bitrateSummary = computed(() => {
   const total = (props.videoBitrate || 0) + (props.audioBitrate || 0)
   return formatBitrate(total > 0 ? total : props.videoBitrate)
+})
+
+// 首帧耗时来自 AniKino 的完整起播计时。缺少采样时沿用面板的空值。
+const firstFrameLabel = computed(() => {
+  const ms = props.avPlayerMetrics?.firstFrameMs
+  if (ms == null) return '-'
+  return ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(2)} s`
 })
 
 const cacheSummary = computed(() => {
@@ -145,17 +163,21 @@ const avSyncText = computed(() => {
       <span>帧率</span>
       <span class="mono">{{ fps ? fps.toFixed(2) + ' fps' : '-' }}</span>
     </div>
-    <div v-if="colorInfo" class="stats-row">
-      <span title="解码器报告的位深、色域和传输曲线">解码色彩</span>
-      <span class="val-ellipsis" :title="colorInfo">{{ colorInfo }}</span>
+    <div class="stats-row">
+      <span>源片色彩</span>
+      <span class="val-wrap">{{ formatVideoRangeLabel(sourceColorInfo) || '未检测到' }}</span>
     </div>
-    <div v-if="hdrEdr" class="stats-row">
-      <span>显示输出</span>
-      <span>{{ colorInfo.includes('Dolby Vision') && !colorInfo.includes('→ HDR10') ? 'Dolby Vision · macOS EDR' : 'HDR · macOS EDR' }}</span>
+    <div class="stats-row">
+      <span title="送入解码器的视频位深、色域和传输曲线">解码色彩</span>
+      <span class="val-wrap">{{ colorInfo || '未检测到' }}</span>
+    </div>
+    <div class="stats-row">
+      <span title="当前屏幕的显示范围">实际输出</span>
+      <span class="mono">{{ displayOutputLabel }}</span>
     </div>
     <div class="stats-row">
       <span>视频编码</span>
-      <span class="val-ellipsis" :title="videoCodecLabel">{{ videoCodecLabel }}</span>
+      <span class="val-wrap">{{ videoCodecLabel }}</span>
     </div>
     <div v-if="!systemPlayback" class="stats-row">
       <span>画质模式</span>
@@ -169,9 +191,23 @@ const avSyncText = computed(() => {
       <span class="val-ellipsis" :title="audioInfo">{{ audioInfo }}</span>
     </div>
     <div class="stats-row">
-      <span>实时码率</span>
+      <span>{{ systemPlayback ? '媒体码率' : '实时码率' }}</span>
       <span class="mono">{{ bitrateSummary }}</span>
     </div>
+    <template v-if="systemPlayback">
+      <div class="stats-row">
+        <span title="播放请求到首帧显示">首帧耗时</span>
+        <span class="mono">{{ firstFrameLabel }}</span>
+      </div>
+      <div class="stats-row">
+        <span title="AVPlayer 最近一条访问日志的累计值">掉帧 / 卡顿</span>
+        <span class="mono">{{ avPlayerMetrics?.droppedFrames ?? '-' }} / {{ avPlayerMetrics?.stalls ?? '-' }}</span>
+      </div>
+      <div class="stats-row">
+        <span>视频 / 音频平均码率</span>
+        <span class="mono">{{ formatBitrate(avPlayerMetrics?.averageVideoBitrate ?? 0) }} / {{ formatBitrate(avPlayerMetrics?.averageAudioBitrate ?? 0) }}</span>
+      </div>
+    </template>
     <div class="stats-row">
       <span>缓冲 / 网速</span>
       <span class="mono">{{ cacheSummary }}</span>
@@ -269,6 +305,12 @@ const avSyncText = computed(() => {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  text-align: right;
+}
+
+.val-wrap {
+  min-width: 0;
+  overflow-wrap: anywhere;
   text-align: right;
 }
 </style>

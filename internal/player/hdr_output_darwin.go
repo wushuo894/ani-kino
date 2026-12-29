@@ -164,7 +164,7 @@ func updateEDROutput(s *embeddedSurface, sourceHDR, iccAuto bool, set func(strin
 	if next.peakNits <= edrReferenceNits {
 		if old != nil {
 			s.edrConfig.Store(nil)
-			s.edrDisplayed.Store(false)
+			s.displayedRange.Store(mpvDisplayUnknown)
 			restoreSDROutput(iccAuto, set)
 			s.signalRender()
 		}
@@ -203,7 +203,7 @@ func (s *embeddedSurface) rejectEDROutput(iccAuto bool, set func(string, string)
 	log.Print("[AniKino][Player] libmpv 未接受线性 HDR 输出，恢复 SDR 色调映射")
 	s.edrFailed.Store(true)
 	s.edrConfig.Store(nil)
-	s.edrDisplayed.Store(false)
+	s.displayedRange.Store(mpvDisplayUnknown)
 	restoreSDROutput(iccAuto, set)
 	s.screenEDR(false)
 	s.signalRender()
@@ -213,8 +213,23 @@ func hdrOutputConfigured(s *embeddedSurface) bool {
 	return s != nil && s.edrConfig.Load() != nil
 }
 
-func hdrOutputDisplayed(s *embeddedSurface) bool {
-	return s != nil && s.edrDisplayed.Load()
+const (
+	mpvDisplayUnknown uint32 = iota
+	mpvDisplaySDR
+	mpvDisplayEDR
+)
+
+// mpvDisplayOutput 返回最近一次成功呈现的 macOS 帧使用的动态范围。
+func mpvDisplayOutput(s *embeddedSurface) string {
+	if s != nil {
+		switch s.displayedRange.Load() {
+		case mpvDisplaySDR:
+			return "sdr"
+		case mpvDisplayEDR:
+			return "hdr-edr"
+		}
+	}
+	return ""
 }
 
 // newEDRFramebuffer 建立线性浮点中间画面和无顶点缓冲的全屏呈现程序。

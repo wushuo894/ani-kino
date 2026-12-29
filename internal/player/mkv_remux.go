@@ -1,6 +1,7 @@
 package player
 
 import (
+	"bufio"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -104,8 +105,10 @@ type mkvPlaybackFiles struct {
 	effects           []model.SubtitleTrack
 	chapters          []model.PlayerChapter
 	audioTracks       []model.PlayerTrack
+	sourceColorInfo   string // 原片色彩信令，独立于转封装后的解码色彩。
 	dvLabel           string // 杜比视界展示标签（如 "Dolby Vision (Profile 8.1)"）
 	live              *mkvLivePlayback
+	multiAudioMP4     bool // 完整 MP4 可通过原生音轨组切换。
 }
 
 type mkvRemuxOptions struct {
@@ -113,6 +116,11 @@ type mkvRemuxOptions struct {
 	mpegTSInput           bool   // MPEG-TS 的 AAC 直拷贝需要转换 ADTS 封装。
 	dolbyVisionMode       string // auto | hdr10
 	multiAudioMode        string // auto | single
+	sdrMultiAudio         bool   // SDR 显示环境下保持流式多音轨。
+	sourceVideoRange      string // SDR 重试之前从初始化分片识别到的原始动态范围。
+	checkHDRDisplay       bool   // 允许把不适用的 HDR 多音轨重建为 SDR。
+	fastSingleAudio       bool   // 普通文件的单轨分片可使用较短的起播缓冲。
+	multiAudioMP4         bool   // 多音轨 HLS 加载失败后使用完整 MP4。
 	surroundMode          string // spatial | lossless | stereo
 	flacMode              string // alac | aac
 	liveCacheMaxBytes     int64
@@ -305,17 +313,23 @@ func remuxMKV(ctx context.Context, target string, format AVPlayerFormat, cacheDi
 	}
 	isMPEGTS := format == AVPlayerMPEGTS
 	opts.mpegTSInput = isMPEGTS
+	opts.checkHDRDisplay = !isMPEGTS && !opts.sdrMultiAudio
+	opts.fastSingleAudio = format == AVPlayerMatroska
 	ffmpeg, ffprobe := findMKVTool("ffmpeg"), findMKVTool("ffprobe")
 	if ffmpeg == "" || ffprobe == "" {
 		return mkvPlaybackFiles{}, fmt.Errorf("%w：视频流转封装需要安装 FFmpeg（含 ffprobe）", errAVPlayerUnsupported)
 	}
 
-	// 临时 MP4 完成后才向 AVPlayer 发布，以便从任意位置续播。准备时间过长时交给 libmpv。
+	// 单独限制探测时间，长视频的多音轨优先走分片。
 	budget := 30 * time.Second
 	inputArgs := []string{"-protocol_whitelist", "file"}
 	if remote {
 		budget = 20 * time.Second
 		inputArgs = []string{"-protocol_whitelist", "http,https,tcp,tls", "-user_agent", model.UserAgent()}
+		if opts.multiAudioMP4 {
+			// 完整 MP4 分支没有 HLS 进程的回源读超时，避免网络卡住时无限等待。
+			inputArgs = append(inputArgs, "-rw_timeout", "12000000")
+		}
 	}
 	prepare, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
@@ -362,20 +376,45 @@ func remuxMKV(ctx context.Context, target string, format AVPlayerFormat, cacheDi
 	}
 	selectedAudioIdx, chosenAudioID, audioTracks := selectMKVAudioTrack(manifest.Tracks, preferAudioLang, selection)
 	doviSplit := mkvNeedsDoviSplit(manifest.Tracks) && ffmpegSupportsDoviSplit(ffmpeg)
-	trackArgs, err := mkvOutputArgs(manifest.Tracks, hasASS, selectedAudioIdx, doviSplit, opts)
+	if opts.multiAudioMP4 && !canCacheMultiAudioMP4(manifest.Duration) {
+		return mkvPlaybackFiles{}, errors.New("长视频优先使用流式分片，跳过完整 MP4 缓存")
+	}
+	mapAudioIdx := selectedAudioIdx
+	if opts.multiAudioMP4 {
+		mapAudioIdx = -1
+	}
+	trackArgs, err := mkvOutputArgs(manifest.Tracks, hasASS, mapAudioIdx, doviSplit, opts)
 	if err != nil {
 		return mkvPlaybackFiles{}, err
 	}
+	// 原片标签使用未覆盖的 Profile，去掉仅描述转封装结果的箭头后缀。
+	sourceColorInfo, _, _ := strings.Cut(formatMKVDolbyVisionLabel(manifest.Tracks), " → ")
+	if sourceColorInfo == "" && opts.sourceVideoRange != "" {
+		sourceColorInfo = "HDR · " + opts.sourceVideoRange
+	}
 	dvLabel := formatMKVDolbyVisionLabel(manifest.Tracks, opts.dolbyVisionMode)
+	if opts.sdrMultiAudio {
+		// 重编码后的分片是 BT.709，解码统计不可继续显示源轨的杜比标签。
+		dvLabel = ""
+	}
 	duration := manifest.Duration
 	sourceStart := manifest.SourceStart
-	if mount != nil && duration > 0 {
+	if !opts.multiAudioMP4 && mount != nil && duration > 0 {
 		liveStarted := time.Now()
 		files, err := startMKVLive(prepare, ffmpeg, ffprobe, inputArgs, manifest.Tracks, cacheDir, sharedFonts, startSec, duration, sourceStart, selectedAudioIdx, chosenAudioID, remote, opts, mount, onSpeedReady, onProgress, onPlaylistReady)
 		if err == nil {
 			files.chapters = append([]model.PlayerChapter(nil), manifest.Chapters...)
 			files.audioTracks = audioTracks
 			files.dvLabel = dvLabel
+			files.sourceColorInfo = sourceColorInfo
+			// 视频直通时，分片保留源轨色彩信令，也能补充未上报色彩的 ani-rss 等片源。
+			if files.sourceColorInfo == "" && !opts.sdrMultiAudio && files.live != nil {
+				if videoRange := files.live.videoRange; videoRange == "PQ" || videoRange == "HLG" {
+					files.sourceColorInfo = "HDR · " + videoRange
+				} else {
+					files.sourceColorInfo = files.live.colorInfo
+				}
+			}
 			log.Printf("[AniKino][Player] MKV 流式起播准备：remote=%t probeSrc=%s probeMs=%d firstSegMs=%d chapters=%d audios=%d multiAudio=%t dv=%q",
 				remote, probeSrc, probeMs, time.Since(liveStarted).Milliseconds(), len(files.chapters), len(files.audioTracks), files.live != nil && files.live.multiAudio, dvLabel)
 		}
@@ -390,11 +429,13 @@ func remuxMKV(ctx context.Context, target string, format AVPlayerFormat, cacheDi
 		return mkvPlaybackFiles{}, fmt.Errorf("%w：无法创建 MKV 播放缓存", errAVPlayerUnsupported)
 	}
 	files := mkvPlaybackFiles{
-		dir:         dir,
-		video:       filepath.Join(dir, "video.mp4"),
-		chapters:    append([]model.PlayerChapter(nil), manifest.Chapters...),
-		audioTracks: audioTracks,
-		dvLabel:     dvLabel,
+		dir:             dir,
+		video:           filepath.Join(dir, "video.mp4"),
+		chapters:        append([]model.PlayerChapter(nil), manifest.Chapters...),
+		audioTracks:     audioTracks,
+		dvLabel:         dvLabel,
+		sourceColorInfo: sourceColorInfo,
+		multiAudioMP4:   opts.multiAudioMP4,
 	}
 	ready := false
 	defer func() {
@@ -415,6 +456,21 @@ func remuxMKV(ctx context.Context, target string, format AVPlayerFormat, cacheDi
 	}
 	args = append(args, inputArgs...)
 	args = append(args, trackArgs...)
+	if opts.multiAudioMP4 {
+		// 在原生音轨组加载前，先让 MP4 默认音轨与本次请求一致。
+		for i := range audioTracks {
+			disposition := "-default"
+			if i+1 == chosenAudioID {
+				disposition = "+default"
+			}
+			args = append(args, "-disposition:a:"+strconv.Itoa(i), disposition)
+		}
+		if err := writeMKVMultiAudioMP4(ctx, ffmpeg, args, effectArgs, files, duration, onProgress); err != nil {
+			return mkvPlaybackFiles{}, err
+		}
+		ready = true
+		return files, nil
+	}
 	args = append(args, "-f", "mp4", files.video)
 	args = append(args, effectArgs...)
 	if err := exec.CommandContext(prepare, ffmpeg, args...).Run(); err != nil {
@@ -425,6 +481,66 @@ func remuxMKV(ctx context.Context, target string, format AVPlayerFormat, cacheDi
 	}
 	ready = true
 	return files, nil
+}
+
+// canCacheMultiAudioMP4 仅允许已知时长的短片使用需要完整写入的兼容封装。
+func canCacheMultiAudioMP4(duration float64) bool {
+	return duration > 0 && duration <= 120
+}
+
+// writeMKVMultiAudioMP4 等完整索引写入后再发布，避免 AVPlayer 将未完成的文件识别成短片。
+func writeMKVMultiAudioMP4(ctx context.Context, ffmpeg string, args, effects []string, files mkvPlaybackFiles,
+	duration float64, onProgress func(string, int),
+) error {
+	const diskReserve = 2 << 30
+	maxBytes := queryDiskFreeBytes(files.dir) - diskReserve
+	if maxBytes <= 0 {
+		return errors.New("多音轨 MP4 缓存空间不足")
+	}
+	args = append(args, "-nostats", "-progress", "pipe:1", "-fs", strconv.FormatInt(maxBytes, 10), "-f", "mp4", files.video)
+	args = append(args, effects...)
+	cmd := exec.CommandContext(ctx, ffmpeg, args...)
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return mkvPreparationError(ctx, ctx, "无法读取多音轨 MP4 转封装进度")
+	}
+	defer stdout.Close()
+	if err := cmd.Start(); err != nil {
+		return mkvPreparationError(ctx, ctx, "无法启动多音轨 MP4 转封装")
+	}
+	lastProgress := 45
+	if onProgress != nil {
+		onProgress("正在封装多音轨 MP4", lastProgress)
+	}
+	// FFmpeg 以微秒报告输出进度，缓存仅用于当前播放会话。
+	scanner := bufio.NewScanner(stdout)
+	for scanner.Scan() {
+		value, ok := strings.CutPrefix(scanner.Text(), "out_time_us=")
+		if !ok || duration <= 0 || onProgress == nil {
+			continue
+		}
+		micros, err := strconv.ParseInt(value, 10, 64)
+		if err == nil {
+			progress := 45 + int(min(1, max(0, float64(micros)/(duration*1e6)))*30)
+			if progress > lastProgress {
+				lastProgress = progress
+				onProgress("正在封装多音轨 MP4", progress)
+			}
+		}
+	}
+	waitErr := cmd.Wait()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// FFmpeg 到达 -fs 可能正常退出，达到上限的 MP4 不能当作完整正片播放。
+	info, err := os.Stat(files.video)
+	if err == nil && info.Size() >= maxBytes {
+		return errors.New("多音轨 MP4 缓存空间不足")
+	}
+	if waitErr != nil || scanner.Err() != nil || err != nil || info.Size() == 0 {
+		return mkvPreparationError(ctx, ctx, "多音轨 MP4 转封装失败")
+	}
+	return nil
 }
 
 // filterRemuxSubtitleTracks 保留能独立渲染的字幕，其他字幕轨不应影响视频转封装。

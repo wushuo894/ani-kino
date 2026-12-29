@@ -15,8 +15,8 @@ import (
 	"github.com/wushuo894/ani-kino/internal/model"
 )
 
-// TestMKVPlaylistOpensBeforePlaybackGate 覆盖首片触发预加载、累计十秒才放行的顺序。
-func TestMKVPlaylistOpensBeforePlaybackGate(t *testing.T) {
+// TestMKVSingleAudioPlaylistWaitsForStartupBuffer 覆盖单轨首片过短时延迟交付 AVPlayer。
+func TestMKVSingleAudioPlaylistWaitsForStartupBuffer(t *testing.T) {
 	ffmpeg, ffprobe := findMKVTool("ffmpeg"), findMKVTool("ffprobe")
 	if ffmpeg == "" || ffprobe == "" {
 		t.Skip("本机未安装 ffmpeg/ffprobe")
@@ -32,7 +32,7 @@ func TestMKVPlaylistOpensBeforePlaybackGate(t *testing.T) {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("生成分片失败：%v (%s)", err, out)
 	}
-	live := &mkvLivePlayback{playlist: filepath.Join(dir, "index.m3u8"), done: make(chan struct{})}
+	live := &mkvLivePlayback{playlist: filepath.Join(dir, "index.m3u8"), done: make(chan struct{}), fastSingleAudio: true}
 	complete, err := os.ReadFile(live.playlist)
 	if err != nil {
 		t.Fatal(err)
@@ -41,33 +41,69 @@ func TestMKVPlaylistOpensBeforePlaybackGate(t *testing.T) {
 	if err := os.WriteFile(live.playlist, []byte(first), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	opened := 0
-	err = live.waitForStartup(ctx, ffprobe, 0, 0, nil, func() error {
-		opened++
-		if _, segments, _ := live.available(); segments != 1 {
-			t.Fatalf("预加载时应只有一个分片，实际为 %d", segments)
-		}
-		return os.WriteFile(live.playlist, []byte(strings.ReplaceAll(string(complete), "#EXT-X-ENDLIST", "")), 0o600)
-	})
+	firstSeen := make(chan struct{}, 1)
+	opened := make(chan int, 1)
+	finished := make(chan error, 1)
+	go func() {
+		finished <- live.waitForStartup(ctx, ffprobe, 0, 0, func(_ string, progress int) {
+			if progress < 75 {
+				select {
+				case firstSeen <- struct{}{}:
+				default:
+				}
+			}
+		}, func() error {
+			_, segments, _ := live.available()
+			opened <- segments
+			return nil
+		})
+	}()
+	select {
+	case <-firstSeen:
+	case err := <-finished:
+		t.Fatalf("首片还未准备就结束等待：%v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	select {
+	case segments := <-opened:
+		t.Fatalf("单轨缓冲未就绪便交付清单，分片数=%d", segments)
+	case <-time.After(100 * time.Millisecond):
+	}
+	if err := os.WriteFile(live.playlist, []byte(strings.ReplaceAll(string(complete), "#EXT-X-ENDLIST", "")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-finished; err != nil {
+		t.Fatal(err)
+	}
+	if segments := <-opened; segments != 10 {
+		t.Fatalf("交付清单时应已有十个分片，实际为 %d", segments)
+	}
+	// 单分片即可起播时，统计仍应能从视频样本数和清单时长得到帧率。
+	initData, err := os.ReadFile(filepath.Join(dir, "init.mp4"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, segments, _ := live.available(); opened != 1 || segments != 10 {
-		t.Fatalf("预加载次数=%d，放行时分片数=%d", opened, segments)
+	videoTrack, ok := parseFMP4VideoTrack(initData)
+	if !ok {
+		t.Fatal("初始化分片缺少视频轨")
+	}
+	if fps := fmp4StartupFrameRate(dir, "part-", videoTrack, 1); math.Abs(fps-24) > 0.01 {
+		t.Fatalf("单分片帧率为 %.2f，应为 24", fps)
 	}
 }
 
 // TestMKVLongFirstSegmentStartsWithoutWaiting 验证长分片按续播点后的缓冲放行。
 func TestMKVLongFirstSegmentStartsWithoutWaiting(t *testing.T) {
-	live := &mkvLivePlayback{origin: 20}
-	if !live.startupBufferReady(15, 1, false, 25) {
-		t.Fatal("续播点后已有 10 秒，首片应允许起播")
+	live := &mkvLivePlayback{origin: 20, fastSingleAudio: true}
+	if !live.startupBufferReady(9, 1, false, 25) {
+		t.Fatal("续播点后已有 4 秒，单轨首片应允许起播")
 	}
-	if live.startupBufferReady(15, 2, false, 26) {
-		t.Fatal("续播点后只有 9 秒，即使已有两片也应继续等待")
+	if live.startupBufferReady(9, 2, false, 26) {
+		t.Fatal("续播点后只有 3 秒，即使已有两片也应继续等待")
 	}
 	if !live.startupBufferReady(8, 1, true, 25) {
-		t.Fatal("片尾剩余不足 10 秒且全部生成时应允许起播")
+		t.Fatal("片尾剩余不足缓冲门槛且全部生成时应允许起播")
 	}
 	live.multiAudio = true
 	if live.startupBufferReady(15, 1, false, 25) {

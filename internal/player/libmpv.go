@@ -84,6 +84,7 @@ type PlayRequest struct {
 	EpisodeID        string
 	TargetURL        string                // 本地文件路径或直链 URL
 	FormatHint       string                // 代理入口省略文件名时保留原始容器扩展名。
+	SourceVideoRange string                // 当前媒体版本的源片动态范围，供播放统计使用。
 	Subtitles        []model.SubtitleTrack // 外挂字幕列表（保留标题与语言元数据）
 	TrackSelection   *model.PlaybackTrackSelection
 	TrackVersion     model.PlaybackTrackVersion
@@ -1454,9 +1455,9 @@ func (m *Manager) GetPlaybackState() model.PlayerPlaybackState {
 		Engine:           m.activeEngineLocked(),
 		Active:           playingActive || m.transitioning,
 		PlaybackReady:    playingActive && !m.transitioning && m.readyLoadGen == curLoadGen,
-		HDREDR:           playingActive && !m.transitioning && m.readyLoadGen == curLoadGen && hdrOutputDisplayed(m.activeSurface),
 		SeekSerial:       m.seekSerial,
 		Title:            m.currentTitle,
+		SourceColorInfo:  m.activeReq.SourceVideoRange,
 		PresetID:         m.currentPreset,
 		Anime4KMode:      m.currentVideoOpts.Anime4KMode,
 		AVMetalFXUpscale: m.currentVideoOpts.AVMetalFXUpscale,
@@ -1526,6 +1527,10 @@ func (m *Manager) GetPlaybackState() model.PlayerPlaybackState {
 		st.VideoCodec = s.stats.videoCodec
 		st.FPS = s.stats.fps
 		st.ColorInfo = s.stats.colorInfo
+		// 视频直通的 SDR 分片可沿用已知源片范围，缺少位深和色域时只显示 SDR。
+		if st.ColorInfo == "" && live != nil && live.videoRange == "SDR" && st.SourceColorInfo == "SDR" {
+			st.ColorInfo = "SDR"
+		}
 		if native.dvLabel != "" {
 			if strings.HasPrefix(st.ColorInfo, "Dolby Vision") {
 				st.ColorInfo = strings.Replace(st.ColorInfo, "Dolby Vision", native.dvLabel, 1)
@@ -1535,9 +1540,20 @@ func (m *Manager) GetPlaybackState() model.PlayerPlaybackState {
 				st.ColorInfo = native.dvLabel
 			}
 		}
-		st.HDREDR = s.stats.hdrEDR
+		st.DisplayOutput = s.stats.displayOutput
+		st.HDREDR = st.DisplayOutput == "hdr-edr"
+		// 保留当前媒体版本的色彩信息，只有更具体的探测结果才覆盖它。
+		if sourceColor := native.files.sourceColorInfo; sourceColor != "" &&
+			(st.SourceColorInfo == "" || strings.HasPrefix(sourceColor, "Dolby Vision")) {
+			st.SourceColorInfo = sourceColor
+		}
 		st.AudioInfo = s.stats.audioInfo
 		st.VideoBitrate = s.stats.videoBitrate
+		if s.ready {
+			metrics := s.stats.accessMetrics
+			metrics.FirstFrameMs = native.startupMs
+			st.AVPlayerMetrics = &metrics
+		}
 		if s.width > 0 {
 			st.HwdecCurrent = "videotoolbox"
 		}
@@ -1594,6 +1610,11 @@ func (m *Manager) GetPlaybackState() model.PlayerPlaybackState {
 			}
 		}
 		return st
+	}
+	// 首帧就绪后读取 libmpv 渲染层已提交的范围，避免根据片源色彩猜测显示状态。
+	if st.PlaybackReady {
+		st.DisplayOutput = mpvDisplayOutput(m.activeSurface)
+		st.HDREDR = st.DisplayOutput == "hdr-edr"
 	}
 	startingSpeed := m.startingSpeed
 	speedProvider := m.playbackSpeedProvider

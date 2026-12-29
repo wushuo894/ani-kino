@@ -12,17 +12,18 @@ import (
 	"time"
 )
 
-// needsDolbyMP4Remux 保留原生支持的 P5 封装，其余 P5 封装转为 dvh1。
-func needsDolbyMP4Remux(track mkvTrack) bool {
+// needsAVPlayerMP4Remux 判断 HEVC MP4 是否需要兼容封装。hev1 直放可能只有音频，使用带完整解码参数的 hvc1/dvh1 分片。
+func needsAVPlayerMP4Remux(track mkvTrack) bool {
 	if track.Type != "video" || track.Disposition.AttachedPicture != 0 || track.Codec != "hevc" {
 		return false
 	}
 	output := avPlayerVideoPolicy(track, "", true, true)
-	return output.filter != "" || (output.dolbyVision && track.DVProfile == 5 && track.CodecTag != output.tag)
+	return (track.CodecTag == "hev1" && supportsMKVVideo(track)) ||
+		output.filter != "" || (output.dolbyVision && track.DVProfile == 5 && track.CodecTag != output.tag)
 }
 
-// prepareAVPlayerDolbyMP4 为需要兼容处理的本地和远程 MP4 生成播放分片。
-func prepareAVPlayerDolbyMP4(ctx context.Context, req PlayRequest, cacheDir string,
+// prepareAVPlayerMP4 为需要兼容处理的本地和远程 MP4 生成播放分片。
+func prepareAVPlayerMP4(ctx context.Context, req PlayRequest, cacheDir string,
 	mount func(string) (string, func()), onSpeedReady func(func() int64), onProgress func(string, int),
 	onPlaylistReady func(string, *mkvLivePlayback) error,
 ) (mkvPlaybackFiles, error) {
@@ -46,7 +47,7 @@ func prepareAVPlayerDolbyMP4(ctx context.Context, req PlayRequest, cacheDir stri
 		return mkvPlaybackFiles{}, ctx.Err()
 	}
 	for _, track := range manifest.Tracks {
-		if needsDolbyMP4Remux(track) {
+		if needsAVPlayerMP4Remux(track) {
 			// Profile 7 的增强层需要 FFmpeg 的 dovi_split 过滤器。
 			if track.DVProfile == 7 {
 				ffmpeg := findMKVTool("ffmpeg")
@@ -54,23 +55,23 @@ func prepareAVPlayerDolbyMP4(ctx context.Context, req PlayRequest, cacheDir stri
 					return mkvPlaybackFiles{}, errors.New("此 Profile 7 视频需要支持 dovi_split 的 FFmpeg 才能输出 HDR10")
 				}
 			}
-			return streamAVPlayerDolbyMP4(ctx, req, cacheDir, input, ffprobe, manifest, remote, mount, onSpeedReady, onProgress, onPlaylistReady)
+			return streamAVPlayerMP4(ctx, req, cacheDir, input, ffprobe, manifest, remote, mount, onSpeedReady, onProgress, onPlaylistReady)
 		}
 	}
 	return mkvPlaybackFiles{}, nil
 }
 
-// streamAVPlayerDolbyMP4 只等待起播所需分片，续播和跳转沿用 Range 定位与分片重建。
-func streamAVPlayerDolbyMP4(ctx context.Context, req PlayRequest, cacheDir string, input []string, ffprobe string,
+// streamAVPlayerMP4 只等待起播所需分片，续播和跳转沿用 Range 定位与分片重建。
+func streamAVPlayerMP4(ctx context.Context, req PlayRequest, cacheDir string, input []string, ffprobe string,
 	manifest mkvManifest, remote bool, mount func(string) (string, func()), onSpeedReady func(func() int64),
 	onProgress func(string, int), onPlaylistReady func(string, *mkvLivePlayback) error,
 ) (mkvPlaybackFiles, error) {
 	ffmpeg := findMKVTool("ffmpeg")
 	if ffmpeg == "" {
-		return mkvPlaybackFiles{}, errors.New("杜比视界 MP4 转封装需要安装 FFmpeg")
+		return mkvPlaybackFiles{}, errors.New("HEVC MP4 转封装需要安装 FFmpeg")
 	}
 	if mount == nil || manifest.Duration <= 0 {
-		return mkvPlaybackFiles{}, errors.New("杜比视界 MP4 缺少可用的 HDR 分片播放条件")
+		return mkvPlaybackFiles{}, errors.New("HEVC MP4 缺少可用的分片播放条件")
 	}
 	var tracks []mkvTrack
 	for _, track := range manifest.Tracks {
@@ -80,6 +81,7 @@ func streamAVPlayerDolbyMP4(ctx context.Context, req PlayRequest, cacheDir strin
 	}
 	opts := mkvRemuxOptionsFromSettings(req.Settings)
 	opts.dolbyMP4Compatibility = true
+	opts.fastSingleAudio = true
 	if remote {
 		opts.multiAudioMode = "single"
 	}
@@ -94,7 +96,7 @@ func streamAVPlayerDolbyMP4(ctx context.Context, req PlayRequest, cacheDir strin
 			if live.multiAudio {
 				initName = "init-vid.mp4"
 			}
-			if err := repairDolbyBaseInit(prepare, ffmpeg, req.TargetURL, tracks, filepath.Join(filepath.Dir(live.playlist), initName)); err != nil {
+			if err := repairHEVCInit(prepare, ffmpeg, req.TargetURL, tracks, filepath.Join(filepath.Dir(live.playlist), initName)); err != nil {
 				return err
 			}
 			if onPlaylistReady != nil {
@@ -111,21 +113,21 @@ func streamAVPlayerDolbyMP4(ctx context.Context, req PlayRequest, cacheDir strin
 	return files, err
 }
 
-// repairDolbyBaseInit 从影片首帧取出 HEVC 解码参数，补齐跳转后 FFmpeg 可能写出的空 hvcC。
-func repairDolbyBaseInit(ctx context.Context, ffmpeg, input string, tracks []mkvTrack, initPath string) error {
+// repairHEVCInit 从影片首帧取出 HEVC 解码参数，补齐跳转后 FFmpeg 可能写出的空 hvcC。
+func repairHEVCInit(ctx context.Context, ffmpeg, input string, tracks []mkvTrack, initPath string) error {
 	init, err := os.ReadFile(initPath)
 	if err != nil {
 		return err
 	}
 	path, ok := hevcConfigPath(init)
 	if !ok {
-		return errors.New("HDR 初始化片缺少 HEVC 配置")
+		return errors.New("初始化分片缺少 HEVC 配置")
 	}
 	if path[len(path)-1][1] > 31 {
 		return nil
 	}
 	for _, track := range tracks {
-		if !needsDolbyMP4Remux(track) {
+		if !needsAVPlayerMP4Remux(track) {
 			continue
 		}
 		reference := filepath.Join(filepath.Dir(initPath), "base-config.mp4")
@@ -140,7 +142,7 @@ func repairDolbyBaseInit(ctx context.Context, ffmpeg, input string, tracks []mkv
 		args = append(args, "-frames:v", "1", reference)
 		err := exec.CommandContext(ctx, ffmpeg, args...).Run()
 		if err != nil {
-			return errors.New("无法读取 HDR 首帧解码参数")
+			return errors.New("无法读取 HEVC 首帧解码参数")
 		}
 		raw, err := os.ReadFile(reference)
 		if err != nil {
@@ -148,7 +150,7 @@ func repairDolbyBaseInit(ctx context.Context, ffmpeg, input string, tracks []mkv
 		}
 		refPath, ok := hevcConfigPath(raw)
 		if !ok || refPath[len(refPath)-1][1] <= 31 {
-			return errors.New("HDR 视频缺少有效的 HEVC 解码参数")
+			return errors.New("视频缺少有效的 HEVC 解码参数")
 		}
 		old, ref := path[len(path)-1], refPath[len(refPath)-1]
 		delta := ref[1] - old[1]
@@ -163,7 +165,7 @@ func repairDolbyBaseInit(ctx context.Context, ffmpeg, input string, tracks []mkv
 		}
 		return os.Rename(temp, initPath)
 	}
-	return errors.New("HDR 视频轨已失效")
+	return errors.New("HEVC 视频轨已失效")
 }
 
 // hevcConfigPath 记录 hvcC 及其父盒偏移，用于更新 FFmpeg 生成的普通 32 位 MP4 盒长度。

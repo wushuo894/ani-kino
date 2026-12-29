@@ -2,9 +2,11 @@ package player
 
 import (
 	"encoding/binary"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 type fmp4VideoTrack struct {
@@ -35,7 +37,7 @@ func parseFMP4FirstVideoPTS(dir string) (float64, bool) {
 	if err != nil {
 		return 0, false
 	}
-	dts, cto, ok := parseFMP4FirstSampleTiming(fragData, track.trackID)
+	dts, cto, _, ok := parseFMP4FirstSampleTiming(fragData, track.trackID)
 	if !ok {
 		return 0, false
 	}
@@ -88,6 +90,104 @@ func iterMP4Boxes(data []byte, fn func(boxType string, payload []byte) bool) {
 		}
 		offset += size
 	}
+}
+
+// codedVideoBitDepth 读取编码配置中的亮度位深，不使用 MP4 样本条目的 RGB 深度字段。
+func codedVideoBitDepth(box string, data []byte) int {
+	switch box {
+	case "hvcC":
+		if len(data) >= 23 && data[0] == 1 {
+			return 8 + int(data[17]&7)
+		}
+	case "av1C":
+		if len(data) >= 4 && data[0] == 0x81 {
+			switch {
+			case data[2]&0x60 == 0x60:
+				return 12
+			case data[2]&0x40 != 0:
+				return 10
+			default:
+				return 8
+			}
+		}
+	case "avcC":
+		if _, ok := parseAVCCPixelFormat(data); ok {
+			return 8
+		}
+	}
+	return 0
+}
+
+// fmp4HLSVideoColor 读取输出视频样本的色彩信令，供主清单和播放统计使用。
+func fmp4HLSVideoColor(initData []byte) (videoRange string, canConvertToSDR bool, colorInfo, videoCodec string, bitDepth int) {
+	var walk func([]byte)
+	walk = func(data []byte) {
+		iterMP4Boxes(data, func(kind string, payload []byte) bool {
+			switch kind {
+			case "moov", "trak", "mdia", "minf", "stbl":
+				walk(payload)
+			case "stsd":
+				if len(payload) >= 8 {
+					walk(payload[8:])
+				}
+			case "hvc1", "hev1", "dvh1", "dvhe", "av01", "avc1", "avc3":
+				// VisualSampleEntry 在子盒之前有固定 78 字节。
+				if len(payload) < 78 {
+					break
+				}
+				transfer, dolby := uint16(0), kind == "dvh1" || kind == "dvhe"
+				videoCodec = kind
+				var primaries uint16
+				iterMP4Boxes(payload[78:], func(child string, value []byte) bool {
+					switch child {
+					case "colr":
+						if len(value) >= 10 && (string(value[:4]) == "nclx" || string(value[:4]) == "nclc") {
+							primaries = binary.BigEndian.Uint16(value[4:6])
+							transfer = binary.BigEndian.Uint16(value[6:8])
+						}
+					case "dvcC", "dvvC", "dvwC":
+						dolby = true
+					case "hvcC", "av1C", "avcC":
+						bitDepth = codedVideoBitDepth(child, value)
+					}
+					return true
+				})
+				switch {
+				case transfer == 18:
+					videoRange = "HLG"
+				case transfer == 16 || dolby:
+					videoRange = "PQ"
+				default:
+					videoRange = "SDR"
+				}
+				canConvertToSDR = videoRange != "SDR" && !dolby && (kind == "hvc1" || kind == "hev1")
+				var labels []string
+				if dolby {
+					labels = append(labels, "Dolby Vision")
+				}
+				switch primaries {
+				case 1:
+					labels = append(labels, "BT.709")
+				case 9:
+					labels = append(labels, "BT.2020")
+				case 12:
+					labels = append(labels, "Display P3")
+				}
+				switch transfer {
+				case 1, 6, 13, 14, 15:
+					if !dolby {
+						labels = append(labels, "SDR")
+					}
+				case 16, 18:
+					labels = append(labels, videoRange)
+				}
+				colorInfo = strings.Join(labels, " · ")
+			}
+			return videoRange == ""
+		})
+	}
+	walk(initData)
+	return videoRange, canConvertToSDR, colorInfo, videoCodec, bitDepth
 }
 
 func parseFMP4VideoTrack(initData []byte) (info fmp4VideoTrack, ok bool) {
@@ -213,7 +313,8 @@ func parseFMP4EditList(data []byte) (emptyTicks uint64, mediaOffset int64) {
 	return emptyTicks, mediaOffset
 }
 
-func parseFMP4FirstSampleTiming(fragData []byte, videoTrackID uint32) (dts uint64, cto int64, ok bool) {
+// parseFMP4FirstSampleTiming 读取首个视频片段的解码时间、显示偏移和样本数。
+func parseFMP4FirstSampleTiming(fragData []byte, videoTrackID uint32) (dts uint64, cto int64, samples uint64, ok bool) {
 	iterMP4Boxes(fragData, func(boxType string, payload []byte) bool {
 		if boxType != "moof" {
 			return true
@@ -226,6 +327,7 @@ func parseFMP4FirstSampleTiming(fragData []byte, videoTrackID uint32) (dts uint6
 			var hasTFDT bool
 			var baseDTS uint64
 			var firstCTO int64
+			var sampleTotal uint64
 			iterMP4Boxes(childPayload, func(t string, p []byte) bool {
 				switch t {
 				case "tfhd":
@@ -248,6 +350,7 @@ func parseFMP4FirstSampleTiming(fragData []byte, videoTrackID uint32) (dts uint6
 						version := p[0]
 						flags := uint32(p[1])<<16 | uint32(p[2])<<8 | uint32(p[3])
 						sampleCount := binary.BigEndian.Uint32(p[4:8])
+						sampleTotal += uint64(sampleCount)
 						pos := 8
 						if flags&0x000001 != 0 {
 							pos += 4 // data_offset
@@ -279,12 +382,41 @@ func parseFMP4FirstSampleTiming(fragData []byte, videoTrackID uint32) (dts uint6
 				return true
 			})
 			if matched && hasTFDT {
-				dts, cto, ok = baseDTS, firstCTO, true
+				dts, cto, samples, ok = baseDTS, firstCTO, sampleTotal, true
 				return false
 			}
 			return true
 		})
 		return !ok
 	})
-	return dts, cto, ok
+	return dts, cto, samples, ok
+}
+
+// fmp4StartupFrameRate 估算首片的平均帧率。只有一片时使用 HLS 清单给出的时长。
+func fmp4StartupFrameRate(dir, fragmentPrefix string, track fmp4VideoTrack, singleFragmentDuration float64) float64 {
+	readTiming := func(name string) (uint64, uint64, bool) {
+		f, err := os.Open(filepath.Join(dir, name))
+		if err != nil {
+			return 0, 0, false
+		}
+		defer f.Close()
+		data, err := io.ReadAll(io.LimitReader(f, 256<<10))
+		if err != nil {
+			return 0, 0, false
+		}
+		dts, _, count, ok := parseFMP4FirstSampleTiming(data, track.trackID)
+		return dts, count, ok
+	}
+	firstDTS, samples, firstOK := readTiming(fragmentPrefix + "000000.m4s")
+	if !firstOK || samples == 0 || track.trackTimescale == 0 {
+		return 0
+	}
+	if singleFragmentDuration > 0 {
+		return float64(samples) / singleFragmentDuration
+	}
+	nextDTS, _, nextOK := readTiming(fragmentPrefix + "000001.m4s")
+	if !nextOK || nextDTS <= firstDTS {
+		return 0
+	}
+	return float64(samples) * float64(track.trackTimescale) / float64(nextDTS-firstDTS)
 }

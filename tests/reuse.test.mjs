@@ -4,9 +4,15 @@ import { getEpisodeSeasons, groupEpisodeVersions } from '../src/utils/episodes.t
 import { applySortMove } from '../src/composables/useSortableList.ts'
 import { arePlayerAssetsComplete } from '../src/utils/playerAssets.ts'
 
-test('AVPlayer 开播前不依赖辅助组件', () => {
-  assert.equal(arePlayerAssetsComplete({ avPlayerAvailable: true, preferredEngine: 'avplayer' }), true)
-  assert.equal(arePlayerAssetsComplete({ avPlayerAvailable: true, preferredEngine: 'libmpv' }), false)
+test('AVPlayer 和 libmpv 按各自的开播组件清单判断就绪', () => {
+  const nativeAssets = { ffmpegReady: true, libassReady: true, fontReady: true }
+  const avPlayer = { avPlayerAvailable: true, preferredEngine: 'avplayer', ...nativeAssets }
+  // 原生内核仍需要转封装、字幕渲染和字体组件。
+  assert.equal(arePlayerAssetsComplete(avPlayer), true)
+  assert.equal(arePlayerAssetsComplete({ ...avPlayer, ffmpegReady: false }), false)
+  const mpv = { ...avPlayer, preferredEngine: 'libmpv' }
+  assert.equal(arePlayerAssetsComplete(mpv), false)
+  assert.equal(arePlayerAssetsComplete({ ...mpv, libmpvReady: true, shadersReady: true }), true)
 })
 
 test('分集分组保留首个版本和输入顺序，两种特别篇排序均可使用', () => {

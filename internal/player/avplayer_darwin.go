@@ -80,6 +80,9 @@ type darwinAVPlayer struct {
 	audioOpts                 avAudioOptions
 	cachedStats               nativeMediaStats
 	statsSampledAt            time.Time
+	accessMetricsAt           time.Time
+	accessMetrics             model.AVPlayerPlaybackMetrics
+	accessBitrate             float64
 	cachedChapters            []model.PlayerChapter
 	chaptersLoaded            bool
 	captions                  avCaptionOptions
@@ -158,6 +161,18 @@ func onAVMain(fn func()) {
 		defer avSend[struct{}](pool, "drain")
 		fn()
 	})
+}
+
+// avPlayerEligibleForHDR 查询 AVFoundation 对当前显示环境的 HDR 输出资格。
+func avPlayerEligibleForHDR() bool {
+	if initAVRuntime() != nil {
+		return false
+	}
+	var eligible bool
+	onAVMain(func() {
+		eligible = avSend[bool](objc.ID(objc.GetClass("AVPlayer")), "eligibleForHDRPlayback")
+	})
+	return eligible
 }
 
 // openAVPlayer 创建待加载的媒体，保留 URL 原有的转义与鉴权参数。

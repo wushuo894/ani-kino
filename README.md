@@ -31,7 +31,7 @@
 
 ### 2. 原生双内核播放（macOS AVPlayer / 跨平台 libmpv）
 - **零 `cgo` 原生渲染层**：
-  - **macOS**：默认使用系统原生 **AVPlayer**（支持杜比视界直通 / 降级 HDR10、MetalFX 硬件超分、CoreImage 色彩微调、空间音频、AirPlay 与系统画中画，配合 FFmpeg + `libass` 播放 MKV 及 ASS / PGS / VobSub 字幕）；可在设置中切换 **libmpv**（`NSOpenGLView` 渲染 + EDR HDR 输出）。
+  - **macOS**：默认使用 **libmpv**（`NSOpenGLView` 渲染 + EDR HDR 输出）。可在设置中切换系统原生 **AVPlayer**，使用杜比视界直通 / 降级 HDR10、MetalFX 硬件超分、CoreImage 色彩微调、空间音频、AirPlay 与系统画中画。AVPlayer 可配合 FFmpeg + `libass` 播放 MKV 及 ASS / PGS / VobSub 字幕。
   - **Windows / Linux**：内置 **libmpv** 渲染层（Windows 基于 WGL 子窗口，Linux 基于 GTK3 `GtkGLArea`，兼容 X11 与 Wayland）。
 - **播放组件按需补全**：AVPlayer 可直接播放原生兼容的视频。MKV 或蓝光 ISO 需要 FFmpeg 转封装时，可从播放器补全组件并重试；`libmpv` 仍在开播前检查运行组件。「设置 → 内核与画质」也支持一键补全和手动离线导入。
 - **自研透明 Vue 3 播控层**：

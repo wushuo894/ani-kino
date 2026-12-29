@@ -1208,6 +1208,15 @@ type SystemUsage struct {
 	GPUPercent float64 `json:"gpuPercent"`
 }
 
+// AVPlayerPlaybackMetrics 描述原生播放的首帧耗时和最近一条访问日志的监测值。
+type AVPlayerPlaybackMetrics struct {
+	FirstFrameMs        int64   `json:"firstFrameMs"`
+	DroppedFrames       *int    `json:"droppedFrames,omitempty"` // nil 表示系统未提供，0 表示没有掉帧。
+	Stalls              *int    `json:"stalls,omitempty"`
+	AverageVideoBitrate float64 `json:"averageVideoBitrate,omitempty"`
+	AverageAudioBitrate float64 `json:"averageAudioBitrate,omitempty"`
+}
+
 // PlayerPlaybackState 实时播放状态快照，供 Vue 自制播放页高频同步渲染。
 type PlayerPlaybackState struct {
 	Engine           string            `json:"engine"`                     // 当前实际使用的播放内核。
@@ -1232,7 +1241,9 @@ type PlayerPlaybackState struct {
 	AudioBitrate     float64           `json:"audioBitrate"`
 	AVSyncSec        float64           `json:"avSyncSec"`
 	ColorInfo        string            `json:"colorInfo"`
-	HDREDR           bool              `json:"hdrEDR,omitempty"` // macOS 原生视频层已呈现 EDR 帧
+	HDREDR           bool              `json:"hdrEDR,omitempty"`          // 当前渲染路径报告使用 macOS EDR。
+	SourceColorInfo  string            `json:"sourceColorInfo,omitempty"` // 转封装前从原片读取的色彩信息。
+	DisplayOutput    string            `json:"displayOutput,omitempty"`   // 原生显示范围，sdr、hdr-edr 或未知。
 	AudioInfo        string            `json:"audioInfo"`
 	Volume           int               `json:"volume"`
 	Speed            float64           `json:"speed"`
@@ -1286,6 +1297,8 @@ type PlayerPlaybackState struct {
 	SkipKind         string            `json:"skipKind"`      // "" | "op" | "ed"
 	SkipLabel        string            `json:"skipLabel"`     // "跳过片头" | "跳过片尾"
 	SkipTargetSec    float64           `json:"skipTargetSec"` // 跳转目标秒数（片尾无下一章时为 0）
+
+	AVPlayerMetrics *AVPlayerPlaybackMetrics `json:"avPlayerMetrics,omitempty"`
 }
 
 // DeepLinkAction 描述一次 anikino:// 自定义协议唤起动作。
@@ -1315,7 +1328,7 @@ type DeepLinkAction struct {
 	Target string `json:"target,omitempty"` // 页面直达目标（home | library | favorites | history | sources | settings | plugins | downloads）
 
 	// plugin_install 插件安装参数（前端必须先弹确认框）
-	PluginID  string `json:"pluginId,omitempty"`  // 官方商店插件 ID
+	PluginID   string `json:"pluginId,omitempty"`   // 官方商店插件 ID
 	PluginURL  string `json:"pluginUrl,omitempty"`  // 外部 .akpkg 下载链接
 	PluginPath string `json:"pluginPath,omitempty"` // 本机拖入或双击打开的 .akpkg 路径（仅内部文件关联产生）
 

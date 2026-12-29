@@ -18,15 +18,22 @@ import (
 )
 
 var errAVPlayerUnsupported = errors.New("AVPlayer 不支持此片源的格式或解码器")
+var errAVPlayerHDRHLSNeedsSingleAudio = errors.New("当前显示环境需要 HDR 单音轨分片")
+
+// avPlayerHDRHLSNeedsSDR 保留转换前识别到的 HDR 传输曲线，供重试后的统计面板显示。
+type avPlayerHDRHLSNeedsSDR struct{ videoRange string }
+
+func (*avPlayerHDRHLSNeedsSDR) Error() string { return "当前显示环境需要 SDR HLS" }
 
 const (
 	avPlayerFirstFrameWait = 10 * time.Second
 )
 
-// avPlayerStartError 标记可以尝试备用内核的起播阶段，以及适合展示的原始原因。
+// avPlayerStartError 保留起播阶段、原始原因和可重试的 MKV 时长。
 type avPlayerStartError struct {
-	stage string
-	cause error
+	stage         string
+	cause         error
+	multiAudioMKV *mkvLivePlayback // 只在自建多音轨 MKV 清单加载或首帧失败时设置。
 }
 
 func (e *avPlayerStartError) Error() string { return e.cause.Error() }
@@ -65,6 +72,17 @@ type nativePlayer interface {
 	close()
 }
 
+// nativeMediaStats 保存原生渲染层采样的媒体规格和访问日志指标。
+type nativeMediaStats struct {
+	videoCodec    string
+	fps           float64
+	colorInfo     string
+	displayOutput string
+	audioInfo     string
+	videoBitrate  float64
+	accessMetrics model.AVPlayerPlaybackMetrics
+}
+
 type nativePlaybackSnapshot struct {
 	nativeControlState
 	position, duration, cacheEnd float64
@@ -87,6 +105,7 @@ type nativeControlState struct {
 }
 
 type nativePlayback struct {
+	startupMs                int64 // 本次打开到首帧就绪的耗时。
 	driver                   nativePlayer
 	stop                     chan struct{}
 	state                    nativePlaybackSnapshot // 由 Manager.mu 保护，供前端轮询直接读取。
@@ -253,7 +272,7 @@ func (m *Manager) setStartupProgress(stage string, pct int) {
 
 // playAVPlayer 确认媒体和首帧均就绪后发布会话，失败时只清理尚未发布的实例。
 // 调用方持有 playMu。
-func (m *Manager) playAVPlayer(ctx context.Context, req PlayRequest) error {
+func (m *Manager) playAVPlayer(ctx context.Context, req PlayRequest, remuxOpts mkvRemuxOptions, started time.Time) error {
 	nativeReq := req
 	isRemote := !filepath.IsAbs(req.TargetURL)
 	viaStreamProxy := isLoopbackStreamURL(req.TargetURL)
@@ -290,7 +309,7 @@ func (m *Manager) playAVPlayer(ctx context.Context, req PlayRequest) error {
 			onMKVSpeed = m.setStartingSpeed
 		}
 		var err error
-		// AVPlayerItem 自行异步加载清单与初始化片，和 FFmpeg 生成后续分片重叠。
+		// 起播缓冲达到门槛后，AVPlayerItem 开始异步加载清单和初始化片。
 		openPlaylist := func(target string, timeline *mkvLivePlayback) error {
 			nativeReq.TargetURL = target
 			nativeReq.streamTimeline = timeline
@@ -302,10 +321,10 @@ func (m *Manager) playAVPlayer(ctx context.Context, req PlayRequest) error {
 		case isBluray:
 			mkv, err = remuxBluray(ctx, req, m.cacheDir, readPlaylist, mount, m.setStartupProgress, openPlaylist)
 		case format == AVPlayerMP4:
-			mkv, err = prepareAVPlayerDolbyMP4(ctx, req, m.cacheDir, mount, onMKVSpeed, m.setStartupProgress, openPlaylist)
+			mkv, err = prepareAVPlayerMP4(ctx, req, m.cacheDir, mount, onMKVSpeed, m.setStartupProgress, openPlaylist)
 		default:
 			mkv, err = remuxMKV(ctx, req.TargetURL, format, m.cacheDir, assPath, req.StartSec,
-				req.Settings.PreferAudioLang, req.TrackSelection, mkvRemuxOptionsFromSettings(req.Settings), mount, onMKVSpeed, m.setStartupProgress, openPlaylist)
+				req.Settings.PreferAudioLang, req.TrackSelection, remuxOpts, mount, onMKVSpeed, m.setStartupProgress, openPlaylist)
 		}
 		if err != nil {
 			return &avPlayerStartError{stage: "remux", cause: err}
@@ -339,11 +358,15 @@ func (m *Manager) playAVPlayer(ctx context.Context, req PlayRequest) error {
 	hasActive := m.activeNative != nil || m.activeCtx != 0
 	m.mu.Unlock()
 	needsInitialSeek := mkv.live != nil || (req.StartSec > 0 && !math.IsInf(req.StartSec, 0))
+	var multiAudioMKV *mkvLivePlayback
+	if format == AVPlayerMatroska && mkv.live != nil && mkv.live.multiAudio {
+		multiAudioMKV = mkv.live
+	}
 	// 首次从头起播且无旧播放器需保底时，跳过串行等待 item 就绪，直接挂载图层并行解码首帧。
 	if hasActive || needsInitialSeek {
 		itemStarted := time.Now()
 		if err := waitForAVPlayerItem(ctx, driver); err != nil {
-			return &avPlayerStartError{stage: "item", cause: err}
+			return &avPlayerStartError{stage: "item", cause: err, multiAudioMKV: multiAudioMKV}
 		}
 		itemMs = time.Since(itemStarted).Milliseconds()
 	}
@@ -370,16 +393,21 @@ func (m *Manager) playAVPlayer(ctx context.Context, req PlayRequest) error {
 	firstFrameStarted := time.Now()
 	state, err := waitForAVPlayerFirstFrame(ctx, driver)
 	if err != nil {
-		return &avPlayerStartError{stage: "first_frame", cause: err}
+		return &avPlayerStartError{stage: "first_frame", cause: err, multiAudioMKV: multiAudioMKV}
 	}
 	firstFrameMs = time.Since(firstFrameStarted).Milliseconds()
 	log.Printf("[AniKino][Player] AVPlayer 起播分解：session=%d remuxMs=%d itemMs=%d firstFrameMs=%d totalMs=%d",
 		req.Session, remuxMs, itemMs, firstFrameMs, time.Since(startAt).Milliseconds())
+	// 首次播放包含应用侧片源解析，重定位从本次打开开始计时。
 	if req.captionHandoff == nil && !req.StartupStartedAt.IsZero() {
-		log.Printf("[AniKino][Playback] avplayer_first_frame session=%d pipeline_ms=%d",
-			req.Session, time.Since(req.StartupStartedAt).Milliseconds())
+		started = req.StartupStartedAt
+	}
+	startupMs := time.Since(started).Milliseconds()
+	if req.captionHandoff == nil {
+		log.Printf("[AniKino][Playback] avplayer_first_frame session=%d pipeline_ms=%d", req.Session, startupMs)
 	}
 	active := &nativePlayback{
+		startupMs:      startupMs,
 		driver:         driver,
 		stop:           make(chan struct{}),
 		state:          state,
@@ -656,7 +684,37 @@ func (m *Manager) playSelectedAVPlayer(ctx context.Context, req PlayRequest) (ha
 		return true, errors.New("当前视频容器或传输方式需要 libmpv，请手动切换内核后重试")
 	}
 	started := time.Now()
-	err = m.playAVPlayer(ctx, req)
+	opts := mkvRemuxOptionsFromSettings(req.Settings)
+	err = m.playAVPlayer(ctx, req, opts, started)
+	var startup *avPlayerStartError
+	var needsSDR *avPlayerHDRHLSNeedsSDR
+	if err != nil && !errors.Is(err, context.Canceled) && ctx.Err() == nil && m.IsCurrent(req.Session) {
+		retrySingle := errors.Is(err, errAVPlayerHDRHLSNeedsSingleAudio)
+		switch {
+		case errors.As(err, &needsSDR):
+			// 在 SDR 显示环境保留 HLS 起播和原生切轨；视频转换只作用于本次播放。
+			log.Printf("[AniKino][Player] 当前显示环境使用 SDR 多音轨 HLS：session=%d", req.Session)
+			opts.sdrMultiAudio = true
+			opts.sourceVideoRange = needsSDR.videoRange
+			retrySingle = true
+			err = m.playAVPlayer(ctx, req, opts, started)
+		case errors.As(err, &startup) && startup.multiAudioMKV != nil:
+			// 依据自建封装的起播阶段重试，系统错误码仅用于诊断。
+			retrySingle = true
+			if canCacheMultiAudioMP4(startup.multiAudioMKV.duration) {
+				log.Printf("[AniKino][Player] AVPlayer 多音轨 HLS 起播失败，尝试多音轨 MP4：session=%d reason=%q", req.Session, err.Error())
+				opts.multiAudioMP4 = true
+				err = m.playAVPlayer(ctx, req, opts, started)
+			}
+		}
+		if err != nil && retrySingle && !errors.Is(err, context.Canceled) &&
+			ctx.Err() == nil && m.IsCurrent(req.Session) {
+			// 长视频或多轨兼容路径失败时，仅封装当前音轨并继续使用原视频流。
+			log.Printf("[AniKino][Player] AVPlayer 改用单音轨 HLS：session=%d reason=%q", req.Session, err.Error())
+			opts.sdrMultiAudio, opts.multiAudioMP4, opts.multiAudioMode = false, false, "single"
+			err = m.playAVPlayer(ctx, req, opts, started)
+		}
+	}
 	if err == nil {
 		log.Printf("[AniKino][Player] AVPlayer 首帧就绪：session=%d elapsedMs=%d", req.Session, time.Since(started).Milliseconds())
 		return true, nil
@@ -665,7 +723,6 @@ func (m *Manager) playSelectedAVPlayer(ctx context.Context, req PlayRequest) (ha
 		return true, ctx.Err()
 	}
 
-	var startup *avPlayerStartError
 	stage := "prepare"
 	if errors.As(err, &startup) && startup != nil {
 		stage = startup.stage

@@ -25,9 +25,10 @@ const anime4kOptions = [
   { id: 'hq', label: '高清' },
 ]
 
+// 默认内核排在列表首位，与后端缺省设置一致。
 const engineOptions = [
-  { id: 'avplayer', label: 'AVPlayer' },
   { id: 'libmpv', label: 'libmpv' },
+  { id: 'avplayer', label: 'AVPlayer' },
 ]
 // 修改待保存的首选内核，当前播放仍由实际内核完成。
 const prefersAVPlayer = computed(
@@ -145,8 +146,8 @@ function resetVideoColors() {
             :key="engine.id"
             type="button"
             class="lang-seg-btn"
-            :class="{ active: (settings.playbackEngine || 'avplayer') === engine.id }"
-            :aria-pressed="(settings.playbackEngine || 'avplayer') === engine.id"
+            :class="{ active: (settings.playbackEngine || 'libmpv') === engine.id }"
+            :aria-pressed="(settings.playbackEngine || 'libmpv') === engine.id"
             @click="settings.playbackEngine = engine.id"
           >
             {{ engine.label }}

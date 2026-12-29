@@ -153,7 +153,7 @@ type embeddedSurface struct {
 	canEDR         bool
 	edrRequested   bool // 只由事件循环通过 AppKit 主线程修改。
 	edrConfig      atomic.Pointer[edrTarget]
-	edrDisplayed   atomic.Bool
+	displayedRange atomic.Uint32 // 最近一次成功提交到 AppKit 的视频动态范围。
 	edrFailed      atomic.Bool
 	edrBuffer      *edrFramebuffer // OpenGL 渲染线程持有，退出后归 Detach 清理。
 }
@@ -631,7 +631,7 @@ func (s *embeddedSurface) renderLoop() {
 				raw = make([]byte, w*h*4)
 				glReadPixels(0, 0, int32(w), int32(h), glRGBA, glUnsignedByte, unsafe.Pointer(&raw[0]))
 			}
-			cglFlushDrawable(s.cglCtx)
+			s.presentRenderFrame(target)
 			cglUnlockCtx(s.cglCtx)
 			if target != nil {
 				raw = edrScreenshotSRGB(linear, target.primaries == "display-p3")
@@ -662,11 +662,23 @@ func (s *embeddedSurface) renderLoop() {
 			cglLockContext(s.cglCtx)
 			cglSetCurrentCtx(s.cglCtx)
 
-			if _, ok := s.renderFrame(w, h); ok {
-				cglFlushDrawable(s.cglCtx)
+			if target, ok := s.renderFrame(w, h); ok {
+				s.presentRenderFrame(target)
 			}
 			cglUnlockCtx(s.cglCtx)
 		}
+	}
+}
+
+// presentRenderFrame 只在系统成功提交帧后更新显示范围，供实时统计读取。
+func (s *embeddedSurface) presentRenderFrame(target *edrTarget) {
+	if cglFlushDrawable(s.cglCtx) != 0 {
+		return
+	}
+	if target == nil {
+		s.displayedRange.Store(mpvDisplaySDR)
+	} else {
+		s.displayedRange.Store(mpvDisplayEDR)
 	}
 }
 
@@ -683,7 +695,7 @@ func (s *embeddedSurface) renderFrame(w, h int32) (*edrTarget, bool) {
 		}
 		if s.edrBuffer == nil || !s.edrBuffer.resize(w, h) {
 			s.failEDRFrame()
-			s.edrDisplayed.Store(false)
+			s.displayedRange.Store(mpvDisplayUnknown)
 			return nil, false
 		}
 		fbo.FBO = int32(s.edrBuffer.framebuffer)
@@ -696,7 +708,7 @@ func (s *embeddedSurface) renderFrame(w, h int32) (*edrTarget, bool) {
 		{Type: mpvRenderParamInvalid, Data: nil},
 	}
 	if s.renderFn(s.renderCtx, &params[0]) < 0 {
-		s.edrDisplayed.Store(false)
+		s.displayedRange.Store(mpvDisplayUnknown)
 		if target != nil {
 			s.failEDRFrame()
 		}
@@ -704,7 +716,7 @@ func (s *embeddedSurface) renderFrame(w, h int32) (*edrTarget, bool) {
 		return nil, false
 	}
 	if target != nil {
-		firstFrame := !s.edrDisplayed.Load()
+		firstFrame := s.displayedRange.Load() != mpvDisplayEDR
 		if firstFrame {
 			_ = glGetEDRError()
 		}
@@ -715,7 +727,6 @@ func (s *embeddedSurface) renderFrame(w, h int32) (*edrTarget, bool) {
 		}
 	}
 	glBindFramebuffer(glFramebuffer, 0)
-	s.edrDisplayed.Store(target != nil)
 	return target, true
 }
 
@@ -724,7 +735,7 @@ func (s *embeddedSurface) failEDRFrame() {
 	if !s.edrFailed.Swap(true) {
 		log.Print("[AniKino][Player] macOS 浮点视频帧无法呈现，恢复 SDR 色调映射")
 	}
-	s.edrDisplayed.Store(false)
+	s.displayedRange.Store(mpvDisplayUnknown)
 }
 
 func (s *embeddedSurface) Detach() {
