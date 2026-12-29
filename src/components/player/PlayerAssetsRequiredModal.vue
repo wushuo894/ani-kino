@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { NIcon, NProgress } from 'naive-ui'
 import {
   AlertCircleOutline,
@@ -10,6 +10,7 @@ import {
   HardwareChipOutline,
 } from '@vicons/ionicons5'
 import { App, type PlayerRuntimeStatus } from '../../mygo'
+import { usePlayerAssetDownload } from '../../composables/usePlayerAssetDownload'
 import {
   arePlayerAssetsComplete,
   getRequiredPlayerAssets,
@@ -30,18 +31,39 @@ const emit = defineEmits<{
 }>()
 
 const localStatus = ref<PlayerRuntimeStatus | null>(props.status)
-const downloading = ref(false)
-const downloadStage = ref('')
-const downloadProgress = ref(0)
-const downloadError = ref('')
 const showManualImport = ref(false)
-let pollTimer: ReturnType<typeof setInterval> | null = null
 
 const isAV = computed(() => isAVPlayerPreferred(localStatus.value))
 const engineLabel = computed(() => (isAV.value ? 'AVPlayer 原生内核' : 'libmpv 播放内核'))
 const assetItems = computed(() => getRequiredPlayerAssets(localStatus.value))
 const missingItems = computed(() => assetItems.value.filter(item => !item.ready))
 const allReady = computed(() => arePlayerAssetsComplete(localStatus.value))
+
+function applyStatus(st: PlayerRuntimeStatus) {
+  localStatus.value = st
+  emit('status-updated', st)
+}
+
+const {
+  downloading,
+  stage: downloadStage,
+  progress: downloadProgress,
+  error: downloadError,
+  start: startAssetDownload,
+  attachOngoing,
+  cancel: handleCancelDownload,
+  stopPoll,
+} = usePlayerAssetDownload({
+  onStatus: applyStatus,
+  onFinish(st) {
+    if (st.downloadError) return
+    if (arePlayerAssetsComplete(st)) {
+      finishAndPlay(st)
+    } else {
+      downloadError.value = '下载已完成，但仍有组件未检测到，请重试或使用手动导入'
+    }
+  },
+})
 
 watch(
   () => props.status,
@@ -66,10 +88,7 @@ watch(
         return
       }
       if (st.downloading) {
-        downloading.value = true
-        downloadStage.value = st.downloadStage || '正在下载播放组件...'
-        downloadProgress.value = st.downloadProgress || 0
-        startPoll()
+        attachOngoing(st)
       }
     } catch {
       // 沿用已有快照
@@ -77,54 +96,11 @@ watch(
   },
 )
 
-onBeforeUnmount(() => {
-  stopPoll()
-})
-
-function applyStatus(st: PlayerRuntimeStatus) {
-  localStatus.value = st
-  emit('status-updated', st)
-}
-
-function stopPoll() {
-  if (pollTimer) {
-    clearInterval(pollTimer)
-    pollTimer = null
-  }
-}
-
 function finishAndPlay(st: PlayerRuntimeStatus) {
   stopPoll()
   downloading.value = false
   emit('ready', st)
   emit('update:show', false)
-}
-
-function startPoll() {
-  stopPoll()
-  pollTimer = setInterval(async () => {
-    try {
-      const st = await App.getPlayerStatus()
-      applyStatus(st)
-      downloadStage.value = st.downloadStage || downloadStage.value
-      downloadProgress.value = st.downloadProgress || downloadProgress.value
-      if (!st.downloading) {
-        stopPoll()
-        downloading.value = false
-        if (st.downloadError) {
-          downloadError.value = st.downloadError
-          return
-        }
-        if (arePlayerAssetsComplete(st)) {
-          finishAndPlay(st)
-        } else {
-          downloadError.value = '下载已完成，但仍有组件未检测到，请重试或使用手动导入'
-        }
-      }
-    } catch {
-      // 忽略单次轮询抖动
-    }
-  }, 400)
 }
 
 async function handleOneClickComplete() {
@@ -135,41 +111,11 @@ async function handleOneClickComplete() {
     return
   }
 
-  downloading.value = true
-  downloadError.value = ''
-  downloadProgress.value = 2
-  downloadStage.value = isAV.value
+  const kind = isAV.value ? (!st?.libassReady ? 'av-libass' : 'av') : 'full'
+  const initStage = isAV.value
     ? '正在准备补全 AVPlayer 辅助组件...'
     : '正在准备补全 libmpv 内核与辅助组件...'
-
-  try {
-    if (isAV.value) {
-      // AVPlayer 缺少 libass 时走瘦身补全（跳过用不到的 Anime4K 着色器）
-      if (!st?.libassReady) {
-        await App.downloadPlayerAVLibass()
-      } else {
-        await App.downloadPlayerAVAssets()
-      }
-    } else {
-      await App.downloadPlayerAssets()
-    }
-    startPoll()
-  } catch (err: any) {
-    downloading.value = false
-    downloadError.value = err?.message || '启动组件下载失败'
-  }
-}
-
-async function handleCancelDownload() {
-  stopPoll()
-  downloading.value = false
-  downloadStage.value = ''
-  downloadProgress.value = 0
-  try {
-    await App.cancelPlayerDownload()
-  } catch {
-    // 忽略取消异常
-  }
+  await startAssetDownload(kind, initStage)
 }
 
 function handleClose() {

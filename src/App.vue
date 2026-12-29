@@ -45,7 +45,7 @@ import { useTheme, type ThemeMode } from './composables/useTheme'
 import { useAccent, applyAccentCssVars } from './composables/useAccent'
 import { useMonetColor } from './composables/useMonetColor'
 import { formatShelfTitle } from './utils/format'
-import { arePlayerAssetsComplete } from './utils/playerAssets'
+import { usePlaybackAssetsGate } from './composables/app/usePlaybackAssetsGate'
 import { pruneHomeShelfCatalog, updateHomeSourceShelves, writeHomeShelfCatalog } from './utils/homeShelves'
 import { SHELF_PAGE_SIZE, shelfPageStart, supportsShelfFilters, supportsShelfPaging, type ShelfPageOrder, type ShelfRange } from './utils/shelfPaging'
 import {
@@ -1556,48 +1556,13 @@ const playerLaunching = ref(false)
 let notifyAppError: (msg: string) => void = () => {}
 
 // 进入播放器前校验当前首选内核所需组件是否全部就绪，未补全则弹出引导弹窗
-const showPlayerAssetsModal = ref(false)
-const assetsModalTargetTitle = ref('')
-let pendingPlayAction: (() => void | Promise<void>) | null = null
-
-async function ensurePlayerAssetsReady(
-  targetTitle: string,
-  onReady: () => void | Promise<void>,
-): Promise<boolean> {
-  try {
-    const st = await Backend.getPlayerStatus()
-    playerStatus.value = st
-    if (arePlayerAssetsComplete(st)) {
-      return true
-    }
-  } catch {
-    if (arePlayerAssetsComplete(playerStatus.value)) {
-      return true
-    }
-  }
-  pendingPlayAction = onReady
-  assetsModalTargetTitle.value = targetTitle
-  showPlayerAssetsModal.value = true
-  return false
-}
-
-function handlePlayerAssetsModalShowChange(visible: boolean) {
-  showPlayerAssetsModal.value = visible
-  if (!visible) {
-    pendingPlayAction = null
-    assetsModalTargetTitle.value = ''
-  }
-}
-
-function handlePlayerAssetsReady(st: PlayerRuntimeStatus) {
-  playerStatus.value = st
-  const action = pendingPlayAction
-  pendingPlayAction = null
-  assetsModalTargetTitle.value = ''
-  if (action) {
-    void action()
-  }
-}
+const {
+  showModal: showPlayerAssetsModal,
+  targetTitle: assetsModalTargetTitle,
+  ensureReady: ensurePlayerAssetsReady,
+  handleShowChange: handlePlayerAssetsModalShowChange,
+  handleReady: handlePlayerAssetsReady,
+} = usePlaybackAssetsGate(playerStatus)
 
 function isCanceledPlayError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : typeof err === 'string' ? err : ''

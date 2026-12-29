@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { isComposingKey } from '../../utils/keyboard'
+import { formatSpeed } from '../../utils/downloadDisplay'
 import { computed, nextTick, ref, watch } from 'vue'
 import { onClickOutside, useEventListener } from '@vueuse/core'
 import { NIcon, NTooltip } from 'naive-ui'
@@ -104,13 +105,7 @@ const searchScopeOptions = computed(() => [
   },
 ])
 
-const downloadSpeedText = computed(() => {
-  const bps = props.downloadTotalSpeed || 0
-  if (bps <= 0) return '0 KB/s'
-  if (bps >= 100 * 1024 * 1024) return `${Math.round(bps / (1024 * 1024))} MB/s`
-  if (bps >= 1024 * 1024) return `${(bps / (1024 * 1024)).toFixed(1)} MB/s`
-  return `${Math.max(1, Math.round(bps / 1024))} KB/s`
-})
+const downloadSpeedText = computed(() => formatSpeed(props.downloadTotalSpeed))
 
 const centerTabs: { id: NavTab; label: string; icon: any }[] = [
   { id: 'home', label: '首页', icon: HomeOutline },

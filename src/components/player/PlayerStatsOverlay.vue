@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useIntervalFn } from '@vueuse/core'
+import { formatSpeed } from '../../utils/downloadDisplay'
 import { App as Backend } from '../../mygo'
 
 const props = defineProps<{
@@ -52,13 +53,6 @@ function formatBitrate(bps: number): string {
   const kbps = bps / 1000
   if (kbps < 1000) return `${Math.round(kbps)} kbps`
   return `${(kbps / 1000).toFixed(1)} Mbps`
-}
-
-function formatSpeed(bytesPerSec: number): string {
-  if (!Number.isFinite(bytesPerSec) || bytesPerSec <= 0) return '0 KB/s'
-  const kb = bytesPerSec / 1024
-  if (kb < 1024) return `${Math.round(kb)} KB/s`
-  return `${(kb / 1024).toFixed(1)} MB/s`
 }
 
 function formatPct(val: number): string {

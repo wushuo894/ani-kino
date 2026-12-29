@@ -108,6 +108,7 @@ function formatTrackLabel(track: PlayerTrack): string {
       <!-- 主字幕列表（块级流布局，兼容 Windows WebView2 不压扁行高） -->
       <div v-if="effectiveTrackSlot === 'primary'" class="sp-track-list">
         <button
+          v-if="subTracks.length > 0"
           type="button"
           class="sp-track-btn"
           :class="{ active: !hasPrimarySelected }"
@@ -118,6 +119,7 @@ function formatTrackLabel(track: PlayerTrack): string {
             <CheckmarkOutline />
           </NIcon>
         </button>
+        <div v-else class="sp-track-empty">暂无可用字幕轨</div>
         <button
           v-for="t in subTracks"
           :key="'pri-' + t.id"
@@ -433,6 +435,13 @@ function formatTrackLabel(track: PlayerTrack): string {
   overscroll-behavior: contain;
 }
 
+.sp-track-empty {
+  padding: 10px 8px;
+  text-align: center;
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.48);
+}
+
 .sp-track-btn {
   display: flex;
   align-items: center;
@@ -452,7 +461,14 @@ function formatTrackLabel(track: PlayerTrack): string {
   transition: background-color 0.14s ease, color 0.14s ease;
 }
 
-.sp-track-btn + .sp-track-btn {
+.sp-track-btn + .sp-track-empty {
+  padding: 10px 8px;
+  text-align: center;
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.48);
+}
+
+.sp-track-btn {
   margin-top: 2px;
 }
 

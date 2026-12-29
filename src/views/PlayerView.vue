@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import defaultKeybindings from '../../internal/model/default_keybindings.json'
+import { usePlayerShortcuts } from '../composables/player/usePlayerShortcuts'
+import { formatSpeed } from '../utils/downloadDisplay'
 import { groupEpisodeVersions } from '../utils/episodes'
 import { defineAsyncComponent, computed, markRaw, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useDebounceFn, useEventListener, useIntervalFn, useTimeoutFn } from '@vueuse/core'
@@ -1199,136 +1201,60 @@ function onStageClick() {
   }
 }
 
-function matchKey(e: KeyboardEvent, action: string): boolean {
-  const code = keybindings.value[action] || defaultPlayerKeys[action]
-  return Boolean(code && e.code === code)
-}
-
-function handleKeydown(e: KeyboardEvent) {
-  if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return
-  if (e.key === 'Escape') {
-    e.preventDefault()
-    if (showQualityPanel.value) {
-      showQualityPanel.value = false
-    } else if (showChapterPanel.value) {
-      showChapterPanel.value = false
-    } else if (showSpeedPanel.value) {
-      showSpeedPanel.value = false
-    } else if (showAudioPanel.value) {
-      showAudioPanel.value = false
-    } else if (showVersionPanel.value) {
-      showVersionPanel.value = false
-    } else if (showSubPanel.value) {
-      showSubPanel.value = false
-    } else if (showDanmakuPanel.value) {
-      showDanmakuPanel.value = false
-    } else if (showEpisodeDrawer.value) {
-      showEpisodeDrawer.value = false
-    } else if (state.value.miniMode) {
-      void handleToggleMiniMode()
-    } else {
-      handleClose()
-    }
-    return
-  }
-  if (e.key === 'Tab' && state.value.skipKind) {
-    e.preventDefault()
-    handleSkipOpEd()
-    return
-  }
-  if (matchKey(e, 'togglePause')) {
-    e.preventDefault()
-    if (!e.repeat) void handleTogglePause()
-  } else if (matchKey(e, 'seekBack')) {
-    e.preventDefault()
-    wakeUI()
-    const step = state.value.seekStepSec || 5
-    const targetSec = Math.max(0, state.value.positionSec - step)
-    showToast(`快退 ${step} 秒`, 1000)
-    void performSeek(targetSec, () => Backend.playerSeekRelative(-step))
-  } else if (matchKey(e, 'seekForward')) {
-    e.preventDefault()
-    wakeUI()
-    if (e.repeat) return
+usePlayerShortcuts({
+  state,
+  keybindings,
+  defaultKeys: defaultPlayerKeys,
+  volumeLimit,
+  systemPlayback,
+  prevEpisode,
+  nextEpisode,
+  panels: {
+    quality: showQualityPanel,
+    chapter: showChapterPanel,
+    speed: showSpeedPanel,
+    audio: showAudioPanel,
+    version: showVersionPanel,
+    sub: showSubPanel,
+    danmaku: showDanmakuPanel,
+    episodeDrawer: showEpisodeDrawer,
+  },
+  wakeUI,
+  showToast,
+  onClose: handleClose,
+  onToggleMiniMode: handleToggleMiniMode,
+  onSkipOpEd: handleSkipOpEd,
+  onTogglePause: handleTogglePause,
+  onSeekRelative: (targetSec, deltaSec) => {
+    void performSeek(targetSec, () => Backend.playerSeekRelative(deltaSec))
+  },
+  onStartRightHold: () => {
     rightHoldTriggered = false
     stopRightHold()
     startRightHold()
-  } else if (matchKey(e, 'volumeUp')) {
-    e.preventDefault()
-    handleVolumeChange(Math.min(volumeLimit.value, state.value.volume + 5))
-    showToast(`音量 ${state.value.volume}%`, 1000)
-  } else if (matchKey(e, 'volumeDown')) {
-    e.preventDefault()
-    handleVolumeChange(Math.max(0, state.value.volume - 5))
-    showToast(`音量 ${Math.max(0, state.value.volume)}%`, 1000)
-  } else if (matchKey(e, 'toggleFull')) {
-    e.preventDefault()
-    handleToggleFullscreen()
-  } else if (matchKey(e, 'toggleDanmaku')) {
-    e.preventDefault()
-    handleToggleDanmaku()
-  } else if (matchKey(e, 'screenshot')) {
-    e.preventDefault()
-    void handleScreenshot(true)
-  } else if (matchKey(e, 'toggleMute')) {
-    e.preventDefault()
-    handleToggleMute()
-  } else if (matchKey(e, 'frameBack')) {
-    e.preventDefault()
-    void handleFrameStep(false)
-  } else if (matchKey(e, 'frameForward')) {
-    e.preventDefault()
-    void handleFrameStep(true)
-  } else if (matchKey(e, 'abLoop')) {
-    e.preventDefault()
-    void handleToggleABLoop()
-  } else if (matchKey(e, 'toggleMini')) {
-    e.preventDefault()
-    void handleToggleMiniMode()
-  } else if (matchKey(e, 'prevEpisode') && prevEpisode.value) {
-    e.preventDefault()
-    emit('switch-episode', prevEpisode.value.id)
-  } else if (matchKey(e, 'nextEpisode') && nextEpisode.value) {
-    e.preventDefault()
-    emit('switch-episode', nextEpisode.value.id)
-  } else if (matchKey(e, 'subDelayMinus') || e.key === 'z' || e.key === 'Z') {
-    e.preventDefault()
-    void handleSubDelay(-0.1)
-  } else if (matchKey(e, 'subDelayPlus') || e.key === 'x' || e.key === 'X') {
-    e.preventDefault()
-    void handleSubDelay(0.1)
-  } else if (e.key === 'PageUp' && state.value.chapters.length > 0) {
-    e.preventDefault()
-    void handleStepChapter(-1)
-  } else if (e.key === 'PageDown' && state.value.chapters.length > 0) {
-    e.preventDefault()
-    void handleStepChapter(1)
-  } else if (!systemPlayback.value && matchKey(e, 'audioDelayMinus')) {
-    e.preventDefault()
-    void handleAudioDelay(-0.05)
-  } else if (!systemPlayback.value && matchKey(e, 'audioDelayPlus')) {
-    e.preventDefault()
-    void handleAudioDelay(0.05)
-  }
-}
-
-function handleKeyup(e: KeyboardEvent) {
-  if (!matchKey(e, 'seekForward')) return
-  stopRightHold()
-  if (rightHoldTriggered) {
+  },
+  onReleaseRightHold: () => {
+    stopRightHold()
+    if (!rightHoldTriggered) return false
     rightHoldTriggered = false
     holdingSpeed.value = false
     Backend.playerSetSpeed(speedBeforeHold).catch(() => {})
     state.value.speed = speedBeforeHold
     showToast(`恢复 ${speedBeforeHold}x`, 800)
-  } else {
-    const step = state.value.seekStepSec || 5
-    const nextPos = state.value.positionSec + step
-    const targetSec = state.value.durationSec > 0 ? Math.min(state.value.durationSec, nextPos) : nextPos
-    showToast(`快进 ${step} 秒`, 1000)
-    void performSeek(targetSec, () => Backend.playerSeekRelative(step))
-  }
-}
+    return true
+  },
+  onVolumeChange: handleVolumeChange,
+  onToggleFullscreen: handleToggleFullscreen,
+  onToggleDanmaku: handleToggleDanmaku,
+  onScreenshot: () => handleScreenshot(true),
+  onToggleMute: handleToggleMute,
+  onFrameStep: handleFrameStep,
+  onToggleABLoop: handleToggleABLoop,
+  onSwitchEpisode: (id) => emit('switch-episode', id),
+  onSubDelay: handleSubDelay,
+  onStepChapter: handleStepChapter,
+  onAudioDelay: handleAudioDelay,
+})
 
 watch(
   () => props.launching,
@@ -1420,15 +1346,7 @@ async function handleSelectDanmakuArea(pct: number) {
   }
 }
 
-function formatNetSpeed(bytesPerSec: number): string {
-  const b = Number.isFinite(bytesPerSec) && bytesPerSec > 0 ? bytesPerSec : 0
-  if (b < 1024) return `${Math.round(b)} B/s`
-  const kb = b / 1024
-  if (kb < 1024) return `${Math.round(kb)} KB/s`
-  return `${(kb / 1024).toFixed(1)} MB/s`
-}
-
-const playbackSpeedText = computed(() => formatNetSpeed(state.value.cacheSpeedBytes || 0))
+const playbackSpeedText = computed(() => formatSpeed(state.value.cacheSpeedBytes || 0))
 // 视频和弹幕共用起播状态，切集期间立即隐藏旧弹幕，新弹幕数据仍可提前取得。
 const isVideoReady = computed(() => !props.launching && state.value.playbackReady)
 const waitingForLocalVideo = computed(() =>
@@ -1475,8 +1393,6 @@ const topControlsVisible = computed(
 // 监听由 VueUse 随播放器销毁，拖动处理器只在进度条拖动时响应。
 useEventListener(window, 'mousemove', onSeekDragMove)
 useEventListener(window, 'mouseup', onSeekDragUp)
-useEventListener(window, 'keydown', handleKeydown)
-useEventListener(window, 'keyup', handleKeyup)
 useIntervalFn(pollState, PLAYBACK_STATE_INTERVAL_MS)
 
 onMounted(() => {

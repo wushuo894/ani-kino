@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref } from 'vue'
+import { computed } from 'vue'
 import {
   AlertCircleOutline,
   ChevronForwardOutline,
@@ -12,7 +12,8 @@ import {
   TimeOutline,
 } from '@vicons/ionicons5'
 import { NIcon, NProgress } from 'naive-ui'
-import { App, type PlaybackFailureNotice, type SourceLine, type SourceLineProbeResult } from '../../mygo'
+import { type PlaybackFailureNotice, type SourceLine, type SourceLineProbeResult } from '../../mygo'
+import { usePlayerAssetDownload } from '../../composables/usePlayerAssetDownload'
 import { formatClock } from '../../utils/format'
 
 const props = defineProps<{
@@ -36,74 +37,33 @@ const missingAsset = computed<'libass' | 'ffmpeg' | ''>(() => {
   return ''
 })
 
-const installingAsset = ref(false)
-const installStage = ref('')
-const installProgress = ref(0)
-const installError = ref('')
-let pollTimer: ReturnType<typeof setInterval> | null = null
-
-function stopInstallPoll() {
-  if (pollTimer) {
-    clearInterval(pollTimer)
-    pollTimer = null
-  }
-}
-
-onBeforeUnmount(() => {
-  stopInstallPoll()
+const {
+  downloading: installingAsset,
+  stage: installStage,
+  progress: installProgress,
+  error: installError,
+  start: startAssetDownload,
+  cancel: handleCancelInstall,
+} = usePlayerAssetDownload({
+  onFinish(st) {
+    if (st.downloadError) return
+    const ok = missingAsset.value === 'libass' ? st.libassReady : st.ffmpegReady
+    if (!ok) {
+      installError.value = '组件下载已完成，但尚未检测到目标运行库，请前往设置页手动导入'
+      return
+    }
+    emit('retry')
+  },
 })
 
 async function handleInstallMissingAsset() {
-  if (installingAsset.value || !missingAsset.value) return
-  installingAsset.value = true
-  installError.value = ''
-  installProgress.value = 2
-  installStage.value = missingAsset.value === 'libass' ? '正在准备下载 libass 与运行时组件...' : '正在准备下载 FFmpeg 媒体组件...'
-
-  try {
-    if (missingAsset.value === 'libass') {
-      await App.downloadPlayerAVLibass()
-    } else {
-      await App.downloadPlayerAVAssets()
-    }
-  } catch (err: any) {
-    installingAsset.value = false
-    installError.value = err?.message || '启动组件下载失败'
-    return
-  }
-
-  stopInstallPoll()
-  pollTimer = setInterval(async () => {
-    try {
-      const st = await App.getPlayerStatus()
-      installStage.value = st.downloadStage || installStage.value
-      installProgress.value = st.downloadProgress || installProgress.value
-      if (!st.downloading) {
-        stopInstallPoll()
-        installingAsset.value = false
-        if (st.downloadError) {
-          installError.value = st.downloadError
-          return
-        }
-        const ok = missingAsset.value === 'libass' ? st.libassReady : st.ffmpegReady
-        if (!ok) {
-          installError.value = '组件下载已完成，但尚未检测到目标运行库，请前往设置页手动导入'
-          return
-        }
-        emit('retry')
-      }
-    } catch {
-      // 忽略单次轮询抖动
-    }
-  }, 400)
-}
-
-function handleCancelInstall() {
-  stopInstallPoll()
-  installingAsset.value = false
-  installStage.value = ''
-  installProgress.value = 0
-  void App.cancelPlayerDownload().catch(() => {})
+  if (!missingAsset.value) return
+  const kind = missingAsset.value === 'libass' ? 'av-libass' : 'av'
+  const initStage =
+    missingAsset.value === 'libass'
+      ? '正在准备下载 libass 与运行时组件...'
+      : '正在准备下载 FFmpeg 媒体组件...'
+  await startAssetDownload(kind, initStage)
 }
 
 function shortHost(raw?: string): string {

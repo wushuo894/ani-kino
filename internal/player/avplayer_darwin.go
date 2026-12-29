@@ -99,14 +99,14 @@ func initAVRuntime() error {
 			avRuntime.err = err
 			return
 		}
-		avRuntime.endNotice = *(*objc.ID)(unsafe.Pointer(end))
-		avRuntime.failedNotice = *(*objc.ID)(unsafe.Pointer(failed))
+		avRuntime.endNotice = readObjCGlobalID(end)
+		avRuntime.failedNotice = readObjCGlobalID(failed)
 		legible, err := purego.Dlsym(lib, "AVMediaCharacteristicLegible")
 		if err != nil {
 			avRuntime.err = err
 			return
 		}
-		avRuntime.legible = *(*objc.ID)(unsafe.Pointer(legible))
+		avRuntime.legible = readObjCGlobalID(legible)
 		initAVExtrasRuntime(lib)
 		// 继续由上层 WKWebView 接收鼠标事件。
 		avRuntime.viewClass, avRuntime.err = objc.RegisterClass("AniKinoAVPlayerView", objc.GetClass("NSView"), nil, nil, []objc.MethodDef{
@@ -114,6 +114,15 @@ func initAVRuntime() error {
 		})
 	})
 	return avRuntime.err
+}
+
+// readObjCGlobalID 读取 purego.Dlsym 返回的 Objective-C 全局符号（NSString* / CFStringRef）值。
+func readObjCGlobalID(symAddr uintptr) objc.ID {
+	if symAddr == 0 {
+		return 0
+	}
+	ptr := *(*unsafe.Pointer)(unsafe.Pointer(&symAddr))
+	return *(*objc.ID)(ptr)
 }
 
 // avSend 发送 AVFoundation 和 AppKit 使用的 Objective-C 消息。

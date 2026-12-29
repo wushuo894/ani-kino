@@ -1,0 +1,519 @@
+package player
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"time"
+	"unsafe"
+
+	"github.com/ebitengine/purego"
+	"github.com/wushuo894/ani-kino/internal/model"
+)
+
+// ApplyVideoOptionsLive 播放中实时热切换独立画质、色彩、比例与解码开关。
+func normalizeVideoRotate(deg int) int {
+	d := ((deg % 360) + 360) % 360
+	switch {
+	case d >= 45 && d < 135:
+		return 90
+	case d >= 135 && d < 225:
+		return 180
+	case d >= 225 && d < 315:
+		return 270
+	default:
+		return 0
+	}
+}
+
+func (m *Manager) ApplyVideoOptionsLive(opts model.VideoQualityOptions) error {
+	opts.HwdecMode = normalizeHwdecMode(opts.HwdecMode)
+	opts.AspectMode = normalizeAspectMode(opts.AspectMode)
+	opts.VideoRotate = normalizeVideoRotate(opts.VideoRotate)
+	opts.HDRMode = model.NormalizeHDRMode(opts.HDRMode, opts.HDRToneMapping)
+	opts.HDRToneMapping = opts.HDRMode == model.HDRModeToneMap
+	opts.HDRTargetPeak = model.NormalizeHDRTargetPeak(opts.HDRTargetPeak)
+	opts.VideoBrightness = clampInt(opts.VideoBrightness, -50, 50)
+	opts.VideoContrast = clampInt(opts.VideoContrast, -50, 50)
+	opts.VideoSaturation = clampInt(opts.VideoSaturation, -50, 50)
+	opts.VideoGamma = clampInt(opts.VideoGamma, -50, 50)
+
+	m.mu.Lock()
+	prevMirror := m.currentVideoOpts.VideoMirror
+	m.cachedMediaInfoAt = time.Time{}
+	surface := m.activeSurface
+	native := m.activeNative
+	m.mu.Unlock()
+
+	if native != nil {
+		if err := native.driver.setAspectMode(opts.AspectMode); err != nil {
+			return err
+		}
+		if err := native.driver.setVideoTransform(opts.VideoRotate, opts.VideoMirror); err != nil {
+			return err
+		}
+		m.mu.Lock()
+		m.currentVideoOpts = opts
+		m.mu.Unlock()
+		return nil
+	}
+
+	m.selectAnime4KShaders(ResolveAnime4KShaders(m.shaderDir, opts.Anime4KMode))
+
+	applyVideoProperties(opts, runtime.GOOS == "windows", hdrOutputConfigured(surface), func(name, value string) {
+		_ = m.SetProperty(name, value)
+	})
+	if opts.VideoMirror != prevMirror {
+		if opts.VideoMirror {
+			_ = m.Command("vf add @anikino_mirror:hflip")
+		} else {
+			_ = m.Command("vf remove @anikino_mirror")
+		}
+	}
+	_ = m.SetProperty("hwdec", resolveEffectiveHwdec(opts.HwdecMode))
+
+	m.mu.Lock()
+	m.currentVideoOpts = opts
+	m.mu.Unlock()
+	return nil
+}
+
+// applyVideoProperties 将画质选项转换为当前渲染器支持的 mpv 属性。
+func applyVideoProperties(opts model.VideoQualityOptions, gpuNext, edr bool, set func(name, value string)) {
+	hdrMode := model.NormalizeHDRMode(opts.HDRMode, opts.HDRToneMapping)
+	// gpu-next 可自动协商显示器的 HDR 格式；另外两档统一向 SDR 目标输出。
+	if gpuNext {
+		if hdrMode == model.HDRModeAuto {
+			set("target-colorspace-hint", "auto")
+		} else {
+			set("target-colorspace-hint", "no")
+		}
+	}
+	switch {
+	case hdrMode == model.HDRModeToneMap && gpuNext:
+		set("hdr-compute-peak", "yes")
+		set("tone-mapping", "spline")
+		set("tone-mapping-mode", "hybrid")
+	case hdrMode == model.HDRModeToneMap:
+		set("hdr-compute-peak", "no")
+		set("tone-mapping", "bt.2390")
+	default:
+		set("hdr-compute-peak", "no")
+		set("tone-mapping", "auto")
+	}
+	if peak := model.NormalizeHDRTargetPeak(opts.HDRTargetPeak); peak > 0 && hdrMode != model.HDRModeOff {
+		set("target-peak", strconv.Itoa(peak))
+	} else {
+		set("target-peak", "auto")
+	}
+	if opts.Deband {
+		set("deband", "yes")
+	} else {
+		set("deband", "no")
+	}
+	if opts.HighQualityScale {
+		set("scale", "ewa_lanczossharp")
+		set("cscale", "ewa_lanczos")
+		set("dscale", "mitchell")
+	} else {
+		set("scale", "bilinear")
+		set("cscale", "bilinear")
+		set("dscale", "bilinear")
+	}
+	if opts.Interpolation {
+		set("video-sync", "display-resample")
+		set("interpolation", "yes")
+		set("tscale", "oversample")
+	} else {
+		set("interpolation", "no")
+	}
+	if opts.ICCProfileAuto && !edr {
+		set("icc-profile-auto", "yes")
+	} else {
+		set("icc-profile-auto", "no")
+	}
+	switch normalizeAspectMode(opts.AspectMode) {
+	case "fill":
+		set("keepaspect", "yes")
+		set("panscan", "1.0")
+	case "stretch":
+		set("keepaspect", "no")
+		set("panscan", "0.0")
+	default:
+		set("keepaspect", "yes")
+		set("panscan", "0.0")
+	}
+	set("video-rotate", strconv.Itoa(normalizeVideoRotate(opts.VideoRotate)))
+	set("brightness", strconv.Itoa(opts.VideoBrightness))
+	set("contrast", strconv.Itoa(opts.VideoContrast))
+	set("saturation", strconv.Itoa(opts.VideoSaturation))
+	set("gamma", strconv.Itoa(opts.VideoGamma))
+}
+
+func normalizeHwdecMode(mode string) string {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "auto-safe", "auto-copy", "no":
+		return strings.ToLower(strings.TrimSpace(mode))
+	default:
+		return "auto-safe"
+	}
+}
+
+// resolveEffectiveHwdec 返回传递给 libmpv 的实际 hwdec 参数：
+// Linux vo=libmpv（GtkGLArea OpenGL）模式下，NVIDIA 驱动使用 cuda 零拷贝互操作容易出现前后帧乱序跳动，
+// 因此将默认的 auto-safe 自动映射为 auto-copy（依然走 GPU 硬解，规避 CUDA-GL 互操作抖动）。
+func resolveEffectiveHwdec(mode string) string {
+	norm := normalizeHwdecMode(mode)
+	if runtime.GOOS == "linux" && norm == "auto-safe" {
+		return "auto-copy"
+	}
+	return norm
+}
+
+func normalizeAspectMode(mode string) string {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "fill", "stretch":
+		return strings.ToLower(strings.TrimSpace(mode))
+	default:
+		return "auto"
+	}
+}
+
+func normalizeASSOverride(mode string) string {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "yes", "force":
+		return strings.ToLower(strings.TrimSpace(mode))
+	default:
+		return "no"
+	}
+}
+
+func normalizeScreenshotFormat(fmtName string) string {
+	switch strings.ToLower(strings.TrimSpace(fmtName)) {
+	case "webp", "jpg", "jpeg":
+		if strings.ToLower(strings.TrimSpace(fmtName)) == "jpeg" {
+			return "jpg"
+		}
+		return strings.ToLower(strings.TrimSpace(fmtName))
+	default:
+		return "png"
+	}
+}
+
+func clampInt(v, minV, maxV int) int {
+	if v < minV {
+		return minV
+	}
+	if v > maxV {
+		return maxV
+	}
+	return v
+}
+
+func clampFloat(v, minV, maxV, def float64) float64 {
+	if v <= 0 {
+		return def
+	}
+	if v < minV {
+		return minV
+	}
+	if v > maxV {
+		return maxV
+	}
+	return v
+}
+
+func (m *Manager) ensureLoaded(customPath string) (*libmpvAPI, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	libPath := m.discoverLibmpv(customPath)
+	if libPath == "" {
+		return nil, errors.New("尚未下载 libmpv 内核：请前往「设置 → 内核与画质」点击「一键下载内核与资源」")
+	}
+	if m.api != nil && m.api.libPath == libPath {
+		return m.api, nil
+	}
+
+	h, err := openSharedLib(libPath)
+	if err != nil {
+		return nil, fmt.Errorf("加载 libmpv 动态库失败（%s）：%w", libPath, err)
+	}
+	api := &libmpvAPI{handle: h, libPath: libPath}
+	purego.RegisterLibFunc(&api.clientAPIVersion, h, "mpv_client_api_version")
+	purego.RegisterLibFunc(&api.create, h, "mpv_create")
+	purego.RegisterLibFunc(&api.initialize, h, "mpv_initialize")
+	purego.RegisterLibFunc(&api.setOptionString, h, "mpv_set_option_string")
+	purego.RegisterLibFunc(&api.setPropertyString, h, "mpv_set_property_string")
+	purego.RegisterLibFunc(&api.commandString, h, "mpv_command_string")
+	purego.RegisterLibFunc(&api.getPropertyString, h, "mpv_get_property_string")
+	purego.RegisterLibFunc(&api.free, h, "mpv_free")
+	purego.RegisterLibFunc(&api.waitEvent, h, "mpv_wait_event")
+	purego.RegisterLibFunc(&api.requestLogMessages, h, "mpv_request_log_messages")
+	purego.RegisterLibFunc(&api.terminateDestroy, h, "mpv_terminate_destroy")
+	m.api = api
+	return api, nil
+}
+
+func (m *Manager) discoverLibmpv(customPath string) string {
+	candidates := make([]string, 0, 6)
+	if strings.TrimSpace(customPath) != "" {
+		candidates = append(candidates, strings.TrimSpace(customPath))
+	}
+
+	// 仅扫描应用自身 runtime/libmpv 目录中的同进程动态库
+	libDir := filepath.Join(m.runtimeDir, "libmpv")
+	switch runtime.GOOS {
+	case "darwin":
+		candidates = append(candidates,
+			filepath.Join(libDir, "libmpv.dylib"),
+			filepath.Join(libDir, "libmpv.2.dylib"),
+			filepath.Join(m.runtimeDir, "libmpv.dylib"),
+			filepath.Join(m.runtimeDir, "libmpv.2.dylib"),
+		)
+	case "windows":
+		candidates = append(candidates,
+			filepath.Join(libDir, "libmpv-2.dll"),
+			filepath.Join(libDir, "mpv-2.dll"),
+			filepath.Join(m.runtimeDir, "libmpv-2.dll"),
+		)
+	default:
+		candidates = append(candidates,
+			filepath.Join(libDir, "libmpv.so.2"),
+			filepath.Join(libDir, "libmpv.so.1"),
+			filepath.Join(libDir, "libmpv.so"),
+			// Linux 各发行版 ABI 差异大，优先复用系统包管理器安装的 libmpv2 / libmpv1
+			"/usr/lib/x86_64-linux-gnu/libmpv.so.2",
+			"/usr/lib/aarch64-linux-gnu/libmpv.so.2",
+			"/usr/lib64/libmpv.so.2",
+			"/usr/lib/libmpv.so.2",
+			"/usr/local/lib/libmpv.so.2",
+			"/usr/lib/x86_64-linux-gnu/libmpv.so.1",
+			"/usr/lib/aarch64-linux-gnu/libmpv.so.1",
+			"/usr/lib64/libmpv.so.1",
+			"/usr/lib/libmpv.so.1",
+			"/usr/lib/x86_64-linux-gnu/libmpv.so",
+			"/usr/lib/aarch64-linux-gnu/libmpv.so",
+			"/usr/lib64/libmpv.so",
+			"/usr/lib/libmpv.so",
+		)
+	}
+
+	for _, c := range candidates {
+		if info, err := os.Stat(c); err == nil && !info.IsDir() {
+			return c
+		}
+	}
+	if runtime.GOOS == "linux" {
+		if found := discoverLinuxLibmpvViaLdconfig(); found != "" {
+			return found
+		}
+	}
+	return ""
+}
+
+// discoverLinuxLibmpvViaLdconfig 通过 ldconfig -p 扫描系统动态库缓存，兼容非标准 multiarch 或自定义前缀路径。
+func discoverLinuxLibmpvViaLdconfig() string {
+	out, err := exec.Command("ldconfig", "-p").Output()
+	if err != nil {
+		return ""
+	}
+	var fallback string
+	for _, line := range strings.Split(string(out), "\n") {
+		if !strings.Contains(line, "libmpv.so") {
+			continue
+		}
+		idx := strings.Index(line, "=>")
+		if idx < 0 {
+			continue
+		}
+		p := strings.TrimSpace(line[idx+2:])
+		if p == "" {
+			continue
+		}
+		info, statErr := os.Stat(p)
+		if statErr != nil || info.IsDir() {
+			continue
+		}
+		if strings.Contains(filepath.Base(p), "libmpv.so.2") {
+			return p
+		}
+		if fallback == "" {
+			fallback = p
+		}
+	}
+	return fallback
+}
+
+func detectChapterSkipKind(title string) string {
+	low := strings.ToLower(strings.TrimSpace(title))
+	if low == "" {
+		return ""
+	}
+	for _, kw := range []string{"opening", "intro", "片头"} {
+		if strings.Contains(low, kw) {
+			return "op"
+		}
+	}
+	if low == "op" || (strings.HasPrefix(low, "op") && len(low) <= 4) {
+		return "op"
+	}
+	for _, kw := range []string{"ending", "outro", "片尾"} {
+		if strings.Contains(low, kw) {
+			return "ed"
+		}
+	}
+	if low == "ed" || (strings.HasPrefix(low, "ed") && len(low) <= 4) {
+		return "ed"
+	}
+	return ""
+}
+
+// decodedComponentDepth 只从已知像素格式读取分量位深。videotoolbox 等硬件表面名称本身不包含位深。
+func decodedComponentDepth(format string) string {
+	pf := strings.ToLower(strings.TrimSpace(format))
+	pf = strings.TrimSuffix(strings.TrimSuffix(pf, "le"), "be")
+	switch pf {
+	case "p010", "p210", "p410":
+		return "10-bit"
+	case "p012", "p212", "p412":
+		return "12-bit"
+	case "p016", "p216", "p416":
+		return "16-bit"
+	case "nv12", "nv21", "nv16", "nv24", "nv42", "yuyv422", "uyvy422",
+		"rgb24", "bgr24", "rgba", "bgra", "argb", "abgr", "rgb0", "bgr0", "0rgb", "0bgr", "gray", "gray8":
+		return "8-bit"
+	}
+
+	switch {
+	case strings.HasPrefix(pf, "yuv"), strings.HasPrefix(pf, "gbr"):
+		if strings.HasSuffix(pf, "p") {
+			return "8-bit"
+		}
+		for _, bits := range []string{"9", "10", "12", "14", "16"} {
+			if strings.HasSuffix(pf, "p"+bits) {
+				return bits + "-bit"
+			}
+		}
+	}
+	return ""
+}
+
+// formatColorInfo 显示解码帧参数。PQ 是传输曲线，不能据此判定 HDR10 或杜比视界。
+func formatColorInfo(pixfmt, hwPixfmt, primaries, gamma string) string {
+	var parts []string
+	depth := decodedComponentDepth(hwPixfmt)
+	if depth == "" {
+		depth = decodedComponentDepth(pixfmt)
+	}
+	if depth != "" {
+		parts = append(parts, depth)
+	}
+
+	pr := strings.ToLower(strings.TrimSpace(primaries))
+	switch {
+	case strings.Contains(pr, "2020"):
+		parts = append(parts, "BT.2020")
+	case pr == "display-p3" || pr == "p3-d65":
+		parts = append(parts, "Display P3")
+	case strings.Contains(pr, "p3") || strings.Contains(pr, "dci"):
+		parts = append(parts, "DCI-P3")
+	case strings.Contains(pr, "709"):
+		parts = append(parts, "BT.709")
+	case pr != "" && pr != "unknown" && pr != "auto" && pr != "unspecified" && pr != "(null)" && pr != "null":
+		parts = append(parts, strings.ToUpper(pr))
+	}
+
+	gm := strings.ToLower(strings.TrimSpace(gamma))
+	if hdr := hdrTransferLabel(gm); hdr != "" {
+		parts = append(parts, hdr)
+	} else if gm == "srgb" || gm == "bt.1886" || gm == "bt.709" || strings.HasPrefix(gm, "gamma") {
+		parts = append(parts, "SDR")
+	}
+	return strings.Join(parts, " · ")
+}
+
+// hdrTransferLabel 仅识别需要 HDR 输出的传输曲线，BT.2020 SDR 不触发 EDR。
+func hdrTransferLabel(gamma string) string {
+	gm := strings.ToLower(strings.TrimSpace(gamma))
+	switch {
+	case gm == "pq" || strings.Contains(gm, "2084"):
+		return "PQ (HDR)"
+	case gm == "hlg" || gm == "arib-std-b67":
+		return "HLG (HDR)"
+	default:
+		return ""
+	}
+}
+
+// formatAudioInfo 将音频编码、声道数与采样率整理为紧凑标签（如 FLAC · 5.1 · 48 kHz）。
+func formatAudioInfo(codec string, channels, sampleRate int) string {
+	var parts []string
+	if c := strings.ToUpper(strings.TrimSpace(codec)); c != "" {
+		parts = append(parts, c)
+	}
+	switch channels {
+	case 1:
+		parts = append(parts, "1.0")
+	case 2:
+		parts = append(parts, "2.0")
+	case 6:
+		parts = append(parts, "5.1")
+	case 8:
+		parts = append(parts, "7.1")
+	default:
+		if channels > 0 {
+			parts = append(parts, fmt.Sprintf("%dch", channels))
+		}
+	}
+	if sampleRate > 0 {
+		khz := float64(sampleRate) / 1000.0
+		if sampleRate%1000 == 0 {
+			parts = append(parts, fmt.Sprintf("%.0f kHz", khz))
+		} else {
+			parts = append(parts, fmt.Sprintf("%.1f kHz", khz))
+		}
+	}
+	return strings.Join(parts, " · ")
+}
+
+func readStringProp(api *libmpvAPI, ctx uintptr, name string) string {
+	ptr := api.getPropertyString(ctx, name)
+	if ptr == nil {
+		return ""
+	}
+	defer api.free(ptr)
+	return goStringFromPtr(ptr)
+}
+
+func readFloatProp(api *libmpvAPI, ctx uintptr, name string) float64 {
+	str := readStringProp(api, ctx, name)
+	if str == "" {
+		return 0
+	}
+	v, _ := strconv.ParseFloat(strings.TrimSpace(str), 64)
+	return v
+}
+
+// goStringFromPtr 在原生字符串释放前复制内容，用指针偏移保留地址类型。
+func goStringFromPtr(ptr *byte) string {
+	if ptr == nil {
+		return ""
+	}
+	var bytes []byte
+	for i := uintptr(0); ; i++ {
+		b := *(*byte)(unsafe.Add(unsafe.Pointer(ptr), i))
+		if b == 0 {
+			break
+		}
+		bytes = append(bytes, b)
+	}
+	return string(bytes)
+}
+
+

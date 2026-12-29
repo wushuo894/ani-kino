@@ -76,7 +76,7 @@ func initAVExtrasRuntime(avFoundationLib uintptr) {
 	avExtrasRuntime.once.Do(func() {
 		loadSymID := func(lib uintptr, name string) objc.ID {
 			if sym, err := purego.Dlsym(lib, name); err == nil && sym != 0 {
-				return *(*objc.ID)(unsafe.Pointer(sym))
+				return readObjCGlobalID(sym)
 			}
 			return 0
 		}
