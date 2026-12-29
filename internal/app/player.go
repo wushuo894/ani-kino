@@ -1301,7 +1301,6 @@ func (a *App) flushPlayerSettingsPatch() {
 		cfg.AVMetalFXUpscale = videoOpts.AVMetalFXUpscale
 		cfg.Deband = videoOpts.Deband
 		cfg.HDRMode = videoOpts.HDRMode
-		cfg.HDRToneMapping = videoOpts.HDRToneMapping
 		cfg.HDRTargetPeak = model.NormalizeHDRTargetPeak(videoOpts.HDRTargetPeak)
 		cfg.HighQualityScale = videoOpts.HighQualityScale
 		cfg.HwdecMode = videoOpts.HwdecMode

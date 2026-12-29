@@ -125,7 +125,6 @@ const state = ref<PlayerPlaybackState>({
   avMetalFXUpscale: false,
   deband: false,
   hdrMode: 'auto',
-  hdrToneMapping: false,
   hdrTargetPeak: 0,
   highQualityScale: false,
   hwdecMode: 'auto-safe',
@@ -430,7 +429,7 @@ const versionDropdownOptions = computed(() =>
 const qualitySummaryLabel = computed(() => {
   if (state.value.anime4kMode === 'hq') return 'Anime4K 高清'
   if (state.value.anime4kMode === 'fast') return 'Anime4K 轻量'
-  if (state.value.hdrToneMapping || state.value.deband || state.value.highQualityScale) return '画质增强'
+  if (state.value.hdrMode === 'tone-map' || state.value.deband || state.value.highQualityScale) return '画质增强'
   return '原画'
 })
 
@@ -912,13 +911,12 @@ async function applyVideoOptionPatch(
   toastMsg?: string,
 ) {
   const hwMode = patch.hwdecMode ?? state.value.hwdecMode ?? 'auto-safe'
-  const hdrMode = resolveHDRMode(patch.hdrMode ?? state.value.hdrMode, state.value.hdrToneMapping)
+  const hdrMode = resolveHDRMode(patch.hdrMode ?? state.value.hdrMode)
   const next = {
     anime4kMode: patch.anime4kMode ?? state.value.anime4kMode ?? 'off',
     avMetalFXUpscale: patch.avMetalFXUpscale ?? Boolean(state.value.avMetalFXUpscale),
     deband: patch.deband ?? state.value.deband,
     hdrMode,
-    hdrToneMapping: hdrMode === 'tone-map',
     hdrTargetPeak: patch.hdrTargetPeak ?? state.value.hdrTargetPeak ?? 0,
     highQualityScale: patch.highQualityScale ?? state.value.highQualityScale,
     hwdecMode: hwMode,

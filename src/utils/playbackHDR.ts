@@ -6,8 +6,8 @@ export const hdrModeOptions = [
 
 export type HDRMode = (typeof hdrModeOptions)[number]['id']
 
-// 旧版播放状态只提供色调映射开关，首次同步时也能显示对应选项。
-export function resolveHDRMode(mode: string | undefined, legacyToneMapping: boolean): HDRMode {
+// 播放状态尚未初始化时，使用默认 HDR 模式。
+export function resolveHDRMode(mode: string | undefined): HDRMode {
   const known = hdrModeOptions.find(option => option.id === mode)
-  return known?.id ?? (legacyToneMapping ? 'tone-map' : 'auto')
+  return known?.id ?? 'auto'
 }

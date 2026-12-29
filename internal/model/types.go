@@ -908,7 +908,6 @@ type VideoQualityOptions struct {
 	AVMetalFXUpscale bool   `json:"avMetalFXUpscale"`  // AVPlayer Apple MetalFX 超分
 	Deband           bool   `json:"deband"`            // 去色带
 	HDRMode          string `json:"hdrMode,omitempty"` // auto | tone-map | off
-	HDRToneMapping   bool   `json:"hdrToneMapping"`    // 兼容旧版调用
 	HDRTargetPeak    int    `json:"hdrTargetPeak"`     // 峰值亮度（nit，0 表示自动）
 	HighQualityScale bool   `json:"highQualityScale"`  // 高质量缩放
 	HwdecMode        string `json:"hwdecMode"`         // auto-safe | auto-copy | no
@@ -1198,7 +1197,6 @@ type PlayerPlaybackState struct {
 	AVMetalFXUpscale bool              `json:"avMetalFXUpscale"`
 	Deband           bool              `json:"deband"`
 	HDRMode          string            `json:"hdrMode"`
-	HDRToneMapping   bool              `json:"hdrToneMapping"`
 	HDRTargetPeak    int               `json:"hdrTargetPeak"`
 	HighQualityScale bool              `json:"highQualityScale"`
 	HwdecMode        string            `json:"hwdecMode"`

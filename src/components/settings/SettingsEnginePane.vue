@@ -56,7 +56,7 @@ const avMultiAudioOptions = [
   { id: 'single', label: '单轨省流' },
 ]
 
-const hdrMode = computed(() => resolveHDRMode(props.settings.hdrMode, props.settings.hdrToneMapping))
+const hdrMode = computed(() => resolveHDRMode(props.settings.hdrMode))
 const hdrDescription = computed(() => hdrModeOptions.find(option => option.id === hdrMode.value)?.description)
 const hdrPeakOptions = [
   { value: 0, label: '自动' },
@@ -66,10 +66,9 @@ const hdrPeakOptions = [
   { value: 1500, label: '1500' },
 ]
 
-// 同步旧版开关，设置在不同版本间迁移时仍能正确读取。
+// 画质设置只编辑当前 HDR 模式，持久化层同步正式版使用的旧字段。
 function selectHDRMode(mode: HDRMode) {
   props.settings.hdrMode = mode
-  props.settings.hdrToneMapping = mode === 'tone-map'
 }
 
 const runtimeSummary = computed(() => {

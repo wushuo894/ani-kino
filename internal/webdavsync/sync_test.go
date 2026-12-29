@@ -18,6 +18,43 @@ import (
 	"github.com/wushuo894/ani-kino/internal/model"
 )
 
+// TestDecodeReleasedHDRSettings 覆盖正式版明文同步包中的旧开关和显式 HDR 模式。
+func TestDecodeReleasedHDRSettings(t *testing.T) {
+	for _, tt := range []struct {
+		version  string
+		settings string
+		want     string
+	}{
+		{"1.0.5", `{"hdrToneMapping":true}`, model.HDRModeToneMap},
+		{"1.0.6", `{"hdrToneMapping":true,"hdrMode":"off"}`, model.HDRModeOff},
+	} {
+		t.Run(tt.version, func(t *testing.T) {
+			var data bytes.Buffer
+			zw := zip.NewWriter(&data)
+			if err := writeZipJSON(zw, zipManifestFile, Envelope{
+				SchemaVersion: 2, AppVersion: tt.version, UpdatedAt: 1,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := writeZipBytes(zw, zipSettingsFile, []byte(tt.settings), zip.Deflate); err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range []string{zipSourcesFile, zipFavoritesFile, zipHistoryFile, zipPlayedItemsFile} {
+				if err := writeZipBytes(zw, name, []byte("[]"), zip.Deflate); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := zw.Close(); err != nil {
+				t.Fatal(err)
+			}
+			payload, _, err := DecodeEnvelope(data.Bytes(), "")
+			if err != nil || payload.Settings.HDRMode != tt.want {
+				t.Fatalf("HDR mode = %q, want %q (%v)", payload.Settings.HDRMode, tt.want, err)
+			}
+		})
+	}
+}
+
 func TestEncodeDecodeEnvelopePlainAndEncrypted(t *testing.T) {
 	payload := SyncPayload{
 		SchemaVersion: CurrentSchemaVersion,

@@ -290,7 +290,7 @@ func (a *App) CancelAppUpdate() {
 
 // RelaunchApp 安装更新完成后立即重启应用。
 func (a *App) RelaunchApp() {
-	a.Shutdown()
+	a.shutdown()
 	mygo.App.Relaunch()
 }
 

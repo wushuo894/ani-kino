@@ -92,7 +92,7 @@ func (a *App) SearchIndexedPage(sourceID, keyword, actor string, start int, incl
 		if sourceID != "" && src.ID != sourceID || !isLocalIndexedSource(src.Type) && !(filter.Actor != "" && isRemoteFavoriteSource(src.Type)) {
 			continue
 		}
-		page, err := a.QueryShelfPage(src.ID, "", "updated", false, start, filter)
+		page, err := a.queryShelfPageDefault(src.ID, "", "updated", false, start, filter)
 		if err != nil {
 			continue
 		}
@@ -130,13 +130,13 @@ func (a *App) ListBrowseFavoritesPage(sourceID string, start int, keyword string
 		go func() {
 			defer wg.Done()
 			if isRemoteFavoriteSource(src.Type) || isLocalIndexedSource(src.Type) {
-				pages[i], errs[i] = a.QueryShelfPage(src.ID, "", "updated", false, start, filter)
+				pages[i], errs[i] = a.queryShelfPageDefault(src.ID, "", "updated", false, start, filter)
 				return
 			}
 			pages[i], errs[i] = a.listRecordedFavoritePage(src, start, filter.Keyword)
 			if a.pluginShelfFavorites(src.Type) {
 				// 保留旧版本的本机收藏，同时分页读取插件的服务端收藏。
-				remote, err := a.QueryShelfPage(src.ID, "", "updated", false, start, filter)
+				remote, err := a.queryShelfPageDefault(src.ID, "", "updated", false, start, filter)
 				if err == nil {
 					pages[i].Items = append(pages[i].Items, remote.Items...)
 					pages[i].Total += remote.Total
@@ -484,8 +484,8 @@ func matchLocalRootIndex(itemDir string, roots []string) int {
 	return bestIdx
 }
 
-// QueryShelfPage 只接受播放源可以在分页前执行的筛选和排序。
-func (a *App) QueryShelfPage(sourceID, shelfID, sortKey string, ascending bool, start int, filter model.ShelfFilter) (model.MediaShelfPage, error) {
+// queryShelfPageDefault 只接受播放源可以在分页前执行的筛选和排序。
+func (a *App) queryShelfPageDefault(sourceID, shelfID, sortKey string, ascending bool, start int, filter model.ShelfFilter) (model.MediaShelfPage, error) {
 	return a.queryShelfPage(sourceID, shelfID, sortKey, ascending, start, filter, "")
 }
 
@@ -732,7 +732,7 @@ func (a *App) ListRandomShelfItems(sourceID, shelfID, sortKey string, ascending 
 	}
 	const pageSize = 50
 	start := rand.IntN((total-1)/pageSize+1) * pageSize
-	page, err := a.QueryShelfPage(sourceID, shelfID, sortKey, ascending, start, filter)
+	page, err := a.queryShelfPageDefault(sourceID, shelfID, sortKey, ascending, start, filter)
 	if err != nil {
 		return nil, err
 	}
@@ -887,7 +887,7 @@ func (a *App) ListCollectionPage(sourceID, shelfID, collectionID string, start i
 			return out, nil
 		}
 		filter := model.ShelfFilter{Collection: strings.TrimPrefix(collectionID, "local-col:"), Keyword: keyword}
-		return a.QueryShelfPage(sourceID, shelfID, "updated", false, start, filter)
+		return a.queryShelfPageDefault(sourceID, shelfID, "updated", false, start, filter)
 	}
 	page, _, err := requestWithSourceLine(a, *src, 20*time.Second, func(ctx context.Context, candidate model.MediaSource) (model.MediaShelfPage, error) {
 		switch src.Type {

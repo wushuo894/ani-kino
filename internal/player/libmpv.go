@@ -114,10 +114,10 @@ type PlaybackSample struct {
 
 // Manager 管理单窗口原生播放会话及 libmpv 运行资源。
 type Manager struct {
-	runtimeDir       string
-	shaderDir        string
-	fontDir          string
-	cacheDir         string
+	runtimeDir            string
+	shaderDir             string
+	fontDir               string
+	cacheDir              string
 	logDir                string
 	mountPlaybackHLS      func(dir string) (url string, unmount func())
 	playbackSpeedProvider func() int64
@@ -306,7 +306,6 @@ func (m *Manager) playLocked(req PlayRequest) error {
 		Anime4KMode:      req.Settings.Anime4KMode,
 		Deband:           req.Settings.Deband,
 		HDRMode:          hdrMode,
-		HDRToneMapping:   hdrMode == model.HDRModeToneMap,
 		HDRTargetPeak:    model.NormalizeHDRTargetPeak(req.Settings.HDRTargetPeak),
 		HighQualityScale: req.Settings.HighQualityScale,
 		HwdecMode:        hwMode,
@@ -1445,8 +1444,7 @@ func (m *Manager) GetPlaybackState() model.PlayerPlaybackState {
 		Anime4KMode:      m.currentVideoOpts.Anime4KMode,
 		AVMetalFXUpscale: m.currentVideoOpts.AVMetalFXUpscale,
 		Deband:           m.currentVideoOpts.Deband,
-		HDRMode:          model.NormalizeHDRMode(m.currentVideoOpts.HDRMode, m.currentVideoOpts.HDRToneMapping),
-		HDRToneMapping:   m.currentVideoOpts.HDRToneMapping,
+		HDRMode:          model.NormalizeHDRMode(m.currentVideoOpts.HDRMode, false),
 		HDRTargetPeak:    model.NormalizeHDRTargetPeak(m.currentVideoOpts.HDRTargetPeak),
 		HighQualityScale: m.currentVideoOpts.HighQualityScale,
 		HwdecMode:        m.currentVideoOpts.HwdecMode,
@@ -1912,7 +1910,6 @@ func (m *Manager) SetProperty(name, value string) error {
 	return nil
 }
 
-
 // SetMarkers 动态更新当前播放集的服务端片头/片尾跳过时间段。
 func (m *Manager) SetMarkers(episodeID string, markers []model.EpisodeMarker) {
 	m.mu.Lock()
@@ -2217,4 +2214,3 @@ func (m *Manager) TakeScreenshot(screenshotDir, formatOverride string, includeSu
 	}
 	return fullPath, nil
 }
-

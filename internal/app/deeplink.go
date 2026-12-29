@@ -217,8 +217,8 @@ func ParseDeepLink(rawURL string) (*model.DeepLinkAction, error) {
 	return act, nil
 }
 
-// HandleOpenFiles 处理系统右键「打开方式」或直接拖入窗口的视频、.strm、外挂字幕或 XML 弹幕文件。
-func (a *App) HandleOpenFiles(paths []string) {
+// handleOpenFiles 处理系统右键「打开方式」或直接拖入窗口的视频、.strm、外挂字幕或 XML 弹幕文件。
+func (a *App) handleOpenFiles(paths []string) {
 	if len(paths) == 0 {
 		return
 	}
@@ -262,7 +262,7 @@ func (a *App) HandleOpenFiles(paths []string) {
 		if subPath != "" {
 			q.Set("sub", subPath)
 		}
-		a.HandleDeepLink("anikino://play?" + q.Encode())
+		a.handleDeepLink("anikino://play?" + q.Encode())
 		return
 	}
 
@@ -287,8 +287,8 @@ func (a *App) HandleOpenFiles(paths []string) {
 	}
 }
 
-// HandleDeepLink 处理来自系统的 anikino:// 唤起请求，将主窗口前置并通知前端执行。
-func (a *App) HandleDeepLink(rawURL string) {
+// handleDeepLink 处理来自系统的 anikino:// 唤起请求，将主窗口前置并通知前端执行。
+func (a *App) handleDeepLink(rawURL string) {
 	act, err := ParseDeepLink(rawURL)
 	if err != nil {
 		// 解析错误可能包含带凭据的原始链接，不写入日志。

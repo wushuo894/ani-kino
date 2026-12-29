@@ -152,7 +152,7 @@ func TestReuseActiveInstanceOnSwitch(t *testing.T) {
 			},
 		},
 		ResolvePreset("original"),
-		model.VideoQualityOptions{HighQualityScale: true, HDRToneMapping: true, VideoBrightness: 5},
+		model.VideoQualityOptions{HighQualityScale: true, HDRMode: model.HDRModeToneMap, VideoBrightness: 5},
 		model.SubtitleStyleOptions{},
 	)
 	if err != nil {

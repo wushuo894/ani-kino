@@ -1040,7 +1040,6 @@ export interface PlayerPlaybackState {
   avMetalFXUpscale: boolean;
   deband: boolean;
   hdrMode: string;
-  hdrToneMapping: boolean;
   hdrTargetPeak: number;
   highQualityScale: boolean;
   hwdecMode: string;
@@ -1469,8 +1468,6 @@ export interface VideoQualityOptions {
   deband: boolean;
   /** auto | tone-map | off */
   hdrMode?: string;
-  /** 兼容旧版调用 */
-  hdrToneMapping: boolean;
   /** 峰值亮度（nit，0 表示自动） */
   hdrTargetPeak: number;
   /** 高质量缩放 */
@@ -1571,12 +1568,6 @@ export interface WebDAVSyncResult {
   skippedLocalSources: number;
   warnings?: string[];
 }
-
-/**
- * Window is a native window hosting a web page, or the Content of package
- * ui. Create windows with NewWindow once the application is ready.
- */
-export interface Window {}
 
 /** WindowFrameState 表示同一时刻读到的主窗口状态。Revision 用于忽略迟到的桥接消息。 */
 export interface WindowFrameState {
@@ -1743,10 +1734,6 @@ export const App = {
   getWindowFrameState: bind<[], WindowFrameState>("App.GetWindowFrameState", () => []),
   /** GetWorkSummary fetches one work for favorites and cross-source checks without prefetching streams. */
   getWorkSummary: bind<[string, string], MediaItem>("App.GetWorkSummary", (sourceID: string, itemID: string) => [sourceID, itemID]),
-  /** HandleDeepLink 处理来自系统的 anikino:// 唤起请求，将主窗口前置并通知前端执行。 */
-  handleDeepLink: bind<[string], void>("App.HandleDeepLink", (rawURL: string) => [rawURL]),
-  /** HandleOpenFiles 处理系统右键「打开方式」或直接拖入窗口的视频、.strm、外挂字幕或 XML 弹幕文件。 */
-  handleOpenFiles: bind<[string[]], void>("App.HandleOpenFiles", (paths: string[]) => [paths]),
   /** HideFromContinueWatching 将作品移出「继续观看」列表并保留已看记录（仅支持原生移出能力的源，不回退清除播放进度）。 */
   hideFromContinueWatching: bind<[string, string, string], void>("App.HideFromContinueWatching", (sourceID: string, itemID: string, episodeID: string) => [sourceID, itemID, episodeID]),
   /** ImportConfigBackup 从 JSON 备份文件恢复播放源、全局设置与本地收藏。 */
@@ -1941,8 +1928,6 @@ export const App = {
   pushWebDAVSync: bind<[], WebDAVSyncResult>("App.PushWebDAVSync", () => []),
   /** QueryShelfBrowsePage 将插件游标绑定到当前页面的浏览会话。 */
   queryShelfBrowsePage: bind<[string, string, string, boolean, number, ShelfFilter, string], MediaShelfPage>("App.QueryShelfBrowsePage", (sourceID: string, shelfID: string, sortKey: string, ascending: boolean, start: number, filter: ShelfFilter, session: string) => [sourceID, shelfID, sortKey, ascending, start, filter, session]),
-  /** QueryShelfPage 只接受播放源可以在分页前执行的筛选和排序。 */
-  queryShelfPage: bind<[string, string, string, boolean, number, ShelfFilter], MediaShelfPage>("App.QueryShelfPage", (sourceID: string, shelfID: string, sortKey: string, ascending: boolean, start: number, filter: ShelfFilter) => [sourceID, shelfID, sortKey, ascending, start, filter]),
   /** RecordDonatePromptAction 记录用户在感谢/捐赠弹窗中的选择（support 冷却 14 天，later 冷却 7 天）。 */
   recordDonatePromptAction: bind<[string], void>("App.RecordDonatePromptAction", (action: string) => [action]),
   /** RefreshAniRSSItem 在详情页一键触发 ANI-RSS 刷新指定订阅。 */
@@ -1984,8 +1969,6 @@ export const App = {
   saveSource: bind<[MediaSource], MediaSource>("App.SaveSource", (src: MediaSource) => [src]),
   /** SaveWebDAVSyncConfig 同步期间禁止切换目标，防止旧任务回写配置或把待上传数据发往其他目录。 */
   saveWebDAVSyncConfig: bind<[WebDAVSyncConfig], void>("App.SaveWebDAVSyncConfig", (cfg: WebDAVSyncConfig) => [cfg]),
-  /** SaveWindowBounds 在用户开启「记住窗口大小与位置」且非全屏时持久化主窗口几何信息。 */
-  saveWindowBounds: bind<[number, number, number, number], void>("App.SaveWindowBounds", (w: number, h: number, x: number, y: number) => [w, h, x, y]),
   /** ScanLocalSource 异步扫描指定本地播放源目录并写入 SQLite。 */
   scanLocalSource: bind<[string], void>("App.ScanLocalSource", (sourceID: string) => [sourceID]),
   /** ScanMediaItem 触发单个作品（剧集/电影）的扫描与元数据刷新（兼容 Emby / Jellyfin / Plex / 本地源 / ANI-RSS）。 */
@@ -2008,8 +1991,6 @@ export const App = {
   setEmbyEpisodeGroup: bind<[string, string, string], void>("App.SetEmbyEpisodeGroup", (sourceID: string, itemID: string, episodeGroupID: string) => [sourceID, itemID, episodeGroupID]),
   /** SetLocalMetadataLocked 切换单个本地作品的元数据锁定状态（锁定后自动扫描与默认批量强制刮削均跳过该条目）。 */
   setLocalMetadataLocked: bind<[string, string, boolean], void>("App.SetLocalMetadataLocked", (sourceID: string, itemID: string, locked: boolean) => [sourceID, itemID, locked]),
-  /** SetMainWindow 注入主窗口实例，供单窗口同进程 libmpv 视频层嵌入，并监听原生窗口状态避免轮询抢占主线程。 */
-  setMainWindow: bind<[Window | null], void>("App.SetMainWindow", (w: Window | null) => [w]),
   /**
    * SetPlayed 设置剧集/电影或单集为已看 / 未看（episodeID 为空表示操作整部作品，非空表示操作单集）。
    * 标记为未看时同时将远端与本地的观看进度归零。
@@ -2023,8 +2004,6 @@ export const App = {
   setSourceHidden: bind<[string, boolean], PrivacyStatus>("App.SetSourceHidden", (sourceID: string, hidden: boolean) => [sourceID, hidden]),
   /** SetWebViewHardwareAcceleration 保存本机偏好，重启应用后生效。 */
   setWebViewHardwareAcceleration: bind<[boolean], void>("App.SetWebViewHardwareAcceleration", (enabled: boolean) => [enabled]),
-  /** Shutdown 释放流服务、播放器与数据库连接。 */
-  shutdown: bind<[], void>("App.Shutdown", () => []),
   /** StopPlayback 停止播放并释放视频层。Windows 10 同步退出全屏后返回主窗口状态。 */
   stopPlayback: bind<[], WindowFrameState | null>("App.StopPlayback", () => []),
   /** SwitchSourceLine 保存手动选择的线路，并清理依赖旧入口的缓存。 */

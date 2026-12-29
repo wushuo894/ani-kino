@@ -48,7 +48,7 @@ const currentRotate = computed(() => {
   const r = Number(props.state.videoRotate || 0)
   return [90, 180, 270].includes(r) ? r : 0
 })
-const hdrMode = computed(() => resolveHDRMode(props.state.hdrMode, props.state.hdrToneMapping))
+const hdrMode = computed(() => resolveHDRMode(props.state.hdrMode))
 
 const hasColorAdjusted = computed(
   () =>

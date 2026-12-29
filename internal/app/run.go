@@ -43,10 +43,10 @@ func Run(iconPNG []byte) error {
 		log.Printf("[AniKino] 注册 anikino:// 协议失败：%v", err)
 	}
 	mygo.App.OnOpenURL(func(rawURL string) {
-		svc.HandleDeepLink(rawURL)
+		svc.handleDeepLink(rawURL)
 	})
 	mygo.App.OnOpenFile(func(path string) {
-		svc.HandleOpenFiles([]string{path})
+		svc.handleOpenFiles([]string{path})
 	})
 
 	var window *mygo.Window
@@ -76,7 +76,7 @@ func Run(iconPNG []byte) error {
 		InitWindowLifecycle(svc, window)
 		window.OnFileDrop(func(e *mygo.FileDropEvent) {
 			if e != nil && len(e.Paths) > 0 {
-				svc.HandleOpenFiles(e.Paths)
+				svc.handleOpenFiles(e.Paths)
 			}
 		})
 		window.OnClose(func(e *mygo.CloseEvent) {
@@ -88,7 +88,7 @@ func Run(iconPNG []byte) error {
 	})
 
 	runErr := mygo.App.Run()
-	svc.Shutdown()
+	svc.shutdown()
 	return runErr
 }
 
@@ -127,7 +127,7 @@ func setupMacMenu(svc *App, getMainWindow func() *mygo.Window) {
 								w.Show()
 								w.Focus()
 							}
-							svc.HandleOpenFiles(entries)
+							svc.handleOpenFiles(entries)
 						}()
 					},
 				},

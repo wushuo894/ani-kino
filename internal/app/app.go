@@ -223,8 +223,8 @@ type App struct {
 	pendingVideoOpts   *model.VideoQualityOptions
 }
 
-// SetMainWindow 注入主窗口实例，供单窗口同进程 libmpv 视频层嵌入，并监听原生窗口状态避免轮询抢占主线程。
-func (a *App) SetMainWindow(w *mygo.Window) {
+// setMainWindow 注入主窗口实例，供单窗口同进程 libmpv 视频层嵌入，并监听原生窗口状态避免轮询抢占主线程。
+func (a *App) setMainWindow(w *mygo.Window) {
 	a.winMu.Lock()
 	a.mainWin = w
 	a.winMu.Unlock()
@@ -305,8 +305,8 @@ func (a *App) readWindowFrameState(w *mygo.Window) (state model.WindowFrameState
 	return state
 }
 
-// SaveWindowBounds 在用户开启「记住窗口大小与位置」且非全屏时持久化主窗口几何信息。
-func (a *App) SaveWindowBounds(w, h, x, y int) {
+// saveWindowBounds 在用户开启「记住窗口大小与位置」且非全屏时持久化主窗口几何信息。
+func (a *App) saveWindowBounds(w, h, x, y int) {
 	if a.isFullscreen.Load() || w < 920 || h < 620 {
 		return
 	}
@@ -434,7 +434,7 @@ func New(iconPNG []byte) (*App, error) {
 
 // InitWindowLifecycle 在主窗口创建完成后初始化平台桌面集成（灵动岛、防休眠、托盘与 WebDAV 自动同步）。
 func InitWindowLifecycle(a *App, w *mygo.Window) {
-	a.SetMainWindow(w)
+	a.setMainWindow(w)
 	a.initMacIsland()
 	a.initPowerManagement()
 	a.startAutoWebDAVSync()
@@ -488,7 +488,7 @@ func stopsPlaybackBeforeWindowClose() bool {
 func HandleWindowClose(a *App, w *mygo.Window, e *mygo.CloseEvent) {
 	width, height := w.Size()
 	x, y := w.Position()
-	a.SaveWindowBounds(width, height, x, y)
+	a.saveWindowBounds(width, height, x, y)
 	if !a.forceQuitting.Load() && !a.quitRequested {
 		if cfg, err := a.GetSettings(); err == nil && cfg.EnableTray && cfg.CloseToTray {
 			if e != nil {
@@ -529,8 +529,8 @@ func (a *App) closeWindowAfterPlayback(w *mygo.Window) {
 	}()
 }
 
-// Shutdown 释放流服务、播放器与数据库连接。
-func (a *App) Shutdown() {
+// shutdown 释放流服务、播放器与数据库连接。
+func (a *App) shutdown() {
 	// 先停止在途字幕请求，再关闭插件及数据库。
 	a.subtitleSearches.Range(func(key, _ any) bool {
 		a.CancelSubtitleSearch(key.(string))

@@ -22,7 +22,7 @@ func TestEDRPeakNits(t *testing.T) {
 
 // 测试 OpenGL 的兼容曲线和线性 EDR 输出对 SDR ICC 转换的隔离。
 func TestEDRVideoOptions(t *testing.T) {
-	opts := model.VideoQualityOptions{HDRToneMapping: true, ICCProfileAuto: true}
+	opts := model.VideoQualityOptions{HDRMode: model.HDRModeToneMap, ICCProfileAuto: true}
 	properties := map[string]string{}
 	applyVideoProperties(opts, false, true, func(name, value string) { properties[name] = value })
 	if properties["icc-profile-auto"] != "no" || properties["tone-mapping"] != "bt.2390" {
