@@ -64,7 +64,7 @@ const cleaningOrphanDB = ref(false)
 const urlSchemeStatus = ref<URLSchemeStatus>({ scheme: 'anikino', registered: false })
 const registeringScheme = ref(false)
 const fileAssocStatus = ref<FileAssociationStatus | null>(null)
-const selectedAssocGroups = ref<string[]>(['video', 'plugin'])
+const selectedAssocGroups = ref<string[]>(['core_video', 'plugin'])
 const applyingFileAssoc = ref(false)
 
 const allSelectedAssocMatched = computed(() => {
@@ -446,7 +446,7 @@ onMounted(async () => {
                 {{ fileAssocStatus.unavailableHint }}
               </template>
               <template v-else>
-                双击本地视频或插件包时自动用 AniKino 打开，蓝光 ISO 默认不勾选避免影响镜像挂载
+                默认勾选 MP4 / MKV 与插件包，其他视频格式与蓝光 ISO 可按需勾选
               </template>
             </div>
           </div>

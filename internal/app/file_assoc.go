@@ -9,8 +9,9 @@ import (
 
 // defaultFileAssociationGroups 返回应用支持关联的文件格式分组（与 mygo.json 保持一致）。
 func defaultFileAssociationGroups() []model.FileAssociationGroup {
-	videoExts := []string{
-		"mkv", "mp4", "webm", "mov", "avi", "ts", "m2ts", "flv",
+	coreVideoExts := []string{"mp4", "mkv"}
+	extraVideoExts := []string{
+		"webm", "mov", "avi", "ts", "m2ts", "flv",
 		"m4v", "wmv", "rmvb", "mpg", "mpeg", "ogv", "mk3d", "strm",
 	}
 	blurayExts := []string{"iso"}
@@ -18,12 +19,20 @@ func defaultFileAssociationGroups() []model.FileAssociationGroup {
 
 	return []model.FileAssociationGroup{
 		{
-			ID:             "video",
-			Name:           "常见视频与流文件",
-			Description:    "MKV、MP4、MOV、AVI、TS、M2TS、FLV、STRM 等 16 种格式",
-			Extensions:     videoExts,
+			ID:             "core_video",
+			Name:           "常用视频（MP4 / MKV）",
+			Description:    "MP4、MKV 主力番剧与影片格式",
+			Extensions:     coreVideoExts,
 			DefaultChecked: true,
-			TotalCount:     len(videoExts),
+			TotalCount:     len(coreVideoExts),
+		},
+		{
+			ID:             "extra_video",
+			Name:           "其他视频与流文件",
+			Description:    "MOV、WEBM、AVI、TS、M2TS、FLV、M4V、WMV、RMVB、STRM 等 14 种格式",
+			Extensions:     extraVideoExts,
+			DefaultChecked: false,
+			TotalCount:     len(extraVideoExts),
 		},
 		{
 			ID:             "bluray",
