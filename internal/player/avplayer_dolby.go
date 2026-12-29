@@ -66,7 +66,10 @@ func streamAVPlayerDolbyMP4(ctx context.Context, req PlayRequest, cacheDir strin
 	onProgress func(string, int), onPlaylistReady func(string, *mkvLivePlayback) error,
 ) (mkvPlaybackFiles, error) {
 	ffmpeg := findMKVTool("ffmpeg")
-	if ffmpeg == "" || mount == nil || manifest.Duration <= 0 {
+	if ffmpeg == "" {
+		return mkvPlaybackFiles{}, errors.New("杜比视界 MP4 转封装需要安装 FFmpeg")
+	}
+	if mount == nil || manifest.Duration <= 0 {
 		return mkvPlaybackFiles{}, errors.New("杜比视界 MP4 缺少可用的 HDR 分片播放条件")
 	}
 	var tracks []mkvTrack

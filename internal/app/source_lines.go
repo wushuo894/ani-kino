@@ -512,7 +512,12 @@ func readWithinSourceLineBudget[T any](parent context.Context, a *App, src model
 
 // requestWithSourceLine 执行只读操作，并在网络故障时用同一操作验证备用线路。
 func requestWithSourceLine[T any](a *App, src model.MediaSource, timeout time.Duration, request func(context.Context, model.MediaSource) (T, error)) (T, model.MediaSource, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	return requestWithSourceLineContext(context.Background(), a, src, timeout, request)
+}
+
+// requestWithSourceLineContext 允许页面取消当前线路请求和备用线路验证。
+func requestWithSourceLineContext[T any](parent context.Context, a *App, src model.MediaSource, timeout time.Duration, request func(context.Context, model.MediaSource) (T, error)) (T, model.MediaSource, error) {
+	ctx, cancel := context.WithTimeout(parent, timeout)
 	value, err := request(ctx, src)
 	cancel()
 	if err == nil {
@@ -520,7 +525,7 @@ func requestWithSourceLine[T any](a *App, src model.MediaSource, timeout time.Du
 	}
 	var recovered T
 	var selected model.MediaSource
-	if a.recoverSourceLine(context.Background(), src, err, func(ctx context.Context, candidate model.MediaSource) error {
+	if a.recoverSourceLine(parent, src, err, func(ctx context.Context, candidate model.MediaSource) error {
 		var retryErr error
 		recovered, retryErr = request(ctx, candidate)
 		selected = candidate

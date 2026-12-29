@@ -58,12 +58,12 @@ const {
 
 async function handleInstallMissingAsset() {
   if (!missingAsset.value) return
-  const kind = missingAsset.value === 'libass' ? 'av-libass' : 'av'
+  // 统一补齐 libass、FFmpeg 与兜底字体，避免补完一项后再次缺件中断
   const initStage =
     missingAsset.value === 'libass'
       ? '正在准备下载 libass 与运行时组件...'
-      : '正在准备下载 FFmpeg 媒体组件...'
-  await startAssetDownload(kind, initStage)
+      : '正在准备下载 FFmpeg 与运行时组件...'
+  await startAssetDownload('av-libass', initStage)
 }
 
 function shortHost(raw?: string): string {

@@ -87,6 +87,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   close: []
   'switch-episode': [episodeId: string]
+  'playback-ready': [engine: string]
   retry: [local?: boolean, lineId?: string]
 }>()
 
@@ -199,8 +200,9 @@ const dragPct = ref(0)
 const hoverSeek = ref(false)
 const hoverPct = ref(0)
 const hoverThumbUrl = ref('')
-const hoverThumbFailed = ref(false)
 let lastThumbBucket = -1
+const showPlayerChapters = ref(true)
+const showSeekPreview = ref(true)
 
 // 自动跳过 OP/ED 与自定义快捷键配置
 const autoSkipIntro = ref(false)
@@ -374,12 +376,16 @@ const hoverPreviewTime = computed(() => formatClock(hoverActiveSec.value))
 
 // 悬浮或拖拽进度条时命中的章节信息（含章节名与进度条高亮区间）
 const hoverChapterInfo = computed(() =>
-  resolveChapterSpanAt(state.value.chapters, state.value.durationSec, hoverActiveSec.value),
+  showPlayerChapters.value
+    ? resolveChapterSpanAt(state.value.chapters, state.value.durationSec, hoverActiveSec.value)
+    : null,
 )
 
 // 进度条上常驻高亮的 OP / ED 章节色段
 const specialChapterSpans = computed(() =>
-  resolveSpecialChapterSpans(state.value.chapters, state.value.durationSec),
+  showPlayerChapters.value
+    ? resolveSpecialChapterSpans(state.value.chapters, state.value.durationSec)
+    : [],
 )
 
 // 当前播放时间点命中的章节下标（用于章节列表高亮）
@@ -1154,18 +1160,21 @@ function calcSeekPct(clientX: number): number {
 function onSeekMouseDown(e: MouseEvent) {
   draggingSeek.value = true
   dragPct.value = calcSeekPct(e.clientX)
+  requestSeekThumb(dragPct.value)
 }
 
 function onSeekDragMove(e: MouseEvent) {
   if (!draggingSeek.value) return
   dragPct.value = calcSeekPct(e.clientX)
   hoverPct.value = dragPct.value
+  requestSeekThumb(dragPct.value)
 }
 
 async function onSeekDragUp(e: MouseEvent) {
   if (!draggingSeek.value) return
   const pct = calcSeekPct(e.clientX)
   draggingSeek.value = false
+  if (!hoverSeek.value) resetSeekThumb()
   if (state.value.durationSec > 0) {
     const targetSec = pct * state.value.durationSec
     await performSeek(targetSec, (sec) => Backend.playerSeek(sec))
@@ -1173,31 +1182,71 @@ async function onSeekDragUp(e: MouseEvent) {
 }
 
 let thumbReqSeq = 0
-const fetchSeekThumbDebounced = useDebounceFn((bucket: number, seq: number) => {
-  Backend.playerGetSeekThumbURL(bucket)
-    .then((u) => {
-      if (seq !== thumbReqSeq) return
-      if (u) {
-        hoverThumbFailed.value = false
-        hoverThumbUrl.value = u
-      }
-    })
-    .catch(() => {})
+let seekThumbPreload: HTMLImageElement | undefined
+
+// 阻止过期图片继续下载，也避免迟到的解码结果覆盖新的预览位置。
+function cancelSeekThumbPreload() {
+  if (seekThumbPreload) {
+    seekThumbPreload.removeAttribute('src')
+    seekThumbPreload = undefined
+  }
+}
+
+const fetchSeekThumbDebounced = useDebounceFn(async (bucket: number, seq: number) => {
+  if (seq !== thumbReqSeq) return
+  const url = await Backend.playerGetSeekThumbURL(bucket).catch(() => '')
+  if (seq !== thumbReqSeq || !url) return
+  const preview = new Image()
+  seekThumbPreload = preview
+  preview.src = url
+  try {
+    await preview.decode()
+    if (seq === thumbReqSeq && seekThumbPreload === preview) hoverThumbUrl.value = url
+  } catch {
+    // 预览取帧失败时保留时间提示。
+  } finally {
+    if (seekThumbPreload === preview) seekThumbPreload = undefined
+  }
 }, 80)
+
+// 悬停和拖拽共用同一组时间点，最后一秒避免请求到影片结束之后。
+function requestSeekThumb(pct: number) {
+  const duration = state.value.durationSec
+  if (!showSeekPreview.value || props.launching || duration <= 0) return
+  const sec = Math.max(0, Math.min(Math.floor(pct * duration), Math.ceil(duration) - 1))
+  const bucket = Math.floor(sec / 5) * 5
+  if (bucket === lastThumbBucket) return
+  lastThumbBucket = bucket
+  cancelSeekThumbPreload()
+  hoverThumbUrl.value = ''
+  void fetchSeekThumbDebounced(bucket, ++thumbReqSeq)
+}
+
+// 切集、离开进度条或关闭预览时，使尚未返回的旧请求失效。
+function resetSeekThumb() {
+  thumbReqSeq++
+  lastThumbBucket = -1
+  hoverThumbUrl.value = ''
+  cancelSeekThumbPreload()
+}
+
+watch([
+  () => props.sourceId,
+  () => props.itemId,
+  () => props.episodeId,
+  () => props.launching,
+  showSeekPreview,
+], resetSeekThumb, { flush: 'sync' })
 
 function onSeekHoverMove(e: MouseEvent) {
   hoverSeek.value = true
   hoverPct.value = calcSeekPct(e.clientX)
-  const dur = state.value.durationSec
-  if (dur > 0) {
-    const sec = Math.floor(hoverPct.value * dur)
-    const bucket = Math.floor(sec / 5) * 5
-    if (bucket !== lastThumbBucket) {
-      lastThumbBucket = bucket
-      const seq = ++thumbReqSeq
-      void fetchSeekThumbDebounced(bucket, seq)
-    }
-  }
+  if (!draggingSeek.value) requestSeekThumb(hoverPct.value)
+}
+
+function onSeekHoverLeave() {
+  hoverSeek.value = false
+  if (!draggingSeek.value) resetSeekThumb()
 }
 
 function onStageClick() {
@@ -1369,6 +1418,10 @@ const playbackSpeedHUDText = computed(() => {
 })
 // 视频和弹幕共用起播状态，切集期间立即隐藏旧弹幕，新弹幕数据仍可提前取得。
 const isVideoReady = computed(() => !props.launching && state.value.playbackReady)
+// 起播幕布收起时记录播放页就绪时间，缓冲和后续进度变化不重复上报。
+watch(isVideoReady, (ready) => {
+  if (ready && !props.failure) emit('playback-ready', state.value.engine)
+}, { flush: 'post' })
 const waitingForLocalVideo = computed(() =>
   props.offlineOnly || state.value.offlineLocal || currentSourceObj.value?.type === 'local',
 )
@@ -1425,6 +1478,8 @@ onMounted(() => {
       autoSkipCredits.value = Boolean(cfg.autoSkipCredits)
       danmakuHeatmapEnabled.value = Boolean(cfg.danmakuHeatmap)
       showPlaybackSpeed.value = Boolean(cfg.showPlaybackSpeed)
+      showPlayerChapters.value = cfg.showPlayerChapters !== false
+      showSeekPreview.value = cfg.showSeekPreview !== false
       danmakuAreaPct.value = cfg.danmakuAreaPct || 50
       if (cfg.maxVolume && cfg.maxVolume >= 100) {
         configuredMaxVolume.value = Math.min(200, Math.round(cfg.maxVolume))
@@ -1443,6 +1498,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  resetSeekThumb()
   stopLineSwitchListener?.()
   if (state.value.miniMode) {
     Backend.playerToggleMiniMode().catch(() => {})
@@ -1859,23 +1915,24 @@ onBeforeUnmount(() => {
         class="seek-bar-wrap"
         @mousedown="onSeekMouseDown"
         @mousemove="onSeekHoverMove"
-        @mouseleave="hoverSeek = false"
+        @mouseleave="onSeekHoverLeave"
       >
         <div
           v-if="(hoverSeek || draggingSeek) && state.durationSec > 0"
           class="seek-preview-tip"
           :class="{
-            'has-thumb': Boolean(hoverThumbUrl && !hoverThumbFailed),
+            'has-thumb': Boolean(showSeekPreview && hoverThumbUrl),
             'with-heatmap': showDanmakuHeatmap,
           }"
           :style="{ left: `${Math.min(92, Math.max(8, (draggingSeek ? dragPct : hoverPct) * 100))}%` }"
         >
           <img
-            v-if="hoverThumbUrl && !hoverThumbFailed"
+            v-if="showSeekPreview && hoverThumbUrl"
+            :key="hoverThumbUrl"
             :src="hoverThumbUrl"
             alt=""
             class="seek-preview-thumb"
-            @error="hoverThumbFailed = true"
+            @error="hoverThumbUrl = ''"
           />
           <span v-if="hoverChapterInfo" class="seek-preview-chapter">{{ hoverChapterInfo.title }}</span>
           <span class="seek-preview-label">{{ hoverPreviewTime }}</span>
@@ -1908,13 +1965,15 @@ onBeforeUnmount(() => {
             }"
           />
           <div class="seek-fill" :style="{ width: `${progressPct}%` }" />
-          <span
-            v-for="(ch, idx) in state.chapters.slice(1)"
-            :key="idx"
-            class="seek-chapter-dot"
-            :style="{ left: state.durationSec > 0 ? `${(ch.time / state.durationSec) * 100}%` : '0%' }"
-            :title="ch.title"
-          />
+          <template v-if="showPlayerChapters">
+            <span
+              v-for="(ch, idx) in state.chapters.slice(1)"
+              :key="idx"
+              class="seek-chapter-dot"
+              :style="{ left: state.durationSec > 0 ? `${(ch.time / state.durationSec) * 100}%` : '0%' }"
+              :title="ch.title"
+            />
+          </template>
           <div class="seek-thumb" :style="{ left: `${progressPct}%` }" />
         </div>
       </div>
@@ -2151,7 +2210,7 @@ onBeforeUnmount(() => {
           </AppPopover>
 
           <AppPopover
-            v-if="state.chapters.length > 0"
+            v-if="showPlayerChapters && state.chapters.length > 0"
             v-model:show="showChapterPanel"
             trigger="click"
             placement="top-end"
@@ -2884,7 +2943,6 @@ onBeforeUnmount(() => {
   object-fit: cover;
   border-radius: 6px;
   display: block;
-  background: #000;
 }
 
 .seek-preview-chapter {

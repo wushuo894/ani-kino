@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -244,6 +245,53 @@ func TestRecommendationCandidatesSharesSnapshot(t *testing.T) {
 	items, err := client.RecommendationCandidates(ctx, src)
 	if err != nil || len(items) != 1 || items[0].Collection != "" || requests.Load() != 1 {
 		t.Fatalf("unexpected recommendation snapshot: %+v, requests=%d, err=%v", items, requests.Load(), err)
+	}
+	if _, err := client.ListSchedule(ctx, src, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	matches, err := client.SearchItems(ctx, src, "One")
+	if err != nil || len(matches) != 1 || requests.Load() != 1 {
+		t.Fatalf("search and schedule did not reuse the subscription response: %+v, requests=%d, err=%v", matches, requests.Load(), err)
+	}
+}
+
+// TestSubscriptionSnapshotCancelsUnusedRequest verifies the upstream HTTP request is canceled when its last caller leaves.
+func TestSubscriptionSnapshotCancelsUnusedRequest(t *testing.T) {
+	started := make(chan struct{})
+	stopped := make(chan struct{})
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		close(started)
+		select {
+		case <-r.Context().Done():
+			close(stopped)
+		case <-release:
+		}
+	}))
+	defer server.Close()
+	defer close(release)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	client := NewClient(nil)
+	go func() {
+		_, err := client.SearchItems(ctx, model.MediaSource{ID: "test", URL: server.URL}, "One")
+		done <- err
+	}()
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal("subscription request did not start")
+	}
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("search returned %v after cancellation", err)
+	}
+	select {
+	case <-stopped:
+	case <-time.After(2 * time.Second):
+		t.Fatal("upstream request still running after its last caller was canceled")
 	}
 }
 

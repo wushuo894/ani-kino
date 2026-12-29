@@ -57,7 +57,11 @@ func shelfScope(src model.MediaSource, shelfID string) (string, []any) {
 
 // QueryLocalShelf selects IDs before loading metadata, so Go only receives one page of works.
 func (s *Store) QueryLocalShelf(src model.MediaSource, shelfID, sortKey string, ascending bool, start, limit int, filter model.ShelfFilter) (model.MediaShelfPage, error) {
-	ctx := context.Background()
+	return s.QueryLocalShelfContext(context.Background(), src, shelfID, sortKey, ascending, start, limit, filter)
+}
+
+// QueryLocalShelfContext 将页面查询取消传给索引事务及结果读取。
+func (s *Store) QueryLocalShelfContext(ctx context.Context, src model.MediaSource, shelfID, sortKey string, ascending bool, start, limit int, filter model.ShelfFilter) (model.MediaShelfPage, error) {
 	page := model.MediaShelfPage{Start: start, Items: []model.MediaItem{}}
 	where, args := shelfScope(src, shelfID)
 	if filter.Genre != "" {

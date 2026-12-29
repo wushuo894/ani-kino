@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { imageURL } from '../utils/imageURL'
+import { trackFirstBatch } from '../utils/loadTiming'
 import type { DetailNavigationState } from '../utils/detailNavigation'
 import { getEpisodeSeasons, groupEpisodeVersions } from '../utils/episodes'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
@@ -57,7 +58,7 @@ import HorizontalShelf from '../components/common/HorizontalShelf.vue'
 import PageLoadingLogo from '../components/common/PageLoadingLogo.vue'
 import ShareLinkModal from '../components/common/ShareLinkModal.vue'
 import TmdbRematchModal from '../components/detail/TmdbRematchModal.vue'
-import { App, type DownloadTask, type EpisodeItem, type MediaItem, type MediaSource, type PlaybackTrackChoice, type PlaybackTrackPreview, type PlaybackTrackSelection, type PlaybackTrackVersion, type PlayDetail, type RelatedMedia } from '../mygo'
+import { App, type DownloadTask, type EpisodeItem, type MediaItem, type MediaSource, type PlaybackTrackChoice, type PlaybackTrackPreview, type PlaybackTrackSelection, type PlaybackTrackVersion, type PlayDetail, type RelatedMedia, type SourcePermissions } from '../mygo'
 import { applyMonetFromUrl } from '../composables/useMonetColor'
 import { confirmAction } from '../composables/useConfirmDialog'
 import { formatClock, formatDateCN, formatFileSize, formatMediaDuration } from '../utils/format'
@@ -361,6 +362,7 @@ async function loadDetail(options: LoadDetailOptions = {}) {
   }
   const focusEpisodeId = options?.focusEpisodeId?.trim() || ''
   const seq = ++loadSeq
+  const reportFirst = trackFirstBatch('detail', () => seq === loadSeq && props.visible !== false && document.visibilityState === 'visible')
   episodePageLoading.value = false
   episodePageFailed.value = false
   loading.value = true
@@ -381,6 +383,7 @@ async function loadDetail(options: LoadDetailOptions = {}) {
       res.episodeNextStart = restore.episodeNextStart
     }
     detail.value = res
+    reportFirst()
     if (options.refreshRecommendations) {
       refreshRelatedOnEntry = true
       if (relatedNearViewport.value) void loadRelated()
@@ -477,20 +480,21 @@ const isRemoteServer = computed(() => {
   const t = item.value?.sourceType
   return t === 'emby' || t === 'jellyfin' || t === 'plex'
 })
-const isRemoteAdmin = computed(() => isRemoteServer.value && Boolean(detail.value?.isAdmin))
+const detailSource = computed(() => props.sources.find(source => source.id === props.sourceId))
+const sourcePermissions = ref<SourcePermissions>()
+const isRemoteAdmin = computed(() => isRemoteServer.value && Boolean(sourcePermissions.value?.isAdmin))
+const canDownloadFromSource = computed(() => Boolean(sourcePermissions.value?.canDownload))
 
-// 服务端下载权限检查（严格遵循 Emby/Jellyfin EnableContentDownloading 与 Plex allowSync，本地源自动隐藏）
-const canDownloadFromSource = ref(false)
+// 详情与权限独立加载。来源、线路或账号配置变化后，丢弃上一轮权限结果。
 watch(
-  () => props.sourceId,
-  async (sid) => {
-    canDownloadFromSource.value = false
+  [() => props.sourceId, () => detailSource.value?.activeLineId, () => detailSource.value?.updatedAt, () => detailSource.value?.hidden],
+  async ([sid], _, onCleanup) => {
+    let current = true
+    onCleanup(() => { current = false })
+    sourcePermissions.value = undefined
     if (!sid) return
-    try {
-      canDownloadFromSource.value = await App.canDownloadSource(sid)
-    } catch {
-      canDownloadFromSource.value = false
-    }
+    const permissions = await App.getSourcePermissions(sid).catch(() => undefined)
+    if (current) sourcePermissions.value = permissions
   },
   { immediate: true },
 )

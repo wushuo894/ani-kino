@@ -302,6 +302,22 @@ function resetKeybindings() {
         </div>
         <NSwitch v-model:value="settings.showPlaybackSpeed" />
       </div>
+
+      <div class="setting-row">
+        <div class="row-text">
+          <div class="row-title">进度条缩略图预览</div>
+          <div class="row-sub">悬停或拖拽进度条时显示对应时间点的画面缩略图</div>
+        </div>
+        <NSwitch v-model:value="settings.showSeekPreview" />
+      </div>
+
+      <div class="setting-row">
+        <div class="row-text">
+          <div class="row-title">显示章节标记与入口</div>
+          <div class="row-sub">在进度条上显示章节分隔点与 OP/ED 区间，并显示底部章节列表按钮</div>
+        </div>
+        <NSwitch v-model:value="settings.showPlayerChapters" />
+      </div>
     </div>
 
     <div class="sub-heading">网络播放</div>

@@ -40,6 +40,16 @@ func excludedShelvesBySource(keys []string, sourceID string) map[string]map[stri
 
 // filterShelfEntries 只补查有隐藏设置的来源，并为同一作品的多条结果复用媒体库归属。
 func filterShelfEntries[T any](a *App, records []T, excluded map[string]map[string]bool, itemOf func(T) model.MediaItem) []T {
+	return filterShelfEntriesWithLookup(a, records, excluded, itemOf, true)
+}
+
+// filterShelfEntriesWithLookup 在中间快照只使用已知归属，等待最终结果再补查缺失的媒体库。
+func filterShelfEntriesWithLookup[T any](a *App, records []T, excluded map[string]map[string]bool, itemOf func(T) model.MediaItem, lookupMissing bool) []T {
+	return filterShelfEntriesContext(context.Background(), a, records, excluded, itemOf, lookupMissing)
+}
+
+// filterShelfEntriesContext 在查询取消时同步停止媒体库归属补查。
+func filterShelfEntriesContext[T any](parent context.Context, a *App, records []T, excluded map[string]map[string]bool, itemOf func(T) model.MediaItem, lookupMissing bool) []T {
 	if len(records) == 0 || len(excluded) == 0 {
 		return records
 	}
@@ -77,50 +87,53 @@ func filterShelfEntries[T any](a *App, records []T, excluded map[string]map[stri
 		}
 	}
 
-	// 对补查统一限时和限并发，服务器慢或离线时仍可返回其他观看记录。
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	var jobs errgroup.Group
-	jobs.SetLimit(8)
-	for _, group := range aniSources {
-		if a.anirss != nil {
-			jobs.Go(func() error {
-				group.aniMembers, _, _ = readWithinSourceLineBudget(ctx, a, group.source, 5*time.Second, func(ctx context.Context, src model.MediaSource) (map[string]bool, error) {
-					return a.anirss.ListShelfMemberIDs(ctx, src, group.excluded)
+	if lookupMissing {
+		// 对补查统一限时和限并发，服务器慢或离线时仍可返回其他观看记录。
+		ctx, cancel := context.WithTimeout(parent, 5*time.Second)
+		defer cancel()
+		var jobs errgroup.Group
+		jobs.SetLimit(8)
+		for _, group := range aniSources {
+			if a.anirss != nil {
+				jobs.Go(func() error {
+					group.aniMembers, _, _ = readWithinSourceLineBudget(ctx, a, group.source, 5*time.Second, func(ctx context.Context, src model.MediaSource) (map[string]bool, error) {
+						return a.anirss.ListShelfMemberIDs(ctx, src, group.excluded)
+					})
+					return nil
 				})
-				return nil
-			})
+			}
 		}
-	}
-	for _, lookup := range libraries {
-		if lookup.libraryID == "" && lookup.itemID != "" && ctx.Err() == nil {
-			jobs.Go(func() error {
-				lookup.libraryID = a.lookupShelfLibrary(ctx, lookup.source, lookup.itemID)
-				return nil
-			})
+		for _, lookup := range libraries {
+			if lookup.libraryID == "" && lookup.itemID != "" && ctx.Err() == nil {
+				jobs.Go(func() error {
+					lookup.libraryID = a.lookupShelfLibrary(ctx, lookup.source, lookup.itemID)
+					return nil
+				})
+			}
 		}
+		_ = jobs.Wait()
 	}
-	_ = jobs.Wait()
 
 	return slices.DeleteFunc(records, func(record T) bool {
 		item := itemOf(record)
 		group := groups[item.SourceID]
 		switch {
 		case group == nil:
-			return false
+			return !lookupMissing && len(excluded[item.SourceID]) > 0
 		case isLocalIndexedSource(group.source.Type):
 			// 当旧快照缺少路径时，只能确认未分目录的整库归属。
 			if item.DirPath == "" && len(group.source.LocalPaths) > 0 {
-				return false
+				return !lookupMissing
 			}
 			return group.excluded[resolveLocalShelfID(group.source, item.DirPath)]
 		case group.source.Type == model.SourceAniRSS:
-			return group.excluded["all"] || group.aniMembers[item.ID]
+			return !lookupMissing || group.excluded["all"] || group.aniMembers[item.ID]
 		default:
 			if item.LibraryID != "" {
 				return group.excluded[item.LibraryID]
 			}
-			return group.excluded[libraries[workKey{item.SourceID, item.ID}].libraryID]
+			libraryID := libraries[workKey{item.SourceID, item.ID}].libraryID
+			return (!lookupMissing && libraryID == "") || group.excluded[libraryID]
 		}
 	})
 }

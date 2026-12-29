@@ -48,6 +48,11 @@ func (a *EmbyAdapter) ListHomeShelves(ctx context.Context, src model.MediaSource
 	return a.cli.ListShelves(ctx, src, 24)
 }
 
+// ListHomeShelvesWithPreview 提前发布 Emby/Jellyfin 媒体库海报行，再返回完整统计。
+func (a *EmbyAdapter) ListHomeShelvesWithPreview(ctx context.Context, src model.MediaSource, publish func([]model.MediaShelf)) ([]model.MediaShelf, error) {
+	return a.cli.ListShelvesWithPreview(ctx, src, 24, publish)
+}
+
 func (a *EmbyAdapter) SearchItems(ctx context.Context, src model.MediaSource, keyword string) ([]model.MediaItem, error) {
 	return a.cli.SearchItems(ctx, src, keyword)
 }

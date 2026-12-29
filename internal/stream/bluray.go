@@ -73,6 +73,31 @@ func (s *Server) handleBlurayISO(w http.ResponseWriter, r *http.Request) {
 	s.serveBlurayISO(w, r, string(rawBytes))
 }
 
+// seekThumbFrameAt 将蓝光正片时间映射到当前剪辑，复用播放用的裁剪清单和解码预卷。
+func (s *Server) seekThumbFrameAt(ctx context.Context, target string, sec int) (seekThumbFrame, string) {
+	frame := seekThumbFrame{target: target, sec: float64(sec)}
+	u, err := url.Parse(target)
+	if err != nil || u.Scheme+"://"+u.Host != s.baseURL || u.Path != "/stream/bluray-iso" {
+		return frame, target
+	}
+	playlist, err := s.BlurayPlaylist(ctx, target)
+	if err != nil {
+		return frame, target
+	}
+	windows := playlist.ReadWindows(float64(sec))
+	if len(windows) == 0 {
+		return frame, target
+	}
+	q := u.Query()
+	q.Set("clip", strconv.Itoa(windows[0].Clip))
+	u.RawQuery = q.Encode()
+	probeTarget := u.String()
+	q.Del("clip")
+	q.Set("concat", strconv.Itoa(sec))
+	u.RawQuery = q.Encode()
+	return seekThumbFrame{target: u.String(), sec: windows[0].Preroll, concat: true}, probeTarget
+}
+
 // serveTimedBluray 提供 FFmpeg 用的裁剪清单和逐段 Range 读取入口。
 func (s *Server) serveTimedBluray(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()

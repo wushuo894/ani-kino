@@ -448,6 +448,15 @@ type ContinueWatchingItem struct {
 	UpdatedAt    int64     `json:"updatedAt"`
 }
 
+// BrowseUpdate 是观看记录、收藏页或远端搜索的一批已就绪结果。
+type BrowseUpdate struct {
+	HomeShelves *HomeShelfSourceResult `json:"homeShelves,omitempty"`
+	Revision    int                    `json:"revision"`
+	History     []ContinueWatchingItem `json:"history,omitempty"`
+	Favorites   *MediaShelfPage        `json:"favorites,omitempty"`
+	Search      *RemoteSearchResult    `json:"search,omitempty"`
+}
+
 // HomeContinueUpdate 是一次首页刷新中已经就绪的继续观看列表。
 type HomeContinueUpdate struct {
 	Revision int                    `json:"revision"`
@@ -461,7 +470,12 @@ type PlayDetail struct {
 	EpisodeNextStart int           `json:"episodeNextStart,omitempty"`
 	LastEpisodeID    string        `json:"lastEpisodeId"`
 	LastPosition     float64       `json:"lastPosition"`
-	IsAdmin          bool          `json:"isAdmin"` // 当前播放源账号是否具备服务端管理员权限（本地源默认为 true）
+}
+
+// SourcePermissions 表示当前账号在播放源上的管理与下载权限。
+type SourcePermissions struct {
+	IsAdmin     bool `json:"isAdmin"`
+	CanDownload bool `json:"canDownload"`
 }
 
 // EpisodePage 是分页播放源返回的一批分集与后续目录偏移。
@@ -614,6 +628,8 @@ type AppSettings struct {
 	SeekStepSec            int                `json:"seekStepSec"`                        // 方向键快进/快退步长（秒）
 	HoldSpeed              float64            `json:"holdSpeed"`                          // 长按右方向键临时倍速（1.5..8.0）
 	ShowPlaybackSpeed      bool               `json:"showPlaybackSpeed"`                  // 播放中常驻显示视频流实时加载速度（默认关闭；载入与缓冲阶段始终显示）
+	ShowPlayerChapters     bool               `json:"showPlayerChapters"`                 // 播放页面显示进度条章节标记与底部章节列表按钮（默认开启）
+	ShowSeekPreview        bool               `json:"showSeekPreview"`                    // 悬停或拖拽进度条时显示画面缩略图预览（默认开启）
 	DemuxerCacheMB         int                `json:"demuxerCacheMb" cloud:"local"`       // 高码率缓冲（MB）
 	CacheMode              string             `json:"cacheMode" cloud:"local"`            // memory | disk（磁盘缓存适合 4K Remux）
 	CacheReadAheadSec      int                `json:"cacheReadAheadSec" cloud:"local"`    // 前向预读秒数（60/120/300/600）
@@ -754,6 +770,8 @@ func DefaultSettings() AppSettings {
 		SeekStepSec:            5,
 		HoldSpeed:              2.0,
 		ShowPlaybackSpeed:      false,
+		ShowPlayerChapters:     true,
+		ShowSeekPreview:        true,
 		DemuxerCacheMB:         256,
 		CacheMode:              "memory",
 		CacheReadAheadSec:      120,
@@ -1652,4 +1670,32 @@ type PluginSubtitleMeta struct {
 	Builtin     bool               `json:"builtin,omitempty"`
 	IconDataURL string             `json:"iconDataUrl,omitempty"`
 	Fields      []PluginParamField `json:"fields,omitempty"`
+}
+
+// FileAssociationGroup 描述一组可设为系统默认打开方式的文件格式及其接管状态。
+type FileAssociationGroup struct {
+	ID             string   `json:"id"`             // video | bluray | plugin
+	Name           string   `json:"name"`           // 分组展示名称
+	Description    string   `json:"description"`    // 分组说明
+	Extensions     []string `json:"extensions"`     // 扩展名列表（不含点号）
+	DefaultChecked bool     `json:"defaultChecked"` // 一键勾选时的默认选中状态
+	MatchedCount   int      `json:"matchedCount"`   // 当前已指向 AniKino 的扩展名数量
+	TotalCount     int      `json:"totalCount"`     // 该分组总扩展名数量
+}
+
+// FileAssociationStatus 描述当前平台文件默认打开方式的能力与各分组接管状态。
+type FileAssociationStatus struct {
+	Platform        string                 `json:"platform"`
+	Supported       bool                   `json:"supported"`                 // 是否支持应用内直接一键设置（macOS / Linux）
+	OpenSettingsURL bool                   `json:"openSettingsUrl,omitempty"` // 是否需跳转系统「默认应用」设置页（Windows）
+	Available       bool                   `json:"available"`                 // 当前运行态是否可执行设置
+	UnavailableHint string                 `json:"unavailableHint,omitempty"` // 不可用说明（如 macOS 开发态无 .app 包）
+	Groups          []FileAssociationGroup `json:"groups"`
+}
+
+// FileAssociationApplyResult 返回一键设置默认打开方式的执行结果统计。
+type FileAssociationApplyResult struct {
+	Succeeded int      `json:"succeeded"`
+	Failed    int      `json:"failed"`
+	FailedExt []string `json:"failedExt,omitempty"`
 }

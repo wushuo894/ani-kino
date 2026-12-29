@@ -524,6 +524,11 @@ func parseEmbyTimestamp(raw string) int64 {
 
 // ListShelves 拉取 Emby / Jellyfin 的真实媒体库（Views）及其下最新条目，用于首页按库分排展示。
 func (c *Client) ListShelves(ctx context.Context, src model.MediaSource, perShelfLimit int) ([]model.MediaShelf, error) {
+	return c.ListShelvesWithPreview(ctx, src, perShelfLimit, nil)
+}
+
+// ListShelvesWithPreview 在查询管理权限和精确总数的结果返回前发布海报行。
+func (c *Client) ListShelvesWithPreview(ctx context.Context, src model.MediaSource, perShelfLimit int, publish func([]model.MediaShelf)) ([]model.MediaShelf, error) {
 	if err := c.ensureReady(ctx, &src); err != nil {
 		return nil, err
 	}
@@ -533,36 +538,26 @@ func (c *Client) ListShelves(ctx context.Context, src model.MediaSource, perShel
 	httpClient := BuildHTTPClient(src)
 	authQuery := mediaAuthQuery(src)
 
-	// 并发拉取管理员状态与媒体库视图列表，减少首屏串行 RTT
-	var (
-		canScan   bool
-		viewsResp struct {
-			Items []struct {
-				ID             string            `json:"Id"`
-				Name           string            `json:"Name"`
-				CollectionType string            `json:"CollectionType"`
-				ImageTags      map[string]string `json:"ImageTags"`
-			} `json:"Items"`
+	// 权限读取与视图、海报请求独立。失败退出时取消权限请求。
+	permissionCtx, cancelPermission := context.WithCancel(ctx)
+	defer cancelPermission()
+	permission := make(chan bool, 1)
+	go func() { permission <- c.IsAdministrator(permissionCtx, src) }()
+
+	var viewsResp struct {
+		Items []struct {
+			ID             string            `json:"Id"`
+			Name           string            `json:"Name"`
+			CollectionType string            `json:"CollectionType"`
+			ImageTags      map[string]string `json:"ImageTags"`
 		}
-		viewsErr error
-		metaWG   sync.WaitGroup
-	)
-	metaWG.Add(2)
-	go func() {
-		defer metaWG.Done()
-		canScan = c.IsAdministrator(ctx, src)
-	}()
-	go func() {
-		defer metaWG.Done()
-		viewsPath := fmt.Sprintf("/Users/%s/Views", url.PathEscape(src.UserID))
-		viewsErr = c.getJSON(ctx, httpClient, src, viewsPath, &viewsResp)
-	}()
-	metaWG.Wait()
-	if viewsErr != nil {
-		return nil, viewsErr
+	}
+	viewsPath := fmt.Sprintf("/Users/%s/Views", url.PathEscape(src.UserID))
+	if err := c.getJSON(ctx, httpClient, src, viewsPath, &viewsResp); err != nil {
+		return nil, err
 	}
 
-	// 有限并发（最多 4 路）拉取各媒体库最新入库列表及真实作品总数，按原始顺序组装
+	// 限并发读取各媒体库最新入库列表，保持服务端视图的原始顺序。
 	slotShelves := make([]*model.MediaShelf, len(viewsResp.Items))
 	sem := make(chan struct{}, 4)
 	var wg sync.WaitGroup
@@ -611,14 +606,6 @@ func (c *Client) ListShelves(ctx context.Context, src model.MediaSource, perShel
 				converted = append(converted, c.convertMediaItem(src, it))
 			}
 
-			// 若命中单页上限，补充一次极速 Limit=0 计数以拿到该媒体库真实总作品数
-			totalCount := len(converted)
-			if len(converted) >= perShelfLimit {
-				if cnt, err := c.CountLibraryItems(ctx, src, viewID); err == nil && cnt > totalCount {
-					totalCount = cnt
-				}
-			}
-
 			slotShelves[i] = &model.MediaShelf{
 				ID:         viewID,
 				SourceID:   src.ID,
@@ -626,8 +613,7 @@ func (c *Client) ListShelves(ctx context.Context, src model.MediaSource, perShel
 				Title:      viewName,
 				CoverURL:   coverURL,
 				Collection: collType,
-				CanScan:    canScan,
-				TotalCount: totalCount,
+				TotalCount: len(converted),
 				Items:      converted,
 			}
 		}(idx, v.ID, v.Name, v.CollectionType, v.ImageTags["Primary"])
@@ -639,6 +625,28 @@ func (c *Client) ListShelves(ctx context.Context, src model.MediaSource, perShel
 		if sh != nil {
 			shelves = append(shelves, *sh)
 		}
+	}
+	if publish != nil && len(shelves) > 0 {
+		publish(slices.Clone(shelves))
+	}
+
+	// 只给取满预览条数的媒体库补查总数，避免阻塞首批海报。
+	var counts errgroup.Group
+	counts.SetLimit(4)
+	for i, shelf := range shelves {
+		if len(shelf.Items) >= perShelfLimit {
+			counts.Go(func() error {
+				if total, err := c.CountLibraryItems(ctx, src, shelf.ID); err == nil && total > shelf.TotalCount {
+					shelves[i].TotalCount = total
+				}
+				return nil
+			})
+		}
+	}
+	_ = counts.Wait()
+	canScan := <-permission
+	for i := range shelves {
+		shelves[i].CanScan = canScan
 	}
 	return shelves, nil
 }

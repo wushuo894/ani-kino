@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -23,6 +22,7 @@ import (
 	"github.com/wushuo894/ani-kino/internal/source/emby"
 	"github.com/wushuo894/ani-kino/internal/source/local"
 	"github.com/wushuo894/ani-kino/internal/source/plex"
+	"github.com/wushuo894/ani-kino/internal/stream"
 	"github.com/wushuo894/ani-kino/internal/sysinfo"
 )
 
@@ -787,7 +787,8 @@ func (a *App) playEpisodeAttempt(seq uint64, sourceID, itemID, episodeID, preset
 	log.Printf("[AniKino][Playback] target_ready session=%d source=%q type=%q offline=%t elapsedMs=%d",
 		seq, sourceID, item.SourceType, offlineFile != "", time.Since(started).Milliseconds())
 	playErr := a.player.Play(player.PlayRequest{
-		Session: seq,
+		Session:          seq,
+		StartupStartedAt: started,
 		OnStarted: func() {
 			// 只有正式起播的请求才能修改当前弹幕与观看记录。
 			a.dmMu.Lock()
@@ -1632,7 +1633,25 @@ func (a *App) PlayerGetSeekThumbURL(sec int) string {
 	if target == "" {
 		return ""
 	}
-	return a.stream.SeekThumbURL(target, sec)
+	return a.stream.SeekThumbURL(target, sec, seekThumbHDRMode(st))
+}
+
+// seekThumbHDRMode 根据当前播放器的色彩信息判断进度条预览图是否需要 HDR -> SDR 色调映射。
+func seekThumbHDRMode(st model.PlayerPlaybackState) string {
+	info := strings.ToLower(strings.TrimSpace(st.ColorInfo))
+	switch {
+	case strings.Contains(info, "hlg"), strings.Contains(info, "arib-std-b67"), strings.Contains(info, "profile 8.4"):
+		return stream.SeekThumbHDRHLG
+	case strings.Contains(info, "hdr10"), strings.Contains(info, "pq"), strings.Contains(info, "2084"):
+		return stream.SeekThumbHDRPQ
+	case strings.Contains(info, "dolby vision"):
+		// 只有标准 HDR 基础层才能走普通 PQ/HLG 映射，P5 必须应用 RPU。
+		return stream.SeekThumbDolbyVision
+	case st.HDREDR:
+		return stream.SeekThumbHDRPQ
+	default:
+		return ""
+	}
 }
 
 // RefreshAniRSSItem 在详情页一键触发 ANI-RSS 刷新指定订阅。
@@ -1662,10 +1681,22 @@ func (a *App) PlayerToggleAlwaysOnTop() bool {
 
 // SearchRemoteItemsWithStatus 并行搜索可见源，按本次搜索的媒体库显隐选项筛选结果。
 func (a *App) SearchRemoteItemsWithStatus(sourceID, keyword string, includeHiddenShelves bool) (model.RemoteSearchResult, error) {
-	out := model.RemoteSearchResult{Items: []model.MediaItem{}}
+	return a.searchRemoteItemsWithStatus(context.Background(), sourceID, keyword, includeHiddenShelves, nil)
+}
+
+// RefreshRemoteSearch 按完成顺序发布远端搜索快照，最终结果保留来源顺序和失败统计。
+func (a *App) RefreshRemoteSearch(ctx context.Context, sourceID, keyword string, includeHiddenShelves bool, revision int) (model.RemoteSearchResult, error) {
+	return a.searchRemoteItemsWithStatus(ctx, sourceID, keyword, includeHiddenShelves, func(result model.RemoteSearchResult) {
+		a.publishBrowseUpdate(model.BrowseUpdate{Revision: revision, Search: &result})
+	})
+}
+
+// searchRemoteItemsWithStatus 在单源请求内完成隐藏媒体库过滤，避免慢源及归属补查挡住其他源。
+func (a *App) searchRemoteItemsWithStatus(ctx context.Context, sourceID, keyword string, includeHiddenShelves bool, publish func(model.RemoteSearchResult)) (model.RemoteSearchResult, error) {
+	empty := model.RemoteSearchResult{Items: []model.MediaItem{}}
 	keyword = strings.TrimSpace(keyword)
 	if keyword == "" {
-		return out, nil
+		return empty, nil
 	}
 	var targets []model.MediaSource
 	if sourceID != "" {
@@ -1676,65 +1707,76 @@ func (a *App) SearchRemoteItemsWithStatus(sourceID, keyword string, includeHidde
 		var err error
 		targets, err = a.store.ListSources()
 		if err != nil {
-			return out, err
+			return empty, err
 		}
 	}
 	targets = a.filterVisibleSources(targets)
+	var excluded map[string]map[string]bool
+	if !includeHiddenShelves {
+		cfg, _ := a.store.GetSettings()
+		excluded = excludedShelvesBySource(cfg.SearchHiddenShelves, sourceID)
+	}
 	type searchResult struct {
 		items []model.MediaItem
 		err   error
 	}
-	results := make([]searchResult, len(targets))
-	var wg sync.WaitGroup
-	for i, src := range targets {
-		provider, ok := a.registry.AsSearch(src.Type)
-		if !ok {
-			continue
+	collect := func(results []searchResult) (model.RemoteSearchResult, error) {
+		out := model.RemoteSearchResult{Items: []model.MediaItem{}}
+		if err := ctx.Err(); err != nil {
+			return out, err
 		}
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-			defer cancel()
-			if a.isSourceVisible(src) {
-				results[i].items, results[i].err = provider.SearchItems(ctx, src, keyword)
+		visible, err := a.visibleBrowseSources()
+		if err != nil {
+			return out, err
+		}
+		for i, result := range results {
+			if !visible[targets[i].ID] {
+				continue
 			}
-		}()
+			if result.err != nil {
+				out.FailedSources++
+				continue
+			}
+			out.Items = append(out.Items, result.items...)
+		}
+		return out, nil
 	}
-	wg.Wait()
+	var update func([]searchResult)
+	if publish != nil {
+		update = func(results []searchResult) {
+			out, err := collect(results)
+			if err == nil {
+				publish(out)
+			}
+		}
+	}
 
-	// 搜索期间可能锁定隐私或隐藏播放源，提交结果前重新检查当前可见性。
-	current, err := a.store.ListSources()
-	if err != nil {
-		return out, err
-	}
-	visible := make(map[string]bool)
-	for _, src := range a.filterVisibleSources(current) {
-		visible[src.ID] = true
-	}
-	seen := make(map[[2]string]bool)
-	for i, result := range results {
-		if !visible[targets[i].ID] {
-			continue
+	results := collectBrowseSources(targets, func(src model.MediaSource) searchResult {
+		provider, ok := a.registry.AsSearch(src.Type)
+		if !ok || !a.isSourceVisible(src) {
+			return searchResult{}
 		}
-		if result.err != nil {
-			out.FailedSources++
-			continue
+		requestCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+		items, err := provider.SearchItems(requestCtx, src, keyword)
+		cancel()
+		if err != nil {
+			return searchResult{err: err}
 		}
-		for _, item := range result.items {
-			item.SourceID = targets[i].ID
-			key := [2]string{item.SourceID, item.ID}
-			if !seen[key] {
-				seen[key] = true
-				out.Items = append(out.Items, item)
+		unique := make([]model.MediaItem, 0, len(items))
+		seen := make(map[string]bool, len(items))
+		for _, item := range items {
+			if !seen[item.ID] {
+				seen[item.ID] = true
+				item.SourceID = src.ID
+				unique = append(unique, item)
 			}
 		}
-	}
-	if !includeHiddenShelves {
-		cfg, _ := a.store.GetSettings()
-		out.Items = a.filterMediaShelves(out.Items, cfg.SearchHiddenShelves, sourceID)
-	}
-	return out, nil
+		if shelves := excluded[src.ID]; len(shelves) > 0 {
+			unique = filterShelfEntriesContext(ctx, a, unique, map[string]map[string]bool{src.ID: shelves}, func(item model.MediaItem) model.MediaItem { return item }, true)
+		}
+		return searchResult{items: unique}
+	}, update)
+	return collect(results)
 }
 
 // PlexRequestPIN 申请 Plex 官方网页 PIN 授权码并自动打开浏览器登录页。

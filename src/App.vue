@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { imageURL, remapStreamImageURL, streamBaseURL } from './utils/imageURL'
+import { trackFirstBatch } from './utils/loadTiming'
 import { applyWindowFrame, startWindowFrameTracking, windowFrame } from './composables/useWindowFrame'
 import { usePluginStoreUpdates } from './composables/usePluginStoreUpdates'
 import { isIndexedSourceType } from './utils/sourceTypes'
@@ -55,6 +56,7 @@ import {
   type MediaShelfPage,
   type AppUpdateStatus,
   type ContinueWatchingItem,
+  type DeepLinkAction,
   type DownloadTask,
   type EpisodeItem,
   type HomeShelfSourceResult,
@@ -64,6 +66,7 @@ import {
   type MediaSource,
   type PlayerRuntimeStatus,
   type PrivacyStatus,
+  type RemoteSearchResult,
   type ScanProgress,
   type ScheduleDay,
 } from './mygo'
@@ -276,6 +279,8 @@ const activePlayer = ref<{
   episodes: EpisodeItem[]
   presetId: string
   offlineOnly?: boolean
+  directURL?: string
+  directSubURL?: string
 } | null>(null)
 
 watch(
@@ -309,6 +314,14 @@ let shelfJumpRevision = 0
 const loadedShelfItems = computed(() => [...shelfPages.value.values()].flat())
 let shelfRevision = 0
 let shelfBrowseSession = 0
+let shelfBrowseAbort = new AbortController()
+
+// 关闭媒体库或切换来源时，中断旧窗口的索引、文件目录及远端页请求。
+watch([() => activeShelf.value?.sourceId, () => activeShelf.value?.id], () => {
+  shelfBrowseAbort.abort()
+  shelfBrowseAbort = new AbortController()
+}, { flush: 'sync' })
+
 let shelfQueryReady = false
 const activeShelfSourceType = computed(() => {
   const shelf = activeShelf.value
@@ -746,6 +759,7 @@ async function applyPrivacyVisibilityChange(status: PrivacyStatus) {
     }
     detailHistory.value = detailHistory.value.filter(entry => !hiddenIds.has(entry.sourceId))
     browseFavoritesRevision++
+    watchHistoryRequest++
     randomShelfBatches.clear()
     browseFavorites.value = browseFavorites.value.filter(item => !hiddenIds.has(item.sourceId))
     items.value = items.value.filter(item => !hiddenIds.has(item.sourceId))
@@ -850,24 +864,37 @@ async function refreshAfterHistoryDeletion() {
   ])
 }
 
+// 只采集用户所在页面的首批数据，后台补刷不计入页面样本。
+function browsePageVisible() {
+  return !settingsOpen.value && !activeDetail.value && !activePlayer.value && document.visibilityState === 'visible'
+}
+
 let watchHistoryRequest = 0
 const watchHistoryLoading = ref(false)
 const watchHistorySource = ref<string>()
 
-// 只接受最新一次历史请求，避免停止上报之后的新进度被较慢的旧请求覆盖。
+// 逐批显示观看记录，旧范围与旧进度的结果均由本轮请求编号拦截。
 async function refreshWatchHistory() {
   const sid = activeSourceId.value
   const request = ++watchHistoryRequest
   const isCurrent = () => request === watchHistoryRequest && sid === activeSourceId.value
+  const reportFirst = trackFirstBatch('history', () => isCurrent() && activeTab.value === 'history' && browsePageVisible())
   watchHistoryLoading.value = true
+  const applyHistory = (list: ContinueWatchingItem[]) => {
+    if (!isCurrent()) return
+    watchHistory.value = list ?? []
+    watchHistorySource.value = sid
+    if (list?.length) reportFirst()
+  }
+  const stop = events.browseUpdated.on((update) => {
+    if (update.revision === request && update.history) applyHistory(update.history)
+  })
   try {
-    const list = await Backend.listWatchHistory(sid, 50)
-    if (isCurrent()) watchHistory.value = list
+    applyHistory(await Backend.refreshWatchHistory(sid, 50, request))
   } catch {
-    if (isCurrent()) watchHistory.value = []
+    applyHistory([])
   } finally {
-    // 已完成的空结果也属于当前来源，可以正常显示空状态。
-    if (isCurrent()) watchHistorySource.value = sid
+    stop()
     if (request === watchHistoryRequest) watchHistoryLoading.value = false
   }
 }
@@ -898,19 +925,31 @@ const favoriteListLoading = computed(() =>
 )
 let browseFavoritesRevision = 0
 
-// 收藏页单独分页，刷新同一范围时保留已显示的海报。
+// 收藏页逐源显示本页数据，所有来源返回后再提交下一页偏移。
 async function loadBrowseFavorites(start = 0) {
+  if (start && browseFavoritesLoading.value) return
   const revision = ++browseFavoritesRevision
   const scope = favoriteBrowseScope.value
   const isCurrent = () => revision === browseFavoritesRevision && scope === favoriteBrowseScope.value
-  browseFavoritesLoading.value = true
-  try {
-    const page = await Backend.listBrowseFavoritesPage(activeSourceId.value, start, searchKeyword.value.trim())
+  const reportFirst = trackFirstBatch('favorites', () => isCurrent() && activeTab.value === 'favorites' && browsePageVisible())
+  const previous = favoriteResultScope.value === scope ? browseFavorites.value : []
+  if (favoriteResultScope.value !== scope) browseFavoriteNext.value = 0
+  const applyPage = (items: MediaItem[], keepPrevious: boolean) => {
     if (!isCurrent()) return
-    const list = start && favoriteResultScope.value === scope ? [...browseFavorites.value, ...page.items] : page.items
+    const list = keepPrevious ? [...previous, ...items] : items
     browseFavorites.value = [...new Map(list.map(item => [mediaKey(item), item])).values()]
-    browseFavoriteNext.value = page.nextStart
     favoriteResultScope.value = scope
+    if (items.length) reportFirst()
+  }
+  browseFavoritesLoading.value = true
+  const stop = events.browseUpdated.on((update) => {
+    if (update.revision === revision && update.favorites) applyPage(update.favorites.items, true)
+  })
+  try {
+    const page = await Backend.refreshBrowseFavoritesPage(activeSourceId.value, start, searchKeyword.value.trim(), revision)
+    if (!isCurrent()) return
+    applyPage(page.items, start > 0)
+    browseFavoriteNext.value = page.nextStart
   } catch (error) {
     if (!isCurrent()) return
     if (favoriteResultScope.value !== scope) {
@@ -920,6 +959,7 @@ async function loadBrowseFavorites(start = 0) {
     }
     notifyAppError(formatLoadError(error))
   } finally {
+    stop()
     if (revision === browseFavoritesRevision) browseFavoritesLoading.value = false
   }
 }
@@ -958,27 +998,40 @@ async function refreshHomeShelves(scope: string, target?: string, onUpdate?: () 
   const targets = sourceIds().filter(id => (!target || id === target) && !homeShelfPending.value.has(id))
   await Promise.all(targets.map(async id => {
     homeShelfPending.value.add(id)
-    try {
-      const result: HomeShelfSourceResult = await Backend.listHomeShelvesBySource(id)
-        .then(results => results?.find(entry => entry.sourceId === id) ?? { sourceId: id, shelves: [] })
-        .catch(() => ({ sourceId: id, unavailable: true }))
+    const showShelves = (result: HomeShelfSourceResult) => {
       const ids = sourceIds()
       if (!isCurrent() || !ids.includes(id)) return
-
       const shelves = updateHomeSourceShelves(ids, homeShelves.value, result,
         sourceId => confirmedHomeSources.has(sourceId) ? [] : readCachedHomeShelvesForSource(sourceId))
       homeShelves.value = shelves
       items.value = shelfPreviewItems(shelves)
+      return shelves
+    }
+    // 预览快照只影响显示，完整结果到达后再写入媒体库目录。
+    const stop = events.browseUpdated.on((update) => {
+      if (update.revision === revision && update.homeShelves?.sourceId === id && showShelves(update.homeShelves)) {
+        onUpdate?.()
+      }
+    })
+    try {
+      const result: HomeShelfSourceResult = await Backend.refreshSourceHomeShelves(id, revision)
+        .catch(() => ({ sourceId: id, unavailable: true }))
+      const shelves = showShelves(result)
+      if (!shelves) return
       if (result.unavailable) {
         homeShelfFailures.value.add(id)
       } else {
         confirmedHomeSources.add(id)
         homeShelfFailures.value.delete(id)
+        const opened = activeShelf.value
+        const latest = opened?.sourceId === id ? result.shelves?.find(shelf => shelf.id === opened.id) : undefined
+        if (opened && latest) activeShelf.value = { ...opened, canScan: latest.canScan, totalCount: latest.totalCount }
         writeHomeShelfCatalog([result], sources.value)
         writeHomeCache(scope, items.value, continueWatching.value, shelves, animeSchedule.value)
       }
       onUpdate?.()
     } finally {
+      stop()
       if (revision === homeShelvesRevision) homeShelfPending.value.delete(id)
     }
   }))
@@ -999,11 +1052,15 @@ async function refreshItems(silent = false) {
   // 收藏首批数据与首页分区并行请求。
   if (activeTab.value === 'favorites') void loadBrowseFavorites()
   const isCurrent = () => revision === homeRefreshRevision && sid === activeSourceId.value
+  const reportFirst = trackFirstBatch('home', () => isCurrent() && activeTab.value === 'home' && !activeShelf.value && browsePageVisible())
   let anySuccess = false
 
   const showReadySection = (hasContent: boolean) => {
     anySuccess = true
-    if (hasContent && !activeShelf.value) loadingItems.value = false
+    if (hasContent && !activeShelf.value) {
+      loadingItems.value = false
+      reportFirst()
+    }
   }
 
   // 同一绘制帧内合并逐源结果，切换范围或更改显隐配置后丢弃上一轮事件。
@@ -1051,6 +1108,7 @@ async function refreshItems(silent = false) {
     refreshHomeShelves(sid, undefined, () => {
       if (!isCurrent()) return
       if (homeShelves.value.length > 0 || homeShelfFailures.value.size > 0) loadingItems.value = false
+      if (homeShelves.value.length) reportFirst()
     }),
     Backend.listAnimeSchedule(sid).then(list => {
       if (!isCurrent()) return
@@ -1145,13 +1203,16 @@ async function bootstrap() {
       loadingItems.value = false
     }
 
+    // 冷启动协议动作只等待本地配置与来源，远端首页刷新自行完成。
     const refreshPromise = refreshItems(hasCache)
+    const revision = homeRefreshRevision
+    void refreshPromise.catch(() => {
+      if (revision === homeRefreshRevision) loadingItems.value = false
+    })
     if (activeTab.value === 'history') {
-      await Promise.all([refreshPromise, refreshWatchHistory()])
-    } else if (!hasCache) {
-      await refreshPromise
+      void refreshWatchHistory()
     }
-  } finally {
+  } catch {
     loadingItems.value = false
   }
 }
@@ -1275,6 +1336,8 @@ function isCurrentShelf(shelf: MediaShelf, revision: number) {
 
 // 为一次查询重置请求和索引状态；静默刷新保留视口，直到当前页返回。
 function resetShelfPaging(silent = false) {
+  shelfBrowseAbort.abort()
+  shelfBrowseAbort = new AbortController()
   shelfPendingPages = new Set()
   shelfJumpRevision++
   shelfTitleOffsets = new Map()
@@ -1307,15 +1370,19 @@ function updateShelfTotal(page: MediaShelfPage) {
   }
 }
 
-// 以 50 条为一块缓存。服务端如果限制单次返回条数，补齐当前块再发布。
-async function fetchShelfPage(shelf: MediaShelf, order: ShelfPageOrder, start: number, revision: number) {
+// 以 50 条为一块缓存。服务端限制单次条数时先展示已收到的海报，再继续补齐。
+async function fetchShelfPage(shelf: MediaShelf, order: ShelfPageOrder, start: number, revision: number, reportFirst?: () => void) {
+  const queryPage = Backend.queryShelfBrowsePage.with({ signal: shelfBrowseAbort.signal })
   const session = String(shelfBrowseSession)
-  const first = await Backend.queryShelfBrowsePage(shelf.sourceId, shelf.id, order.by, order.asc, start, order.filter, session)
+  const first = await queryPage(shelf.sourceId, shelf.id, order.by, order.asc, start, order.filter, session)
   const items = [...(first.items ?? [])]
   let next = first.nextStart
   while (next > 0 && items.length < SHELF_PAGE_SIZE && isCurrentShelf(shelf, revision)) {
     if (next !== start + items.length || !items.length) throw new Error('服务端返回了无效的媒体库分页')
-    const page = await Backend.queryShelfBrowsePage(shelf.sourceId, shelf.id, order.by, order.asc, next, order.filter, session)
+    cacheShelfPage(start, [...items])
+    updateShelfTotal({ ...first, items, nextStart: next })
+    reportFirst?.()
+    const page = await queryPage(shelf.sourceId, shelf.id, order.by, order.asc, next, order.filter, session)
     if (!page.items?.length || page.nextStart === next) throw new Error('服务端未返回完整的媒体库分页')
     items.push(...page.items.slice(0, SHELF_PAGE_SIZE - items.length))
     next = page.nextStart
@@ -1375,6 +1442,7 @@ async function reloadShelf(shelf: MediaShelf, silent = false) {
   }
 
   shelfLoading.value = true
+  const reportFirst = trackFirstBatch('shelf', () => isCurrentShelf(shelf, revision) && browsePageVisible())
   try {
     if (order.by === 'title' && activeShelfSourceType.value === 'emby' && !Object.keys(order.filter).length) {
       // 字母索引独立读取，不挡住首批海报。
@@ -1382,15 +1450,20 @@ async function reloadShelf(shelf: MediaShelf, silent = false) {
         if (isCurrentShelf(shelf, revision)) shelfTitlePrefixes.value = prefixes ?? []
       }).catch(() => {})
     }
-    const page = await fetchShelfPage(shelf, order, start, revision)
+    const page = await fetchShelfPage(shelf, order, start, revision, reportFirst)
     if (!isCurrentShelf(shelf, revision)) return
     shelfPages.value = new Map([[start, page.items]])
     shelfTitleJump.value = undefined
     updateShelfTotal(page)
+    if (page.items.length) reportFirst()
   } catch (error) {
     if (isCurrentShelf(shelf, revision)) {
-      if (!silent) shelfItems.value = shelf.items || []
-      shelfPageError.value = formatLoadError(error)
+      if (shelfPages.value.has(start)) {
+        shelfPageFailures.value.set(start, formatLoadError(error))
+      } else {
+        if (!silent) shelfItems.value = shelf.items || []
+        shelfPageError.value = formatLoadError(error)
+      }
     }
   } finally {
     if (isCurrentShelf(shelf, revision)) {
@@ -1469,7 +1542,8 @@ function loadShelfRange(range: ShelfRange) {
   starts.sort((a, b) => Math.abs(a - center) - Math.abs(b - center))
   for (const start of starts) {
     if (pending.size >= 3) break
-    if (pending.has(start) || shelfPages.value.has(start) || shelfPageFailures.value.has(start)) continue
+    const size = shelfPages.value.get(start)?.length ?? 0
+    if (pending.has(start) || size >= Math.min(SHELF_PAGE_SIZE, total - start) || shelfPageFailures.value.has(start)) continue
     pending.add(start)
     void fetchShelfPage(shelf, order, start, revision).then(page => {
       if (!isCurrentShelf(shelf, revision)) return
@@ -1628,6 +1702,17 @@ function handleOpenAddSource(prefill?: SourcePrefill | null) {
 }
 
 let playRequestSeq = 0
+let playbackTiming: { seq: number; clickedAt: number; dispatchedAt: number } | undefined
+
+// 以播放页确认可出画为终点，分别记录组件校验与内核等待。
+function handlePlaybackReady(engine: string) {
+  const timing = playbackTiming
+  if (!timing || timing.seq !== playRequestSeq) return
+  playbackTiming = undefined
+  const dispatchMs = Math.round(timing.dispatchedAt - timing.clickedAt)
+  const readyMs = Math.round(performance.now() - timing.clickedAt)
+  void Backend.recordLoadTiming('playback', dispatchMs, readyMs, engine).catch(() => {})
+}
 const playerLaunching = ref(false)
 let notifyAppError: (msg: string) => void = () => {}
 
@@ -1665,6 +1750,7 @@ function showPlaybackStartFailure(error: unknown, fallback: string) {
 }
 
 async function handleQuickPlay(sourceId: string, itemId: string, episodeId: string, download?: DownloadTask) {
+  const clickedAt = performance.now()
   const preview = findPreviewItem(sourceId, itemId)
   const cwHit =
     continueWatching.value.find((c) => c.item.sourceId === sourceId && c.item.id === itemId) ||
@@ -1675,13 +1761,13 @@ async function handleQuickPlay(sourceId: string, itemId: string, episodeId: stri
     initEpTitle && initEpTitle !== baseTitle ? `${baseTitle} · ${initEpTitle}` : baseTitle
 
   const ready = await ensurePlayerAssetsReady(initFullTitle, () =>
-    startQuickPlay(sourceId, itemId, episodeId, download),
+    startQuickPlay(sourceId, itemId, episodeId, download, performance.now()),
   )
   if (!ready) return
-  await startQuickPlay(sourceId, itemId, episodeId, download)
+  await startQuickPlay(sourceId, itemId, episodeId, download, clickedAt)
 }
 
-async function startQuickPlay(sourceId: string, itemId: string, episodeId: string, download?: DownloadTask) {
+async function startQuickPlay(sourceId: string, itemId: string, episodeId: string, download: DownloadTask | undefined, clickedAt: number) {
   const seq = ++playRequestSeq
   const presetId = defaultPresetId.value
   const preview = findPreviewItem(sourceId, itemId)
@@ -1732,6 +1818,7 @@ async function startQuickPlay(sourceId: string, itemId: string, episodeId: strin
     .catch(() => {})
 
   try {
+    playbackTiming = { seq, clickedAt, dispatchedAt: performance.now() }
     if (download) await Backend.playDownloadedEpisodeAt(sourceId, itemId, episodeId, presetId, -1)
     else await Backend.playEpisode(sourceId, itemId, episodeId, presetId)
     if (seq !== playRequestSeq) return
@@ -1762,9 +1849,10 @@ async function handlePlayStarted(payload: {
   episodes: EpisodeItem[]
   presetId: string
 }) {
-  const ready = await ensurePlayerAssetsReady(payload.title, () => startPlayEpisode(payload))
+  const clickedAt = performance.now()
+  const ready = await ensurePlayerAssetsReady(payload.title, () => startPlayEpisode(payload, performance.now()))
   if (!ready) return
-  await startPlayEpisode(payload)
+  await startPlayEpisode(payload, clickedAt)
 }
 
 async function startPlayEpisode(payload: {
@@ -1775,13 +1863,14 @@ async function startPlayEpisode(payload: {
   media?: MediaItem
   episodes: EpisodeItem[]
   presetId: string
-}) {
+}, clickedAt: number) {
   const seq = ++playRequestSeq
   // 点击瞬间切入播放页，后台异步启动内核，消除 1-2 秒等待停顿
   playerFailure.value = null
   playerLaunching.value = true
   activePlayer.value = payload
   try {
+    playbackTiming = { seq, clickedAt, dispatchedAt: performance.now() }
     await Backend.playEpisode(payload.sourceId, payload.itemId, payload.episodeId, payload.presetId)
     if (seq !== playRequestSeq) return
     playerLaunching.value = false
@@ -1821,6 +1910,68 @@ async function handlePlayerSwitchEpisode(nextEpId: string) {
   }
 }
 
+// 统一处理双击本地文件、拖入窗口与 anikino://play 直链播放，保留起播加载态与失败恢复面板。
+async function startDirectPlayback(
+  url: string,
+  title: string,
+  subUrl: string,
+  startSec: number,
+  presetId: string,
+) {
+  const seq = ++playRequestSeq
+  const displayTitle = title || '外部直链播放'
+  playerFailure.value = null
+  playerLaunching.value = true
+  activeDetail.value = null
+  activePlayer.value = {
+    sourceId: 'direct',
+    itemId: 'direct',
+    episodeId: 'direct',
+    title: displayTitle,
+    episodes: [
+      {
+        id: 'direct',
+        itemId: 'direct',
+        season: 1,
+        seasonTitle: '外部唤起',
+        episode: 1,
+        episodeTitle: displayTitle,
+        overview: '',
+        aired: '',
+        runtime: '',
+        filePath: '',
+        fileName: displayTitle,
+        extName: '',
+        fileSize: 0,
+        thumbPath: '',
+        thumbUrl: '',
+        streamUrl: url,
+        versionLabel: '',
+        danmakuPath: '',
+        subtitles: [],
+        played: false,
+        positionSec: startSec || 0,
+        durationSec: 0,
+        lastModify: 0,
+      },
+    ],
+    presetId,
+    directURL: url,
+    directSubURL: subUrl || '',
+  }
+  try {
+    await Backend.playDirectURL(url, title || '', subUrl || '', startSec || 0, presetId)
+    if (seq !== playRequestSeq) return
+    playerLaunching.value = false
+  } catch (err: any) {
+    if (seq !== playRequestSeq) return
+    playerLaunching.value = false
+    if (!isCanceledPlayError(err)) {
+      showPlaybackStartFailure(err, '直链播放启动失败')
+    }
+  }
+}
+
 // 保留中断分集及时间点，在当前播放器内重试、切换线路或改播本地副本。
 async function handlePlaybackRetry(local = false, lineId?: string) {
   const failure = playerFailure.value
@@ -1829,16 +1980,26 @@ async function handlePlaybackRetry(local = false, lineId?: string) {
   const seq = ++playRequestSeq
   playerLaunching.value = true
   try {
-    if (lineId) await Backend.switchSourceLine(failure.sourceId, lineId)
-    if (seq !== playRequestSeq) return
-    if (local || current.offlineOnly) {
-      await Backend.playDownloadedEpisodeAt(failure.sourceId, failure.itemId, failure.episodeId, failure.presetId, failure.positionSec)
-      if (seq === playRequestSeq && activePlayer.value) activePlayer.value.offlineOnly = true
-      void Backend.getDownloadedPlayDetail(failure.sourceId, failure.itemId).then(detail => {
-        if (seq === playRequestSeq && activePlayer.value) activePlayer.value.episodes = detail.episodes
-      }).catch(() => {})
+    if (current.sourceId === 'direct' && current.directURL) {
+      await Backend.playDirectURL(
+        current.directURL,
+        current.title,
+        current.directSubURL || '',
+        Math.max(0, failure.positionSec),
+        current.presetId,
+      )
     } else {
-      await Backend.playEpisodeAt(failure.sourceId, failure.itemId, failure.episodeId, failure.presetId, failure.positionSec)
+      if (lineId) await Backend.switchSourceLine(failure.sourceId, lineId)
+      if (seq !== playRequestSeq) return
+      if (local || current.offlineOnly) {
+        await Backend.playDownloadedEpisodeAt(failure.sourceId, failure.itemId, failure.episodeId, failure.presetId, failure.positionSec)
+        if (seq === playRequestSeq && activePlayer.value) activePlayer.value.offlineOnly = true
+        void Backend.getDownloadedPlayDetail(failure.sourceId, failure.itemId).then(detail => {
+          if (seq === playRequestSeq && activePlayer.value) activePlayer.value.episodes = detail.episodes
+        }).catch(() => {})
+      } else {
+        await Backend.playEpisodeAt(failure.sourceId, failure.itemId, failure.episodeId, failure.presetId, failure.positionSec)
+      }
     }
     if (seq === playRequestSeq && playerFailure.value === failure) playerFailure.value = null
   } catch (error) {
@@ -2043,11 +2204,16 @@ const indexedSearchNext = ref(0)
 const indexedSearchLoading = ref(false)
 const indexedSearchFailed = ref(false)
 let searchGeneration = 0
+let searchAbort = new AbortController()
+let reportFirstSearchBatch: (() => void) | undefined
 
 // 关键词、演职员、来源或隐私状态变化都会使旧响应失效。
 const indexedSearchContext = () => [...searchContext(), actorFilter.value, searchIncludeHidden.value] as const
 watch(indexedSearchContext, ([value, , shelfKey, , , , actor]) => {
-  searchGeneration++
+  const generation = ++searchGeneration
+  searchAbort.abort()
+  searchAbort = new AbortController()
+  reportFirstSearchBatch = trackFirstBatch('search', () => generation === searchGeneration && !settingsOpen.value && !activePlayer.value && document.visibilityState === 'visible')
   remoteSearchItems.value = []
   allLocalSearchItems.value = []
   indexedSearchNext.value = 0
@@ -2067,11 +2233,12 @@ async function loadIndexedSearchPage(start = 0) {
   indexedSearchLoading.value = true
   indexedSearchFailed.value = false
   try {
-    const page = await Backend.searchIndexedPage(all ? '' : sourceId, value.trim(), actor, start, includeHidden)
+    const page = await Backend.searchIndexedPage.with({ signal: searchAbort.signal })(all ? '' : sourceId, value.trim(), actor, start, includeHidden)
     if (generation !== searchGeneration) return
     const entries = [...allLocalSearchItems.value, ...(page.items ?? [])]
     allLocalSearchItems.value = [...new Map(entries.map(item => [mediaKey(item), item])).values()]
     indexedSearchNext.value = page.nextStart
+    if (page.items.length) reportFirstSearchBatch?.()
   } catch {
     if (generation === searchGeneration) indexedSearchFailed.value = true
   } finally {
@@ -2079,18 +2246,31 @@ async function loadIndexedSearchPage(start = 0) {
   }
 }
 
+// 远端结果与本地索引并行，远端快照包含当前已完成来源的累计结果。
 watchDebounced(indexedSearchContext, async ([value, sourceId, shelfKey, all, , , actor, includeHidden]) => {
   const keyword = value.trim()
   if ((!keyword && !actor) || shelfKey) return
   const generation = searchGeneration
-  const updateRemote = keyword && !actor ? Backend.searchRemoteItemsWithStatus(all ? '' : sourceId, keyword, includeHidden).then(result => {
-    if (generation !== searchGeneration) return
-    remoteSearchItems.value = result.items
-    searchFailedSources.value += result.failedSources
-  }).catch(() => {
-    if (generation === searchGeneration) searchFailedSources.value++
-  }) : Promise.resolve()
-  await Promise.all([updateRemote, loadIndexedSearchPage()])
+  const indexed = loadIndexedSearchPage()
+  if (keyword && !actor) {
+    const applyRemote = (result: RemoteSearchResult) => {
+      if (generation !== searchGeneration) return
+      remoteSearchItems.value = result.items
+      searchFailedSources.value = result.failedSources
+      if (result.items.length) reportFirstSearchBatch?.()
+    }
+    const stop = events.browseUpdated.on((update) => {
+      if (update.revision === generation && update.search) applyRemote(update.search)
+    })
+    try {
+      applyRemote(await Backend.refreshRemoteSearch.with({ signal: searchAbort.signal })(all ? '' : sourceId, keyword, includeHidden, generation))
+    } catch {
+      if (generation === searchGeneration) searchFailedSources.value++
+    } finally {
+      stop()
+    }
+  }
+  await indexed
   if (generation === searchGeneration) searchPending.value = false
 }, { debounce: 320 })
 
@@ -2132,6 +2312,8 @@ const { handleDeepLinkAction } = useDeepLinkHandler({
   handleOpenAddSource,
   handlePlayerSwitchEpisode,
   handlePlayerClosed,
+  ensurePlayerAssetsReady,
+  startDirectPlayback,
   refreshSources,
   refreshItems,
   applyActivePluginTheme,
@@ -2272,8 +2454,10 @@ onMounted(async () => {
   if (customControlsImmersive) {
     stopWindowFrameListener = startWindowFrameTracking()
   }
-  stopDeepLinkListener = events.deeplink.on((act) => {
-    void handleDeepLinkAction(act)
+  let startupLinks: DeepLinkAction[] | undefined = []
+  stopDeepLinkListener = events.deeplink.on((action) => {
+    if (startupLinks) startupLinks.push(action)
+    else void handleDeepLinkAction(action)
   })
   stopScanProgressListener = events.scanProgress.on((prog) => {
     upsertScanTask(prog)
@@ -2370,15 +2554,12 @@ onMounted(async () => {
     })
     .catch(() => {})
   await bootstrap()
-  // 消费冷启动期间到达的 anikino:// 协议唤起请求
-  try {
-    const pending = await Backend.consumePendingDeepLink()
-    if (pending) {
-      await handleDeepLinkAction(pending)
-    }
-  } catch {
-    // 忽略非桌面预览环境错误
-  }
+  // 启动期间收到的动作也可能出现在后端待处理槽中，同一个动作只分发一次。
+  const pendingLink = await Backend.consumePendingDeepLink().catch(() => undefined)
+  const links = startupLinks
+  startupLinks = undefined
+  if (pendingLink && !links.some(action => JSON.stringify(action) === JSON.stringify(pendingLink))) links.unshift(pendingLink)
+  for (const action of links) void handleDeepLinkAction(action)
   // 启动后延迟静默检查一次更新，仅当有新版本时才弹出自定义更新窗；同时空闲预热播放页组件包
   setTimeout(() => {
     preloadPlayerView()
@@ -2387,6 +2568,8 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  searchAbort.abort()
+  shelfBrowseAbort.abort()
   stopPluginUpdateChecks?.()
   if (stopDeepLinkListener) {
     stopDeepLinkListener()
@@ -2461,6 +2644,7 @@ onBeforeUnmount(() => {
             :preferred-engine="playerStatus?.avPlayerAvailable ? playerStatus.preferredEngine : 'libmpv'"
             @close="handlePlayerClosed"
             @switch-episode="handlePlayerSwitchEpisode"
+            @playback-ready="handlePlaybackReady"
           />
 
           <!-- 主界面保持挂载（进入播放器或详情页时仅隐藏），避免返回二级媒体库时丢失排序、筛选与滚动位置 -->

@@ -25,6 +25,7 @@ import { useTheme, type ThemeMode } from '../composables/useTheme'
 import { useAccent } from '../composables/useAccent'
 import HomeShelfSortModal from '../components/settings/HomeShelfSortModal.vue'
 import PinCodeInput from '../components/common/PinCodeInput.vue'
+import PageLoadingLogo from '../components/common/PageLoadingLogo.vue'
 import PlayerAssetGuideModal from '../components/settings/PlayerAssetGuideModal.vue'
 import SettingsAboutPane from '../components/settings/SettingsAboutPane.vue'
 import SettingsAppearancePane from '../components/settings/SettingsAppearancePane.vue'
@@ -143,6 +144,8 @@ const DEFAULT_SETTINGS: AppSettings = {
   seekStepSec: 5,
   holdSpeed: 2.0,
   showPlaybackSpeed: false,
+  showPlayerChapters: true,
+  showSeekPreview: true,
   demuxerCacheMb: 256,
   cacheMode: 'memory',
   cacheReadAheadSec: 120,
@@ -224,7 +227,10 @@ watch(activeGroup, () => {
 })
 const settings = ref<AppSettings>({ ...DEFAULT_SETTINGS })
 const status = ref<PlayerRuntimeStatus | null>(null)
-const cacheStats = ref<ImageCacheStats>({ fileCount: 0, totalSize: 0 })
+const cacheStats = ref<ImageCacheStats>()
+let cacheStatsRequest = 0
+let settingsRequest = 0
+let playerStatusRequest = 0
 const appVersion = ref(bundledAppVersion)
 const saving = ref(false)
 const clearingAssets = ref(false)
@@ -368,7 +374,6 @@ const shelfVisibilitySummary = computed(() => {
 function openShelfModal(mode: 'sort' | 'visibility') {
   shelfModalMode.value = mode
   showShelfModal.value = true
-  if (!loadingHomeShelves.value) void loadAllHomeShelves()
 }
 
 // 旧版首页缓存可提供目录和预览图，新目录快照则优先决定哪些媒体库仍存在。
@@ -394,7 +399,7 @@ async function loadAllHomeShelves() {
     if (!visibleIds.has(id)) shelfSnapshots.delete(id)
   }
   allHomeShelves.value = sources.flatMap(source => cachedShelvesForSource(source.id))
-  if (sources.length === 0) {
+  if (sources.length === 0 || (!showShelfModal.value && activeGroup.value !== 'danmaku')) {
     loadingHomeShelves.value = false
     return
   }
@@ -417,23 +422,47 @@ async function loadAllHomeShelves() {
 }
 
 watch(
-  () => JSON.stringify(shelfSources.value.map(source => [source.id, Boolean(source.hidden)])),
+  [
+    () => JSON.stringify(shelfSources.value.map(source => [source.id, Boolean(source.hidden)])),
+    () => showShelfModal.value || activeGroup.value === 'danmaku',
+  ],
   () => { void loadAllHomeShelves() },
   { immediate: true },
 )
-onBeforeUnmount(() => { shelfRequest++ })
+// 播放器状态独立更新，读取失败时保留上一次状态。
+async function refreshPlayerStatus() {
+  const request = ++playerStatusRequest
+  const result = await App.getPlayerStatus().catch(() => undefined)
+  if (request !== playerStatusRequest || !result) return
+  status.value = result
+  emit('status-updated', result)
+}
 
-async function loadAll(keepEdits = false) {
-  const [cfgRes, stRes, csRes, verRes] = await Promise.allSettled([
-    App.getSettings(),
-    App.getPlayerStatus(),
-    App.getImageCacheStats(),
-    App.getAppVersion(),
-  ])
-  // 同步刷新发出后，用户仍可能开始编辑设置。
-  const canReplaceSettings = !keepEdits || (!isDirty.value && !saving.value)
-  if (canReplaceSettings && cfgRes.status === 'fulfilled' && cfgRes.value) {
-    const merged = { ...DEFAULT_SETTINGS, ...cfgRes.value }
+// 缓存统计会遍历文件，进入对应分组后再后台读取。
+async function refreshCacheStats() {
+  const request = ++cacheStatsRequest
+  const result = await App.getImageCacheStats().catch(() => undefined)
+  if (request === cacheStatsRequest && result) cacheStats.value = result
+}
+
+// 清理缓存后的统计优先于仍在运行的旧查询。
+function applyCacheStats(stats: ImageCacheStats) {
+  cacheStatsRequest++
+  cacheStats.value = stats
+}
+
+watch(activeGroup, (group) => {
+  if (group === 'scraper') void refreshCacheStats()
+})
+
+// 配置一到就显示表单，忽略旧请求以及云同步期间开始的本地编辑。
+async function loadSettings(keepEdits = false) {
+  const request = ++settingsRequest
+  void refreshPlayerStatus()
+  try {
+    const cfg = await App.getSettings()
+    if (request !== settingsRequest || (keepEdits && (isDirty.value || saving.value))) return
+    const merged = { ...DEFAULT_SETTINGS, ...cfg }
     // 若已保存的默认首页源已被删除，界面自动回退为全部播放源
     if (merged.defaultHomeSourceId && !props.sources.some((s) => s.id === merged.defaultHomeSourceId)) {
       merged.defaultHomeSourceId = ''
@@ -467,19 +496,10 @@ async function loadAll(keepEdits = false) {
     }
     settings.value = merged
     savedSnapshot.value = JSON.stringify(settings.value)
-  } else if (canReplaceSettings && cfgRes.status === 'rejected') {
-    savedSnapshot.value = JSON.stringify(settings.value)
-    message.error(cfgRes.reason?.message || '读取设置失败，已展示默认配置')
-  }
-  if (stRes.status === 'fulfilled' && stRes.value) {
-    status.value = stRes.value
-    emit('status-updated', stRes.value)
-  }
-  if (csRes.status === 'fulfilled' && csRes.value) {
-    cacheStats.value = csRes.value
-  }
-  if (verRes.status === 'fulfilled' && verRes.value) {
-    appVersion.value = verRes.value
+  } catch (err) {
+    if (request !== settingsRequest || (keepEdits && (isDirty.value || saving.value))) return
+    if (!savedSnapshot.value) savedSnapshot.value = JSON.stringify(settings.value)
+    message.error(err instanceof Error ? err.message : '读取设置失败')
   }
 }
 
@@ -503,7 +523,7 @@ async function handleImportBackup() {
     if (summary) {
       if (partial) message.warning(summary, { duration: 8000 })
       else message.success(summary)
-      await loadAll()
+      await loadSettings()
       emit('settings-saved', settings.value)
       emit('sources-changed')
     }
@@ -530,7 +550,7 @@ async function handleShelfModalDone() {
 }
 
 async function handleWebDAVSynced() {
-  await loadAll()
+  await loadSettings()
   emit('settings-saved', settings.value)
   emit('sources-changed')
 }
@@ -549,7 +569,7 @@ function handleCheckUpdates() {
 }
 
 async function handleSave(): Promise<boolean> {
-  if (!settings.value) return true
+  if (!savedSnapshot.value) return false
   saving.value = true
   try {
     const sent = JSON.stringify(settings.value)
@@ -575,18 +595,14 @@ async function handleSave(): Promise<boolean> {
       }
     }
     savedSnapshot.value = JSON.stringify(saved)
-    const st = await App.getPlayerStatus()
-    status.value = st
     emit('settings-saved', saved)
-    emit('status-updated', st)
-    // 若用户调低了图片缓存上限，短暂延迟后刷新缓存占用统计
-    setTimeout(() => {
-      void App.getImageCacheStats()
-        .then((stats) => {
-          cacheStats.value = stats
-        })
-        .catch(() => {})
-    }, 350)
+    void refreshPlayerStatus()
+    // 仅在统计可见时重查，给缓存清理留出时间。
+    if (activeGroup.value === 'scraper') {
+      setTimeout(() => {
+        if (viewportRef.value && activeGroup.value === 'scraper') void refreshCacheStats()
+      }, 350)
+    }
     message.success('设置已保存')
     return true
   } catch (err: any) {
@@ -701,25 +717,30 @@ function handleGuideStatusUpdated(st: PlayerRuntimeStatus) {
 let stopWebDAVSyncListener: (() => void) | null = null
 
 onMounted(() => {
-  void loadAll()
+  void loadSettings()
+  void App.getAppVersion().then(version => { if (version) appVersion.value = version }).catch(() => {})
   // 后台自动云同步拉取完成后，若当前页面没有未保存的本地编辑，则刷新设置副本以免旧值回写远端。
   stopWebDAVSyncListener = events.webdavSync.on((res) => {
     if (res?.action === 'auto-pull' || res?.action === 'pull' || res?.action === 'restore') {
       if (!isDirty.value && !saving.value) {
-        void loadAll(true)
+        void loadSettings(true)
       }
     }
   })
 })
 
 onBeforeUnmount(() => {
+  settingsRequest++
+  playerStatusRequest++
+  cacheStatsRequest++
+  shelfRequest++
   stopWebDAVSyncListener?.()
   stopWebDAVSyncListener = null
 })
 </script>
 
 <template>
-  <div v-if="settings" ref="viewportRef" class="settings-viewport">
+  <div ref="viewportRef" class="settings-viewport">
     <div class="settings-container">
       <!-- 左侧轻量分组导航 -->
       <aside class="settings-nav">
@@ -737,7 +758,7 @@ onBeforeUnmount(() => {
         </button>
 
         <div class="settings-nav-save">
-          <NButton type="primary" block round :loading="saving" @click="handleSave">
+          <NButton type="primary" block round :disabled="!savedSnapshot" :loading="saving" @click="handleSave">
             <template #icon>
               <NIcon><SaveOutline /></NIcon>
             </template>
@@ -750,9 +771,11 @@ onBeforeUnmount(() => {
 
       <!-- 右侧分组设置内容区 -->
       <div class="settings-body">
+        <PageLoadingLogo v-if="!savedSnapshot" show label="正在读取设置" compact />
+
         <!-- 1. 外观与首页 -->
         <SettingsAppearancePane
-          v-if="activeGroup === 'appearance'"
+          v-else-if="activeGroup === 'appearance'"
           :settings="settings"
           :all-home-shelves="allHomeShelves"
           :shelf-visibility-summary="shelfVisibilitySummary"
@@ -804,7 +827,7 @@ onBeforeUnmount(() => {
           :cache-stats="cacheStats"
           @open-sources="emit('open-sources')"
           @open-plugins="activeGroup = 'plugins'"
-          @update:cache-stats="(st) => (cacheStats = st)"
+          @update:cache-stats="applyCacheStats"
         />
 
         <!-- 6. 媒体下载 -->
@@ -1106,6 +1129,7 @@ onBeforeUnmount(() => {
 }
 
 .settings-body {
+  position: relative;
   min-width: 0;
 }
 

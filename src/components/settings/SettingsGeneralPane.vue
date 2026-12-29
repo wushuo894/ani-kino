@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { NButton, NIcon, NSelect, NSpace, NSwitch, useMessage } from 'naive-ui'
+import { NButton, NCheckbox, NIcon, NSelect, NSpace, NSwitch, useMessage } from 'naive-ui'
 import {
   CloudUploadOutline,
   CopyOutline,
@@ -12,6 +12,7 @@ import { useCopy } from '../../composables/useCopy'
 import {
   App,
   type AppSettings,
+  type FileAssociationStatus,
   type MediaSource,
   type PrivacyStatus,
   type URLSchemeStatus,
@@ -62,6 +63,67 @@ const startTabOptions = [
 const cleaningOrphanDB = ref(false)
 const urlSchemeStatus = ref<URLSchemeStatus>({ scheme: 'anikino', registered: false })
 const registeringScheme = ref(false)
+const fileAssocStatus = ref<FileAssociationStatus | null>(null)
+const selectedAssocGroups = ref<string[]>(['video', 'plugin'])
+const applyingFileAssoc = ref(false)
+
+const allSelectedAssocMatched = computed(() => {
+  const st = fileAssocStatus.value
+  if (!st || !st.supported || !st.available) return false
+  const selected = new Set(selectedAssocGroups.value)
+  const targetGroups = st.groups.filter((g) => selected.has(g.id))
+  return targetGroups.length > 0 && targetGroups.every((g) => g.totalCount > 0 && g.matchedCount >= g.totalCount)
+})
+
+function toggleAssocGroup(groupId: string, checked: boolean) {
+  const next = new Set(selectedAssocGroups.value)
+  if (checked) next.add(groupId)
+  else next.delete(groupId)
+  selectedAssocGroups.value = Array.from(next)
+}
+
+async function refreshFileAssocStatus(initSelection = false) {
+  try {
+    const st = await App.getFileAssociationStatus()
+    fileAssocStatus.value = st
+    if (initSelection && st.groups?.length) {
+      selectedAssocGroups.value = st.groups
+        .filter((g) => g.defaultChecked || (g.totalCount > 0 && g.matchedCount >= g.totalCount))
+        .map((g) => g.id)
+    }
+  } catch {
+    // 忽略
+  }
+}
+
+async function handleApplyFileAssoc() {
+  const st = fileAssocStatus.value
+  if (!st || applyingFileAssoc.value) return
+  if (st.supported && selectedAssocGroups.value.length === 0) {
+    message.warning('请至少勾选一个需要设为默认的文件格式分组')
+    return
+  }
+  applyingFileAssoc.value = true
+  try {
+    const res = await App.applyFileAssociations(selectedAssocGroups.value)
+    if (st.openSettingsUrl) {
+      message.info('已打开 Windows「默认应用」设置，请在列表中选择 AniKino')
+      return
+    }
+    await refreshFileAssocStatus(false)
+    if (res.failed > 0 && res.succeeded > 0) {
+      message.warning(`已设为默认 ${res.succeeded} 项，${res.failed} 项未生效（${(res.failedExt || []).join('、')}）`)
+    } else if (res.succeeded > 0) {
+      message.success(`已将 ${res.succeeded} 种文件格式设为默认由 AniKino 打开`)
+    } else {
+      message.info('未变更任何文件格式关联')
+    }
+  } catch (err: any) {
+    message.error(err?.message || '设置默认打开方式失败')
+  } finally {
+    applyingFileAssoc.value = false
+  }
+}
 
 async function handleCleanupOrphanDB() {
   if (cleaningOrphanDB.value) return
@@ -107,11 +169,14 @@ async function handleCopySchemeExample() {
 }
 
 onMounted(async () => {
-  try {
-    urlSchemeStatus.value = await App.getURLSchemeStatus()
-  } catch {
-    // 忽略
-  }
+  await Promise.all([
+    App.getURLSchemeStatus()
+      .then((st) => {
+        urlSchemeStatus.value = st
+      })
+      .catch(() => {}),
+    refreshFileAssocStatus(true),
+  ])
 })
 </script>
 
@@ -358,6 +423,87 @@ onMounted(async () => {
           <NIcon :size="14" class="scheme-template-copy"><CopyOutline /></NIcon>
         </div>
       </div>
+
+      <div v-if="fileAssocStatus" class="setting-row scheme-row">
+        <div class="scheme-top">
+          <div class="row-text">
+            <div class="row-title scheme-title-line">
+              <span>文件默认打开方式</span>
+              <span
+                v-if="fileAssocStatus.supported && fileAssocStatus.available"
+                class="scheme-status-pill"
+                :class="{ ok: allSelectedAssocMatched }"
+              >
+                <span class="scheme-status-dot" />
+                {{ allSelectedAssocMatched ? '已设为默认' : '可一键接管' }}
+              </span>
+            </div>
+            <div class="row-sub">
+              <template v-if="fileAssocStatus.openSettingsUrl">
+                Windows 需在系统「默认应用」中手动确认，点击右侧按钮直达设置页
+              </template>
+              <template v-else-if="!fileAssocStatus.available && fileAssocStatus.unavailableHint">
+                {{ fileAssocStatus.unavailableHint }}
+              </template>
+              <template v-else>
+                双击本地视频或插件包时自动用 AniKino 打开，蓝光 ISO 默认不勾选避免影响镜像挂载
+              </template>
+            </div>
+          </div>
+          <div class="scheme-actions">
+            <NButton
+              size="small"
+              :type="allSelectedAssocMatched ? 'default' : 'primary'"
+              secondary
+              round
+              :loading="applyingFileAssoc"
+              :disabled="!fileAssocStatus.available || (fileAssocStatus.supported && selectedAssocGroups.length === 0)"
+              @click="handleApplyFileAssoc"
+            >
+              {{
+                fileAssocStatus.openSettingsUrl
+                  ? '打开系统默认应用'
+                  : allSelectedAssocMatched
+                    ? '重新应用'
+                    : '一键设为默认'
+              }}
+            </NButton>
+          </div>
+        </div>
+
+        <div v-if="fileAssocStatus.supported" class="assoc-group-list">
+          <div
+            v-for="group in fileAssocStatus.groups"
+            :key="group.id"
+            class="assoc-group-item"
+            :class="{ checked: selectedAssocGroups.includes(group.id), disabled: !fileAssocStatus.available }"
+            role="checkbox"
+            :aria-checked="selectedAssocGroups.includes(group.id)"
+            :aria-disabled="!fileAssocStatus.available"
+            @click="fileAssocStatus.available && toggleAssocGroup(group.id, !selectedAssocGroups.includes(group.id))"
+          >
+            <NCheckbox
+              :checked="selectedAssocGroups.includes(group.id)"
+              :disabled="!fileAssocStatus.available"
+              @click.stop
+              @update:checked="(val: boolean) => toggleAssocGroup(group.id, val)"
+            />
+            <div class="assoc-group-body">
+              <div class="assoc-group-head">
+                <span class="assoc-group-name">{{ group.name }}</span>
+                <span
+                  v-if="fileAssocStatus.available"
+                  class="assoc-group-count"
+                  :class="{ ok: group.totalCount > 0 && group.matchedCount >= group.totalCount }"
+                >
+                  已默认 {{ group.matchedCount }}/{{ group.totalCount }}
+                </span>
+              </div>
+              <div class="assoc-group-desc">{{ group.description }}</div>
+            </div>
+          </div>
+        </div>
+      </div>
     </div>
   </section>
 </template>
@@ -459,5 +605,67 @@ onMounted(async () => {
 
 .scheme-template-bar:hover .scheme-template-copy {
   color: var(--accent);
+}
+
+.assoc-group-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.assoc-group-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-nav-hover);
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.assoc-group-item.checked {
+  border-color: var(--accent-border);
+}
+
+.assoc-group-item.disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+.assoc-group-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.assoc-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.assoc-group-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.assoc-group-count {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-muted);
+  flex-shrink: 0;
+}
+
+.assoc-group-count.ok {
+  color: var(--accent);
+}
+
+.assoc-group-desc {
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--ink-secondary);
 }
 </style>

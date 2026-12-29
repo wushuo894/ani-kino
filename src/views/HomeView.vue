@@ -1547,30 +1547,38 @@ const quarkPreviewItems = ref(new Map<string, MediaItem[]>())
 const quarkPreviewTargets = new Map<Element, MediaShelf>()
 const quarkPreviewVisible = new Map<Element, MediaShelf>()
 let quarkPreviewObserver: IntersectionObserver | undefined
-let quarkPreviewLoading = false
+const quarkPreviewPending = new Set<string>()
 let quarkPreviewRevision = 0
 
-// 只预取进到视口附近的夸克书架，一次读取一个目录。
-async function loadVisibleQuarkPreview() {
-  if (quarkPreviewLoading || props.visible === false) return
-  const shelf = [...quarkPreviewVisible.values()].find(sh => !quarkPreviewItems.value.has(shelfKey(sh)))
-  if (!shelf) return
-  const key = shelfKey(shelf)
+// 只预取视口附近的目录，同时最多读取两个，并合并同库请求。
+function loadVisibleQuarkPreview() {
+  if (props.visible === false) return
+  for (const shelf of quarkPreviewVisible.values()) {
+    if (quarkPreviewPending.size >= 2) return
+    const key = shelfKey(shelf)
+    if (quarkPreviewPending.has(key) || quarkPreviewItems.value.has(key)) continue
+    quarkPreviewPending.add(key)
+    void fetchQuarkPreview(shelf, key)
+  }
+}
+
+// 旧目录请求完成后只释放并发名额，避免覆盖重新加载的书架。
+async function fetchQuarkPreview(shelf: MediaShelf, key: string) {
   const revision = quarkPreviewRevision
-  quarkPreviewLoading = true
   try {
     const page = await App.browseShelfFolder(shelf.sourceId, shelf.id, '', 0)
     if (revision !== quarkPreviewRevision) return
     const items = (page.entries ?? []).flatMap(entry => entry.item ? [entry.item] : [])
     quarkPreviewItems.value.set(key, items.slice(0, 12))
   } catch {
+    if (revision !== quarkPreviewRevision) return
     // 首页书架可继续打开，滚出视口后再进入时可重试预览。
     for (const [el, sh] of quarkPreviewVisible) {
       if (shelfKey(sh) === key) quarkPreviewVisible.delete(el)
     }
   } finally {
-    quarkPreviewLoading = false
-    void loadVisibleQuarkPreview()
+    quarkPreviewPending.delete(key)
+    loadVisibleQuarkPreview()
   }
 }
 
@@ -1584,7 +1592,7 @@ const vQuarkPreview: ObjectDirective<HTMLElement, MediaShelf> = {
         if (entry.isIntersecting && observedShelf) quarkPreviewVisible.set(entry.target, observedShelf)
         else quarkPreviewVisible.delete(entry.target)
       }
-      void loadVisibleQuarkPreview()
+      loadVisibleQuarkPreview()
     }, { rootMargin: '160px 0px' })
     quarkPreviewObserver.observe(el)
   },
@@ -1595,13 +1603,15 @@ const vQuarkPreview: ObjectDirective<HTMLElement, MediaShelf> = {
   },
 }
 
-watch(() => props.shelves, () => {
+// 其他播放源补齐海报或统计时，继续复用当前夸克预览。
+watch(() => props.shelves.filter(shelf => shelf.sourceType === 'quark'), (next, previous) => {
+  if (next.length === previous.length && next.every((shelf, i) => shelf === previous[i])) return
   quarkPreviewRevision++
   quarkPreviewItems.value.clear()
-  void loadVisibleQuarkPreview()
+  loadVisibleQuarkPreview()
 })
 watch(() => props.visible, visible => {
-  if (visible !== false) void loadVisibleQuarkPreview()
+  if (visible !== false) loadVisibleQuarkPreview()
 })
 onBeforeUnmount(() => {
   quarkPreviewRevision++

@@ -184,6 +184,10 @@ export interface AppSettings {
   holdSpeed: number;
   /** 播放中常驻显示视频流实时加载速度（默认关闭；载入与缓冲阶段始终显示） */
   showPlaybackSpeed: boolean;
+  /** 播放页面显示进度条章节标记与底部章节列表按钮（默认开启） */
+  showPlayerChapters: boolean;
+  /** 悬停或拖拽进度条时显示画面缩略图预览（默认开启） */
+  showSeekPreview: boolean;
   /** 高码率缓冲（MB） */
   demuxerCacheMb: number;
   /** memory | disk（磁盘缓存适合 4K Remux） */
@@ -350,6 +354,15 @@ export interface BangumiUser {
   username: string;
   nickname: string;
   avatar: string;
+}
+
+/** BrowseUpdate 是观看记录、收藏页或远端搜索的一批已就绪结果。 */
+export interface BrowseUpdate {
+  homeShelves?: HomeShelfSourceResult;
+  revision: number;
+  history?: ContinueWatchingItem[];
+  favorites?: MediaShelfPage;
+  search?: RemoteSearchResult;
 }
 
 /** ContinueWatchingItem 首页继续观看与观看历史列表项。 */
@@ -620,6 +633,45 @@ export interface EpisodeMarker {
 export interface EpisodePage {
   episodes: EpisodeItem[];
   nextStart: number;
+}
+
+/** FileAssociationApplyResult 返回一键设置默认打开方式的执行结果统计。 */
+export interface FileAssociationApplyResult {
+  succeeded: number;
+  failed: number;
+  failedExt?: string[];
+}
+
+/** FileAssociationGroup 描述一组可设为系统默认打开方式的文件格式及其接管状态。 */
+export interface FileAssociationGroup {
+  /** video | bluray | plugin */
+  id: string;
+  /** 分组展示名称 */
+  name: string;
+  /** 分组说明 */
+  description: string;
+  /** 扩展名列表（不含点号） */
+  extensions: string[];
+  /** 一键勾选时的默认选中状态 */
+  defaultChecked: boolean;
+  /** 当前已指向 AniKino 的扩展名数量 */
+  matchedCount: number;
+  /** 该分组总扩展名数量 */
+  totalCount: number;
+}
+
+/** FileAssociationStatus 描述当前平台文件默认打开方式的能力与各分组接管状态。 */
+export interface FileAssociationStatus {
+  platform: string;
+  /** 是否支持应用内直接一键设置（macOS / Linux） */
+  supported: boolean;
+  /** 是否需跳转系统「默认应用」设置页（Windows） */
+  openSettingsUrl?: boolean;
+  /** 当前运行态是否可执行设置 */
+  available: boolean;
+  /** 不可用说明（如 macOS 开发态无 .app 包） */
+  unavailableHint?: string;
+  groups: FileAssociationGroup[];
 }
 
 /** FolderBrowseResult 表示二级媒体库「文件夹」视图单层目录的浏览结果。 */
@@ -915,8 +967,6 @@ export interface PlayDetail {
   episodeNextStart?: number;
   lastEpisodeId: string;
   lastPosition: number;
-  /** 当前播放源账号是否具备服务端管理员权限（本地源默认为 true） */
-  isAdmin: boolean;
 }
 
 /** PlaybackFailureNotice 保留中断的媒体标识及最后播放位置，供前端原地重试。 */
@@ -1398,6 +1448,12 @@ export interface SourceLineSwitchNotice {
   auto: boolean;
 }
 
+/** SourcePermissions 表示当前账号在播放源上的管理与下载权限。 */
+export interface SourcePermissions {
+  isAdmin: boolean;
+  canDownload: boolean;
+}
+
 /** SubtitleStyleOptions 字幕外观与排布实时参数。 */
 export interface SubtitleStyleOptions {
   /** 0.5..2.0 */
@@ -1603,6 +1659,8 @@ export interface WorkIdentity {
 
 /** App 是通过 MyGo 绑定暴露给 Vue 前端的本机服务。 */
 export const App = {
+  /** ApplyFileAssociations 将选定分组的文件扩展名一键设为由 AniKino 默认打开（Windows 上跳转系统默认应用设置页）。 */
+  applyFileAssociations: bind<[string[]], FileAssociationApplyResult>("App.ApplyFileAssociations", (groupIDs: string[]) => [groupIDs]),
   /** AutoSelectFastestSourceLine 测速后激活响应最快的可用线路。 */
   autoSelectFastestSourceLine: bind<[string], SourceLineProbeResult>("App.AutoSelectFastestSourceLine", (sourceID: string) => [sourceID]),
   /** BeginSubtitleSearch 创建有时限的搜索会话，页面异常退出也能自动释放。 */
@@ -1696,6 +1754,8 @@ export const App = {
   getEpisodePage: bind<[string, string, number], EpisodePage>("App.GetEpisodePage", (sourceID: string, itemID: string, start: number) => [sourceID, itemID, start]),
   /** GetExpandedRelatedItems adds confirmed anime relations and optionally fills the recommendations from other sources. */
   getExpandedRelatedItems: bind<[string, string, boolean], RelatedMedia>("App.GetExpandedRelatedItems", (sourceID: string, itemID: string, crossSource: boolean) => [sourceID, itemID, crossSource]),
+  /** GetFileAssociationStatus 返回当前平台文件默认打开方式的支持情况与各分组已接管数量。 */
+  getFileAssociationStatus: bind<[], FileAssociationStatus>("App.GetFileAssociationStatus", () => []),
   /** GetICloudDriveStatus 检测当前设备 iCloud Drive 是否可用及同步目录路径。 */
   getICloudDriveStatus: bind<[], ICloudDriveStatus>("App.GetICloudDriveStatus", () => []),
   /** GetImageCacheStats 返回远端图片本地磁盘缓存占用统计。 */
@@ -1731,6 +1791,8 @@ export const App = {
   getSettings: bind<[], AppSettings>("App.GetSettings", () => []),
   /** GetShelfTitleOffset 返回标题索引的绝对作品位置，页面滚动后再按正常分页加载。 */
   getShelfTitleOffset: bind<[string, string, string, boolean], number>("App.GetShelfTitleOffset", (sourceID: string, shelfID: string, prefix: string, ascending: boolean) => [sourceID, shelfID, prefix, ascending]),
+  /** GetSourcePermissions 供作品详情独立加载操作权限，权限检查完成后再次确认播放源可见。 */
+  getSourcePermissions: bind<[string], SourcePermissions>("App.GetSourcePermissions", (sourceID: string) => [sourceID]),
   /** GetStreamBaseURL 返回当前本地回环流媒体与图片缓存服务根地址，供前端持久化缓存重映射图片端口。 */
   getStreamBaseURL: bind<[], string>("App.GetStreamBaseURL", () => []),
   /** GetSystemUsage 按需采样当前主机的实时 CPU 与 GPU 利用率（供播放器统计浮层按 2 秒周期轮询，关闭面板时零开销）。 */
@@ -1945,17 +2007,27 @@ export const App = {
   queryShelfBrowsePage: bind<[string, string, string, boolean, number, ShelfFilter, string], MediaShelfPage>("App.QueryShelfBrowsePage", (sourceID: string, shelfID: string, sortKey: string, ascending: boolean, start: number, filter: ShelfFilter, session: string) => [sourceID, shelfID, sortKey, ascending, start, filter, session]),
   /** RecordDonatePromptAction 记录用户在感谢/捐赠弹窗中的选择（support 冷却 14 天，later 冷却 7 天）。 */
   recordDonatePromptAction: bind<[string], void>("App.RecordDonatePromptAction", (action: string) => [action]),
+  /** RecordLoadTiming 只记录页面与内核的耗时，供本机日志和诊断包对照。 */
+  recordLoadTiming: bind<[string, number, number, string], void>("App.RecordLoadTiming", (kind: string, beforeMS: number, totalMS: number, engine: string) => [kind, beforeMS, totalMS, engine]),
   /** RefreshAniRSSItem 在详情页一键触发 ANI-RSS 刷新指定订阅。 */
   refreshAniRSSItem: bind<[string, string], void>("App.RefreshAniRSSItem", (sourceID: string, itemID: string) => [sourceID, itemID]),
+  /** RefreshBrowseFavoritesPage 按来源发布收藏分页快照，并返回本页的最终游标。 */
+  refreshBrowseFavoritesPage: bind<[string, number, string, number], MediaShelfPage>("App.RefreshBrowseFavoritesPage", (sourceID: string, start: number, keyword: string, revision: number) => [sourceID, start, keyword, revision]),
   /** RefreshHomeContinueWatching 逐源推送首页续播，并返回用于下一次刷新的每源候选记录。 */
   refreshHomeContinueWatching: bind<[number, ContinueWatchingItem[], string[]], ContinueWatchingItem[]>("App.RefreshHomeContinueWatching", (revision: number, cached: ContinueWatchingItem[], cachedExcluded: string[]) => [revision, cached, cachedExcluded]),
   /** RefreshPluginStoreStatus updates local versions and compatibility without contacting the store. */
   refreshPluginStoreStatus: bind<[PluginStoreCatalog], PluginStoreCatalog>("App.RefreshPluginStoreStatus", (catalog: PluginStoreCatalog) => [catalog]),
+  /** RefreshRemoteSearch 按完成顺序发布远端搜索快照，最终结果保留来源顺序和失败统计。 */
+  refreshRemoteSearch: bind<[string, string, boolean, number], RemoteSearchResult>("App.RefreshRemoteSearch", (sourceID: string, keyword: string, includeHiddenShelves: boolean, revision: number) => [sourceID, keyword, includeHiddenShelves, revision]),
   /**
    * RefreshRemoteTarget 触发 Emby / Jellyfin / Plex 服务端对指定媒体库、作品或单集执行普通刮削或强制刮削（需管理员权限）。
    * targetKind: "library" | "item" | "episode"；force=true 表示覆盖全部元数据与图片。
    */
   refreshRemoteTarget: bind<[string, string, string, boolean], string>("App.RefreshRemoteTarget", (sourceID: string, targetID: string, targetKind: string, force: boolean) => [sourceID, targetID, targetKind, force]),
+  /** RefreshSourceHomeShelves 在 Emby/Jellyfin 的权限和计数查询完成前先发布海报。 */
+  refreshSourceHomeShelves: bind<[string, number], HomeShelfSourceResult>("App.RefreshSourceHomeShelves", (sourceID: string, revision: number) => [sourceID, revision]),
+  /** RefreshWatchHistory 逐源显示已就绪的观看记录，再返回完整历史。 */
+  refreshWatchHistory: bind<[string, number, number], ContinueWatchingItem[]>("App.RefreshWatchHistory", (sourceID: string, limit: number, revision: number) => [sourceID, limit, revision]),
   /** RegisterURLScheme 手动重新将当前应用注册为 anikino:// 协议默认处理程序。 */
   registerURLScheme: bind<[], void>("App.RegisterURLScheme", () => []),
   /** RelaunchApp 安装更新完成后立即重启应用。 */
@@ -2080,6 +2152,8 @@ export const events = {
   windowFrameChanged: event<WindowFrameState>("windowFrameChanged"),
   /** downloadProgressEvent 向前端实时推送媒体下载任务队列的进度、速率与状态变更。 */
   downloadProgress: event<DownloadSummaryEvent>("downloadProgress"),
+  /** browseUpdatedEvent 返回同一查询已就绪的快照，最终结果仍由原请求返回。 */
+  browseUpdated: event<BrowseUpdate>("browse-updated"),
   /** homeContinueUpdatedEvent 发布已经就绪的首页续播列表，前端按刷新编号丢弃迟到结果。 */
   homeContinueUpdated: event<HomeContinueUpdate>("home-continue-updated"),
   /** sourceLineSwitchedEvent 在后台自动故障回退切换线路时向前端广播，供提示与刷新顶栏状态。 */

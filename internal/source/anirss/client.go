@@ -22,7 +22,6 @@ import (
 	"github.com/wushuo894/ani-kino/internal/model"
 	"github.com/wushuo894/ani-kino/internal/netproxy"
 	"github.com/wushuo894/ani-kino/internal/source/emby"
-	"golang.org/x/sync/singleflight"
 )
 
 // ImageURLBuilder 将远端图片地址包装为带本地磁盘缓存的代理 URL。
@@ -38,8 +37,16 @@ type cachedArtwork struct {
 }
 
 type cachedSubscriptions struct {
+	list     *listAniResp
+	loadedAt time.Time
+}
+
+type subscriptionLoad struct {
+	done    chan struct{}
+	cancel  context.CancelFunc
+	waiters int
 	list    *listAniResp
-	expires time.Time
+	err     error
 }
 
 // Client 是 ANI-RSS 原生播放源客户端，直连 ANI-RSS 的订阅列表、本地刮削详情与 HTTP Range 视频流接口。
@@ -48,7 +55,7 @@ type Client struct {
 
 	browseMu    sync.Mutex
 	browseCache map[string]cachedSubscriptions
-	browseLoads singleflight.Group
+	browseLoads map[string]*subscriptionLoad
 
 	artMu    sync.RWMutex
 	artCache map[string]cachedArtwork
@@ -60,6 +67,7 @@ func NewClient(imageURLBuilder ImageURLBuilder) *Client {
 		buildImageURL: imageURLBuilder,
 		artCache:      make(map[string]cachedArtwork),
 		browseCache:   make(map[string]cachedSubscriptions),
+		browseLoads:   make(map[string]*subscriptionLoad),
 	}
 }
 
@@ -388,50 +396,75 @@ func (c *Client) ListShelfMemberIDs(ctx context.Context, src model.MediaSource, 
 	return members, nil
 }
 
+const subscriptionBrowseTTL = time.Minute
+const subscriptionRecentTTL = 5 * time.Second
+
 // subscriptionSnapshot 供浏览、跨源匹配和推荐复用一分钟内的订阅响应。
 func (c *Client) subscriptionSnapshot(ctx context.Context, src model.MediaSource) (*listAniResp, error) {
-	key := strings.Join([]string{src.ID, src.URL, src.APIKey}, "\x00")
-	now := time.Now()
+	ctx, cancel := context.WithTimeout(ctx, 7*time.Second)
+	defer cancel()
+	return c.loadSubscriptionSnapshot(ctx, src, subscriptionBrowseTTL)
+}
+
+// loadSubscriptionSnapshot 合并同一连接的订阅读取，最后一个调用方取消时停止 HTTP 请求。
+func (c *Client) loadSubscriptionSnapshot(ctx context.Context, src model.MediaSource, maxAge time.Duration) (*listAniResp, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	key := strings.Join([]string{src.ID, normalizeBaseURL(src.URL), strings.TrimSpace(src.APIKey), strconv.FormatBool(src.SkipTLSVerifyForActiveLine())}, "\x00")
 	c.browseMu.Lock()
 	cached := c.browseCache[key]
-	c.browseMu.Unlock()
-	if cached.list != nil && now.Before(cached.expires) {
+	if cached.list != nil && time.Since(cached.loadedAt) < maxAge {
+		c.browseMu.Unlock()
 		return cached.list, nil
 	}
-	// 首页书架与轮播并行加载，只发送一次订阅请求。调用方可独立停止等待。
-	request := c.browseLoads.DoChan(key, func() (any, error) {
-		c.browseMu.Lock()
-		cached := c.browseCache[key]
-		c.browseMu.Unlock()
-		if cached.list != nil && time.Now().Before(cached.expires) {
-			return cached.list, nil
-		}
-		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 7*time.Second)
-		defer cancel()
-		list, err := c.fetchListAni(fetchCtx, src)
-		if err != nil {
-			return nil, err
-		}
-		c.browseMu.Lock()
-		defer c.browseMu.Unlock()
-		now := time.Now()
-		for cacheKey, entry := range c.browseCache {
-			if !now.Before(entry.expires) {
-				delete(c.browseCache, cacheKey)
-			}
-		}
-		c.browseCache[key] = cachedSubscriptions{list: list, expires: now.Add(time.Minute)}
-		return list, nil
-	})
+	load := c.browseLoads[key]
+	if load == nil {
+		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+		load = &subscriptionLoad{done: make(chan struct{}), cancel: cancel}
+		c.browseLoads[key] = load
+		go c.fetchSubscriptionSnapshot(fetchCtx, src, key, load)
+	}
+	load.waiters++
+	c.browseMu.Unlock()
+
 	select {
 	case <-ctx.Done():
-		return nil, ctx.Err()
-	case result := <-request:
-		if result.Err != nil {
-			return nil, result.Err
+		c.browseMu.Lock()
+		load.waiters--
+		if load.waiters == 0 && c.browseLoads[key] == load {
+			delete(c.browseLoads, key)
+			load.cancel()
 		}
-		return result.Val.(*listAniResp), nil
+		c.browseMu.Unlock()
+		return nil, ctx.Err()
+	case <-load.done:
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return load.list, load.err
 	}
+}
+
+// fetchSubscriptionSnapshot 仅缓存仍有效的成功请求，已取消的旧查询不能覆盖后续快照。
+func (c *Client) fetchSubscriptionSnapshot(ctx context.Context, src model.MediaSource, key string, load *subscriptionLoad) {
+	defer load.cancel()
+	load.list, load.err = c.fetchListAni(ctx, src)
+	c.browseMu.Lock()
+	defer c.browseMu.Unlock()
+	if c.browseLoads[key] == load {
+		delete(c.browseLoads, key)
+		if load.err == nil && ctx.Err() == nil {
+			now := time.Now()
+			for cacheKey, entry := range c.browseCache {
+				if now.Sub(entry.loadedAt) >= subscriptionBrowseTTL {
+					delete(c.browseCache, cacheKey)
+				}
+			}
+			c.browseCache[key] = cachedSubscriptions{list: load.list, loadedAt: now}
+		}
+	}
+	close(load.done)
 }
 
 // RecommendationCandidates 只用订阅和已有元数据缓存，推荐查询不会补拉首页轮播所需的详情。
@@ -520,7 +553,7 @@ func (c *Client) RefreshAni(ctx context.Context, src model.MediaSource, aniID st
 
 // ListSchedule 拉取 ANI-RSS 在追番剧的每周更新时间表（周一至周日），并标注今日已更新状态。
 func (c *Client) ListSchedule(ctx context.Context, src model.MediaSource, now time.Time) ([]model.ScheduleDay, error) {
-	list, err := c.fetchListAni(ctx, src)
+	list, err := c.loadSubscriptionSnapshot(ctx, src, subscriptionRecentTTL)
 	if err != nil {
 		return nil, err
 	}
@@ -692,7 +725,7 @@ func (c *Client) SearchItems(ctx context.Context, src model.MediaSource, keyword
 	if kw == "" {
 		return nil, nil
 	}
-	list, err := c.fetchListAni(ctx, src)
+	list, err := c.loadSubscriptionSnapshot(ctx, src, subscriptionRecentTTL)
 	if err != nil {
 		return nil, err
 	}

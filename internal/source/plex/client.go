@@ -535,14 +535,19 @@ func (c *Client) ListHistory(ctx context.Context, src model.MediaSource, limit i
 			Metadata []plexMetadata `json:"Metadata"`
 		} `json:"MediaContainer"`
 	}
-	firstErr := c.getJSON(ctx, httpClient, src, fmt.Sprintf("/library/onDeck?includeGuids=1&X-Plex-Container-Start=0&X-Plex-Container-Size=%d", limit), &onDeckResp)
-
 	var histResp struct {
 		MediaContainer struct {
 			Metadata []plexMetadata `json:"Metadata"`
 		} `json:"MediaContainer"`
 	}
+	// On Deck 与已看历史互相独立，分开记录错误以保留部分结果。
+	var requests sync.WaitGroup
+	var firstErr error
+	requests.Go(func() {
+		firstErr = c.getJSON(ctx, httpClient, src, fmt.Sprintf("/library/onDeck?includeGuids=1&X-Plex-Container-Start=0&X-Plex-Container-Size=%d", limit), &onDeckResp)
+	})
 	secondErr := c.getJSON(ctx, httpClient, src, fmt.Sprintf("/status/sessions/history/all?sort=viewedAt:desc&X-Plex-Container-Start=0&X-Plex-Container-Size=%d", limit), &histResp)
+	requests.Wait()
 
 	combined := append(onDeckResp.MediaContainer.Metadata, histResp.MediaContainer.Metadata...)
 	out := make([]model.ContinueWatchingItem, 0, len(combined))

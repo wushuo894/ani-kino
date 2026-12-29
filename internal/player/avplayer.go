@@ -375,6 +375,10 @@ func (m *Manager) playAVPlayer(ctx context.Context, req PlayRequest) error {
 	firstFrameMs = time.Since(firstFrameStarted).Milliseconds()
 	log.Printf("[AniKino][Player] AVPlayer 起播分解：session=%d remuxMs=%d itemMs=%d firstFrameMs=%d totalMs=%d",
 		req.Session, remuxMs, itemMs, firstFrameMs, time.Since(startAt).Milliseconds())
+	if req.captionHandoff == nil && !req.StartupStartedAt.IsZero() {
+		log.Printf("[AniKino][Playback] avplayer_first_frame session=%d pipeline_ms=%d",
+			req.Session, time.Since(req.StartupStartedAt).Milliseconds())
+	}
 	active := &nativePlayback{
 		driver:         driver,
 		stop:           make(chan struct{}),

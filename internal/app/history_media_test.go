@@ -78,7 +78,7 @@ func TestWatchHistoryShelfVisibility(t *testing.T) {
 		includeHidden bool
 		count         int
 	}{{false, 0}, {true, 1}} {
-		page, err := app.SearchIndexedPage(src.ID, "Hidden", "", 0, tt.includeHidden)
+		page, err := app.SearchIndexedPage(context.Background(), src.ID, "Hidden", "", 0, tt.includeHidden)
 		if err != nil || len(page.Items) != tt.count {
 			t.Fatalf("search includeHidden=%v: got %+v (%v)", tt.includeHidden, page.Items, err)
 		}

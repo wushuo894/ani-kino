@@ -9,7 +9,7 @@ import PluginConfigModal from '../plugins/PluginConfigModal.vue'
 
 const props = defineProps<{
   settings: AppSettings
-  cacheStats: ImageCacheStats
+  cacheStats?: ImageCacheStats
 }>()
 
 const emit = defineEmits<{
@@ -70,7 +70,7 @@ onMounted(() => {
 async function confirmClearCache() {
   const ok = await confirmAction({
     title: '清理本地缓存',
-    content: `确定清理全部 ${props.cacheStats.fileCount} 个本地缓存文件（含海报、剧照、进度条缩略图与繁转简字幕）？清理后浏览时将按需重新生成。`,
+    content: `确定清理全部${props.cacheStats ? ` ${props.cacheStats.fileCount} 个` : ''}本地缓存文件（含海报、剧照、进度条缩略图与繁转简字幕）？清理后浏览时将按需重新生成。`,
     tone: 'warning',
     confirmText: '清理',
   })
@@ -182,7 +182,7 @@ async function handleClearCache() {
       <div class="setting-row">
         <div class="row-text">
           <div class="row-title">图片与缩略图缓存</div>
-          <div class="row-sub">
+          <div v-if="cacheStats" class="row-sub">
             已缓存 {{ cacheStats.fileCount }} 个文件，共占用 {{ formatFileSize(cacheStats.totalSize) || '0 B' }}
           </div>
         </div>

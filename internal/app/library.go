@@ -20,6 +20,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"golang.org/x/sync/errgroup"
 )
 
 func isRemoteHistorySource(t string) bool {
@@ -76,7 +78,7 @@ func (a *App) applyLocalFavorites(items []model.MediaItem) {
 }
 
 // SearchIndexedPage 返回各索引源的搜索页，筛选作品后保留原始分页游标。
-func (a *App) SearchIndexedPage(sourceID, keyword, actor string, start int, includeHiddenShelves bool) (model.MediaShelfPage, error) {
+func (a *App) SearchIndexedPage(ctx context.Context, sourceID, keyword, actor string, start int, includeHiddenShelves bool) (model.MediaShelfPage, error) {
 	out := model.MediaShelfPage{Start: start, Items: []model.MediaItem{}}
 	filter := model.ShelfFilter{Keyword: strings.TrimSpace(keyword), Actor: strings.TrimSpace(actor)}
 	if start < 0 || filter == (model.ShelfFilter{}) {
@@ -90,7 +92,10 @@ func (a *App) SearchIndexedPage(sourceID, keyword, actor string, start int, incl
 		if sourceID != "" && src.ID != sourceID || !isLocalIndexedSource(src.Type) && !(filter.Actor != "" && isRemoteFavoriteSource(src.Type)) {
 			continue
 		}
-		page, err := a.queryShelfPageDefault(src.ID, "", "updated", false, start, filter)
+		page, err := a.queryShelfPage(ctx, src.ID, "", "updated", false, start, filter, "")
+		if ctx.Err() != nil {
+			return out, ctx.Err()
+		}
 		if err != nil {
 			continue
 		}
@@ -104,73 +109,99 @@ func (a *App) SearchIndexedPage(sourceID, keyword, actor string, start int, incl
 	}
 	if !includeHiddenShelves {
 		cfg, _ := a.store.GetSettings()
-		out.Items = a.filterMediaShelves(out.Items, cfg.SearchHiddenShelves, sourceID)
+		out.Items = filterShelfEntriesContext(ctx, a, out.Items, excludedShelvesBySource(cfg.SearchHiddenShelves, sourceID), func(item model.MediaItem) model.MediaItem { return item }, true)
 	}
-	return out, nil
+	return out, ctx.Err()
 }
 
 // ListBrowseFavoritesPage 只读取可按收藏筛选的播放源的当前页。
 func (a *App) ListBrowseFavoritesPage(sourceID string, start int, keyword string) (model.MediaShelfPage, error) {
-	out := model.MediaShelfPage{Start: start, Items: []model.MediaItem{}}
+	return a.listBrowseFavoritesPage(sourceID, start, keyword, nil)
+}
+
+// RefreshBrowseFavoritesPage 按来源发布收藏分页快照，并返回本页的最终游标。
+func (a *App) RefreshBrowseFavoritesPage(sourceID string, start int, keyword string, revision int) (model.MediaShelfPage, error) {
+	return a.listBrowseFavoritesPage(sourceID, start, keyword, func(page model.MediaShelfPage) {
+		a.publishBrowseUpdate(model.BrowseUpdate{Revision: revision, Favorites: &page})
+	})
+}
+
+// listBrowseFavoritesPage 合并同一页的各源结果，部分失败时保留成功来源的数据。
+func (a *App) listBrowseFavoritesPage(sourceID string, start int, keyword string, publish func(model.MediaShelfPage)) (model.MediaShelfPage, error) {
 	sources, err := a.store.ListSources()
 	if err != nil {
-		return out, err
+		return model.MediaShelfPage{Start: start, Items: []model.MediaItem{}}, err
 	}
+	sources = slices.DeleteFunc(sources, func(src model.MediaSource) bool {
+		return !a.isSourceVisible(src) || (sourceID != "" && src.ID != sourceID)
+	})
 	filter := model.ShelfFilter{Favorite: true, Keyword: strings.TrimSpace(keyword)}
-	var wg sync.WaitGroup
-	pages := make([]model.MediaShelfPage, len(sources))
-	errs := make([]error, len(sources))
-	for i, src := range sources {
-		if !a.isSourceVisible(src) || (sourceID != "" && src.ID != sourceID) {
-			continue
+	type favoriteResult struct {
+		page model.MediaShelfPage
+		err  error
+	}
+	collect := func(results []favoriteResult) (model.MediaShelfPage, error) {
+		out := model.MediaShelfPage{Start: start, Items: []model.MediaItem{}}
+		visible, err := a.visibleBrowseSources()
+		if err != nil {
+			return out, err
 		}
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			if isRemoteFavoriteSource(src.Type) || isLocalIndexedSource(src.Type) {
-				pages[i], errs[i] = a.queryShelfPageDefault(src.ID, "", "updated", false, start, filter)
-				return
+		var firstErr error
+		var succeeded bool
+		for i, result := range results {
+			if !visible[sources[i].ID] {
+				continue
 			}
-			pages[i], errs[i] = a.listRecordedFavoritePage(src, start, filter.Keyword)
-			if a.pluginShelfFavorites(src.Type) {
-				// 保留旧版本的本机收藏，同时分页读取插件的服务端收藏。
-				remote, err := a.queryShelfPageDefault(src.ID, "", "updated", false, start, filter)
-				if err == nil {
-					pages[i].Items = append(pages[i].Items, remote.Items...)
-					pages[i].Total += remote.Total
-					pages[i].NextStart = max(pages[i].NextStart, remote.NextStart)
-					errs[i] = nil
+			if result.err != nil {
+				if firstErr == nil {
+					firstErr = result.err
 				}
+				continue
 			}
-		}()
-	}
-	wg.Wait()
-	var firstErr error
-	var succeeded bool
-	for i, page := range pages {
-		if errs[i] != nil {
-			if firstErr == nil {
-				firstErr = errs[i]
+			page := result.page
+			if page.Items == nil {
+				continue
 			}
-			continue
+			succeeded = true
+			out.Items = append(out.Items, page.Items...)
+			out.Total += page.Total
+			if page.NextStart > 0 {
+				out.NextStart = start + 50
+			}
 		}
-		if !a.isSourceVisible(sources[i]) {
-			continue
+		if !succeeded && firstErr != nil {
+			return out, firstErr
 		}
-		if page.Items == nil {
-			continue
-		}
-		succeeded = true
-		out.Items = append(out.Items, page.Items...)
-		out.Total += page.Total
-		if page.NextStart > 0 {
-			out.NextStart = start + 50
+		return out, nil
+	}
+	var update func([]favoriteResult)
+	if publish != nil {
+		update = func(results []favoriteResult) {
+			page, err := collect(results)
+			if err == nil && len(page.Items) > 0 {
+				publish(page)
+			}
 		}
 	}
-	if !succeeded && firstErr != nil {
-		return out, firstErr
-	}
-	return out, nil
+	results := collectBrowseSources(sources, func(src model.MediaSource) favoriteResult {
+		if isRemoteFavoriteSource(src.Type) || isLocalIndexedSource(src.Type) {
+			page, err := a.queryShelfPageDefault(src.ID, "", "updated", false, start, filter)
+			return favoriteResult{page, err}
+		}
+		page, err := a.listRecordedFavoritePage(src, start, filter.Keyword)
+		if a.pluginShelfFavorites(src.Type) {
+			// 保留旧版本的本机收藏，同时分页读取插件的服务端收藏。
+			remote, remoteErr := a.queryShelfPageDefault(src.ID, "", "updated", false, start, filter)
+			if remoteErr == nil {
+				page.Items = append(page.Items, remote.Items...)
+				page.Total += remote.Total
+				page.NextStart = max(page.NextStart, remote.NextStart)
+				err = nil
+			}
+		}
+		return favoriteResult{page, err}
+	}, update)
+	return collect(results)
 }
 
 // listRecordedFavoritePage 从本机收藏记录取一批 ID，只读取这些作品的元数据。
@@ -252,13 +283,25 @@ func (a *App) ListAnimeSchedule(sourceID string) ([]model.ScheduleDay, error) {
 		return days, nil
 	}
 
-	// 多个 ANI-RSS 实例时按星期合并
+	// 多个 ANI-RSS 实例限并发查询，按原来源顺序合并各星期结果。
+	results := make([][]model.ScheduleDay, len(targets))
+	var requests errgroup.Group
+	requests.SetLimit(4)
+	for i, src := range targets {
+		requests.Go(func() error {
+			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+			defer cancel()
+			if days, err := a.anirss.ListSchedule(ctx, src, now); err == nil {
+				results[i] = days
+			}
+			return nil
+		})
+	}
+	_ = requests.Wait()
+	visible, _ := a.visibleBrowseSources()
 	var merged []model.ScheduleDay
-	for _, src := range targets {
-		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
-		days, err := a.anirss.ListSchedule(ctx, src, now)
-		cancel()
-		if err != nil || len(days) == 0 {
+	for i, days := range results {
+		if len(days) == 0 || !visible[targets[i].ID] {
 			continue
 		}
 		if len(merged) == 0 {
@@ -354,6 +397,43 @@ func (a *App) ListHomeShelvesBySource(sourceID string) ([]model.HomeShelfSourceR
 	}
 	wg.Wait()
 	return results, nil
+}
+
+// RefreshSourceHomeShelves 在 Emby/Jellyfin 的权限和计数查询完成前先发布海报。
+func (a *App) RefreshSourceHomeShelves(sourceID string, revision int) (model.HomeShelfSourceResult, error) {
+	result := model.HomeShelfSourceResult{SourceID: sourceID}
+	src, err := a.store.GetSource(sourceID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return result, nil
+	}
+	if err != nil {
+		return result, err
+	}
+	if src == nil || !a.isSourceVisible(*src) {
+		return result, nil
+	}
+	provider, _ := a.registry.AsShelf(src.Type)
+	progressive, ok := provider.(interface {
+		ListHomeShelvesWithPreview(context.Context, model.MediaSource, func([]model.MediaShelf)) ([]model.MediaShelf, error)
+	})
+	if !ok {
+		result.Shelves, err = a.loadSourceHomeShelves(*src, 20*time.Second)
+		return result, err
+	}
+	result.Shelves, _, err = requestWithSourceLine(a, *src, 20*time.Second, func(ctx context.Context, candidate model.MediaSource) ([]model.MediaShelf, error) {
+		return progressive.ListHomeShelvesWithPreview(ctx, candidate, func(shelves []model.MediaShelf) {
+			current, err := a.store.GetSource(sourceID)
+			if err == nil && current != nil && a.isSourceVisible(*current) {
+				preview := model.HomeShelfSourceResult{SourceID: sourceID, Shelves: shelves}
+				a.publishBrowseUpdate(model.BrowseUpdate{Revision: revision, HomeShelves: &preview})
+			}
+		})
+	})
+	current, sourceErr := a.store.GetSource(sourceID)
+	if sourceErr != nil || current == nil || !a.isSourceVisible(*current) {
+		result.Shelves = nil
+	}
+	return result, err
 }
 
 // loadSourceHomeShelves 复用远程货架和本地索引的查询逻辑，查询失败时由首页保留旧结果。
@@ -484,15 +564,18 @@ func matchLocalRootIndex(itemDir string, roots []string) int {
 
 // queryShelfPageDefault 只接受播放源可以在分页前执行的筛选和排序。
 func (a *App) queryShelfPageDefault(sourceID, shelfID, sortKey string, ascending bool, start int, filter model.ShelfFilter) (model.MediaShelfPage, error) {
-	return a.queryShelfPage(sourceID, shelfID, sortKey, ascending, start, filter, "")
+	return a.queryShelfPage(context.Background(), sourceID, shelfID, sortKey, ascending, start, filter, "")
 }
 
 // QueryShelfBrowsePage 将插件游标绑定到当前页面的浏览会话。
-func (a *App) QueryShelfBrowsePage(sourceID, shelfID, sortKey string, ascending bool, start int, filter model.ShelfFilter, session string) (model.MediaShelfPage, error) {
-	return a.queryShelfPage(sourceID, shelfID, sortKey, ascending, start, filter, session)
+func (a *App) QueryShelfBrowsePage(ctx context.Context, sourceID, shelfID, sortKey string, ascending bool, start int, filter model.ShelfFilter, session string) (model.MediaShelfPage, error) {
+	return a.queryShelfPage(ctx, sourceID, shelfID, sortKey, ascending, start, filter, session)
 }
 
-func (a *App) queryShelfPage(sourceID, shelfID, sortKey string, ascending bool, start int, filter model.ShelfFilter, session string) (model.MediaShelfPage, error) {
+func (a *App) queryShelfPage(ctx context.Context, sourceID, shelfID, sortKey string, ascending bool, start int, filter model.ShelfFilter, session string) (model.MediaShelfPage, error) {
+	if err := ctx.Err(); err != nil {
+		return model.MediaShelfPage{}, err
+	}
 	src, err := a.store.GetSource(sourceID)
 	if err != nil {
 		return model.MediaShelfPage{}, err
@@ -501,13 +584,13 @@ func (a *App) queryShelfPage(sourceID, shelfID, sortKey string, ascending bool, 
 		return model.MediaShelfPage{}, errors.New("当前媒体库无法分页加载")
 	}
 	if isRemoteFavoriteSource(src.Type) {
-		page, _, err := requestWithSourceLine(a, *src, 20*time.Second, func(ctx context.Context, candidate model.MediaSource) (model.MediaShelfPage, error) {
+		page, _, err := requestWithSourceLineContext(ctx, a, *src, 20*time.Second, func(ctx context.Context, candidate model.MediaSource) (model.MediaShelfPage, error) {
 			return a.emby.QueryShelfPage(ctx, candidate, shelfID, sortKey, ascending, start, filter)
 		})
 		return page, err
 	}
 	if isLocalIndexedSource(src.Type) {
-		page, err := a.store.QueryLocalShelf(*src, shelfID, sortKey, ascending, start, 50, filter)
+		page, err := a.store.QueryLocalShelfContext(ctx, *src, shelfID, sortKey, ascending, start, 50, filter)
 		for i := range page.Items {
 			a.hydrateItemURLs(&page.Items[i])
 		}
@@ -516,13 +599,13 @@ func (a *App) queryShelfPage(sourceID, shelfID, sortKey string, ascending bool, 
 	if sortKey == "updated" && filter == (model.ShelfFilter{Keyword: filter.Keyword}) {
 		switch src.Type {
 		case model.SourceAniRSS:
-			page, _, err := requestWithSourceLine(a, *src, 20*time.Second, func(ctx context.Context, candidate model.MediaSource) (model.MediaShelfPage, error) {
+			page, _, err := requestWithSourceLineContext(ctx, a, *src, 20*time.Second, func(ctx context.Context, candidate model.MediaSource) (model.MediaShelfPage, error) {
 				return a.anirss.QueryShelfPage(ctx, candidate, shelfID, filter.Keyword, ascending, start, 50, false)
 			})
 			a.applyLocalFavorites(page.Items)
 			return page, err
 		case model.SourcePlex:
-			page, _, err := requestWithSourceLine(a, *src, 20*time.Second, func(ctx context.Context, candidate model.MediaSource) (model.MediaShelfPage, error) {
+			page, _, err := requestWithSourceLineContext(ctx, a, *src, 20*time.Second, func(ctx context.Context, candidate model.MediaSource) (model.MediaShelfPage, error) {
 				return a.plex.QueryShelfPage(ctx, candidate, shelfID, ascending, start, filter.Keyword)
 			})
 			a.applyLocalFavorites(page.Items)
@@ -537,7 +620,7 @@ func (a *App) queryShelfPage(sourceID, shelfID, sortKey string, ascending bool, 
 				HasCapability(string) bool
 				QueryShelfBrowsePage(context.Context, model.MediaSource, string, bool, int, model.ShelfFilter, string) (model.MediaShelfPage, error)
 			}); ok && adapter.HasCapability("shelfKeyword") {
-				page, _, err := requestWithSourceLine(a, *src, 20*time.Second, func(ctx context.Context, candidate model.MediaSource) (model.MediaShelfPage, error) {
+				page, _, err := requestWithSourceLineContext(ctx, a, *src, 20*time.Second, func(ctx context.Context, candidate model.MediaSource) (model.MediaShelfPage, error) {
 					return adapter.QueryShelfBrowsePage(ctx, candidate, shelfID, ascending, start, filter, session)
 				})
 				return page, err
@@ -551,7 +634,7 @@ func (a *App) queryShelfPage(sourceID, shelfID, sortKey string, ascending bool, 
 				QueryShelfPage(context.Context, model.MediaSource, string, bool, int, model.ShelfFilter) (model.MediaShelfPage, error)
 			}); ok && (adapter.HasCapability("shelfFilters") ||
 				adapter.HasCapability("shelfKeyword") && filter == (model.ShelfFilter{Keyword: filter.Keyword})) {
-				page, _, err := requestWithSourceLine(a, *src, 20*time.Second, func(ctx context.Context, candidate model.MediaSource) (model.MediaShelfPage, error) {
+				page, _, err := requestWithSourceLineContext(ctx, a, *src, 20*time.Second, func(ctx context.Context, candidate model.MediaSource) (model.MediaShelfPage, error) {
 					return adapter.QueryShelfPage(ctx, candidate, shelfID, ascending, start, filter)
 				})
 				return page, err
@@ -566,7 +649,7 @@ func (a *App) queryShelfPage(sourceID, shelfID, sortKey string, ascending bool, 
 			HasCapability(string) bool
 			ListShelfItemsPage(context.Context, model.MediaSource, string, bool, int) (model.MediaShelfPage, error)
 		}); ok && adapter.HasCapability("shelfPaging") {
-			page, _, err := requestWithSourceLine(a, *src, 20*time.Second, func(ctx context.Context, candidate model.MediaSource) (model.MediaShelfPage, error) {
+			page, _, err := requestWithSourceLineContext(ctx, a, *src, 20*time.Second, func(ctx context.Context, candidate model.MediaSource) (model.MediaShelfPage, error) {
 				return adapter.ListShelfItemsPage(ctx, candidate, shelfID, ascending, start)
 			})
 			return page, err
@@ -628,7 +711,7 @@ func (a *App) ListShelfPlaybackPage(sourceID, shelfID, mode, keyword string, sta
 		return page, err
 	}
 	if isLocalIndexedSource(src.Type) {
-		return a.queryShelfPage(sourceID, shelfID, "resume", false, start, model.ShelfFilter{Keyword: keyword, Resumable: true}, "")
+		return a.queryShelfPage(context.Background(), sourceID, shelfID, "resume", false, start, model.ShelfFilter{Keyword: keyword, Resumable: true}, "")
 	}
 	if provider, err := a.registry.Get(src.Type); err == nil {
 		if adapter, ok := provider.(interface {
@@ -1504,23 +1587,45 @@ func (a *App) listContinueWatching(sourceID string, limit int) ([]model.Continue
 
 // ListWatchHistory 返回统一观看记录（Emby/Jellyfin/Plex 纯走服务端历史，本地/ANI-RSS 走本地存储，全部视角按时间聚合）。
 func (a *App) ListWatchHistory(sourceID string, limit int) ([]model.ContinueWatchingItem, error) {
+	return a.loadWatchHistory(sourceID, limit, nil)
+}
+
+// RefreshWatchHistory 逐源显示已就绪的观看记录，再返回完整历史。
+func (a *App) RefreshWatchHistory(sourceID string, limit, revision int) ([]model.ContinueWatchingItem, error) {
+	return a.loadWatchHistory(sourceID, limit, func(items []model.ContinueWatchingItem) {
+		a.publishBrowseUpdate(model.BrowseUpdate{Revision: revision, History: items})
+	})
+}
+
+// loadWatchHistory 为隐藏媒体库预留补位空间，发布中间结果时仅展示已确认归属的条目。
+func (a *App) loadWatchHistory(sourceID string, limit int, publish func([]model.ContinueWatchingItem)) ([]model.ContinueWatchingItem, error) {
 	if limit <= 0 {
 		limit = 60
 	}
 	cfg, _ := a.store.GetSettings()
 	excluded := excludedShelvesBySource(cfg.HistoryHiddenShelves, sourceID)
-	if len(excluded) == 0 {
-		return a.listWatchHistory(sourceID, limit)
+	queryLimit := limit
+	if len(excluded) != 0 {
+		queryLimit = max(limit, min(limit, 50)*4)
 	}
-
-	// 多取一批最近记录，为被隐藏的条目留出补位空间，避免无限拉取远端历史。
-	list, err := a.listWatchHistory(sourceID, max(limit, min(limit, 50)*4))
+	var update func([]model.ContinueWatchingItem)
+	if publish != nil {
+		update = func(items []model.ContinueWatchingItem) {
+			items = filterShelfEntriesWithLookup(a, items, excluded, func(record model.ContinueWatchingItem) model.MediaItem {
+				return record.Item
+			}, false)
+			if len(items) > 0 {
+				publish(items[:min(len(items), limit)])
+			}
+		}
+	}
+	list, err := a.listWatchHistory(sourceID, queryLimit, update)
 	list = a.filterPlaybackShelves(list, excluded)
 	return list[:min(len(list), limit)], err
 }
 
 // listWatchHistory 聚合并补齐原始记录，媒体库过滤在待同步进度合并之后执行。
-func (a *App) listWatchHistory(sourceID string, limit int) ([]model.ContinueWatchingItem, error) {
+func (a *App) listWatchHistory(sourceID string, limit int, publish func([]model.ContinueWatchingItem)) ([]model.ContinueWatchingItem, error) {
 	if sourceID != "" {
 		src, err := a.store.GetSource(sourceID)
 		if err == nil && src != nil {
@@ -1552,68 +1657,64 @@ func (a *App) listWatchHistory(sourceID string, limit int) ([]model.ContinueWatc
 		return a.withPendingPlayback(list, sourceID, limit, false), nil
 	}
 
-	// 全部播放源视角：聚合本地源 + 各 Emby / Jellyfin / Plex 服务端观看记录（跳过隐藏源）
-	hiddenSet := a.hiddenSourceIDSet()
-	out := make([]model.ContinueWatchingItem, 0)
-	seen := map[playbackHistoryKey]bool{}
-	if localList, err := a.store.ListContinueWatchingForSource("", limit); err == nil {
-		for i := range localList {
-			if isRemoteHistorySource(localList[i].Item.SourceType) {
-				continue
-			}
-			if hiddenSet[localList[i].Item.SourceID] {
-				continue
-			}
-			a.hydrateHistoryItemMedia(&localList[i].Item)
-			k := historyKey(localList[i])
-			seen[k] = true
-			out = append(out, localList[i])
-		}
-	}
-	rawHistorySources, _ := a.store.ListSources()
-	sources := a.filterVisibleSources(rawHistorySources)
-	if len(sources) > 0 {
-		results := make([][]model.ContinueWatchingItem, len(sources))
-		var wg sync.WaitGroup
-		for idx, src := range sources {
-			hp, ok := a.registry.AsHistory(src.Type)
-			if !ok {
-				continue
-			}
-			wg.Add(1)
-			go func(i int, s model.MediaSource, p interface {
-				ListWatchHistory(context.Context, model.MediaSource, int) ([]model.ContinueWatchingItem, error)
-			}) {
-				defer wg.Done()
-				if remote, _, err := readHistoryWithSourceLine(a, s, 12*time.Second, func(ctx context.Context, candidate model.MediaSource) ([]model.ContinueWatchingItem, error) {
-					return p.ListWatchHistory(ctx, candidate, limit)
-				}); err == nil || len(remote) > 0 {
-					results[i] = remote
-				}
-			}(idx, src, hp)
-		}
-		wg.Wait()
-		for i, remote := range results {
-			if !a.isSourceVisible(sources[i]) {
-				continue
-			}
-			for _, r := range remote {
-				r.Item.SourceID = sources[i].ID
-				k := historyKey(r)
-				if !seen[k] {
-					seen[k] = true
-					out = append(out, r)
-				}
-			}
-		}
-	}
-	sort.SliceStable(out, func(i, j int) bool {
-		return out[i].UpdatedAt > out[j].UpdatedAt
+	// 全部播放源仍使用本机历史和服务端历史的原有去重、排序与待同步进度合并规则。
+	local, _ := a.store.ListContinueWatchingForSource("", limit)
+	local = slices.DeleteFunc(local, func(record model.ContinueWatchingItem) bool {
+		return isRemoteHistorySource(record.Item.SourceType)
 	})
-	if len(out) > limit {
-		out = out[:limit]
+	for i := range local {
+		a.hydrateHistoryItemMedia(&local[i].Item)
 	}
-	return a.withPendingPlayback(out, sourceID, limit, false), nil
+	rawSources, _ := a.store.ListSources()
+	sources := slices.DeleteFunc(a.filterVisibleSources(rawSources), func(src model.MediaSource) bool {
+		_, supported := a.registry.AsHistory(src.Type)
+		return !supported
+	})
+	collect := func(remote [][]model.ContinueWatchingItem) []model.ContinueWatchingItem {
+		hidden := a.hiddenSourceIDSet()
+		out := make([]model.ContinueWatchingItem, 0)
+		seen := map[playbackHistoryKey]bool{}
+		for _, record := range local {
+			if !hidden[record.Item.SourceID] {
+				seen[historyKey(record)] = true
+				out = append(out, record)
+			}
+		}
+		visible, _ := a.visibleBrowseSources()
+		for i, batch := range remote {
+			id := sources[i].ID
+			if !visible[id] {
+				continue
+			}
+			for _, record := range batch {
+				record.Item.SourceID = id
+				key := historyKey(record)
+				if !seen[key] {
+					seen[key] = true
+					out = append(out, record)
+				}
+			}
+		}
+		sort.SliceStable(out, func(i, j int) bool { return out[i].UpdatedAt > out[j].UpdatedAt })
+		return a.withPendingPlayback(out[:min(len(out), limit)], sourceID, limit, false)
+	}
+
+	var update func([][]model.ContinueWatchingItem)
+	if publish != nil {
+		publish(collect(nil))
+		update = func(remote [][]model.ContinueWatchingItem) { publish(collect(remote)) }
+	}
+	results := collectBrowseSources(sources, func(src model.MediaSource) []model.ContinueWatchingItem {
+		provider, ok := a.registry.AsHistory(src.Type)
+		if !ok {
+			return nil
+		}
+		remote, _, _ := readHistoryWithSourceLine(a, src, 12*time.Second, func(ctx context.Context, candidate model.MediaSource) ([]model.ContinueWatchingItem, error) {
+			return provider.ListWatchHistory(ctx, candidate, limit)
+		})
+		return remote
+	}, update)
+	return collect(results), nil
 }
 
 // DeleteWatchHistory 删除单条观看记录（远端源同步清除服务端记录与续播进度，本地源删除本地记录）。

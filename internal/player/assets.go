@@ -96,7 +96,8 @@ func (m *Manager) startAssetDownload(includeMPV, includeShaders bool) error {
 			m.mu.Unlock()
 		}()
 
-		if includeMPV && m.discoverLibmpv("") == "" {
+		needMPV := includeMPV && (m.discoverLibmpv("") == "" || (!includeShaders && AVPlayerAvailable() && !canRenderASS(m.findSubtitleRenderer(""))))
+		if needMPV {
 			if err := DownloadMPVRuntime(ctx, m.runtimeDir, func(stage string, pct int) {
 				m.mu.Lock()
 				m.downloadStage = stage

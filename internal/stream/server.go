@@ -69,6 +69,7 @@ type Server struct {
 	ffmpegMu       sync.RWMutex
 	ffmpegResolver func() string
 	thumbSem       chan struct{}
+	thumbColor     sync.Map // 按源和提示缓存已探明的视频色彩模式。
 
 	remoteMu       sync.RWMutex
 	remoteVer      uint64
@@ -210,19 +211,32 @@ func (s *Server) VideoURL(episodeID string) string {
 	return fmt.Sprintf("%s/stream/video/%s", s.baseURL, url.PathEscape(episodeID))
 }
 
-// SeekThumbURL 返回指定视频在 sec 秒处的进度条预览缩略图代理 URL（按 5 秒网格量化缓存）。
-func (s *Server) SeekThumbURL(target string, sec int) string {
+// seekThumbCacheVersion 使界面和磁盘同时避开旧版色彩映射结果。
+const seekThumbCacheVersion = "6"
+const seekThumbBucketSeconds = 5
+
+// SeekThumbURL 返回指定时间的缩略图 URL。版本号使 WebView 忽略旧版未做 HDR 映射的缓存。
+func (s *Server) SeekThumbURL(target string, sec int, hdrMode ...string) string {
 	if strings.TrimSpace(target) == "" || sec < 0 {
 		return ""
 	}
-	quantized := (sec / 5) * 5
-	encoded := base64.RawURLEncoding.EncodeToString([]byte(target))
-	return fmt.Sprintf("%s/stream/seek-thumb?t=%d&p=%s", s.baseURL, quantized, url.QueryEscape(encoded))
+	query := url.Values{
+		"t": {strconv.Itoa(sec / seekThumbBucketSeconds * seekThumbBucketSeconds)},
+		"p": {base64.RawURLEncoding.EncodeToString([]byte(target))},
+		"v": {seekThumbCacheVersion},
+	}
+	if len(hdrMode) > 0 {
+		if mode := normalizeSeekThumbHDR(hdrMode[0]); mode != "" {
+			query.Set("hdr", mode)
+		}
+	}
+	return s.baseURL + "/stream/seek-thumb?" + query.Encode()
 }
 
 func (s *Server) handleSeekThumb(w http.ResponseWriter, r *http.Request) {
 	secStr := r.URL.Query().Get("t")
 	encoded := r.URL.Query().Get("p")
+	hdrMode := normalizeSeekThumbHDR(r.URL.Query().Get("hdr"))
 	sec, err := strconv.Atoi(secStr)
 	if err != nil || sec < 0 || encoded == "" {
 		http.NotFound(w, r)
@@ -242,7 +256,7 @@ func (s *Server) handleSeekThumb(w http.ResponseWriter, r *http.Request) {
 
 	thumbDir := filepath.Join(s.cacheDir, "seek-thumbs")
 	_ = os.MkdirAll(thumbDir, 0o700)
-	sum := sha256.Sum256([]byte(fmt.Sprintf("%s@%d", target, sec)))
+	sum := sha256.Sum256([]byte(fmt.Sprintf("sdr-v%s:%s@%d:%s", seekThumbCacheVersion, target, sec, hdrMode)))
 	outPath := filepath.Join(thumbDir, hex.EncodeToString(sum[:12])+".jpg")
 
 	if info, statErr := os.Stat(outPath); statErr == nil && info.Size() > 0 {
@@ -270,25 +284,13 @@ func (s *Server) handleSeekThumb(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 	defer cancel()
 	tmpPath := fmt.Sprintf("%s.%d.tmp.jpg", outPath, time.Now().UnixNano())
-	args := []string{"-hide_banner", "-loglevel", "error", "-y"}
-	if strings.HasPrefix(target, "http://") || strings.HasPrefix(target, "https://") {
-		args = append(args, "-user_agent", model.UserAgent())
-	}
-	args = append(args,
-		"-ss", strconv.Itoa(sec),
-		"-i", target,
-		"-frames:v", "1",
-		"-vf", "scale=240:-2",
-		"-q:v", "5",
-		tmpPath,
-	)
-	cmd := exec.CommandContext(ctx, ffmpegBin, args...)
-	hideCommandWindow(cmd)
-	if runErr := cmd.Run(); runErr != nil {
-		_ = os.Remove(tmpPath)
+	defer os.Remove(tmpPath)
+
+	if err := s.writeSeekThumb(ctx, ffmpegBin, target, sec, hdrMode, tmpPath); err != nil {
+		w.Header().Set("Cache-Control", "no-store")
 		http.NotFound(w, r)
 		return
 	}
@@ -303,6 +305,30 @@ func (s *Server) handleSeekThumb(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "image/jpeg")
 	w.Header().Set("Cache-Control", "public, max-age=86400")
 	serveLocalFile(w, r, outPath)
+}
+
+// writeSeekThumb 先取时间桶起点。只有取到接近纯黑的画面才尝试同一时间桶内的其他帧。
+func (s *Server) writeSeekThumb(ctx context.Context, ffmpegBin, target string, sec int, hdrMode, tmpPath string) error {
+	return selectSeekThumb(func(offset int) (bool, error) {
+		_ = os.Remove(tmpPath)
+		frame, probeTarget := s.seekThumbFrameAt(ctx, target, sec+offset)
+		colorKey := sha256.Sum256([]byte(probeTarget + "\x00" + hdrMode))
+		mode := hdrMode
+		if cached, ok := s.thumbColor.Load(colorKey); ok {
+			mode = cached.(string)
+		} else {
+			probeCtx, stop := context.WithTimeout(ctx, 3*time.Second)
+			if detected, ok := probeSeekThumbColor(probeCtx, ffmpegBin, probeTarget, hdrMode); ok {
+				mode = detected
+				s.thumbColor.Store(colorKey, detected)
+			}
+			stop()
+		}
+		if err := extractSeekThumb(ctx, ffmpegBin, frame, mode, tmpPath); err != nil {
+			return false, err
+		}
+		return seekThumbHasPicture(tmpPath)
+	})
 }
 
 // RemoteImageURL 将远端图片地址包装为带磁盘缓存的本地代理 URL。

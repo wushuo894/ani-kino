@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/wushuo894/ani-kino/internal/model"
 )
@@ -583,8 +584,9 @@ func TestFindMatchingWorksByIDRejectsConflictingAndMissingIDs(t *testing.T) {
 	}
 }
 
-// TestListHistoryKeepsEpisodes covers two episodes under one series and a duplicate resume record.
+// TestListHistoryKeepsEpisodes verifies that played history starts before resume returns, with episode-level deduplication.
 func TestListHistoryKeepsEpisodes(t *testing.T) {
+	playedRequested := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		episode := func(id string) map[string]any {
 			return map[string]any{"Id": id, "Name": id, "Type": "Episode", "SeriesId": "show", "SeriesName": "Show"}
@@ -592,8 +594,14 @@ func TestListHistoryKeepsEpisodes(t *testing.T) {
 		var items []map[string]any
 		switch r.URL.Path {
 		case "/Users/user/Items/Resume":
+			select {
+			case <-playedRequested:
+			case <-r.Context().Done():
+				return
+			}
 			items = []map[string]any{episode("ep-1")}
 		case "/Users/user/Items":
+			close(playedRequested)
 			items = []map[string]any{episode("ep-1"), episode("ep-2")}
 		default:
 			http.NotFound(w, r)
@@ -603,9 +611,52 @@ func TestListHistoryKeepsEpisodes(t *testing.T) {
 	}))
 	defer srv.Close()
 	src := model.MediaSource{ID: "source", Type: model.SourceEmby, URL: srv.URL, UserID: "user", Token: "token"}
-	items, err := NewClient(nil).ListHistory(context.Background(), src, 10)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	items, err := NewClient(nil).ListHistory(ctx, src, 10)
 	if err != nil || len(items) != 2 || items[0].EpisodeID != "ep-1" || items[1].EpisodeID != "ep-2" {
 		t.Fatalf("unexpected episode history: %+v, err=%v", items, err)
+	}
+}
+
+// TestListShelvesPublishesBeforeMetadata verifies preview delivery before policy and total count are ready.
+func TestListShelvesPublishesBeforeMetadata(t *testing.T) {
+	published := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/Users/user/Views":
+			_, _ = io.WriteString(w, `{"Items":[{"Id":"library","Name":"Movies","CollectionType":"movies"}]}`)
+		case "/Users/user/Items/Latest":
+			_, _ = io.WriteString(w, `[{"Id":"movie","Type":"Movie","Name":"Movie"}]`)
+		case "/Users/user", "/Users/user/Items":
+			select {
+			case <-published:
+			case <-r.Context().Done():
+				return
+			}
+			if r.URL.Path == "/Users/user" {
+				_, _ = io.WriteString(w, `{"Policy":{"IsAdministrator":true}}`)
+			} else {
+				_, _ = io.WriteString(w, `{"TotalRecordCount":120}`)
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	src := model.MediaSource{ID: "source", Type: model.SourceEmby, URL: server.URL, UserID: "user", Token: "token"}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	var preview []model.MediaShelf
+	shelves, err := NewClient(nil).ListShelvesWithPreview(ctx, src, 1, func(items []model.MediaShelf) {
+		preview = items
+		close(published)
+	})
+	if len(preview) != 1 || len(preview[0].Items) != 1 || preview[0].Items[0].ID != "movie" {
+		t.Fatalf("unexpected preview: %+v", preview)
+	}
+	if err != nil || len(shelves) != 1 || !shelves[0].CanScan || shelves[0].TotalCount != 120 {
+		t.Fatalf("unexpected final result: %+v, %v", shelves, err)
 	}
 }
 

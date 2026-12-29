@@ -42,6 +42,14 @@ interface DeepLinkContext {
   handleOpenAddSource: (prefill?: SourcePrefill | null) => void
   handlePlayerSwitchEpisode: (nextEpId: string) => Promise<void>
   handlePlayerClosed: () => Promise<void>
+  ensurePlayerAssetsReady: (title: string, onReady: () => void | Promise<void>) => Promise<boolean>
+  startDirectPlayback: (
+    url: string,
+    title: string,
+    subUrl: string,
+    startSec: number,
+    presetId: string,
+  ) => Promise<void>
   refreshSources: () => Promise<void>
   refreshItems: () => void
   applyActivePluginTheme: () => Promise<void> | void
@@ -55,50 +63,16 @@ export function useDeepLinkHandler(ctx: DeepLinkContext) {
   async function handleDeepLinkAction(act: DeepLinkAction | null) {
     if (!act) return
 
-    // 1. 直链播放：anikino://play?url=...
+    // 1. 直链播放 / 本地文件打开：anikino://play?url=...、双击或拖入窗口
     if (act.action === 'play' && act.url) {
-      try {
-        const presetId = act.preset || ctx.defaultPresetId.value || 'anime4k'
-        await Backend.playDirectURL(act.url, act.title || '', act.subUrl || '', act.startSec || 0, presetId)
-        const displayTitle = act.title || '外部直链播放'
-        ctx.activeDetail.value = null
-        ctx.activePlayer.value = {
-          sourceId: 'direct',
-          itemId: 'direct',
-          episodeId: 'direct',
-          title: displayTitle,
-          episodes: [
-            {
-              id: 'direct',
-              itemId: 'direct',
-              season: 1,
-              seasonTitle: '外部唤起',
-              episode: 1,
-              episodeTitle: displayTitle,
-              overview: '',
-              aired: '',
-              runtime: '',
-              filePath: '',
-              fileName: displayTitle,
-              extName: '',
-              fileSize: 0,
-              thumbPath: '',
-              thumbUrl: '',
-              streamUrl: act.url,
-              versionLabel: '',
-              danmakuPath: '',
-              subtitles: [],
-              played: false,
-              positionSec: act.startSec || 0,
-              durationSec: 0,
-              lastModify: 0,
-            },
-          ],
-          presetId,
-        }
-      } catch {
-        ctx.notifyError('直链播放启动失败')
-      }
+      const targetURL = act.url
+      const presetId = act.preset || ctx.defaultPresetId.value || 'anime4k'
+      const displayTitle = act.title || '外部直链播放'
+      const runDirect = () =>
+        ctx.startDirectPlayback(targetURL, act.title || '', act.subUrl || '', act.startSec || 0, presetId)
+      const ready = await ctx.ensurePlayerAssetsReady(displayTitle, runDirect)
+      if (!ready) return
+      await runDirect()
       return
     }
 
@@ -329,25 +303,30 @@ export function useDeepLinkHandler(ctx: DeepLinkContext) {
 
             const presetId = act.preset || ctx.defaultPresetId.value || 'anime4k'
             const startPos = act.startSec || 0
-            if (startPos > 0) {
-              await Backend.playEpisodeAt(resolvedSourceId, resolvedItemId, targetEp.id, presetId, startPos)
-            } else {
-              await Backend.playEpisode(resolvedSourceId, resolvedItemId, targetEp.id, presetId)
-            }
             const fullTitle =
               targetEp.episodeTitle && targetEp.episodeTitle !== detail.item.title
                 ? `${detail.item.title} · ${targetEp.episodeTitle}`
                 : detail.item.title
-            ctx.activeDetail.value = { sourceId: resolvedSourceId, itemId: resolvedItemId, preview: detail.item }
-            ctx.activePlayer.value = {
-              sourceId: resolvedSourceId,
-              itemId: resolvedItemId,
-              episodeId: targetEp.id,
-              title: fullTitle,
-              media: detail.item,
-              episodes: detail.episodes,
-              presetId,
+            const runOpenPlay = async () => {
+              if (startPos > 0) {
+                await Backend.playEpisodeAt(resolvedSourceId, resolvedItemId, targetEp.id, presetId, startPos)
+              } else {
+                await Backend.playEpisode(resolvedSourceId, resolvedItemId, targetEp.id, presetId)
+              }
+              ctx.activeDetail.value = { sourceId: resolvedSourceId, itemId: resolvedItemId, preview: detail.item }
+              ctx.activePlayer.value = {
+                sourceId: resolvedSourceId,
+                itemId: resolvedItemId,
+                episodeId: targetEp.id,
+                title: fullTitle,
+                media: detail.item,
+                episodes: detail.episodes,
+                presetId,
+              }
             }
+            const ready = await ctx.ensurePlayerAssetsReady(fullTitle, runOpenPlay)
+            if (!ready) return
+            await runOpenPlay()
             return
           }
         } catch {

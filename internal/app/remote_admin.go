@@ -85,36 +85,52 @@ func permissionCacheKey(src model.MediaSource) string {
 	return fmt.Sprintf("%s\x00%s\x00%s\x00%d", src.ID, src.ActiveLineID, src.URL, src.UpdatedAt)
 }
 
-// getSourcePermissions 供只需要权限布尔值的界面复用。
-func (a *App) getSourcePermissions(ctx context.Context, src model.MediaSource) (bool, bool) {
-	admin, download, _ := a.querySourcePermissions(ctx, src)
-	return admin, download
-}
-
 // isSourceAdmin 判断指定播放源当前账号是否具备管理权限（带 5 分钟内存缓存）。
 func (a *App) isSourceAdmin(ctx context.Context, src model.MediaSource) bool {
-	isAdmin, _ := a.getSourcePermissions(ctx, src)
+	isAdmin, _, _ := a.querySourcePermissions(ctx, src)
 	return isAdmin
 }
 
 // checkDownloadPermission 保留网络错误，并允许只读权限查询在备用线路上重试。
 func (a *App) checkDownloadPermission(ctx context.Context, src model.MediaSource) (bool, error) {
-	_, canDownload, err := a.querySourcePermissions(ctx, src)
+	permissions, err := a.sourcePermissionsWithDownloadFailover(ctx, src)
+	return permissions.CanDownload, err
+}
+
+// sourcePermissionsWithDownloadFailover 在同一次账号查询中取得管理和下载权限。
+func (a *App) sourcePermissionsWithDownloadFailover(ctx context.Context, src model.MediaSource) (model.SourcePermissions, error) {
+	admin, canDownload, err := a.querySourcePermissions(ctx, src)
 	if err == nil {
-		return canDownload, nil
+		return model.SourcePermissions{IsAdmin: admin, CanDownload: canDownload}, nil
 	}
-	var permitted bool
+	var permissions model.SourcePermissions
 	if a.recoverSourceLine(ctx, src, err, func(ctx context.Context, candidate model.MediaSource) error {
 		var retryErr error
-		_, permitted, retryErr = a.querySourcePermissions(ctx, candidate)
-		if retryErr == nil && !permitted {
+		permissions.IsAdmin, permissions.CanDownload, retryErr = a.querySourcePermissions(ctx, candidate)
+		if retryErr == nil && !permissions.CanDownload {
 			return errors.New("备用线路未授予下载权限")
 		}
 		return retryErr
 	}) {
-		return permitted, nil
+		return permissions, nil
 	}
-	return false, err
+	return model.SourcePermissions{}, err
+}
+
+// GetSourcePermissions 供作品详情独立加载操作权限，权限检查完成后再次确认播放源可见。
+func (a *App) GetSourcePermissions(sourceID string) model.SourcePermissions {
+	src, err := a.store.GetSource(strings.TrimSpace(sourceID))
+	if err != nil || src == nil || !a.isSourceVisible(*src) {
+		return model.SourcePermissions{}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	permissions, err := a.sourcePermissionsWithDownloadFailover(ctx, *src)
+	current, sourceErr := a.store.GetSource(src.ID)
+	if err != nil || sourceErr != nil || current == nil || !a.isSourceVisible(*current) {
+		return model.SourcePermissions{}
+	}
+	return permissions
 }
 
 // CheckSourceAdmin 供前端查询指定播放源当前账号是否具备管理员权限。
