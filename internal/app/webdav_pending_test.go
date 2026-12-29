@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -34,6 +35,55 @@ func openSyncTestApp(t *testing.T, path string) *App {
 		db.Close()
 	})
 	return a
+}
+
+// TestManualPushReplacesOldPasswordPackage 覆盖手动更换或清除同步密码后直接上传，并保留旧快照。
+func TestManualPushReplacesOldPasswordPackage(t *testing.T) {
+	oldRaw, _, err := webdavsync.EncodeEnvelope(webdavsync.SyncPayload{}, "test", "old-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct{ name, password string }{
+		{"更换密码", "new-password"},
+		{"清除密码", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			a := openSyncTestApp(t, filepath.Join(t.TempDir(), "sync.db"))
+			var archived, uploaded atomic.Bool
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.Method {
+				case "GET":
+					_, _ = w.Write(oldRaw)
+				case "MKCOL":
+					w.WriteHeader(http.StatusCreated)
+				case "PUT":
+					raw, err := io.ReadAll(r.Body)
+					if err != nil {
+						t.Error(err)
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					if strings.Contains(r.URL.Path, "/snapshots/") {
+						archived.Store(bytes.Equal(raw, oldRaw))
+					} else {
+						_, env, err := webdavsync.DecodeEnvelope(raw, tt.password)
+						uploaded.Store(err == nil && env.Encrypted == (tt.password != ""))
+					}
+					w.WriteHeader(http.StatusCreated)
+				default:
+					w.WriteHeader(http.StatusMethodNotAllowed)
+				}
+			}))
+			defer srv.Close()
+			cfg := model.WebDAVSyncConfig{URL: srv.URL, EncryptionPassword: tt.password, MaxSnapshots: 3}
+			if err := a.store.SaveWebDAVSyncConfig(cfg); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := a.PushWebDAVSync(); err != nil || !archived.Load() || !uploaded.Load() {
+				t.Fatalf("手动上传未替换旧包或归档失败：归档=%t 上传=%t，错误=%v", archived.Load(), uploaded.Load(), err)
+			}
+		})
+	}
 }
 
 // TestSyncTargetChange 验证旧目录的同步进度不会跳过新目录较早的有效数据。

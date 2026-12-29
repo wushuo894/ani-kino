@@ -56,19 +56,20 @@ func (m *Manager) Seek(sec float64, relative bool) error {
 	}
 	m.mu.Lock()
 	native := m.activeNative
+	pending := m.pendingSeekNative
 	target := sec
 	if native != nil && relative {
-		if m.hasPendingSeek {
-			target += m.pendingSeekTarget
-		} else {
-			target += native.state.position
-		}
+		target += native.state.position
 	}
 	m.mu.Unlock()
+	// 重建期间所有跳转都接管新会话，包括目标落回旧分片窗口或旧图层已卸载的情况。
+	if pending != nil {
+		return m.seekNativeMKVLive(pending, sec, relative)
+	}
 	if native != nil && native.files.live != nil {
 		target = max(0, target)
 		if !native.files.live.seekable(target) {
-			return m.seekNativeMKVLive(native, target)
+			return m.seekNativeMKVLive(native, sec, relative)
 		}
 	}
 	op := nativeSeek

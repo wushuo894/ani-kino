@@ -2,8 +2,12 @@ package player
 
 import (
 	"context"
+	"errors"
+	"os"
+	"path/filepath"
 	"runtime"
 	"testing"
+	"time"
 
 	"github.com/wushuo894/ani-kino/internal/model"
 )
@@ -95,6 +99,56 @@ func TestGetPlaybackStateHoldsPendingSeekTarget(t *testing.T) {
 	if st.PositionSec != 600 || st.DurationSec != 1440 || !st.Buffering || !st.PlaybackReady {
 		t.Fatalf("during swap gap: pos=%.1f dur=%.1f buffering=%v ready=%v",
 			st.PositionSec, st.DurationSec, st.Buffering, st.PlaybackReady)
+	}
+}
+
+// TestSeekSupersedesNativeHandoff verifies relative seeking back into the old window, even after its layer is removed.
+func TestSeekSupersedesNativeHandoff(t *testing.T) {
+	for _, tt := range []struct {
+		name        string
+		layerClosed bool
+	}{
+		{"old layer visible", false},
+		{"old layer removed", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			playlist := filepath.Join(t.TempDir(), "media.m3u8")
+			if err := os.WriteFile(playlist, []byte("#EXTM3U\n#EXTINF:5,\npart.m4s\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			m := NewManager("", "", "", "", "")
+			active := &nativePlayback{
+				files: mkvPlaybackFiles{live: &mkvLivePlayback{playlist: playlist, origin: 100}},
+				state: nativePlaybackSnapshot{position: 103, duration: 200},
+			}
+			if !tt.layerClosed {
+				m.activeNative = active
+			}
+			m.stoppedManually = tt.layerClosed
+			m.hasPendingSeek, m.pendingSeekNative = true, active
+			m.pendingSeekTarget, m.pendingSeekSeq = 108, 1
+			previous, cancel := context.WithCancel(context.Background())
+			m.cancelStarting = cancel
+
+			// 模拟前一次重建仍持有播放锁，等新请求登记后结束测试会话。
+			m.playMu.Lock()
+			done := make(chan error, 1)
+			go func() { done <- m.Seek(-5, true) }()
+			select {
+			case <-previous.Done():
+			case <-time.After(2 * time.Second):
+				m.playMu.Unlock()
+				t.Fatal("新跳转未取消上一轮重建")
+			}
+			m.mu.Lock()
+			target, seq := m.pendingSeekTarget, m.pendingSeekSeq
+			m.advanceSessionLocked()
+			m.mu.Unlock()
+			m.playMu.Unlock()
+			if err := <-done; !errors.Is(err, context.Canceled) || target != 103 || seq != 2 {
+				t.Fatalf("新跳转未接管重建：目标=%v，序号=%v，错误=%v", target, seq, err)
+			}
+		})
 	}
 }
 

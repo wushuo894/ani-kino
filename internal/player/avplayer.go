@@ -386,7 +386,8 @@ func (m *Manager) playAVPlayer(ctx context.Context, req PlayRequest) error {
 	}
 	done := make(chan struct{})
 	m.mu.Lock()
-	if m.windowClosing || m.session != req.Session {
+	if m.windowClosing || m.session != req.Session ||
+		(req.captionHandoff != nil && req.captionHandoff.seekSeq != m.pendingSeekSeq) {
 		m.mu.Unlock()
 		return context.Canceled
 	}

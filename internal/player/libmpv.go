@@ -123,11 +123,12 @@ type Manager struct {
 	mountPlaybackHLS      func(dir string) (url string, unmount func())
 	localBlurayPlaylist   func(target string) (*bluray.Playlist, error)
 	playbackSpeedProvider func() int64
-	startingSpeed         func() int64 // 起播准备阶段实时网速来源，受 mu 保护。
-	startupStage          string       // 起播准备阶段文案，受 mu 保护。
-	startupProgress       int          // 起播准备阶段百分比（0~100），受 mu 保护。
-	hasPendingSeek        bool         // 同内核重定位跳转进行中标记，受 mu 保护。
-	pendingSeekSeq        uint64       // 连续点击进度条时用于取消并让位给最新跳转，受 mu 保护。
+	startingSpeed         func() int64    // 起播准备阶段实时网速来源，受 mu 保护。
+	startupStage          string          // 起播准备阶段文案，受 mu 保护。
+	startupProgress       int             // 起播准备阶段百分比（0~100），受 mu 保护。
+	hasPendingSeek        bool            // 同内核重定位跳转进行中标记，受 mu 保护。
+	pendingSeekSeq        uint64          // 连续点击进度条时用于取消并让位给最新跳转，受 mu 保护。
+	pendingSeekNative     *nativePlayback // 保留重建来源，以便卸载旧图层期间继续接收跳转。
 	pendingSeekTarget     float64
 	pendingSeekDuration   float64
 	pendingSeekPaused     bool    // 记录跳转前用户真实的暂停意图，避免跳转中途暂停旧实例后丢失播放态。
@@ -271,7 +272,8 @@ func (m *Manager) Play(req PlayRequest) error {
 func (m *Manager) playLocked(req PlayRequest) error {
 	// 排队期间可能已退出或切换到了其他播放请求。
 	m.mu.Lock()
-	if m.windowClosing || m.session != req.Session {
+	if m.windowClosing || m.session != req.Session ||
+		(req.captionHandoff != nil && req.captionHandoff.seekSeq != m.pendingSeekSeq) {
 		m.mu.Unlock()
 		return context.Canceled
 	}
@@ -605,6 +607,7 @@ func (m *Manager) registerLoadLocked(req PlayRequest, presetID string, videoOpts
 	m.playing = true
 	m.transitioning = false
 	m.hasPendingSeek = false
+	m.pendingSeekNative = nil
 	m.startupStage = ""
 	m.startupProgress = 0
 	m.currentTitle = req.Title
@@ -711,6 +714,8 @@ func (m *Manager) IsCurrent(session uint64) bool {
 // advanceSessionLocked 使旧会话及其准备中的转封装进程失效，调用方持有 mu。
 func (m *Manager) advanceSessionLocked() {
 	m.session++
+	m.hasPendingSeek = false
+	m.pendingSeekNative = nil
 	if m.cancelStarting != nil {
 		m.cancelStarting()
 	}

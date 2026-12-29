@@ -161,14 +161,17 @@ func (a *App) PushWebDAVSync() (model.WebDAVSyncResult, error) {
 		return model.WebDAVSyncResult{}, err
 	}
 
-	// 手动上传同样先合并新到达的主题和代理，避免整包覆盖另一台设备的修改。
+	var warnings []string
+	// 手动上传允许换密时覆盖旧包，并继续按已配置的保留数量归档原始快照。
 	oldRaw, readErr := client.Get(ctx, webdavsync.SyncFileName)
 	if readErr == nil {
 		remote, remoteEnv, err := webdavsync.DecodeEnvelope(oldRaw, cfg.EncryptionPassword)
-		if err != nil {
+		switch {
+		case errors.Is(err, webdavsync.ErrEncryptionPasswordRequired), errors.Is(err, webdavsync.ErrInvalidEncryptionPassword):
+			warnings = append(warnings, "旧同步包无法用当前密码读取，已用本机数据覆盖")
+		case err != nil:
 			return model.WebDAVSyncResult{}, err
-		}
-		if remoteEnv.UpdatedAt > cfg.LastRemoteUpdatedAt {
+		case remoteEnv.UpdatedAt > cfg.LastRemoteUpdatedAt:
 			merged, err := a.mergeCloudAppSettings(remote.Settings, syncTargetKey(cfg), nil, true)
 			if err != nil {
 				return model.WebDAVSyncResult{}, err
@@ -191,7 +194,6 @@ func (a *App) PushWebDAVSync() (model.WebDAVSyncResult, error) {
 		return model.WebDAVSyncResult{}, err
 	}
 
-	var warnings []string
 	nowMs := time.Now().UnixMilli()
 	// 手动上传前尽量将远端旧主文件归档为历史快照，避免误覆盖无法回滚
 	if cfg.MaxSnapshots > 0 {

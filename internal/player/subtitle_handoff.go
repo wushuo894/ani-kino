@@ -15,12 +15,13 @@ type captionHandoff struct {
 	match   *model.DanmakuMatchInfo
 	rotate  int
 	mirror  bool
+	seekSeq uint64
 }
 
 // seekNativeMKVLive 在 MKV 流式转封装跳转超出已生成分片范围时，
 // 保持 AVPlayer 内核不变，立即暂停旧画面并从目标时间点重建分片会话。
-func (m *Manager) seekNativeMKVLive(active *nativePlayback, target float64) error {
-	return m.relaunchNativeSession(active, &target, nil)
+func (m *Manager) seekNativeMKVLive(active *nativePlayback, target float64, relative bool) error {
+	return m.relaunchNativeSession(active, target, relative, nil)
 }
 
 // switchNativeMKVAudio 在 AVPlayer 播放 MKV 时切换到目标音轨：
@@ -57,16 +58,18 @@ func (m *Manager) switchNativeMKVAudio(active *nativePlayback, trackID int) (*mo
 			return choice, nil
 		}
 	}
-	if err := m.relaunchNativeSession(active, &pos, choice); err != nil {
+	if err := m.relaunchNativeSession(active, pos, false, choice); err != nil {
 		return nil, err
 	}
 	return choice, nil
 }
 
-func (m *Manager) relaunchNativeSession(active *nativePlayback, targetPtr *float64, audioChoice *model.PlaybackTrackChoice) error {
+// relaunchNativeSession 用最新目标重建 AVPlayer，连续相对跳转在同一把锁内累计。
+func (m *Manager) relaunchNativeSession(active *nativePlayback, target float64, relative bool, audioChoice *model.PlaybackTrackChoice) error {
 	// 立即更新跳转序号与目标进度；若已有上一次未完成的重定位，立刻取消以便本次操作抢占。
 	m.mu.Lock()
-	if m.activeNative != active || m.stoppedManually || m.session != m.activeReq.Session {
+	if m.session != m.activeReq.Session ||
+		(m.pendingSeekNative != active && (m.activeNative != active || m.stoppedManually)) {
 		m.mu.Unlock()
 		return context.Canceled
 	}
@@ -74,9 +77,12 @@ func (m *Manager) relaunchNativeSession(active *nativePlayback, targetPtr *float
 	m.pendingSeekSeq++
 	mySeq := m.pendingSeekSeq
 	state := active.state
-	target := state.position
-	if targetPtr != nil {
-		target = *targetPtr
+	if relative {
+		if firstSeek {
+			target += state.position
+		} else {
+			target += m.pendingSeekTarget
+		}
 	}
 	if state.duration > 1 && target > state.duration-1 {
 		target = state.duration - 1
@@ -88,6 +94,7 @@ func (m *Manager) relaunchNativeSession(active *nativePlayback, targetPtr *float
 		m.pendingSeekPaused = state.paused
 	}
 	m.hasPendingSeek = true
+	m.pendingSeekNative = active
 	m.pendingSeekTarget = target
 	m.pendingSeekDuration = state.duration
 	cancelPrev := m.cancelStarting
@@ -106,7 +113,7 @@ func (m *Manager) relaunchNativeSession(active *nativePlayback, targetPtr *float
 
 	m.mu.Lock()
 	req := m.activeReq
-	if m.activeNative != active || m.stoppedManually || m.session != req.Session || m.pendingSeekSeq != mySeq {
+	if m.pendingSeekNative != active || m.session != req.Session || m.pendingSeekSeq != mySeq {
 		m.mu.Unlock()
 		return context.Canceled
 	}
@@ -163,6 +170,7 @@ func (m *Manager) relaunchNativeSession(active *nativePlayback, targetPtr *float
 		token: m.playbackTokenLocked(), visible: m.danmakuVisible,
 		status: m.danmakuStatus, match: cloneDanmakuMatch(m.danmakuMatch),
 		rotate: video.VideoRotate, mirror: video.VideoMirror,
+		seekSeq: mySeq,
 	}
 	req.DanmakuCount, req.DanmakuVersion = m.danmakuCount, m.danmakuVersion
 	req.Markers = append([]model.EpisodeMarker(nil), m.currentMarkers...)
@@ -179,13 +187,14 @@ func (m *Manager) relaunchNativeSession(active *nativePlayback, targetPtr *float
 
 	if err := m.playLocked(req); err != nil {
 		m.mu.Lock()
-		superseded := m.pendingSeekSeq != mySeq
+		superseded := m.pendingSeekSeq != mySeq || m.session != req.Session
 		stopped := active.handoffFinished
 		if !superseded {
 			if m.session == req.Session {
 				m.transitioning = false
 			}
 			m.hasPendingSeek = false
+			m.pendingSeekNative = nil
 			active.handoff = false
 		}
 		m.mu.Unlock()
