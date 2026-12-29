@@ -3180,6 +3180,7 @@ function handleShareEpisode(ep: EpisodeItem) {
   overflow: hidden;
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
   cursor: pointer;
   transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.2s ease, box-shadow 0.2s ease;
 }
@@ -3187,14 +3188,30 @@ function handleShareEpisode(ep: EpisodeItem) {
 .ep-card:hover {
   border-color: var(--border-strong);
   transform: translateY(-2px);
-  box-shadow: 0 10px 24px rgba(15, 23, 42, 0.14);
+  box-shadow:
+    0 4px 10px -2px rgba(15, 23, 42, 0.06),
+    0 12px 22px -10px rgba(15, 23, 42, 0.14);
 }
 
 .ep-card.selected {
   border-color: var(--accent);
   box-shadow:
-    0 0 0 2px var(--accent-soft),
-    0 10px 24px color-mix(in srgb, var(--accent) 22%, transparent);
+    0 0 0 1px color-mix(in srgb, var(--accent) 26%, transparent),
+    0 4px 10px -2px rgba(15, 23, 42, 0.07),
+    0 10px 20px -10px rgba(15, 23, 42, 0.14);
+}
+
+:root[data-appearance="dark"] .ep-card:hover {
+  box-shadow:
+    0 6px 14px -2px rgba(0, 0, 0, 0.28),
+    0 14px 26px -10px rgba(0, 0, 0, 0.42);
+}
+
+:root[data-appearance="dark"] .ep-card.selected {
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--accent) 42%, transparent),
+    0 8px 18px -4px rgba(0, 0, 0, 0.45),
+    0 12px 24px -12px color-mix(in srgb, var(--accent) 32%, transparent);
 }
 
 .ep-thumb {
