@@ -1774,22 +1774,42 @@ async function handlePlaybackRetry(local = false, lineId?: string) {
   }
 }
 
-let closingPlaybackSeq: number | undefined
+const closingPlaybackSeq = ref<number>()
+
+// 给 WebView 留出一帧绘制退出底色，后台窗口则用超时继续释放视频层。
+async function waitForPlaybackExitBackground() {
+  await nextTick()
+  if (document.hidden) return
+  await new Promise<void>((resolve) => {
+    let frame = window.requestAnimationFrame(() => {
+      frame = window.requestAnimationFrame(finish)
+    })
+    const timeout = window.setTimeout(finish, 100)
+
+    function finish() {
+      window.cancelAnimationFrame(frame)
+      window.clearTimeout(timeout)
+      resolve()
+    }
+  })
+}
 
 // 返回按钮、播放结束与协议控制都等后端释放视频层并恢复窗口后再切换页面。
 async function handlePlayerClosed() {
-  if (closingPlaybackSeq === playRequestSeq) return
+  if (closingPlaybackSeq.value === playRequestSeq) return
   const seq = ++playRequestSeq
   const closed = activePlayer.value
-  closingPlaybackSeq = seq
+  closingPlaybackSeq.value = seq
   try {
+    if (closed) await waitForPlaybackExitBackground()
+    if (seq !== playRequestSeq || activePlayer.value !== closed) return
     const frame = await Backend.stopPlayback()
     // Win10 返回系统已经恢复的窗口状态，在切换页面前恢复外角。
     if (frame) applyWindowFrame(frame)
   } catch {
     // 窗口仍允许返回，避免后端异常把用户留在播放页。
   } finally {
-    if (closingPlaybackSeq === seq) closingPlaybackSeq = undefined
+    if (closingPlaybackSeq.value === seq) closingPlaybackSeq.value = undefined
   }
   if (seq !== playRequestSeq || activePlayer.value !== closed) return
   playerFailure.value = null
@@ -2304,6 +2324,7 @@ onBeforeUnmount(() => {
             'is-dark': isDark,
             'is-light': !isDark,
             'player-mode': !!activePlayer,
+            'player-closing': !!activePlayer && closingPlaybackSeq !== undefined,
           }"
         >
           <!-- Vue 自制透明影院播放页（覆盖在无边框 mpv 视频窗口正上方） -->
@@ -2661,6 +2682,11 @@ onBeforeUnmount(() => {
 .app-shell.player-mode {
   background-color: transparent !important;
   background-image: none !important;
+}
+
+/* 视频层释放到浏览页恢复显示之间，沿用播放器载入时的不透明底色。 */
+.app-shell.player-mode.player-closing {
+  background-color: #0b0e14 !important;
 }
 
 .ambient-blur-layer {
