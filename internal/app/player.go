@@ -1518,6 +1518,11 @@ func (a *App) PlayerSetSecondarySubtitleTrack(trackID int) error {
 	return a.player.SetSecondarySubtitleTrack(trackID)
 }
 
+// PlayerSetSubtitleAvoidance 更新播放页为底部控制栏预留的临时空间。
+func (a *App) PlayerSetSubtitleAvoidance(inset, height int) {
+	a.player.SetSubtitleAvoidance(inset, height)
+}
+
 // PlayerSetSubtitleStyle 播放中实时热调整字幕缩放、垂直位置、ASS 覆盖与黑边显示，并防抖持久化。
 func (a *App) PlayerSetSubtitleStyle(opts model.SubtitleStyleOptions) error {
 	if err := a.player.ApplySubtitleStyleLive(opts); err != nil {

@@ -1992,6 +1992,8 @@ export const App = {
   playerSetSecondarySubtitleTrack: bind<[number], void>("App.PlayerSetSecondarySubtitleTrack", (trackID: number) => [trackID]),
   /** PlayerSetSpeed 设置播放倍速（0.25x ~ 8.0x）。 */
   playerSetSpeed: bind<[number], void>("App.PlayerSetSpeed", (speed: number) => [speed]),
+  /** PlayerSetSubtitleAvoidance 更新播放页为底部控制栏预留的临时空间。 */
+  playerSetSubtitleAvoidance: bind<[number, number], void>("App.PlayerSetSubtitleAvoidance", (inset: number, height: number) => [inset, height]),
   /** PlayerSetSubtitleStyle 播放中实时热调整字幕缩放、垂直位置、ASS 覆盖与黑边显示，并防抖持久化。 */
   playerSetSubtitleStyle: bind<[SubtitleStyleOptions], void>("App.PlayerSetSubtitleStyle", (opts: SubtitleStyleOptions) => [opts]),
   /** PlayerSetSubtitleTrack 切换并记住主字幕（<= 0 时关闭字幕）。 */

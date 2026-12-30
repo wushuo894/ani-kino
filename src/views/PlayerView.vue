@@ -4,7 +4,7 @@ import { usePlayerShortcuts } from '../composables/player/usePlayerShortcuts'
 import { formatSpeed } from '../utils/downloadDisplay'
 import { groupEpisodeVersions } from '../utils/episodes'
 import { defineAsyncComponent, computed, markRaw, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { useDebounceFn, useEventListener, useIntervalFn, useTimeoutFn } from '@vueuse/core'
+import { useDebounceFn, useEventListener, useIntervalFn, useResizeObserver, useTimeoutFn } from '@vueuse/core'
 import { NButton, NIcon, NInput, NSlider, NSwitch, useMessage } from 'naive-ui'
 import {
   ArrowBackOutline,
@@ -1454,7 +1454,7 @@ const estimatedEndTimeText = computed(() => {
   const mm = String(endDate.getMinutes()).padStart(2, '0')
   return `${hh}:${mm}`
 })
-const topControlsVisible = computed(
+const controlsVisible = computed(
   () =>
     uiVisible.value ||
     state.value.paused ||
@@ -1467,6 +1467,41 @@ const topControlsVisible = computed(
     showSubPanel.value ||
     showDanmakuPanel.value,
 )
+
+const playerStageRef = ref<HTMLElement>()
+const bottomBarRef = ref<HTMLElement>()
+const bottomBarHeight = ref(0)
+const playerStageHeight = ref(0)
+
+// 控制栏的实际高度随窗口和进度条布局变化，字幕预留同一块区域。
+useResizeObserver([playerStageRef, bottomBarRef], () => {
+  playerStageHeight.value = playerStageRef.value?.clientHeight ?? 0
+  bottomBarHeight.value = bottomBarRef.value?.offsetHeight ?? 0
+})
+const subtitleBottomInset = computed(() => controlsVisible.value && !props.failure && bottomBarHeight.value
+  ? bottomBarHeight.value + 8
+  : 0)
+
+// 顺序发送临时布局更新，快速显隐时只提交最新待发送值。
+let sendingSubtitleLayout = false
+let pendingSubtitleLayout: { inset: number; height: number } | undefined
+async function updateNativeSubtitleLayout(inset: number, height: number) {
+  pendingSubtitleLayout = { inset, height }
+  if (sendingSubtitleLayout) return
+  sendingSubtitleLayout = true
+  try {
+    while (pendingSubtitleLayout) {
+      const layout = pendingSubtitleLayout
+      pendingSubtitleLayout = undefined
+      await Backend.playerSetSubtitleAvoidance(layout.inset, layout.height).catch(() => {})
+    }
+  } finally {
+    sendingSubtitleLayout = false
+  }
+}
+watch([subtitleBottomInset, playerStageHeight], ([inset, height]) => {
+  void updateNativeSubtitleLayout(inset, height)
+}, { immediate: true })
 
 // 监听由 VueUse 随播放器销毁，拖动处理器只在进度条拖动时响应。
 useEventListener(window, 'mousemove', onSeekDragMove)
@@ -1503,6 +1538,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  void updateNativeSubtitleLayout(0, 0)
   resetSeekThumb()
   stopLineSwitchListener?.()
   if (state.value.miniMode) {
@@ -1523,6 +1559,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div
+    ref="playerStageRef"
     class="player-overlay-stage"
     :class="{
       'hide-cursor': !failure && !uiVisible && !showEpisodeDrawer,
@@ -1567,7 +1604,7 @@ onBeforeUnmount(() => {
     <div
       v-if="showPlaybackSpeed && isVideoReady && !state.buffering && !waitingForLocalVideo"
       class="player-speed-hud"
-      :class="{ 'controls-open': topControlsVisible }"
+      :class="{ 'controls-open': controlsVisible }"
     >
       <span class="speed-dot" :class="{ active: state.cacheSpeedBytes > 0 }" />
       <span>{{ playbackSpeedHUDText }}</span>
@@ -1594,7 +1631,7 @@ onBeforeUnmount(() => {
       :sub-delay="state.subDelay"
       :sub-scale="state.subScale"
       :sub-pos="state.subPos"
-      :controls-visible="topControlsVisible"
+      :bottom-inset="subtitleBottomInset"
     />
 
     <!-- 中央透明交互画布：直接透出底层原生 4K HDR / Anime4K 视频画面（滚轮调音量） -->
@@ -1604,18 +1641,7 @@ onBeforeUnmount(() => {
     <header
       class="player-top-bar"
       :class="{
-        visible:
-          uiVisible ||
-          state.paused ||
-          showEpisodeDrawer ||
-          showQualityPanel ||
-          showChapterPanel ||
-          showSpeedPanel ||
-          showAudioPanel ||
-          showVersionPanel ||
-          showLinePanel ||
-          showSubPanel ||
-          showDanmakuPanel,
+        visible: controlsVisible,
         'mac-safe': immersiveWindow && !state.fullscreen,
         'win-safe': windowsImmersive && !state.fullscreen,
         'is-fullscreen': state.fullscreen,
@@ -1899,21 +1925,9 @@ onBeforeUnmount(() => {
 
     <!-- 底部毛玻璃现代影院控制栏 -->
     <footer
+      ref="bottomBarRef"
       class="player-bottom-bar"
-      :class="{
-        visible:
-          uiVisible ||
-          state.paused ||
-          showEpisodeDrawer ||
-          showQualityPanel ||
-          showChapterPanel ||
-          showSpeedPanel ||
-          showAudioPanel ||
-          showVersionPanel ||
-          showLinePanel ||
-          showSubPanel ||
-          showDanmakuPanel,
-      }"
+      :class="{ visible: controlsVisible }"
       @mouseenter="hoveringControls = true"
       @mouseleave="hoveringControls = false"
     >

@@ -9,7 +9,7 @@ const props = defineProps<{
   speed: number
   paused: boolean
   seekRevision: number
-  controlsVisible: boolean
+  bottomInset: number
   subDelay?: number
   subScale?: number
   subPos?: number
@@ -20,7 +20,7 @@ const captionStyle = computed(() => {
   const pos = Math.min(100, Math.max(0, props.subPos ?? 100))
   // pos=100 位于底部 8%，pos 越小越靠近画面上方（最高距底 84%）。
   const bottomPct = 8 + (100 - pos) * 0.76
-  const bottomValue = props.controlsVisible && bottomPct < 18 ? `max(${bottomPct.toFixed(1)}%, 94px)` : `${bottomPct.toFixed(1)}%`
+  const bottomValue = `max(${bottomPct.toFixed(1)}%, ${props.bottomInset}px)`
   return {
     fontSize: `calc(clamp(14px, 3.2vmin, 42px) * ${scale.toFixed(2)})`,
     bottom: bottomValue,
@@ -101,9 +101,6 @@ const caption = computed(() => {
   line-height: 1.3;
   text-shadow: 0 1px 3px #000, 1px 0 2px #000, -1px 0 2px #000, 0 -1px 2px #000;
   pointer-events: none;
-}
-
-.native-caption.controls-visible {
-  bottom: max(8%, 94px);
+  transition: bottom 0.18s ease;
 }
 </style>

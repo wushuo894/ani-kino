@@ -75,6 +75,7 @@ type darwinAVPlayer struct {
 	subDelayMs                atomic.Int64
 	subScaleBits              atomic.Uint64
 	subPosVal                 atomic.Int32
+	subtitleInset             atomic.Int64
 	videoOutput               objc.ID
 	pipController             objc.ID
 	audioOpts                 avAudioOptions

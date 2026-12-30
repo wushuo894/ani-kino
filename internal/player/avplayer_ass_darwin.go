@@ -43,6 +43,11 @@ func (p *darwinAVPlayer) replaceSubtitleOverlay(renderer avSubtitlePainter) {
 	go p.renderSubtitleOverlay(overlay)
 }
 
+// setSubtitleInset 记录底部控制栏占用的窗口点数，由字幕渲染循环读取。
+func (p *darwinAVPlayer) setSubtitleInset(inset int) {
+	p.subtitleInset.Store(int64(inset))
+}
+
 // renderSubtitleOverlay 根据 AVPlayer 媒体时钟渲染字幕，拖动、暂停及变速均使用同一时间轴。
 func (p *darwinAVPlayer) renderSubtitleOverlay(overlay *avSubtitleOverlay) {
 	defer overlay.renderer.close()
@@ -51,6 +56,7 @@ func (p *darwinAVPlayer) renderSubtitleOverlay(overlay *avSubtitleOverlay) {
 	var frame *image.RGBA
 	var frameSize image.Point
 	var lastRect nsRect
+	var lastInset int64
 	for {
 		select {
 		case <-overlay.stop:
@@ -93,11 +99,12 @@ func (p *darwinAVPlayer) renderSubtitleOverlay(overlay *avSubtitleOverlay) {
 		if changed {
 			frame, frameSize = rendered, coords
 		}
-		if changed || rect != lastRect {
-			lastRect = rect
+		inset := p.subtitleInset.Load()
+		if changed || rect != lastRect || inset != lastInset {
+			lastRect, lastInset = rect, inset
 			onAVMain(func() {
 				if p.subtitleOverlay == overlay {
-					p.showSubtitleFrame(overlay.layer, frame, rect, frameSize)
+					p.showSubtitleFrame(overlay.layer, frame, rect, frameSize, float64(inset))
 				}
 			})
 		}
@@ -105,7 +112,7 @@ func (p *darwinAVPlayer) renderSubtitleOverlay(overlay *avSubtitleOverlay) {
 }
 
 // showSubtitleFrame 把字幕裁剪图按视频实际显示区域定位，黑边或全屏切换时保持原坐标。
-func (p *darwinAVPlayer) showSubtitleFrame(layer objc.ID, frame *image.RGBA, video nsRect, size image.Point) {
+func (p *darwinAVPlayer) showSubtitleFrame(layer objc.ID, frame *image.RGBA, video nsRect, size image.Point, inset float64) {
 	transaction := objc.ID(objc.GetClass("CATransaction"))
 	avSend[struct{}](transaction, "begin")
 	defer avSend[struct{}](transaction, "commit")
@@ -138,8 +145,34 @@ func (p *darwinAVPlayer) showSubtitleFrame(layer objc.ID, frame *image.RGBA, vid
 		Origin: nsPoint{X: video.Origin.X + float64(frame.Rect.Min.X)*sx, Y: video.Origin.Y + y*sy},
 		Size:   nsSize{Width: float64(w) * sx, Height: float64(h) * sy},
 	}
+	if inset > 0 && p.videoContainer != 0 {
+		rect = p.raiseSubtitleFrame(rect, inset)
+	}
 	avSend[struct{}](layer, "setFrame:", rect)
 	avSend[struct{}](layer, "setContents:", avSend[objc.ID](bitmap, "CGImage"))
+}
+
+// raiseSubtitleFrame 在窗口坐标内避开控制栏，再转换回字幕层坐标，兼容黑边和旋转。
+func (p *darwinAVPlayer) raiseSubtitleFrame(rect nsRect, inset float64) nsRect {
+	container := p.videoContainer
+	windowRect := avSend[nsRect](p.layer, "convertRect:toLayer:", rect, container)
+	bounds := avSend[nsRect](container, "bounds")
+	above, below := bounds.Size.Height-windowRect.Origin.Y-windowRect.Size.Height, windowRect.Origin.Y
+	direction := 1.0
+	if avSend[bool](container, "isGeometryFlipped") {
+		above, below = below, above
+		direction = -1
+	}
+	move := max(0, min(inset-below, above))
+	if move > 0 {
+		from := windowRect.Origin
+		to := nsPoint{X: from.X, Y: from.Y + direction*move}
+		from = avSend[nsPoint](p.layer, "convertPoint:fromLayer:", from, container)
+		to = avSend[nsPoint](p.layer, "convertPoint:fromLayer:", to, container)
+		rect.Origin.X += to.X - from.X
+		rect.Origin.Y += to.Y - from.Y
+	}
+	return rect
 }
 
 // frameAt 线程安全地按毫秒时间戳二分查找当前应显示的位图帧路径及其索引。

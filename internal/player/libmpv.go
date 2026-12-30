@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -170,6 +171,8 @@ type Manager struct {
 	anime4kShaderList      string // 当前选中的着色器，可在 4K 片源播放期间保留。
 	activeAnime4KShaders   string // 当前实际写入 libmpv 的着色器。
 	currentSubOpts         model.SubtitleStyleOptions
+	subtitleInset          int
+	subtitleStageHeight    int
 	currentSourceID        string
 	currentItemID          string
 	currentEpisodeID       string
@@ -569,7 +572,6 @@ func (m *Manager) tryReuseActiveInstance(
 	}
 	if subOpts != prevSubOpts {
 		setProp("sub-scale", fmt.Sprintf("%.2f", subOpts.SubScale))
-		setProp("sub-pos", strconv.Itoa(subOpts.SubPos))
 		setProp("sub-ass-override", subOpts.SubASSOverride)
 	}
 
@@ -625,6 +627,7 @@ func (m *Manager) registerLoadLocked(req PlayRequest, presetID string, videoOpts
 	m.currentVideoOpts = videoOpts
 	m.anime4kShaderList = joinShaderPaths(ResolveAnime4KShaders(m.shaderDir, videoOpts.Anime4KMode))
 	m.currentSubOpts = subOpts
+	m.applySubtitleAvoidanceLocked()
 	m.currentSourceID = req.SourceID
 	m.currentItemID = req.ItemID
 	m.currentEpisodeID = req.EpisodeID
@@ -2088,16 +2091,51 @@ func readTrackIDProp(api *libmpvAPI, ctx uintptr, prop string) int {
 	return id
 }
 
+// SetSubtitleAvoidance 更新控制栏遮挡区域，字幕原始位置仍由用户的播放设置控制。
+func (m *Manager) SetSubtitleAvoidance(inset, height int) {
+	m.ctxMu.RLock()
+	defer m.ctxMu.RUnlock()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.subtitleStageHeight = max(0, height)
+	m.subtitleInset = clampInt(inset, 0, m.subtitleStageHeight)
+	m.applySubtitleAvoidanceLocked()
+}
+
+// applySubtitleAvoidanceLocked 将当前布局同步至活跃内核，切集时沿用同一控制栏空间。
+func (m *Manager) applySubtitleAvoidanceLocked() {
+	if m.activeNative != nil {
+		m.activeNative.driver.setSubtitleInset(m.subtitleInset)
+		return
+	}
+	if m.activeCtx != 0 && m.api != nil {
+		pos := subtitlePositionAboveControls(m.currentSubOpts.SubPos, m.subtitleInset, m.subtitleStageHeight)
+		_ = m.api.setPropertyString(m.activeCtx, "sub-pos", strconv.Itoa(pos))
+	}
+}
+
+// subtitlePositionAboveControls 只抬高落入控制栏区域的字幕位置。
+func subtitlePositionAboveControls(pos, inset, height int) int {
+	if inset <= 0 || height <= 0 {
+		return pos
+	}
+	limit := 100 - int(math.Ceil(100*float64(inset)/float64(height)))
+	return min(pos, max(0, limit))
+}
+
 // ApplySubtitleStyleLive 播放中实时热调整字幕缩放、位置、ASS 覆盖与黑边显示（双内核通用）。
 func (m *Manager) ApplySubtitleStyleLive(opts model.SubtitleStyleOptions) error {
 	opts.SubScale = clampFloat(opts.SubScale, 0.5, 2.0, 1.0)
 	opts.SubPos = clampInt(opts.SubPos, 0, 100)
 	opts.SubASSOverride = normalizeASSOverride(opts.SubASSOverride)
 
+	m.ctxMu.RLock()
 	m.mu.Lock()
 	native := m.activeNative
 	m.currentSubOpts = opts
+	m.applySubtitleAvoidanceLocked()
 	m.mu.Unlock()
+	m.ctxMu.RUnlock()
 
 	if native != nil {
 		native.driver.setSubStyle(opts.SubScale, opts.SubPos)
@@ -2105,7 +2143,6 @@ func (m *Manager) ApplySubtitleStyleLive(opts model.SubtitleStyleOptions) error 
 	}
 
 	_ = m.SetProperty("sub-scale", fmt.Sprintf("%.2f", opts.SubScale))
-	_ = m.SetProperty("sub-pos", strconv.Itoa(opts.SubPos))
 	_ = m.SetProperty("sub-ass-override", opts.SubASSOverride)
 	if opts.SubUseMargins {
 		_ = m.SetProperty("sub-use-margins", "yes")

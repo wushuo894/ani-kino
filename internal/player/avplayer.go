@@ -64,6 +64,7 @@ type nativePlayer interface {
 	stepFrame(int) (nativeControlState, error)
 	setSubDelay(float64)
 	setSubStyle(float64, int)
+	setSubtitleInset(int)
 	applyRuntimeSettings(bool, int)
 	captureFrame() (*image.RGBA, error)
 	selectAudio(int) (*model.PlaybackTrackChoice, error)
