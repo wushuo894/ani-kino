@@ -239,7 +239,7 @@ func (a *App) PlayerGetDanmakuPayload() model.PlayerDanmakuPayload {
 		}
 	}
 	fontSize := opts.FontSize
-	if fontSize < 24 || fontSize > 64 {
+	if fontSize < 18 || fontSize > 64 {
 		fontSize = 38
 	}
 	opacity := opts.Opacity

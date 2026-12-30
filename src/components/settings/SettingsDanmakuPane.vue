@@ -290,13 +290,18 @@ async function handleTestBangumi() {
 
         <div class="setting-row">
           <div class="row-text">
-            <div class="row-title">弹幕不透明度（%）与字号</div>
-            <div class="row-sub">控制弹幕透光率与 1080P 基准字号大小</div>
+            <div class="row-title">弹幕不透明度（%）</div>
+            <div class="row-sub">范围 20% ~ 100%，控制弹幕透光率（默认 80%）</div>
           </div>
-          <NSpace size="small">
-            <NInputNumber v-model:value="settings.danmakuOpacity" size="small" :min="20" :max="100" :step="10" style="width: 96px" />
-            <NInputNumber v-model:value="settings.danmakuFontSize" size="small" :min="24" :max="60" :step="2" style="width: 96px" />
-          </NSpace>
+          <NInputNumber v-model:value="settings.danmakuOpacity" size="small" :min="20" :max="100" :step="5" style="width: 110px" />
+        </div>
+
+        <div class="setting-row">
+          <div class="row-text">
+            <div class="row-title">弹幕字号（px）</div>
+            <div class="row-sub">范围 18 ~ 60，以 1080P 画面为基准缩放（默认 38）</div>
+          </div>
+          <NInputNumber v-model:value="settings.danmakuFontSize" size="small" :min="18" :max="60" :step="2" style="width: 110px" />
         </div>
 
         <div class="setting-row">

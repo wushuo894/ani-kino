@@ -545,13 +545,25 @@ watch(
 watch(
   () => props.payload,
   (nextPayload, previousPayload) => {
-    // 更换弹幕列表时按当前片源定位，同一列表调整样式时保留暂停帧。
+    const sameComments = Boolean(nextPayload && previousPayload && nextPayload.comments === previousPayload.comments)
     sortedComments = nextPayload?.comments ?? []
-    if (props.paused && nextPayload?.comments !== previousPayload?.comments) {
+    if (nextPayload && previousPayload && nextPayload.comments === previousPayload.comments) {
+      const onlyOpacityChanged =
+        nextPayload.fontSize === previousPayload.fontSize &&
+        nextPayload.areaPct === previousPayload.areaPct &&
+        nextPayload.speed === previousPayload.speed &&
+        nextPayload.offsetSec === previousPayload.offsetSec
+      if (onlyOpacityChanged) {
+        // 仅调整不透明度时直接重绘当前帧，避免清空并重排屏幕中正在滚动的弹幕。
+        syncLoopAndRedraw()
+        return
+      }
+    } else if (props.paused) {
       frozenTimeSec = props.positionSec
     }
+    // 更换弹幕列表时按当前片源定位，同一列表调整排版样式时保留暂停帧。
     const position = getCurrentTimeSec(performance.now())
-    seekTo(nextPayload?.comments === previousPayload?.comments ? Math.max(lastClockSec, position) : position)
+    seekTo(sameComments ? Math.max(lastClockSec, position) : position)
     syncLoopAndRedraw()
   },
   { immediate: true },

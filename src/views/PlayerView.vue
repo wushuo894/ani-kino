@@ -16,7 +16,6 @@ import {
   ChevronDownOutline,
   ContractOutline,
   ExpandOutline,
-  FolderOpenOutline,
   GlobeOutline,
   InformationCircleOutline,
   LayersOutline,
@@ -31,7 +30,6 @@ import {
   ShareSocialOutline,
   SparklesOutline,
   SpeedometerOutline,
-  SwapVerticalOutline,
   SyncOutline,
   TextOutline,
   VolumeHighOutline,
@@ -47,6 +45,7 @@ import {
 } from '../mygo'
 import DanmakuCanvas from '../components/player/DanmakuCanvas.vue'
 import DanmakuHeatmap from '../components/player/DanmakuHeatmap.vue'
+import PlayerDanmakuPanel from '../components/player/PlayerDanmakuPanel.vue'
 import PlayerEpisodeDrawer from '../components/player/PlayerEpisodeDrawer.vue'
 import PlayerQualityPanel from '../components/player/PlayerQualityPanel.vue'
 import PlayerSubtitlePanel from '../components/player/PlayerSubtitlePanel.vue'
@@ -66,7 +65,7 @@ import {
   resolveSpecialChapterSpans,
 } from '../utils/playerChapters'
 import { usePlayerSourceLines } from '../composables/usePlayerSourceLines'
-import { danmakuAreaOptions, usePlayerDanmaku } from '../composables/usePlayerDanmaku'
+import { usePlayerDanmaku } from '../composables/usePlayerDanmaku'
 
 const props = defineProps<{
   immersiveWindow: boolean
@@ -513,7 +512,7 @@ const {
   danmakuApplyingKey,
   danmakuPayload,
   danmakuHeatmapEnabled,
-  danmakuAreaPct,
+  danmakuStyle,
   expandedDanmakuGroups,
   selectedDanmakuKey,
   danmakuReverseOrder,
@@ -526,6 +525,7 @@ const {
   danmakuBtnTitle,
   danmakuBadgeText,
   danmakuGroups,
+  initDanmakuStyleFromSettings,
   resetDanmakuPayload,
   syncDanmakuFromPoll,
   toggleDanmakuOrder,
@@ -534,6 +534,8 @@ const {
   handleSearchDanmaku,
   handlePickRemoteDanmaku,
   handleDanmakuOffsetChange,
+  handleUpdateDanmakuStyle,
+  handleResetDanmakuStyle,
 } = usePlayerDanmaku({
   state,
   mediaTitle,
@@ -1399,21 +1401,6 @@ async function handleTogglePlaybackSpeed(val: boolean) {
   }
 }
 
-async function handleSelectDanmakuArea(pct: number) {
-  danmakuAreaPct.value = pct
-  if (danmakuPayload.value) {
-    danmakuPayload.value = markRaw({ ...danmakuPayload.value, areaPct: pct })
-  }
-  try {
-    const cfg = await Backend.getSettings()
-    if (cfg) {
-      await Backend.saveSettings({ ...cfg, danmakuAreaPct: pct })
-    }
-  } catch {
-    // 忽略持久化失败，不影响当前播放会话即时生效
-  }
-}
-
 const playbackSpeedText = computed(() => formatSpeed(state.value.cacheSpeedBytes || 0))
 // 缓冲充足时没有新回源流量属于正常空闲，与缓冲中等数据分开显示。
 const playbackSpeedHUDText = computed(() => {
@@ -1524,7 +1511,7 @@ onMounted(() => {
       showPlayerChapters.value = cfg.showPlayerChapters !== false
       showSeekPreview.value = cfg.showSeekPreview !== false
       subAvoidControls.value = Boolean(cfg.subAvoidControls)
-      danmakuAreaPct.value = cfg.danmakuAreaPct || 50
+      initDanmakuStyleFromSettings(cfg)
       if (cfg.maxVolume && cfg.maxVolume >= 100) {
         configuredMaxVolume.value = Math.min(200, Math.round(cfg.maxVolume))
       }
@@ -2392,161 +2379,37 @@ onBeforeUnmount(() => {
               </button>
             </template>
 
-            <div class="quality-popover sub-popover danmaku-popover">
-              <div class="qp-row">
-                <div class="dm-head-info">
-                  <span class="qp-head" style="border: none; padding: 0">弹幕</span>
-                  <span class="dm-status-badge" :class="`state-${danmakuUiState}`">
-                    <NIcon v-if="danmakuUiState === 'loading'" :size="11" class="dm-spin">
-                      <SyncOutline />
-                    </NIcon>
-                    <span v-else class="dm-status-dot" />
-                    <span>{{ danmakuBadgeText }}</span>
-                  </span>
-                </div>
-                <NSwitch
-                  size="small"
-                  :loading="danmakuBusy"
-                  :disabled="!state.danmakuLoaded || danmakuBusy"
-                  :value="state.danmakuVisible"
-                  @update:value="handleToggleDanmaku"
-                />
-              </div>
-
-              <!-- 当前匹配到的弹幕来源与分集信息，便于一眼核对是否配错 -->
-              <div
-                v-if="state.danmakuLoaded && danmakuMatchInfo"
-                class="dm-match-card"
-                :title="[danmakuMatchSummary, danmakuMatchInfo.sourceName, danmakuMatchInfo.episodeId ? `#${danmakuMatchInfo.episodeId}` : ''].filter(Boolean).join(' · ')"
-              >
-                <div class="dm-match-title">
-                  {{ danmakuMatchSummary || '已加载弹幕' }}
-                </div>
-                <div class="dm-match-meta">
-                  <span v-if="danmakuMatchInfo.sourceName" class="dm-match-tag is-source">
-                    {{ danmakuMatchInfo.sourceName }}
-                  </span>
-                  <span v-if="danmakuMatchModeLabel" class="dm-match-tag">
-                    {{ danmakuMatchModeLabel }}
-                  </span>
-                  <span v-if="danmakuMatchInfo.episodeId" class="dm-match-id">
-                    #{{ danmakuMatchInfo.episodeId }}
-                  </span>
-                </div>
-              </div>
-
-              <div class="qp-row">
-                <span class="qp-label">时间偏移 {{ danmakuOffset >= 0 ? '+' : '' }}{{ danmakuOffset.toFixed(1) }}s</span>
-                <div class="qp-mini-group">
-                  <button type="button" class="qp-mini-btn" @click="handleDanmakuOffsetChange(-0.5)">-0.5s</button>
-                  <button type="button" class="qp-mini-btn" @click="handleDanmakuOffsetChange(0)">归零</button>
-                  <button type="button" class="qp-mini-btn" @click="handleDanmakuOffsetChange(0.5)">+0.5s</button>
-                </div>
-              </div>
-
-              <div class="qp-row col">
-                <span class="qp-label">显示区域</span>
-                <div class="qp-segment cols-4">
-                  <button
-                    v-for="opt in danmakuAreaOptions"
-                    :key="opt.id"
-                    type="button"
-                    class="qp-seg-btn"
-                    :class="{ active: danmakuAreaPct === opt.id }"
-                    @click="handleSelectDanmakuArea(opt.id)"
-                  >
-                    {{ opt.label }}
-                  </button>
-                </div>
-              </div>
-
-              <div class="qp-row">
-                <span class="qp-label">弹幕热力图</span>
-                <NSwitch
-                  size="small"
-                  :value="danmakuHeatmapEnabled"
-                  @update:value="handleToggleDanmakuHeatmap"
-                />
-              </div>
-
-              <div class="qp-divider" />
-
-              <div class="qp-search-row">
-                <NInput
-                  v-model:value="danmakuKeyword"
-                  size="tiny"
-                  placeholder="搜番名手动换弹幕"
-                  @keyup.enter="handleSearchDanmaku"
-                />
-                <NButton size="tiny" type="primary" :loading="danmakuSearching" @click="handleSearchDanmaku">
-                  <template #icon><NIcon :size="13"><SearchOutline /></NIcon></template>
-                </NButton>
-              </div>
-
-              <div v-if="danmakuGroups.length > 0" class="dm-group-list">
-                <div v-for="grp in danmakuGroups" :key="grp.key" class="dm-group">
-                  <div
-                    role="button"
-                    tabindex="0"
-                    class="dm-group-head"
-                    :class="{ expanded: !!expandedDanmakuGroups[grp.key] }"
-                    @click="toggleDanmakuGroup(grp.key)"
-                    @keydown.enter.prevent="toggleDanmakuGroup(grp.key)"
-                    @keydown.space.prevent="toggleDanmakuGroup(grp.key)"
-                  >
-                    <div class="dm-group-title-wrap">
-                      <span class="dm-group-title">{{ grp.animeTitle }}</span>
-                      <span class="dm-group-meta">
-                        <span v-if="grp.sourceName" class="dm-source-badge">{{ grp.sourceName }}</span>
-                        <span class="dm-count-text">{{ grp.episodes.length }} 集</span>
-                      </span>
-                    </div>
-                    <div class="dm-group-actions">
-                      <button
-                        v-if="grp.episodes.length > 1"
-                        type="button"
-                        class="dm-sort-btn"
-                        :class="{ active: danmakuReverseOrder }"
-                        :title="danmakuReverseOrder ? '当前倒序，点击切换为正序' : '切换为倒序'"
-                        @click.stop="toggleDanmakuOrder"
-                      >
-                        <NIcon :size="12"><SwapVerticalOutline /></NIcon>
-                        <span>{{ danmakuReverseOrder ? '倒序' : '正序' }}</span>
-                      </button>
-                      <NIcon :size="14" class="dm-group-chevron"><ChevronDownOutline /></NIcon>
-                    </div>
-                  </div>
-
-                  <div v-if="expandedDanmakuGroups[grp.key]" class="dm-group-eps">
-                    <button
-                      v-for="ep in grp.episodes"
-                      :key="ep.sourceUrl + ':' + ep.episodeId"
-                      type="button"
-                      class="dm-ep-btn"
-                      :class="{
-                        active: selectedDanmakuKey === ep.sourceUrl + ':' + ep.episodeId,
-                        loading: danmakuApplyingKey === ep.sourceUrl + ':' + ep.episodeId,
-                      }"
-                      :disabled="danmakuApplying"
-                      :title="`${ep.animeTitle} · ${ep.episodeTitle}`"
-                      @click="handlePickRemoteDanmaku(ep)"
-                    >
-                      {{
-                        danmakuApplyingKey === ep.sourceUrl + ':' + ep.episodeId
-                          ? '加载中...'
-                          : ep.episodeTitle || `第 ${ep.episodeId} 集`
-                      }}
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              <div class="qp-divider" />
-              <button type="button" class="qp-action-btn" @click="handleLoadLocalDanmaku">
-                <NIcon :size="14"><FolderOpenOutline /></NIcon>
-                <span>加载本地弹幕（.xml）</span>
-              </button>
-            </div>
+            <PlayerDanmakuPanel
+              v-model:danmaku-keyword="danmakuKeyword"
+              :danmaku-loaded="state.danmakuLoaded"
+              :danmaku-visible="state.danmakuVisible"
+              :danmaku-busy="danmakuBusy"
+              :danmaku-ui-state="danmakuUiState"
+              :danmaku-badge-text="danmakuBadgeText"
+              :danmaku-match-info="danmakuMatchInfo"
+              :danmaku-match-summary="danmakuMatchSummary"
+              :danmaku-match-mode-label="danmakuMatchModeLabel"
+              :danmaku-offset="danmakuOffset"
+              :danmaku-searching="danmakuSearching"
+              :danmaku-applying="danmakuApplying"
+              :danmaku-applying-key="danmakuApplyingKey"
+              :danmaku-groups="danmakuGroups"
+              :expanded-danmaku-groups="expandedDanmakuGroups"
+              :selected-danmaku-key="selectedDanmakuKey"
+              :danmaku-reverse-order="danmakuReverseOrder"
+              :danmaku-heatmap-enabled="danmakuHeatmapEnabled"
+              :style-state="danmakuStyle"
+              @toggle-danmaku="handleToggleDanmaku"
+              @offset-change="handleDanmakuOffsetChange"
+              @search-danmaku="handleSearchDanmaku"
+              @toggle-group="toggleDanmakuGroup"
+              @toggle-order="toggleDanmakuOrder"
+              @pick-remote="handlePickRemoteDanmaku"
+              @load-local="handleLoadLocalDanmaku"
+              @toggle-heatmap="handleToggleDanmakuHeatmap"
+              @update-style="handleUpdateDanmakuStyle"
+              @reset-style="handleResetDanmakuStyle"
+            />
           </AppPopover>
 
           <button

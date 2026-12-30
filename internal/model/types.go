@@ -662,7 +662,7 @@ type AppSettings struct {
 	DanmakuAPITimeoutSec   int                `json:"danmakuApiTimeoutSec"`               // 在线弹幕 API 请求超时秒数（3..60，默认 15）
 	DanmakuAPISources      []DanmakuAPISource `json:"danmakuApiSources"`                  // 多个在线弹幕 API 源（按顺序优先匹配）
 	DanmakuOpacity         int                `json:"danmakuOpacity"`                     // 弹幕不透明度（20-100）
-	DanmakuFontSize        int                `json:"danmakuFontSize"`                    // 弹幕字号（24-60）
+	DanmakuFontSize        int                `json:"danmakuFontSize"`                    // 弹幕字号（18-60）
 	DanmakuAreaPct         int                `json:"danmakuAreaPct"`                     // 弹幕显示区域百分比（25/50/75/100）
 	DanmakuSpeed           float64            `json:"danmakuSpeed"`                       // 弹幕滚动速度倍率（0.5..2.0）
 	DanmakuBlockTop        bool               `json:"danmakuBlockTop"`                    // 屏蔽顶部弹幕

@@ -1,11 +1,32 @@
 import { computed, markRaw, ref, shallowRef, type Ref } from 'vue'
-import { useStorage } from '@vueuse/core'
+import { useDebounceFn, useStorage } from '@vueuse/core'
 import {
   App as Backend,
+  type AppSettings,
   type DanmakuSearchEpisode,
   type PlayerDanmakuPayload,
   type PlayerPlaybackState,
 } from '../mygo'
+
+export interface DanmakuStyleState {
+  opacity: number
+  fontSize: number
+  areaPct: number
+  speed: number
+  blockTop: boolean
+  blockBottom: boolean
+  blockScroll: boolean
+}
+
+export const DEFAULT_DANMAKU_STYLE: DanmakuStyleState = {
+  opacity: 80,
+  fontSize: 38,
+  areaPct: 50,
+  speed: 1.0,
+  blockTop: false,
+  blockBottom: false,
+  blockScroll: false,
+}
 
 export interface DanmakuAnimeGroup {
   key: string
@@ -44,7 +65,111 @@ export function usePlayerDanmaku(opts: UsePlayerDanmakuOptions) {
   const danmakuResults = ref<DanmakuSearchEpisode[]>([])
   const danmakuPayload = shallowRef<PlayerDanmakuPayload | null>(null)
   const danmakuHeatmapEnabled = ref(false)
-  const danmakuAreaPct = ref(50)
+  const danmakuStyle = ref<DanmakuStyleState>({ ...DEFAULT_DANMAKU_STYLE })
+
+  function clampDanmakuStyle(next: Partial<DanmakuStyleState>, base: DanmakuStyleState): DanmakuStyleState {
+    const rawOpacity = next.opacity ?? base.opacity
+    const rawFontSize = next.fontSize ?? base.fontSize
+    const rawArea = next.areaPct ?? base.areaPct
+    const rawSpeed = next.speed ?? base.speed
+    return {
+      opacity: Math.max(20, Math.min(100, Math.round(rawOpacity))),
+      fontSize: Math.max(18, Math.min(60, Math.round(rawFontSize))),
+      areaPct: [25, 50, 75, 100].includes(rawArea) ? rawArea : DEFAULT_DANMAKU_STYLE.areaPct,
+      speed: Math.max(0.5, Math.min(2.0, Math.round(rawSpeed * 10) / 10)),
+      blockTop: next.blockTop ?? base.blockTop,
+      blockBottom: next.blockBottom ?? base.blockBottom,
+      blockScroll: next.blockScroll ?? base.blockScroll,
+    }
+  }
+
+  function initDanmakuStyleFromSettings(cfg: Partial<AppSettings>) {
+    danmakuStyle.value = clampDanmakuStyle(
+      {
+        opacity: cfg.danmakuOpacity || DEFAULT_DANMAKU_STYLE.opacity,
+        fontSize: cfg.danmakuFontSize || DEFAULT_DANMAKU_STYLE.fontSize,
+        areaPct: cfg.danmakuAreaPct || DEFAULT_DANMAKU_STYLE.areaPct,
+        speed: cfg.danmakuSpeed || DEFAULT_DANMAKU_STYLE.speed,
+        blockTop: Boolean(cfg.danmakuBlockTop),
+        blockBottom: Boolean(cfg.danmakuBlockBottom),
+        blockScroll: Boolean(cfg.danmakuBlockScroll),
+      },
+      DEFAULT_DANMAKU_STYLE,
+    )
+  }
+
+  async function saveDanmakuStyleNow(styleSnapshot: DanmakuStyleState, reloadPayload: boolean) {
+    try {
+      const cfg = await Backend.getSettings()
+      if (!cfg) return
+      await Backend.saveSettings({
+        ...cfg,
+        danmakuOpacity: styleSnapshot.opacity,
+        danmakuFontSize: styleSnapshot.fontSize,
+        danmakuAreaPct: styleSnapshot.areaPct,
+        danmakuSpeed: styleSnapshot.speed,
+        danmakuBlockTop: styleSnapshot.blockTop,
+        danmakuBlockBottom: styleSnapshot.blockBottom,
+        danmakuBlockScroll: styleSnapshot.blockScroll,
+      })
+      if (reloadPayload && opts.state.value.danmakuLoaded) {
+        await refreshDanmakuPayload()
+      }
+    } catch {
+      // 忽略持久化失败，不影响当前播放会话即时预览
+    }
+  }
+
+  // 滑块拖拽期间 300ms 防抖落库，避免高频写配置与触发云同步。
+  const debouncedSaveDanmakuStyle = useDebounceFn((snapshot: DanmakuStyleState) => {
+    void saveDanmakuStyleNow(snapshot, false)
+  }, 300)
+
+  function handleUpdateDanmakuStyle(patch: Partial<DanmakuStyleState>, toast?: string) {
+    const next = clampDanmakuStyle(patch, danmakuStyle.value)
+    danmakuStyle.value = next
+    if (danmakuPayload.value) {
+      danmakuPayload.value = markRaw({
+        ...danmakuPayload.value,
+        opacity: next.opacity,
+        fontSize: next.fontSize,
+        areaPct: next.areaPct,
+        speed: next.speed,
+      })
+    }
+    const blockChanged =
+      patch.blockTop !== undefined ||
+      patch.blockBottom !== undefined ||
+      patch.blockScroll !== undefined
+    if (blockChanged) {
+      void saveDanmakuStyleNow(next, true)
+    } else {
+      debouncedSaveDanmakuStyle(next)
+    }
+    if (toast) {
+      opts.showToast(toast, 1200)
+    }
+  }
+
+  function handleResetDanmakuStyle() {
+    const hadBlock =
+      danmakuStyle.value.blockTop ||
+      danmakuStyle.value.blockBottom ||
+      danmakuStyle.value.blockScroll
+    const next = { ...DEFAULT_DANMAKU_STYLE }
+    danmakuStyle.value = next
+    if (danmakuPayload.value) {
+      danmakuPayload.value = markRaw({
+        ...danmakuPayload.value,
+        opacity: next.opacity,
+        fontSize: next.fontSize,
+        areaPct: next.areaPct,
+        speed: next.speed,
+      })
+    }
+    void saveDanmakuStyleNow(next, hadBlock)
+    opts.showToast('弹幕样式已恢复默认', 1200)
+  }
 
   const expandedDanmakuGroups = ref<Record<string, boolean>>({})
   const selectedDanmakuKey = ref('')
@@ -76,8 +201,16 @@ export function usePlayerDanmaku(opts: UsePlayerDanmakuOptions) {
       const payload = await Backend.playerGetDanmakuPayload()
       if (seq !== danmakuPayloadFetchSeq) return
       danmakuPayload.value = payload ? markRaw(payload) : null
-      if (payload?.areaPct) {
-        danmakuAreaPct.value = payload.areaPct
+      if (payload) {
+        danmakuStyle.value = clampDanmakuStyle(
+          {
+            opacity: payload.opacity || danmakuStyle.value.opacity,
+            fontSize: payload.fontSize || danmakuStyle.value.fontSize,
+            areaPct: payload.areaPct || danmakuStyle.value.areaPct,
+            speed: payload.speed || danmakuStyle.value.speed,
+          },
+          danmakuStyle.value,
+        )
       }
       loadedDanmakuVersion = payload.version || targetVer || loadedDanmakuVersion
     } catch {
@@ -339,7 +472,7 @@ export function usePlayerDanmaku(opts: UsePlayerDanmakuOptions) {
     danmakuApplyingKey,
     danmakuPayload,
     danmakuHeatmapEnabled,
-    danmakuAreaPct,
+    danmakuStyle,
     expandedDanmakuGroups,
     selectedDanmakuKey,
     danmakuReverseOrder,
@@ -352,6 +485,7 @@ export function usePlayerDanmaku(opts: UsePlayerDanmakuOptions) {
     danmakuBtnTitle,
     danmakuBadgeText,
     danmakuGroups,
+    initDanmakuStyleFromSettings,
     resetDanmakuPayload,
     resetDanmakuTracking,
     syncDanmakuFromPoll,
@@ -361,5 +495,7 @@ export function usePlayerDanmaku(opts: UsePlayerDanmakuOptions) {
     handleSearchDanmaku,
     handlePickRemoteDanmaku,
     handleDanmakuOffsetChange,
+    handleUpdateDanmakuStyle,
+    handleResetDanmakuStyle,
   }
 }
