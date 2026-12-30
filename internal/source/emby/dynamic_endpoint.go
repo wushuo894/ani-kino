@@ -144,7 +144,10 @@ func probeDynamicEndpoint(ctx context.Context, key dynamicEndpointKey) (dynamicE
 // readDynamicServerID 验证落点返回的是 Emby 的公开服务器信息。
 func readDynamicServerID(resp *http.Response) (string, error) {
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("Emby 动态地址的公开信息请求失败（HTTP %d）", resp.StatusCode)
+		return "", netproxy.HTTPStatusError{
+			Code:    resp.StatusCode,
+			Message: fmt.Sprintf("Emby 动态地址的公开信息请求失败（HTTP %d）", resp.StatusCode),
+		}
 	}
 	var info struct {
 		ID, Version, ProductName string

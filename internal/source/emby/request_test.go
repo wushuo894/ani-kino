@@ -2,6 +2,7 @@ package emby
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -10,7 +11,54 @@ import (
 	"testing"
 
 	"github.com/wushuo894/ani-kino/internal/model"
+	"github.com/wushuo894/ani-kino/internal/netproxy"
 )
+
+// 公开接口可达时，已失效的凭据应报错或通过正式登录更新会话。
+func TestAuthenticateRejectsInvalidSavedCredentials(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/System/Info/Public":
+			fmt.Fprint(w, `{"Id":"test-server","Version":"4.9.0.0"}`)
+		case "/Users/old":
+			w.WriteHeader(http.StatusUnauthorized)
+		case "/Users/AuthenticateByName":
+			if r.Method != http.MethodPost || r.Header.Get("X-Emby-Token") != "" {
+				t.Error("重新登录必须发送不带旧令牌的 POST")
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			fmt.Fprint(w, `{"AccessToken":"new-token","User":{"Id":"new"}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	client := NewClient(nil)
+	for _, dynamic := range []string{"false", "true"} {
+		t.Run("dynamic="+dynamic, func(t *testing.T) {
+			src := model.MediaSource{
+				Type: model.SourceEmby, URL: server.URL, UserID: "old",
+				Extra: map[string]string{"embyDynamicEndpoint": dynamic},
+			}
+			withKey := src
+			withKey.APIKey = "invalid-key"
+			var status netproxy.HTTPStatusError
+			if err := client.Authenticate(context.Background(), &withKey); !errors.As(err, &status) || status.Code != http.StatusUnauthorized {
+				t.Fatalf("无效 API Key 应返回 HTTP 401，实际错误：%v", err)
+			}
+
+			src.Token, src.Username, src.Password = "expired-token", "viewer", "test-password"
+			if err := client.Authenticate(context.Background(), &src); err != nil {
+				t.Fatal(err)
+			}
+			if src.Token != "new-token" || src.UserID != "new" {
+				t.Fatal("过期的登录令牌未通过重新登录更新")
+			}
+		})
+	}
+}
 
 // TestJellyfinLegacyAuthDisabled checks requests against a server that only accepts modern auth and paths.
 func TestJellyfinLegacyAuthDisabled(t *testing.T) {

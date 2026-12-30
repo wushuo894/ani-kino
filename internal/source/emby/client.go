@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"maps"
 	"net/http"
 	"net/url"
@@ -58,13 +59,20 @@ func BuildHTTPClient(src model.MediaSource) *http.Client {
 }
 
 // Authenticate 执行登录或校验 API Key，补齐 Token 与 UserID。
-func (c *Client) Authenticate(ctx context.Context, src *model.MediaSource) error {
+func (c *Client) Authenticate(ctx context.Context, src *model.MediaSource) (authErr error) {
 	base := normalizeBaseURL(src.URL)
 	if base == "" {
 		return errors.New("服务器地址不能为空")
 	}
 	src.URL = base
+	stage := "probe"
 	if DynamicEndpointEnabled(*src) {
+		// 记录失败阶段，避免将服务器地址、令牌或密码写入日志。
+		defer func() {
+			if authErr != nil {
+				log.Printf("[AniKino][Emby] dynamic_auth stage=%s error=%s", stage, netproxy.DiagnosticError(authErr))
+			}
+		}()
 		endpoint, err := resolveDynamicEndpoint(ctx, *src, nil)
 		if err != nil {
 			return err
@@ -77,47 +85,8 @@ func (c *Client) Authenticate(ctx context.Context, src *model.MediaSource) error
 
 	// 1. 若提供了用户名与密码且尚无 Token，走 AuthenticateByName 登录
 	if src.Token == "" && src.APIKey == "" && src.Username != "" {
-		payload := map[string]string{
-			"Username": src.Username,
-			"Pw":       src.Password,
-		}
-		body, _ := json.Marshal(payload)
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/Users/AuthenticateByName", bytes.NewReader(body))
-		if err != nil {
-			return err
-		}
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("User-Agent", model.UserAgent())
-		setRequestAuth(req, src.Type, "")
-
-		resp, err := httpClient.Do(req)
-		if err != nil {
-			return fmt.Errorf("连接服务器失败：%w", err)
-		}
-		defer resp.Body.Close()
-		if resp.StatusCode >= 400 {
-			msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-			return netproxy.HTTPStatusError{Code: resp.StatusCode, Message: fmt.Sprintf("登录失败（HTTP %d）：%s", resp.StatusCode, strings.TrimSpace(string(msg)))}
-		}
-		var authResp struct {
-			AccessToken string `json:"AccessToken"`
-			User        struct {
-				ID              string `json:"Id"`
-				PrimaryImageTag string `json:"PrimaryImageTag"`
-			} `json:"User"`
-		}
-		if err := json.NewDecoder(resp.Body).Decode(&authResp); err != nil {
-			return fmt.Errorf("解析登录响应失败：%w", err)
-		}
-		if authResp.AccessToken == "" {
-			return errors.New("服务器未返回有效 AccessToken")
-		}
-		src.Token = authResp.AccessToken
-		if authResp.User.ID != "" {
-			src.UserID = authResp.User.ID
-		}
-		src.AvatarTag = authResp.User.PrimaryImageTag
-		return nil
+		stage = "login"
+		return c.authenticateByName(ctx, httpClient, src)
 	}
 
 	token := effectiveToken(*src)
@@ -125,7 +94,8 @@ func (c *Client) Authenticate(ctx context.Context, src *model.MediaSource) error
 		return errors.New("请提供用户名/密码或 API Key")
 	}
 
-	// 2. 校验服务器可达并补齐 UserID 与用户头像 Tag
+	stage = "verify_token"
+	// 2. 校验服务器凭据并补齐 UserID 与用户头像 Tag
 	if src.UserID == "" {
 		var users []struct {
 			ID              string `json:"Id"`
@@ -155,12 +125,64 @@ func (c *Client) Authenticate(ctx context.Context, src *model.MediaSource) error
 	var userInfo struct {
 		PrimaryImageTag string `json:"PrimaryImageTag"`
 	}
-	if err := c.getJSON(ctx, httpClient, *src, "/Users/"+url.PathEscape(src.UserID), &userInfo); err == nil {
+	err := c.getJSON(ctx, httpClient, *src, "/Users/"+url.PathEscape(src.UserID), &userInfo)
+	if err == nil {
 		src.AvatarTag = userInfo.PrimaryImageTag
 		return nil
 	}
-	var sysInfo map[string]any
-	return c.getJSON(ctx, httpClient, *src, "/System/Info/Public", &sysInfo)
+	// 公开接口只能证明服务可达。已保存的账号会话收到 401 时，用账号密码重新登录一次。
+	var status netproxy.HTTPStatusError
+	if src.APIKey == "" && src.Username != "" && src.Password != "" &&
+		errors.As(err, &status) && status.Code == http.StatusUnauthorized {
+		stage = "renew_token"
+		return c.authenticateByName(ctx, httpClient, src)
+	}
+	return fmt.Errorf("校验服务器凭据失败：%w", err)
+}
+
+// authenticateByName 发送一次账号密码登录，并在成功后更新用户会话。
+func (c *Client) authenticateByName(ctx context.Context, httpClient *http.Client, src *model.MediaSource) error {
+	payload := map[string]string{
+		"Username": src.Username,
+		"Pw":       src.Password,
+	}
+	body, _ := json.Marshal(payload)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, src.URL+"/Users/AuthenticateByName", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", model.UserAgent())
+	setRequestAuth(req, src.Type, "")
+
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("连接服务器失败：%w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return netproxy.HTTPStatusError{Code: resp.StatusCode, Message: fmt.Sprintf("登录失败（HTTP %d）：%s", resp.StatusCode, strings.TrimSpace(string(msg)))}
+	}
+	var authResp struct {
+		AccessToken string `json:"AccessToken"`
+		User        struct {
+			ID              string `json:"Id"`
+			PrimaryImageTag string `json:"PrimaryImageTag"`
+		} `json:"User"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&authResp); err != nil {
+		return fmt.Errorf("解析登录响应失败：%w", err)
+	}
+	if authResp.AccessToken == "" {
+		return errors.New("服务器未返回有效 AccessToken")
+	}
+	src.Token = authResp.AccessToken
+	if authResp.User.ID != "" {
+		src.UserID = authResp.User.ID
+	}
+	src.AvatarTag = authResp.User.PrimaryImageTag
+	return nil
 }
 
 // VerifyLineUser 确认备用入口接受原账号的令牌并返回同一个用户，避免公开接口误判。
