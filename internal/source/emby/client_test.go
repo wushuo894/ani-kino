@@ -764,3 +764,133 @@ func TestCollectionsAreScoped(t *testing.T) {
 		})
 	}
 }
+
+func TestJellyfinShelfTitlePrefixesAndOffsets(t *testing.T) {
+	// 构造跨分页（>50 条）的模拟媒体库：3 条 '#'（数字开头）、60 条 'A'、12 条 'M'、5 条 'Z'，其余字母为空。
+	var titles []string
+	for i := 0; i < 3; i++ {
+		titles = append(titles, fmt.Sprintf("86-%02d", i))
+	}
+	for i := 0; i < 60; i++ {
+		titles = append(titles, fmt.Sprintf("Alpha-%02d", i))
+	}
+	for i := 0; i < 12; i++ {
+		titles = append(titles, fmt.Sprintf("Mono-%02d", i))
+	}
+	for i := 0; i < 5; i++ {
+		titles = append(titles, fmt.Sprintf("Zeta-%02d", i))
+	}
+
+	var emptyReqCount int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/Items/Prefixes" {
+			// Jellyfin 12.2.0 实测此路径会返回 400
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`The value 'Prefixes' is not valid.`))
+			return
+		}
+		if r.URL.Path != "/Items" || r.URL.Query().Get("userId") != "u1" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		q := r.URL.Query()
+		if q.Get("ParentId") == "empty-lib" {
+			emptyReqCount++
+			_ = json.NewEncoder(w).Encode(map[string]any{"Items": []any{}, "TotalRecordCount": 0})
+			return
+		}
+		lessThan := strings.ToUpper(q.Get("NameLessThan"))
+		startsWithOrGreater := strings.ToUpper(q.Get("NameStartsWithOrGreater"))
+		matched := 0
+		for _, title := range titles {
+			upper := strings.ToUpper(title)
+			if lessThan != "" && !(upper < lessThan) {
+				continue
+			}
+			if startsWithOrGreater != "" && !(upper >= startsWithOrGreater) {
+				continue
+			}
+			matched++
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"Items": []any{}, "TotalRecordCount": matched})
+	}))
+	defer srv.Close()
+
+	cli := NewClient(nil)
+	src := model.MediaSource{ID: "jf", Type: model.SourceJellyfin, URL: srv.URL, UserID: "u1", Token: "tok"}
+	ctx := context.Background()
+
+	// 升序：只返回实际存在的前缀，跳过空首字母
+	ascPrefixes, err := cli.ListShelfTitlePrefixes(ctx, src, "anime", true)
+	if err != nil {
+		t.Fatalf("ListShelfTitlePrefixes asc failed: %v", err)
+	}
+	wantAsc := []string{"#", "A", "M", "Z"}
+	if strings.Join(ascPrefixes, ",") != strings.Join(wantAsc, ",") {
+		t.Fatalf("asc prefixes = %v, want %v", ascPrefixes, wantAsc)
+	}
+
+	// 降序：与升序严格逆序
+	descPrefixes, err := cli.ListShelfTitlePrefixes(ctx, src, "anime", false)
+	if err != nil {
+		t.Fatalf("ListShelfTitlePrefixes desc failed: %v", err)
+	}
+	wantDesc := []string{"Z", "M", "A", "#"}
+	if strings.Join(descPrefixes, ",") != strings.Join(wantDesc, ",") {
+		t.Fatalf("desc prefixes = %v, want %v", descPrefixes, wantDesc)
+	}
+
+	// 升序偏移：# -> 0, A -> 3, M -> 63（跨 50 条分页）, Z -> 75
+	for _, tc := range []struct {
+		prefix string
+		asc    bool
+		want   int
+	}{
+		{"#", true, 0},
+		{"A", true, 3},
+		{"M", true, 63},
+		{"Z", true, 75},
+		// 降序偏移：Z -> 0, M -> 5, A -> 17, # -> 77
+		{"Z", false, 0},
+		{"M", false, 5},
+		{"A", false, 17},
+		{"#", false, 77},
+	} {
+		got, err := cli.GetShelfTitleOffset(ctx, src, "anime", tc.prefix, tc.asc)
+		if err != nil || got != tc.want {
+			t.Fatalf("GetShelfTitleOffset(%q, asc=%v) = (%d, %v), want (%d, nil)", tc.prefix, tc.asc, got, err, tc.want)
+		}
+	}
+
+	// 空媒体库应提前返回且不发起 26 次字母边界请求
+	emptyPrefixes, err := cli.ListShelfTitlePrefixes(ctx, src, "empty-lib", true)
+	if err != nil || len(emptyPrefixes) != 0 {
+		t.Fatalf("empty lib prefixes = (%v, %v), want ([], nil)", emptyPrefixes, err)
+	}
+	if emptyReqCount != 1 {
+		t.Fatalf("empty lib should only issue 1 total count request, got %d", emptyReqCount)
+	}
+}
+
+func TestEmbyShelfTitlePrefixesUnchanged(t *testing.T) {
+	var hitPrefixes bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/Items/Prefixes" {
+			hitPrefixes = true
+			_ = json.NewEncoder(w).Encode([]map[string]string{{"Name": "#"}, {"Name": "A"}, {"Name": "C"}})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	cli := NewClient(nil)
+	src := model.MediaSource{ID: "emby", Type: model.SourceEmby, URL: srv.URL, UserID: "u1", Token: "tok"}
+	got, err := cli.ListShelfTitlePrefixes(context.Background(), src, "anime", true)
+	if err != nil || !hitPrefixes {
+		t.Fatalf("Emby should keep using /Items/Prefixes, got (%v, %v, hit=%v)", got, err, hitPrefixes)
+	}
+	if strings.Join(got, ",") != "#,A,C" {
+		t.Fatalf("emby prefixes = %v, want [#, A, C]", got)
+	}
+}

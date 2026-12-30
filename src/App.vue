@@ -49,7 +49,7 @@ import { useMonetColor } from './composables/useMonetColor'
 import { formatShelfTitle } from './utils/format'
 import { usePlaybackAssetsGate } from './composables/app/usePlaybackAssetsGate'
 import { filterSearchPreviews, pruneHomeShelfCatalog, updateHomeSourceShelves, writeHomeShelfCatalog } from './utils/homeShelves'
-import { SHELF_PAGE_SIZE, shelfPageStart, supportsShelfFilters, supportsShelfPaging, type ShelfPageOrder, type ShelfRange } from './utils/shelfPaging'
+import { SHELF_PAGE_SIZE, shelfPageStart, supportsNativeTitleIndex, supportsShelfFilters, supportsShelfPaging, type ShelfPageOrder, type ShelfRange } from './utils/shelfPaging'
 import {
   App as Backend,
   events,
@@ -1445,7 +1445,7 @@ async function reloadShelf(shelf: MediaShelf, silent = false) {
   shelfLoading.value = true
   const reportFirst = trackFirstBatch('shelf', () => isCurrentShelf(shelf, revision) && browsePageVisible())
   try {
-    if (order.by === 'title' && activeShelfSourceType.value === 'emby' && !Object.keys(order.filter).length) {
+    if (order.by === 'title' && supportsNativeTitleIndex(activeShelfSourceType.value) && !Object.keys(order.filter).length) {
       // 字母索引独立读取，不挡住首批海报。
       void Backend.listShelfTitlePrefixes(shelf.sourceId, shelf.id, order.asc).then(prefixes => {
         if (isCurrentShelf(shelf, revision)) shelfTitlePrefixes.value = prefixes ?? []

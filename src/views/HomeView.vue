@@ -83,7 +83,7 @@ import { getTitleInitial, getTitleSortKey, matchMediaItem } from '../utils/searc
 import { alternateWorkMatch, catalogWorkIdentity, groupContinueWatching, groupCrossSourceWorks, sourceWorkDescription } from '../utils/alternateMediaSources'
 import { formatClock, formatShelfTitle } from '../utils/format'
 import { homeShelfKey as shelfKey, selectHomeHeroItems } from '../utils/homeShelves'
-import { shelfPageStart, supportsShelfFilters, supportsShelfPaging, supportsShelfSort, type ShelfPageOrder, type ShelfRange } from '../utils/shelfPaging'
+import { shelfPageStart, supportsNativeTitleIndex, supportsShelfFilters, supportsShelfPaging, supportsShelfSort, type ShelfPageOrder, type ShelfRange } from '../utils/shelfPaging'
 
 const props = defineProps<{
   items: MediaItem[]
@@ -1330,10 +1330,10 @@ const showAlphaIndexRail = computed(
 )
 
 const alphaDisplayKeys = computed(() => (sortAsc.value ? ALPHA_KEYS : [...ALPHA_KEYS].reverse()))
-const nativeTitleIndex = computed(() => props.shelfSourceType === 'emby' && props.shelfPageOrder?.by === 'title' &&
+const nativeTitleIndex = computed(() => supportsNativeTitleIndex(props.shelfSourceType) && props.shelfPageOrder?.by === 'title' &&
   !Object.keys(props.shelfPageOrder.filter).length)
 
-// Emby 分页按服务端排序名划分索引，本地全量浏览仍使用拼音。
+// Emby / Jellyfin 分页按服务端排序名划分索引，本地全量浏览仍使用拼音。
 function shelfTitleInitial(item: MediaItem) {
   if (!nativeTitleIndex.value) return getTitleInitial(item)
   const first = (item.sortName || item.title).trim().charAt(0).toUpperCase()

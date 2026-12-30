@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { findEpisodeGroupVersions, getEpisodeGroupKey, getEpisodeSeasons, groupEpisodeVersions } from '../src/utils/episodes.ts'
 import { applySortMove } from '../src/composables/useSortableList.ts'
+import { supportsNativeTitleIndex } from '../src/utils/sourceTypes.ts'
 import { arePlayerAssetsComplete } from '../src/utils/playerAssets.ts'
 
 test('AVPlayer 和 libmpv 按各自的开播组件清单判断就绪', () => {
@@ -50,6 +51,14 @@ test('同集多版本按统一分组键查找，并与多集单文件隔离', ()
   assert.deepEqual(findEpisodeGroupVersions(groups, singleEp1), [singleEp1])
   assert.deepEqual(findEpisodeGroupVersions(groups, mergedEp1To2), [mergedEp1To2, mergedEp1To2Alt])
   assert.deepEqual(findEpisodeGroupVersions(groups, null), [])
+})
+
+test('Emby 与 Jellyfin 均启用服务端标题首字母索引', () => {
+  assert.equal(supportsNativeTitleIndex('emby'), true)
+  assert.equal(supportsNativeTitleIndex('jellyfin'), true)
+  assert.equal(supportsNativeTitleIndex('local'), false)
+  assert.equal(supportsNativeTitleIndex('plex'), false)
+  assert.equal(supportsNativeTitleIndex(''), false)
 })
 
 test('筛选媒体库后的拖拽仍保留全部条目', () => {

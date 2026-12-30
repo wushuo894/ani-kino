@@ -824,13 +824,17 @@ func (a *App) ListRandomShelfItems(sourceID, shelfID, sortKey string, ascending 
 	return page.Items[:min(len(page.Items), limit)], nil
 }
 
-// ListShelfTitlePrefixes 返回 Emby 标题排序可用的索引字母。
+func supportsNativeTitleIndex(sourceType string) bool {
+	return sourceType == model.SourceEmby || sourceType == model.SourceJellyfin
+}
+
+// ListShelfTitlePrefixes 返回 Emby / Jellyfin 标题排序可用的索引字母。
 func (a *App) ListShelfTitlePrefixes(sourceID, shelfID string, ascending bool) ([]string, error) {
 	src, err := a.store.GetSource(sourceID)
 	if err != nil {
 		return nil, err
 	}
-	if src == nil || !a.isSourceVisible(*src) || src.Type != model.SourceEmby {
+	if src == nil || !a.isSourceVisible(*src) || !supportsNativeTitleIndex(src.Type) {
 		return nil, errors.New("当前媒体库无法读取标题索引")
 	}
 	prefixes, _, err := requestWithSourceLine(a, *src, 15*time.Second, func(ctx context.Context, candidate model.MediaSource) ([]string, error) {
@@ -845,7 +849,7 @@ func (a *App) GetShelfTitleOffset(sourceID, shelfID, prefix string, ascending bo
 	if err != nil {
 		return 0, err
 	}
-	if src == nil || !a.isSourceVisible(*src) || src.Type != model.SourceEmby {
+	if src == nil || !a.isSourceVisible(*src) || !supportsNativeTitleIndex(src.Type) {
 		return 0, errors.New("当前媒体库无法跳转标题索引")
 	}
 	offset, _, err := requestWithSourceLine(a, *src, 20*time.Second, func(ctx context.Context, candidate model.MediaSource) (int, error) {

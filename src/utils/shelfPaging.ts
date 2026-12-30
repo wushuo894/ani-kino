@@ -1,4 +1,6 @@
-import { isIndexedSourceType } from './sourceTypes'
+import { isIndexedSourceType, supportsNativeTitleIndex } from './sourceTypes'
+
+export { supportsNativeTitleIndex }
 
 import type { ShelfFilter } from '../mygo'
 
