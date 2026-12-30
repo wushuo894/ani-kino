@@ -2,7 +2,7 @@
 import { imageURL } from '../utils/imageURL'
 import { trackFirstBatch } from '../utils/loadTiming'
 import type { DetailNavigationState } from '../utils/detailNavigation'
-import { formatEpisodeNumber, getEpisodeSeasons, groupEpisodeVersions } from '../utils/episodes'
+import { findEpisodeGroupVersions, formatEpisodeNumber, getEpisodeSeasons, groupEpisodeVersions } from '../utils/episodes'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useIntersectionObserver, useIntervalFn, useStorage, useTimeoutFn } from '@vueuse/core'
 import { useCrossSourceGrouping } from '../composables/useCrossSourceGrouping'
@@ -789,11 +789,9 @@ const selectedEpisode = computed<EpisodeItem | null>(
   () => episodes.value.find((ep) => ep.id === selectedEpisodeId.value) ?? episodes.value[0] ?? null,
 )
 
-const selectedGroupVersions = computed<EpisodeItem[]>(() => {
-  if (!selectedEpisode.value) return []
-  const key = `${selectedEpisode.value.season}:${selectedEpisode.value.episode}`
-  return episodeGroups.value.find((g) => g.key === key)?.versions ?? [selectedEpisode.value]
-})
+const selectedGroupVersions = computed<EpisodeItem[]>(() =>
+  findEpisodeGroupVersions(episodeGroups.value, selectedEpisode.value),
+)
 
 const mediaTrackKinds = new Map([
   ['video', { label: '视频', icon: FilmOutline }],

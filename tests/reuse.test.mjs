@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { getEpisodeSeasons, groupEpisodeVersions } from '../src/utils/episodes.ts'
+import { findEpisodeGroupVersions, getEpisodeGroupKey, getEpisodeSeasons, groupEpisodeVersions } from '../src/utils/episodes.ts'
 import { applySortMove } from '../src/composables/useSortableList.ts'
 import { arePlayerAssetsComplete } from '../src/utils/playerAssets.ts'
 
@@ -28,6 +28,28 @@ test('分集分组保留首个版本和输入顺序，两种特别篇排序均�
     { season: 1, title: '第一季', count: 1 },
     { season: 0, title: '特别篇', count: 1 },
   ])
+})
+
+test('同集多版本按统一分组键查找，并与多集单文件隔离', () => {
+  const main = { id: 'ep13', season: 1, episode: 13, episodeEnd: 0, versionLabel: '1080p' }
+  const ncVer = { id: 'ep13::ms2', season: 1, episode: 13, episodeEnd: 0, versionLabel: 'NC.ver' }
+  const singleEp1 = { id: 'ep1', season: 1, episode: 1, episodeEnd: 0, versionLabel: '单集' }
+  const mergedEp1To2 = { id: 'ep1-2', season: 1, episode: 1, episodeEnd: 2, versionLabel: '合并集 A' }
+  const mergedEp1To2Alt = { id: 'ep1-2-alt', season: 1, episode: 1, episodeEnd: 2, versionLabel: '合并集 B' }
+
+  const groups = groupEpisodeVersions([main, ncVer, singleEp1, mergedEp1To2, mergedEp1To2Alt])
+  assert.equal(groups.length, 3)
+  assert.equal(getEpisodeGroupKey(main), '1:13:0')
+  assert.equal(getEpisodeGroupKey(mergedEp1To2), '1:1:2')
+
+  // 普通单集多版本都能查出全部版本（如 Jellyfin 同集两个 MediaSources）
+  assert.deepEqual(findEpisodeGroupVersions(groups, main), [main, ncVer])
+  assert.deepEqual(findEpisodeGroupVersions(groups, ncVer), [main, ncVer])
+
+  // 多集单文件与普通单集各自隔离，不误合并
+  assert.deepEqual(findEpisodeGroupVersions(groups, singleEp1), [singleEp1])
+  assert.deepEqual(findEpisodeGroupVersions(groups, mergedEp1To2), [mergedEp1To2, mergedEp1To2Alt])
+  assert.deepEqual(findEpisodeGroupVersions(groups, null), [])
 })
 
 test('筛选媒体库后的拖拽仍保留全部条目', () => {
