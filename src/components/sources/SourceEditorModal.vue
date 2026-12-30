@@ -37,6 +37,7 @@ import {
 } from '../../utils/sourceTypes'
 
 export interface SourcePrefill {
+  id?: string
   type?: string
   name?: string
   url?: string
@@ -59,6 +60,7 @@ const emit = defineEmits<{
 }>()
 
 const message = useMessage()
+const isEditing = computed(() => Boolean(props.editingSource))
 
 
 const sourceTypeGroups: { id: SourceTypeGroup; label: string }[] = [
@@ -188,7 +190,7 @@ function setPluginFieldValue(key: string, val: string) {
 async function refreshPluginSources() {
   try {
     pluginSources.value = (await App.listPluginSources()) || []
-    if (form.value.id) {
+    if (isEditing.value) {
       activeTypeGroup.value = getTypeMeta(form.value.type).group
     }
   } catch {
@@ -360,7 +362,7 @@ function selectSourceType(type: string) {
     form.value.username = ''
   }
   // 新建 WebDAV / OpenList 源时默认启用温和流控（2 线程 + 500ms），降低网盘风控风险
-  if (!form.value.id && (type === 'webdav' || type === 'openlist') && !form.value.scrapeThreads && !form.value.scrapeDelayMs) {
+  if (!isEditing.value && (type === 'webdav' || type === 'openlist') && !form.value.scrapeThreads && !form.value.scrapeDelayMs) {
     form.value.scrapeThreads = 2
     form.value.scrapeDelayMs = 500
   }
@@ -513,8 +515,8 @@ function updatePlexToken(token: string) {
 
 // 立即监听可能需要停止 Plex 轮询，先初始化定时器再注册。
 watch(
-  () => props.show,
-  (vis) => {
+  () => [props.show, props.editingSource, props.prefill] as const,
+  ([vis]) => {
     if (!vis) {
       resetPlexAuthorization()
       showRemoteBrowser.value = false
@@ -537,12 +539,30 @@ watch(
         scrapeMaxBackdrops: src.scrapeMaxBackdrops ?? 0,
         extra: { ...(src.extra || {}) },
       }
+      // 深度链接命中同 ID 已存在播放源时，按显式传入的参数预填更新，保留原有 ID 与类型。
+      if (props.prefill) {
+        if (props.prefill.name) form.value.name = props.prefill.name
+        if (props.prefill.url) form.value.url = props.prefill.url
+        if (props.prefill.username) form.value.username = props.prefill.username
+        if (props.prefill.password) form.value.password = props.prefill.password
+        const { type } = form.value
+        const { apiKey = '', token = '' } = props.prefill
+        if (type === 'plex') {
+          if (token || apiKey) form.value.token = token || apiKey
+        } else if (['emby', 'jellyfin', 'anirss', 'openlist'].includes(type)) {
+          if (apiKey || token) form.value.apiKey = apiKey || token
+        } else {
+          if (apiKey) form.value.apiKey = apiKey
+          if (token) form.value.token = token
+        }
+      }
       activeTypeGroup.value = getTypeMeta(src.type).group
-      authMode.value = src.apiKey && !src.username ? 'apikey' : 'password'
+      authMode.value = form.value.apiKey && !form.value.username ? 'apikey' : 'password'
       showAdvanced.value = Boolean(src.skipTlsVerify || src.extra?.embyDynamicEndpoint === 'true')
     } else {
       form.value = emptyForm()
       if (props.prefill) {
+        if (props.prefill.id) form.value.id = props.prefill.id.trim()
         if (props.prefill.type) form.value.type = props.prefill.type
         if (props.prefill.name) form.value.name = props.prefill.name
         if (props.prefill.url) form.value.url = props.prefill.url
@@ -614,7 +634,7 @@ async function handleTestConnection() {
 }
 
 async function handleSave() {
-  const isCreate = !form.value.id
+  const isCreate = !isEditing.value
   saving.value = true
   try {
     const saved = await App.saveSource(form.value)
@@ -637,8 +657,8 @@ async function handleSave() {
         <div class="src-modal-panel" role="dialog" aria-modal="true">
           <div class="src-modal-head">
             <div>
-              <h3>{{ form.id ? '编辑播放源' : '添加播放源' }}</h3>
-              <p>{{ form.id ? '更新连接信息或本地媒体目录' : '选择播放源类型并填写连接信息' }}</p>
+              <h3>{{ isEditing ? '编辑播放源' : '添加播放源' }}</h3>
+              <p>{{ isEditing ? '更新连接信息或本地媒体目录' : '选择播放源类型并填写连接信息' }}</p>
             </div>
             <button type="button" class="src-modal-close" aria-label="关闭" @click="emit('update:show', false)">
               <NIcon :size="16"><CloseOutline /></NIcon>
@@ -647,7 +667,7 @@ async function handleSave() {
 
           <div class="src-modal-body">
             <!-- 1. 播放源类型：编辑态收起为紧凑类型条，新增态按分组 Tab 展示 2×2 -->
-            <div v-if="form.id" class="editing-type-banner">
+            <div v-if="isEditing" class="editing-type-banner">
               <SourceTypeIcon :type="form.type" :size="32" :radius="9" />
               <div class="type-meta">
                 <span class="type-name">{{ getTypeMeta(form.type).label }}</span>
@@ -1234,7 +1254,7 @@ async function handleSave() {
             <div class="foot-right">
               <NButton quaternary round @click="emit('update:show', false)">取消</NButton>
               <NButton type="primary" round :loading="saving" :disabled="plexBusy" @click="handleSave">
-                {{ form.id ? '保存修改' : '添加播放源' }}
+                {{ isEditing ? '保存修改' : '添加播放源' }}
               </NButton>
             </div>
           </div>

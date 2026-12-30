@@ -26,7 +26,7 @@ import (
 //   - anikino://search?q=<关键词>
 //   - anikino://go/<home|library|favorites|history|sources|settings|plugins|downloads>
 //   - anikino://plugin/install?id=<插件ID> 或 ?url=<https://...akpkg>
-//   - anikino://source/add?type=<源类型>&name=<名称>&url=<地址>&username=<用户名>&password=<密码>&apiKey=<API Key>&token=<Token>（仅预填）
+//   - anikino://source/add?id=<可选媒体源ID>&type=<源类型>&name=<名称>&url=<地址>&username=<用户名>&password=<密码>&apiKey=<API Key>&token=<Token>（仅预填）
 //   - anikino://control/<toggle|play|pause|next|prev|seek|mute|volume|stop>
 func ParseDeepLink(rawURL string) (*model.DeepLinkAction, error) {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
@@ -161,6 +161,12 @@ func ParseDeepLink(rawURL string) (*model.DeepLinkAction, error) {
 			return nil, fmt.Errorf("不支持的播放源操作：%s", subPath)
 		}
 		act.Action = "source_add"
+		act.SourceID = firstNonEmpty("id", "sourceId", "source_id")
+		if act.SourceID != "" {
+			if len(act.SourceID) > 128 || strings.ContainsAny(act.SourceID, "\r\n\t/\\") {
+				return nil, errors.New("anikino://source/add 的媒体源 ID 格式无效")
+			}
+		}
 		act.SourceType = firstNonEmpty("type", "sourceType")
 		act.SourceName = firstNonEmpty("name", "title")
 		act.SourceURL = firstNonEmpty("url", "server", "host")
@@ -170,8 +176,8 @@ func ParseDeepLink(rawURL string) (*model.DeepLinkAction, error) {
 		act.SourceAPIKey = firstNonEmpty("apiKey", "apikey", "api_key")
 		act.SourceToken = firstNonEmpty("token", "X-Plex-Token", "x-plex-token")
 		act.URL = "" // 避免误入直链播放
-		if act.SourceType == "" && act.SourceURL == "" && act.SourceName == "" {
-			return nil, errors.New("anikino://source/add 至少需要 type、name 或 url 参数")
+		if act.SourceID == "" && act.SourceType == "" && act.SourceURL == "" && act.SourceName == "" {
+			return nil, errors.New("anikino://source/add 至少需要 id、type、name 或 url 参数")
 		}
 	case "control", "player":
 		act.Action = "control"

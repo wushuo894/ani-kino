@@ -99,14 +99,23 @@ func TestParseDeepLink(t *testing.T) {
 	})
 
 	t.Run("source_add_prefills_credentials", func(t *testing.T) {
-		raw := "anikino://source/add?type=emby&name=HomeEmby&url=https%3A%2F%2Femby.example.com&username=demo&password=%20test%2B%26%20&apiKey=demo-key&X-Plex-Token=demo-token"
+		raw := "anikino://source/add?id=emby-home-01&type=emby&name=HomeEmby&url=https%3A%2F%2Femby.example.com&username=demo&password=%20test%2B%26%20&apiKey=demo-key&X-Plex-Token=demo-token"
 		act, err := ParseDeepLink(raw)
 		if err != nil {
 			t.Fatalf("source add failed: %v", err)
 		}
-		if act.Action != "source_add" || act.SourceType != "emby" || act.SourceName != "HomeEmby" || act.SourceURL != "https://emby.example.com" || act.Username != "demo" || act.SourcePassword != " test+& " ||
+		if act.Action != "source_add" || act.SourceID != "emby-home-01" || act.SourceType != "emby" || act.SourceName != "HomeEmby" || act.SourceURL != "https://emby.example.com" || act.Username != "demo" || act.SourcePassword != " test+& " ||
 			act.SourceAPIKey != "demo-key" || act.SourceToken != "demo-token" || act.URL != "" {
 			t.Fatalf("unexpected source add action: %+v", act)
+		}
+
+		actAlias, err := ParseDeepLink("anikino://source/add?sourceId=anirss-main&type=anirss")
+		if err != nil || actAlias.SourceID != "anirss-main" {
+			t.Fatalf("sourceId alias failed: %+v, err=%v", actAlias, err)
+		}
+
+		if _, err := ParseDeepLink("anikino://source/add?id=bad/id&type=emby"); err == nil {
+			t.Fatal("expected error for invalid source id")
 		}
 	})
 

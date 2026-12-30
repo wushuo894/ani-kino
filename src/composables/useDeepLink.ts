@@ -175,10 +175,16 @@ export function useDeepLinkHandler(ctx: DeepLinkContext) {
       return
     }
 
-    // 5. 预填添加播放源（仅打开弹窗预填，绝不静默写入）
+    // 5. 预填添加播放源（仅打开弹窗预填，绝不静默写入；若传入已存在的媒体源 ID 则打开编辑态）
     if (act.action === 'source_add') {
       ctx.activePlayer.value = null
+      const prefillId = act.sourceId?.trim() || undefined
+      if (prefillId && ctx.sources.value.length === 0) {
+        await ctx.refreshSources()
+      }
+      const existing = prefillId ? ctx.sources.value.find((s) => s.id === prefillId) : undefined
       ctx.handleOpenAddSource({
+        id: prefillId,
         type: act.sourceType || undefined,
         name: act.sourceName || undefined,
         url: act.sourceUrl || undefined,
@@ -187,7 +193,11 @@ export function useDeepLinkHandler(ctx: DeepLinkContext) {
         apiKey: act.sourceApiKey,
         token: act.sourceToken,
       })
-      ctx.notifyInfo('已预填播放源信息，请核对后保存')
+      ctx.notifyInfo(
+        existing
+          ? `播放源「${existing.name}」已添加过，已打开编辑并预填信息`
+          : '已预填播放源信息，请核对后保存',
+      )
       return
     }
 

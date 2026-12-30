@@ -206,7 +206,9 @@ function formatScrapeDelay(ms?: number): string {
 }
 
 function openCreate(prefill?: SourcePrefill | null) {
-  editingSource.value = null
+  const prefillId = prefill?.id?.trim()
+  // 若传入的媒体源 ID 已存在，自动切换为编辑该已有源并合并预填信息，避免重复添加。
+  editingSource.value = prefillId ? props.sources.find((s) => s.id === prefillId) ?? null : null
   prefillDraft.value = prefill ?? null
   showModal.value = true
 }
