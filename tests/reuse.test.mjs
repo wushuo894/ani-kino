@@ -53,9 +53,9 @@ test('同集多版本按统一分组键查找，并与多集单文件隔离', ()
   assert.deepEqual(findEpisodeGroupVersions(groups, null), [])
 })
 
-test('Emby 与 Jellyfin 均启用服务端标题首字母索引', () => {
+test('只有 Emby 使用服务端标题绝对位置跳转', () => {
   assert.equal(supportsNativeTitleIndex('emby'), true)
-  assert.equal(supportsNativeTitleIndex('jellyfin'), true)
+  assert.equal(supportsNativeTitleIndex('jellyfin'), false)
   assert.equal(supportsNativeTitleIndex('local'), false)
   assert.equal(supportsNativeTitleIndex('plex'), false)
   assert.equal(supportsNativeTitleIndex(''), false)

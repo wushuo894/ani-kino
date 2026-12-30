@@ -777,6 +777,18 @@ func (c *Client) queryShelfItems(ctx context.Context, src model.MediaSource, par
 		// 全源查询不带父目录，收藏首页也使用相同的分页路径。
 		path = strings.Replace(path, "?ParentId=&", "?", 1)
 	}
+	// Jellyfin Web 将字母作为分页筛选条件，# 使用 A 之前的标题范围。
+	if src.Type == model.SourceJellyfin && filter.TitleInitial != "" {
+		initial := filter.TitleInitial
+		switch {
+		case initial == "#":
+			query.Set("NameLessThan", "A")
+		case len(initial) == 1 && initial[0] >= 'A' && initial[0] <= 'Z':
+			query.Set("NameStartsWith", initial)
+		default:
+			return out, errors.New("无效的标题首字母")
+		}
+	}
 	if filter.Genre != "" {
 		query.Set("Genres", filter.Genre)
 	}
@@ -828,13 +840,10 @@ func (c *Client) queryShelfItems(ctx context.Context, src model.MediaSource, par
 	return out, nil
 }
 
-// ListShelfTitlePrefixes 读取 Emby / Jellyfin 对当前媒体库实际存在的标题索引前缀。
+// ListShelfTitlePrefixes 读取 Emby 对当前媒体库实际存在的标题索引前缀。
 func (c *Client) ListShelfTitlePrefixes(ctx context.Context, src model.MediaSource, shelfID string, ascending bool) ([]string, error) {
 	if err := c.ensureReady(ctx, &src); err != nil {
 		return nil, err
-	}
-	if src.Type == model.SourceJellyfin {
-		return c.listJellyfinShelfTitlePrefixes(ctx, src, shelfID, ascending)
 	}
 	direction := "Descending"
 	if ascending {
@@ -849,58 +858,6 @@ func (c *Client) ListShelfTitlePrefixes(ctx context.Context, src model.MediaSour
 	prefixes := make([]string, 0, len(response))
 	for _, entry := range response {
 		prefixes = append(prefixes, entry.Name)
-	}
-	return prefixes, nil
-}
-
-// listJellyfinShelfTitlePrefixes 通过 Jellyfin 原生支持的 Limit=0 计数与 NameLessThan 边界差值，
-// 统计全库实际存在的首字母分组，避免调用 Jellyfin 不支持的 /Items/Prefixes 导致 400。
-func (c *Client) listJellyfinShelfTitlePrefixes(ctx context.Context, src model.MediaSource, shelfID string, ascending bool) ([]string, error) {
-	httpClient := BuildHTTPClient(src)
-	basePath := fmt.Sprintf("/Users/%s/Items?IncludeItemTypes=Series,Movie&Recursive=true&ParentId=%s&EnableImages=false&EnableUserData=false&Limit=0",
-		url.PathEscape(src.UserID), url.QueryEscape(shelfID))
-
-	var totalResp struct{ TotalRecordCount int }
-	if err := c.getJSON(ctx, httpClient, src, basePath, &totalResp); err != nil {
-		return nil, err
-	}
-	if totalResp.TotalRecordCount <= 0 {
-		return []string{}, nil
-	}
-
-	var less [26]int
-	g, gctx := errgroup.WithContext(ctx)
-	g.SetLimit(6)
-	for i := range 26 {
-		idx := i
-		letter := string(rune('A' + idx))
-		g.Go(func() error {
-			var count struct{ TotalRecordCount int }
-			if err := c.getJSON(gctx, httpClient, src, basePath+"&NameLessThan="+letter, &count); err != nil {
-				return err
-			}
-			less[idx] = count.TotalRecordCount
-			return nil
-		})
-	}
-	if err := g.Wait(); err != nil {
-		return nil, err
-	}
-
-	prefixes := make([]string, 0, 27)
-	if less[0] > 0 {
-		prefixes = append(prefixes, "#")
-	}
-	for i := range 25 {
-		if less[i+1]-less[i] > 0 {
-			prefixes = append(prefixes, string(rune('A'+i)))
-		}
-	}
-	if totalResp.TotalRecordCount-less[25] > 0 {
-		prefixes = append(prefixes, "Z")
-	}
-	if !ascending {
-		slices.Reverse(prefixes)
 	}
 	return prefixes, nil
 }

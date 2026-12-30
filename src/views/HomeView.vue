@@ -1259,6 +1259,15 @@ const baseFilteredItems = computed(() => {
   return list
 })
 
+// Jellyfin 字母是列表筛选条件，切库、切子页或离开标题排序时清空。
+const jellyfinTitleFilter = computed(() => props.mode === 'library' && Boolean(props.shelfId) &&
+  props.shelfSourceType === 'jellyfin' && effectiveSort.value === 'title' &&
+  !props.shelfRecordMode && props.shelfSubTab !== 'folders' && props.shelfSubTab !== 'collections')
+const jellyfinInitial = ref('')
+watch([jellyfinTitleFilter, () => props.shelfSourceId, () => props.shelfId, () => props.shelfSubTab], () => {
+  jellyfinInitial.value = ''
+}, { flush: 'sync' })
+
 // 每次筛选都作为查询参数发送，列表只接收当前视口需要的数据页。
 const shelfQuery = computed<ShelfPageOrder | undefined>(() => {
   if (!pagedShelfSource.value) return
@@ -1271,6 +1280,7 @@ const shelfQuery = computed<ShelfPageOrder | undefined>(() => {
     if (props.keyword.trim()) filter.keyword = props.keyword.trim()
     if (isFavoritesView.value) filter.favorite = true
     if (props.shelfSubTab === 'continue') filter.resumable = true
+    if (jellyfinTitleFilter.value && jellyfinInitial.value) filter.titleInitial = jellyfinInitial.value
   } else if ((props.shelfNativeKeyword || props.shelfSourceType === 'plex' || props.shelfSourceType === 'anirss') && props.keyword.trim() && !isFavoritesView.value && props.shelfSubTab !== 'continue') {
     filter.keyword = props.keyword.trim()
   } else if (isFavoritesView.value || props.keyword.trim() || props.shelfSubTab === 'continue') {
@@ -1325,15 +1335,15 @@ const showAlphaIndexRail = computed(
     props.shelfSubTab !== 'folders' &&
     props.shelfSubTab !== 'collections' &&
     effectiveSort.value === 'title' &&
-    (!props.shelfPageOrder || nativeTitleIndex.value) &&
-    (props.shelfTotal ?? baseFilteredItems.value.length) > 0,
+    (jellyfinTitleFilter.value || ((!props.shelfPageOrder || nativeTitleIndex.value) &&
+      (props.shelfTotal ?? baseFilteredItems.value.length) > 0)),
 )
 
-const alphaDisplayKeys = computed(() => (sortAsc.value ? ALPHA_KEYS : [...ALPHA_KEYS].reverse()))
+const alphaDisplayKeys = computed(() => (jellyfinTitleFilter.value || sortAsc.value ? ALPHA_KEYS : [...ALPHA_KEYS].reverse()))
 const nativeTitleIndex = computed(() => supportsNativeTitleIndex(props.shelfSourceType) && props.shelfPageOrder?.by === 'title' &&
   !Object.keys(props.shelfPageOrder.filter).length)
 
-// Emby / Jellyfin 分页按服务端排序名划分索引，本地全量浏览仍使用拼音。
+// Emby 分页按服务端排序名划分索引，本地全量浏览仍使用拼音。
 function shelfTitleInitial(item: MediaItem) {
   if (!nativeTitleIndex.value) return getTitleInitial(item)
   const first = (item.sortName || item.title).trim().charAt(0).toUpperCase()
@@ -1342,7 +1352,7 @@ function shelfTitleInitial(item: MediaItem) {
 
 const initialCountMap = computed<Record<string, number>>(() => {
   const counts: Record<string, number> = {}
-  if (!showAlphaIndexRail.value || nativeTitleIndex.value) return counts
+  if (!showAlphaIndexRail.value || nativeTitleIndex.value || jellyfinTitleFilter.value) return counts
   for (const it of baseFilteredItems.value) {
     const ch = getTitleInitial(it)
     counts[ch] = (counts[ch] || 0) + 1
@@ -1428,6 +1438,10 @@ function isAlphaFirstHighlighted(item: MediaItem): boolean {
 }
 
 function scrollToInitial(letter: string, instant = false) {
+  if (jellyfinTitleFilter.value) {
+    jellyfinInitial.value = jellyfinInitial.value === letter ? '' : letter
+    return
+  }
   if (nativeTitleIndex.value) {
     if (!props.shelfTitlePrefixes?.includes(letter)) return
     activeInitial.value = letter
@@ -1459,7 +1473,7 @@ function scrollToInitial(letter: string, instant = false) {
 }
 
 function syncActiveInitialFromScroll() {
-  if (!showAlphaIndexRail.value || Date.now() < alphaScrollLockUntil) return
+  if (!showAlphaIndexRail.value || jellyfinTitleFilter.value || Date.now() < alphaScrollLockUntil) return
   const container = pageScrollRef.value
   if (!container) return
   if (useVirtualPosters.value && posterGridRef.value) {
@@ -2944,13 +2958,14 @@ async function removeFavoriteFromSource(item: MediaItem) {
       @remote-applied="emit('refresh')"
     />
 
-    <!-- 二级媒体库标题排序：右侧悬浮拼音首字母自动滚动索引条 -->
+    <!-- 标题排序时，首字母栏用于筛选 Jellyfin 或定位其他来源。 -->
     <AlphaIndexRail
       v-if="showAlphaIndexRail"
       :keys="alphaDisplayKeys"
       :counts="initialCountMap"
-      :available="nativeTitleIndex ? shelfTitlePrefixes ?? [] : undefined"
-      :active-key="activeInitial"
+      :available="jellyfinTitleFilter ? ALPHA_KEYS : nativeTitleIndex ? shelfTitlePrefixes ?? [] : undefined"
+      :click-only="jellyfinTitleFilter"
+      :active-key="jellyfinTitleFilter ? jellyfinInitial : activeInitial"
       :toast-letter="alphaToastLetter"
       @jump="handleAlphaJump"
       @prefetch="letter => emit('prefetch-shelf-title', letter)"

@@ -191,15 +191,16 @@ func (w WorkIdentity) MatchesWork(mediaType, title string, year, tmdbID, bangumi
 
 // ShelfFilter 描述由播放源或扫描索引执行的二级媒体库筛选。
 type ShelfFilter struct {
-	Genre      string  `json:"genre,omitempty"`
-	Year       int     `json:"year,omitempty"`
-	Played     string  `json:"played,omitempty"`
-	MinRating  float64 `json:"minRating,omitempty"`
-	Favorite   bool    `json:"favorite,omitempty"`
-	Keyword    string  `json:"keyword,omitempty"`
-	Collection string  `json:"collection,omitempty"`
-	Resumable  bool    `json:"resumable,omitempty"`
-	Actor      string  `json:"actor,omitempty"`
+	TitleInitial string  `json:"titleInitial,omitempty"` // Jellyfin 标题首字母，# 表示 A 之前的标题。
+	Genre        string  `json:"genre,omitempty"`
+	Year         int     `json:"year,omitempty"`
+	Played       string  `json:"played,omitempty"`
+	MinRating    float64 `json:"minRating,omitempty"`
+	Favorite     bool    `json:"favorite,omitempty"`
+	Keyword      string  `json:"keyword,omitempty"`
+	Collection   string  `json:"collection,omitempty"`
+	Resumable    bool    `json:"resumable,omitempty"`
+	Actor        string  `json:"actor,omitempty"`
 }
 
 // MediaShelfPage 是一个媒体库分页，NextStart 为零时表示没有下一页。

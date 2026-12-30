@@ -5,6 +5,7 @@ const props = defineProps<{
   keys: string[]
   counts: Record<string, number>
   available?: string[]
+  clickOnly?: boolean
   activeKey: string
   toastLetter: string
 }>()
@@ -29,10 +30,14 @@ function pickLetterFromPoint(clientX: number, clientY: number): string {
 
 // 鼠标经过或键盘聚焦时提前取得服务端位置，拖动中由实际跳转接管。
 function prefetchLetter(letter: string) {
+  if (props.clickOnly) return
   if (props.available && !scrubbing.value && hasLetter(letter)) emit('prefetch', letter)
 }
 
 function handlePointerDown(e: PointerEvent) {
+  // Jellyfin 点击后重新查询列表，拖动或经过字母时不发请求。
+  if (props.clickOnly) return
+  e.preventDefault()
   const letter = pickLetterFromPoint(e.clientX, e.clientY)
   if (!letter || !hasLetter(letter)) return
   scrubbing.value = true
@@ -59,7 +64,7 @@ function handlePointerEnd() {
   <nav
     class="alpha-index-rail"
     aria-label="按标题首字母快速定位"
-    @pointerdown.prevent="handlePointerDown"
+    @pointerdown="handlePointerDown"
     @pointermove="handlePointerMove"
     @pointerup="handlePointerEnd"
     @pointercancel="handlePointerEnd"
@@ -77,7 +82,7 @@ function handlePointerEnd() {
       :aria-current="ch === activeKey && hasLetter(ch) ? 'true' : undefined"
       @pointerenter="event => { if (event.pointerType === 'mouse') prefetchLetter(ch) }"
       @focus="prefetchLetter(ch)"
-      @click="event => { if (event.detail === 0) emit('jump', ch, false) }"
+      @click="event => { if (clickOnly || event.detail === 0) emit('jump', ch, false) }"
       :title="available ? ch : counts[ch] ? `${ch}（${counts[ch]} 部）` : `${ch}（无作品）`"
     >
       {{ ch }}

@@ -34,9 +34,9 @@ export function isIndexedSourceType(t: string): boolean {
   return t === 'local' || isRemoteFSType(t)
 }
 
-/** 是否支持服务端全库首字母标题索引（Emby / Jellyfin）。 */
+/** 是否支持服务端首字母绝对位置跳转（Emby）。 */
 export function supportsNativeTitleIndex(t = ''): boolean {
-  return t === 'emby' || t === 'jellyfin'
+  return t === 'emby'
 }
 
 /** 查询内置播放源元信息（未知类型兜底返回最后一项「本地目录」）。 */

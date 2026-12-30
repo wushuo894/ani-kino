@@ -1434,6 +1434,8 @@ export interface ScheduleItem {
 
 /** ShelfFilter 描述由播放源或扫描索引执行的二级媒体库筛选。 */
 export interface ShelfFilter {
+  /** Jellyfin 标题首字母，# 表示 A 之前的标题。 */
+  titleInitial?: string;
   genre?: string;
   year?: number;
   played?: string;
