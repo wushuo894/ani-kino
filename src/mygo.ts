@@ -260,7 +260,7 @@ export interface AppSettings {
   danmakuApiSources: DanmakuAPISource[];
   /** 弹幕不透明度（20-100） */
   danmakuOpacity: number;
-  /** 弹幕字号（24-60） */
+  /** 弹幕字号（18-60） */
   danmakuFontSize: number;
   /** 弹幕显示区域百分比（25/50/75/100） */
   danmakuAreaPct: number;
