@@ -159,6 +159,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   subPos: 100,
   subAssOverride: 'no',
   subUseMargins: false,
+  subAvoidControls: false,
   aiSubProvider: 'openai',
   aiSubBaseUrl: 'https://api.deepseek.com/v1',
   aiSubApiKey: '',

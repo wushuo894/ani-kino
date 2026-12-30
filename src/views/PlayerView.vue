@@ -203,6 +203,7 @@ const hoverThumbUrl = ref('')
 let lastThumbBucket = -1
 const showPlayerChapters = ref(true)
 const showSeekPreview = ref(true)
+const subAvoidControls = ref(false)
 
 // 自动跳过 OP/ED 与自定义快捷键配置
 const autoSkipIntro = ref(false)
@@ -1478,9 +1479,11 @@ useResizeObserver([playerStageRef, bottomBarRef], () => {
   playerStageHeight.value = playerStageRef.value?.clientHeight ?? 0
   bottomBarHeight.value = bottomBarRef.value?.offsetHeight ?? 0
 })
-const subtitleBottomInset = computed(() => controlsVisible.value && !props.failure && bottomBarHeight.value
-  ? bottomBarHeight.value + 8
-  : 0)
+const subtitleBottomInset = computed(() =>
+  subAvoidControls.value && controlsVisible.value && !props.failure && bottomBarHeight.value
+    ? bottomBarHeight.value + 8
+    : 0,
+)
 
 // 顺序发送临时布局更新，快速显隐时只提交最新待发送值。
 let sendingSubtitleLayout = false
@@ -1520,6 +1523,7 @@ onMounted(() => {
       showPlaybackSpeed.value = Boolean(cfg.showPlaybackSpeed)
       showPlayerChapters.value = cfg.showPlayerChapters !== false
       showSeekPreview.value = cfg.showSeekPreview !== false
+      subAvoidControls.value = Boolean(cfg.subAvoidControls)
       danmakuAreaPct.value = cfg.danmakuAreaPct || 50
       if (cfg.maxVolume && cfg.maxVolume >= 100) {
         configuredMaxVolume.value = Math.min(200, Math.round(cfg.maxVolume))

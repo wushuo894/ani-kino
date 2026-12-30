@@ -644,6 +644,7 @@ type AppSettings struct {
 	SubPos                 int                `json:"subPos" cloud:"local"`               // 字幕垂直位置（0..100，默认 100 底部）
 	SubASSOverride         string             `json:"subAssOverride" cloud:"local"`       // no | yes | force
 	SubUseMargins          bool               `json:"subUseMargins" cloud:"local"`        // 字幕优先显示在黑边区域
+	SubAvoidControls       bool               `json:"subAvoidControls"`                   // 底部控制栏显示时自动上移字幕避让遮挡（默认关闭）
 	AISubProvider          string             `json:"aiSubProvider"`                      // AI 字幕引擎：openai | apple_translate（macOS 离线翻译）| apple（macOS 端侧 FoundationModels）
 	AISubBaseURL           string             `json:"aiSubBaseUrl"`                       // OpenAI 兼容 API 地址（支持 DeepSeek / 通义千问 / 本机 Ollama / MLX）
 	AISubAPIKey            string             `json:"aiSubApiKey"`                        // OpenAI 兼容 API Key（本机 Ollama 可留空）
@@ -785,6 +786,7 @@ func DefaultSettings() AppSettings {
 		SubPos:                 100,
 		SubASSOverride:         "no",
 		SubUseMargins:          false,
+		SubAvoidControls:       false,
 		AISubProvider:          "openai",
 		AISubBaseURL:           "https://api.deepseek.com/v1",
 		AISubAPIKey:            "",

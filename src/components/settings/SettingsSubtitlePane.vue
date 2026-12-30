@@ -199,6 +199,14 @@ onMounted(async () => {
         </div>
         <NSwitch v-model:value="settings.subUseMargins" />
       </div>
+
+      <div class="setting-row">
+        <div class="row-text">
+          <div class="row-title">字幕自动避让控制栏</div>
+          <div class="row-sub">底部播放控制栏显示时自动上移字幕，避免进度条与按钮遮挡字幕</div>
+        </div>
+        <NSwitch v-model:value="settings.subAvoidControls" />
+      </div>
     </div>
 
     <div class="sub-heading">AI 字幕翻译</div>

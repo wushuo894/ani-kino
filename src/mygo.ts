@@ -224,6 +224,8 @@ export interface AppSettings {
   subAssOverride: string;
   /** 字幕优先显示在黑边区域 */
   subUseMargins: boolean;
+  /** 底部控制栏显示时自动上移字幕避让遮挡（默认关闭） */
+  subAvoidControls: boolean;
   /** AI 字幕引擎：openai | apple_translate（macOS 离线翻译）| apple（macOS 端侧 FoundationModels） */
   aiSubProvider: string;
   /** OpenAI 兼容 API 地址（支持 DeepSeek / 通义千问 / 本机 Ollama / MLX） */
