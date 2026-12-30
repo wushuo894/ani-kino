@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -38,7 +39,22 @@ func NewClient(rewriteImg ImageURLRewriter) *Client {
 // BuildHTTPClient 构造复用共享连接池、支持自签名 HTTPS 放行与全局代理的客户端。
 func BuildHTTPClient(src model.MediaSource) *http.Client {
 	skipTLS := src.SkipTLSVerifyForActiveLine()
-	return netproxy.SharedHTTPClient(skipTLS, 20*time.Second)
+	client := netproxy.SharedHTTPClient(skipTLS, 20*time.Second)
+	if DynamicEndpointEnabled(src) {
+		if entry, err := url.Parse(normalizeBaseURL(src.URL)); err == nil {
+			client.Transport = dynamicTransport{client.Transport, src, entry}
+			// 跳转解析由无凭据探测完成，正式请求不向新的主机转发凭据。
+			client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+				previous := req.Response.Request.URL
+				if len(via) >= 8 || req.URL.User != nil || (via[0].Method != http.MethodGet && via[0].Method != http.MethodHead) ||
+					req.URL.Scheme != previous.Scheme || !strings.EqualFold(req.URL.Host, previous.Host) {
+					return http.ErrUseLastResponse
+				}
+				return nil
+			}
+		}
+	}
+	return client
 }
 
 // Authenticate 执行登录或校验 API Key，补齐 Token 与 UserID。
@@ -48,6 +64,15 @@ func (c *Client) Authenticate(ctx context.Context, src *model.MediaSource) error
 		return errors.New("服务器地址不能为空")
 	}
 	src.URL = base
+	if DynamicEndpointEnabled(*src) {
+		endpoint, err := resolveDynamicEndpoint(ctx, *src, nil)
+		if err != nil {
+			return err
+		}
+		// 保留入口 URL，只持久化服务器身份，后续端口变化时校验同一台服务器。
+		src.Extra = maps.Clone(src.Extra)
+		src.Extra[dynamicServerID] = endpoint.serverID
+	}
 	httpClient := BuildHTTPClient(*src)
 
 	// 1. 若提供了用户名与密码且尚无 Token，走 AuthenticateByName 登录
@@ -1266,7 +1291,6 @@ func downloadAuthHeader(token string) string {
 	}
 	return header
 }
-
 
 func (c *Client) ensureReady(ctx context.Context, src *model.MediaSource) error {
 	if src.UserID == "" || effectiveToken(*src) == "" {

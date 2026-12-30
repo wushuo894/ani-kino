@@ -34,6 +34,8 @@ func playbackReportMethod(ctx context.Context) string {
 
 // OpenTranscodedPlayback 协商限码率 H.264/AAC HLS，时间轴从零开始，由播放器定位原始进度。
 func (c *Client) OpenTranscodedPlayback(ctx context.Context, src model.MediaSource, episodeID string, maxBitrate int64, audioIndex *int) (TranscodedPlayback, error) {
+	// 转码协商与返回地址解析共用播放器回源策略。
+	ctx = netproxy.PlaybackContext(ctx)
 	if err := c.ensureReady(ctx, &src); err != nil {
 		return TranscodedPlayback{}, err
 	}
@@ -64,14 +66,22 @@ func (c *Client) OpenTranscodedPlayback(ctx context.Context, src model.MediaSour
 		}
 	}
 	path := "/Items/" + url.PathEscape(itemID) + "/PlaybackInfo"
-	if err := c.postJSONDecode(netproxy.PlaybackContext(ctx), BuildHTTPClient(src), src, path, body, &response); err != nil {
+	if err := c.postJSONDecode(ctx, BuildHTTPClient(src), src, path, body, &response); err != nil {
 		return TranscodedPlayback{}, err
+	}
+	base := src.URL
+	if DynamicEndpointEnabled(src) {
+		resolved, err := resolveDynamicEndpoint(ctx, src, nil)
+		if err != nil {
+			return TranscodedPlayback{}, err
+		}
+		base = resolved.base.String()
 	}
 	for _, media := range response.MediaSources {
 		if media.ID != mediaID || media.TranscodingURL == "" {
 			continue
 		}
-		target, err := embyTranscodeURL(src.URL, media.TranscodingURL)
+		target, err := embyTranscodeURL(base, media.TranscodingURL)
 		if err != nil {
 			return TranscodedPlayback{}, err
 		}

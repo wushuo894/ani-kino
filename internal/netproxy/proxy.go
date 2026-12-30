@@ -31,6 +31,19 @@ func PlaybackContext(ctx context.Context) context.Context {
 	return context.WithValue(ctx, playbackContextKey{}, true)
 }
 
+// BypassesProxyForPlayback 判断播放请求是否使用与普通请求不同的代理策略。
+func BypassesProxyForPlayback(ctx context.Context) bool {
+	mu.RLock()
+	c := cfg
+	mu.RUnlock()
+	return (c.proxy != nil || c.err != nil) && c.bypassesPlaybackProxy(ctx)
+}
+
+// bypassesPlaybackProxy 同时检查播放器开关与请求用途。
+func (c runtimeConfig) bypassesPlaybackProxy(ctx context.Context) bool {
+	return c.bypassPlayer && ctx.Value(playbackContextKey{}) == true
+}
+
 var (
 	mu               sync.RWMutex
 	cfg              runtimeConfig
@@ -121,7 +134,7 @@ func Proxy(req *http.Request) (*url.URL, error) {
 	if shouldBypassWithRules(req.URL.Hostname(), c.noProxy, c.allowLAN) {
 		return nil, nil
 	}
-	if c.bypassPlayer && req.Context().Value(playbackContextKey{}) == true {
+	if c.bypassesPlaybackProxy(req.Context()) {
 		return nil, nil
 	}
 	return c.proxy, c.err

@@ -637,6 +637,16 @@ func (a *App) playEpisodeAttempt(seq uint64, sourceID, itemID, episodeID, preset
 		// 带鉴权的文件接口常省略扩展名，优先保留服务端提供的媒体格式。
 		formatHint = episodeFormatHint(target, *ep)
 		bitrate := embyPlaybackBitrate(cfg, *ep, lowerBitrate)
+		if emby.DynamicEndpointEnabled(playSrc) {
+			stage = "dynamic_endpoint"
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			resolved, err := emby.ResolveDynamicPlaybackURL(netproxy.PlaybackContext(ctx), playSrc, target, subs)
+			cancel()
+			if err != nil {
+				return fmt.Errorf("无法取得 Emby 动态播放地址：%w", err)
+			}
+			target = resolved
+		}
 		if playSrc.Type == model.SourceEmby && bitrate > 0 {
 			stage = "transcode"
 			playback, err := a.openEmbyPlaybackStream(playSrc, *ep, startTracks, bitrate)
@@ -1873,6 +1883,10 @@ func (a *App) prefetchNextEpisodeAsync(item model.MediaItem, nextEp model.Episod
 	}
 	st := a.player.GetPlaybackState()
 	if !st.Active || st.ItemID != item.ID {
+		return
+	}
+
+	if emby.DynamicEndpointEnabled(src) {
 		return
 	}
 

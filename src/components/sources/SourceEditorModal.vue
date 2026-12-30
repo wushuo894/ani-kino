@@ -539,7 +539,7 @@ watch(
       }
       activeTypeGroup.value = getTypeMeta(src.type).group
       authMode.value = src.apiKey && !src.username ? 'apikey' : 'password'
-      showAdvanced.value = Boolean(src.skipTlsVerify)
+      showAdvanced.value = Boolean(src.skipTlsVerify || src.extra?.embyDynamicEndpoint === 'true')
     } else {
       form.value = emptyForm()
       if (props.prefill) {
@@ -601,6 +601,10 @@ async function handleTestConnection() {
   try {
     const tested = await App.testSourceConnection(form.value)
     form.value = { ...form.value, token: tested.token, userId: tested.userId, online: tested.online }
+    // 测试成功后保留已验证的服务器 ID，保存时继续用它核对跳转目标。
+    if (form.value.type === 'emby' && tested.extra?.embyDynamicServerId) {
+      setPluginFieldValue('embyDynamicServerId', tested.extra.embyDynamicServerId)
+    }
     message.success('连接测试成功，认证有效')
   } catch (err: any) {
     message.error(err?.message || '连接测试失败')
@@ -1184,7 +1188,7 @@ async function handleSave() {
                 :class="{ open: showAdvanced }"
                 @click="showAdvanced = !showAdvanced"
               >
-                <span>高级网络选项（自签名证书）</span>
+                <span>高级网络选项</span>
                 <NIcon :size="14" class="adv-arrow"><ChevronDownOutline /></NIcon>
               </button>
 
@@ -1195,6 +1199,26 @@ async function handleSave() {
                     <div class="tls-desc">内网自签或未受信任证书时开启</div>
                   </div>
                   <NSwitch v-model:value="form.skipTlsVerify" />
+                </div>
+                <div v-if="form.type === 'emby'" class="tls-row">
+                  <div>
+                    <div class="tls-title">动态地址跳转</div>
+                    <div class="tls-desc">保留入口域名。目标失效后重新解析，确认是同一台 Emby 服务器再连接。</div>
+                  </div>
+                  <NSwitch
+                    :value="form.extra?.embyDynamicEndpoint === 'true'"
+                    @update:value="value => setPluginFieldValue('embyDynamicEndpoint', String(value))"
+                  />
+                </div>
+                <div v-if="form.type === 'emby' && form.extra?.embyDynamicEndpoint === 'true'" class="tls-row">
+                  <div>
+                    <div class="tls-title">允许跳转到 HTTP</div>
+                    <div class="tls-desc">登录凭据和播放流量会明文传输，仅在信任目标网络时开启。</div>
+                  </div>
+                  <NSwitch
+                    :value="form.extra?.embyDynamicAllowHTTP === 'true'"
+                    @update:value="value => setPluginFieldValue('embyDynamicAllowHTTP', String(value))"
+                  />
                 </div>
               </div>
             </div>
