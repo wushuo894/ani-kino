@@ -238,6 +238,7 @@ func clampFloat(v, minV, maxV, def float64) float64 {
 	return v
 }
 
+// ensureLoaded 仅在动态库的必需导出全部绑定成功后发布 API。
 func (m *Manager) ensureLoaded(customPath string) (*libmpvAPI, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -250,24 +251,86 @@ func (m *Manager) ensureLoaded(customPath string) (*libmpvAPI, error) {
 		return m.api, nil
 	}
 
-	h, err := openSharedLib(libPath)
+	api, err := loadLibmpv(libPath)
 	if err != nil {
-		return nil, fmt.Errorf("加载 libmpv 动态库失败（%s）：%w", libPath, err)
+		return nil, err
 	}
-	api := &libmpvAPI{handle: h, libPath: libPath}
-	purego.RegisterLibFunc(&api.clientAPIVersion, h, "mpv_client_api_version")
-	purego.RegisterLibFunc(&api.create, h, "mpv_create")
-	purego.RegisterLibFunc(&api.initialize, h, "mpv_initialize")
-	purego.RegisterLibFunc(&api.setOptionString, h, "mpv_set_option_string")
-	purego.RegisterLibFunc(&api.setPropertyString, h, "mpv_set_property_string")
-	purego.RegisterLibFunc(&api.commandString, h, "mpv_command_string")
-	purego.RegisterLibFunc(&api.getPropertyString, h, "mpv_get_property_string")
-	purego.RegisterLibFunc(&api.free, h, "mpv_free")
-	purego.RegisterLibFunc(&api.waitEvent, h, "mpv_wait_event")
-	purego.RegisterLibFunc(&api.requestLogMessages, h, "mpv_request_log_messages")
-	purego.RegisterLibFunc(&api.terminateDestroy, h, "mpv_terminate_destroy")
 	m.api = api
 	return api, nil
+}
+
+// ValidateLibmpvPath 校验新填写的自定义内核。留空时由播放器自动查找内置或系统内核。
+func ValidateLibmpvPath(path string) error {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return nil
+	}
+	if info, err := os.Stat(path); err != nil {
+		return fmt.Errorf("无法读取自定义 libmpv 动态库（%s）：%w", path, err)
+	} else if info.IsDir() {
+		return fmt.Errorf("请选择 libmpv 动态库文件（%s）", path)
+	}
+	api, err := loadLibmpv(path)
+	if err != nil {
+		return err
+	}
+	closeSharedLib(api.handle)
+	return nil
+}
+
+// loadLibmpv 使用同一套绑定逻辑验证设置和加载播放内核。
+func loadLibmpv(path string) (*libmpvAPI, error) {
+	h, err := openSharedLib(path)
+	if err != nil {
+		return nil, fmt.Errorf("加载 libmpv 动态库失败（%s）：%w", path, err)
+	}
+	api := &libmpvAPI{handle: h, libPath: path}
+	err = bindLibmpvSymbols(h,
+		libmpvSymbol{"mpv_client_api_version", &api.clientAPIVersion},
+		libmpvSymbol{"mpv_create", &api.create},
+		libmpvSymbol{"mpv_initialize", &api.initialize},
+		libmpvSymbol{"mpv_set_option_string", &api.setOptionString},
+		libmpvSymbol{"mpv_set_property_string", &api.setPropertyString},
+		libmpvSymbol{"mpv_command_string", &api.commandString},
+		libmpvSymbol{"mpv_get_property_string", &api.getPropertyString},
+		libmpvSymbol{"mpv_free", &api.free},
+		libmpvSymbol{"mpv_wait_event", &api.waitEvent},
+		libmpvSymbol{"mpv_request_log_messages", &api.requestLogMessages},
+		libmpvSymbol{"mpv_terminate_destroy", &api.terminateDestroy},
+	)
+	if err != nil {
+		closeSharedLib(h)
+		return nil, fmt.Errorf("无效的 libmpv 动态库（%s）：%w", path, err)
+	}
+	return api, nil
+}
+
+// verifySharedLibSymbol 为下载流程临时加载动态库，验证指定符号并释放库引用。
+func verifySharedLibSymbol(path, symbol string) error {
+	handle, err := openSharedLib(path)
+	if err != nil {
+		return err
+	}
+	defer closeSharedLib(handle)
+	_, err = sharedLibSymbol(handle, symbol)
+	return err
+}
+
+type libmpvSymbol struct {
+	name string
+	fn   any
+}
+
+// bindLibmpvSymbols 显式检查导出，缺少符号时返回普通错误。
+func bindLibmpvSymbols(handle uintptr, symbols ...libmpvSymbol) error {
+	for _, symbol := range symbols {
+		addr, err := sharedLibSymbol(handle, symbol.name)
+		if err != nil {
+			return fmt.Errorf("缺少必需符号 %s：%w", symbol.name, err)
+		}
+		purego.RegisterFunc(symbol.fn, addr)
+	}
+	return nil
 }
 
 func (m *Manager) discoverLibmpv(customPath string) string {

@@ -271,7 +271,7 @@ func prepareEmbeddedSurface(windowHandle uintptr) (int64, *embeddedSurface, erro
 }
 
 // attachEmbeddedSurface 在 Windows wid 模式下不需要创建 OpenGL mpv_render_context。
-func attachEmbeddedSurface(_ uintptr, _ string, _ uintptr) (*embeddedSurface, error) {
+func attachEmbeddedSurface(_, _, _ uintptr) (*embeddedSurface, error) {
 	return nil, nil
 }
 

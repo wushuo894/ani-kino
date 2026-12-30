@@ -241,9 +241,13 @@ func (m *Manager) Preload(customPath string) {
 	if m.discoverLibmpv(customPath) == "" {
 		return
 	}
-	if api, err := m.ensureLoaded(customPath); err == nil && api != nil {
-		log.Printf("[AniKino][Player] 已后台预加载 libmpv：%s", api.libPath)
+	api, err := m.ensureLoaded(customPath)
+	if err != nil {
+		// 旧版已保存的无效路径仍允许启动应用，以便从设置中修正。
+		log.Printf("[AniKino][Player] 后台预加载 libmpv 失败：%v", err)
+		return
 	}
+	log.Printf("[AniKino][Player] 已后台预加载 libmpv：%s", api.libPath)
 }
 
 // logPlaybackConfiguration 记录实际交给播放器的选项，仅用类别描述媒体路径和代理。
@@ -401,7 +405,7 @@ func (m *Manager) playLocked(req PlayRequest) error {
 	surface := preSurface
 	if wid == 0 {
 		// 将 libmpv Render API 挂载到 AniKino 主窗口的底层原生 OpenGL 视图（透明 WKWebView/WebKitGTK 正下方）
-		surface, err = attachEmbeddedSurface(req.WindowHandle, api.libPath, ctx)
+		surface, err = attachEmbeddedSurface(req.WindowHandle, api.handle, ctx)
 		if err != nil {
 			log.Printf("[AniKino][Player] 挂载原生视频视图失败：%v", err)
 			api.terminateDestroy(ctx)

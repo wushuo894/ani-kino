@@ -405,16 +405,12 @@ func prepareEmbeddedSurface(_ uintptr) (int64, *embeddedSurface, error) {
 	return 0, nil, nil
 }
 
-func attachEmbeddedSurface(windowHandle uintptr, libmpvPath string, mpvCtx uintptr) (*embeddedSurface, error) {
+func attachEmbeddedSurface(windowHandle uintptr, lib uintptr, mpvCtx uintptr) (*embeddedSurface, error) {
 	if windowHandle == 0 || mpvCtx == 0 {
 		return nil, fmt.Errorf("无效的 Linux GTK 窗口或 libmpv 句柄")
 	}
 	if err := initLinuxGTKRuntime(); err != nil {
 		return nil, err
-	}
-	lib, err := purego.Dlopen(libmpvPath, purego.RTLD_NOW|purego.RTLD_LOCAL)
-	if err != nil {
-		return nil, fmt.Errorf("加载 libmpv render API 失败：%w", err)
 	}
 
 	var createFn func(res *uintptr, mpv uintptr, params *linuxMPVRenderParam) int32
@@ -423,12 +419,17 @@ func attachEmbeddedSurface(windowHandle uintptr, libmpvPath string, mpvCtx uintp
 	var renderFn func(ctx uintptr, params *linuxMPVRenderParam) int32
 	var reportSwapFn func(ctx uintptr)
 	var freeFn func(ctx uintptr)
-	purego.RegisterLibFunc(&createFn, lib, "mpv_render_context_create")
-	purego.RegisterLibFunc(&setUpdateCbFn, lib, "mpv_render_context_set_update_callback")
-	purego.RegisterLibFunc(&updateFn, lib, "mpv_render_context_update")
-	purego.RegisterLibFunc(&renderFn, lib, "mpv_render_context_render")
-	purego.RegisterLibFunc(&reportSwapFn, lib, "mpv_render_context_report_swap")
-	purego.RegisterLibFunc(&freeFn, lib, "mpv_render_context_free")
+	// 渲染器复用播放内核的库引用，缺少平台所需导出时由播放流程处理错误。
+	if err := bindLibmpvSymbols(lib,
+		libmpvSymbol{"mpv_render_context_create", &createFn},
+		libmpvSymbol{"mpv_render_context_set_update_callback", &setUpdateCbFn},
+		libmpvSymbol{"mpv_render_context_update", &updateFn},
+		libmpvSymbol{"mpv_render_context_render", &renderFn},
+		libmpvSymbol{"mpv_render_context_report_swap", &reportSwapFn},
+		libmpvSymbol{"mpv_render_context_free", &freeFn},
+	); err != nil {
+		return nil, fmt.Errorf("加载 libmpv render API 失败：%w", err)
+	}
 
 	id := linuxSurfIDGen.Add(1)
 	s := &embeddedSurface{

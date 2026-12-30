@@ -9,13 +9,12 @@ func openSharedLib(path string) (uintptr, error) {
 	return uintptr(h), err
 }
 
-// verifySharedLibSymbol 真实加载 DLL 并探测核心导出符号，确认动态库完整且可运行。
-func verifySharedLibSymbol(path, sym string) error {
-	h, err := syscall.LoadLibrary(path)
-	if err != nil {
-		return err
-	}
-	defer syscall.FreeLibrary(h)
-	_, err = syscall.GetProcAddress(h, sym)
-	return err
+// sharedLibSymbol 查找 DLL 导出，缺少符号时返回系统错误。
+func sharedLibSymbol(handle uintptr, symbol string) (uintptr, error) {
+	return syscall.GetProcAddress(syscall.Handle(handle), symbol)
+}
+
+// closeSharedLib 释放本次加载持有的 DLL 引用。
+func closeSharedLib(handle uintptr) {
+	_ = syscall.FreeLibrary(syscall.Handle(handle))
 }

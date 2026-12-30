@@ -10,6 +10,7 @@ import (
 	"github.com/wushuo894/ani-kino/internal/logger"
 	"github.com/wushuo894/ani-kino/internal/model"
 	"github.com/wushuo894/ani-kino/internal/netproxy"
+	"github.com/wushuo894/ani-kino/internal/player"
 	"github.com/wushuo894/ani-kino/internal/sysinfo"
 	"github.com/wushuo894/ani-kino/internal/webdavsync"
 	"log"
@@ -80,6 +81,13 @@ func (a *App) saveSettings(cfg model.AppSettings, base *model.AppSettings) (mode
 	if err := netproxy.ValidateSettings(cfg); err != nil {
 		a.cloudSettingsMu.Unlock()
 		return cfg, err
+	}
+	// 只校验本次改动的路径，旧版留下的无效值仍允许保存其他设置或清空路径。
+	if strings.TrimSpace(cfg.LibmpvPath) != strings.TrimSpace(before.LibmpvPath) {
+		if err := player.ValidateLibmpvPath(cfg.LibmpvPath); err != nil {
+			a.cloudSettingsMu.Unlock()
+			return cfg, err
+		}
 	}
 	target := ""
 	if syncCfg, err := a.store.GetWebDAVSyncConfig(); err == nil && webdavsync.IsConfigured(syncCfg) {
