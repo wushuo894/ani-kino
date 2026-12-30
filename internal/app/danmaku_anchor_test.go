@@ -168,3 +168,10 @@ func TestIsDanmakuDisabledForItem(t *testing.T) {
 		t.Fatalf("emby lib-anime should allow danmaku")
 	}
 }
+
+// saveDanmakuAnchor 为测试调用持锁的正式锚点写入逻辑。
+func (a *App) saveDanmakuAnchor(sourceID, itemID string, anchor danmakuAnchor) {
+	a.dmMu.Lock()
+	defer a.dmMu.Unlock()
+	a.saveAnchorLocked(sourceID, itemID, anchor)
+}

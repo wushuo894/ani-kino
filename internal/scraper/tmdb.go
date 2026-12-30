@@ -1611,13 +1611,8 @@ type nfoExport struct {
 	Genres        []string `xml:"genre,omitempty"`
 }
 
-// writeLocalNFO 临时文件落盘成功后再替换旧元数据。
-// WriteLocalNFO 将作品元数据以标准 Kodi / Emby / Jellyfin XML 格式写入作品目录的 movie.nfo 或 tvshow.nfo。
-func WriteLocalNFO(item model.MediaItem) error {
-	return WriteLocalNFOWithStem(item, "")
-}
-
-// WriteLocalNFOWithStem 将作品元数据写入作品目录；若指定 fileStem（用于平铺多电影共享目录），则写入 <fileStem>.nfo。
+// WriteLocalNFOWithStem 原子写入标准 Kodi / Emby / Jellyfin 作品元数据。
+// 默认使用 movie.nfo 或 tvshow.nfo，平铺电影指定 fileStem 后使用 <fileStem>.nfo。
 func WriteLocalNFOWithStem(item model.MediaItem, fileStem string) error {
 	info, err := os.Stat(item.DirPath)
 	if err != nil {

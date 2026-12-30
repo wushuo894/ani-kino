@@ -375,7 +375,7 @@ func TestWebDAVClientReadWriteAndList(t *testing.T) {
 
 func TestICloudClientAtomicReadWriteAndPlaceholderList(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "AniKino")
-	cli := newICloudClientWithDir(dir)
+	cli := &ICloudClient{syncDir: dir}
 	ctx := context.Background()
 
 	if err := cli.TestReadWrite(ctx); err != nil {

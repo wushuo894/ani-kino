@@ -114,11 +114,6 @@ func (a *App) SearchIndexedPage(ctx context.Context, sourceID, keyword, actor st
 	return out, ctx.Err()
 }
 
-// ListBrowseFavoritesPage 只读取可按收藏筛选的播放源的当前页。
-func (a *App) ListBrowseFavoritesPage(sourceID string, start int, keyword string) (model.MediaShelfPage, error) {
-	return a.listBrowseFavoritesPage(sourceID, start, keyword, nil)
-}
-
 // RefreshBrowseFavoritesPage 按来源发布收藏分页快照，并返回本页的最终游标。
 func (a *App) RefreshBrowseFavoritesPage(sourceID string, start int, keyword string, revision int) (model.MediaShelfPage, error) {
 	return a.listBrowseFavoritesPage(sourceID, start, keyword, func(page model.MediaShelfPage) {
@@ -1583,11 +1578,6 @@ func (a *App) listContinueWatching(sourceID string, limit int) ([]model.Continue
 		list = append(list, localList[i])
 	}
 	return a.withPendingPlayback(list, sourceID, limit, true), nil
-}
-
-// ListWatchHistory 返回统一观看记录（Emby/Jellyfin/Plex 纯走服务端历史，本地/ANI-RSS 走本地存储，全部视角按时间聚合）。
-func (a *App) ListWatchHistory(sourceID string, limit int) ([]model.ContinueWatchingItem, error) {
-	return a.loadWatchHistory(sourceID, limit, nil)
 }
 
 // RefreshWatchHistory 逐源显示已就绪的观看记录，再返回完整历史。

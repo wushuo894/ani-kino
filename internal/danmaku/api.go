@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/md5"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -47,11 +46,6 @@ type Client struct {
 	BaseURL string
 	APIKey  string
 	HTTP    *http.Client
-}
-
-// NewClient 创建在线弹幕 API 客户端（默认超时 15 秒）。
-func NewClient(baseURL, apiKey string) *Client {
-	return NewClientWithTimeout(baseURL, apiKey, 15*time.Second)
 }
 
 // NewClientWithTimeout 创建指定请求超时时间的在线弹幕 API 客户端。
@@ -140,33 +134,6 @@ func (c *Client) FetchCommentsWithMatch(ctx context.Context, q FetchQuery) ([]Co
 	return comments, matched, err
 }
 
-// FetchEpisodeByIDToASSFile 按指定弹幕分集 ID 拉取并生成 ASS 文件（支持手动换源与时间轴偏移）。
-func (c *Client) FetchEpisodeByIDToASSFile(ctx context.Context, epID int64, outputDir string, opts Options) (string, int, error) {
-	if c.BaseURL == "" {
-		return "", 0, errors.New("未配置弹幕 API 地址")
-	}
-	if epID <= 0 {
-		return "", 0, errors.New("无效的弹幕分集 ID")
-	}
-	comments, err := c.fetchComments(ctx, epID)
-	if err != nil {
-		return "", 0, err
-	}
-	if len(comments) == 0 {
-		return "", 0, nil
-	}
-	if err := os.MkdirAll(outputDir, 0o700); err != nil {
-		return "", 0, err
-	}
-	content := BuildASS(comments, opts)
-	sum := sha256.Sum256([]byte(fmt.Sprintf("%s|%d|%d|%d|%.2f", c.BaseURL, epID, opts.FontSize, opts.Opacity, opts.OffsetSec)))
-	outPath := filepath.Join(outputDir, "api-"+hex.EncodeToString(sum[:8])+".danmaku.ass")
-	if err := os.WriteFile(outPath, []byte(content), 0o600); err != nil {
-		return "", 0, err
-	}
-	return outPath, len(comments), nil
-}
-
 // SearchEpisodes 按关键词搜索可供手动选择的弹幕番剧与分集列表。
 func (c *Client) SearchEpisodes(ctx context.Context, sourceName, keyword string) ([]model.DanmakuSearchEpisode, error) {
 	keyword = strings.TrimSpace(keyword)
@@ -223,28 +190,6 @@ func (c *Client) SearchEpisodes(ctx context.Context, sourceName, keyword string)
 	return out, nil
 }
 
-// FetchToASSFile 自动匹配剧集并拉取在线弹幕，转换为本地缓存 ASS 文件返回路径与弹幕条数。
-func (c *Client) FetchToASSFile(ctx context.Context, q FetchQuery, outputDir string, opts Options) (string, int, error) {
-	assPath, cnt, _, err := c.FetchToASSFileWithID(ctx, q, outputDir, opts)
-	return assPath, cnt, err
-}
-
-// FetchToASSFileWithID 自动匹配剧集并拉取在线弹幕，同时返回命中的弹幕分集 ID（epid）供切集推导复用。
-func (c *Client) FetchToASSFileWithID(ctx context.Context, q FetchQuery, outputDir string, opts Options) (string, int, int64, error) {
-	if c.BaseURL == "" {
-		return "", 0, 0, errors.New("未配置弹幕 API 地址")
-	}
-	epID, err := c.resolveEpisodeID(ctx, q)
-	if err != nil {
-		return "", 0, 0, err
-	}
-	if epID <= 0 {
-		return "", 0, 0, errors.New("未匹配到对应剧集弹幕")
-	}
-	assPath, cnt, err := c.FetchEpisodeByIDToASSFile(ctx, epID, outputDir, opts)
-	return assPath, cnt, epID, err
-}
-
 func (c *Client) applyHeaders(req *http.Request) {
 	req.Header.Set("User-Agent", model.UserAgent())
 	req.Header.Set("Accept", "application/json, application/xml;q=0.9, */*;q=0.8")
@@ -252,11 +197,6 @@ func (c *Client) applyHeaders(req *http.Request) {
 		req.Header.Set("Authorization", "Bearer "+c.APIKey)
 		req.Header.Set("X-Api-Key", c.APIKey)
 	}
-}
-
-func (c *Client) resolveEpisodeID(ctx context.Context, q FetchQuery) (int64, error) {
-	m, err := c.resolveEpisodeMatch(ctx, q)
-	return m.EpisodeID, err
 }
 
 func (c *Client) resolveEpisodeMatch(ctx context.Context, q FetchQuery) (MatchResult, error) {

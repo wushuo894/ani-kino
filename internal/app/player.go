@@ -1685,11 +1685,6 @@ func (a *App) PlayerToggleAlwaysOnTop() bool {
 	return next
 }
 
-// SearchRemoteItemsWithStatus 并行搜索可见源，按本次搜索的媒体库显隐选项筛选结果。
-func (a *App) SearchRemoteItemsWithStatus(sourceID, keyword string, includeHiddenShelves bool) (model.RemoteSearchResult, error) {
-	return a.searchRemoteItemsWithStatus(context.Background(), sourceID, keyword, includeHiddenShelves, nil)
-}
-
 // RefreshRemoteSearch 按完成顺序发布远端搜索快照，最终结果保留来源顺序和失败统计。
 func (a *App) RefreshRemoteSearch(ctx context.Context, sourceID, keyword string, includeHiddenShelves bool, revision int) (model.RemoteSearchResult, error) {
 	return a.searchRemoteItemsWithStatus(ctx, sourceID, keyword, includeHiddenShelves, func(result model.RemoteSearchResult) {

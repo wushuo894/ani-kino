@@ -2,15 +2,11 @@ package danmaku
 
 import (
 	"encoding/xml"
-	"fmt"
-	"math"
 	"os"
-	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 )
 
 // Comment 表示单条弹幕（兼容 B站 / 弹弹Play XML）。
@@ -28,12 +24,10 @@ type xmlRoot struct {
 	} `xml:"d"`
 }
 
-// Options 控制生成的 ASS 弹幕样式、过滤规则与时间偏移。
+// Options 控制 Canvas 弹幕的样式与过滤规则。
 type Options struct {
-	FontName      string
 	FontSize      int
 	Opacity       int     // 20..100
-	OffsetSec     float64 // 时间轴偏移秒数（正数推迟，负数提前）
 	AreaPct       int     // 显示区域百分比（25/50/75/100，默认 50 不挡字幕）
 	Speed         float64 // 滚动速度倍率（0.5..2.0，默认 1.0）
 	BlockTop      bool    // 屏蔽顶部弹幕
@@ -88,28 +82,7 @@ func ParseXMLFile(xmlPath string) ([]Comment, error) {
 	return out, nil
 }
 
-// ConvertXMLToASSFile 将本地 XML 弹幕转换为标准 1920x1080 ASS 文件供 libmpv/libass 原生渲染。
-func ConvertXMLToASSFile(xmlPath, outputDir string, opts Options) (string, int, error) {
-	comments, err := ParseXMLFile(xmlPath)
-	if err != nil {
-		return "", 0, err
-	}
-	if len(comments) == 0 {
-		return "", 0, nil
-	}
-	if err := os.MkdirAll(outputDir, 0o700); err != nil {
-		return "", 0, err
-	}
-	content := BuildASS(comments, opts)
-	base := strings.TrimSuffix(filepath.Base(xmlPath), filepath.Ext(xmlPath))
-	outPath := filepath.Join(outputDir, base+".danmaku.ass")
-	if err := os.WriteFile(outPath, []byte(content), 0o600); err != nil {
-		return "", 0, err
-	}
-	return outPath, len(comments), nil
-}
-
-// FilterComments 按屏蔽类型与屏蔽词规则过滤弹幕，供前端 Canvas 渲染或 ASS 生成复用。
+// FilterComments 按屏蔽类型与屏蔽词规则过滤弹幕，供前端 Canvas 渲染。
 func FilterComments(comments []Comment, opts Options) []Comment {
 	if len(comments) == 0 {
 		return nil
@@ -128,160 +101,6 @@ func FilterComments(comments []Comment, opts Options) []Comment {
 		out = append(out, c)
 	}
 	return out
-}
-
-// BuildASS 生成带防重叠轨道调度的 ASS 字幕脚本。
-func BuildASS(comments []Comment, opts Options) string {
-	fontName := opts.FontName
-	if fontName == "" {
-		fontName = "Noto Sans CJK SC"
-	}
-	fontSize := opts.FontSize
-	if fontSize < 24 || fontSize > 64 {
-		fontSize = 38
-	}
-	opacity := opts.Opacity
-	if opacity < 20 || opacity > 100 {
-		opacity = 80
-	}
-	// ASS Alpha：00 为完全不透明，FF 为完全透明
-	alpha := int(math.Round(float64(100-opacity) * 255.0 / 100.0))
-	alphaHex := fmt.Sprintf("%02X", alpha)
-
-	const (
-		playResX   = 1920
-		playResY   = 1080
-		fixedDur   = 4.5
-		topPadding = 24
-	)
-	speed := opts.Speed
-	if speed < 0.5 || speed > 2.0 {
-		speed = 1.0
-	}
-	scrollDur := 10.0 / speed
-
-	areaPct := opts.AreaPct
-	if areaPct < 25 || areaPct > 100 {
-		areaPct = 50
-	}
-	lineHeight := fontSize + 10
-	usableH := (playResY - topPadding - 40) * areaPct / 100
-	maxTracks := usableH / lineHeight
-	if maxTracks < 3 {
-		maxTracks = 3
-	}
-	if maxTracks > 18 {
-		maxTracks = 18
-	}
-	scrollTracks := make([]float64, maxTracks)
-	topTracks := make([]float64, 6)
-	bottomTracks := make([]float64, 6)
-
-	matcher := compileKeywordFilter(opts.BlockKeywords)
-
-	var sb strings.Builder
-	sb.WriteString("[Script Info]\n")
-	sb.WriteString("Title: AniKino Danmaku\n")
-	sb.WriteString("ScriptType: v4.00+\n")
-	sb.WriteString(fmt.Sprintf("PlayResX: %d\nPlayResY: %d\n", playResX, playResY))
-	sb.WriteString("ScaledBorderAndShadow: yes\n\n")
-	sb.WriteString("[V4+ Styles]\n")
-	sb.WriteString("Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n")
-	sb.WriteString(fmt.Sprintf("Style: Danmaku,%s,%d,&H%sFFFFFF,&H%sFFFFFF,&H%s000000,&H%s000000,1,0,0,0,100,100,0,0,1,2,0,7,0,0,0,1\n\n",
-		fontName, fontSize, alphaHex, alphaHex, alphaHex, alphaHex))
-	sb.WriteString("[Events]\n")
-	sb.WriteString("Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n")
-
-	for _, c := range comments {
-		startSec := c.TimeSec + opts.OffsetSec
-		if startSec < 0 {
-			continue
-		}
-		if (c.Mode == 5 && opts.BlockTop) || (c.Mode == 4 && opts.BlockBottom) || (c.Mode != 4 && c.Mode != 5 && opts.BlockScroll) {
-			continue
-		}
-		if matcher != nil && matcher(c.Text) {
-			continue
-		}
-		text := escapeASS(c.Text)
-		colorTag := assColorTag(c.Color)
-		switch c.Mode {
-		case 5: // 顶部弹幕
-			row := pickTrack(topTracks, startSec)
-			topTracks[row] = startSec + fixedDur
-			y := topPadding + row*lineHeight
-			sb.WriteString(fmt.Sprintf("Dialogue: 3,%s,%s,Danmaku,,0,0,0,,{\\an8\\pos(%d,%d)%s}%s\n",
-				formatASSTime(startSec), formatASSTime(startSec+fixedDur), playResX/2, y, colorTag, text))
-		case 4: // 底部弹幕
-			row := pickTrack(bottomTracks, startSec)
-			bottomTracks[row] = startSec + fixedDur
-			y := playResY - 70 - row*lineHeight
-			sb.WriteString(fmt.Sprintf("Dialogue: 3,%s,%s,Danmaku,,0,0,0,,{\\an2\\pos(%d,%d)%s}%s\n",
-				formatASSTime(startSec), formatASSTime(startSec+fixedDur), playResX/2, y, colorTag, text))
-		default: // 滚动弹幕
-			row := pickTrack(scrollTracks, startSec)
-			estWidth := utf8.RuneCountInString(c.Text) * fontSize
-			if estWidth < fontSize*2 {
-				estWidth = fontSize * 2
-			}
-			// 估算该轨道文字完全离开右边缘所需时间，避免前后重叠
-			clearTime := scrollDur * float64(estWidth+60) / float64(playResX+estWidth)
-			scrollTracks[row] = startSec + clearTime
-			y := topPadding + row*lineHeight
-			sb.WriteString(fmt.Sprintf("Dialogue: 2,%s,%s,Danmaku,,0,0,0,,{\\move(%d,%d,%d,%d)%s}%s\n",
-				formatASSTime(startSec), formatASSTime(startSec+scrollDur),
-				playResX+20, y, -estWidth-20, y, colorTag, text))
-		}
-	}
-	return sb.String()
-}
-
-func pickTrack(tracks []float64, now float64) int {
-	bestIdx := 0
-	bestFreeAt := tracks[0]
-	for i, freeAt := range tracks {
-		if freeAt <= now {
-			return i
-		}
-		if freeAt < bestFreeAt {
-			bestFreeAt = freeAt
-			bestIdx = i
-		}
-	}
-	return bestIdx
-}
-
-func assColorTag(rgb int) string {
-	if rgb == 0xFFFFFF {
-		return ""
-	}
-	r := (rgb >> 16) & 0xFF
-	g := (rgb >> 8) & 0xFF
-	b := rgb & 0xFF
-	// ASS 颜色为 BGR 顺序
-	return fmt.Sprintf("\\c&H%02X%02X%02X&", b, g, r)
-}
-
-func formatASSTime(sec float64) string {
-	if sec < 0 {
-		sec = 0
-	}
-	totalCS := int(math.Round(sec * 100))
-	cs := totalCS % 100
-	totalSec := totalCS / 100
-	s := totalSec % 60
-	m := (totalSec / 60) % 60
-	h := totalSec / 3600
-	return fmt.Sprintf("%d:%02d:%02d.%02d", h, m, s, cs)
-}
-
-func escapeASS(s string) string {
-	s = strings.ReplaceAll(s, `\`, `\\`)
-	s = strings.ReplaceAll(s, `{`, `\{`)
-	s = strings.ReplaceAll(s, `}`, `\}`)
-	s = strings.ReplaceAll(s, "\r", "")
-	s = strings.ReplaceAll(s, "\n", `\N`)
-	return s
 }
 
 func compileKeywordFilter(raw string) func(string) bool {

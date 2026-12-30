@@ -50,7 +50,7 @@ func TestWatchHistoryShelfVisibility(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, sourceID := range []string{"", src.ID} {
-		list, err := app.ListWatchHistory(sourceID, 1)
+		list, err := app.RefreshWatchHistory(sourceID, 1, 0)
 		if err != nil || len(list) != 1 || list[0].Item.ID != "visible" {
 			t.Fatalf("scope %q: expected the visible library record, got %+v (%v)", sourceID, list, err)
 		}
@@ -59,7 +59,7 @@ func TestWatchHistoryShelfVisibility(t *testing.T) {
 	if err := st.SaveSettings(cfg); err != nil {
 		t.Fatal(err)
 	}
-	list, err := app.ListWatchHistory("", 10)
+	list, err := app.RefreshWatchHistory("", 10, 0)
 	if err != nil || len(list) != 2 {
 		t.Fatalf("expected both records after restoring visibility, got %+v (%v)", list, err)
 	}

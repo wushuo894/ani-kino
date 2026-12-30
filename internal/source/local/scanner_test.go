@@ -10,7 +10,7 @@ import (
 	"testing"
 )
 
-func TestScanDirs_SkipsUnscrapedAndParsesSubtitles(t *testing.T) {
+func TestScanDirsWithContext_SkipsUnscrapedAndParsesSubtitles(t *testing.T) {
 	root := t.TempDir()
 
 	// 1. 已刮削番剧目录（含 tvshow.nfo、poster、fanart、Season 1、单集 NFO 与外挂 ASS 字幕）
@@ -48,7 +48,7 @@ func TestScanDirs_SkipsUnscrapedAndParsesSubtitles(t *testing.T) {
 	}
 	mustWrite(t, filepath.Join(unscrapedDir, "ep01.mkv"), "video-bytes")
 
-	res, err := ScanDirs("src-1", []string{root}, nil)
+	res, err := ScanDirsWithContext(context.Background(), "src-1", []string{root}, ScanOptions{}, nil)
 	if err != nil {
 		t.Fatalf("ScanDirs failed: %v", err)
 	}
@@ -76,7 +76,7 @@ func mustWrite(t *testing.T, path, content string) {
 	}
 }
 
-func TestScanDirs_SupportsSTRMAndResolveTarget(t *testing.T) {
+func TestScanDirsWithContext_SupportsSTRMAndResolveTarget(t *testing.T) {
 	root := t.TempDir()
 	seriesDir := filepath.Join(root, "CloudAnime")
 	seasonDir := filepath.Join(seriesDir, "Season 01")
@@ -91,7 +91,7 @@ func TestScanDirs_SupportsSTRMAndResolveTarget(t *testing.T) {
 	strmRel := filepath.Join(seasonDir, "CloudAnime S01E02.strm")
 	mustWrite(t, strmRel, "../media/ep02.mkv\n")
 
-	res, err := ScanDirs("src-strm", []string{root}, nil)
+	res, err := ScanDirsWithContext(context.Background(), "src-strm", []string{root}, ScanOptions{}, nil)
 	if err != nil {
 		t.Fatalf("ScanDirs failed: %v", err)
 	}
@@ -118,10 +118,10 @@ func TestScanDirs_SupportsSTRMAndResolveTarget(t *testing.T) {
 	}
 }
 
-func TestScanDirs_AbortsOnInaccessibleRoot(t *testing.T) {
+func TestScanDirsWithContext_AbortsOnInaccessibleRoot(t *testing.T) {
 	validRoot := t.TempDir()
 	missingRoot := filepath.Join(t.TempDir(), "unmounted-nas")
-	if _, err := ScanDirs("src-missing", []string{validRoot, missingRoot}, nil); err == nil {
+	if _, err := ScanDirsWithContext(context.Background(), "src-missing", []string{validRoot, missingRoot}, ScanOptions{}, nil); err == nil {
 		t.Fatalf("expected error when any root dir is inaccessible, got nil")
 	}
 }
@@ -132,13 +132,13 @@ func TestScanDirsRejectsPartialMetadata(t *testing.T) {
 	mustWrite(t, filepath.Join(good, "movie.nfo"), "<movie><title>ok</title></movie>")
 	mustWrite(t, filepath.Join(good, "movie.mp4"), "video")
 	mustWrite(t, filepath.Join(bad, "tvshow.nfo"), "<tvshow>")
-	if _, err := ScanDirs("s", []string{good, bad}, nil); err == nil {
+	if _, err := ScanDirsWithContext(context.Background(), "s", []string{good, bad}, ScanOptions{}, nil); err == nil {
 		t.Fatal("损坏的 NFO 未阻止扫描")
 	}
 }
 
 // 验证存在 tvshow.nfo 时，字幕组风格命名（- 01 / - 02 / - 03）也能正确提取各自集数，不会全被归为第 1 集多版本。
-func TestScanDirs_FansubEpisodesWithTVShowNFO(t *testing.T) {
+func TestScanDirsWithContext_FansubEpisodesWithTVShowNFO(t *testing.T) {
 	root := t.TempDir()
 	showDir := filepath.Join(root, "药屋少女的呢喃")
 	_ = os.MkdirAll(filepath.Join(showDir, "Season 1"), 0o755)
@@ -150,7 +150,7 @@ func TestScanDirs_FansubEpisodesWithTVShowNFO(t *testing.T) {
 	mustWrite(t, filepath.Join(showDir, "Season 2", "[ANi] 药屋少女的呢喃 第二季 - 01 [1080P].mp4"), "v4")
 	mustWrite(t, filepath.Join(showDir, "Season 2", "[ANi] 药屋少女的呢喃 第二季 - 02 [1080P].mp4"), "v5")
 
-	res, err := ScanDirs("src-fansub", []string{root}, nil)
+	res, err := ScanDirsWithContext(context.Background(), "src-fansub", []string{root}, ScanOptions{}, nil)
 	if err != nil {
 		t.Fatalf("ScanDirs failed: %v", err)
 	}

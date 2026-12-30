@@ -9,13 +9,14 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
+	"time"
 
 	"github.com/wushuo894/ani-kino/internal/model"
 )
 
-func TestClient_FetchToASSFile(t *testing.T) {
+// TestClientFetchComments 验证现行弹幕客户端的鉴权、匹配和评论读取。
+func TestClientFetchComments(t *testing.T) {
 	var gotAuth string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotAuth = r.Header.Get("Authorization")
@@ -32,7 +33,7 @@ func TestClient_FetchToASSFile(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	cli := NewClient(srv.URL+"/api/v2/", "secret-token")
+	cli := NewClientWithTimeout(srv.URL+"/api/v2/", "secret-token", 15*time.Second)
 	if err := cli.TestConnection(context.Background()); err != nil {
 		t.Fatalf("TestConnection failed: %v", err)
 	}
@@ -40,24 +41,16 @@ func TestClient_FetchToASSFile(t *testing.T) {
 		t.Fatalf("expected Bearer auth header, got %q", gotAuth)
 	}
 
-	outDir := t.TempDir()
-	assPath, count, err := cli.FetchToASSFile(context.Background(), FetchQuery{
+	comments, match, err := cli.FetchCommentsWithMatch(context.Background(), FetchQuery{
 		Title:   "葬送的芙莉莲",
 		Season:  1,
 		Episode: 1,
-	}, outDir, Options{FontSize: 38, Opacity: 80})
-	if err != nil {
-		t.Fatalf("FetchToASSFile failed: %v", err)
+	})
+	if err != nil || match.EpisodeID != 10001 || len(comments) != 2 {
+		t.Fatalf("unexpected match or comments: %+v %+v %v", match, comments, err)
 	}
-	if count != 2 {
-		t.Fatalf("expected 2 comments, got %d", count)
-	}
-	raw, err := os.ReadFile(assPath)
-	if err != nil {
-		t.Fatalf("read ass file: %v", err)
-	}
-	if !strings.Contains(string(raw), "前方高能") || !strings.Contains(string(raw), "名场面") {
-		t.Fatalf("unexpected ass content: %s", string(raw))
+	if comments[0].Text != "前方高能" || comments[1].Text != "名场面" {
+		t.Fatalf("unexpected comment contents: %+v", comments)
 	}
 }
 
@@ -82,17 +75,16 @@ func TestClient_MatchCompletePayload(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	cli := NewClient(srv.URL, "")
-	outDir := t.TempDir()
+	cli := NewClientWithTimeout(srv.URL, "", 15*time.Second)
 
 	// 1. 远程流场景（无本地 FilePath）：必须完整携带 5 个标准参数，且 matchMode 为 fileNameOnly
-	_, cnt, epID, err := cli.FetchToASSFileWithID(context.Background(), FetchQuery{
+	comments, match, err := cli.FetchCommentsWithMatch(context.Background(), FetchQuery{
 		FileName:      "盾之勇者成名录 - S01E01.mp4",
 		FileSize:      104857600,
 		VideoDuration: 1440,
-	}, outDir, Options{})
-	if err != nil || cnt != 1 || epID != 25000853010001 {
-		t.Fatalf("remote match failed: cnt=%d epID=%d err=%v", cnt, epID, err)
+	})
+	if err != nil || len(comments) != 1 || match.EpisodeID != 25000853010001 {
+		t.Fatalf("remote match failed: cnt=%d epID=%d err=%v", len(comments), match.EpisodeID, err)
 	}
 
 	// 2. 本地文件场景：自动计算前 16MB MD5、真实 fileSize，并使用 hashAndFileName
@@ -104,13 +96,13 @@ func TestClient_MatchCompletePayload(t *testing.T) {
 	wantHashBytes := md5.Sum(sampleData)
 	wantHash := hex.EncodeToString(wantHashBytes[:])
 
-	_, cnt, epID, err = cli.FetchToASSFileWithID(context.Background(), FetchQuery{
+	comments, match, err = cli.FetchCommentsWithMatch(context.Background(), FetchQuery{
 		FileName:      "盾之勇者成名录 - S01E01.mp4",
 		FilePath:      localFile,
 		VideoDuration: 1420,
-	}, outDir, Options{})
-	if err != nil || cnt != 1 || epID != 25000853010001 {
-		t.Fatalf("local match failed: cnt=%d epID=%d err=%v", cnt, epID, err)
+	})
+	if err != nil || len(comments) != 1 || match.EpisodeID != 25000853010001 {
+		t.Fatalf("local match failed: cnt=%d epID=%d err=%v", len(comments), match.EpisodeID, err)
 	}
 
 	if len(received) != 2 {
@@ -169,7 +161,7 @@ func TestSearchEpisodesPrefersMatchingSeason(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	cli := NewClient(srv.URL, "")
+	cli := NewClientWithTimeout(srv.URL, "", 15*time.Second)
 	// 第一季应命中 19007（2024 第一季），而非排在首位的 34307（第二季）
 	_, m1, err := cli.FetchCommentsWithMatch(context.Background(), FetchQuery{
 		Title:     "青之箱",

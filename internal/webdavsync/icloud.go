@@ -140,11 +140,6 @@ func NewICloudClient(subDir string) (*ICloudClient, error) {
 	return &ICloudClient{syncDir: status.SyncDir}, nil
 }
 
-// newICloudClientWithDir 供单元测试直接注入临时目录。
-func newICloudClientWithDir(dir string) *ICloudClient {
-	return &ICloudClient{syncDir: dir}
-}
-
 func (c *ICloudClient) resolvePath(relPath string) (string, error) {
 	rel := strings.Trim(strings.ReplaceAll(strings.TrimSpace(relPath), "\\", "/"), "/")
 	if rel == "" {

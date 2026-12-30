@@ -1,6 +1,7 @@
 package local
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -108,7 +109,7 @@ func TestFindSidecarSubtitlesEnhanced_ThreeLevels(t *testing.T) {
 	}
 }
 
-func TestScanDirsWithOptions_GroupingDirsTransparent(t *testing.T) {
+func TestScanDirsWithContext_GroupingDirsTransparent(t *testing.T) {
 	root := t.TempDir()
 
 	// 1. A/阿凡达/阿凡达.mkv（首字母分组目录）
@@ -137,9 +138,9 @@ func TestScanDirsWithOptions_GroupingDirsTransparent(t *testing.T) {
 	mustWrite(t, filepath.Join(animeSeason, "[Sakurato] 学生会也有洞！ S01E01.mkv"), "ep1")
 	mustWrite(t, filepath.Join(animeSeason, "[Sakurato] 学生会也有洞！ S01E02.mkv"), "ep2")
 
-	res, err := ScanDirsWithOptions("src-group", []string{root}, ScanOptions{IncludeUnscraped: true}, nil)
+	res, err := ScanDirsWithContext(context.Background(), "src-group", []string{root}, ScanOptions{IncludeUnscraped: true}, nil)
 	if err != nil {
-		t.Fatalf("ScanDirsWithOptions failed: %v", err)
+		t.Fatalf("ScanDirsWithContext failed: %v", err)
 	}
 	if len(res.Items) != 5 {
 		t.Fatalf("expected 5 items (4 movies + 1 series), got %d: %+v", len(res.Items), res.Items)

@@ -1870,8 +1870,6 @@ export const App = {
   listAniRSSHomeHero: bind<[string], MediaItem[]>("App.ListAniRSSHomeHero", (sourceID: string) => [sourceID]),
   /** ListAnimeSchedule 返回首页「今日更新 / 追番时间表」（聚合 ANI-RSS 在追番剧按周一至周日分组）。 */
   listAnimeSchedule: bind<[string], ScheduleDay[]>("App.ListAnimeSchedule", (sourceID: string) => [sourceID]),
-  /** ListBrowseFavoritesPage 只读取可按收藏筛选的播放源的当前页。 */
-  listBrowseFavoritesPage: bind<[string, number, string], MediaShelfPage>("App.ListBrowseFavoritesPage", (sourceID: string, start: number, keyword: string) => [sourceID, start, keyword]),
   /** ListCollectionPage loads members of one collection inside the original media library. */
   listCollectionPage: bind<[string, string, string, number, string], MediaShelfPage>("App.ListCollectionPage", (sourceID: string, shelfID: string, collectionID: string, start: number, keyword: string) => [sourceID, shelfID, collectionID, start, keyword]),
   /** ListContinueWatching 返回首页继续观看列表（Emby/Jellyfin/Plex 纯走服务端，本地/ANI-RSS 走本地存储）。 */
@@ -1907,8 +1905,6 @@ export const App = {
   listSources: bind<[], MediaSource[]>("App.ListSources", () => []),
   /** ListTMDBEpisodeGroups 查询指定 TMDB 剧集的可用剧集组列表（如 TV 顺序 / DVD 顺序 / 绝对集数 / 篇章分季）。 */
   listTMDBEpisodeGroups: bind<[number], TMDBEpisodeGroup[]>("App.ListTMDBEpisodeGroups", (tmdbID: number) => [tmdbID]),
-  /** ListWatchHistory 返回统一观看记录（Emby/Jellyfin/Plex 纯走服务端历史，本地/ANI-RSS 走本地存储，全部视角按时间聚合）。 */
-  listWatchHistory: bind<[string, number], ContinueWatchingItem[]>("App.ListWatchHistory", (sourceID: string, limit: number) => [sourceID, limit]),
   /** ListWebDAVSnapshots 列出远端 snapshots/ 目录下保留的历史快照（按时间倒序）。 */
   listWebDAVSnapshots: bind<[], WebDAVSnapshotItem[]>("App.ListWebDAVSnapshots", () => []),
   /** LockPrivacy 立即重新锁定隐私锁，恢复隐藏所有已隐藏的播放源。 */
@@ -2105,8 +2101,6 @@ export const App = {
   searchAlternateSourceCandidates: bind<[string, string], MediaItem[]>("App.SearchAlternateSourceCandidates", (sourceID: string, title: string) => [sourceID, title]),
   /** SearchIndexedPage 返回各索引源的搜索页，筛选作品后保留原始分页游标。 */
   searchIndexedPage: bind<[string, string, string, number, boolean], MediaShelfPage>("App.SearchIndexedPage", (sourceID: string, keyword: string, actor: string, start: number, includeHiddenShelves: boolean) => [sourceID, keyword, actor, start, includeHiddenShelves]),
-  /** SearchRemoteItemsWithStatus 并行搜索可见源，按本次搜索的媒体库显隐选项筛选结果。 */
-  searchRemoteItemsWithStatus: bind<[string, string, boolean], RemoteSearchResult>("App.SearchRemoteItemsWithStatus", (sourceID: string, keyword: string, includeHiddenShelves: boolean) => [sourceID, keyword, includeHiddenShelves]),
   /** SearchRemoteMatchCandidates 为服务端更改匹配搜索 TMDB 候选列表（优先使用本地 TMDB Key，未配置时对 Emby/Jellyfin 自动回退服务端搜索）。 */
   searchRemoteMatchCandidates: bind<[string, string, string, number], TMDBSearchResult[]>("App.SearchRemoteMatchCandidates", (sourceID: string, query: string, mediaType: string, year: number) => [sourceID, query, mediaType, year]),
   /** SearchScraperCandidates 在指定刮削源（留空按优先级自动选择）中搜索候选作品。 */

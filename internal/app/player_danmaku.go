@@ -19,12 +19,6 @@ func danmakuAnchorKey(sourceID, itemID string, season int) string {
 	return fmt.Sprintf("%s|%s|%d", strings.TrimSpace(sourceID), strings.TrimSpace(itemID), season)
 }
 
-func (a *App) saveDanmakuAnchor(sourceID, itemID string, anchor danmakuAnchor) {
-	a.dmMu.Lock()
-	defer a.dmMu.Unlock()
-	a.saveAnchorLocked(sourceID, itemID, anchor)
-}
-
 // saveAnchorLocked 和挂载状态一起更新锚点，防止迟到的自动匹配覆盖手动结果。
 func (a *App) saveAnchorLocked(sourceID, itemID string, anchor danmakuAnchor) {
 	if strings.TrimSpace(sourceID) == "" || strings.TrimSpace(itemID) == "" ||
@@ -124,11 +118,11 @@ func buildDanmakuFetchQuery(item model.MediaItem, ep model.EpisodeItem) danmaku.
 	}
 }
 
-func buildDanmakuOptions(cfg model.AppSettings, offsetSec float64) danmaku.Options {
+// buildDanmakuOptions 将应用设置映射为 Canvas 弹幕样式与过滤选项。
+func buildDanmakuOptions(cfg model.AppSettings) danmaku.Options {
 	return danmaku.Options{
 		FontSize:      cfg.DanmakuFontSize,
 		Opacity:       cfg.DanmakuOpacity,
-		OffsetSec:     offsetSec,
 		AreaPct:       cfg.DanmakuAreaPct,
 		Speed:         cfg.DanmakuSpeed,
 		BlockTop:      cfg.DanmakuBlockTop,
@@ -220,7 +214,7 @@ func (a *App) applyDM(req danmakuRequest, comments []danmaku.Comment, xml, src, 
 // PlayerGetDanmakuPayload 返回当前播放分集经屏蔽规则过滤后的弹幕数据与渲染样式，供前端 Canvas 弹幕层渲染。
 func (a *App) PlayerGetDanmakuPayload() model.PlayerDanmakuPayload {
 	cfg, _ := a.GetSettings()
-	opts := buildDanmakuOptions(cfg, 0)
+	opts := buildDanmakuOptions(cfg)
 	st := a.player.GetPlaybackState()
 
 	a.dmMu.Lock()

@@ -24,7 +24,7 @@ func TestScanAfterNFOExport(t *testing.T) {
 			t.Fatal(err)
 		}
 		scan := func() *local.ScanResult {
-			r, err := local.ScanDirsWithOptions("s", []string{dir}, local.ScanOptions{IncludeUnscraped: true}, nil)
+			r, err := local.ScanDirsWithContext(context.Background(), "s", []string{dir}, local.ScanOptions{IncludeUnscraped: true}, nil)
 			if err != nil || len(r.Items) != 1 {
 				t.Fatalf("扫描失败 %v %v", r, err)
 			}
@@ -35,7 +35,7 @@ func TestScanAfterNFOExport(t *testing.T) {
 		item.TMDBID = 123
 		item.Tagline = "跨过山海，再次相见"
 		item.Director = "导演甲、导演乙"
-		if err := WriteLocalNFO(item); err != nil {
+		if err := WriteLocalNFOWithStem(item, ""); err != nil {
 			t.Fatal(err)
 		}
 		after := scan()
@@ -64,7 +64,7 @@ func TestFlatSharedMoviesNFOAndArtworkRoundtrip(t *testing.T) {
 		}
 	}
 
-	res1, err := local.ScanDirsWithOptions("s", []string{dir}, local.ScanOptions{IncludeUnscraped: true}, nil)
+	res1, err := local.ScanDirsWithContext(context.Background(), "s", []string{dir}, local.ScanOptions{IncludeUnscraped: true}, nil)
 	if err != nil || len(res1.Items) != 2 {
 		t.Fatalf("首次扫描失败: err=%v items=%d", err, len(res1.Items))
 	}
@@ -87,7 +87,7 @@ func TestFlatSharedMoviesNFOAndArtworkRoundtrip(t *testing.T) {
 		}
 	}
 
-	res2, err := local.ScanDirsWithOptions("s", []string{dir}, local.ScanOptions{IncludeUnscraped: true}, nil)
+	res2, err := local.ScanDirsWithContext(context.Background(), "s", []string{dir}, local.ScanOptions{IncludeUnscraped: true}, nil)
 	if err != nil || len(res2.Items) != 2 {
 		t.Fatalf("回扫失败: err=%v items=%d", err, len(res2.Items))
 	}
@@ -119,7 +119,7 @@ func TestSeriesSeasonNFORoundtrip(t *testing.T) {
 		}
 	}
 
-	res1, err := local.ScanDirsWithOptions("s", []string{showDir}, local.ScanOptions{IncludeUnscraped: true}, nil)
+	res1, err := local.ScanDirsWithContext(context.Background(), "s", []string{showDir}, local.ScanOptions{IncludeUnscraped: true}, nil)
 	if err != nil || len(res1.Items) != 1 {
 		t.Fatalf("首次扫描失败: err=%v items=%d", err, len(res1.Items))
 	}
@@ -133,8 +133,8 @@ func TestSeriesSeasonNFORoundtrip(t *testing.T) {
 		eps[i].Overview = "单集简介内容"
 		eps[i].Runtime = "24 分钟"
 	}
-	if err := WriteLocalNFO(item); err != nil {
-		t.Fatalf("WriteLocalNFO: %v", err)
+	if err := WriteLocalNFOWithStem(item, ""); err != nil {
+		t.Fatalf("WriteLocalNFOWithStem: %v", err)
 	}
 	seasonsMeta := map[int]SeasonNFOData{
 		0: {SeasonNumber: 0, Title: "特别篇合集", Plot: "OVA 与特典", Premiered: "2023-10-11", Year: 2023},
@@ -165,7 +165,7 @@ func TestSeriesSeasonNFORoundtrip(t *testing.T) {
 		}
 	}
 
-	res2, err := local.ScanDirsWithOptions("s", []string{showDir}, local.ScanOptions{IncludeUnscraped: true}, nil)
+	res2, err := local.ScanDirsWithContext(context.Background(), "s", []string{showDir}, local.ScanOptions{IncludeUnscraped: true}, nil)
 	if err != nil || len(res2.Items) != 1 {
 		t.Fatalf("回扫失败: err=%v items=%d", err, len(res2.Items))
 	}
@@ -221,7 +221,7 @@ func TestEpisodeGroupPreservedOnForceRescrapeAndAbsoluteFallback(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	res, err := local.ScanDirsWithOptions("s", []string{showDir}, local.ScanOptions{IncludeUnscraped: true}, nil)
+	res, err := local.ScanDirsWithContext(context.Background(), "s", []string{showDir}, local.ScanOptions{IncludeUnscraped: true}, nil)
 	if err != nil || len(res.Items) != 1 {
 		t.Fatalf("扫描失败: %v", err)
 	}

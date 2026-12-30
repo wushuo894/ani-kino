@@ -102,17 +102,7 @@ type ScanResult struct {
 	Scanned     int
 }
 
-// ScanDirs 扫描本地播放源配置的所有根目录（默认仅扫描已有 NFO 的已刮削目录）。
-func ScanDirs(sourceID string, rootDirs []string, onProgress func(scanned, items, episodes int, msg string)) (*ScanResult, error) {
-	return ScanDirsWithOptions(sourceID, rootDirs, ScanOptions{}, onProgress)
-}
-
-// ScanDirsWithOptions 扫描本地播放源配置的所有根目录；当 IncludeUnscraped=true 时支持透明穿透任意多层分组目录（如 A/阿凡达、2021/阿凡达）并识别无 NFO 作品供在线刮削。
-func ScanDirsWithOptions(sourceID string, rootDirs []string, opts ScanOptions, onProgress func(scanned, items, episodes int, msg string)) (*ScanResult, error) {
-	return ScanDirsWithContext(context.Background(), sourceID, rootDirs, opts, onProgress)
-}
-
-// ScanDirsWithContext 支持中止目录扫描，取消时不返回可用于清理旧索引的部分结果。
+// ScanDirsWithContext 扫描本地根目录。IncludeUnscraped 启用时也识别无 NFO 作品。取消时不返回可用于清理旧索引的部分结果。
 func ScanDirsWithContext(ctx context.Context, sourceID string, rootDirs []string, opts ScanOptions, onProgress func(scanned, items, episodes int, msg string)) (*ScanResult, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err

@@ -3,11 +3,11 @@ package danmaku
 import (
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 )
 
-func TestConvertXMLToASSFile(t *testing.T) {
+// TestParseXMLFile 验证 Canvas 使用的 XML 时间、类型和颜色仍能读出。
+func TestParseXMLFile(t *testing.T) {
 	dir := t.TempDir()
 	xmlPath := filepath.Join(dir, "ep01.xml")
 	xmlData := `<?xml version="1.0" encoding="UTF-8"?>
@@ -19,19 +19,13 @@ func TestConvertXMLToASSFile(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	assPath, count, err := ConvertXMLToASSFile(xmlPath, dir, Options{FontSize: 38, Opacity: 80})
-	if err != nil {
-		t.Fatalf("ConvertXMLToASSFile failed: %v", err)
-	}
-	if count != 2 {
-		t.Fatalf("expected 2 comments, got %d", count)
-	}
-	raw, err := os.ReadFile(assPath)
+	comments, err := ParseXMLFile(xmlPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	text := string(raw)
-	if !strings.Contains(text, "前方高能！") || !strings.Contains(text, `\c&H0000FF&`) {
-		t.Fatalf("unexpected ASS content:\n%s", text)
+	if len(comments) != 2 ||
+		comments[0] != (Comment{TimeSec: 12.5, Mode: 1, Color: 16777215, Text: "前方高能！"}) ||
+		comments[1] != (Comment{TimeSec: 13, Mode: 5, Color: 16711680, Text: "顶部红字弹幕"}) {
+		t.Fatalf("unexpected XML comments: %+v", comments)
 	}
 }
