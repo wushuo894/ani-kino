@@ -1242,7 +1242,7 @@ func (c *Client) GetPlayDetail(ctx context.Context, src model.MediaSource, itemI
 
 	var rawItem embyItem
 	itemPath := fmt.Sprintf(
-		"/Users/%s/Items/%s?Fields=Overview,Taglines,Genres,ProductionYear,PremiereDate,RunTimeTicks,CommunityRating,People,MediaSources,OriginalTitle,RecursiveItemCount,UserData,CanDownload,ProviderIds",
+		"/Users/%s/Items/%s?Fields=Overview,Taglines,Genres,ProductionYear,PremiereDate,RunTimeTicks,CommunityRating,People,MediaSources,PartCount,Path,OriginalTitle,RecursiveItemCount,UserData,CanDownload,ProviderIds",
 		url.PathEscape(src.UserID),
 		url.PathEscape(itemID),
 	)
@@ -1251,11 +1251,11 @@ func (c *Client) GetPlayDetail(ctx context.Context, src model.MediaSource, itemI
 	}
 
 	item := c.convertMediaItem(src, rawItem)
-	eps := make([]model.EpisodeItem, 0)
+	entries := []embyItem{rawItem}
 
 	if strings.EqualFold(rawItem.Type, "Series") {
 		epPath := fmt.Sprintf(
-			"/Shows/%s/Episodes?UserId=%s&Fields=Overview,PremiereDate,RunTimeTicks,MediaSources,Path,UserData,CanDownload",
+			"/Shows/%s/Episodes?UserId=%s&Fields=Overview,PremiereDate,RunTimeTicks,MediaSources,PartCount,Path,UserData,CanDownload",
 			url.PathEscape(itemID),
 			url.QueryEscape(src.UserID),
 		)
@@ -1265,17 +1265,20 @@ func (c *Client) GetPlayDetail(ctx context.Context, src model.MediaSource, itemI
 		if err := c.getJSON(ctx, httpClient, src, epPath, &epResp); err != nil {
 			return nil, err
 		}
-		for _, ep := range epResp.Items {
-			eps = append(eps, c.expandEpisodeVersions(src, item.ID, ep)...)
-		}
-	} else {
-		eps = append(eps, c.expandEpisodeVersions(src, item.ID, rawItem)...)
+		entries = epResp.Items
 	}
 
-	item.EpisodeCount = len(eps)
-	if item.TotalEpisodes < len(eps) {
-		item.TotalEpisodes = len(eps)
+	// 先按服务端条目和版本展开，再补齐各自的连续分卷。分卷不计入集数。
+	eps := c.expandPlaybackItems(ctx, httpClient, src, item.ID, entries)
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
+	// 普通条目维持原有统计，存在分卷时以服务端的原始集数为准。
+	item.EpisodeCount = len(eps)
+	if slices.ContainsFunc(eps, func(ep model.EpisodeItem) bool { return ep.PartCount > 1 }) {
+		item.EpisodeCount = len(entries)
+	}
+	item.TotalEpisodes = max(item.TotalEpisodes, item.EpisodeCount)
 
 	lastEpID, lastPos := pickResumeEpisode(eps)
 	return &model.PlayDetail{
@@ -1981,6 +1984,8 @@ func nonNilStrings(in []string) []string {
 }
 
 type embyItem struct {
+	PartCount               int               `json:"PartCount"`
+	PartNumber              int               `json:"PartNumber"`
 	SortName                string            `json:"SortName"`
 	ParentID                string            `json:"ParentId"`
 	ID                      string            `json:"Id"`
@@ -2026,6 +2031,9 @@ type embyItem struct {
 		PrimaryImageTag string `json:"PrimaryImageTag"`
 	} `json:"People"`
 	MediaSources []struct {
+		ItemID       string            `json:"ItemId"`
+		PartCount    *int              `json:"PartCount"`
+		RunTimeTicks int64             `json:"RunTimeTicks"`
 		ID           string            `json:"Id"`
 		Name         string            `json:"Name"`
 		Path         string            `json:"Path"`

@@ -3,7 +3,7 @@ import { useDetailDownloads } from '../composables/detail/useDetailDownloads'
 import { imageURL } from '../utils/imageURL'
 import { trackFirstBatch } from '../utils/loadTiming'
 import type { DetailNavigationState } from '../utils/detailNavigation'
-import { findEpisodeGroupVersions, formatEpisodeNumber, getEpisodeSeasons, groupEpisodeVersions } from '../utils/episodes'
+import { episodeCards, findEpisodeGroupVersions, getEpisodeParts, formatEpisodeNumber, getEpisodeSeasons, groupEpisodeVersions } from '../utils/episodes'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useIntersectionObserver, useIntervalFn, useStorage, useTimeoutFn } from '@vueuse/core'
 import { useCrossSourceGrouping } from '../composables/useCrossSourceGrouping'
@@ -555,6 +555,7 @@ async function handleManualSyncBangumi() {
 
 const showMoreMenu = ref(false)
 const showVersionMenu = ref(false)
+const showPartMenu = ref(false)
 
 function openTMDBPage() {
   if (!item.value) return
@@ -653,9 +654,11 @@ const seasonDropdownOptions = computed(() =>
   })),
 )
 
+// 卡片只改变起播目标，版本列表和批量操作仍保留各版本的首卷。
+const cards = computed(() => episodeCards(episodes.value, episodeGroups.value, selectedEpisode.value))
 const visibleEpisodeGroups = computed(() => {
-  if (seasons.value.length <= 1) return episodeGroups.value
-  return episodeGroups.value.filter((g) => g.primary.season === activeSeason.value)
+  if (seasons.value.length <= 1) return cards.value
+  return cards.value.filter((g) => g.primary.season === activeSeason.value)
 })
 
 const displayedEpisodeGroups = computed(() => {
@@ -692,16 +695,16 @@ function formatEpisodeStatusText(ep: EpisodeItem): string {
 }
 
 const visiblePlayedCount = computed(
-  () => visibleEpisodeGroups.value.filter((g) => g.primary.played).length,
+  () => visibleEpisodeGroups.value.filter((g) => g.completed).length,
 )
 
 const totalPlayedCount = computed(
-  () => episodeGroups.value.filter((g) => g.primary.played).length,
+  () => cards.value.filter((g) => g.completed).length,
 )
 
 function handleSelectSeason(seasonNum: number) {
   activeSeason.value = seasonNum
-  const firstInSeason = episodeGroups.value.find((g) => g.primary.season === seasonNum)
+  const firstInSeason = cards.value.find((g) => g.primary.season === seasonNum)
   if (firstInSeason) {
     selectedEpisodeId.value = firstInSeason.primary.id
   }
@@ -717,6 +720,9 @@ const {
   openBatchDownloadModal, confirmDownloadMovie, handleConfirmMovieDownload,
 } = useDetailDownloads(props, item, selectedEpisode, episodeGroups, canDownloadFromSource)
 
+// 卷号控制具体文件，版本选择始终定位到该版本的首卷。
+const selectedParts = computed(() => getEpisodeParts(episodes.value, selectedEpisode.value))
+const selectedVersionId = computed(() => selectedEpisode.value?.partGroupId || selectedEpisode.value?.id)
 const selectedGroupVersions = computed<EpisodeItem[]>(() =>
   findEpisodeGroupVersions(episodeGroups.value, selectedEpisode.value),
 )
@@ -1104,7 +1110,9 @@ async function handleToggleEpisodePlayed(ep: EpisodeItem, played: boolean) {
     if (detail.value) {
       let clearedLastEp = false
       for (const e of detail.value.episodes) {
-        if (e.season === ep.season && e.episode === ep.episode && (e.episodeEnd || 0) === (ep.episodeEnd || 0)) {
+        // 单卷的已看操作不能覆盖同集其他分卷的独立进度。
+        if (ep.partGroupId || e.partGroupId ? e.id === ep.id :
+          e.season === ep.season && e.episode === ep.episode && (e.episodeEnd || 0) === (ep.episodeEnd || 0)) {
           e.played = played
           if (!played) {
             e.positionSec = 0
@@ -1668,6 +1676,35 @@ function handleShareEpisode(ep: EpisodeItem) {
                 :visible="visible !== false && Boolean(detail)"
                 @select="candidate => emit('open-detail', candidate.sourceId, candidate.id, candidate)"
               />
+              <!-- 分卷和版本独立选择，切卷后复用详情页的时长、续播和选轨计算。 -->
+              <AppPopover
+                v-if="selectedParts.length > 1 && selectedEpisode"
+                v-model:show="showPartMenu"
+                trigger="click" placement="bottom" raw :show-arrow="false"
+              >
+                <template #trigger>
+                  <button type="button" class="hero-version-pill part-pill" :class="{ open: showPartMenu }">
+                    第 {{ selectedEpisode.partIndex }}/{{ selectedParts.length }} 卷
+                    <NIcon :size="13" class="hero-version-chevron"><ChevronDownOutline /></NIcon>
+                  </button>
+                </template>
+                <div class="detail-more-menu rounded-popover version-glass-menu" role="menu">
+                  <div class="version-menu-head">选择起播分卷</div>
+                  <button
+                    v-for="part in selectedParts" :key="part.id" type="button"
+                    class="more-menu-item" :class="{ 'is-selected': part.id === selectedEpisode.id }"
+                    @click="selectedEpisodeId = part.id; showPartMenu = false"
+                  >
+                    <NIcon :size="14" class="more-menu-icon" :color="part.id === selectedEpisode.id ? '#818cf8' : 'transparent'">
+                      <CheckmarkOutline />
+                    </NIcon>
+                    <span class="more-menu-label" :title="part.filePath || part.fileName">第 {{ part.partIndex }} 卷</span>
+                    <span class="more-menu-meta">
+                      {{ part.played ? '已看' : part.positionSec > 5 ? '续播 ' + formatClock(part.positionSec) : formatMediaDuration(part.durationSec) }}
+                    </span>
+                  </button>
+                </div>
+              </AppPopover>
               <!-- 多版本快捷切换胶囊（定制毛玻璃浮层） -->
               <AppPopover
                 v-if="selectedGroupVersions.length > 1 && selectedEpisode"
@@ -1696,13 +1733,13 @@ function handleShareEpisode(ep: EpisodeItem) {
                     :key="ver.id"
                     type="button"
                     class="more-menu-item"
-                    :class="{ 'is-selected': ver.id === selectedEpisode.id }"
+                    :class="{ 'is-selected': ver.id === selectedVersionId }"
                     @click="selectedEpisodeId = ver.id; showVersionMenu = false"
                   >
                     <NIcon
                       :size="14"
                       class="more-menu-icon"
-                      :color="ver.id === selectedEpisode.id ? '#818cf8' : 'transparent'"
+                      :color="ver.id === selectedVersionId ? '#818cf8' : 'transparent'"
                     >
                       <CheckmarkOutline />
                     </NIcon>
@@ -1926,8 +1963,8 @@ function handleShareEpisode(ep: EpisodeItem) {
               :key="grp.key"
               class="ep-card"
               :class="{
-                selected: grp.versions.some((v) => v.id === selectedEpisode?.id),
-                'is-played': grp.primary.played,
+                selected: grp.versions.some((v) => v.id === selectedVersionId),
+                'is-played': grp.completed,
                 'is-watching': getEpisodeStatus(grp.primary) === 'watching',
               }"
               @click="selectedEpisodeId = grp.primary.id"
@@ -1964,7 +2001,10 @@ function handleShareEpisode(ep: EpisodeItem) {
                   <NIcon :size="11"><CloudDownloadOutline /></NIcon>
                   <span>已下载</span>
                 </span>
-                <span v-if="grp.versions.length > 1" class="ep-sub-tag">
+                <span v-if="grp.primary.partCount" class="ep-sub-tag">
+                  {{ grp.primary.partCount }} 卷<template v-if="grp.versions.length > 1"> · {{ grp.versions.length }} 版本</template>
+                </span>
+                <span v-else-if="grp.versions.length > 1" class="ep-sub-tag">
                   {{ grp.versions.length }} 版本
                 </span>
                 <span v-else-if="grp.primary.subtitles.length" class="ep-sub-tag">
@@ -2510,6 +2550,11 @@ function handleShareEpisode(ep: EpisodeItem) {
   justify-content: center;
   gap: 6px;
   max-width: 100%;
+}
+
+.hero-playback-options .part-pill {
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .hero-playback-options:empty {

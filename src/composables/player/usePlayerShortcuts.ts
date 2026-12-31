@@ -20,7 +20,6 @@ interface PlayerShortcutsContext {
     danmaku: Ref<boolean>
     episodeDrawer: Ref<boolean>
   }
-  wakeUI: () => void
   showToast: (text: string, durationMs?: number) => void
   onClose: () => void
   onToggleMiniMode: () => void | Promise<void>
@@ -46,11 +45,16 @@ interface PlayerShortcutsContext {
  * 统一管理播放器全局键盘快捷键与长按右方向键倍速交互。
  */
 export function usePlayerShortcuts(ctx: PlayerShortcutsContext) {
+  // 只响应由播放器接收的快进按键，输入框中的方向键松开时不触发跳转。
+  let forwardPressed = false
+
+  // 按用户配置的键位匹配播放操作。
   function matchKey(e: KeyboardEvent, action: string): boolean {
     const code = ctx.keybindings.value[action] || ctx.defaultKeys[action]
     return Boolean(code && e.code === code)
   }
 
+  // 普通快进和快退只给出轻量提示，保持控制栏的显隐状态和原有自动隐藏计时。
   function handleKeydown(e: KeyboardEvent) {
     if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return
     if (e.key === 'Escape') {
@@ -89,15 +93,14 @@ export function usePlayerShortcuts(ctx: PlayerShortcutsContext) {
       if (!e.repeat) void ctx.onTogglePause()
     } else if (matchKey(e, 'seekBack')) {
       e.preventDefault()
-      ctx.wakeUI()
       const step = ctx.state.value.seekStepSec || 5
       const targetSec = Math.max(0, ctx.state.value.positionSec - step)
       ctx.showToast(`快退 ${step} 秒`, 1000)
       ctx.onSeekRelative(targetSec, -step)
     } else if (matchKey(e, 'seekForward')) {
       e.preventDefault()
-      ctx.wakeUI()
       if (e.repeat) return
+      forwardPressed = true
       ctx.onStartRightHold()
     } else if (matchKey(e, 'volumeUp')) {
       e.preventDefault()
@@ -158,8 +161,10 @@ export function usePlayerShortcuts(ctx: PlayerShortcutsContext) {
     }
   }
 
+  // 短按松开时快进，长按则仅退出临时倍速。
   function handleKeyup(e: KeyboardEvent) {
-    if (!matchKey(e, 'seekForward')) return
+    if (!forwardPressed || !matchKey(e, 'seekForward')) return
+    forwardPressed = false
     const wasHolding = ctx.onReleaseRightHold()
     if (!wasHolding) {
       const step = ctx.state.value.seekStepSec || 5

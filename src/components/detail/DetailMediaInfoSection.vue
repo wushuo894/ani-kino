@@ -111,7 +111,7 @@ const emit = defineEmits<{
         :key="ver.id"
         type="button"
         class="media-info-button"
-        :aria-pressed="ver.id === selectedEpisode.id"
+        :aria-pressed="ver.id === (selectedEpisode.partGroupId || selectedEpisode.id)"
         @click="emit('select-version', ver.id)"
       >
         {{ ver.versionLabel || ver.extName || '默认版本' }}

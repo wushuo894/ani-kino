@@ -320,6 +320,57 @@ export function useHomeShelves({
     if (scope === activeSourceId.value && !homeShelfFailures.value.size) loadError.value = ''
   }
 
+  let continueRevision = 0
+  const continueLoading = ref(false)
+
+  // 续播独立于海报行和追番日历刷新，退出播放时可以更新被详情页遮住的首页。
+  async function refreshContinueWatching(onReady?: (hasContent: boolean) => void) {
+    const sid = activeSourceId.value
+    const scope = homeRefreshRevision.value
+    const revision = ++continueRevision
+    continueLoading.value = true
+    // 同一绘制帧内合并逐源结果，切换范围或更改显隐配置后丢弃上一轮事件。
+    const visibility = continueVisibilityKey.value
+    const canUpdateContinue = () => revision === continueRevision && scope === homeRefreshRevision.value &&
+      sid === activeSourceId.value && visibility === continueVisibilityKey.value
+    const showContinue = (list: ContinueWatchingItem[]) => {
+      if (!canUpdateContinue()) return
+      const visible = new Set(sources.value.filter(source => !source.hidden || privacyStatus.value.unlocked).map(source => source.id))
+      const candidates = list.filter(entry => visible.has(entry.item.sourceId))
+      if (!sid) homeContinueCandidates.value = candidates
+      continueWatching.value = candidates.slice(0, 24)
+      onReady?.(continueWatching.value.length > 0)
+    }
+    let queuedContinue: ContinueWatchingItem[] | undefined
+    let continueFrame = 0
+    const handleProgress = (updateRevision: number, list: ContinueWatchingItem[]) => {
+      if (updateRevision !== revision || !canUpdateContinue()) return
+      queuedContinue = list
+      if (!continueFrame) {
+        continueFrame = requestAnimationFrame(() => {
+          continueFrame = 0
+          if (queuedContinue) showContinue(queuedContinue)
+        })
+      }
+    }
+    onHomeContinueUpdate = sid ? undefined : handleProgress
+    try {
+      const list = sid
+        ? await Backend.listContinueWatching(sid, 24)
+        : await Backend.refreshHomeContinueWatching(revision, homeContinueCandidates.value, [...continueHiddenShelves.value])
+      if (!canUpdateContinue()) return
+      showContinue(list ?? [])
+      // 整页刷新会统一保存快照，单独更新时沿用原有来源和隐私过滤。
+      if (!onReady) writeHomeCache(sid, items.value, continueWatching.value, homeShelves.value, animeSchedule.value)
+    } catch {
+      // 网络暂不可用时保留上次正常显示的进度。
+    } finally {
+      if (continueFrame) cancelAnimationFrame(continueFrame)
+      if (onHomeContinueUpdate === handleProgress) onHomeContinueUpdate = undefined
+      if (revision === continueRevision) continueLoading.value = false
+    }
+  }
+
   // 各首页分区独立提交，失败只影响对应区域；快照仍按同一次刷新保存。
   async function refreshItems(silent = false) {
     const sid = activeSourceId.value
@@ -339,34 +390,6 @@ export function useHomeShelves({
       }
     }
 
-    // 同一绘制帧内合并逐源结果，切换范围或更改显隐配置后丢弃上一轮事件。
-    const visibility = continueVisibilityKey.value
-    const canUpdateContinue = () => isCurrent() && visibility === continueVisibilityKey.value
-    const showContinue = (list: ContinueWatchingItem[]) => {
-      if (!canUpdateContinue()) return
-      const visible = new Set(sources.value.filter(source => !source.hidden || privacyStatus.value.unlocked).map(source => source.id))
-      const candidates = list.filter(entry => visible.has(entry.item.sourceId))
-      if (!sid) homeContinueCandidates.value = candidates
-      continueWatching.value = candidates.slice(0, 24)
-      showReadySection(continueWatching.value.length > 0)
-    }
-    let queuedContinue: ContinueWatchingItem[] | undefined
-    let continueFrame = 0
-    const handleProgress = (updateRevision: number, list: ContinueWatchingItem[]) => {
-      if (updateRevision !== revision || !canUpdateContinue()) return
-      queuedContinue = list
-      if (!continueFrame) {
-        continueFrame = requestAnimationFrame(() => {
-          continueFrame = 0
-          if (queuedContinue) showContinue(queuedContinue)
-        })
-      }
-    }
-    onHomeContinueUpdate = sid ? undefined : handleProgress
-    const continueRequest = sid
-      ? Backend.listContinueWatching(sid, 24)
-      : Backend.refreshHomeContinueWatching(revision, homeContinueCandidates.value, [...continueHiddenShelves.value])
-
     // 轮播补图单独返回，远端详情慢时仍可先显示媒体库和续播。
     if (uiPrefs.value.homeShowHero && (!sid || sources.value.some(source => source.id === sid && source.type === 'anirss'))) {
       void Backend.listAniRSSHomeHero(sid).then(items => {
@@ -377,10 +400,7 @@ export function useHomeShelves({
       }).catch(() => {})
     }
     await Promise.all([
-      continueRequest.then(list => showContinue(list ?? [])).catch(() => {}).finally(() => {
-        if (continueFrame) cancelAnimationFrame(continueFrame)
-        if (onHomeContinueUpdate === handleProgress) onHomeContinueUpdate = undefined
-      }),
+      refreshContinueWatching(showReadySection),
       refreshHomeShelves(sid, undefined, () => {
         if (!isCurrent()) return
         if (homeShelves.value.length > 0 || homeShelfFailures.value.size > 0) loadingItems.value = false
@@ -416,6 +436,6 @@ export function useHomeShelves({
     loadingItems, loadError, readLastBootHints, writeLastBootHints,
     hasCurrentHomeContent, readHomeCache, readCachedHomeShelvesForSource, clearAllHomeCache, applyHomeCache,
     applyCachedContinue, resetHomeSections, homeRefreshRevision, refreshHomeShelves,
-    retryHomeShelfSource, refreshItems, subscribeHomeContinue,
+    retryHomeShelfSource, refreshItems, subscribeHomeContinue, refreshContinueWatching, continueLoading,
   }
 }

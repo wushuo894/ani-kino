@@ -454,11 +454,22 @@ func (a *App) playEpisode(seq uint64, sourceID, itemID, episodeID, presetID stri
 
 // playEpisodeWithRecovery 允许单次故障续播，避免多个入口反复中断时循环换线。
 func (a *App) playEpisodeWithRecovery(seq uint64, sourceID, itemID, episodeID, presetID string, overrideStartSec float64, allowRecovery, downloadedOnly bool) error {
-	return a.playEpisodeAttempt(seq, sourceID, itemID, episodeID, presetID, overrideStartSec, allowRecovery, downloadedOnly, false)
+	return a.playEpisodeAttempt(seq, sourceID, itemID, episodeID, presetID, overrideStartSec, playbackAttemptOptions{
+		allowRecovery: allowRecovery, downloadedOnly: downloadedOnly,
+	})
+}
+
+// playbackAttemptOptions 只在同一版本内传递分卷队列，换集或换线时重新加载详情。
+type playbackAttemptOptions struct {
+	allowRecovery  bool
+	downloadedOnly bool
+	lowerBitrate   bool
+	partQueue      *model.PlayDetail
 }
 
 // playEpisodeAttempt 在原画、已设上限的转码和单次降码率恢复之间保留同一个作品和进度。
-func (a *App) playEpisodeAttempt(seq uint64, sourceID, itemID, episodeID, presetID string, overrideStartSec float64, allowRecovery, downloadedOnly, lowerBitrate bool) (playbackErr error) {
+func (a *App) playEpisodeAttempt(seq uint64, sourceID, itemID, episodeID, presetID string, overrideStartSec float64, opts playbackAttemptOptions) (playbackErr error) {
+	allowRecovery, downloadedOnly, lowerBitrate := opts.allowRecovery, opts.downloadedOnly, opts.lowerBitrate
 	if !a.player.IsCurrent(seq) {
 		return context.Canceled
 	}
@@ -493,7 +504,11 @@ func (a *App) playEpisodeAttempt(seq uint64, sourceID, itemID, episodeID, preset
 			detail = clonePlayDetail(cached.detail)
 		}
 	}
-	if !offlineDetail {
+	// 同版本连续播放复用当前会话的分卷列表，缓存到期也无需重新拉取整季。
+	// 本地下载仍通过下方的文件查找优先播放，纯离线模式只使用已下载的条目。
+	if opts.partQueue != nil && !downloadedOnly {
+		detail = clonePlayDetail(*opts.partQueue)
+	} else if !offlineDetail {
 		var err error
 		detail, err = a.getPlayDetailCached(sourceID, itemID, true)
 		if err != nil {
@@ -538,6 +553,10 @@ func (a *App) playEpisodeAttempt(seq uint64, sourceID, itemID, episodeID, preset
 		}
 	}
 	if ep == nil && len(detail.Episodes) > 0 {
+		// 详情缓存过期后，补充分卷接口可能暂时失败。禁止把指定分卷误播为第一集。
+		if episodeID != "" && (detail.Item.SourceType == model.SourceEmby || detail.Item.SourceType == model.SourceJellyfin) {
+			return errors.New("所选分集或分卷已不可用，请刷新详情后重试")
+		}
 		ep = &detail.Episodes[0]
 	}
 	if ep == nil {
@@ -660,7 +679,7 @@ func (a *App) playEpisodeAttempt(seq uint64, sourceID, itemID, episodeID, preset
 					// 首帧前失败或请求被替换时，结束已创建但尚未交给进度任务的会话。
 					ctx, cancel := context.WithTimeout(context.Background(), playbackReportTimeout)
 					defer cancel()
-					_ = a.emby.ReportPlaybackEnd(emby.WithTranscodedPlaybackReport(ctx), playSrc, ep.ID, transcodeSession, startSec, false, true)
+					_ = a.emby.ReportPlaybackEnd(emby.WithTranscodedPlaybackReport(ctx), playSrc, emby.PlaybackTarget(ep.ID, ep.EmbyMediaSourceID), transcodeSession, startSec, false, true)
 				}
 			}()
 			log.Printf("[AniKino][Playback] Emby 服务端转码：session=%d maxBitrate=%d", seq, bitrate)
@@ -710,6 +729,7 @@ func (a *App) playEpisodeAttempt(seq uint64, sourceID, itemID, episodeID, preset
 	curEpIndex := findEpisodeIndexInSlice(allEpisodes, ep.ID)
 	prevAutoEp := findPrevEpisodeInSlice(allEpisodes, ep.ID)
 	nextAutoEp := findNextEpisodeInSlice(allEpisodes, ep.ID)
+	continuesPart, autoAdvance := autoPlayDecision(ep, nextAutoEp, cfg.AutoPlayNext)
 
 	// 再次确认未被更新的切集请求抢占，避免过时请求覆盖当前播放
 	if !a.player.IsCurrent(seq) {
@@ -717,6 +737,7 @@ func (a *App) playEpisodeAttempt(seq uint64, sourceID, itemID, episodeID, preset
 	}
 
 	progress := a.newPlaybackProgress(playSrc, reporter, makeHistorySnapshot(startSec, ep.DurationSec, false))
+	progress.mediaSourceID = ep.EmbyMediaSourceID
 	if transcodeSession != "" {
 		progress.id, progress.transcoded = transcodeSession, true
 	}
@@ -735,7 +756,9 @@ func (a *App) playEpisodeAttempt(seq uint64, sourceID, itemID, episodeID, preset
 	canLowerBitrate := allowRecovery && playSrc.Type == model.SourceEmby && offlineFile == "" && transcodeSession == "" &&
 		embyPlaybackBitrate(cfg, *ep, true) > 0
 	lowerBitrateRetry := func(position float64) error {
-		return a.playEpisodeAttempt(seq, sourceID, itemID, ep.ID, presetID, position, false, false, true)
+		return a.playEpisodeAttempt(seq, sourceID, itemID, ep.ID, presetID, position, playbackAttemptOptions{
+			lowerBitrate: true, partQueue: opts.partQueue,
+		})
 	}
 	// 播放器保留最后位置，自动恢复用尽后让用户在原地选择重试方式。
 	onStreamFailure := func(position float64) {
@@ -851,12 +874,12 @@ func (a *App) playEpisodeAttempt(seq uint64, sourceID, itemID, episodeID, preset
 		PresetID:         presetID,
 		Settings:         cfg,
 		WindowHandle:     a.mainWindowHandle(),
-		WillAutoPlayNext: cfg.AutoPlayNext && nextAutoEp != nil,
+		WillAutoPlayNext: autoAdvance,
 		OnPlaybackSample: func(sample player.PlaybackSample) {
 			a.syncNowPlayingState(false)
 			progress.sample(sample)
 			// 自动连播开启时，在本集进入最后 90 秒（片尾阶段）自动静默预热下一集直链、弹幕与 MKV 轨道头。
-			if cfg.AutoPlayNext && !cfg.PrefetchNextEpisode && !downloadedOnly && nextAutoEp != nil &&
+			if autoAdvance && !cfg.PrefetchNextEpisode && !downloadedOnly &&
 				sample.DurationSec > 120 && sample.PositionSec > 0 && sample.DurationSec-sample.PositionSec <= 90 {
 				if tailPrefetched.CompareAndSwap(false, true) {
 					nextCopy := *nextAutoEp
@@ -869,7 +892,8 @@ func (a *App) playEpisodeAttempt(seq uint64, sourceID, itemID, episodeID, preset
 		},
 		OnStreamFailure: onStreamFailure,
 		OnFinished: func(posSec, durSec float64, naturalEnd, streamFailed bool) {
-			completed := progress.finish(posSec, durSec, naturalEnd, streamFailed)
+			// 服务器逐卷记录进度，观影里程碑和 Bangumi 只在最后一卷结算。
+			completed := progress.finish(posSec, durSec, naturalEnd, streamFailed) && !continuesPart
 			if completed {
 				_, _ = a.store.IncrementCompletedEpisodes()
 			}
@@ -887,11 +911,21 @@ func (a *App) playEpisodeAttempt(seq uint64, sourceID, itemID, episodeID, preset
 					}(bgmTok, item.Title, item.OriginalTitle, ep.Episode)
 				}
 			}
-			// 单集正常播完且开启自动连播时，自动衔接下一集（含跨季衔接）
-			if naturalEnd && cfg.AutoPlayNext && nextAutoEp != nil {
+			// 分卷优先，最后一卷后再按用户的跨集设置处理。
+			if naturalEnd && !streamFailed && autoAdvance {
 				go func(nextID string) {
-					if err := a.playEpisodeWithRecovery(seq, item.SourceID, item.ID, nextID, presetID, -1, true, downloadedOnly); err != nil && !errors.Is(err, context.Canceled) {
-						log.Printf("[AniKino][Player] 自动连播下一集失败：%v", err)
+					nextOpts := playbackAttemptOptions{allowRecovery: true, downloadedOnly: downloadedOnly}
+					if continuesPart && !downloadedOnly {
+						nextOpts.partQueue = &detail
+					}
+					if err := a.playEpisodeAttempt(seq, item.SourceID, item.ID, nextID, presetID, -1, nextOpts); err != nil && !errors.Is(err, context.Canceled) {
+						log.Printf("[AniKino][Player] 自动连播失败：%v", err)
+						if a.player.IsCurrent(seq) {
+							a.emitPlaybackFailure(model.PlaybackFailureNotice{
+								SourceID: item.SourceID, ItemID: item.ID, EpisodeID: nextID, PresetID: presetID,
+								PositionSec: -1, Message: "自动连播失败，请重试或重新选择分集",
+							})
+						}
 					}
 				}(nextAutoEp.ID)
 			} else if a.player.IsCurrent(seq) {
@@ -1201,29 +1235,56 @@ func collectPlayableSubtitles(sourceType string, allEpisodes []model.EpisodeItem
 	return out
 }
 
+// autoPlayDecision 同版本的分卷属于同一集，只有跨集时才应用自动播放设置。
+func autoPlayDecision(current, next *model.EpisodeItem, autoPlayNext bool) (continuesPart, advance bool) {
+	if next == nil {
+		return false, false
+	}
+	continuesPart = current.PartGroupID != "" && current.PartGroupID == next.PartGroupID
+	return continuesPart, continuesPart || autoPlayNext
+}
+
+// sameEpisode 与前端的分集键一致，避免合并跨集文件和同号单集。
+func sameEpisode(a, b *model.EpisodeItem) bool {
+	return a.Season == b.Season && a.Episode == b.Episode && max(a.Episode, a.EpisodeEnd) == max(b.Episode, b.EpisodeEnd)
+}
+
+// findPrevEpisodeInSlice 先回到本版本的上一卷；跨集时定位上一集默认版本的末卷。
 func findPrevEpisodeInSlice(eps []model.EpisodeItem, currentEpID string) *model.EpisodeItem {
-	for i, ep := range eps {
-		if ep.ID == currentEpID {
-			for j := i - 1; j >= 0; j-- {
-				if eps[j].Season != ep.Season || eps[j].Episode != ep.Episode {
-					return &eps[j]
-				}
+	i := findEpisodeIndexInSlice(eps, currentEpID)
+	if i <= 0 {
+		return nil
+	}
+	cur := &eps[i]
+	for j := i - 1; j >= 0; j-- {
+		prev := &eps[j]
+		if cur.PartGroupID != "" && prev.PartGroupID == cur.PartGroupID {
+			return prev
+		}
+		if !sameEpisode(cur, prev) {
+			for j > 0 && sameEpisode(&eps[j-1], prev) {
+				j--
 			}
-			break
+			for j+1 < i && eps[j].PartGroupID != "" && eps[j+1].PartGroupID == eps[j].PartGroupID {
+				j++
+			}
+			return &eps[j]
 		}
 	}
 	return nil
 }
 
+// findNextEpisodeInSlice 只沿当前版本的分卷前进，跳过同集的其他版本。
 func findNextEpisodeInSlice(eps []model.EpisodeItem, currentEpID string) *model.EpisodeItem {
-	for i, ep := range eps {
-		if ep.ID == currentEpID {
-			for j := i + 1; j < len(eps); j++ {
-				if eps[j].Season != ep.Season || eps[j].Episode != ep.Episode {
-					return &eps[j]
-				}
-			}
-			break
+	i := findEpisodeIndexInSlice(eps, currentEpID)
+	if i < 0 {
+		return nil
+	}
+	cur := &eps[i]
+	for j := i + 1; j < len(eps); j++ {
+		next := &eps[j]
+		if cur.PartGroupID != "" && cur.PartGroupID == next.PartGroupID || !sameEpisode(cur, next) {
+			return next
 		}
 	}
 	return nil

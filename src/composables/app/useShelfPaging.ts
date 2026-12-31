@@ -148,17 +148,20 @@ export function useShelfPaging({
   }
 
   // 上游无法在普通媒体页筛选记录时，单独读取有界的收藏或续播页。
-  async function loadShelfRecords(start = 0) {
+  async function loadShelfRecords(start = 0, silent = false) {
     const shelf = activeShelf.value
     const mode = shelfRecordMode.value
     if (!shelf || !mode) return
     const revision = ++shelfRevision.value
     activeShelfOrder.value = undefined
     shelfQueryReady = false
-    resetShelfPaging()
-    shelfItems.value = []
-    shelfRecordsStart.value = start
-    shelfRecordsNext.value = 0
+    // 自动同步当前续播页时保留旧列表与翻页按钮，等新的结果一起替换。
+    resetShelfPaging(silent)
+    if (!silent) {
+      shelfItems.value = []
+      shelfRecordsStart.value = start
+      shelfRecordsNext.value = 0
+    }
     shelfLoading.value = true
     try {
       const page = await Backend.listShelfPlaybackPage(shelf.sourceId, shelf.id, mode, searchKeyword.value.trim(), start)
@@ -181,7 +184,7 @@ export function useShelfPaging({
 
   // 首屏只读取一个数据块，完整列表模式继续使用原有缓存。
   async function reloadShelf(shelf: MediaShelf, silent = false) {
-    if (shelfRecordMode.value) return loadShelfRecords(silent ? shelfRecordsStart.value : 0)
+    if (shelfRecordMode.value) return loadShelfRecords(silent ? shelfRecordsStart.value : 0, silent)
     const revision = ++shelfRevision.value
     const order = activeShelfOrder.value
     const preservePosition = Boolean(silent && order && shelfTotal.value !== undefined)

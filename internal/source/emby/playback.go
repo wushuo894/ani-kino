@@ -323,7 +323,9 @@ func pickResumeEpisode(eps []model.EpisodeItem) (string, float64) {
 	}
 	if lastPlayedIdx >= 0 {
 		for j := lastPlayedIdx + 1; j < len(eps); j++ {
-			if !eps[j].Played && (eps[j].Season != eps[lastPlayedIdx].Season || eps[j].Episode != eps[lastPlayedIdx].Episode) {
+			// 同集的下一个版本不可自动续播，但同一版本的下一卷应优先于下一集。
+			sameParts := eps[j].PartGroupID != "" && eps[j].PartGroupID == eps[lastPlayedIdx].PartGroupID
+			if !eps[j].Played && (sameParts || eps[j].Season != eps[lastPlayedIdx].Season || eps[j].Episode != eps[lastPlayedIdx].Episode) {
 				return eps[j].ID, eps[j].PositionSec
 			}
 		}

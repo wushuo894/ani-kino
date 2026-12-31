@@ -590,6 +590,10 @@ export interface EmbyEpisodeGroupInfo {
 
 /** EpisodeItem 单集（或电影正片）详情。 */
 export interface EpisodeItem {
+  /** 分卷保留各自的播放 ID，以首卷 ID 区分同集各版本的独立队列。 */
+  partGroupId?: string;
+  partIndex?: number;
+  partCount?: number;
   id: string;
   itemId: string;
   season: number;

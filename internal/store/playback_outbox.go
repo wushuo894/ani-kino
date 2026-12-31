@@ -39,14 +39,15 @@ func (s *Store) migratePlaybackOutbox() error {
 
 // PendingPlayback 是尚未确认送达的远端播放进度，保存最新一次本机操作。
 type PendingPlayback struct {
-	History    model.WatchHistoryItem
-	EpisodeKey string
-	Revision   string
-	Account    string
-	SessionID  string
-	Transcoded bool `json:",omitempty"`
-	Base       *model.PlaybackBookmark
-	Failed     bool
+	MediaSourceID string `json:",omitempty"` // 分卷的媒体源随待传进度持久化，重试仍上报原文件。
+	History       model.WatchHistoryItem
+	EpisodeKey    string
+	Revision      string
+	Account       string
+	SessionID     string
+	Transcoded    bool `json:",omitempty"`
+	Base          *model.PlaybackBookmark
+	Failed        bool
 }
 
 // SavePendingPlayback 以服务端条目 ID 合并待上传进度，多版本共用一条记录。

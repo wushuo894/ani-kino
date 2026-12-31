@@ -365,6 +365,11 @@ type EpisodeMarker struct {
 
 // EpisodeItem 单集（或电影正片）详情。
 type EpisodeItem struct {
+	// 分卷保留各自的播放 ID，以首卷 ID 区分同集各版本的独立队列。
+	PartGroupID       string            `json:"partGroupId,omitempty"`
+	PartIndex         int               `json:"partIndex,omitempty"`
+	PartCount         int               `json:"partCount,omitempty"`
+	EmbyMediaSourceID string            `json:"-"` // 进度与转码使用的实际媒体源，可能不同于分卷条目 ID。
 	ID                string            `json:"id"`
 	ItemID            string            `json:"itemId"`
 	Season            int               `json:"season"`

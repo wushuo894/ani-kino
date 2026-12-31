@@ -40,7 +40,7 @@ func (a *App) openEmbyPlaybackStream(src model.MediaSource, episode model.Episod
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
-	playback, err := a.emby.OpenTranscodedPlayback(ctx, src, episode.ID, bitrate, audioIndex)
+	playback, err := a.emby.OpenTranscodedPlayback(ctx, src, emby.PlaybackTarget(episode.ID, episode.EmbyMediaSourceID), bitrate, audioIndex)
 	if err != nil {
 		return playback, err
 	}

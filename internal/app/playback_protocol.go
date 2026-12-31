@@ -17,16 +17,18 @@ func (a *App) sendPlaybackReport(ctx context.Context, src model.MediaSource, rep
 	session := report.pending.SessionID
 	switch src.Type {
 	case model.SourceEmby, model.SourceJellyfin:
+		// 待传进度按分卷条目去重，只有向服务器发送时才拼入媒体源 ID。
+		target := emby.PlaybackTarget(h.EpisodeID, report.pending.MediaSourceID)
 		if report.pending.Transcoded {
 			ctx = emby.WithTranscodedPlaybackReport(ctx)
 		}
 		switch {
 		case report.stop:
-			return a.emby.ReportPlaybackEnd(ctx, src, h.EpisodeID, session, h.PositionSec, h.Completed, report.pending.Failed)
+			return a.emby.ReportPlaybackEnd(ctx, src, target, session, h.PositionSec, h.Completed, report.pending.Failed)
 		case report.event == "start":
-			return a.emby.ReportPlaybackStart(ctx, src, h.EpisodeID, session, h.PositionSec)
+			return a.emby.ReportPlaybackStart(ctx, src, target, session, h.PositionSec)
 		default:
-			return a.emby.ReportPlaybackState(ctx, src, h.EpisodeID, session, h.PositionSec, report.paused, report.event)
+			return a.emby.ReportPlaybackState(ctx, src, target, session, h.PositionSec, report.paused, report.event)
 		}
 	case model.SourcePlex:
 		state := "playing"

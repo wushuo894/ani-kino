@@ -1,4 +1,5 @@
 import { nextTick, type Ref } from 'vue'
+import { playbackQueue } from '../utils/episodes'
 import { usePluginStoreUpdates } from './usePluginStoreUpdates'
 import {
   App as Backend,
@@ -243,11 +244,14 @@ export function useDeepLinkHandler(ctx: DeepLinkContext) {
           case 'prev': {
             const cur = ctx.activePlayer.value
             if (!cur || !cur.episodes || cur.episodes.length <= 1) break
-            const idx = cur.episodes.findIndex((e) => e.id === cur.episodeId)
+            // 外部控制与播放器按钮使用相同的队列，避免播完最后一卷后进入另一版本。
+            const current = cur.episodes.find(e => e.id === cur.episodeId)
+            const queue = playbackQueue(cur.episodes, current)
+            const idx = queue.findIndex(e => e.id === cur.episodeId)
             if (idx < 0) break
             const targetIdx = cmd === 'next' ? idx + 1 : idx - 1
-            if (targetIdx >= 0 && targetIdx < cur.episodes.length) {
-              await ctx.handlePlayerSwitchEpisode(cur.episodes[targetIdx].id)
+            if (targetIdx >= 0 && targetIdx < queue.length) {
+              await ctx.handlePlayerSwitchEpisode(queue[targetIdx].id)
             }
             break
           }

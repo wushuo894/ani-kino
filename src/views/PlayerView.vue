@@ -2,7 +2,7 @@
 import defaultKeybindings from '../../internal/model/default_keybindings.json'
 import { usePlayerShortcuts } from '../composables/player/usePlayerShortcuts'
 import { formatSpeed } from '../utils/downloadDisplay'
-import { groupEpisodeVersions } from '../utils/episodes'
+import { episodeCards, findEpisodeGroupVersions, getEpisodeParts, groupEpisodeVersions, playbackQueue } from '../utils/episodes'
 import { defineAsyncComponent, computed, markRaw, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useEventListener, useIntervalFn, useResizeObserver, useTimeoutFn } from '@vueuse/core'
 import { NButton, NIcon, NInput, NSlider, NSwitch, useMessage } from 'naive-ui'
@@ -87,6 +87,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   close: []
   'switch-episode': [episodeId: string]
+  'episode-changed': [episodeId: string, title: string]
   'playback-ready': [engine: string]
   retry: [local?: boolean, lineId?: string]
 }>()
@@ -225,7 +226,7 @@ const { resume: startAITranslatePoll, pause: stopAITranslatePoll } = useInterval
   { immediate: false },
 )
 
-const currentEpisodeMeta = computed(() => {
+const currentEpisode = computed(() => {
   const epId = props.launching ? props.episodeId : state.value.episodeId || props.episodeId
   return props.episodes.find((e) => e.id === epId) ?? null
 })
@@ -273,30 +274,18 @@ const screenshotBtnTitle = computed(() => {
 const defaultPlayerKeys: Record<string, string> = defaultKeybindings
 const keybindings = ref<Record<string, string>>({ ...defaultKeybindings })
 
-// 去重后的单集列表（按 season:episode 保留主版本用于选集抽屉与上下集切换）
-const uniqueEpisodes = computed(() => groupEpisodeVersions(props.episodes).map(group => group.primary))
-
-const currentEpisodeIndex = computed(() => {
-  const activeId = state.value.episodeId || props.episodeId
-  const exact = uniqueEpisodes.value.findIndex((e) => e.id === activeId)
-  if (exact >= 0) return exact
-  const matchedEp = props.episodes.find((e) => e.id === activeId)
-  if (!matchedEp) return -1
-  return uniqueEpisodes.value.findIndex(
-    (e) => e.season === matchedEp.season && e.episode === matchedEp.episode,
-  )
-})
-
-const currentEpisode = computed<EpisodeItem | null>(() => {
-  if (currentEpisodeIndex.value >= 0) return uniqueEpisodes.value[currentEpisodeIndex.value] ?? null
-  const activeId = state.value.episodeId || props.episodeId
-  return props.episodes.find((e) => e.id === activeId) ?? null
-})
+// 抽屉只展示逻辑分集，上下集按钮则沿当前版本的分卷队列移动。
+const episodeGroups = computed(() => groupEpisodeVersions(props.episodes))
+const uniqueEpisodes = computed(() => episodeCards(props.episodes, episodeGroups.value, currentEpisode.value).map(group => group.primary))
+const playQueue = computed(() => playbackQueue(props.episodes, currentEpisode.value))
+const currentEpisodeIndex = computed(() => playQueue.value.findIndex(ep => ep.id === currentEpisode.value?.id))
+const currentParts = computed(() => getEpisodeParts(props.episodes, currentEpisode.value))
+const currentVersionId = computed(() => currentEpisode.value?.partGroupId || currentEpisode.value?.id)
 
 // 为剧集生成标准 SxxExx 标识（电影正片与外部直链不显示）
 const currentSeasonEpisodeCode = computed(() => {
   if (props.sourceId === 'direct' || props.media?.mediaType === 'movie') return ''
-  const ep = currentEpisodeMeta.value ?? currentEpisode.value
+  const ep = currentEpisode.value
   if (!ep || ep.seasonTitle === '正片') return ''
   if (typeof ep.season !== 'number' || typeof ep.episode !== 'number' || ep.season < 0 || ep.episode <= 0) {
     return ''
@@ -316,7 +305,7 @@ const currentSeasonEpisodeCode = computed(() => {
 
 // 传递当前播放版本的原始元数据，搜索不依赖顶栏的展示格式。
 const subtitleContext = computed(() => {
-  const ep = currentEpisodeMeta.value
+  const ep = currentEpisode.value
   return {
     title: mediaTitle.value,
     originalTitle: props.media?.originalTitle,
@@ -336,17 +325,17 @@ const displayPlayerTitle = computed(() => {
   if (!code) return raw
   if (!raw) return code
   if (raw.toUpperCase().includes(code)) return raw
-  const episodeTitle = currentEpisodeMeta.value?.episodeTitle?.trim()
+  const episodeTitle = currentEpisode.value?.episodeTitle?.trim()
   const suffix = episodeTitle && episodeTitle !== mediaTitle.value ? ' ' + episodeTitle : ''
   return `${mediaTitle.value} · ${code}${suffix}`
 })
 
 const prevEpisode = computed(() =>
-  currentEpisodeIndex.value > 0 ? uniqueEpisodes.value[currentEpisodeIndex.value - 1] : null,
+  currentEpisodeIndex.value > 0 ? playQueue.value[currentEpisodeIndex.value - 1] : null,
 )
 const nextEpisode = computed(() =>
-  currentEpisodeIndex.value >= 0 && currentEpisodeIndex.value < uniqueEpisodes.value.length - 1
-    ? uniqueEpisodes.value[currentEpisodeIndex.value + 1]
+  currentEpisodeIndex.value >= 0 && currentEpisodeIndex.value < playQueue.value.length - 1
+    ? playQueue.value[currentEpisodeIndex.value + 1]
     : null,
 )
 
@@ -419,17 +408,11 @@ async function handleJumpChapter(timeSec: number, title: string, idx: number) {
 }
 
 // 当前播放集的多版本列表（同季同集不同清晰度/字幕组）
-const currentVersions = computed<EpisodeItem[]>(() => {
-  const cur = props.episodes.find((e) => e.id === props.episodeId)
-  if (!cur) return []
-  return props.episodes.filter(
-    (e) => e.season === cur.season && e.episode === cur.episode && (e.episodeEnd || 0) === (cur.episodeEnd || 0),
-  )
-})
+const currentVersions = computed(() => findEpisodeGroupVersions(episodeGroups.value, currentEpisode.value))
 
 const versionDropdownOptions = computed(() =>
   currentVersions.value.map((ep) => ({
-    label: `${ep.versionLabel || ep.extName || ep.fileName || '默认版本'}${ep.id === props.episodeId ? ' ✓' : ''}`,
+    label: `${ep.versionLabel || ep.extName || ep.fileName || '默认版本'}${ep.id === currentVersionId.value ? ' ✓' : ''}`,
     key: ep.id,
   })),
 )
@@ -703,6 +686,12 @@ async function pollState(force = false) {
       return
     }
     inactivePollStreak = 0
+    // 自动衔接由后端触发，只同步导航状态，避免再次发送播放命令。
+    if (!props.launching && next.playbackReady && next.episodeId && next.episodeId !== props.episodeId &&
+        next.sourceId === props.sourceId && next.itemId === props.itemId) {
+      pendingSeekLock = null
+      emit('episode-changed', next.episodeId, next.title)
+    }
     syncDanmakuFromPoll(next, props.episodeId)
 
     const frameStepped = pendingFrameStepFrom !== null && next.paused && next.positionSec !== pendingFrameStepFrom
@@ -1149,6 +1138,19 @@ function handleClose() {
   emit('close')
 }
 
+// 再次点击当前版本应保留正在播放的卷号。
+function switchVersion(id: string) {
+  showVersionPanel.value = false
+  if (id !== currentVersionId.value) emit('switch-episode', id)
+}
+
+// 选中正在播放的分卷只收起菜单，避免重置播放进度。
+function switchPart(part: EpisodeItem) {
+  showVersionPanel.value = false
+  if (part.id !== currentEpisode.value?.id) handleSwitchEpisode(part)
+}
+
+// 分卷、选集和上下集按钮共用同一个切换入口。
 function handleSwitchEpisode(ep: EpisodeItem) {
   showEpisodeDrawer.value = false
   emit('switch-episode', ep.id)
@@ -1186,7 +1188,6 @@ usePlayerShortcuts({
     danmaku: showDanmakuPanel,
     episodeDrawer: showEpisodeDrawer,
   },
-  wakeUI,
   showToast,
   onClose: handleClose,
   onToggleMiniMode: handleToggleMiniMode,
@@ -1253,7 +1254,11 @@ watch(
 
 watch(
   () => props.episodeId,
-  () => {
+  id => {
+    // 自动切卷时轮询已提交新帧，不能再次清空该卷的时长。
+    if (id === state.value.episodeId && !props.launching) return
+    state.value.chapters = []
+    state.value.positionSec = 0
     // 手动切集时立即失效在途弹幕请求并清空旧弹幕，同时重置视频就绪态防止切集瞬间误截图
     pendingSeekLock = null
     resetDanmakuPayload()
@@ -1632,7 +1637,7 @@ onBeforeUnmount(() => {
           </div>
         </AppPopover>
         <AppPopover
-          v-if="currentVersions.length > 1"
+          v-if="currentVersions.length > 1 || currentParts.length > 1"
           v-model:show="showVersionPanel"
           trigger="click"
           placement="bottom-end"
@@ -1640,24 +1645,37 @@ onBeforeUnmount(() => {
           :show-arrow="false"
         >
           <template #trigger>
-            <button type="button" class="top-glass-btn" :class="{ active: showVersionPanel }" title="切换视频版本">
+            <button type="button" class="top-glass-btn" :class="{ active: showVersionPanel }" title="切换分卷或版本">
               <NIcon :size="15"><LayersOutline /></NIcon>
-              <span class="btn-label">版本</span>
+              <span class="btn-label">{{ currentParts.length > 1 ? '第 ' + currentEpisode?.partIndex + '/' + currentParts.length + ' 卷' : '版本' }}</span>
             </button>
           </template>
           <div class="quality-popover player-list-popover">
-            <div class="qp-head">切换视频版本</div>
-            <div class="player-list-items">
+            <template v-if="currentParts.length > 1">
+              <div class="qp-head">切换分卷</div>
+              <div class="player-list-items">
+                <button
+                  v-for="part in currentParts" :key="part.id" type="button" class="player-list-item"
+                  :class="{ active: part.id === currentEpisode?.id }"
+                  @click="switchPart(part)"
+                >
+                  <span class="player-list-label">第 {{ part.partIndex }} 卷{{ part.durationSec > 0 ? ' · ' + formatClock(part.durationSec) : '' }}</span>
+                  <span v-if="part.id === currentEpisode?.id" class="player-list-check">✓</span>
+                </button>
+              </div>
+            </template>
+            <div v-if="currentVersions.length > 1" class="qp-head">切换视频版本</div>
+            <div v-if="currentVersions.length > 1" class="player-list-items">
               <button
                 v-for="opt in versionDropdownOptions"
                 :key="opt.key"
                 type="button"
                 class="player-list-item"
-                :class="{ active: opt.key === props.episodeId }"
-                @click="emit('switch-episode', opt.key); showVersionPanel = false"
+                :class="{ active: opt.key === currentVersionId }"
+                @click="switchVersion(opt.key)"
               >
                 <span class="player-list-label">{{ opt.label.replace(/ ✓$/, '') }}</span>
-                <span v-if="opt.key === props.episodeId" class="player-list-check">✓</span>
+                <span v-if="opt.key === currentVersionId" class="player-list-check">✓</span>
               </button>
             </div>
           </div>
@@ -1892,7 +1910,7 @@ onBeforeUnmount(() => {
             v-if="prevEpisode"
             type="button"
             class="ctrl-icon-btn"
-            title="上一集"
+            :title="currentEpisode?.partGroupId && prevEpisode.partGroupId === currentEpisode.partGroupId ? '上一卷' : '上一集'"
             @click="handleSwitchEpisode(prevEpisode)"
           >
             <NIcon :size="17"><PlaySkipBackOutline /></NIcon>
@@ -1988,7 +2006,7 @@ onBeforeUnmount(() => {
             v-if="nextEpisode"
             type="button"
             class="ctrl-icon-btn"
-            title="下一集"
+            :title="currentEpisode?.partGroupId && nextEpisode.partGroupId === currentEpisode.partGroupId ? '下一卷' : '下一集'"
             @click="handleSwitchEpisode(nextEpisode)"
           >
             <NIcon :size="17"><PlaySkipForwardOutline /></NIcon>
@@ -2347,9 +2365,9 @@ onBeforeUnmount(() => {
       :source-id="sourceId"
       :item-id="itemId"
       :title="mediaTitle"
-      :season="(currentEpisodeMeta ?? currentEpisode)?.season"
-      :episode="(currentEpisodeMeta ?? currentEpisode)?.episode"
-      :episode-title="(currentEpisodeMeta ?? currentEpisode)?.episodeTitle"
+      :season="currentEpisode?.season"
+      :episode="currentEpisode?.episode"
+      :episode-title="currentEpisode?.episodeTitle"
       :pos="shareSnapshotPos"
     />
 

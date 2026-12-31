@@ -26,6 +26,8 @@ export function getEpisodeGroupKey(
 export function groupEpisodeVersions(episodes: readonly EpisodeItem[]): EpisodeGroup[] {
   const groups = new Map<string, EpisodeGroup>()
   for (const episode of episodes) {
+    // 每个版本只有首卷进入选集卡片和版本列表，其他分卷仍保留在播放队列。
+    if ((episode.partIndex ?? 1) > 1) continue
     const key = getEpisodeGroupKey(episode)
     const group = groups.get(key)
     if (group) {
@@ -62,5 +64,51 @@ export function getEpisodeSeasons(episodes: readonly EpisodeItem[], specialsLast
   return [...seasons.values()].sort((a, b) => {
     if (specialsLast && (a.season === 0 || b.season === 0)) return Number(a.season === 0) - Number(b.season === 0)
     return a.season - b.season
+  })
+}
+
+/** 返回选中版本的独立分卷，以服务端顺序为准。普通文件没有分卷菜单。 */
+export function getEpisodeParts(episodes: readonly EpisodeItem[], current?: EpisodeItem | null): EpisodeItem[] {
+  if (!current?.partGroupId) return []
+  return episodes.filter(ep => ep.partGroupId === current.partGroupId)
+}
+
+/** 一次遍历建立分卷索引，避免分集较多时为每张卡片扫描整季。 */
+function indexEpisodeParts(episodes: readonly EpisodeItem[]) {
+  const parts = new Map<string, EpisodeItem[]>()
+  for (const ep of episodes) {
+    if (!ep.partGroupId) continue
+    const group = parts.get(ep.partGroupId)
+    if (group) group.push(ep)
+    else parts.set(ep.partGroupId, [ep])
+  }
+  return parts
+}
+
+/** 卡片跟随已选分卷，默认指向尚未看完的一卷。任一版本全部播完才计为已看一集。 */
+export function episodeCards(episodes: readonly EpisodeItem[], groups: readonly EpisodeGroup[], selected?: EpisodeItem | null) {
+  const parts = indexEpisodeParts(episodes)
+  return groups.map(group => {
+    if (!group.versions.some(version => version.partGroupId)) return { ...group, completed: group.primary.played }
+    const completed = group.versions.some(version => {
+      const files = parts.get(version.id)
+      return files ? files.every(file => file.played) : version.played
+    })
+    const selectedId = selected?.partGroupId || selected?.id
+    const files = parts.get(group.primary.id)
+    const primary = selected && group.versions.some(version => version.id === selectedId)
+      ? selected
+      : files?.find(file => !file.played && file.positionSec > 5) ?? files?.find(file => !file.played) ?? group.primary
+    return { ...group, primary, completed }
+  })
+}
+
+/** 上下集、快捷键和系统媒体键共用同一队列。当前集走所选版本，其余集走默认版本。 */
+export function playbackQueue(episodes: readonly EpisodeItem[], current?: EpisodeItem | null): EpisodeItem[] {
+  const activeKey = current && getEpisodeGroupKey(current)
+  const parts = indexEpisodeParts(episodes)
+  return groupEpisodeVersions(episodes).flatMap(group => {
+    const version = current && group.key === activeKey ? current : group.primary
+    return (version.partGroupId && parts.get(version.partGroupId)) || [version]
   })
 }

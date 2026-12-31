@@ -15,7 +15,7 @@ import { startWindowFrameTracking, windowFrame } from './composables/useWindowFr
 import { usePluginStoreUpdates } from './composables/usePluginStoreUpdates'
 import type { DetailNavigationState } from './utils/detailNavigation'
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { useEventListener } from '@vueuse/core'
+import { useEventListener, useIntervalFn } from '@vueuse/core'
 import { dateZhCN, NConfigProvider, NDialogProvider, NMessageProvider, zhCN, type GlobalThemeOverrides, type MessageProviderInst } from 'naive-ui'
 import { isMyGo, runtime } from 'mygo-runtime'
 import TopNavBar, { type NavTab, type ShelfSubTab } from './components/layout/TopNavBar.vue'
@@ -344,7 +344,7 @@ const {
   loadingItems, loadError, readLastBootHints, writeLastBootHints,
   hasCurrentHomeContent, readHomeCache, readCachedHomeShelvesForSource, clearAllHomeCache, applyHomeCache,
   applyCachedContinue, resetHomeSections, homeRefreshRevision, refreshHomeShelves,
-  retryHomeShelfSource, refreshItems, subscribeHomeContinue,
+  retryHomeShelfSource, refreshItems, subscribeHomeContinue, refreshContinueWatching, continueLoading,
 } = useHomeShelves({
   activeSourceId, activeTab, browsePageVisible, activeShelf,
   sources, detailSources, privacyStatus, continueVisibilityKey,
@@ -583,7 +583,7 @@ async function refreshAfterHistoryDeletion() {
   const shelf = activeShelf.value
   await Promise.all([
     refreshWatchHistory(),
-    refreshItems(true),
+    refreshContinueWatching(),
     shelf && reloadShelf(shelf, true),
   ])
 }
@@ -598,7 +598,7 @@ const watchHistoryLoading = ref(false)
 const watchHistorySource = ref<string>()
 
 // 逐批显示观看记录，旧范围与旧进度的结果均由本轮请求编号拦截。
-async function refreshWatchHistory() {
+async function refreshWatchHistory(silent = false) {
   const sid = activeSourceId.value
   const request = ++watchHistoryRequest
   const isCurrent = () => request === watchHistoryRequest && sid === activeSourceId.value
@@ -610,17 +610,54 @@ async function refreshWatchHistory() {
     watchHistorySource.value = sid
     if (list?.length) reportFirst()
   }
-  const stop = events.browseUpdated.on((update) => {
+  // 静默同步已有列表时等各源汇总，避免中间批次让其他来源的记录短暂消失。
+  const keepList = silent && watchHistorySource.value === sid && watchHistory.value.length > 0
+  const stop = keepList ? undefined : events.browseUpdated.on((update) => {
     if (update.revision === request && update.history) applyHistory(update.history)
   })
   try {
     applyHistory(await Backend.refreshWatchHistory(sid, 50, request))
   } catch {
-    applyHistory([])
+    if (!keepList) applyHistory([])
   } finally {
-    stop()
+    stop?.()
     if (request === watchHistoryRequest) watchHistoryLoading.value = false
   }
+}
+
+// 播放结束与延迟补传共用同一入口，详情页下方保留的首页也要同步进度。
+function refreshPlaybackLists(sourceId?: string) {
+  if (!sourceId || !activeSourceId.value || activeSourceId.value === sourceId) {
+    void refreshContinueWatching()
+    // 未打开过的历史页会在首次进入时加载，避免每次退出都额外请求所有远端源。
+    if (activeTab.value === 'history' || watchHistorySource.value === activeSourceId.value || watchHistoryLoading.value) {
+      void refreshWatchHistory(true)
+    }
+  }
+  const shelf = activeShelf.value
+  if (shelf && (!sourceId || shelf.sourceId === sourceId) && shelfSubTab.value === 'continue' && !continueShelfBlocked.value) {
+    void reloadShelf(shelf, true)
+  }
+}
+
+// 其他设备的进度没有本机播放事件。窗口回到前台时同步一次，停留时只更新正在看的列表。
+let lastVisibleSync = 0
+function syncVisiblePlaybackList() {
+  if (!sourceListReady || !browsePageVisible() || globalSearchActive.value || Date.now() - lastVisibleSync < 3000) return
+  const shelf = activeShelf.value
+  if (shelf) {
+    if (shelfSubTab.value !== 'continue' || continueShelfBlocked.value || shelfLoading.value) return
+    void reloadShelf(shelf, true)
+  } else if (activeTab.value === 'history') {
+    if (watchHistoryLoading.value) return
+    void refreshWatchHistory(true)
+  } else if (activeTab.value === 'home' && uiPrefs.value.homeShowContinue && !actorFilter.value && !searchKeyword.value.trim()) {
+    if (continueLoading.value) return
+    void refreshContinueWatching()
+  } else {
+    return
+  }
+  lastVisibleSync = Date.now()
 }
 
 async function bootstrap() {
@@ -885,6 +922,14 @@ function handleOpenAddSource(prefill?: SourcePrefill | null) {
   })
 }
 
+/** 自动连播后同步当前分卷，让退出播放时的详情焦点和手动切集一致。 */
+function syncPlayingEpisode(episodeId: string, title: string) {
+  const current = activePlayer.value
+  if (!current || playerLaunching.value) return
+  current.episodeId = episodeId
+  if (title) current.title = title
+}
+
 // 直链播放没有关联详情页。
 const leaveDetail = () => { activeDetail.value = null }
 const {
@@ -900,7 +945,7 @@ const {
 
 /** 内核关闭后恢复之前的浏览位置，并按需显示观影里程碑。 */
 function onPlaybackExit(closed: PlaybackState | null) {
-  refreshWatchHistory()
+  if (closed && closed.sourceId !== 'direct') refreshPlaybackLists(closed.sourceId)
   if (activeDetail.value && detailViewRef.value) {
     const focusEpisodeId =
       closed && closed.sourceId === activeDetail.value.sourceId && closed.itemId === activeDetail.value.itemId
@@ -910,8 +955,6 @@ function onPlaybackExit(closed: PlaybackState | null) {
     void nextTick(() => {
       void detailViewRef.value?.reload({ preserveState: true, focusEpisodeId })
     })
-  } else {
-    refreshItems()
   }
   // 退出播放回到界面后延迟检查观影里程碑，绝不打断看番或与其他弹窗冲突
   window.setTimeout(async () => {
@@ -1179,6 +1222,13 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
   }
 })
 
+// 失焦或隐藏时停止定时查询，恢复可见和聚焦触发的相邻事件会合并。
+useEventListener(window, 'focus', syncVisiblePlaybackList)
+useEventListener(document, 'visibilitychange', syncVisiblePlaybackList)
+useIntervalFn(() => {
+  if (document.hasFocus()) syncVisiblePlaybackList()
+}, 30_000)
+
 // 云端拉取由后端统一节流，避免频繁聚焦或切换标签时连续请求。
 useEventListener(window, 'focus', () => { void Backend.pullCloudUpdatesIfIdle().catch(() => {}) })
 watch([activeTab, shelfSubTab], ([tab, subTab]) => {
@@ -1252,10 +1302,7 @@ onMounted(async () => {
   // 停止上报或补传晚于播放器关闭时，重新读取服务器进度。
   stopPlaybackProgressListener = events.playbackProgressSaved.on((sourceId) => {
     if (activePlayer.value || playerLaunching.value) return
-    if (!activeSourceId.value || activeSourceId.value === sourceId) {
-      void refreshWatchHistory()
-      void refreshItems(true)
-    }
+    refreshPlaybackLists(sourceId)
     if (activeDetail.value?.sourceId === sourceId) {
       void detailViewRef.value?.reload({ preserveState: true })
     }
@@ -1385,6 +1432,7 @@ const mountPluginInstallModal = useLazyMount(() => pluginInstallDialogState.show
             :preferred-engine="playerStatus?.avPlayerAvailable ? playerStatus.preferredEngine : 'libmpv'"
             @close="handlePlayerClosed"
             @switch-episode="handlePlayerSwitchEpisode"
+            @episode-changed="syncPlayingEpisode"
             @playback-ready="handlePlaybackReady"
           />
 
@@ -1458,7 +1506,7 @@ const mountPluginInstallModal = useLazyMount(() => pluginInstallDialogState.show
                   :visible="!settingsOpen && !detailVisible && !activePlayer"
                   @open-detail="handleOpenDetail"
                   @quick-play="handleQuickPlay"
-                  @updated="refreshWatchHistory"
+                  @updated="refreshAfterHistoryDeletion"
                 />
                 <SourcesView
                   v-else-if="activeTab === 'sources'"
