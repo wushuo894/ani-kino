@@ -16,6 +16,7 @@ import (
 
 	"github.com/wushuo894/ani-kino/internal/model"
 	"github.com/wushuo894/ani-kino/internal/netproxy"
+	"github.com/wushuo894/ani-kino/internal/scraper"
 )
 
 // RefreshLibrary 触发 Emby / Jellyfin 服务端扫描指定媒体库（需管理员权限；libraryID 为空时扫描全部媒体库）。
@@ -195,6 +196,24 @@ func (c *Client) detectEpisodeGroupProviderKey(ctx context.Context, httpClient *
 	return ""
 }
 
+// aniKinoGroupInfo 仅在服务端返回完整的原生剧集组响应时启用此协议，普通 Emby 继续走神医助手。
+func (c *Client) aniKinoGroupInfo(ctx context.Context, client *http.Client, src model.MediaSource, id string) (model.EmbyEpisodeGroupInfo, bool) {
+	var result struct {
+		Groups         []model.TMDBEpisodeGroup
+		CurrentGroupID *string
+		UsesLocalFile  bool
+		TMDBID         int
+	}
+	if err := c.getJSON(ctx, client, src, "/AniKino/Items/"+url.PathEscape(id)+"/EpisodeGroups", &result); err != nil || result.CurrentGroupID == nil || result.Groups == nil {
+		return model.EmbyEpisodeGroupInfo{}, false
+	}
+	current := *result.CurrentGroupID
+	if result.UsesLocalFile {
+		current = model.LocalEpisodeGroupID
+	}
+	return model.EmbyEpisodeGroupInfo{Supported: true, ProviderKey: "AniKino", CurrentGroupID: current, TMDBID: result.TMDBID, Groups: result.Groups}, true
+}
+
 // GetEpisodeGroupInfo 检测 Emby 服务器是否支持神医助手剧集组外部 ID，并返回当前剧集组 ID 与 TMDB ID。
 func (c *Client) GetEpisodeGroupInfo(ctx context.Context, src model.MediaSource, itemID string) (model.EmbyEpisodeGroupInfo, error) {
 	var out model.EmbyEpisodeGroupInfo
@@ -209,6 +228,9 @@ func (c *Client) GetEpisodeGroupInfo(ctx context.Context, src model.MediaSource,
 		return out, errors.New("作品 ID 不能为空")
 	}
 	httpClient := BuildHTTPClient(src)
+	if native, ok := c.aniKinoGroupInfo(ctx, httpClient, src, id); ok {
+		return native, nil
+	}
 	providerKey := c.detectEpisodeGroupProviderKey(ctx, httpClient, src, id)
 
 	var item struct {
@@ -256,6 +278,28 @@ func (c *Client) SetEpisodeGroup(ctx context.Context, src model.MediaSource, ite
 		return errors.New("作品 ID 不能为空")
 	}
 	httpClient := BuildHTTPClient(src)
+	// AniKino 直接使用剧集组接口，由服务端读取媒体目录或下载 JSON，避免写入无关的 ProviderIds。
+	cleanGroupID := strings.TrimSpace(episodeGroupID)
+	useFile := cleanGroupID == model.LocalEpisodeGroupID
+	custom := false
+	if useFile {
+		cleanGroupID = ""
+	} else {
+		var err error
+		cleanGroupID, custom, err = scraper.NormalizeEpisodeGroupReference(cleanGroupID)
+		if err != nil {
+			return err
+		}
+	}
+	if _, ok := c.aniKinoGroupInfo(ctx, httpClient, src, id); ok {
+		payload := map[string]any{"GroupId": cleanGroupID, "UseLocalFile": useFile}
+		client := *httpClient
+		client.Timeout = 2 * time.Minute
+		return c.sendJSONDecode(ctx, &client, src, http.MethodPut, "/AniKino/Items/"+url.PathEscape(id)+"/EpisodeGroups", payload, nil)
+	}
+	if custom || useFile {
+		return errors.New("当前服务器未提供 AniKino 剧集组接口，无法应用 JSON 文件")
+	}
 	providerKey := c.detectEpisodeGroupProviderKey(ctx, httpClient, src, id)
 	if providerKey == "" {
 		return errors.New("未在 Emby 服务端检测到神医助手（StrmAssistant）的 TMDB 剧集组字段，请先在插件中开启「支持剧集组刮削 TMDB」")
@@ -269,7 +313,6 @@ func (c *Client) SetEpisodeGroup(ctx context.Context, src model.MediaSource, ite
 	if pids == nil {
 		pids = make(map[string]any)
 	}
-	cleanGroupID := strings.TrimSpace(episodeGroupID)
 	// 先清理大小写不同但同名的旧键，避免重复
 	for k := range pids {
 		if strings.EqualFold(k, providerKey) && k != providerKey {
@@ -291,7 +334,13 @@ func (c *Client) SetEpisodeGroup(ctx context.Context, src model.MediaSource, ite
 	return c.RefreshItem(ctx, src, id, true, true)
 }
 
+// postJSONDecode 保留现有 Emby POST 操作的调用方式。
 func (c *Client) postJSONDecode(ctx context.Context, httpClient *http.Client, src model.MediaSource, reqPath string, payload any, out any) error {
+	return c.sendJSONDecode(ctx, httpClient, src, http.MethodPost, reqPath, payload, out)
+}
+
+// sendJSONDecode 复用已配置的服务端请求与错误处理，支持原生剧集组的 PUT 方法。
+func (c *Client) sendJSONDecode(ctx context.Context, httpClient *http.Client, src model.MediaSource, method, reqPath string, payload any, out any) error {
 	var bodyReader io.Reader
 	if payload != nil {
 		raw, err := json.Marshal(payload)
@@ -300,7 +349,7 @@ func (c *Client) postJSONDecode(ctx context.Context, httpClient *http.Client, sr
 		}
 		bodyReader = bytes.NewReader(raw)
 	}
-	req, err := newAPIRequest(ctx, http.MethodPost, src, reqPath, bodyReader)
+	req, err := newAPIRequest(ctx, method, src, reqPath, bodyReader)
 	if err != nil {
 		return err
 	}
@@ -463,4 +512,3 @@ func (c *Client) GetLibraryScanProgress(ctx context.Context, src model.MediaSour
 }
 
 // SetPlayed 在 Emby / Jellyfin 服务端标记作品或单集为已看 / 未看。
-

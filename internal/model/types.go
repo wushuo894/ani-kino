@@ -33,6 +33,10 @@ type RemoteDirEntry struct {
 	Path string `json:"path"`
 }
 
+// 剧集目录内的映射使用固定文件名，索引只记录来源，不持久化文件路径或 JSON 正文。
+const EpisodeGroupFilename = "episodegroup.json"
+const LocalEpisodeGroupID = "file:" + EpisodeGroupFilename
+
 // MediaType 媒体类型。
 const (
 	MediaSeries = "series"
@@ -254,7 +258,7 @@ type MediaItem struct {
 	Director           string   `json:"director,omitempty"`
 	TMDBID             int      `json:"tmdbId,omitempty"`
 	BangumiID          int      `json:"bangumiId,omitempty"`
-	EpisodeGroupID     string   `json:"episodeGroupId,omitempty"` // TMDB 剧集组 ID（对应 tvshow.nfo 的 <tmdbegid>）
+	EpisodeGroupID     string   `json:"episodeGroupId,omitempty"` // TMDB 剧集组 ID、GitHub JSON 链接或目录内剧集组标记
 	ScrapeStatus       string   `json:"scrapeStatus,omitempty"`   // nfo | scraped | manual | not_found
 	MetadataLocked     bool     `json:"metadataLocked,omitempty"` // 手动修正后加锁，跳过自动刮削覆盖
 	Fingerprint        string   `json:"fingerprint,omitempty"`    // 本地增量扫描指纹（path+size+mtime）

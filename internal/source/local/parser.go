@@ -40,6 +40,8 @@ var (
 	// 季目录识别：Season 1 / S01 / 第2季 / Specials / SP / OVA / OAD / 特典
 	reSeasonDirNum  = regexp.MustCompile(`(?i)^(?:season[\s._\-]*(\d{1,2})|s(\d{1,2})|第\s*(\d{1,2})\s*季)$`)
 	reSeasonDirSpec = regexp.MustCompile(`(?i)^(?:specials?|sp|ova|oad|extras?|bonus|特典|特别篇|番外)$`)
+	// 只允许完整的括号说明，避免把 S01E01、Season 01 Movie 之类的作品名当成季目录。
+	reSeasonDirLabel = regexp.MustCompile(`(?:\s*(?:\[[^\[\]]+\]|【[^【】]+】))+$`)
 
 	// 文件名季集提取（均支持多集单文件范围，如 S01E01-E02 / S01E01E02 / 1x01-02 / EP01-02 / 第01-02集 / [01-02]）
 	reParseSxxExx = regexp.MustCompile(`(?i)(?:^|[\s._\-\[\(])S(\d{1,2})[\s._\-]?E(\d{1,3}(?:\.\d)?)(?:v\d)?(?:(?:[\s._\-~]+E?|E)(\d{1,3}(?:\.\d)?)(?:v\d)?)?(?:$|[\s._\-\]\)])`)
@@ -60,9 +62,12 @@ var (
 	reSingleAlpha = regexp.MustCompile(`^[A-Za-z0-9#]$`)
 )
 
-// ParseSeasonDirName 判断目录名是否为季目录（如 Season 1 / S02 / Specials / OVA），返回对应季号。
+// ParseSeasonDirName 先剥离季名注释（如 Season 01 [01.化物语]），再按完整的季标记判断。
 func ParseSeasonDirName(name string) (int, bool) {
 	trimmed := strings.TrimSpace(name)
+	if loc := reSeasonDirLabel.FindStringIndex(trimmed); loc != nil {
+		trimmed = strings.TrimSpace(trimmed[:loc[0]])
+	}
 	if trimmed == "" {
 		return 0, false
 	}
@@ -79,6 +84,44 @@ func ParseSeasonDirName(name string) (int, bool) {
 		}
 	}
 	return 0, false
+}
+
+// enclosingSeason 沿篇章目录向上找最近的季，在剧集根目录处停止。显式文件名季号优先。
+func enclosingSeason(seriesDir, dir string) (int, bool) {
+	root := filepath.Clean(seriesDir)
+	for dir = filepath.Clean(dir); dir != root; dir = filepath.Dir(dir) {
+		if number, ok := ParseSeasonDirName(filepath.Base(dir)); ok {
+			return number, true
+		}
+		if filepath.Dir(dir) == dir {
+			break
+		}
+	}
+	return 0, false
+}
+
+// RestoreSourceNumbers 切换剧集组时按文件名和最近的季目录恢复原始编号。
+// 文件名没有集号时保留 NFO 或手动指定的编号，不按列表下标推测集号。
+func RestoreSourceNumbers(root string, eps []model.EpisodeItem) {
+	for i := range eps {
+		ep := &eps[i]
+		name := ep.FileName
+		if name == "" {
+			name = filepath.Base(ep.FilePath)
+		}
+		parsed := ParseMediaName(strings.TrimSuffix(name, filepath.Ext(name)))
+		if parsed.Episode < 0 {
+			continue
+		}
+		if parsed.Season >= 0 {
+			ep.Season = parsed.Season
+		} else if season, ok := enclosingSeason(root, filepath.Dir(ep.FilePath)); ok {
+			ep.Season = season
+		} else if filepath.Clean(filepath.Dir(ep.FilePath)) == filepath.Clean(root) {
+			ep.Season = 1
+		}
+		ep.Episode, ep.EpisodeEnd = parsed.Episode, parsed.EpisodeEnd
+	}
 }
 
 // IsGroupingDirName 判断目录名是否属于常见分组容器名（如 A / X / 2021 / 0-9）。
@@ -872,13 +915,9 @@ func buildUnscrapedEpisode(itemID, seriesDir, videoPath string, info fs.FileInfo
 	parsed := ParseMediaName(base)
 	season := parsed.Season
 	if season < 0 {
-		// 向上检查父目录名是否为季目录（如 Season 02 / Specials / OVA）
-		if dir != seriesDir {
-			if s, ok := ParseSeasonDirName(filepath.Base(dir)); ok {
-				season = s
-			}
-		}
-		if season < 0 {
+		if s, ok := enclosingSeason(seriesDir, dir); ok {
+			season = s
+		} else {
 			season = 1
 		}
 	}

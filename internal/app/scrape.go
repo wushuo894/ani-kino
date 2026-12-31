@@ -65,6 +65,9 @@ func (a *App) ScanMediaItem(sourceID, itemID string) (string, error) {
 		if err != nil || item == nil {
 			return "", fmt.Errorf("未找到本地作品：%w", err)
 		}
+		if item.SourceID != sourceID {
+			return "", errors.New("作品不属于当前播放源")
+		}
 		eps, err := a.store.ListLocalEpisodes(itemID)
 		if err != nil {
 			return "", err
@@ -81,17 +84,29 @@ func (a *App) ScanMediaItem(sourceID, itemID string) (string, error) {
 		fileStem, skipLocalWrite := resolveLocalWritePrefix(sharedDir, *item, eps)
 		ctx, cancel := context.WithTimeout(context.Background(), singleScrapeTimeout(src.ScrapeDelayMs, len(eps)))
 		defer cancel()
+		group, err := resolveEpisodeGroup(ctx, src, *item, nil, nil, false)
+		if err != nil {
+			return "", err
+		}
+		if group != nil || item.EpisodeGroupID != "" {
+			local.RestoreSourceNumbers(item.DirPath, eps)
+		}
+		if group == nil && item.EpisodeGroupID == model.LocalEpisodeGroupID {
+			item.EpisodeGroupID = ""
+		}
 		out := a.newScraperEngineForSource(cfg, src).ScrapeOne(ctx, scraper.ScrapeTask{
-			Item:           *item,
-			Episodes:       eps,
-			CleanTitle:     item.Title,
-			HintYear:       item.Year,
-			HintTMDBID:     item.TMDBID,
-			EpisodeGroupID: item.EpisodeGroupID,
-			SkipNFO:        skipLocalWrite,
-			SkipArtwork:    skipLocalWrite,
-			FileStemPrefix: fileStem,
-			LockResult:     item.MetadataLocked,
+			LocalEpisodeGroup: group,
+			ForceType:         resolveLocalDirMediaType(item.DirPath, src),
+			Item:              *item,
+			Episodes:          eps,
+			CleanTitle:        item.Title,
+			HintYear:          item.Year,
+			HintTMDBID:        item.TMDBID,
+			EpisodeGroupID:    item.EpisodeGroupID,
+			SkipNFO:           skipLocalWrite,
+			SkipArtwork:       skipLocalWrite,
+			FileStemPrefix:    fileStem,
+			LockResult:        item.MetadataLocked,
 		})
 		if out.Err != nil {
 			return "", fmt.Errorf("扫描刮削失败：%w", out.Err)
@@ -281,6 +296,9 @@ func (a *App) ForceRescrapeLocalItem(sourceID, itemID string, opts model.ForceSc
 	if err != nil || item == nil {
 		return "", fmt.Errorf("未找到本地作品：%w", err)
 	}
+	if item.SourceID != sourceID {
+		return "", errors.New("作品不属于当前播放源")
+	}
 	eps, err := a.store.ListLocalEpisodes(itemID)
 	if err != nil {
 		return "", err
@@ -326,7 +344,19 @@ func (a *App) ForceRescrapeLocalItem(sourceID, itemID string, opts model.ForceSc
 	srcScrape := resolveSourceScrapeOptions(cfg, src)
 	ctx, cancel := context.WithTimeout(context.Background(), singleScrapeTimeout(src.ScrapeDelayMs, len(eps)))
 	defer cancel()
+	group, err := resolveEpisodeGroup(ctx, src, *item, nil, nil, false)
+	if err != nil {
+		return "", err
+	}
+	if group != nil || item.EpisodeGroupID != "" {
+		local.RestoreSourceNumbers(item.DirPath, eps)
+	}
+	if group == nil && item.EpisodeGroupID == model.LocalEpisodeGroupID {
+		item.EpisodeGroupID = ""
+	}
 	out := a.newScraperEngineForSource(cfg, src).ScrapeOne(ctx, scraper.ScrapeTask{
+		LocalEpisodeGroup:    group,
+		ForceType:            resolveLocalDirMediaType(item.DirPath, src),
 		Item:                 *item,
 		Episodes:             eps,
 		CleanTitle:           item.Title,
@@ -714,6 +744,7 @@ func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptio
 
 		var (
 			res     *local.ScanResult
+			groupFS mediafs.FS // 枚举结束后仍复用同一个远程挂载读取目录剧集组。
 			scanErr error
 		)
 		progressCb := func(scanned, items, episodes int, msg string) {
@@ -754,7 +785,8 @@ func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptio
 				if len(roots) == 0 {
 					roots = []string{"/"}
 				}
-				res, scanErr = local.ScanFSWithOptions(scanCtx, &lineScanFS{FS: fsys, app: a, src: *src}, sourceID, src.Type, roots, scanOpts, progressCb)
+				groupFS = &lineScanFS{FS: fsys, app: a, src: *src}
+				res, scanErr = local.ScanFSWithOptions(scanCtx, groupFS, sourceID, src.Type, roots, scanOpts, progressCb)
 			}
 		case model.SourceSMB:
 			smbFS, smbErr := mediafs.NewSMB(*src)
@@ -766,7 +798,8 @@ func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptio
 					roots = []string{"/"}
 				}
 				res, scanErr = local.ScanFSWithOptions(scanCtx, smbFS, sourceID, model.SourceSMB, roots, scanOpts, progressCb)
-				_ = smbFS.Close()
+				groupFS = smbFS
+				defer smbFS.Close()
 			}
 		case model.SourceNFS:
 			nfsFS, nfsErr := mediafs.NewNFS(*src)
@@ -778,7 +811,8 @@ func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptio
 					roots = []string{"/"}
 				}
 				res, scanErr = local.ScanFSWithOptions(scanCtx, nfsFS, sourceID, model.SourceNFS, roots, scanOpts, progressCb)
-				_ = nfsFS.Close()
+				groupFS = nfsFS
+				defer nfsFS.Close()
 			}
 		default:
 			res, scanErr = local.ScanDirsWithContext(scanCtx, sourceID, src.LocalPaths, scanOpts, progressCb)
@@ -818,6 +852,10 @@ func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptio
 				continue
 			}
 			// NFO 或文件名没有提供剧集组时，沿用库内绑定及其分集编号。
+			if prev.MetadataLocked {
+				// 管理员明确选过默认顺序时，旧的 NFO 绑定也不能重新生效。
+				it.EpisodeGroupID = prev.EpisodeGroupID
+			}
 			if it.EpisodeGroupID == "" && prev.EpisodeGroupID != "" {
 				it.EpisodeGroupID = prev.EpisodeGroupID
 				if it.TMDBID <= 0 {
@@ -889,11 +927,39 @@ func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptio
 					res.Items[i] = it
 				}
 
-				if forceOpts != nil {
-					// 强制刮削模式：仅受 IncludeLocked 保护，忽略增量跳过与冷却期
-					if it.MetadataLocked && !forceOpts.IncludeLocked {
-						continue
+				// 有明确绑定或目录文件时，即使存在 NFO 和封面也按剧集组匹配。失败时保留旧索引。
+				if it.MetadataLocked && (forceOpts == nil && it.EpisodeGroupID == "" || forceOpts != nil && !forceOpts.IncludeLocked) {
+					continue
+				}
+				hint := res.ScrapeHints[it.ID]
+				group, groupErr := resolveEpisodeGroup(scanCtx, src, it, groupFS, &hint, false)
+				if groupErr != nil {
+					scrapeFailures++
+					if _, ok := existingByID[it.ID]; ok {
+						keepPreviousGroup[it.ID] = true
 					}
+					log.Printf("[AniKino][Scraper] 读取 %q 的剧集组失败：%v", it.Title, groupErr)
+					continue
+				}
+				refreshGroup := group != nil || it.EpisodeGroupID != "" || existingByID[it.ID].EpisodeGroupID != ""
+				if refreshGroup {
+					if group == nil && it.EpisodeGroupID == model.LocalEpisodeGroupID {
+						it.EpisodeGroupID = ""
+					}
+					if group != nil {
+						it.EpisodeGroupID = model.LocalEpisodeGroupID
+					}
+					if it.TMDBID <= 0 {
+						it.TMDBID = existingByID[it.ID].TMDBID
+					}
+					res.Items[i] = it
+					// 分集仍与原文件一一对应，保留其 ID、播放记录和字幕。
+					res.Episodes[it.ID] = slices.Clone(res.Episodes[it.ID])
+					local.RestoreSourceNumbers(it.DirPath, res.Episodes[it.ID])
+				}
+
+				if forceOpts != nil {
+					// 强制刮削模式忽略增量跳过与冷却期。
 					if prev, ok := existingByID[it.ID]; ok {
 						// 仅刷新图片时保留已有文字元数据与 TMDBID，便于直接按 TMDBID 重下图片
 						if !forceOpts.OverwriteMetadata && forceOpts.OverwriteImages {
@@ -904,7 +970,6 @@ func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptio
 							it.TMDBID = prev.TMDBID
 						}
 					}
-					hint := res.ScrapeHints[it.ID]
 					srcScrape := resolveSourceScrapeOptions(cfg, src)
 					tasks = append(tasks, scraper.ScrapeTask{
 						Item:                 it,
@@ -922,15 +987,16 @@ func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptio
 						HintTMDBID:           hint.HintTMDBID,
 						HintIMDbID:           hint.HintIMDbID,
 						EpisodeGroupID:       it.EpisodeGroupID,
+						LocalEpisodeGroup:    group,
 					})
 					taskItemIdx = append(taskItemIdx, i)
 					continue
 				}
 
 				// 常规扫描模式：
-				// 1. 手动锁定条目无条件跳过
-				if it.MetadataLocked {
-					continue
+				// 1. 锁定作品更新分集时，原有的手动 TMDB ID 优先于旧 NFO。
+				if it.MetadataLocked && it.TMDBID > 0 {
+					hint.HintTMDBID = it.TMDBID
 				}
 				// 若用户开启了写入本地 NFO 或预先下载图像，但作品目录内尚缺对应本地文件，则不可被增量跳过
 				srcScrape := resolveSourceScrapeOptions(cfg, src)
@@ -939,11 +1005,11 @@ func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptio
 				needLocalImages := srcScrape.writeNFO && srcScrape.downloadImages && !skipNFO && it.DirPath != "" && !posterInMediaDir
 
 				// 2. 已有本地 NFO 且已具备海报图（且不缺本地目录海报）时直接跳过在线刮削
-				if it.ScrapeStatus == "nfo" && it.PosterPath != "" && !needLocalImages {
+				if !refreshGroup && it.ScrapeStatus == "nfo" && it.PosterPath != "" && !needLocalImages {
 					continue
 				}
 				// 3. 开启跳过已有元数据且指纹未变且不缺本地落盘文件时，直接复用旧元数据
-				if !needLocalNFO && !needLocalImages {
+				if !refreshGroup && !needLocalNFO && !needLocalImages {
 					if prev, ok := existingByID[it.ID]; ok {
 						if srcScrape.skipExisting && prev.Fingerprint != "" && prev.Fingerprint == it.Fingerprint {
 							if (prev.ScrapeStatus == "scraped" && prev.PosterPath != "") ||
@@ -956,19 +1022,20 @@ func (a *App) scanLocalSource(sourceID string, forceOpts *model.ForceScrapeOptio
 					}
 				}
 
-				hint := res.ScrapeHints[it.ID]
 				tasks = append(tasks, scraper.ScrapeTask{
-					Item:           it,
-					ForceType:      dirForceType,
-					SkipNFO:        skipNFO || (it.ScrapeStatus == "nfo" && !needLocalNFO),
-					SkipArtwork:    skipNFO,
-					FileStemPrefix: fileStem,
-					EpisodeGroupID: it.EpisodeGroupID,
-					Episodes:       res.Episodes[it.ID],
-					CleanTitle:     hint.CleanTitle,
-					HintYear:       hint.HintYear,
-					HintTMDBID:     hint.HintTMDBID,
-					HintIMDbID:     hint.HintIMDbID,
+					Item:              it,
+					ForceType:         dirForceType,
+					SkipNFO:           skipNFO || (it.ScrapeStatus == "nfo" && !needLocalNFO),
+					SkipArtwork:       skipNFO,
+					FileStemPrefix:    fileStem,
+					EpisodeGroupID:    it.EpisodeGroupID,
+					LocalEpisodeGroup: group,
+					LockResult:        it.MetadataLocked,
+					Episodes:          res.Episodes[it.ID],
+					CleanTitle:        hint.CleanTitle,
+					HintYear:          hint.HintYear,
+					HintTMDBID:        hint.HintTMDBID,
+					HintIMDbID:        hint.HintIMDbID,
 				})
 				taskItemIdx = append(taskItemIdx, i)
 			}
@@ -1511,6 +1578,7 @@ func mergePreservedEpisodes(prevEps, scannedEps []model.EpisodeItem, preserveGro
 			if preserveGroupNumbers {
 				ep.Season = old.Season
 				ep.Episode = old.Episode
+				ep.EpisodeEnd = old.EpisodeEnd
 			}
 			if old.EpisodeTitle != "" {
 				ep.EpisodeTitle = old.EpisodeTitle
@@ -1601,6 +1669,9 @@ func (a *App) ManualScrapeLocalItemWithProvider(sourceID, itemID, providerID, ex
 	if err != nil || item == nil {
 		return model.PlayDetail{}, fmt.Errorf("未找到本地媒体条目：%w", err)
 	}
+	if item.SourceID != sourceID {
+		return model.PlayDetail{}, errors.New("作品不属于当前播放源")
+	}
 	eps, err := a.store.ListLocalEpisodes(itemID)
 	if err != nil {
 		return model.PlayDetail{}, err
@@ -1621,6 +1692,10 @@ func (a *App) ManualScrapeLocalItemWithProvider(sourceID, itemID, providerID, ex
 		return model.PlayDetail{}, errors.New("多部作品共用目录且无法区分文件名前缀，请取消写入 NFO 后重试")
 	}
 	egID := strings.TrimSpace(episodeGroupID)
+	// 切换映射或恢复默认时从文件名重新提取编号，不能在旧组的集号上再次套用映射。
+	if egID != "" || item.EpisodeGroupID != "" {
+		local.RestoreSourceNumbers(item.DirPath, eps)
+	}
 	src, _ := a.store.GetSource(item.SourceID)
 	var srcForScrape *model.MediaSource
 	delayMs := 0
@@ -1638,7 +1713,14 @@ func (a *App) ManualScrapeLocalItemWithProvider(sourceID, itemID, providerID, ex
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), singleScrapeTimeout(delayMs, len(eps)))
 	defer cancel()
+	selection := *item
+	selection.MediaType, selection.EpisodeGroupID = mediaType, egID
+	group, err := resolveEpisodeGroup(ctx, src, selection, nil, nil, true)
+	if err != nil {
+		return model.PlayDetail{}, err
+	}
 	out := a.newScraperEngineForSource(cfg, srcForScrape).ScrapeOne(ctx, scraper.ScrapeTask{
+		LocalEpisodeGroup: group,
 		Item:              *item,
 		Episodes:          eps,
 		HintProviderID:    prov,
@@ -1661,6 +1743,7 @@ func (a *App) ManualScrapeLocalItemWithProvider(sourceID, itemID, providerID, ex
 	if err := a.store.UpsertLocalItemWithEpisodes(item.SourceID, out.Item, out.Episodes); err != nil {
 		return model.PlayDetail{}, err
 	}
+	a.invalidatePlayDetailCache(sourceID, itemID)
 	return a.GetPlayDetail(sourceID, itemID)
 }
 

@@ -62,7 +62,7 @@ func ScanFSWithOptions(
 			return ctx.Err()
 		}
 		if depth > 12 {
-			return nil
+			return fmt.Errorf("远程目录嵌套过深，已停止清理旧记录")
 		}
 		entries, err := fsys.ReadDir(ctx, dirPath)
 		if err != nil {
@@ -92,15 +92,20 @@ func ScanFSWithOptions(
 			}
 		}
 
+		// 从已有清单记录本地剧集组，避免对每个远程目录单独探测。
+		groupFile := byLower[model.EpisodeGroupFilename]
 		// 1. 已含 tvshow.nfo → 剧集目录
 		if tvEntry, ok := byLower["tvshow.nfo"]; ok && !tvEntry.IsDir {
 			item, eps, parseErr := parseRemoteSeriesDir(ctx, fsys, sourceID, sourceType, dirPath, tvEntry.Path, entries)
-			if parseErr == nil && item != nil && len(eps) > 0 {
+			if parseErr != nil {
+				return parseErr
+			}
+			if item != nil && len(eps) > 0 {
 				item.ScrapeStatus = "nfo"
 				item.Fingerprint = computeItemFingerprint(eps)
 				res.Items = append(res.Items, *item)
 				res.Episodes[item.ID] = eps
-				res.ScrapeHints[item.ID] = ScrapeHint{CleanTitle: item.Title, HintYear: item.Year, HintTMDBID: item.TMDBID, HasNFO: true}
+				res.ScrapeHints[item.ID] = ScrapeHint{CleanTitle: item.Title, HintYear: item.Year, HintTMDBID: item.TMDBID, HasNFO: true, GroupFile: groupFile}
 				totalEps += len(eps)
 				if opts.OnItemDiscovered != nil {
 					opts.OnItemDiscovered(*item, eps)
@@ -158,7 +163,10 @@ func ScanFSWithOptions(
 		// 3. 无 NFO 模式：透明穿透纯分组目录，自动识别剧集 / 电影 / 平铺多电影
 		if opts.IncludeUnscraped && (len(seasonSubDirs) > 0 || len(directVideos) > 0) {
 			uItems, uEps, uHints, skipChildren, uErr := parseRemoteUnscrapedDir(ctx, fsys, sourceID, sourceType, dirPath, entries, seasonSubDirs, directVideos)
-			if uErr == nil && len(uItems) > 0 {
+			if uErr != nil {
+				return uErr
+			}
+			if len(uItems) > 0 {
 				for _, it := range uItems {
 					eps := uEps[it.ID]
 					if len(eps) == 0 {
@@ -167,6 +175,7 @@ func ScanFSWithOptions(
 					res.Items = append(res.Items, it)
 					res.Episodes[it.ID] = eps
 					if h, ok := uHints[it.ID]; ok {
+						h.GroupFile = groupFile
 						res.ScrapeHints[it.ID] = h
 					}
 					totalEps += len(eps)
@@ -392,13 +401,29 @@ func parseRemoteSeriesDir(
 		item.Year = parseInt(item.Premiered[:4])
 	}
 
+	eps, err := collectRemoteSeries(ctx, fsys, itemID, rootEntries, false)
+	if err != nil {
+		return nil, nil, err
+	}
+	sortEpisodes(eps)
+	item.EpisodeCount = len(eps)
+	item.TotalEpisodes = len(eps)
+	return item, eps, nil
+}
+
+// collectRemoteSeries 让有无 tvshow.nfo 的剧集共用递归遍历，保留季下篇章内的分集和外挂字幕。
+func collectRemoteSeries(ctx context.Context, fsys mediafs.FS, itemID string, rootEntries []mediafs.Entry, seasonRootsOnly bool) ([]model.EpisodeItem, error) {
 	seasonTitles := map[int]string{}
 	eps := make([]model.EpisodeItem, 0)
 
-	var collect func(curDir string, entries []mediafs.Entry, parentSeason int, depth int) error
-	collect = func(curDir string, entries []mediafs.Entry, parentSeason int, depth int) error {
-		if depth > 4 {
-			return nil
+	var collect func(entries []mediafs.Entry, parentSeason int, depth int) error
+	collect = func(entries []mediafs.Entry, parentSeason int, depth int) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		// 目录遍历不完整时中止本轮，不能拿缺集的结果清理旧记录。
+		if depth > 12 {
+			return fmt.Errorf("远程剧集目录嵌套过深，已停止清理旧记录")
 		}
 		// 检查季目录 season.nfo
 		for _, e := range entries {
@@ -421,15 +446,22 @@ func parseRemoteSeriesDir(
 				if shouldSkipRemoteDirName(e.Name) {
 					continue
 				}
+				number, isSeason := ParseSeasonDirName(e.Name)
+				// 无 NFO 时仅从季目录进入，之后允许季下的篇章目录继承季号。
+				if seasonRootsOnly && depth == 0 && !isSeason {
+					continue
+				}
 				subSeason := parentSeason
-				if sn, ok := ParseSeasonDirName(e.Name); ok {
-					subSeason = sn
+				if isSeason {
+					subSeason = number
 				}
 				subEntries, err := fsys.ReadDir(ctx, e.Path)
 				if err != nil {
-					continue
+					return err
 				}
-				_ = collect(e.Path, subEntries, subSeason, depth+1)
+				if err = collect(subEntries, subSeason, depth+1); err != nil {
+					return err
+				}
 				continue
 			}
 			ext := strings.ToLower(path.Ext(e.Name))
@@ -442,11 +474,10 @@ func parseRemoteSeriesDir(
 		return nil
 	}
 
-	_ = collect(dirPath, rootEntries, -1, 0)
-	sortEpisodes(eps)
-	item.EpisodeCount = len(eps)
-	item.TotalEpisodes = len(eps)
-	return item, eps, nil
+	if err := collect(rootEntries, -1, 0); err != nil {
+		return nil, err
+	}
+	return eps, nil
 }
 
 func buildRemoteEpisode(
@@ -636,41 +667,13 @@ func parseRemoteUnscrapedDir(
 	// 情况 A：包含季子目录 → 剧集
 	if len(seasonSubDirs) > 0 {
 		itemID := hashID(sourceID, dirPath)
-		eps := make([]model.EpisodeItem, 0)
-		seasonTitles := map[int]string{}
-		var latestMod int64
-
-		for _, sDir := range seasonSubDirs {
-			sNum, _ := ParseSeasonDirName(sDir.Name)
-			sEntries, err := fsys.ReadDir(ctx, sDir.Path)
-			if err != nil {
-				continue
-			}
-			for _, se := range sEntries {
-				if !se.IsDir && strings.EqualFold(se.Name, "season.nfo") {
-					var sm seasonNFO
-					if readRemoteXML(ctx, fsys, se.Path, &sm) == nil && strings.TrimSpace(sm.Title) != "" {
-						seasonTitles[sNum] = strings.TrimSpace(sm.Title)
-					}
-				}
-			}
-			for _, se := range sEntries {
-				if se.IsDir || !videoExts[strings.ToLower(path.Ext(se.Name))] {
-					continue
-				}
-				ep := buildRemoteEpisode(ctx, fsys, itemID, se, sEntries, sNum, seasonTitles)
-				eps = append(eps, ep)
-				if se.ModTime.UnixMilli() > latestMod {
-					latestMod = se.ModTime.UnixMilli()
-				}
-			}
+		eps, err := collectRemoteSeries(ctx, fsys, itemID, entries, true)
+		if err != nil {
+			return nil, nil, nil, false, err
 		}
-		for _, v := range directVideos {
-			ep := buildRemoteEpisode(ctx, fsys, itemID, v, entries, 1, seasonTitles)
-			eps = append(eps, ep)
-			if v.ModTime.UnixMilli() > latestMod {
-				latestMod = v.ModTime.UnixMilli()
-			}
+		var latestMod int64
+		for _, ep := range eps {
+			latestMod = max(latestMod, ep.LastModify)
 		}
 		if len(eps) == 0 {
 			return nil, nil, nil, true, nil

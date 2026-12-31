@@ -70,6 +70,9 @@ func (e *Engine) SearchWithProvider(ctx context.Context, providerID, query, medi
 
 // selectedEpisodeGroup 优先使用本次选择，普通刷新沿用作品已绑定的剧集组。
 func (task ScrapeTask) selectedEpisodeGroup() string {
+	if task.LocalEpisodeGroup != nil {
+		return model.LocalEpisodeGroupID
+	}
 	if id := strings.TrimSpace(task.EpisodeGroupID); id != "" {
 		return id
 	}

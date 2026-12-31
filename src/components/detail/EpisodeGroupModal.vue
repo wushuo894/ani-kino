@@ -4,6 +4,7 @@ import { useEventListener } from '@vueuse/core'
 import { NIcon, useMessage } from 'naive-ui'
 import { CheckmarkOutline, CloseOutline, LayersOutline } from '@vicons/ionicons5'
 import { App, type MediaItem, type PlayDetail, type TMDBEpisodeGroup } from '../../mygo'
+import EpisodeGroupInput from './EpisodeGroupInput.vue'
 import { isComposingKey } from '../../utils/keyboard'
 
 const props = defineProps<{
@@ -31,6 +32,8 @@ const egWriteNFO = ref(false)
 const embySupported = ref(true)
 const embyProviderKey = ref('')
 const resolvedTmdbId = ref(0)
+// 连接 AniKino Server 时使用原生剧集组接口，第三方 Emby 继续显示插件入口。
+const nativeServer = computed(() => isEmby.value && embyProviderKey.value === 'AniKino')
 
 watch(
   () => props.show,
@@ -38,6 +41,7 @@ watch(
     const cur = props.item
     if (!vis || !cur) return
     egOptions.value = []
+    egWriteNFO.value = false
     embySupported.value = true
     embyProviderKey.value = ''
     resolvedTmdbId.value = cur.tmdbId || 0
@@ -75,9 +79,9 @@ watch(
       ])
       egOptions.value = groups || []
       const matchedSrc = sources.find((s) => s.id === cur.sourceId)
-      egWriteNFO.value = Boolean(matchedSrc?.scrapeWriteNfo)
+      egWriteNFO.value = cur.sourceType === 'local' && Boolean(matchedSrc?.scrapeWriteNfo)
     } catch (err: any) {
-      message.error(err?.message || '获取 TMDB 剧集组列表失败')
+      message.warning('TMDB 列表暂时不可用，仍可粘贴链接或选择目录文件')
     } finally {
       egLoading.value = false
     }
@@ -101,7 +105,7 @@ async function handleApplyEpisodeGroup() {
       if (!embySupported.value) return
       await App.setEmbyEpisodeGroup(props.sourceId, props.itemId, targetGroupId)
       emit('update:show', false)
-      message.success(
+      message.success(nativeServer.value ? '服务端已更新剧集组和分季元数据' :
         targetGroupId
           ? '已写入 Emby 剧集组 ID 并触发服务端强制刷新'
           : '已清空 Emby 剧集组 ID 并触发服务端强制刷新',
@@ -155,18 +159,21 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
                 <NIcon :size="19"><LayersOutline /></NIcon>
               </div>
               <div class="eg-head-copy">
-                <h3 class="eg-modal-title">{{ isEmby ? '维护 Emby 剧集组（神医助手）' : '维护剧集组' }}</h3>
+                <h3 class="eg-modal-title">{{ isEmby && !nativeServer && !egLoading ? '维护 Emby 剧集组（神医助手）' : '维护剧集组' }}</h3>
                 <p class="eg-modal-sub">
-                  <template v-if="isEmby">
+                  <template v-if="nativeServer">
+                    {{ item.title }} · AniKino Server · 目录文件由服务端读取
+                  </template>
+                  <template v-else-if="isEmby">
                     {{ item.title }}
                     <template v-if="resolvedTmdbId">（TMDB #{{ resolvedTmdbId }}）</template>
                     <template v-if="embyProviderKey">· 字段 {{ embyProviderKey }}</template>
                     · 修改后自动触发 Emby 强制刷新元数据
                   </template>
                   <template v-else>
-                    {{ item.title }}（TMDB #{{ item.tmdbId }}）· 绑定后写入 &lt;tmdbegid&gt;，强制重刮不会覆盖
+                    {{ item.title }}（TMDB #{{ item.tmdbId }}）· 绑定后重新刮削会保留所选顺序
                   </template>
-                    </p>
+                </p>
               </div>
             </div>
             <button
@@ -185,33 +192,20 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
           </div>
 
           <template v-else>
-            <div class="eg-custom-row">
-              <input
-                v-model="egSelectedId"
-                type="text"
-                class="eg-input"
-                placeholder="可选：直接粘贴 TMDB 剧集组 ID（留空表示恢复默认播出季）"
-                :disabled="egApplying"
-              />
-              <button
-                v-if="egSelectedId.trim()"
-                type="button"
-                class="eg-clear-btn"
-                :disabled="egApplying"
-                @click="egSelectedId = ''"
-              >
-                清空
-              </button>
-            </div>
+            <EpisodeGroupInput
+              v-model="egSelectedId"
+              :allow-json="!isEmby || nativeServer"
+              :disabled="egApplying || (isEmby && egLoading)"
+            />
 
-            <label v-if="!isEmby" class="eg-nfo-opt">
+            <label v-if="item.sourceType === 'local'" class="eg-nfo-opt">
               <input v-model="egWriteNFO" type="checkbox" :disabled="egApplying" />
-              <span>同步写入本地 .nfo（更新 tvshow.nfo 的 &lt;tmdbegid&gt;、season.nfo 与单集 .nfo）</span>
+              <span>同步更新本地剧集、季和单集的 NFO 文件</span>
             </label>
 
             <div class="eg-results">
               <div v-if="egLoading" class="eg-empty">
-                {{ isEmby ? '正在检测 Emby 神医助手字段与剧集组...' : '正在从 TMDB 获取可用剧集组...' }}
+                {{ isEmby ? '正在读取服务端剧集组...' : '正在从 TMDB 获取可用剧集组...' }}
               </div>
               <template v-else>
                 <button
@@ -261,9 +255,9 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
 
                 <div v-if="egOptions.length === 0" class="eg-empty">
                   {{
-                    isEmby
+                    isEmby && !nativeServer
                       ? '暂无可点选列表（可在设置中配置本地 TMDB API Key 自动拉取列表），或直接在上方粘贴 TMDB 剧集组 ID'
-                      : 'TMDB 暂未收录该剧集的公开剧集组，你也可以在上方手动输入剧集组 ID'
+                      : '没有可选的公开剧集组，可粘贴 GitHub JSON 链接或使用剧集目录中的 episodegroup.json'
                   }}
                 </div>
               </template>
@@ -395,48 +389,6 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
 
 .eg-close-btn:hover:not(:disabled) {
   background: var(--bg-nav-hover);
-  color: var(--ink-primary);
-}
-
-.eg-custom-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.eg-input {
-  flex: 1;
-  min-width: 160px;
-  height: 34px;
-  padding: 0 11px;
-  border-radius: 9px;
-  border: 1px solid var(--border-strong);
-  background: var(--bg-nav-hover);
-  color: var(--ink-primary);
-  font-size: 13px;
-  outline: none;
-}
-
-.eg-input:focus {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent, #6366f1) 18%, transparent);
-}
-
-.eg-clear-btn {
-  flex-shrink: 0;
-  padding: 0 12px;
-  height: 34px;
-  border-radius: 9px;
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-nav-hover);
-  color: var(--ink-secondary);
-  font-size: 12.5px;
-  cursor: pointer;
-  transition: background 0.16s ease, color 0.16s ease;
-}
-
-.eg-clear-btn:hover:not(:disabled) {
-  border-color: var(--border-strong);
   color: var(--ink-primary);
 }
 

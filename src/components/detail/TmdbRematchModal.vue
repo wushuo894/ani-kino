@@ -10,6 +10,7 @@ import {
   FilmOutline,
   SearchOutline,
 } from '@vicons/ionicons5'
+import EpisodeGroupInput from './EpisodeGroupInput.vue'
 import { isComposingKey } from '../../utils/keyboard'
 import {
   App,
@@ -68,6 +69,7 @@ watch(
   () => props.show,
   async (vis) => {
     if (!vis || !props.item) return
+    identifyWriteNFO.value = false
     identifyQuery.value = props.item.title || ''
     identifyYear.value = props.item.year ? String(props.item.year) : ''
     identifyType.value = props.item.mediaType === 'movie' ? 'movie' : 'series'
@@ -161,18 +163,15 @@ async function handlePickCandidate(cand: TMDBSearchResult) {
   const provId = cand.providerId || selectedProviderId.value || 'tmdb'
   const extId = cand.externalId || (cand.tmdbId ? String(cand.tmdbId) : '')
   if (provId === 'tmdb' && cand.mediaType === 'series' && cand.tmdbId > 0) {
+    // 即使没有官方候选组也提供自定义 JSON 入口，避免查询失败时静默改回默认分季。
     pickedCandidate.value = cand
-    selectedEpisodeGroupId.value = ''
+    selectedEpisodeGroupId.value = cand.tmdbId === props.item?.tmdbId ? props.item?.episodeGroupId || '' : ''
+    episodeGroupOptions.value = []
     episodeGroupsLoading.value = true
     try {
-      const groups = await App.listTMDBEpisodeGroups(cand.tmdbId)
-      episodeGroupOptions.value = groups || []
-      // 若该剧集没有可用剧集组，直接应用默认播出季，省去多余点击
-      if (episodeGroupOptions.value.length === 0) {
-        await handleApplyIdentify(provId, extId, cand.mediaType, '')
-      }
+      episodeGroupOptions.value = (await App.listTMDBEpisodeGroups(cand.tmdbId)) || []
     } catch {
-      await handleApplyIdentify(provId, extId, cand.mediaType, '')
+      message.warning('TMDB 列表暂时不可用，仍可选择默认播出季或使用 JSON')
     } finally {
       episodeGroupsLoading.value = false
     }
@@ -335,16 +334,16 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
             </button>
           </div>
 
-          <label v-if="!isRemoteServer" class="identify-nfo-opt">
+          <label v-if="item?.sourceType === 'local'" class="identify-nfo-opt">
             <input v-model="identifyWriteNFO" type="checkbox" />
             <span>同时在本地作品目录写入 movie.nfo / tvshow.nfo</span>
           </label>
 
-          <div v-if="pickedCandidate && episodeGroupOptions.length > 0" class="identify-group-step">
+          <div v-if="pickedCandidate && !episodeGroupsLoading" class="identify-group-step">
             <div class="identify-group-banner">
               <div>
                 <div class="identify-group-title">已选择：{{ pickedCandidate.title }}（TMDB {{ pickedCandidate.tmdbId }}）</div>
-                <div class="identify-group-sub">该剧集包含多个 TMDB 剧集组，请选择与你本地目录分季一致的顺序</div>
+                <div class="identify-group-sub">选择与本地分季一致的顺序，也可粘贴 GitHub 上的剧集组 JSON 链接</div>
               </div>
               <button
                 type="button"
@@ -355,6 +354,7 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
               </button>
             </div>
 
+            <EpisodeGroupInput v-model="selectedEpisodeGroupId" allow-json :disabled="identifyApplying" />
             <div class="identify-results">
               <button
                 type="button"
@@ -403,7 +403,7 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
                 :disabled="identifyApplying"
                 @click="handleApplyIdentify('tmdb', String(pickedCandidate.tmdbId), pickedCandidate.mediaType, selectedEpisodeGroupId)"
               >
-                {{ identifyApplying ? '正在应用...' : '确认应用该剧集组' }}
+                {{ identifyApplying ? '正在应用...' : '确认应用' }}
               </button>
             </div>
           </div>

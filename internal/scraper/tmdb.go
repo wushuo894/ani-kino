@@ -48,16 +48,17 @@ type Config struct {
 
 // Client 封装 TMDB v3/v4 API 搜索、详情拉取、图片缓存与多线程批量刮削。
 type Client struct {
-	apiKey         string
-	language       string
-	cacheDir       string
-	writeNFO       bool
-	downloadImages bool
-	maxBackdrops   int
-	reqInterval    time.Duration
-	apiBase        string
-	imageBase      string
-	http           *http.Client
+	apiKey           string
+	language         string
+	cacheDir         string
+	writeNFO         bool
+	downloadImages   bool
+	maxBackdrops     int
+	reqInterval      time.Duration
+	apiBase          string
+	imageBase        string
+	http             *http.Client
+	episodeGroupHTTP *http.Client
 
 	rateMu      sync.Mutex
 	lastReqTime time.Time
@@ -106,7 +107,8 @@ func NewClient(cfg Config) *Client {
 			Transport: tr,
 			Timeout:   20 * time.Second,
 		},
-		imgSem: make(chan struct{}, 8),
+		episodeGroupHTTP: &episodeGroupHTTP,
+		imgSem:           make(chan struct{}, 8),
 	}
 }
 
@@ -185,6 +187,14 @@ func parseRetryAfter(val string, attempt int) time.Duration {
 	return time.Duration(attempt+1) * 1500 * time.Millisecond
 }
 
+// tmdbResponseStatus retains the HTTP result without exposing authentication parameters.
+type tmdbResponseStatus int
+
+// Error 仅显示状态码，不把带鉴权参数的请求地址返回给界面。
+func (status tmdbResponseStatus) Error() string {
+	return fmt.Sprintf("TMDB 接口返回状态码 %d", int(status))
+}
+
 func (c *Client) getJSON(ctx context.Context, reqPath string, query url.Values, out any) error {
 	if c.apiKey == "" {
 		return errors.New("未配置 TMDB API Key")
@@ -247,7 +257,7 @@ func (c *Client) getJSON(ctx context.Context, reqPath string, query url.Values, 
 		}
 		if resp.StatusCode != http.StatusOK {
 			_ = resp.Body.Close()
-			return fmt.Errorf("TMDB 接口返回状态码 %d", resp.StatusCode)
+			return tmdbResponseStatus(resp.StatusCode)
 		}
 		err = json.NewDecoder(resp.Body).Decode(out)
 		_ = resp.Body.Close()
@@ -422,7 +432,8 @@ type ScrapeTask struct {
 	HintExternalID       string // 可选：手动识别时指定通用外部条目 ID
 	HintTMDBID           int
 	HintIMDbID           string
-	EpisodeGroupID       string // 可选：TMDB 剧集组 ID（用于按 DVD/篇章/绝对顺序匹配分季分集）
+	EpisodeGroupID       string // 官方 ID、GitHub JSON 链接或目录文件标记
+	LocalEpisodeGroup    []byte // 由扫描器按来源读取，不从用户输入解析任意文件路径
 	ClearEpisodeGroup    bool   // 手动识别明确切回默认分季时清空已有剧集组 ID
 	ForceType            string // 可选：movie | series（手动识别时强制指定）
 	SkipNFO              bool   // 多作品共享目录或已有 NFO 时跳过写入 .nfo，避免覆盖
@@ -450,6 +461,18 @@ func (c *Client) ScrapeOne(ctx context.Context, task ScrapeTask) ScrapeOutcome {
 
 	// 已绑定剧集组时按剧集刮削，避免搜索回退到电影后丢失绑定。
 	effectiveGroupID := task.selectedEpisodeGroup()
+	// 校验并规范化链接再交给刮削器，确保索引与 NFO 始终使用同一个地址。
+	if effectiveGroupID == model.LocalEpisodeGroupID {
+		if task.LocalEpisodeGroup == nil {
+			return ScrapeOutcome{Item: item, Episodes: eps, Err: fmt.Errorf("%w：剧集目录中没有 episodegroup.json", ErrEpisodeGroupUnavailable)}
+		}
+	} else if effectiveGroupID != "" {
+		id, _, err := NormalizeEpisodeGroupReference(effectiveGroupID)
+		if err != nil {
+			return ScrapeOutcome{Item: item, Episodes: eps, Err: err}
+		}
+		effectiveGroupID = id
+	}
 	if effectiveGroupID != "" && task.ForceType != "" && task.ForceType != "series" {
 		return ScrapeOutcome{Item: item, Episodes: eps, Err: errors.New("TMDB 剧集组仅支持剧集")}
 	}
@@ -468,7 +491,8 @@ func (c *Client) ScrapeOne(ctx context.Context, task ScrapeTask) ScrapeOutcome {
 		tmdbID = item.TMDBID
 	}
 	if tmdbID <= 0 && task.HintIMDbID != "" {
-		if id, mt, err := c.FindByIMDb(ctx, task.HintIMDbID); err == nil && id > 0 {
+		// 同号电影和剧集属于不同的 TMDB 条目，指定类型时不能沿用另一种类型的 ID。
+		if id, mt, err := c.FindByIMDb(ctx, task.HintIMDbID); err == nil && id > 0 && (mt == targetType || task.ForceType == "" && effectiveGroupID == "") {
 			tmdbID = id
 			if task.ForceType == "" && effectiveGroupID == "" && mt != "" {
 				targetType = mt
@@ -513,7 +537,7 @@ func (c *Client) ScrapeOne(ctx context.Context, task ScrapeTask) ScrapeOutcome {
 	fileStem := strings.TrimSpace(task.FileStemPrefix)
 	var seasonsMeta map[int]SeasonNFOData
 	if targetType == "series" {
-		item, eps, seasonsMeta, err = c.applyTVDetail(ctx, item, eps, tmdbID, effectiveGroupID, saveLocalArtwork, task.ForceOverwriteImages)
+		item, eps, seasonsMeta, err = c.applyTVDetail(ctx, item, eps, tmdbID, effectiveGroupID, task.LocalEpisodeGroup, saveLocalArtwork, task.ForceOverwriteImages)
 	} else {
 		effectiveGroupID = ""
 		item, err = c.applyMovieDetail(ctx, item, tmdbID, saveLocalArtwork, task.ForceOverwriteImages, fileStem)
@@ -767,7 +791,7 @@ func tmdbEpisodeGroupTypeLabel(t int) string {
 	}
 }
 
-func (c *Client) applyTVDetail(ctx context.Context, item model.MediaItem, eps []model.EpisodeItem, tmdbID int, episodeGroupID string, saveLocalArtwork, forceOverwriteImages bool) (model.MediaItem, []model.EpisodeItem, map[int]SeasonNFOData, error) {
+func (c *Client) applyTVDetail(ctx context.Context, item model.MediaItem, eps []model.EpisodeItem, tmdbID int, episodeGroupID string, localGroup []byte, saveLocalArtwork, forceOverwriteImages bool) (model.MediaItem, []model.EpisodeItem, map[int]SeasonNFOData, error) {
 	var detail struct {
 		ID               int     `json:"id"`
 		Name             string  `json:"name"`
@@ -876,81 +900,95 @@ func (c *Client) applyTVDetail(ctx context.Context, item model.MediaItem, eps []
 
 	// 若指定了 TMDB 剧集组，优先按剧集组的分季（Order）与组内序号（Order+1）映射单集元数据，
 	// 同时建立跨组绝对集数索引，兼容本地连续编号（如 S01E25）与绝对顺序/篇章分季之间的映射。
-	usedGroup := episodeGroupID != ""
+	usedGroup := episodeGroupID != "" || localGroup != nil
+	useAbsolute := false
 	if usedGroup {
-		var grpPayload struct {
-			Groups []struct {
-				Name     string `json:"name"`
-				Order    int    `json:"order"`
-				Episodes []struct {
-					Order         int    `json:"order"`
-					EpisodeNumber int    `json:"episode_number"`
-					Name          string `json:"name"`
-					Overview      string `json:"overview"`
-					AirDate       string `json:"air_date"`
-					Runtime       int    `json:"runtime"`
-					StillPath     string `json:"still_path"`
-				} `json:"episodes"`
-			} `json:"groups"`
+		var groupDetails tmdbGroupDetails
+		var err error
+		custom := localGroup != nil
+		if custom {
+			groupDetails, err = c.decodeCustomEpisodeGroup(ctx, localGroup, tmdbID)
+			if err != nil {
+				err = fmt.Errorf("episodegroup.json：%w", err)
+			}
+		} else {
+			groupDetails, custom, err = c.readEpisodeGroup(ctx, episodeGroupID, tmdbID)
 		}
-		// 先确认指定剧集组可用，再下载图片或写入任何本地文件。
-		if err := c.getJSON(ctx, "/tv/episode_group/"+url.PathEscape(episodeGroupID), nil, &grpPayload); err != nil {
-			return item, eps, nil, fmt.Errorf("加载 TMDB 剧集组 %s 失败：%w", episodeGroupID, err)
+		if err != nil {
+			return item, eps, nil, err
 		}
-		sort.SliceStable(grpPayload.Groups, func(i, j int) bool {
-			return grpPayload.Groups[i].Order < grpPayload.Groups[j].Order
-		})
+		groups := groupDetails.Groups
+		sort.SliceStable(groups, func(i, j int) bool { return groups[i].Order < groups[j].Order })
+		// TMDB 的 order 是零起始序号。自定义 JSON 的 order 是明确季号，0 表示特别篇。
+		zeroBased := !custom && len(groups) > 0 && groups[0].Order == 0
 		absCounter := 0
-		for idx, grp := range grpPayload.Groups {
+		seenSeasons := map[int]bool{}
+		for _, grp := range groups {
 			sNum := grp.Order
-			if sNum <= 0 {
-				sNum = idx + 1
+			if zeroBased {
+				sNum++
 			}
+			if sNum < 0 || seenSeasons[sNum] {
+				return item, eps, nil, fmt.Errorf("%w：季号重复或无效（%d）", ErrEpisodeGroupUnavailable, sNum)
+			}
+			seenSeasons[sNum] = true
 			grpTitle := strings.TrimSpace(grp.Name)
-			if grpTitle != "" {
+			if custom || grpTitle != "" {
 				seasonTitles[sNum] = grpTitle
-				sm := seasonsMeta[sNum]
-				sm.SeasonNumber = sNum
-				sm.Title = grpTitle
-				seasonsMeta[sNum] = sm
-			}
-			sort.SliceStable(grp.Episodes, func(i, j int) bool {
-				return grp.Episodes[i].Order < grp.Episodes[j].Order
-			})
-			for eIdx, e := range grp.Episodes {
-				epNo := e.Order + 1
-				if epNo <= 0 {
-					epNo = eIdx + 1
-				}
-				meta := tmdbEpMeta{
-					Name:      e.Name,
-					Overview:  strings.TrimSpace(e.Overview),
-					AirDate:   e.AirDate,
-					Runtime:   e.Runtime,
-					StillPath: e.StillPath,
-				}
-				epMap[fmt.Sprintf("%d:%d", sNum, epNo)] = meta
-				// 若单季剧集组同时按原集号匹配，作为补充键
-				if e.EpisodeNumber > 0 {
-					altKey := fmt.Sprintf("%d:%d", sNum, e.EpisodeNumber)
-					if _, exists := epMap[altKey]; !exists {
-						epMap[altKey] = meta
+				premiered := strings.TrimSpace(grp.AirDate)
+				// 没有自定义首播日时，采用组内已知的最早单集首播日。
+				if custom && premiered == "" {
+					for _, episode := range grp.Episodes {
+						if aired := strings.TrimSpace(episode.AirDate); aired != "" && (premiered == "" || aired < premiered) {
+							premiered = aired
+						}
 					}
 				}
-				absCounter++
-				absMap[absCounter] = tmdbGroupEpMeta{
-					tmdbEpMeta:       meta,
-					GroupSeason:      sNum,
-					GroupSeasonTitle: grpTitle,
-					GroupEpisode:     epNo,
+				seasonsMeta[sNum] = SeasonNFOData{SeasonNumber: sNum, Title: grpTitle,
+					Plot: strings.TrimSpace(grp.Overview), Premiered: premiered, Year: parseYearPrefix(premiered)}
+			}
+			sort.SliceStable(grp.Episodes, func(i, j int) bool {
+				a, b := grp.Episodes[i].Order, grp.Episodes[j].Order
+				return a != nil && (b == nil || *a < *b)
+			})
+			for eIdx, e := range grp.Episodes {
+				epNo := eIdx + 1
+				if e.Order != nil && *e.Order >= 0 {
+					epNo = *e.Order + 1
+				}
+				meta := tmdbEpMeta{e.Name, strings.TrimSpace(e.Overview), e.AirDate, e.Runtime, e.StillPath}
+				key := fmt.Sprintf("%d:%d", sNum, epNo)
+				if _, exists := epMap[key]; exists {
+					return item, eps, nil, fmt.Errorf("%w：第 %d 季的组内集号 %d 重复", ErrEpisodeGroupUnavailable, sNum, epNo)
+				}
+				epMap[key] = meta
+				if sNum > 0 {
+					absCounter++
+					absMap[absCounter] = tmdbGroupEpMeta{meta, sNum, grpTitle, epNo}
 				}
 			}
 		}
-		if len(absMap) == 0 {
-			return item, eps, nil, fmt.Errorf("TMDB 剧集组 %s 没有可用的分集", episodeGroupID)
+		if len(epMap) == 0 {
+			return item, eps, nil, fmt.Errorf("%w：没有可用分集", ErrEpisodeGroupUnavailable)
+		}
+		// 只有单季编号明显超出该组时才采用跨季绝对集号，避免多季里偶尔缺失的组内集被串到别季。
+		// 自定义 JSON 的季号已明确声明，始终按配置匹配。
+		regularSeasons := len(seasonsNeeded)
+		if seasonsNeeded[0] {
+			regularSeasons--
+		}
+		if !custom && regularSeasons == 1 && seasonsNeeded[1] && len(seenSeasons) > 1 {
+			for _, ep := range eps {
+				number := int(math.Round(ep.Episode))
+				if ep.Season > 0 && absMap[number].GroupSeason > 0 {
+					if _, direct := epMap[fmt.Sprintf("%d:%d", ep.Season, number)]; !direct {
+						useAbsolute = true
+						break
+					}
+				}
+			}
 		}
 	}
-
 	// 并行处理作品主视觉（海报、多张剧照与 ClearLogo）
 	var tvArtWG sync.WaitGroup
 	var tvPoster, tvLogo string
@@ -1085,45 +1123,37 @@ func (c *Client) applyTVDetail(ctx context.Context, item model.MediaItem, eps []
 	}
 	var pendingThumbs []thumbJob
 
-	regularSeq := 0
 	for i := range eps {
-		if st := seasonTitles[eps[i].Season]; st != "" {
+		season := eps[i].Season
+		if st, ok := seasonTitles[season]; ok {
 			eps[i].SeasonTitle = st
 		}
 		epInt := int(math.Round(eps[i].Episode))
-		if eps[i].Season > 0 {
-			regularSeq++
-		}
+		endInt := int(math.Round(eps[i].EpisodeEnd))
 		key := fmt.Sprintf("%d:%d", eps[i].Season, epInt)
 		meta, ok := epMap[key]
-		// 剧集组兜底：当本地单季连续编号（如 S01E25）或本地多季映射至绝对集数剧集组导致 season:ep 未直接命中时，
-		// 先按集号查跨组绝对表，再按正片顺序序号查跨组绝对表，并同步更新该集归属的季号与集号。
-		if !ok && usedGroup && eps[i].Season > 0 && len(absMap) > 0 {
-			if gm, found := absMap[epInt]; found {
-				meta = gm.tmdbEpMeta
-				ok = true
-				eps[i].Season = gm.GroupSeason
-				if gm.GroupSeasonTitle != "" {
-					eps[i].SeasonTitle = gm.GroupSeasonTitle
-				} else if st := seasonTitles[gm.GroupSeason]; st != "" {
-					eps[i].SeasonTitle = st
+		if useAbsolute && eps[i].Season > 0 {
+			group, found := absMap[epInt]
+			meta, ok = group.tmdbEpMeta, found
+			if found {
+				eps[i].Season = group.GroupSeason
+				if group.GroupSeasonTitle != "" {
+					eps[i].SeasonTitle = group.GroupSeasonTitle
 				}
-				eps[i].Episode = float64(gm.GroupEpisode)
-			} else if gm, found := absMap[regularSeq]; found {
-				meta = gm.tmdbEpMeta
-				ok = true
-				eps[i].Season = gm.GroupSeason
-				if gm.GroupSeasonTitle != "" {
-					eps[i].SeasonTitle = gm.GroupSeasonTitle
-				} else if st := seasonTitles[gm.GroupSeason]; st != "" {
-					eps[i].SeasonTitle = st
+				eps[i].Episode = float64(group.GroupEpisode)
+				if endInt > epInt {
+					end, matched := absMap[endInt]
+					if matched && end.GroupSeason == group.GroupSeason {
+						eps[i].EpisodeEnd = float64(end.GroupEpisode)
+					} else {
+						eps[i].EpisodeEnd = 0
+					}
 				}
-				eps[i].Episode = float64(gm.GroupEpisode)
 			}
 		}
 		if ok {
 			// 多集单文件（如 S01E01-E02）：合并同季连续分集的标题、简介与总时长。
-			if endInt := int(math.Round(eps[i].EpisodeEnd)); endInt > epInt {
+			if endInt > epInt {
 				limit := endInt
 				if limit > epInt+12 {
 					limit = epInt + 12
@@ -1138,6 +1168,10 @@ func (c *Client) applyTVDetail(ctx context.Context, item model.MediaItem, eps []
 				totalRuntime := meta.Runtime
 				for n := epInt + 1; n <= limit; n++ {
 					nextMeta, found := epMap[fmt.Sprintf("%d:%d", eps[i].Season, n)]
+					if useAbsolute {
+						next, matched := absMap[n]
+						nextMeta, found = next.tmdbEpMeta, matched && next.GroupSeason == eps[i].Season
+					}
 					if !found {
 						continue
 					}
@@ -1170,6 +1204,10 @@ func (c *Client) applyTVDetail(ctx context.Context, item model.MediaItem, eps []
 			}
 			if meta.Runtime > 0 {
 				eps[i].Runtime = fmt.Sprintf("%d 分钟", meta.Runtime)
+			}
+			// 剧集组变化后重用视频 ID，但上一组的 TMDB 剧照已经不对应本集。保留用户自己的本地剧照。
+			if (usedGroup || item.EpisodeGroupID != "") && c.cacheDir != "" && filepath.Dir(eps[i].ThumbPath) == filepath.Join(c.cacheDir, "tmdb") {
+				eps[i].ThumbPath = ""
 			}
 			if meta.StillPath != "" && (eps[i].ThumbPath == "" || forceOverwriteImages) {
 				epDir := ""
@@ -1630,7 +1668,10 @@ func WriteLocalNFOWithStem(item model.MediaItem, fileStem string) error {
 	}
 	egID := ""
 	if item.MediaType == "series" {
-		egID = strings.TrimSpace(item.EpisodeGroupID)
+		// 目录文件由扫描器自动发现，避免把内部标记当作公开 TMDB ID 写给其他媒体软件。
+		if item.EpisodeGroupID != model.LocalEpisodeGroupID {
+			egID = strings.TrimSpace(item.EpisodeGroupID)
+		}
 	}
 	doc := nfoExport{
 		XMLName:       xml.Name{Local: rootTag},

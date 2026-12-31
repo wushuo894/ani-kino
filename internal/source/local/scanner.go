@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/wushuo894/ani-kino/internal/mediafs"
 	"github.com/wushuo894/ani-kino/internal/model"
 )
 
@@ -86,6 +87,7 @@ type ScrapeHint struct {
 	HintTMDBID int
 	HintIMDbID string
 	HasNFO     bool
+	GroupFile  mediafs.Entry // 远程目录清单中的 episodegroup.json，避免逐部查询远端文件。
 }
 
 // ScanOptions 控制本地目录扫描行为。
@@ -549,7 +551,7 @@ func buildEpisode(itemID, seriesDir, videoPath string, info fs.FileInfo, seasonT
 		}
 	}
 	if season < 0 && dir != seriesDir {
-		if s, ok := ParseSeasonDirName(filepath.Base(dir)); ok {
+		if s, ok := enclosingSeason(seriesDir, dir); ok {
 			season = s
 		} else if m := reSeason.FindStringSubmatch(filepath.Base(dir)); len(m) == 2 {
 			season = parseInt(m[1])

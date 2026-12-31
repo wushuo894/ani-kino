@@ -1593,7 +1593,7 @@ function handleShareEpisode(ep: EpisodeItem) {
                     >
                       <NIcon :size="15" class="more-menu-icon"><LayersOutline /></NIcon>
                       <span class="more-menu-label">维护剧集组</span>
-                      <span class="more-menu-meta">神医助手</span>
+                      <span class="more-menu-meta">服务端</span>
                     </button>
                   </template>
 

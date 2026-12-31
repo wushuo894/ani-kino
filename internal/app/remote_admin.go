@@ -269,7 +269,7 @@ func (a *App) GetEmbyEpisodeGroupInfo(sourceID, itemID string) (model.EmbyEpisod
 		return out, errors.New("未找到指定播放源")
 	}
 	if src.Type != model.SourceEmby {
-		return out, errors.New("仅 Emby（配合神医助手插件）支持服务端剧集组设置")
+		return out, errors.New("仅 AniKino Server 或启用神医助手的 Emby 支持服务端剧集组设置")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
@@ -277,6 +277,10 @@ func (a *App) GetEmbyEpisodeGroupInfo(sourceID, itemID string) (model.EmbyEpisod
 	info, err := a.emby.GetEpisodeGroupInfo(ctx, *src, itemID)
 	if err != nil {
 		return out, err
+	}
+	// 原生服务已返回服务端配置的候选组，不要求客户端再次配置 TMDB。
+	if info.ProviderKey == "AniKino" {
+		return info, nil
 	}
 	info.Groups = []model.TMDBEpisodeGroup{}
 
@@ -296,9 +300,9 @@ func (a *App) SetEmbyEpisodeGroup(sourceID, itemID, episodeGroupID string) error
 		return errors.New("未找到指定播放源")
 	}
 	if src.Type != model.SourceEmby {
-		return errors.New("仅 Emby（配合神医助手插件）支持服务端剧集组设置")
+		return errors.New("仅 AniKino Server 或启用神医助手的 Emby 支持服务端剧集组设置")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
 	if err := a.emby.SetEpisodeGroup(ctx, *src, itemID, episodeGroupID); err != nil {
