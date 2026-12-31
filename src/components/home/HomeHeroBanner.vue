@@ -407,19 +407,23 @@ onBeforeUnmount(() => {
   -webkit-mask-image: linear-gradient(
     180deg,
     #000 0%,
-    #000 38%,
-    rgba(0, 0, 0, 0.82) 54%,
-    rgba(0, 0, 0, 0.46) 70%,
-    rgba(0, 0, 0, 0.14) 86%,
+    #000 34%,
+    rgba(0, 0, 0, 0.84) 50%,
+    rgba(0, 0, 0, 0.52) 64%,
+    rgba(0, 0, 0, 0.22) 78%,
+    rgba(0, 0, 0, 0.05) 89%,
+    transparent 97%,
     transparent 100%
   );
   mask-image: linear-gradient(
     180deg,
     #000 0%,
-    #000 38%,
-    rgba(0, 0, 0, 0.82) 54%,
-    rgba(0, 0, 0, 0.46) 70%,
-    rgba(0, 0, 0, 0.14) 86%,
+    #000 34%,
+    rgba(0, 0, 0, 0.84) 50%,
+    rgba(0, 0, 0, 0.52) 64%,
+    rgba(0, 0, 0, 0.22) 78%,
+    rgba(0, 0, 0, 0.05) 89%,
+    transparent 97%,
     transparent 100%
   );
   opacity: 0;
@@ -498,16 +502,16 @@ onBeforeUnmount(() => {
   background:
     linear-gradient(
       180deg,
-      rgba(10, 13, 19, 0.2) 0%,
-      transparent 34%,
-      rgba(10, 13, 19, 0.28) 66%,
-      transparent 100%
+      rgba(11, 14, 20, 0.24) 0%,
+      transparent 30%,
+      rgba(11, 14, 20, 0.12) 60%,
+      transparent 90%
     ),
     radial-gradient(
-      ellipse 68% 60% at 18% 64%,
-      rgba(10, 13, 19, 0.48) 0%,
-      rgba(10, 13, 19, 0.16) 54%,
-      transparent 82%
+      ellipse 68% 58% at 18% 58%,
+      rgba(11, 14, 20, 0.46) 0%,
+      rgba(11, 14, 20, 0.16) 52%,
+      transparent 80%
     );
 }
 
@@ -515,16 +519,16 @@ onBeforeUnmount(() => {
   background:
     linear-gradient(
       180deg,
-      rgba(255, 255, 255, 0.12) 0%,
-      transparent 32%,
-      rgba(250, 252, 255, 0.46) 66%,
-      transparent 100%
+      rgba(243, 245, 249, 0.16) 0%,
+      transparent 30%,
+      rgba(243, 245, 249, 0.22) 60%,
+      transparent 90%
     ),
     radial-gradient(
-      ellipse 66% 58% at 18% 64%,
-      rgba(250, 252, 255, 0.62) 0%,
-      rgba(250, 252, 255, 0.24) 52%,
-      transparent 80%
+      ellipse 66% 56% at 18% 58%,
+      rgba(243, 245, 249, 0.62) 0%,
+      rgba(243, 245, 249, 0.22) 50%,
+      transparent 78%
     );
 }
 
