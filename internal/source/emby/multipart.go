@@ -27,10 +27,7 @@ func (c *Client) expandPlaybackItems(ctx context.Context, client *http.Client, s
 	for i := range entries {
 		entry := &entries[i]
 		for index, first := range c.expandEpisodeVersions(src, workID, *entry) {
-			count := entry.PartCount
-			if len(entry.MediaSources) > index && entry.MediaSources[index].PartCount != nil {
-				count = *entry.MediaSources[index].PartCount
-			}
+			count := entry.versionPartCount(index)
 			if count > 1 {
 				jobs = append(jobs, len(versions))
 			}
@@ -66,20 +63,9 @@ func (c *Client) expandPlaybackItems(ctx context.Context, client *http.Client, s
 
 // versionParts 按服务端视频条目 ID 查找后续文件，绝不能用整部剧 ID 或本地复合版本 ID。
 func (c *Client) versionParts(ctx context.Context, client *http.Client, src model.MediaSource, entry embyItem, index int, first model.EpisodeItem) []model.EpisodeItem {
-	rootID := entry.ID
+	rootID := entry.versionRoot(index)
 	if len(entry.MediaSources) > index {
-		ms := entry.MediaSources[index]
-		if index > 0 {
-			// Jellyfin 的备用版本通常以 MediaSource.Id 标识对应视频。
-			rootID = strings.TrimSpace(ms.ItemID)
-			if rootID == "" || rootID == entry.ID {
-				rootID = strings.TrimSpace(ms.ID)
-			}
-			if rootID == entry.ID {
-				return nil
-			}
-		}
-		first.EmbyMediaSourceID = ms.ID
+		first.EmbyMediaSourceID = entry.MediaSources[index].ID
 	}
 	if rootID == "" {
 		return nil
@@ -117,12 +103,7 @@ func (c *Client) versionParts(ctx context.Context, client *http.Client, src mode
 
 	if index > 0 {
 		// 备用版本的首卷也有自己的用户进度。缺失时从零开始，不能沿用主版本的时间点。
-		entry.ID = rootID
-		entry.MediaSources = entry.MediaSources[index : index+1]
-		entry.UserData.Played = false
-		entry.UserData.PlaybackPositionTicks = 0
-		entry.UserData.LastPlayedDate = ""
-		entry.RunTimeTicks = entry.MediaSources[0].RunTimeTicks
+		entry = entry.alternatePartRoot(index, rootID)
 		c.fillPartMetadata(ctx, client, src, &entry)
 		original := first
 		first = c.expandEpisodeVersions(src, first.ItemID, entry)[0]

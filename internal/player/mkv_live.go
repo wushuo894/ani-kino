@@ -18,6 +18,8 @@ import (
 )
 
 var (
+	// 兼容无法生成标准音轨组的 FFmpeg 版本，允许调用方退回单轨。
+	errMKVAudioGroupMissing = errors.New("HLS 主清单缺少音轨组")
 	ffmpegBurstSupportCache sync.Map // ffmpeg 路径 -> bool（是否支持 -readrate_initial_burst）
 	ffmpegDoviSplitCache    sync.Map // ffmpeg 路径 -> bool（是否支持 dovi_split bsf）
 )
@@ -70,6 +72,7 @@ type mkvLivePlayback struct {
 	fastSingleAudio               bool
 	multiAudio                    bool
 	initialAudioID                int
+	initialAudioLang              string
 	maxDiskBytes                  int64
 	origin, duration, sourceStart float64
 	done                          chan struct{}
@@ -180,6 +183,16 @@ func startMKVLive(ctx context.Context, ffmpeg, ffprobe string, input []string, t
 		done:            make(chan struct{}),
 		stopWindow:      make(chan struct{}),
 		cancel:          cancel,
+	}
+	// 与视频同封装的音轨没有单独的清单，保留其原始序号和语言供主清单使用。
+	if multiAudio {
+		live.initialAudioID = max(1, chosenAudioID)
+		for _, track := range tracks {
+			if track.Type == "audio" && track.Index == selectedAudioIdx {
+				live.initialAudioLang = sanitizeHLSLangTag(track.Tags.Language)
+				break
+			}
+		}
 	}
 	live.updatePlaybackPosition(startSec)
 	live.rate.Reset(time.Now())
@@ -362,17 +375,17 @@ func mkvLiveArgs(files *mkvPlaybackFiles, input []string, tracks []mkvTrack, sha
 			defaultIdx = chosenAudioID - 1
 		}
 		for i, atr := range audioTracks {
-			def := "no"
+			// 当前音轨随视频一起发布，避免 AVPlayer 为对齐两份 EVENT 清单等到下一次轮询。
 			if i == defaultIdx {
-				def = "yes"
+				continue
 			}
-			entry := "a:" + strconv.Itoa(i) + ",agroup:aud,name:aud" + strconv.Itoa(i) + ",default:" + def
+			entry := "a:" + strconv.Itoa(i) + ",agroup:aud,name:aud" + strconv.Itoa(i) + ",default:no"
 			if lang := sanitizeHLSLangTag(atr.Tags.Language); lang != "" {
 				entry += ",language:" + lang
 			}
 			streamMaps = append(streamMaps, entry)
 		}
-		streamMaps = append(streamMaps, "v:0,agroup:aud,name:vid")
+		streamMaps = append(streamMaps, "v:0,a:"+strconv.Itoa(defaultIdx)+",agroup:aud,name:vid,default:yes")
 		args = append(args,
 			"-var_stream_map", strings.Join(streamMaps, " "),
 			"-master_pl_name", "index.m3u8",
@@ -454,7 +467,7 @@ func (s *mkvLivePlayback) waitForStartup(ctx context.Context, ffprobe string, st
 		// 先检查多轨主清单的 HDR 信令，显示不兼容时无需等齐缓冲就可重建 SDR 流。
 		if s.multiAudio && originReady && !masterPrepared {
 			if info, err := os.Stat(s.masterPlaylist); err == nil && info.Size() > 0 {
-				if err := s.declareVideoRange(); err != nil {
+				if err := s.prepareMasterPlaylist(); err != nil {
 					return err
 				}
 				if s.checkHDRDisplay && (s.videoRange == "PQ" || s.videoRange == "HLG") && !avPlayerEligibleForHDR() {
@@ -502,27 +515,46 @@ func (s *mkvLivePlayback) waitForStartup(ctx context.Context, ffprobe string, st
 	}
 }
 
-// declareVideoRange 在 AVPlayer 第一次请求主清单前，补齐 FFmpeg 未写出的 VIDEO-RANGE。
-func (s *mkvLivePlayback) declareVideoRange() error {
-	if s.videoRange == "" {
-		return nil
-	}
+// prepareMasterPlaylist 为复用视频分片的音轨补上无 URI 的 HLS 声明，并保留 HDR 信令。
+func (s *mkvLivePlayback) prepareMasterPlaylist() error {
 	master, err := os.ReadFile(s.masterPlaylist)
 	if err != nil {
 		return errors.New("无法读取 HLS 主清单")
 	}
 	const variant = "#EXT-X-STREAM-INF:"
+	const audio = "#EXT-X-MEDIA:TYPE=AUDIO,"
 	lines := strings.Split(string(master), "\n")
+	var group string
+	slot, count := -1, 0
 	for i, line := range lines {
-		if attributes, ok := strings.CutPrefix(line, variant); ok && !strings.Contains(attributes, "VIDEO-RANGE=") {
-			lines[i] = variant + "VIDEO-RANGE=" + s.videoRange + "," + attributes
+		if strings.HasPrefix(line, audio) {
+			if _, tail, ok := strings.Cut(line, `GROUP-ID="`); ok {
+				group, _, _ = strings.Cut(tail, `"`)
+			}
+			count++
+			if count == s.initialAudioID {
+				slot = i
+			}
+		}
+		if attributes, ok := strings.CutPrefix(line, variant); ok {
+			if slot < 0 && s.initialAudioID == count+1 {
+				slot = i
+			}
+			if s.videoRange != "" && !strings.Contains(attributes, "VIDEO-RANGE=") {
+				lines[i] = variant + "VIDEO-RANGE=" + s.videoRange + "," + attributes
+			}
 		}
 	}
-	// 主清单由 FFmpeg 一次性发布，此时 AVPlayer 尚未开始读取。
-	if err := os.WriteFile(s.masterPlaylist, []byte(strings.Join(lines, "\n")), 0o600); err != nil {
-		return errors.New("无法更新 HLS 主清单的动态范围")
+	if group == "" || slot < 0 {
+		return errMKVAudioGroupMissing
 	}
-	return nil
+	// 按原片次序插入，避免选中第二条音轨时打乱 AVPlayer 与选轨记忆的对应关系。
+	entry := audio + `GROUP-ID="` + group + `",NAME="audio_main",DEFAULT=YES,AUTOSELECT=YES`
+	if s.initialAudioLang != "" {
+		entry += `,LANGUAGE="` + s.initialAudioLang + `"`
+	}
+	lines[slot] = entry + "\n" + lines[slot]
+	return os.WriteFile(s.masterPlaylist, []byte(strings.Join(lines, "\n")), 0o600)
 }
 
 // startupBufferSeconds 为单轨和 SDR 转码采用较短的缓冲门槛，以减少长 GOP 的起播等待。

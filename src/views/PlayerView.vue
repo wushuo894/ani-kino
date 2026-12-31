@@ -37,6 +37,7 @@ import {
 } from '@vicons/ionicons5'
 import {
   App as Backend,
+  events,
   type EpisodeItem,
   type MediaItem,
   type PlayerPlaybackState,
@@ -1398,7 +1399,10 @@ watch([subtitleBottomInset, playerStageHeight], ([inset, height]) => {
 // 监听由 VueUse 随播放器销毁，拖动处理器只在进度条拖动时响应。
 useIntervalFn(pollState, PLAYBACK_STATE_INTERVAL_MS)
 
+let stopFirstFrameListener: (() => void) | undefined
 onMounted(() => {
+  // 原生首帧事件不直接揭开幕布。立即重读当前会话，保留常规轮询作为兜底。
+  stopFirstFrameListener = events.playbackFirstFrame.on(() => { void pollState(true) })
   stopLineSwitchListener = subscribeSourceLineEvents()
   wakeUI()
   setupMediaSession()
@@ -1420,16 +1424,13 @@ onMounted(() => {
       }
     })
     .catch(() => {})
-  // 首次延迟 120ms 尽快拉取起播阶段进度与加载速度
-  setTimeout(() => {
-    pollState().catch(() => {
-      message.warning('正在连接播放内核...')
-    })
-  }, 120)
+  // 本地文件可能在播放器视图挂载前已就绪。
+  void pollState()
 })
 
 onBeforeUnmount(() => {
   void updateNativeSubtitleLayout(0, 0)
+  stopFirstFrameListener?.()
   stopLineSwitchListener?.()
   if (state.value.miniMode) {
     Backend.playerToggleMiniMode().catch(() => {})

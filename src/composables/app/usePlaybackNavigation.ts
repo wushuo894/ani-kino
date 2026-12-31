@@ -1,4 +1,5 @@
-import { nextTick, ref, type Ref } from 'vue'
+import { nextTick, ref, watch, type Ref } from 'vue'
+import { mergeEpisodeParts, needsEpisodeParts } from '../../utils/episodes'
 import { App as Backend, type ContinueWatchingItem, type DownloadTask, type EpisodeItem,
   type MediaItem, type PlaybackFailureNotice, type PlayerRuntimeStatus } from '../../mygo'
 import { applyWindowFrame } from '../useWindowFrame'
@@ -35,6 +36,21 @@ export function usePlaybackNavigation({
   leaveDetail: () => void
   onPlaybackExit: (closed: PlaybackState | null) => void
 }) {
+  // 切集和自动连播时仅展开新版本的列表，保证播放页与后端使用相同的队列。
+  watch(() => {
+    const current = activePlayer.value
+    return current?.episodes.find(ep => ep.id === current.episodeId)
+  }, async (episode, _, onCleanup) => {
+    const current = activePlayer.value
+    if (!current || current.offlineOnly || !episode || !needsEpisodeParts(episode)) return
+    let stale = false
+    onCleanup(() => { stale = true })
+    const parts = await Backend.getEpisodeParts(current.sourceId, current.itemId, episode.id).catch(() => [])
+    if (!stale && current === activePlayer.value) {
+      current.episodes = mergeEpisodeParts(current.episodes, episode.id, parts)
+    }
+  })
+
   let playRequestSeq = 0
 
   /** 两个起播阶段共用同一套预览和续播回退顺序。 */
@@ -66,6 +82,7 @@ export function usePlaybackNavigation({
     showModal: showPlayerAssetsModal,
     targetTitle: assetsModalTargetTitle,
     ensureReady: ensurePlayerAssetsReady,
+    invalidateAssets,
     handleShowChange: handlePlayerAssetsModalShowChange,
     handleReady: handlePlayerAssetsReady,
   } = usePlaybackAssetsGate(playerStatus)
@@ -131,7 +148,7 @@ export function usePlaybackNavigation({
       offlineOnly: Boolean(download),
     }
 
-    const detailPromise = (offline ? Backend.getDownloadedPlayDetail(sourceId, itemId) : Backend.getPlayDetail(sourceId, itemId))
+    const detailPromise = (offline ? Backend.getDownloadedPlayDetail(sourceId, itemId) : Backend.getQuickPlayDetail(sourceId, itemId, episodeId))
       .then((detail) => {
         if (seq !== playRequestSeq || !activePlayer.value) return
         const eps = detail?.episodes ?? []
@@ -379,7 +396,7 @@ export function usePlaybackNavigation({
 
   return {
     playerLaunching, closingPlaybackSeq, handlePlaybackReady, showPlayerAssetsModal,
-    assetsModalTargetTitle, ensurePlayerAssetsReady, handlePlayerAssetsModalShowChange, handlePlayerAssetsReady,
+    assetsModalTargetTitle, ensurePlayerAssetsReady, invalidateAssets, handlePlayerAssetsModalShowChange, handlePlayerAssetsReady,
     handleQuickPlay, handlePlayStarted, handlePlayerSwitchEpisode, startDirectPlayback,
     handlePlaybackRetry, handlePlayerClosed,
   }

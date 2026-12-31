@@ -264,6 +264,17 @@ func (s *Server) ClearProxySessions() {
 	}
 }
 
+// WarmupRangeHead 只建立回源连接并读取首块，选集时即使启用多线程也不预取整片。
+func (s *Server) WarmupRangeHead(ctx context.Context, proxyURL string) {
+	u, err := url.Parse(proxyURL)
+	if err != nil || u.Path != "/stream/proxy-range" {
+		return
+	}
+	if session := s.rangeProxySession(u.Query().Get("id")); session != nil {
+		_ = session.ensureProbed(ctx)
+	}
+}
+
 // WarmupRangeProxy 后台静默预热指定代理会话的首个分片或探测头块（用于快速起播与下一集预加载）。
 func (s *Server) WarmupRangeProxy(proxyURL string) {
 	u, err := url.Parse(proxyURL)

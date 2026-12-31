@@ -1,4 +1,5 @@
 import { onBeforeUnmount, ref, shallowRef, type Ref } from 'vue'
+import { useEventListener } from '@vueuse/core'
 import type { NavTab } from '../../components/layout/TopNavBar.vue'
 import { App as Backend, events, type ContinueWatchingItem, type HomeShelfSourceResult,
   type MediaItem, type MediaShelf, type MediaSource, type PrivacyStatus, type ScheduleDay } from '../../mygo'
@@ -158,8 +159,36 @@ export function useHomeShelves({
     return readHomeCache('')?.homeShelves.filter(shelf => shelf.sourceId === sourceId) ?? []
   }
 
+  // 多个来源和分区在同一时间返回时只序列化最后一份快照，避免阻塞首屏绘制。
+  let cacheTimer: number | undefined
+  let pendingCache: (() => void) | undefined
+
+  // 隐私锁定、删除记录时同时作废排队中的旧快照。
+  function cancelHomeWrite() {
+    window.clearTimeout(cacheTimer)
+    cacheTimer = undefined
+    pendingCache = undefined
+  }
+
+  // 页面即将隐藏时立刻提交已就绪的快照。
+  function flushHomeWrite() {
+    const save = pendingCache
+    cancelHomeWrite()
+    save?.()
+  }
+
+  // 用固定合并窗口控制写入频率，持续有来源返回时也能定期保存。
+  function writeHomeCache(...args: Parameters<typeof saveHomeCache>) {
+    const visibility = continueVisibilityKey.value
+    pendingCache = () => {
+      if (args[0] === activeSourceId.value && visibility === continueVisibilityKey.value) saveHomeCache(...args)
+    }
+    cacheTimer ??= window.setTimeout(flushHomeWrite, 180)
+  }
+  useEventListener(window, 'pagehide', flushHomeWrite)
+
   /** 写入当前首页公开内容。 */
-  function writeHomeCache(
+  function saveHomeCache(
     sourceId: string,
     list: MediaItem[],
     cw: ContinueWatchingItem[],
@@ -192,6 +221,7 @@ export function useHomeShelves({
 
   /** 清理所有来源快照和续播候选。 */
   function clearAllHomeCache() {
+    cancelHomeWrite()
     homeContinueCandidates.value = []
     try {
       for (let i = localStorage.length - 1; i >= 0; i--) {
@@ -426,6 +456,7 @@ export function useHomeShelves({
   }
 
   onBeforeUnmount(() => {
+    flushHomeWrite()
     homeRefreshRevision.value++
     onHomeContinueUpdate = undefined
   })

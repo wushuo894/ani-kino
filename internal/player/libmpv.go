@@ -75,9 +75,10 @@ type libmpvAPI struct {
 
 // PlayRequest 描述一次单窗口同进程内嵌播放请求。
 type PlayRequest struct {
-	Session          uint64    // 自动连播沿用原会话，手动起播和停止使旧会话失效。
-	OnStarted        func()    // 注册成功后、启动事件循环前写入初始记录。
-	StartupStartedAt time.Time // 由播放入口设定，用于记录包含片源解析的起播时间。
+	Session          uint64       // 自动连播沿用原会话，手动起播和停止使旧会话失效。
+	OnFirstFrame     func(uint64) // libmpv 当前文件首次完成起播后通知界面立即读取状态。
+	OnStarted        func()       // 注册成功后、启动事件循环前写入初始记录。
+	StartupStartedAt time.Time    // 由播放入口设定，用于记录包含片源解析的起播时间。
 	Title            string
 	SourceID         string
 	SourceType       string // 用于记录起播来源类型，不包含地址或凭据。
@@ -1249,6 +1250,10 @@ func (m *Manager) runEventLoop(api *libmpvAPI, ctx uintptr, surface *embeddedSur
 				if curReq.captionHandoff == nil && !curReq.StartupStartedAt.IsZero() {
 					log.Printf("[AniKino][Playback] libmpv_initial_restart session=%d pipeline_ms=%d",
 						curReq.Session, time.Since(curReq.StartupStartedAt).Milliseconds())
+				}
+				// 每次加载只通知一次。跳转、缓冲恢复和过期会话不重复唤醒前端。
+				if curReq.OnFirstFrame != nil {
+					curReq.OnFirstFrame(curReq.Session)
 				}
 				m.refreshAnime4KShaders(ctx, curGen)
 				logDecoderConfiguration(api, ctx)

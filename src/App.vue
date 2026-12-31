@@ -934,7 +934,7 @@ function syncPlayingEpisode(episodeId: string, title: string) {
 const leaveDetail = () => { activeDetail.value = null }
 const {
   playerLaunching, closingPlaybackSeq, handlePlaybackReady, showPlayerAssetsModal,
-  assetsModalTargetTitle, ensurePlayerAssetsReady, handlePlayerAssetsModalShowChange, handlePlayerAssetsReady,
+  assetsModalTargetTitle, ensurePlayerAssetsReady, invalidateAssets, handlePlayerAssetsModalShowChange, handlePlayerAssetsReady,
   handleQuickPlay, handlePlayStarted, handlePlayerSwitchEpisode, startDirectPlayback,
   handlePlaybackRetry, handlePlayerClosed,
 } = usePlaybackNavigation({
@@ -981,6 +981,7 @@ function handleFilterActor(name: string) {
 
 // 观看记录在后端筛选，保存隐藏设置后让仍在请求中的旧列表失效。
 function handleSettingsSaved(cfg: AppSettings) {
+  invalidateAssets()
   const previous = historyHiddenShelves
   const previousContinue = continueVisibilityKey.value
   const previousSearch = JSON.stringify([...searchHiddenShelves.value])

@@ -48,6 +48,9 @@ var webdavSyncEvent = mygo.NewEvent[model.WebDAVSyncResult]("webdavSync")
 // playbackFailureEvent 在正常播放意外中断时通知前端保留播放器。
 var playbackFailureEvent = mygo.NewEvent[model.PlaybackFailureNotice]("playbackFailure")
 
+// playbackFirstFrameEvent 提示播放页读取就绪状态，实际遮罩仍按当前播放快照控制。
+var playbackFirstFrameEvent = mygo.NewEvent[uint64]("playbackFirstFrame")
+
 // playbackEndedEvent 在单集或直链自然播完且不自动连播时通知前端立即遮盖背景并退出播放页。
 var playbackEndedEvent = mygo.NewEvent[uint64]("playbackEnded")
 
@@ -70,8 +73,9 @@ type remoteCountEntry struct {
 }
 
 type playDetailCacheEntry struct {
-	detail    model.PlayDetail
-	expiresAt time.Time
+	episodesUntil time.Time // 仅稳定媒体源的选集可比用户状态保留更久。
+	detail        model.PlayDetail
+	expiresAt     time.Time
 }
 
 type playDetailFlight struct {
@@ -184,6 +188,7 @@ type App struct {
 
 	recommendations recommendationCache
 
+	warmingEpisode atomic.Bool // 预热只允许一个首块请求，避免连续选集挤占播放带宽。
 	detailCacheMu  sync.Mutex
 	detailCache    map[string]playDetailCacheEntry
 	detailFlights  map[string]*playDetailFlight

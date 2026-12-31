@@ -64,7 +64,10 @@ export function useBackdropCarousel(opts: UseBackdropCarouselOptions) {
     if (!requestURL) return
 
     const seq = ++backdropSwitchSeq
+    // 轮播下一张背景的加载让位于当前作品的首屏图片。
     const preloader = new Image()
+    preloader.fetchPriority = 'low'
+    preloader.decoding = 'async'
     preloader.onload = () => {
       if (seq !== backdropSwitchSeq) return
       const nextSlot: 0 | 1 = activeBackdropSlot.value === 0 ? 1 : 0

@@ -437,6 +437,19 @@ func (a *App) emitPlaybackFailure(notice model.PlaybackFailureNotice) {
 	}
 }
 
+// emitPlaybackFirstFrame 仅通知当前会话，防止切集后旧文件触发无效刷新。
+func (a *App) emitPlaybackFirstFrame(seq uint64) {
+	if !a.player.IsCurrent(seq) {
+		return
+	}
+	a.winMu.RLock()
+	w := a.mainWin
+	a.winMu.RUnlock()
+	if w != nil && !w.IsDestroyed() {
+		_ = playbackFirstFrameEvent.Emit(w, seq)
+	}
+}
+
 // emitPlaybackEnded 在单集或直链自然播完且无后续连播时立即通知前端执行不透明退出。
 func (a *App) emitPlaybackEnded(seq uint64) {
 	a.winMu.RLock()
@@ -510,7 +523,7 @@ func (a *App) playEpisodeAttempt(seq uint64, sourceID, itemID, episodeID, preset
 		detail = clonePlayDetail(*opts.partQueue)
 	} else if !offlineDetail {
 		var err error
-		detail, err = a.getPlayDetailCached(sourceID, itemID, true)
+		detail, err = a.playbackDetail(sourceID, itemID, episodeID)
 		if err != nil {
 			detail, offlineDetail = a.downloadedPlayDetail(sourceID, itemID, episodeID)
 			if !offlineDetail {
@@ -525,6 +538,13 @@ func (a *App) playEpisodeAttempt(seq uint64, sourceID, itemID, episodeID, preset
 	stage = "episode"
 	if episodeID == "" {
 		episodeID = a.resumeDetail(clonePlayDetail(detail), sourceID, offlineDetail).LastEpisodeID
+	}
+	// 首次点击、跨集连播和从历史直接打开子卷，都只解析当前选集。
+	if episodeID == "" && len(detail.Episodes) > 0 {
+		episodeID = detail.Episodes[0].ID
+	}
+	if !offlineDetail {
+		expandSelectedParts(&detail, episodeID)
 	}
 	var ep *model.EpisodeItem
 	for i := range detail.Episodes {
@@ -822,6 +842,7 @@ func (a *App) playEpisodeAttempt(seq uint64, sourceID, itemID, episodeID, preset
 	playErr := a.player.Play(player.PlayRequest{
 		Session:          seq,
 		StartupStartedAt: started,
+		OnFirstFrame:     a.emitPlaybackFirstFrame,
 		OnStarted: func() {
 			// 只有正式起播的请求才能修改当前弹幕与观看记录。
 			a.dmMu.Lock()
@@ -1936,6 +1957,64 @@ func (a *App) OpenExternalURL(targetURL string) error {
 }
 
 // ---- 全局设置与工具 ----
+
+// WarmupPlayEpisode 仅从当前可见来源的详情快照取地址，不接受前端传入的任意 URL。
+// 只预热本地 MKV 或自建媒体库的静态直放地址，跳过网盘、插件、转码和动态鉴权。
+func (a *App) WarmupPlayEpisode(sourceID, itemID, episodeID string) {
+	if a.player == nil || a.stream == nil || !a.warmingEpisode.CompareAndSwap(false, true) {
+		return
+	}
+	defer a.warmingEpisode.Store(false)
+	a.detailCacheMu.Lock()
+	entry, ok := a.detailCache[playDetailCacheKey(sourceID, itemID)]
+	a.detailCacheMu.Unlock()
+	if !ok || !time.Now().Before(entry.expiresAt) {
+		return
+	}
+	idx := findEpisodeIndexInSlice(entry.detail.Episodes, episodeID)
+	if idx < 0 {
+		return
+	}
+	ep := entry.detail.Episodes[idx]
+	if ep.PartCount > 1 || ep.StreamURL == "" && ep.FilePath == "" {
+		return
+	}
+	src, err := a.store.GetSource(sourceID)
+	if err != nil || src == nil || !a.isSourceVisible(*src) || emby.DynamicEndpointEnabled(*src) {
+		return
+	}
+	switch src.Type {
+	case model.SourceLocal, model.SourceJellyfin, model.SourceEmby, model.SourcePlex:
+	default:
+		return
+	}
+	cfg, err := a.store.GetSettings()
+	if err != nil || (src.Type == model.SourceEmby && embyPlaybackBitrate(cfg, ep, false) > 0) {
+		return
+	}
+	if a.downloader != nil && a.downloader.FindCompletedFile(sourceID, itemID, episodeID) != "" {
+		return
+	}
+	if a.player.GetPlaybackState().Active {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if src.Type == model.SourceLocal {
+		if player.PreferredEngine(cfg.PlaybackEngine) == model.PlaybackEngineAVPlayer && filepath.IsAbs(ep.FilePath) && strings.EqualFold(filepath.Ext(ep.FilePath), ".mkv") {
+			a.player.WarmupMediaProbe(ctx, ep.FilePath, ".mkv")
+		}
+		return
+	}
+	hint := episodeFormatHint(ep.StreamURL, ep)
+	if !player.ClassifyAVPlayerFormat(hint).UsesRangeProxy() {
+		return
+	}
+	target := a.resolvePlayTarget(ep.StreamURL, hint, cfg, *src, ep.StreamHeaders)
+	if strings.HasPrefix(target, a.stream.BaseURL()+"/stream/proxy-range?") {
+		a.stream.WarmupRangeHead(ctx, target)
+	}
+}
 
 // prefetchNextEpisodeAsync 在当前集稳定播放或进入尾声后后台静默预热下一集（解析插件直链/.strm、预热首块、MKV EBML 轨探与弹幕）。
 func (a *App) prefetchNextEpisodeAsync(item model.MediaItem, nextEp model.EpisodeItem, cfg model.AppSettings, src model.MediaSource, delay time.Duration) {

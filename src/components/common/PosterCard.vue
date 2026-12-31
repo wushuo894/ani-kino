@@ -14,6 +14,7 @@ const props = withDefaults(
     variant?: 'grid' | 'shelf'
     artworkView?: ArtworkView
     homePreview?: boolean
+    priority?: boolean
     showPosterBadges?: boolean
     showRatingBadge?: boolean
     showOriginalTitle?: boolean
@@ -91,7 +92,8 @@ const emit = defineEmits<{
         :key="coverUrl"
         :src="coverUrl"
         :alt="mode === 'logo' ? '' : item.title"
-        loading="lazy"
+        :loading="priority ? 'eager' : 'lazy'"
+        :fetchpriority="priority ? 'high' : 'auto'"
         decoding="async"
         @load="settleCover"
         @error="handleArtworkError"

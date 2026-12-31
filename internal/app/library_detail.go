@@ -146,9 +146,8 @@ func (a *App) getPlayDetailCached(sourceID, itemID string, allowCache bool) (mod
 	a.detailCacheMu.Lock()
 	if allowCache && a.detailCache != nil {
 		if entry, ok := a.detailCache[key]; ok && now.Before(entry.expiresAt) {
-			cached := clonePlayDetail(entry.detail)
 			a.detailCacheMu.Unlock()
-			return cached, nil
+			return clonePlayDetail(entry.detail), nil
 		}
 	}
 	if a.detailFlights == nil {
@@ -182,7 +181,7 @@ func (a *App) getPlayDetailCached(sourceID, itemID string, allowCache bool) (mod
 		if len(a.detailCache) >= playDetailCacheMax {
 			expNow := time.Now()
 			for k, v := range a.detailCache {
-				if expNow.After(v.expiresAt) {
+				if expNow.After(v.expiresAt) && expNow.After(v.episodesUntil) {
 					delete(a.detailCache, k)
 				}
 			}
@@ -193,9 +192,15 @@ func (a *App) getPlayDetailCached(sourceID, itemID string, allowCache bool) (mod
 				}
 			}
 		}
+		// 这个快照只在返回给调用方时克隆，避免在全局缓存锁内深拷贝整季轨道。
+		var episodesUntil time.Time
+		if detail.Item.SourceType == model.SourceEmby || detail.Item.SourceType == model.SourceJellyfin {
+			episodesUntil = time.Now().Add(episodeIndexTTL)
+		}
 		a.detailCache[key] = playDetailCacheEntry{
-			detail:    clonePlayDetail(detail),
-			expiresAt: time.Now().Add(playDetailCacheTTL),
+			episodesUntil: episodesUntil,
+			detail:        detail,
+			expiresAt:     time.Now().Add(playDetailCacheTTL),
 		}
 	}
 	close(flight.done)
@@ -219,6 +224,12 @@ func (a *App) fetchPlayDetail(sourceID, itemID string) (model.PlayDetail, error)
 					return detail, pErr
 				}
 				res, selected, err := requestWithSourceLine(a, *src, 20*time.Second, func(ctx context.Context, candidate model.MediaSource) (*model.PlayDetail, error) {
+					// 浏览时只请求基础选集；独立下载等完整详情入口保持原有行为。
+					if overview, ok := provider.(interface {
+						GetPlayOverview(context.Context, model.MediaSource, string) (*model.PlayDetail, error)
+					}); ok {
+						return overview.GetPlayOverview(ctx, candidate, itemID)
+					}
 					return provider.GetPlayDetail(ctx, candidate, itemID)
 				})
 				src = &selected

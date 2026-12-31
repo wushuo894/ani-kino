@@ -1892,6 +1892,11 @@ const firstVisibleHomeSection = computed<HomeSectionKey | null>(() => {
   return null
 })
 
+// 有大幅轮播时把首屏带宽留给背景图；无轮播时优先载入第一行可见封面。
+function prioritizeHomeArtwork(section: HomeSectionKey, index: number) {
+  return props.visible !== false && !showHeroBlock.value && firstVisibleHomeSection.value === section && index < 4
+}
+
 function homeSectionTopClass(key: HomeSectionKey) {
   if (firstVisibleHomeSection.value !== key) return undefined
   return showHeroBlock.value ? 'continue-first-shelf' : 'home-no-hero-top'
@@ -2136,7 +2141,7 @@ const mountMovieDownloadConfirmModal = useLazyMount(() => movieDownloadShow.valu
         </div>
         <HorizontalShelf :item-count="continueCards.length">
           <article
-            v-for="{ primary: cw, alternatives } in continueCards"
+            v-for="({ primary: cw, alternatives }, index) in continueCards"
             :key="JSON.stringify([cw.item.sourceId, cw.historyId])"
             class="continue-card"
             @click="emit('open-detail', cw.item.sourceId, cw.item.id)"
@@ -2147,7 +2152,8 @@ const mountMovieDownloadConfirmModal = useLazyMount(() => movieDownloadShow.valu
                 v-if="cw.item.backdropUrl || cw.item.posterUrl"
                 :src="homeArtworkURL(cw.item.backdropUrl || cw.item.posterUrl, 'card')"
                 :alt="cw.item.title"
-                loading="lazy"
+                :loading="prioritizeHomeArtwork('continue', index) ? 'eager' : 'lazy'"
+                :fetchpriority="prioritizeHomeArtwork('continue', index) ? 'high' : 'auto'"
                 decoding="async"
               />
               <!-- 浮层入口定位在封面内，保持卡片标题与网格高度一致。 -->
@@ -2305,7 +2311,8 @@ const mountMovieDownloadConfirmModal = useLazyMount(() => movieDownloadShow.valu
           </div>
           <HorizontalShelf :item-count="shelfPreviewItems(sh).length">
             <PosterCard
-              v-for="item in shelfPreviewItems(sh)"
+              v-for="(item, index) in shelfPreviewItems(sh)"
+              :priority="shIdx === 0 && prioritizeHomeArtwork('shelves', index)"
               :key="item.id"
               :item="item"
               variant="shelf"
@@ -2712,6 +2719,7 @@ const mountMovieDownloadConfirmModal = useLazyMount(() => movieDownloadShow.valu
             <PosterCard
               v-else
               :data-shelf-card-key="key"
+              :priority="visible !== false && posterRange.start + offset < 4"
               :item="item"
               variant="grid"
               :artwork-view="currentArtworkOption.key"

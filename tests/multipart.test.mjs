@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { episodeCards, findEpisodeGroupVersions, getEpisodeParts, groupEpisodeVersions, playbackQueue } from '../src/utils/episodes.ts'
+import { episodeCards, findEpisodeGroupVersions, getEpisodeParts, groupEpisodeVersions, mergeEpisodeParts, needsEpisodeParts, playbackQueue } from '../src/utils/episodes.ts'
 
 // 两个剪辑版本的分卷数不同，之后是一集普通视频。
 const episodes = [
@@ -39,4 +39,16 @@ test('首卷已看时卡片定位下一卷，切换版本后按所选卷起播',
   assert.equal(episodeCards(list, groups, list[4])[0].primary.id, 'b2')
   list[3].played = list[4].played = true
   assert.equal(episodeCards(list, groups)[0].completed, true)
+})
+
+test('只替换选中版本的首卷，丢弃错位或重复返回的分卷', () => {
+  const overview = [{ id: 'a', partCount: 3 }, { id: 'b', partCount: 2 }, episodes[5]]
+  assert.equal(needsEpisodeParts(overview[1]), true)
+  const parts = episodes.slice(3, 5)
+  assert.equal(mergeEpisodeParts(overview, 'a', parts), overview)
+  const list = mergeEpisodeParts(overview, 'b', parts)
+  assert.deepEqual(list.map(ep => ep.id), ['a', 'b', 'b2', 'next'])
+  assert.equal(needsEpisodeParts(list[1]), false)
+  assert.equal(mergeEpisodeParts(list, 'b', parts), list)
+  assert.equal(overview.length, 3)
 })

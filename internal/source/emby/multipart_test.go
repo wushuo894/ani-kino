@@ -104,6 +104,22 @@ func TestSeriesVersionParts(t *testing.T) {
 	if b := detail.Episodes[2]; b.Played || b.DurationSec != 50 || !strings.Contains(b.StreamURL, "/Videos/b/stream?") {
 		t.Fatalf("备用版本错误复用主版本：%+v", b)
 	}
+
+	// 浏览时只提前展开有进度的版本，选中备用版本后再补齐其专属队列。
+	overview, err := NewClient(nil).GetPlayOverview(t.Context(), src, "show")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(overview.Episodes) != 4 || overview.LastEpisodeID != "a2" || overview.PartIndex == nil {
+		t.Fatalf("按需加载后未保留续播位置，集数 %d，目标 %s", len(overview.Episodes), overview.LastEpisodeID)
+	}
+	if b := overview.Episodes[2]; b.ID != "b" || b.EmbyMediaSourceID != "media-b" || b.PartGroupID != "" || b.Played || !strings.Contains(b.StreamURL, "/Videos/b/stream?") {
+		t.Fatal("备用版本首卷未正确指向自身")
+	}
+	root, parts := overview.PartIndex.Resolve("b")
+	if root != "b" || len(parts) != 2 || parts[0].DurationSec != 50 || parts[1].ID != "b2" {
+		t.Fatalf("按需选择备用版本失败，首卷 %s，卷数 %d", root, len(parts))
+	}
 }
 
 // TestPartFallback 接口不可用或未声明多分卷时保留原始播放条目。

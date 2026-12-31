@@ -3,7 +3,7 @@ import { useDetailDownloads } from '../composables/detail/useDetailDownloads'
 import { imageURL } from '../utils/imageURL'
 import { trackFirstBatch } from '../utils/loadTiming'
 import type { DetailNavigationState } from '../utils/detailNavigation'
-import { episodeCards, findEpisodeGroupVersions, getEpisodeParts, formatEpisodeNumber, getEpisodeSeasons, groupEpisodeVersions } from '../utils/episodes'
+import { episodeCards, mergeEpisodeParts, needsEpisodeParts, findEpisodeGroupVersions, getEpisodeParts, formatEpisodeNumber, getEpisodeSeasons, groupEpisodeVersions } from '../utils/episodes'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useIntersectionObserver, useIntervalFn, useStorage, useTimeoutFn } from '@vueuse/core'
 import { useCrossSourceGrouping } from '../composables/useCrossSourceGrouping'
@@ -377,8 +377,17 @@ async function loadDetail(options: LoadDetailOptions = {}) {
   try {
     const res = await App.getPlayDetail(props.sourceId, props.itemId)
     if (seq !== loadSeq) return
-    if (restore && restore.episodes.length) {
-      // 后续分集页仍保留，刷新得到的首屏数据覆盖旧分集状态。
+    // 返回详情时只还原正在看的子卷，优先使用旧选集里的首卷 ID，避免逐集查找。
+    const targetId = preserveState ? (focusEpisodeId || selectedEpisodeId.value) : ''
+    if (targetId && !res.episodes.some(ep => ep.id === targetId) && res.episodes.some(needsEpisodeParts)) {
+      const previous = restore?.episodes ?? detail.value?.episodes
+      const root = previous?.find(ep => ep.id === targetId)?.partGroupId || targetId
+      const parts = await App.getEpisodeParts(props.sourceId, props.itemId, root).catch(() => [])
+      if (seq !== loadSeq) return
+      if (parts?.length) res.episodes = mergeEpisodeParts(res.episodes, parts[0].id, parts)
+    }
+    if (restore && restore.episodes.length && res.episodeNextStart) {
+      // 只为分页源保留后续页，避免把已失效的子卷混入新选集。
       const episodes = new Map(restore.episodes.map(episode => [episode.id, episode]))
       for (const episode of res.episodes) episodes.set(episode.id, episode)
       res.episodes = [...episodes.values()]
@@ -713,6 +722,29 @@ function handleSelectSeason(seasonNum: number) {
 const selectedEpisode = computed<EpisodeItem | null>(
   () => episodes.value.find((ep) => ep.id === selectedEpisodeId.value) ?? episodes.value[0] ?? null,
 )
+
+// 选集不等待全季分卷。切换作品、关闭页面或更改版本时，作废此前的响应与预热定时器。
+watch([selectedEpisode, () => props.visible], ([episode, visible], _, onCleanup) => {
+  const current = detail.value
+  if (!episode || visible === false || !current || current.item.id !== props.itemId || current.item.sourceId !== props.sourceId) return
+  const { sourceId, itemId } = props
+  let active = true
+  const timer = window.setTimeout(() => {
+    if (document.hidden || !active) return
+    if (needsEpisodeParts(episode)) {
+      void App.getEpisodeParts(sourceId, itemId, episode.id).then(parts => {
+        if (active && detail.value === current) current.episodes = mergeEpisodeParts(current.episodes, episode.id, parts)
+      }).catch(() => {})
+    } else if (!episode.partGroupId) {
+      // 用户停留在某一集后才预热文件头，连续滚动、切集时不发请求。
+      void App.warmupPlayEpisode(sourceId, itemId, episode.id).catch(() => {})
+    }
+  }, needsEpisodeParts(episode) ? 0 : 450)
+  onCleanup(() => {
+    active = false
+    window.clearTimeout(timer)
+  })
+}, { immediate: true })
 
 const {
   isEpisodeDownloaded, canDownloadEpisode, canDownloadCurrentMovie, canBatchDownloadSeries,
@@ -1288,6 +1320,8 @@ function handleShareEpisode(ep: EpisodeItem) {
         <img
           v-if="backdropSlots[0]"
           class="cinema-backdrop"
+          decoding="async"
+          fetchpriority="high"
           :class="{ 'is-active': activeBackdropSlot === 0, 'is-ambient': backdropLowRes }"
           :src="imageURL(backdropSlots[0])"
           :alt="item.title"
@@ -1296,6 +1330,8 @@ function handleShareEpisode(ep: EpisodeItem) {
         <img
           v-if="backdropSlots[1]"
           class="cinema-backdrop"
+          decoding="async"
+          fetchpriority="high"
           :class="{ 'is-active': activeBackdropSlot === 1, 'is-ambient': backdropLowRes }"
           :src="imageURL(backdropSlots[1])"
           :alt="item.title"
@@ -1322,6 +1358,8 @@ function handleShareEpisode(ep: EpisodeItem) {
                 v-if="detailLogoUrl"
                 :key="detailLogoUrl"
                 class="clear-logo"
+                decoding="async"
+                fetchpriority="high"
                 data-image-fallback="title"
                 :src="detailLogoUrl"
                 :alt="item.title"
@@ -1676,6 +1714,9 @@ function handleShareEpisode(ep: EpisodeItem) {
                 :visible="visible !== false && Boolean(detail)"
                 @select="candidate => emit('open-detail', candidate.sourceId, candidate.id, candidate)"
               />
+              <span v-if="needsEpisodeParts(selectedEpisode)" class="hero-version-pill part-pill">
+                共 {{ selectedEpisode?.partCount }} 卷
+              </span>
               <!-- 分卷和版本独立选择，切卷后复用详情页的时长、续播和选轨计算。 -->
               <AppPopover
                 v-if="selectedParts.length > 1 && selectedEpisode"
@@ -1976,6 +2017,7 @@ function handleShareEpisode(ep: EpisodeItem) {
                   v-if="grp.primary.thumbUrl || item.backdropUrl || item.posterUrl"
                   :src="imageURL(grp.primary.thumbUrl || item.backdropUrl || item.posterUrl)"
                   :alt="grp.primary.episodeTitle || item.title"
+                  decoding="async"
                   loading="lazy"
                 />
                 <button

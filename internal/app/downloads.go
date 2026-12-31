@@ -431,6 +431,10 @@ func (a *App) EnqueueDownloads(reqs []model.DownloadEnqueueItem) ([]model.Downlo
 			detailCache[dKey] = d
 		}
 
+		// 批量下载只展开本次选择的分卷，并复用已经请求的队列。
+		if parts := expandSelectedParts(&detail, epID); len(parts) != 0 {
+			detailCache[dKey] = detail
+		}
 		var ep *model.EpisodeItem
 		for i := range detail.Episodes {
 			if detail.Episodes[i].ID == epID {

@@ -381,8 +381,9 @@ func (a *App) PlayDirectURL(rawURL, title, subURL string, startSec float64, pres
 	subs = a.proxyPlaybackSubtitles(subs, cfg, model.MediaSource{})
 
 	return a.player.Play(player.PlayRequest{
-		Session:    seq,
-		SourceType: "direct",
+		Session:      seq,
+		SourceType:   "direct",
+		OnFirstFrame: a.emitPlaybackFirstFrame,
 		OnStarted: func() {
 			a.dmMu.Lock()
 			a.dmRequest = danmakuRequest{token: a.player.PlaybackToken()}

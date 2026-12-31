@@ -1219,7 +1219,6 @@ func (c *Client) GetItemLibraryID(ctx context.Context, src model.MediaSource, it
 	return "", nil
 }
 
-// GetPlayDetail 拉取单个 Emby / Jellyfin 作品的剧场详情与多版本单集列表。
 // GetWorkSummary loads metadata without fetching the series' episodes.
 func (c *Client) GetWorkSummary(ctx context.Context, src model.MediaSource, itemID string) (model.MediaItem, error) {
 	if err := c.ensureReady(ctx, &src); err != nil {
@@ -1234,7 +1233,18 @@ func (c *Client) GetWorkSummary(ctx context.Context, src model.MediaSource, item
 	return c.convertMediaItem(src, raw), nil
 }
 
+// GetPlayDetail 拉取单个 Emby / Jellyfin 作品的剧场详情与多版本单集列表。
 func (c *Client) GetPlayDetail(ctx context.Context, src model.MediaSource, itemID string) (*model.PlayDetail, error) {
+	return c.playDetail(ctx, src, itemID, false)
+}
+
+// GetPlayOverview 只在浏览和播放时延迟展开分卷，下载、历史管理等调用仍可获取完整列表。
+func (c *Client) GetPlayOverview(ctx context.Context, src model.MediaSource, itemID string) (*model.PlayDetail, error) {
+	return c.playDetail(ctx, src, itemID, true)
+}
+
+// playDetail 共享条目与选集请求，按调用场景选择分卷加载策略。
+func (c *Client) playDetail(ctx context.Context, src model.MediaSource, itemID string, lazy bool) (*model.PlayDetail, error) {
 	if err := c.ensureReady(ctx, &src); err != nil {
 		return nil, err
 	}
@@ -1269,7 +1279,13 @@ func (c *Client) GetPlayDetail(ctx context.Context, src model.MediaSource, itemI
 	}
 
 	// 先按服务端条目和版本展开，再补齐各自的连续分卷。分卷不计入集数。
-	eps := c.expandPlaybackItems(ctx, httpClient, src, item.ID, entries)
+	var eps []model.EpisodeItem
+	var index model.EpisodePartIndex
+	if lazy {
+		eps, index = c.playbackOutline(ctx, httpClient, src, item.ID, entries)
+	} else {
+		eps = c.expandPlaybackItems(ctx, httpClient, src, item.ID, entries)
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -1282,6 +1298,7 @@ func (c *Client) GetPlayDetail(ctx context.Context, src model.MediaSource, itemI
 
 	lastEpID, lastPos := pickResumeEpisode(eps)
 	return &model.PlayDetail{
+		PartIndex:     index,
 		Item:          item,
 		Episodes:      eps,
 		LastEpisodeID: lastEpID,

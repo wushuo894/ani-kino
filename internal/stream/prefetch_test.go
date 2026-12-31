@@ -156,3 +156,29 @@ func TestRangeProxy_SingleConnEdgeCache(t *testing.T) {
 		t.Fatal("multi-thread tail range should hit the exact upstream index")
 	}
 }
+
+// TestRangeHeadWarmup 验证详情预热只读探测头，同一会话反复选中时不重复请求。
+func TestRangeHeadWarmup(t *testing.T) {
+	var hits atomic.Int32
+	payload := make([]byte, 5<<20)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if got := r.Header.Get("Range"); got != "bytes=0-524287" {
+			t.Errorf("详情预热范围超出探测头 %q", got)
+		}
+		http.ServeContent(w, r, "test.mkv", time.Unix(1700000000, 0), bytes.NewReader(payload))
+	}))
+	defer upstream.Close()
+	srv, err := Start(nil, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	for range 2 {
+		target := srv.RegisterRangeProxy(upstream.URL+"/test.mkv", 4, model.MediaSource{})
+		srv.WarmupRangeHead(t.Context(), target)
+	}
+	if got := hits.Load(); got != 1 {
+		t.Fatalf("预热命中上游 %d 次，期望 1 次", got)
+	}
+}

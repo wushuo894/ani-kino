@@ -40,6 +40,11 @@ func (a *EmbyAdapter) TestConnection(ctx context.Context, src model.MediaSource)
 	return src, nil
 }
 
+// GetPlayOverview 让浏览页与播放器共享延迟展开的选集。
+func (a *EmbyAdapter) GetPlayOverview(ctx context.Context, src model.MediaSource, itemID string) (*model.PlayDetail, error) {
+	return a.cli.GetPlayOverview(ctx, src, itemID)
+}
+
 func (a *EmbyAdapter) GetPlayDetail(ctx context.Context, src model.MediaSource, itemID string) (*model.PlayDetail, error) {
 	return a.cli.GetPlayDetail(ctx, src, itemID)
 }

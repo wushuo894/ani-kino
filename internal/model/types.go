@@ -472,11 +472,18 @@ type HomeContinueUpdate struct {
 
 // PlayDetail 剧场详情页完整聚合数据结构（与 ani-rss 详情页布局对齐）。
 type PlayDetail struct {
-	Item             MediaItem     `json:"item"`
-	Episodes         []EpisodeItem `json:"episodes"`
-	EpisodeNextStart int           `json:"episodeNextStart,omitempty"`
-	LastEpisodeID    string        `json:"lastEpisodeId"`
-	LastPosition     float64       `json:"lastPosition"`
+	// 同一份详情的副本共享只读的分卷索引，按需解析能力仅供后端使用。
+	PartIndex        EpisodePartIndex `json:"-"`
+	Item             MediaItem        `json:"item"`
+	Episodes         []EpisodeItem    `json:"episodes"`
+	EpisodeNextStart int              `json:"episodeNextStart,omitempty"`
+	LastEpisodeID    string           `json:"lastEpisodeId"`
+	LastPosition     float64          `json:"lastPosition"`
+}
+
+// EpisodePartIndex 按选中的首卷或已知子卷 ID 解析当前版本，避免为整季发起补充请求。
+type EpisodePartIndex interface {
+	Resolve(episodeID string) (rootID string, parts []EpisodeItem)
 }
 
 // SourcePermissions 表示当前账号在播放源上的管理与下载权限。

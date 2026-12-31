@@ -690,7 +690,7 @@ func (m *Manager) playSelectedAVPlayer(ctx context.Context, req PlayRequest) (ha
 	var startup *avPlayerStartError
 	var needsSDR *avPlayerHDRHLSNeedsSDR
 	if err != nil && !errors.Is(err, context.Canceled) && ctx.Err() == nil && m.IsCurrent(req.Session) {
-		retrySingle := errors.Is(err, errAVPlayerHDRHLSNeedsSingleAudio)
+		retrySingle := errors.Is(err, errAVPlayerHDRHLSNeedsSingleAudio) || errors.Is(err, errMKVAudioGroupMissing)
 		switch {
 		case errors.As(err, &needsSDR):
 			// 在 SDR 显示环境保留 HLS 起播和原生切轨；视频转换只作用于本次播放。

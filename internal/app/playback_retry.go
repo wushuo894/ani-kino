@@ -151,7 +151,7 @@ func (a *App) confirmPlaybackProgress(pending store.PendingPlayback, notify, dis
 		log.Printf("[AniKino][Playback] 确认待上传进度失败：%s", netproxy.DiagnosticError(err))
 		return
 	}
-	a.invalidatePlayDetailCache(pending.History.SourceID, pending.History.ItemID)
+	a.expirePlaybackProgress(pending.History.SourceID, pending.History.ItemID)
 	if !removed || !notify {
 		return
 	}

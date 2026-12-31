@@ -112,3 +112,15 @@ export function playbackQueue(episodes: readonly EpisodeItem[], current?: Episod
     return (version.partGroupId && parts.get(version.partGroupId)) || [version]
   })
 }
+
+// 分卷信息尚未展开时，卡片先展示服务端给出的数量。
+export function needsEpisodeParts(episode?: EpisodeItem | null): boolean {
+  return Boolean(episode && (episode.partCount ?? 0) > 1 && !episode.partGroupId)
+}
+
+// 只替换等待中的首卷。过期请求、重复响应和其他版本的数据不能破坏已有队列。
+export function mergeEpisodeParts(episodes: EpisodeItem[], root: string, parts: EpisodeItem[]): EpisodeItem[] {
+  const index = episodes.findIndex(ep => ep.id === root && needsEpisodeParts(ep))
+  if (index < 0 || parts?.[0]?.id !== root) return episodes
+  return [...episodes.slice(0, index), ...parts, ...episodes.slice(index + 1)]
+}

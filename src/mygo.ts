@@ -1791,6 +1791,8 @@ export const App = {
   getEmbyEpisodeGroupInfo: bind<[string, string], EmbyEpisodeGroupInfo>("App.GetEmbyEpisodeGroupInfo", (sourceID: string, itemID: string) => [sourceID, itemID]),
   /** GetEpisodePage loads one batch while keeping playback progress on the saved episode. */
   getEpisodePage: bind<[string, string, number], EpisodePage>("App.GetEpisodePage", (sourceID: string, itemID: string, start: number) => [sourceID, itemID, start]),
+  /** GetEpisodeParts 详情选段与播放器切集共享首卷索引，不为其他集发起网络请求。 */
+  getEpisodeParts: bind<[string, string, string], EpisodeItem[]>("App.GetEpisodeParts", (sourceID: string, itemID: string, episodeID: string) => [sourceID, itemID, episodeID]),
   /** GetExpandedRelatedItems adds confirmed anime relations and optionally fills the recommendations from other sources. */
   getExpandedRelatedItems: bind<[string, string, boolean], RelatedMedia>("App.GetExpandedRelatedItems", (sourceID: string, itemID: string, crossSource: boolean) => [sourceID, itemID, crossSource]),
   /** GetFileAssociationStatus 返回当前平台文件默认打开方式的支持情况与各分组已接管数量。 */
@@ -1822,6 +1824,8 @@ export const App = {
   getPluginConfig: bind<[string], Record<string, string>>("App.GetPluginConfig", (pluginID: string) => [pluginID]),
   /** GetPrivacyStatus 返回当前隐私锁启用状态、会话解锁状态及隐藏播放源数量。 */
   getPrivacyStatus: bind<[], PrivacyStatus>("App.GetPrivacyStatus", () => []),
+  /** GetQuickPlayDetail 续播按钮只需要选集快照，复用同步起播正在读取的同一份详情。 */
+  getQuickPlayDetail: bind<[string, string, string], PlayDetail>("App.GetQuickPlayDetail", (sourceID: string, itemID: string, episodeID: string) => [sourceID, itemID, episodeID]),
   /** GetRelatedItems returns the current source first. A manual detail refresh also refreshes this cache. */
   getRelatedItems: bind<[string, string, boolean], RelatedMedia>("App.GetRelatedItems", (sourceID: string, itemID: string, refresh: boolean) => [sourceID, itemID, refresh]),
   /** GetScanProgress 获取指定播放源的扫描进度。 */
@@ -2165,6 +2169,11 @@ export const App = {
    * dataURL 支持标准 data:image/(png|jpeg|webp);base64,... 字符串。
    */
   updateLibraryCoverImage: bind<[string, string, string], void>("App.UpdateLibraryCoverImage", (sourceID: string, libraryID: string, dataURL: string) => [sourceID, libraryID, dataURL]),
+  /**
+   * WarmupPlayEpisode 仅从当前可见来源的详情快照取地址，不接受前端传入的任意 URL。
+   * 只预热本地 MKV 或自建媒体库的静态直放地址，跳过网盘、插件、转码和动态鉴权。
+   */
+  warmupPlayEpisode: bind<[string, string, string], void>("App.WarmupPlayEpisode", (sourceID: string, itemID: string, episodeID: string) => [sourceID, itemID, episodeID]),
   /** WindowToggleMaximize 切换主窗口最大化/还原状态。 */
   windowToggleMaximize: bind<[], void>("App.WindowToggleMaximize", () => []),
 } as const;
@@ -2181,6 +2190,8 @@ export const events = {
   webdavSync: event<WebDAVSyncResult>("webdavSync"),
   /** playbackFailureEvent 在正常播放意外中断时通知前端保留播放器。 */
   playbackFailure: event<PlaybackFailureNotice>("playbackFailure"),
+  /** playbackFirstFrameEvent 提示播放页读取就绪状态，实际遮罩仍按当前播放快照控制。 */
+  playbackFirstFrame: event<number>("playbackFirstFrame"),
   /** playbackEndedEvent 在单集或直链自然播完且不自动连播时通知前端立即遮盖背景并退出播放页。 */
   playbackEnded: event<number>("playbackEnded"),
   /** playbackProgressSavedEvent 通知前端补传或远端停止上报已完成。 */

@@ -142,6 +142,8 @@ function setHeroBackdrop(src: string, fallbackLowRes: boolean) {
     return
   }
   const preloader = new Image()
+  preloader.fetchPriority = 'high'
+  preloader.decoding = 'async'
   preloader.onload = () => {
     const low =
       preloader.naturalWidth > 0 && preloader.naturalHeight > 0
@@ -214,7 +216,10 @@ const { start: startPrewarmTimer, stop: stopPrewarmTimer } = useTimeoutFn(
         next()
         return
       }
+      // 后续轮播的预热请求不抢占当前海报和播放连接。
       const img = new Image()
+      img.fetchPriority = 'low'
+      img.decoding = 'async'
       const done = () => {
         prewarmedUrls.add(url)
         if (token === prewarmToken && heroEffectsActive.value) {
@@ -305,6 +310,7 @@ onBeforeUnmount(() => {
     <img
       v-if="heroBgSlots[0]"
       class="hero-backdrop"
+      decoding="async"
       :class="{ 'is-active': activeHeroBgSlot === 0, 'is-ambient': heroBgLowRes[0] }"
       :src="homeArtworkURL(heroBgSlots[0], 'backdrop')"
       alt=""
@@ -314,6 +320,7 @@ onBeforeUnmount(() => {
     <img
       v-if="heroBgSlots[1]"
       class="hero-backdrop"
+      decoding="async"
       :class="{ 'is-active': activeHeroBgSlot === 1, 'is-ambient': heroBgLowRes[1] }"
       :src="homeArtworkURL(heroBgSlots[1], 'backdrop')"
       alt=""
@@ -328,7 +335,7 @@ onBeforeUnmount(() => {
       class="hero-poster-showcase"
       @click="emit('open-detail', currentHero.sourceId, currentHero.id)"
     >
-      <img :src="homeArtworkURL(currentHero.posterUrl, 'poster')" :alt="currentHero.title" />
+      <img fetchpriority="high" decoding="async" :src="homeArtworkURL(currentHero.posterUrl, 'poster')" :alt="currentHero.title" />
     </div>
 
     <button v-if="heroCandidates.length > 1" type="button" class="hero-arrow left" @click="stepHero(-1)">
