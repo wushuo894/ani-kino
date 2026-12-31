@@ -156,6 +156,10 @@ func (a *App) getDetailRecommendations(sourceID, itemID string, expanded, crossS
 	}
 	var key strings.Builder
 	fmt.Fprintf(&key, "%q:%t:%t:%d", itemID, expanded, crossSource, a.store.SourceVersion())
+	// 涉及本地索引的推荐随已提交的媒体变更失效，旧请求写回的缓存不会被新版本命中。
+	if crossSource || isLocalIndexedSource(src.Type) {
+		fmt.Fprintf(&key, ":library=%d", a.store.LibraryVersion())
+	}
 	for _, source := range sources {
 		fmt.Fprintf(&key, ":%q:%q:%d", source.ID, source.ActiveLineID, source.UpdatedAt)
 	}
@@ -202,7 +206,7 @@ func (a *App) getDetailRecommendations(sourceID, itemID string, expanded, crossS
 // recommendationWork reuses the loaded metadata without requesting the episode list or warming a stream.
 func (a *App) recommendationWork(ctx context.Context, src model.MediaSource, itemID string) model.MediaItem {
 	if isLocalIndexedSource(src.Type) {
-		item, err := a.store.GetLocalItem(itemID)
+		item, err := a.store.GetLocalItemContext(ctx, itemID)
 		if err == nil && item != nil && item.SourceID == src.ID {
 			item.SourceType = src.Type
 			return *item
@@ -278,7 +282,7 @@ func (a *App) relatedCollection(ctx context.Context, src model.MediaSource, cur 
 		if name == "" {
 			return "", nil
 		}
-		page, _ := a.store.QueryLocalShelf(src, "", "premiered", true, 0, seriesLimit+1, model.ShelfFilter{Collection: name})
+		page, _ := a.store.QueryLocalShelfContext(ctx, src, "", "premiered", true, 0, seriesLimit+1, model.ShelfFilter{Collection: name})
 		return name, page.Items
 	}
 	type row struct {

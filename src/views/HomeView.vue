@@ -1,9 +1,11 @@
 <script setup lang="ts">
+import { useFavoriteActions } from '../composables/home/useFavoriteActions'
+import { useLazyMount } from '../composables/useLazyMount'
 import { homeArtworkURL } from '../utils/imageURL'
 import { stableHash } from '../utils/stableHash'
-import { computed, nextTick, onBeforeUnmount, ref, watch, type ObjectDirective } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, ref, watch, type ObjectDirective } from 'vue'
 import { useIntervalFn, useStorage, useTimeoutFn } from '@vueuse/core'
-import { NButton, NCheckbox, NCheckboxGroup, NIcon, NModal, NProgress, NSelect, NTag, useMessage } from 'naive-ui'
+import { NButton, NIcon, NProgress, NTag, useMessage } from 'naive-ui'
 import SourceChoicePopover, { type SourceChoice } from '../components/common/SourceChoicePopover.vue'
 import SourceTypeIcon from '../components/common/SourceTypeIcon.vue'
 import AppPopover from '../components/common/AppPopover.vue'
@@ -44,22 +46,14 @@ import {
 import AlphaIndexRail from '../components/home/AlphaIndexRail.vue'
 import AnimeScheduleSection from '../components/home/AnimeScheduleSection.vue'
 import ContextMenu, { type ContextMenuItem } from '../components/common/ContextMenu.vue'
-import DeleteMetadataModal from '../components/common/DeleteMetadataModal.vue'
-import EpisodeGroupModal from '../components/detail/EpisodeGroupModal.vue'
-import ForceScrapeModal from '../components/home/ForceScrapeModal.vue'
 import HomeHeroBanner from '../components/home/HomeHeroBanner.vue'
 import HomeEmptyState from '../components/home/HomeEmptyState.vue'
 import HomeSourceRetry from '../components/home/HomeSourceRetry.vue'
 import HorizontalShelf from '../components/common/HorizontalShelf.vue'
-import LibraryCoverModal from '../components/home/LibraryCoverModal.vue'
 import MyMediaCoverCard from '../components/home/MyMediaCoverCard.vue'
 import PageLoadingLogo from '../components/common/PageLoadingLogo.vue'
 import PosterCard, { type ArtworkView } from '../components/common/PosterCard.vue'
 import PosterPlaceholder from '../components/common/PosterPlaceholder.vue'
-import ShelfCollectionsBrowser from '../components/home/ShelfCollectionsBrowser.vue'
-import ShelfFolderBrowser from '../components/home/ShelfFolderBrowser.vue'
-import TmdbRematchModal from '../components/detail/TmdbRematchModal.vue'
-import MovieDownloadConfirmModal from '../components/detail/MovieDownloadConfirmModal.vue'
 import type { ShelfSubTab } from '../components/layout/TopNavBar.vue'
 import {
   App,
@@ -79,11 +73,14 @@ import { useCrossSourceGrouping } from '../composables/useCrossSourceGrouping'
 import { isRemoteServerType, useSourceCapabilities } from '../composables/useSourceCapabilities'
 import { confirmAction } from '../composables/useConfirmDialog'
 import { usePosterGridWindow } from '../composables/usePosterGridWindow'
-import { getTitleInitial, getTitleSortKey, matchMediaItem } from '../utils/search'
+import { getTitleInitial, getTitleSortKey, createMediaMatcher } from '../utils/search'
 import { alternateWorkMatch, catalogWorkIdentity, groupContinueWatching, groupCrossSourceWorks, sourceWorkDescription } from '../utils/alternateMediaSources'
 import { formatClock, formatShelfTitle } from '../utils/format'
 import { homeShelfKey as shelfKey, selectHomeHeroItems } from '../utils/homeShelves'
 import { shelfPageStart, supportsNativeTitleIndex, supportsShelfFilters, supportsShelfPaging, supportsShelfSort, type ShelfPageOrder, type ShelfRange } from '../utils/shelfPaging'
+
+// 仅打开筛选气泡时才需要选择器及其虚拟列表依赖。
+const NSelect = defineAsyncComponent(() => import('naive-ui/es/select').then(m => m.NSelect))
 
 const props = defineProps<{
   items: MediaItem[]
@@ -1222,6 +1219,8 @@ const isFavoritesView = computed(
 // 聚合收藏的每张封面都标记实际来源，关闭合并时也能区分同名作品。
 const showFavoriteSource = computed(() => isFavoritesView.value && props.aggregateSources)
 
+// 仅关键词或词典变化时重建，筛选条件、分页与远端搜索快照更新不重复计算拼音。
+const matchesKeyword = computed(() => createMediaMatcher(props.keyword))
 const baseFilteredItems = computed(() => {
   let list = props.items
   if (props.shelfPageOrder || props.shelfRecordMode) return list
@@ -1254,7 +1253,8 @@ const baseFilteredItems = computed(() => {
     list = list.filter((it) => (it.rating || 0) >= selectedMinRating.value!)
   }
   if (props.keyword.trim()) {
-    list = list.filter((it) => props.remoteSearchKeys?.has(JSON.stringify([it.sourceId, it.id])) || matchMediaItem(it, props.keyword))
+    const matches = matchesKeyword.value
+    list = list.filter((it) => props.remoteSearchKeys?.has(JSON.stringify([it.sourceId, it.id])) || matches(it))
   }
   return list
 })
@@ -2026,18 +2026,6 @@ function openPosterSource(item: MediaItem) {
   emit('open-detail', item.sourceId, item.id, item)
 }
 
-const favoriteChanges = new Set<string>()
-const favoriteRemovalShow = ref(false)
-const favoriteRemovalTitle = ref('')
-const favoriteRemovalItems = ref<MediaItem[]>([])
-const favoriteRemovalSelected = ref<string[]>([])
-const favoriteRemovalPending = ref(false)
-
-// 同名收藏可以使用相同的服务端作品 ID，选择和操作都按来源区分。
-function favoriteKey(item: MediaItem) {
-  return JSON.stringify([item.sourceId, item.id])
-}
-
 // 独立于海报是否折叠，使用当前可见的收藏候选及同一套跨源匹配规则。
 const favoriteMenuSources = computed(() => {
   const item = ctxMenuTarget.value?.item
@@ -2048,82 +2036,29 @@ const favoriteMenuSources = computed(() => {
   return groupCrossSourceWorks([item, ...otherFavorites], candidate => candidate)[0]
 })
 
-// 单条与批量取消共用幂等删除，避免同一来源和作品并发切换。
-async function persistFavoriteChange(item: MediaItem, remove: boolean) {
-  const key = favoriteKey(item)
-  if (favoriteChanges.has(key)) throw new Error('该来源的收藏正在更新')
-  favoriteChanges.add(key)
-  try {
-    let fav = false
-    if (remove) await App.removeFavorite(item.sourceId, item.id)
-    else fav = await App.toggleFavorite(item.sourceId, item.id)
-    item.favorite = fav
-    return fav
-  } finally {
-    favoriteChanges.delete(key)
-  }
-}
+const {
+  favoriteRemovalShow, favoriteRemovalTitle, favoriteRemovalItems, favoriteRemovalSelected,
+  favoriteRemovalPending, openFavoriteRemoval, confirmFavoriteRemoval,
+  updateFavoriteForItem, removeFavoriteFromSource,
+} = useFavoriteActions(sourceNames, openPosterSourceMenu, () => emit('refresh'))
 
-// 单条操作沿用原有提示，批量操作由弹窗统一汇总结果。
-async function updateFavoriteForItem(item: MediaItem, remove = false) {
-  try {
-    const fav = await persistFavoriteChange(item, remove)
-    message.success(fav ? `已收藏「${item.title}」` : `已取消收藏「${item.title}」`)
-    emit('refresh')
-  } catch (err: any) {
-    message.error(err?.message || '切换收藏失败')
-  }
-}
-
-// 对话框固定这次右键选中的候选，默认只勾选封面所属来源。
-function openFavoriteRemoval(items: MediaItem[]) {
-  favoriteRemovalTitle.value = items[0].title
-  favoriteRemovalItems.value = items
-  favoriteRemovalSelected.value = [favoriteKey(items[0])]
-  favoriteRemovalShow.value = true
-}
-
-// 并发取消已勾选的来源。部分失败时保留失败项供重试，成功项只刷新一次。
-async function confirmFavoriteRemoval() {
-  if (favoriteRemovalPending.value) return
-  const selected = new Set(favoriteRemovalSelected.value)
-  const targets = favoriteRemovalItems.value.filter(item => selected.has(favoriteKey(item)))
-  if (!targets.length) return
-  favoriteRemovalPending.value = true
-  try {
-    const results = await Promise.allSettled(targets.map(item => persistFavoriteChange(item, true)))
-    const failed = targets.filter((_, index) => results[index].status === 'rejected')
-    const succeededCount = targets.length - failed.length
-    if (succeededCount) emit('refresh')
-    if (failed.length) {
-      const succeeded = new Set(targets.filter((_, index) => results[index].status === 'fulfilled').map(favoriteKey))
-      favoriteRemovalItems.value = favoriteRemovalItems.value.filter(item => !succeeded.has(favoriteKey(item)))
-      favoriteRemovalSelected.value = failed.map(favoriteKey)
-      const sourceList = failed.map(item => sourceNames.value.get(item.sourceId) || item.sourceId).join('、')
-      message.error(succeededCount
-        ? `已取消 ${succeededCount} 个来源的收藏，「${sourceList}」取消失败`
-        : `「${sourceList}」取消收藏失败`)
-    } else {
-      favoriteRemovalShow.value = false
-      message.success(`已取消 ${succeededCount} 个来源的收藏`)
-    }
-  } finally {
-    favoriteRemovalPending.value = false
-  }
-}
-
-// 确认框标明要取消收藏的来源，分组中其他来源的收藏继续保留。
-async function removeFavoriteFromSource(item: MediaItem) {
-  openPosterSourceMenu.value = ''
-  const name = sourceNames.value.get(item.sourceId) || item.sourceId
-  const ok = await confirmAction({
-    title: '取消收藏',
-    content: `从「${name}」取消收藏《${item.title}》？`,
-    tone: 'warning',
-    confirmText: '取消收藏',
-  })
-  if (ok) await updateFavoriteForItem(item, true)
-}
+const FavoriteRemovalModal = defineAsyncComponent(() => import('../components/home/FavoriteRemovalModal.vue'))
+const mountFavoriteRemoval = useLazyMount(() => favoriteRemovalShow.value)
+const LibraryCoverModal = defineAsyncComponent(() => import('../components/home/LibraryCoverModal.vue'))
+const TmdbRematchModal = defineAsyncComponent(() => import('../components/detail/TmdbRematchModal.vue'))
+const EpisodeGroupModal = defineAsyncComponent(() => import('../components/detail/EpisodeGroupModal.vue'))
+const DeleteMetadataModal = defineAsyncComponent(() => import('../components/common/DeleteMetadataModal.vue'))
+const ForceScrapeModal = defineAsyncComponent(() => import('../components/home/ForceScrapeModal.vue'))
+const MovieDownloadConfirmModal = defineAsyncComponent(() => import('../components/detail/MovieDownloadConfirmModal.vue'))
+const ShelfFolderBrowser = defineAsyncComponent(() => import('../components/home/ShelfFolderBrowser.vue'))
+const ShelfCollectionsBrowser = defineAsyncComponent(() => import('../components/home/ShelfCollectionsBrowser.vue'))
+// 异步组件只有在实际渲染时才下载对应分包。
+const mountLibraryCoverModal = useLazyMount(() => coverModalShow.value)
+const mountTmdbRematchModal = useLazyMount(() => remoteRematchShow.value)
+const mountEpisodeGroupModal = useLazyMount(() => remoteEgShow.value)
+const mountDeleteMetadataModal = useLazyMount(() => delMetaModalShow.value)
+const mountForceScrapeModal = useLazyMount(() => forceModalShow.value)
+const mountMovieDownloadConfirmModal = useLazyMount(() => movieDownloadShow.value)
 </script>
 
 <template>
@@ -2878,49 +2813,16 @@ async function removeFavoriteFromSource(item: MediaItem) {
       @select="handleCoverMenuSelect"
     />
 
-    <NModal
+    <FavoriteRemovalModal
+      v-if="mountFavoriteRemoval"
       v-model:show="favoriteRemovalShow"
-      preset="card"
-      class="favorite-removal-modal"
-      title="取消收藏"
-      :closable="!favoriteRemovalPending"
-      :mask-closable="!favoriteRemovalPending"
-      :close-on-esc="!favoriteRemovalPending"
-    >
-      <div class="favorite-removal-head">
-        <p>选择要取消收藏《{{ favoriteRemovalTitle }}》的播放源。</p>
-        <NButton
-          text
-          type="primary"
-          size="small"
-          :disabled="favoriteRemovalPending || favoriteRemovalSelected.length === favoriteRemovalItems.length"
-          @click="favoriteRemovalSelected = favoriteRemovalItems.map(favoriteKey)"
-        >
-          全选
-        </NButton>
-      </div>
-      <NCheckboxGroup v-model:value="favoriteRemovalSelected" :disabled="favoriteRemovalPending" class="favorite-removal-list">
-        <NCheckbox v-for="item in favoriteRemovalItems" :key="favoriteKey(item)" :value="favoriteKey(item)" class="favorite-removal-source">
-          <span class="favorite-removal-source-label">
-            <SourceTypeIcon :type="item.sourceType" :size="20" :radius="10" />
-            {{ sourceNames.get(item.sourceId) || item.sourceId }}
-          </span>
-        </NCheckbox>
-      </NCheckboxGroup>
-      <template #action>
-        <div class="favorite-removal-actions">
-          <NButton :disabled="favoriteRemovalPending" @click="favoriteRemovalShow = false">返回</NButton>
-          <NButton
-            type="error"
-            :disabled="favoriteRemovalSelected.length === 0"
-            :loading="favoriteRemovalPending"
-            @click="confirmFavoriteRemoval"
-          >
-            取消收藏{{ favoriteRemovalSelected.length ? `（${favoriteRemovalSelected.length}）` : '' }}
-          </NButton>
-        </div>
-      </template>
-    </NModal>
+      v-model:selected="favoriteRemovalSelected"
+      :favorite-removal-title="favoriteRemovalTitle"
+      :favorite-removal-pending="favoriteRemovalPending"
+      :favorite-removal-items="favoriteRemovalItems"
+      :source-names="sourceNames"
+      @confirm="confirmFavoriteRemoval"
+    />
 
     <!-- 媒体库毛玻璃右键菜单 -->
     <ContextMenu
@@ -2934,6 +2836,7 @@ async function removeFavoriteFromSource(item: MediaItem) {
 
     <!-- Emby / Jellyfin 更换媒体库封面弹窗 -->
     <LibraryCoverModal
+      v-if="mountLibraryCoverModal"
       v-model:show="coverModalShow"
       :shelf="coverModalShelf"
       :default-style="myMediaCoverStyle"
@@ -2942,6 +2845,7 @@ async function removeFavoriteFromSource(item: MediaItem) {
 
     <!-- 服务端作品右键更改匹配（TMDB）弹窗 -->
     <TmdbRematchModal
+      v-if="mountTmdbRematchModal"
       v-model:show="remoteRematchShow"
       :source-id="remoteRematchTarget?.sourceId || ''"
       :item-id="remoteRematchTarget?.id || ''"
@@ -2951,6 +2855,7 @@ async function removeFavoriteFromSource(item: MediaItem) {
 
     <!-- Emby 剧集右键维护剧集组（神医助手）弹窗 -->
     <EpisodeGroupModal
+      v-if="mountEpisodeGroupModal"
       v-model:show="remoteEgShow"
       :source-id="remoteEgTarget?.sourceId || ''"
       :item-id="remoteEgTarget?.id || ''"
@@ -2985,6 +2890,7 @@ async function removeFavoriteFromSource(item: MediaItem) {
 
     <!-- 清除本地元数据确认弹窗 -->
     <DeleteMetadataModal
+      v-if="mountDeleteMetadataModal"
       v-model:show="delMetaModalShow"
       :title="
         delMetaTarget?.kind === 'shelf'
@@ -2997,6 +2903,7 @@ async function removeFavoriteFromSource(item: MediaItem) {
 
     <!-- 强制重新刮削勾选弹窗 -->
     <ForceScrapeModal
+      v-if="mountForceScrapeModal"
       v-model:show="forceModalShow"
       :title="
         forceModalTarget?.kind === 'shelf'
@@ -3010,6 +2917,7 @@ async function removeFavoriteFromSource(item: MediaItem) {
 
     <!-- 电影单文件下载确认弹窗 -->
     <MovieDownloadConfirmModal
+      v-if="mountMovieDownloadConfirmModal"
       v-model:show="movieDownloadShow"
       :item="movieDownloadItem"
       :episode="movieDownloadEpisode"
@@ -3601,54 +3509,6 @@ button.card-source-badge:focus-visible {
   flex: none;
   color: #d3ddff;
   font-variant-numeric: tabular-nums;
-}
-
-.favorite-removal-modal {
-  width: min(420px, calc(100vw - 32px));
-  border-radius: 16px;
-}
-
-.favorite-removal-head,
-.favorite-removal-actions {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.favorite-removal-head {
-  justify-content: space-between;
-  margin-bottom: 12px;
-}
-
-.favorite-removal-head p {
-  margin: 0;
-  color: var(--ink-secondary);
-  overflow-wrap: anywhere;
-}
-
-.favorite-removal-list {
-  display: grid;
-  gap: 6px;
-  max-height: 48vh;
-  overflow-y: auto;
-}
-
-.favorite-removal-source {
-  align-items: center;
-  padding: 8px 10px;
-  border-radius: 8px;
-  background: var(--bg-nav-hover);
-}
-
-.favorite-removal-source-label {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  overflow-wrap: anywhere;
-}
-
-.favorite-removal-actions {
-  justify-content: flex-end;
 }
 
 .lib-toolbar {

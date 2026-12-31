@@ -239,7 +239,7 @@ func (c *Client) GetIfChanged(ctx context.Context, relPath, revision string) ([]
 		return nil, "", fmt.Errorf("下载同步文件失败（HTTP %d）", resp.StatusCode)
 	}
 	// 限制单次同步文件最大 64 MB，避免误读超大文件占满内存
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+	data, err := readSyncData(resp.Body, maxSyncBytes)
 	if err != nil {
 		return nil, "", fmt.Errorf("读取同步文件失败：%w", err)
 	}

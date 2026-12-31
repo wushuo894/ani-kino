@@ -3,6 +3,7 @@ package webdavsync
 import (
 	"archive/zip"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -477,5 +478,27 @@ func TestStripAndMergeDeviceLocalShelfSettings(t *testing.T) {
 	mergedLegacy := MergeDeviceLocalShelfSettings(legacyRemote, cfgB, localIDsB)
 	if len(mergedLegacy.HomeHiddenMediaShelves) != 2 || mergedLegacy.HomeHiddenMediaShelves[0] != "emby-1:legacy" || mergedLegacy.HomeHiddenMediaShelves[1] != "local-b:local-dir:local-b:0" {
 		t.Fatalf("旧版同步包媒体库隐藏继承异常：%+v", mergedLegacy.HomeHiddenMediaShelves)
+	}
+}
+
+// TestSyncReadLimit 验证边界大小可以完整读取，串联压缩流的累计长度超限时拒绝整个结果。
+func TestSyncReadLimit(t *testing.T) {
+	first, err := gzipCompress([]byte("abcd"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, limit := range []int64{7, 8} {
+		zr, err := gzip.NewReader(io.MultiReader(bytes.NewReader(first), bytes.NewReader(first)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := readSyncData(zr, limit)
+		zr.Close()
+		if limit == 8 && (err != nil || string(data) != "abcdabcd") {
+			t.Fatalf("恰好到达限制应成功：%q, %v", data, err)
+		}
+		if limit == 7 && (data != nil || !errors.Is(err, errSyncTooLarge)) {
+			t.Fatalf("超限不应返回截断数据：%q, %v", data, err)
+		}
 	}
 }

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useDetailDownloads } from '../composables/detail/useDetailDownloads'
 import { imageURL } from '../utils/imageURL'
 import { trackFirstBatch } from '../utils/loadTiming'
 import type { DetailNavigationState } from '../utils/detailNavigation'
@@ -500,85 +501,6 @@ watch(
   { immediate: true },
 )
 
-const downloadedEpSet = computed(() => {
-  const set = new Set<string>()
-  for (const t of props.downloadTasks || []) {
-    if (
-      t.sourceId === props.sourceId &&
-      t.itemId === props.itemId &&
-      t.status === 'completed' &&
-      !t.fileMissing
-    ) {
-      set.add(t.episodeId)
-    }
-  }
-  return set
-})
-
-function isEpisodeDownloaded(ep?: EpisodeItem | null): boolean {
-  if (!ep) return false
-  return downloadedEpSet.value.has(ep.id)
-}
-
-function canDownloadEpisode(ep?: EpisodeItem | null): boolean {
-  if (!canDownloadFromSource.value || !ep) return false
-  if (ep.canDownload === false) return false
-  return true
-}
-
-const canDownloadCurrentMovie = computed(() => {
-  if (item.value?.mediaType !== 'movie') return false
-  return canDownloadEpisode(selectedEpisode.value)
-})
-
-const canBatchDownloadSeries = computed(() => {
-  if (item.value?.mediaType === 'movie' || !canDownloadFromSource.value) return false
-  return episodeGroups.value.some((g) => canDownloadEpisode(g.primary))
-})
-
-const downloadingAction = ref(false)
-const batchDownloadShow = ref(false)
-const movieDownloadShow = ref(false)
-const movieDownloadTarget = ref<EpisodeItem | null>(null)
-
-async function handleDownloadEpisodes(eps: EpisodeItem[]) {
-  if (!item.value || eps.length === 0 || downloadingAction.value) return
-  downloadingAction.value = true
-  try {
-    const reqs = eps.map((ep) => ({
-      sourceId: props.sourceId,
-      itemId: props.itemId,
-      episodeId: ep.id,
-    }))
-    const added = await App.enqueueDownloads(reqs)
-    message.success(
-      added.length === 1
-        ? `已加入下载队列：${eps[0].episodeTitle || item.value.title}`
-        : `已添加 ${added.length} 集到下载队列`,
-    )
-    batchDownloadShow.value = false
-  } catch (err: any) {
-    message.error(err?.message || '添加下载任务失败')
-  } finally {
-    downloadingAction.value = false
-  }
-}
-
-function openBatchDownloadModal() {
-  batchDownloadShow.value = true
-}
-
-function confirmDownloadMovie(ep: EpisodeItem | null) {
-  if (!ep || !item.value) return
-  movieDownloadTarget.value = ep
-  movieDownloadShow.value = true
-}
-
-async function handleConfirmMovieDownload(ep: EpisodeItem | null) {
-  if (!ep) return
-  await handleDownloadEpisodes([ep])
-  movieDownloadShow.value = false
-}
 const remoteScraping = ref(false)
 const backdropLowRes = ref(false)
 const refreshingAniRSS = ref(false)
@@ -788,6 +710,12 @@ function handleSelectSeason(seasonNum: number) {
 const selectedEpisode = computed<EpisodeItem | null>(
   () => episodes.value.find((ep) => ep.id === selectedEpisodeId.value) ?? episodes.value[0] ?? null,
 )
+
+const {
+  isEpisodeDownloaded, canDownloadEpisode, canDownloadCurrentMovie, canBatchDownloadSeries,
+  downloadingAction, batchDownloadShow, movieDownloadShow, movieDownloadTarget,
+  openBatchDownloadModal, confirmDownloadMovie, handleConfirmMovieDownload,
+} = useDetailDownloads(props, item, selectedEpisode, episodeGroups, canDownloadFromSource)
 
 const selectedGroupVersions = computed<EpisodeItem[]>(() =>
   findEpisodeGroupVersions(episodeGroups.value, selectedEpisode.value),

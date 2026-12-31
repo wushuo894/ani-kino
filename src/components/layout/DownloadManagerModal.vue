@@ -83,6 +83,8 @@ watch(
       emit('refresh')
     }
   },
+  // 异步组件首次挂载时弹窗已经打开。
+  { immediate: true },
 )
 
 function seriesGroupKey(t: DownloadTask): string {

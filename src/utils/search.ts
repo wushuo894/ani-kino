@@ -1,5 +1,23 @@
-import { pinyin } from 'pinyin-pro'
+import { shallowRef } from 'vue'
 import type { MediaItem } from '../mygo'
+
+type Pinyin = typeof import('pinyin-pro')['pinyin']
+const pinyinReady = shallowRef<Pinyin>()
+let loading = false
+
+/** 搜索或按标题排序时才请求词典，加载完成自动更新依赖它的计算属性。 */
+function getPinyin() {
+  if (!pinyinReady.value && !loading) {
+    loading = true
+    void import('pinyin-pro').then(({ pinyin }) => {
+      pinyinReady.value = pinyin
+    }).catch(() => {
+      // 分包加载失败时保留原文检索，下一次查询允许重试。
+      loading = false
+    })
+  }
+  return pinyinReady.value
+}
 
 // 高频繁简字对照，结合拼音同音匹配实现轻量繁简通搜。
 const TRAD_TO_SIMP: Record<string, string> = {
@@ -16,6 +34,7 @@ const TRAD_TO_SIMP: Record<string, string> = {
   鳥: '鸟', 魚: '鱼', 貓: '猫', 獸: '兽', 華: '华', 麗: '丽', 邊: '边', 緣: '缘',
 }
 
+/** 统一大小写和常用繁简字。 */
 function normalizeText(input: string): string {
   if (!input) return ''
   let out = ''
@@ -44,6 +63,8 @@ export function getTitleInitial(item: MediaItem): string {
     if (/^[a-zA-Z]$/.test(ch)) {
       initial = ch.toUpperCase()
     } else if (/[\u4e00-\u9fff\u3400-\u4dbf]/.test(ch)) {
+      const pinyin = getPinyin()
+      if (!pinyin) return '#' // 临时结果不能进入缓存。
       const first = pinyin(normalizeText(ch), { pattern: 'first', toneType: 'none' }).trim()
       if (first && /^[a-zA-Z]/.test(first[0])) {
         initial = first[0].toUpperCase()
@@ -61,6 +82,8 @@ export function getTitleSortKey(item: MediaItem): string {
 
   const initial = getTitleInitial(item)
   const cleanTitle = (item.title || '').replace(LEADING_PUNCT_RE, '')
+  const pinyin = getPinyin()
+  if (!pinyin) return cleanTitle.toLowerCase()
   const py = pinyin(normalizeText(cleanTitle), { toneType: 'none', type: 'array' })
     .join('')
     .toLowerCase()
@@ -70,7 +93,8 @@ export function getTitleSortKey(item: MediaItem): string {
   return key
 }
 
-function buildSearchIndex(item: MediaItem): string {
+/** 词典就绪后才缓存完整索引，避免首次输入永久缺少拼音。 */
+function buildSearchIndex(item: MediaItem, pinyin?: Pinyin): string {
   const cached = indexCache.get(item)
   if (cached) return cached
 
@@ -84,6 +108,7 @@ function buildSearchIndex(item: MediaItem): string {
 
   const combined = rawParts.join(' ')
   const normalized = normalizeText(combined)
+  if (!pinyin) return combined.toLowerCase() + ' ' + normalized
   const fullPinyin = pinyin(item.title || '', { toneType: 'none', type: 'array' }).join('')
   const firstLetters = pinyin(item.title || '', { pattern: 'first', toneType: 'none', type: 'array' }).join('')
 
@@ -92,14 +117,16 @@ function buildSearchIndex(item: MediaItem): string {
   return index
 }
 
-/** 支持原文、繁简通搜、中文全拼与拼音首字母（如 zsdzz）检索 */
-export function matchMediaItem(item: MediaItem, query: string): boolean {
+/** 每个关键词只做一次繁简转换和拼音缩写，多个分页复用同一匹配器。 */
+export function createMediaMatcher(query: string) {
   const q = query.trim().toLowerCase()
-  if (!q) return true
+  if (!q) return (_item: MediaItem) => true
   const normQ = normalizeText(q)
-  const idx = buildSearchIndex(item)
-  if (idx.includes(q) || idx.includes(normQ)) return true
-  // 若用户输入了繁体/简体中文，同时比较查询词的拼音首字母
-  const qFirst = pinyin(q, { pattern: 'first', toneType: 'none', type: 'array' }).join('')
-  return qFirst.length >= 2 && idx.includes(qFirst)
+  const pinyin = getPinyin()
+  const qFirst = pinyin ? pinyin(q, { pattern: 'first', toneType: 'none', type: 'array' }).join('') : ''
+  return (item: MediaItem) => {
+    const idx = buildSearchIndex(item, pinyin)
+    return idx.includes(q) || (normQ !== q && idx.includes(normQ)) ||
+      (qFirst.length >= 2 && idx.includes(qFirst))
+  }
 }

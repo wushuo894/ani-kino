@@ -45,6 +45,8 @@ watch(
     await nextTick()
     if (props.show) cancelButton.value?.focus({ preventScroll: true })
   },
+  // 异步组件首次挂载时弹窗已经打开。
+  { immediate: true },
 )
 
 const posterSrc = computed(() => {

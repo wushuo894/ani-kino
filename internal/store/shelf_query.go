@@ -3,12 +3,45 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
 
 	"github.com/wushuo894/ani-kino/internal/model"
 )
+
+// shelfRoot 仅为索引比较统一分隔符，文件访问仍使用原始路径。
+func shelfRoot(src model.MediaSource, root string) string {
+	if src.Type != model.SourceLocal {
+		return src.Type + "://" + src.ID + "/" + strings.Trim(path.Clean("/"+filepath.ToSlash(root)), "/")
+	}
+	clean := filepath.ToSlash(filepath.Clean(root))
+	if isWindowsRoot(root) {
+		clean = strings.ReplaceAll(clean, "\\", "/")
+	}
+	return clean
+}
+
+// isWindowsRoot 兼容迁移来的盘符路径和 UNC 共享路径。
+func isWindowsRoot(root string) bool {
+	return strings.HasPrefix(root, "\\\\") || len(root) >= 3 && root[1] == ':' && (root[2] == '\\' || root[2] == '/')
+}
+
+// shelfDirSQL 只对 Windows 本地目录转换历史反斜杠，保留 Unix 文件名中的合法反斜杠。
+func shelfDirSQL(src model.MediaSource) string {
+	if src.Type == model.SourceLocal {
+		if filepath.Separator == '\\' {
+			return "replace(dir_path, char(92), '/')"
+		}
+		for _, root := range src.LocalPaths {
+			if isWindowsRoot(root) {
+				return "replace(dir_path, char(92), '/')"
+			}
+		}
+	}
+	return "dir_path"
+}
 
 // shelfScope limits the query to the original source and the deepest matching configured directory.
 func shelfScope(src model.MediaSource, shelfID string) (string, []any) {
@@ -28,19 +61,16 @@ func shelfScope(src model.MediaSource, shelfID string) (string, []any) {
 	target := strings.TrimPrefix(shelfID, prefix)
 	roots := make([]string, len(src.LocalPaths))
 	for i, root := range src.LocalPaths {
-		if src.Type == model.SourceLocal {
-			roots[i] = filepath.Clean(root)
-		} else {
-			roots[i] = src.Type + "://" + src.ID + "/" + strings.Trim(filepath.ToSlash(filepath.Clean("/"+root)), "/")
-		}
+		roots[i] = shelfRoot(src, root)
 	}
+	dir := shelfDirSQL(src)
 	selected, err := strconv.Atoi(target)
 	if target != "other" && (err != nil || selected < 0 || selected >= len(roots)) {
 		return where + " AND 0", args
 	}
 	// Match a complete path component. More specific roots take precedence over their parents.
 	for i, root := range roots {
-		match := "(dir_path = ? OR substr(dir_path, 1, ?) = ?)"
+		match := "(" + dir + " = ? OR substr(" + dir + ", 1, ?) = ?)"
 		dirPrefix := strings.TrimRight(root, "/") + "/"
 		if target == "other" || (i != selected && (len(root) > len(roots[selected]) ||
 			(root == roots[selected] && i < selected))) {
@@ -144,16 +174,13 @@ func (s *Store) QueryLocalShelfContext(ctx context.Context, src model.MediaSourc
 	if err := rows.Err(); err != nil {
 		return page, err
 	}
-	if err := tx.Commit(); err != nil {
+	// 总数、分页 ID 和完整元数据共用一个可取消的读取快照。
+	page.Items, err = readShelfItems(ctx, tx, src, ids)
+	if err != nil {
 		return page, err
 	}
-	for _, id := range ids {
-		item, err := s.GetLocalItem(id)
-		if err != nil {
-			return page, err
-		}
-		item.SourceType = src.Type
-		page.Items = append(page.Items, *item)
+	if err := tx.Commit(); err != nil {
+		return page, err
 	}
 	if end := start + len(page.Items); len(page.Items) > 0 && end < page.Total {
 		page.NextStart = end
@@ -163,7 +190,11 @@ func (s *Store) QueryLocalShelfContext(ctx context.Context, src model.MediaSourc
 
 // ListLocalShelfCollections performs name filtering and grouping before paginating collection summaries.
 func (s *Store) ListLocalShelfCollections(src model.MediaSource, shelfID, keyword string, start int) (model.FolderBrowseResult, error) {
-	ctx := context.Background()
+	return s.ListLocalShelfCollectionsContext(context.Background(), src, shelfID, keyword, start)
+}
+
+// ListLocalShelfCollectionsContext 允许切换目录时取消合集目录读取。
+func (s *Store) ListLocalShelfCollectionsContext(ctx context.Context, src model.MediaSource, shelfID, keyword string, start int) (model.FolderBrowseResult, error) {
 	out := model.FolderBrowseResult{Entries: []model.FolderEntry{}}
 	where, args := shelfScope(src, shelfID)
 	if keyword != "" {
@@ -195,16 +226,17 @@ func (s *Store) ListLocalShelfCollections(src model.MediaSource, shelfID, keywor
 
 // QueryLocalFolder groups only directory summaries in SQLite before selecting one page of children.
 func (s *Store) QueryLocalFolder(src model.MediaSource, shelfID, folderID string, start int) (model.FolderBrowseResult, error) {
-	ctx := context.Background()
+	return s.QueryLocalFolderContext(context.Background(), src, shelfID, folderID, start)
+}
+
+// QueryLocalFolderContext 允许切换目录时取消子目录和封面读取。
+func (s *Store) QueryLocalFolderContext(ctx context.Context, src model.MediaSource, shelfID, folderID string, start int) (model.FolderBrowseResult, error) {
 	out := model.FolderBrowseResult{FolderID: folderID, Entries: []model.FolderEntry{}}
 	where, scopeArgs := shelfScope(src, shelfID)
 	selected := strings.TrimPrefix(shelfID, "local-dir:"+src.ID+":")
 	root := ""
 	if i, err := strconv.Atoi(selected); err == nil && i >= 0 && i < len(src.LocalPaths) {
-		root = filepath.ToSlash(filepath.Clean(src.LocalPaths[i]))
-		if src.Type != model.SourceLocal {
-			root = src.Type + "://" + src.ID + "/" + strings.Trim(filepath.ToSlash(filepath.Clean("/"+src.LocalPaths[i])), "/")
-		}
+		root = shelfRoot(src, src.LocalPaths[i])
 	}
 	root = strings.TrimRight(root, "/")
 	folder := strings.Trim(folderID, "/")
@@ -219,7 +251,7 @@ func (s *Store) QueryLocalFolder(src model.MediaSource, shelfID, folderID string
 	rows, err := s.readDB.QueryContext(ctx, `
 		WITH scoped AS (
 			SELECT id, title,
-				trim(CASE WHEN ? <> '' THEN substr(dir_path, ?) ELSE dir_path END, '/') rel
+				trim(CASE WHEN ? <> '' THEN substr(`+shelfDirSQL(src)+`, ?) ELSE `+shelfDirSQL(src)+` END, '/') rel
 			FROM local_items WHERE `+where+`
 		), children AS (
 			SELECT id, title, substr(rel, ?) sub FROM scoped
@@ -257,13 +289,17 @@ func (s *Store) QueryLocalFolder(src model.MediaSource, shelfID, folderID string
 		out.NextStart = start + 50
 		children = children[:50]
 	}
-	for _, row := range children {
-		item, err := s.GetLocalItem(row.itemID)
-		if err != nil {
-			return out, err
-		}
-		item.SourceType = src.Type
-		row.entry.Item = item
+	// 文件夹封面与普通条目按 children 顺序一次加载。
+	ids := make([]string, len(children))
+	for i := range children {
+		ids[i] = children[i].itemID
+	}
+	items, err := readShelfItems(ctx, s.readDB, src, ids)
+	if err != nil {
+		return out, err
+	}
+	for i, row := range children {
+		row.entry.Item = &items[i]
 		row.entry.ID = row.itemID
 		if row.entry.Kind == "folder" {
 			row.entry.ID = prefix + row.entry.Name
@@ -328,16 +364,7 @@ func (s *Store) FindIndexedWorkMatches(src model.MediaSource, work model.WorkIde
 	if err != nil {
 		return nil, err
 	}
-	items := make([]model.MediaItem, 0, len(ids))
-	for _, id := range ids {
-		item, err := s.GetLocalItem(id)
-		if err != nil {
-			return nil, err
-		}
-		item.SourceType = src.Type
-		items = append(items, *item)
-	}
-	return items, nil
+	return readShelfItems(ctx, s.readDB, src, ids)
 }
 
 // ListIndexedSimilarItems ranks matching genres and cast in SQLite and reads only the resulting works.
@@ -356,20 +383,25 @@ func (s *Store) ListIndexedSimilarItems(ctx context.Context, src model.MediaSour
 	if err != nil {
 		return nil, err
 	}
+	// 无交集时同类型最多得 2 分，无法入选。只展开当前作品具备的标签或演员。
+	if len(item.Genres) == 0 && len(actors) == 0 {
+		return []model.MediaItem{}, nil
+	}
+	// 物化分数，避免 WHERE 与 ORDER BY 分别展开同一候选的 JSON。
 	rows, err := s.readDB.QueryContext(ctx, `
-		WITH ranked AS (
+		WITH ranked AS MATERIALIZED (
 			SELECT id, rating, updated_at,
-				3 * (SELECT count(*) FROM json_each(genres_json) g
-					WHERE lower(g.value) IN (SELECT lower(value) FROM json_each(?))) +
-				2.5 * (SELECT count(*) FROM json_each(actors_json) a
-					WHERE lower(json_extract(a.value, '$.name')) IN (SELECT lower(value) FROM json_each(?))) +
+				CASE WHEN ? THEN 3 * (SELECT count(*) FROM json_each(genres_json) g
+					WHERE lower(g.value) IN (SELECT lower(value) FROM json_each(?))) ELSE 0 END +
+				CASE WHEN ? THEN 2.5 * (SELECT count(*) FROM json_each(actors_json) a
+					WHERE lower(json_extract(a.value, '$.name')) IN (SELECT lower(value) FROM json_each(?))) ELSE 0 END +
 				CASE WHEN media_type = ? THEN 2 ELSE 0 END AS score
 			FROM local_items
 			WHERE source_id = ? AND id <> ? AND (? = '' OR trim(collection_name) <> ? COLLATE NOCASE)
 		)
 		SELECT id FROM ranked WHERE score > 2
 		ORDER BY score + rating * 0.2 DESC, updated_at DESC, id LIMIT ?`,
-		string(genres), string(actorNames), item.MediaType, src.ID, item.ID,
+		len(item.Genres) > 0, string(genres), len(actors) > 0, string(actorNames), item.MediaType, src.ID, item.ID,
 		strings.TrimSpace(item.Collection), strings.TrimSpace(item.Collection), limit)
 	if err != nil {
 		return nil, err
@@ -388,16 +420,7 @@ func (s *Store) ListIndexedSimilarItems(ctx context.Context, src model.MediaSour
 	if err != nil {
 		return nil, err
 	}
-	out := make([]model.MediaItem, 0, len(ids))
-	for _, id := range ids {
-		item, err := s.GetLocalItem(id)
-		if err != nil {
-			return nil, err
-		}
-		item.SourceType = src.Type
-		out = append(out, *item)
-	}
-	return out, nil
+	return readShelfItems(ctx, s.readDB, src, ids)
 }
 
 // FindFavoriteIDs only checks IDs in the page already loaded by the current view.

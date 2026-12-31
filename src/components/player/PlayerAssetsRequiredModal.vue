@@ -74,14 +74,20 @@ watch(
 
 watch(
   () => props.show,
-  async (visible) => {
+  async (visible, _previous, onCleanup) => {
+    // 关闭或重新打开后，上一轮弹窗探测不能再接管后台任务。
+    let current = true
+    onCleanup(() => { current = false })
     if (!visible) {
       stopPoll()
+      // 只解除界面绑定，再次打开时重新探测后台任务。
+      downloading.value = false
       return
     }
     downloadError.value = ''
     try {
       const st = await App.getPlayerStatus()
+      if (!current || downloading.value) return
       applyStatus(st)
       if (arePlayerAssetsComplete(st)) {
         finishAndPlay(st)
@@ -94,6 +100,8 @@ watch(
       // 沿用已有快照
     }
   },
+  // 异步组件首次挂载时弹窗已经打开。
+  { immediate: true },
 )
 
 function finishAndPlay(st: PlayerRuntimeStatus) {

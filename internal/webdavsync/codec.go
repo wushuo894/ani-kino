@@ -24,6 +24,8 @@ import (
 )
 
 const (
+	// 同步归档、单个 ZIP 条目及解压后的加密载荷沿用 64 MiB 读取上限。
+	maxSyncBytes = 64 << 20
 	// CurrentSchemaVersion 当前 WebDAV 同步归档格式版本号。
 	CurrentSchemaVersion = 2
 	// SyncFileName 远端主同步文件名（标准 ZIP 包）。
@@ -46,6 +48,7 @@ const (
 )
 
 var (
+	errSyncTooLarge = errors.New("同步文件或解压后的数据超过 64 MiB 限制")
 	// ErrEncryptionPasswordRequired 远端同步包已加密，但用户未填写同步密码。
 	ErrEncryptionPasswordRequired = errors.New("远端同步数据已加密，请先填写同步加密密码")
 	// ErrInvalidEncryptionPassword 同步密码错误或密文已损坏。
@@ -221,6 +224,10 @@ func EncodeEnvelope(payload SyncPayload, appVersion, encryptionPassword string) 
 	if err := zw.Close(); err != nil {
 		return nil, Envelope{}, fmt.Errorf("写入 ZIP 归档失败：%w", err)
 	}
+	// 拒绝写出下次同步无法完整读取的归档。
+	if buf.Len() > maxSyncBytes {
+		return nil, Envelope{}, errSyncTooLarge
+	}
 	return buf.Bytes(), env, nil
 }
 
@@ -232,7 +239,7 @@ func PeekEnvelope(raw []byte) (Envelope, error) {
 	}
 	manifestBytes, err := readZipEntry(zr, zipManifestFile)
 	if err != nil {
-		return Envelope{}, errors.New("ZIP 归档缺少 manifest.json，不是有效的 AniKino 同步包")
+		return Envelope{}, fmt.Errorf("同步包读取 manifest.json 失败：%w", err)
 	}
 	var env Envelope
 	if err := json.Unmarshal(manifestBytes, &env); err != nil {
@@ -252,7 +259,7 @@ func DecodeEnvelope(raw []byte, encryptionPassword string) (SyncPayload, Envelop
 	}
 	manifestBytes, err := readZipEntry(zr, zipManifestFile)
 	if err != nil {
-		return SyncPayload{}, Envelope{}, errors.New("ZIP 归档缺少 manifest.json，不是有效的 AniKino 同步包")
+		return SyncPayload{}, Envelope{}, fmt.Errorf("同步包读取 manifest.json 失败：%w", err)
 	}
 	var env Envelope
 	if err := json.Unmarshal(manifestBytes, &env); err != nil {
@@ -273,7 +280,7 @@ func DecodeEnvelope(raw []byte, encryptionPassword string) (SyncPayload, Envelop
 		}
 		cipherBlob, err := readZipEntry(zr, zipEncryptedPayload)
 		if err != nil {
-			return SyncPayload{}, env, errors.New("加密同步包缺少 payload.enc")
+			return SyncPayload{}, env, fmt.Errorf("同步包读取 payload.enc 失败：%w", err)
 		}
 		salt, err := base64.StdEncoding.DecodeString(env.Salt)
 		if err != nil || len(salt) == 0 {
@@ -522,6 +529,9 @@ func writeZipJSON(zw *zip.Writer, name string, v any) error {
 }
 
 func writeZipBytes(zw *zip.Writer, name string, data []byte, method uint16) error {
+	if len(data) > maxSyncBytes {
+		return fmt.Errorf("%s：%w", name, errSyncTooLarge)
+	}
 	hdr := &zip.FileHeader{
 		Name:     name,
 		Method:   method,
@@ -537,21 +547,38 @@ func writeZipBytes(zw *zip.Writer, name string, data []byte, method uint16) erro
 	return nil
 }
 
+// readSyncData 多读一字节区分恰好到达上限和超限，严禁将截断内容当作完整同步数据。
+func readSyncData(r io.Reader, limit int64) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if int64(len(data)) > limit {
+		return nil, errSyncTooLarge
+	}
+	return data, err
+}
+
+// readZipEntry 先根据声明大小快速拒绝，再按实际解压字节数限制读取。
 func readZipEntry(zr *zip.Reader, name string) ([]byte, error) {
 	for _, f := range zr.File {
 		if f.Name == name {
+			if f.UncompressedSize64 > maxSyncBytes {
+				return nil, errSyncTooLarge
+			}
 			rc, err := f.Open()
 			if err != nil {
 				return nil, err
 			}
 			defer rc.Close()
-			return io.ReadAll(io.LimitReader(rc, 64<<20))
+			return readSyncData(rc, maxSyncBytes)
 		}
 	}
 	return nil, os.ErrNotExist
 }
 
+// gzipCompress 写入前使用与解压端相同的大小约束。
 func gzipCompress(data []byte) ([]byte, error) {
+	if len(data) > maxSyncBytes {
+		return nil, errSyncTooLarge
+	}
 	var buf bytes.Buffer
 	zw := gzip.NewWriter(&buf)
 	if _, err := zw.Write(data); err != nil {
@@ -564,11 +591,12 @@ func gzipCompress(data []byte) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
+// gzipDecompress 限制解压后总字节数，包括串联的 gzip 数据流。
 func gzipDecompress(data []byte) ([]byte, error) {
 	zr, err := gzip.NewReader(bytes.NewReader(data))
 	if err != nil {
 		return nil, err
 	}
 	defer zr.Close()
-	return io.ReadAll(zr)
+	return readSyncData(zr, maxSyncBytes)
 }

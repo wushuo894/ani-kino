@@ -51,7 +51,7 @@ async function loadCollections(start = 0, keepCurrentPage = false) {
     collections.value = []
   }
   await load(
-    () => App.listShelfCollections(props.sourceId, props.shelfId, start, props.keyword?.trim() || ''),
+    (signal) => App.listShelfCollections.with({ signal })(props.sourceId, props.shelfId, start, props.keyword?.trim() || ''),
     (page) => {
       collections.value = page.entries ?? []
       directoryNext.value = page.nextStart ?? 0
@@ -83,7 +83,7 @@ async function openCollection(col: FolderEntry, start = 0, keepCurrentPage = fal
     collectionTotal.value = 0
   }
   await load(
-    () => App.listCollectionPage(props.sourceId, props.shelfId, col.id, start, props.keyword?.trim() || ''),
+    (signal) => App.listCollectionPage.with({ signal })(props.sourceId, props.shelfId, col.id, start, props.keyword?.trim() || ''),
     (page) => {
       collectionItems.value = page.items ?? []
       collectionTotal.value = page.total

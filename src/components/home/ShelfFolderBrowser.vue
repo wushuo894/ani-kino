@@ -80,7 +80,7 @@ async function loadFolder(folderId: string, start = 0, keepCurrentPage = false) 
     entries.value = []
   }
   await load(
-    () => App.browseShelfFolder(props.sourceId, props.shelfId, folderId, start),
+    (signal) => App.browseShelfFolder.with({ signal })(props.sourceId, props.shelfId, folderId, start),
     (page) => {
       entries.value = page.entries ?? []
       folderNext.value = page.nextStart ?? 0
