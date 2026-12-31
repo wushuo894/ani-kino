@@ -56,6 +56,7 @@ const (
 	mpvRenderParamOpenGLInitParams int32 = 2
 	mpvRenderParamOpenGLFBO        int32 = 3
 	mpvRenderParamFlipY            int32 = 4
+	mpvRenderParamBlockForTarget   int32 = 12
 )
 
 type mpvRenderParam struct {
@@ -285,6 +286,7 @@ func initDarwinRuntime() error {
 						surfaceMu.RUnlock()
 						if s != nil {
 							s.inLiveResize.Store(true)
+							s.signalRender()
 						}
 					},
 				},
@@ -311,10 +313,8 @@ func initDarwinRuntime() error {
 						surfaceMu.RUnlock()
 						if s != nil {
 							s.updateBackingSizeOnMain()
-							// 全屏动画或拖动缩放期间不触发重绘，避免与 AppKit 主线程争抢 CGLLockContext 导致掉帧卡顿
-							if !s.isSuspended() {
-								s.signalRender()
-							}
+							// AppKit 只发布最新尺寸，后台渲染线程负责合并拖动期间的请求。
+							s.signalRender()
 						}
 					},
 				},
@@ -519,11 +519,9 @@ func (s *embeddedSurface) updateBackingSizeOnMain() {
 	s.backingH.Store(int32(backing.Size.Height))
 }
 
+// isSuspended 只在显式窗口过渡期间暂停，用户拖动边框不能阻断视频帧。
 func (s *embeddedSurface) isSuspended() bool {
 	if s == nil {
-		return true
-	}
-	if s.inLiveResize.Load() {
 		return true
 	}
 	until := s.suspendUntilMs.Load()
@@ -551,7 +549,6 @@ func (s *embeddedSurface) EndTransition() {
 		return
 	}
 	s.suspendUntilMs.Store(0)
-	s.inLiveResize.Store(false)
 	s.signalRender()
 }
 
@@ -596,6 +593,8 @@ func (s *embeddedSurface) renderLoop() {
 	defer runtime.UnlockOSThread()
 	defer close(s.loopDone)
 
+	// 等待期间不持有 CGL 锁。容量为 1 的 renderCh 合并尺寸更新和 mpv 的帧通知。
+	var lastDraw time.Time
 	for {
 		select {
 		case <-s.stopCh:
@@ -650,6 +649,17 @@ func (s *embeddedSurface) renderLoop() {
 			}
 			reply <- captureResult{img: img}
 		case <-s.renderCh:
+			if s.inLiveResize.Load() {
+				// 拖动时最多 30 帧/秒，限制高频 reshape 触发的纹理重分配。
+				if delay := time.Second/30 - time.Since(lastDraw); delay > 0 {
+					select {
+					case <-time.After(delay):
+					case <-s.stopCh:
+						cglSetCurrentCtx(0)
+						return
+					}
+				}
+			}
 			if s.tornDown.Load() || s.isSuspended() || s.renderCtx == 0 || s.cglCtx == 0 {
 				continue
 			}
@@ -662,6 +672,7 @@ func (s *embeddedSurface) renderLoop() {
 			cglLockContext(s.cglCtx)
 			cglSetCurrentCtx(s.cglCtx)
 
+			lastDraw = time.Now()
 			if target, ok := s.renderFrame(w, h); ok {
 				s.presentRenderFrame(target)
 			}
@@ -702,9 +713,15 @@ func (s *embeddedSurface) renderFrame(w, h int32) (*edrTarget, bool) {
 	}
 
 	flipY := int32(1)
+	// 交互缩放时不在 CGL 锁内等待下一帧的目标时间，正常播放仍按 mpv 时钟同步。
+	blockForTarget := int32(1)
+	if s.inLiveResize.Load() {
+		blockForTarget = 0
+	}
 	params := []mpvRenderParam{
 		{Type: mpvRenderParamOpenGLFBO, Data: unsafe.Pointer(&fbo)},
 		{Type: mpvRenderParamFlipY, Data: unsafe.Pointer(&flipY)},
+		{Type: mpvRenderParamBlockForTarget, Data: unsafe.Pointer(&blockForTarget)},
 		{Type: mpvRenderParamInvalid, Data: nil},
 	}
 	if s.renderFn(s.renderCtx, &params[0]) < 0 {
