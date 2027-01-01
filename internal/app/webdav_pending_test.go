@@ -273,6 +273,7 @@ func TestSourceDeletionCloudSync(t *testing.T) {
 	src2 := model.MediaSource{ID: "src-2", Name: "备 Emby", Type: model.SourceEmby, URL: "https://emby2.test"}
 	localSrc := model.MediaSource{ID: "local-1", Name: "本地目录", Type: model.SourceLocal, LocalPaths: []string{"/media"}}
 
+	// 两台设备都以 src-1 为默认首页，确保旧快照也带有这个 ID。
 	for _, a := range []*App{devA, devB} {
 		if err := a.store.SaveSource(src1); err != nil {
 			t.Fatal(err)
@@ -280,17 +281,17 @@ func TestSourceDeletionCloudSync(t *testing.T) {
 		if err := a.store.SaveSource(localSrc); err != nil {
 			t.Fatal(err)
 		}
+		settings, err := a.store.GetSettings()
+		if err != nil {
+			t.Fatal(err)
+		}
+		settings.DefaultHomeSourceID = src1.ID
+		if err := a.store.SaveSettings(settings); err != nil {
+			t.Fatal(err)
+		}
 	}
-	// 设备 B 额外新建一个尚未上传的源，并把 src-1 设为默认首页源
+	// 设备 B 额外新建一个尚未上传的源。
 	if err := devB.store.SaveSource(src2); err != nil {
-		t.Fatal(err)
-	}
-	bSettings, err := devB.store.GetSettings()
-	if err != nil {
-		t.Fatal(err)
-	}
-	bSettings.DefaultHomeSourceID = src1.ID
-	if err := devB.store.SaveSettings(bSettings); err != nil {
 		t.Fatal(err)
 	}
 
@@ -298,6 +299,9 @@ func TestSourceDeletionCloudSync(t *testing.T) {
 	oldSnapshotPayload, _, err := devA.buildSyncPayload()
 	if err != nil {
 		t.Fatal(err)
+	}
+	if oldSnapshotPayload.Settings.DefaultHomeSourceID != src1.ID {
+		t.Fatal("有效的默认首页源应随快照上传")
 	}
 	oldSnapshotEnv := webdavsync.Envelope{UpdatedAt: time.Now().UnixMilli()}
 
@@ -314,6 +318,8 @@ func TestSourceDeletionCloudSync(t *testing.T) {
 	}
 
 	// 3. 设备 B 拉取同步包：src-1 应被删除且默认首页重置，本地源与未上传的 src-2 应保留
+	// 模拟旧版客户端上传删除记录时仍携带原首页配置。
+	afterDeletePayload.Settings.DefaultHomeSourceID = src1.ID
 	res, err := devB.applySyncPayload(afterDeletePayload, webdavsync.Envelope{UpdatedAt: time.Now().UnixMilli()}, "pull")
 	if err != nil {
 		t.Fatalf("设备 B 应用同步包失败：%v", err)
@@ -341,6 +347,9 @@ func TestSourceDeletionCloudSync(t *testing.T) {
 	if _, err := devB.store.GetSource(src1.ID); err == nil {
 		t.Fatal("旧同步包不应使已删除的 src-1 复活")
 	}
+	if cfg, err := devB.store.GetSettings(); err != nil || cfg.DefaultHomeSourceID != "" {
+		t.Fatalf("旧包不应恢复失效的默认首页源：got=%q err=%v", cfg.DefaultHomeSourceID, err)
+	}
 
 	// 5. 显式执行历史快照恢复（restore）：应成功恢复 src-1 并清除本机墓碑
 	if _, err := devB.applySyncPayload(oldSnapshotPayload, oldSnapshotEnv, "restore"); err != nil {
@@ -351,5 +360,33 @@ func TestSourceDeletionCloudSync(t *testing.T) {
 	}
 	if deleted, err := devB.store.IsSourceDeleted(src1.ID); err != nil || deleted {
 		t.Fatalf("历史快照恢复后应清除 src-1 的删除墓碑：deleted=%v err=%v", deleted, err)
+	}
+	if cfg, err := devB.store.GetSettings(); err != nil || cfg.DefaultHomeSourceID != src1.ID {
+		t.Fatalf("快照还原播放源后应保留有效的默认首页：got=%q err=%v", cfg.DefaultHomeSourceID, err)
+	}
+}
+
+// TestSyncHomeSourceExport 验证同步包不会携带失效或本机目录源的首页 ID，打包不改本机设置。
+func TestSyncHomeSourceExport(t *testing.T) {
+	a := openSyncTestApp(t, filepath.Join(t.TempDir(), "home.db"))
+	if err := a.store.SaveSource(model.MediaSource{ID: "local", Name: "本地目录", Type: model.SourceLocal}); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"missing", "local"} {
+		cfg := model.DefaultSettings()
+		cfg.DefaultHomeSourceID = id
+		if err := a.store.SaveSettings(cfg); err != nil {
+			t.Fatal(err)
+		}
+		payload, _, err := a.buildSyncPayload()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if payload.Settings.DefaultHomeSourceID != "" {
+			t.Fatalf("同步包包含未导出的首页源 %q", id)
+		}
+		if saved, err := a.store.GetSettings(); err != nil || saved.DefaultHomeSourceID != id {
+			t.Fatalf("打包不应改写本机默认首页 %q：got=%q err=%v", id, saved.DefaultHomeSourceID, err)
+		}
 	}
 }

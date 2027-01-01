@@ -349,6 +349,19 @@ func (a *App) pullWebDAVFile(relPath, action string) (model.WebDAVSyncResult, er
 	return res, nil
 }
 
+// clearMissingHomeSource 仅保留当前可用的默认首页源，失效的 ID 回退到全部播放源。
+func clearMissingHomeSource(settings *model.AppSettings, sources []model.MediaSource) {
+	if settings.DefaultHomeSourceID == "" {
+		return
+	}
+	for _, src := range sources {
+		if src.ID == settings.DefaultHomeSourceID {
+			return
+		}
+	}
+	settings.DefaultHomeSourceID = ""
+}
+
 // buildSyncPayload 采集所有需要同步的数据，自动剔除本地目录源及其关联的收藏/历史/已看记录。
 func (a *App) buildSyncPayload() (webdavsync.SyncPayload, int, error) {
 	allSources, err := a.store.ListSources()
@@ -372,6 +385,8 @@ func (a *App) buildSyncPayload() (webdavsync.SyncPayload, int, error) {
 		return webdavsync.SyncPayload{}, 0, err
 	}
 	settings = webdavsync.StripLocalShelfSettings(settings, localSourceIDs)
+	// 只清理上传副本，避免把已删除或仅在本机存在的目录源 ID 带到其他设备。
+	clearMissingHomeSource(&settings, syncSources)
 
 	allFavs, err := a.store.ListFavorites()
 	if err != nil {
@@ -450,10 +465,6 @@ func (a *App) applySyncPayload(payload webdavsync.SyncPayload, env webdavsync.En
 		a.invalidatePlayDetailCache(id, "")
 		a.invalidateStreams(id)
 		a.invalidateSourceAdminCache(id)
-		if cfg, serr := a.store.GetSettings(); serr == nil && cfg.DefaultHomeSourceID == id {
-			cfg.DefaultHomeSourceID = ""
-			_ = a.store.SaveSettings(cfg)
-		}
 	}
 
 	importedSources := 0
@@ -503,13 +514,19 @@ func (a *App) applySyncPayload(payload webdavsync.SyncPayload, env webdavsync.En
 		importedSources++
 	}
 
-	// 收集本机本地目录源 ID，合并设置时保留其媒体库排序与隐藏配置。
+	// 旧包可能同时带回已拦截的源及其首页设置，按合并后实际存在的源校验，再一次性写入设置。
+	curSources, err := a.store.ListSources()
+	if err != nil {
+		return model.WebDAVSyncResult{}, fmt.Errorf("读取同步后的播放源失败：%w", err)
+	}
+	clearMissingHomeSource(&payload.Settings, curSources)
 	localSourceIDs := make(map[string]struct{})
-	if curSources, serr := a.store.ListSources(); serr == nil {
-		for _, s := range curSources {
-			if s.Type == model.SourceLocal {
-				localSourceIDs[s.ID] = struct{}{}
-			}
+	validSources := make(map[string]struct{})
+	for _, s := range curSources {
+		if s.Type == model.SourceLocal {
+			localSourceIDs[s.ID] = struct{}{}
+		} else {
+			validSources[s.ID] = struct{}{}
 		}
 	}
 
@@ -528,14 +545,6 @@ func (a *App) applySyncPayload(payload webdavsync.SyncPayload, env webdavsync.En
 
 	// 合并收藏（仅写入当前有效的非本地源）
 	importedFavs := 0
-	validSources := make(map[string]struct{})
-	if curSources, err := a.store.ListSources(); err == nil {
-		for _, s := range curSources {
-			if s.Type != model.SourceLocal {
-				validSources[s.ID] = struct{}{}
-			}
-		}
-	}
 	for _, fav := range payload.Favorites {
 		if strings.TrimSpace(fav.SourceID) == "" || strings.TrimSpace(fav.ItemID) == "" {
 			continue
