@@ -7,6 +7,39 @@ import (
 	"testing"
 )
 
+// TestTrayClickHandlers 验证各平台的点击分工，避免 Windows 右键菜单重复弹出。
+func TestTrayClickHandlers(t *testing.T) {
+	for _, tt := range []struct {
+		goos        string
+		showOnLeft  bool
+		menuOnRight bool
+	}{
+		{goos: "windows", showOnLeft: true},
+		{goos: "linux", showOnLeft: true, menuOnRight: true},
+		{goos: "darwin"},
+	} {
+		t.Run(tt.goos, func(t *testing.T) {
+			var shown, menus int
+			left, right := trayClickHandlers(tt.goos, func() { shown++ }, func() { menus++ })
+			if (left != nil) != tt.showOnLeft || (right != nil) != tt.menuOnRight {
+				t.Fatalf("托盘回调注册异常：左键=%t，右键=%t", left != nil, right != nil)
+			}
+			if left != nil {
+				left()
+				if shown != 1 || menus != 0 {
+					t.Fatal("左键应只唤起一次主窗口")
+				}
+			}
+			if right != nil {
+				right()
+				if shown != 1 || menus != 1 {
+					t.Fatal("右键应只弹出一次菜单")
+				}
+			}
+		})
+	}
+}
+
 func TestMacTemplateTrayIconPNG(t *testing.T) {
 	if len(appIconPNG) == 0 {
 		iconBytes, err := os.ReadFile("../../resources/icon.png")

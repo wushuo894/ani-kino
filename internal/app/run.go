@@ -4,6 +4,7 @@ import (
 	"log"
 	"os"
 	"runtime"
+	"time"
 
 	"github.com/egoist/mygo"
 	_ "github.com/egoist/mygo/locales/zh-Hans"
@@ -62,10 +63,31 @@ func Run(iconPNG []byte) error {
 			window.Focus()
 		}
 	})
+	// 退出回调在主线程依次触发，按本次退出请求计时，区分窗口关闭与事件循环停止的耗时。
+	var quitStarted time.Time
+	logQuitStage := func(stage string) {
+		if quitStarted.IsZero() {
+			log.Printf("[AniKino][Quit] %s", stage)
+			return
+		}
+		log.Printf("[AniKino][Quit] %s，累计耗时 %d ms", stage, time.Since(quitStarted).Milliseconds())
+	}
 	mygo.App.OnBeforeQuit(func(e *mygo.QuitEvent) {
+		quitStarted = time.Now()
+		logQuitStage("开始处理退出请求")
 		HandleBeforeQuit(svc, e)
 	})
-	mygo.App.OnQuitCanceled(func() { svc.quitRequested = false })
+	mygo.App.OnQuitCanceled(func() {
+		svc.quitRequested = false
+		logQuitStage("退出已取消")
+		quitStarted = time.Time{}
+	})
+	mygo.App.OnWillQuit(func(_ *mygo.QuitEvent) {
+		logQuitStage("窗口已关闭，准备停止事件循环")
+	})
+	mygo.App.OnQuit(func() {
+		logQuitStage("进入 MyGo OnQuit 回调")
+	})
 
 	mygo.App.WhenReady(func() {
 		if runtime.GOOS == "darwin" {
@@ -88,6 +110,8 @@ func Run(iconPNG []byte) error {
 	})
 
 	runErr := mygo.App.Run()
+	// MyGo 超时强制退出时也会触发 OnQuit，只有 Run 返回后才会执行应用清理。
+	logQuitStage("MyGo App.Run 已返回，开始释放应用资源")
 	svc.shutdown()
 	return runErr
 }

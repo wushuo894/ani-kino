@@ -208,6 +208,19 @@ func (a *App) showMainWindow() {
 	}
 }
 
+// trayClickHandlers 按平台选择需要应用处理的托盘点击，nil 表示交给系统或 MyGo。
+func trayClickHandlers(goos string, showWindow, popUpMenu func()) (left, right func()) {
+	switch goos {
+	case "darwin":
+		return nil, nil
+	case "windows":
+		// MyGo 在右键回调结束后会自动弹出 TrayOptions.Menu，手动弹出会让菜单再次打开。
+		return showWindow, nil
+	default:
+		return showWindow, popUpMenu
+	}
+}
+
 // syncTray 根据设置实时创建或销毁系统托盘图标与菜单，无需重启生效。
 func (a *App) syncTray(enabled bool) {
 	a.trayMu.Lock()
@@ -263,14 +276,12 @@ func (a *App) syncTray(enabled bool) {
 		log.Printf("[AniKino] 创建系统托盘失败：%v", err)
 		return
 	}
-	// Windows / Linux 下左键单击直接唤起主窗口，右键弹出托盘菜单
-	if runtime.GOOS != "darwin" {
-		t.OnClick(func() {
-			a.showMainWindow()
-		})
-		t.OnRightClick(func() {
-			t.PopUpMenu()
-		})
+	left, right := trayClickHandlers(runtime.GOOS, a.showMainWindow, t.PopUpMenu)
+	if left != nil {
+		t.OnClick(left)
+	}
+	if right != nil {
+		t.OnRightClick(right)
 	}
 	a.tray = t
 }
@@ -328,6 +339,7 @@ func (a *App) confirmQuitIfScraping() bool {
 
 // requestQuitFromTray 从系统托盘菜单发起退出，同样受刮削中二次确认保护。
 func (a *App) requestQuitFromTray() {
+	log.Println("[AniKino][Quit] 收到托盘退出请求")
 	if !a.confirmQuitIfScraping() {
 		return
 	}
