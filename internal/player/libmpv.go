@@ -400,8 +400,15 @@ func (m *Manager) playLocked(req PlayRequest) error {
 	}
 
 	// 由宿主接收日志事件并限制文件大小；禁用原生 log-file 后切集也不会重开或覆盖文件。
+	logLevel := ""
 	if m.logDir != "" {
-		if code := api.requestLogMessages(ctx, "debug"); code < 0 {
+		logLevel = "debug"
+	} else if runtime.GOOS == "windows" && req.Settings.AudioPassthrough {
+		// 未开启文件日志时仍接收直通失败信号，不保存日志内容。
+		logLevel = "info"
+	}
+	if logLevel != "" {
+		if code := api.requestLogMessages(ctx, logLevel); code < 0 {
 			log.Printf("[AniKino][Player] 订阅 libmpv 日志失败（错误码 %d）", code)
 		}
 	}
@@ -1015,6 +1022,29 @@ func logDecoderConfiguration(api *libmpvAPI, ctx uintptr) {
 		readStringProp(api, ctx, "video-params/primaries"), readStringProp(api, ctx, "video-params/gamma"))
 }
 
+// recoverPCMStartup 在 WASAPI 直通失败后模拟一次原位拖动，让 mpv 重新同步音视频。
+// 直通已由 mpv 回退到 PCM，不改全局设置，也不提前报告播放就绪。
+func (m *Manager) recoverPCMStartup(api *libmpvAPI, ctx uintptr, gen uint64, req PlayRequest) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	// 与切集注册互斥，避免迟到的恢复操作跳转下一集。
+	if m.activeCtx != ctx || m.activeLoadGen != gen || m.session != req.Session ||
+		m.stoppedManually || m.readyLoadGen == gen || m.activeReqFinished {
+		return
+	}
+	if readStringProp(api, ctx, "seekable") != "yes" || readStringProp(api, ctx, "pause") == "yes" ||
+		readStringProp(api, ctx, "paused-for-cache") == "yes" {
+		return
+	}
+	pos := readFloatProp(api, ctx, "time-pos")
+	// 首次 restart 前时间轴可能尚未建立，沿用 loadfile 的续播位置。
+	if pos <= 0 && req.StartSec > 5 {
+		pos = req.StartSec
+	}
+	code := api.setPropertyString(ctx, "time-pos", fmt.Sprintf("%.6f", math.Max(0, pos)))
+	log.Printf("[AniKino][Playback] PCM 回退后原位恢复起播 session=%d result=%d", req.Session, code)
+}
+
 func (m *Manager) runEventLoop(api *libmpvAPI, ctx uintptr, surface *embeddedSurface, useWID bool, doneCh chan struct{}, req PlayRequest) {
 	var mpvLog *logger.RotatingWriter
 	if m.logDir != "" {
@@ -1087,6 +1117,9 @@ func (m *Manager) runEventLoop(api *libmpvAPI, ctx uintptr, surface *embeddedSur
 
 	subsMounted := false
 	recheckedAfterRestart := false
+	// 恢复窗口仅属于当前文件，每次加载最多尝试一次。
+	var pcmDeadline time.Time
+	pcmAttempted := false
 	seeking := false
 	replacedFile := false
 	var lastSampleAt time.Time
@@ -1119,6 +1152,8 @@ func (m *Manager) runEventLoop(api *libmpvAPI, ctx uintptr, surface *embeddedSur
 			curReq = latestReq
 			subsMounted = false
 			recheckedAfterRestart = false
+			pcmDeadline = time.Time{}
+			pcmAttempted = false
 			replacedFile = true
 			lastPos = 0
 			lastDur = 0
@@ -1193,12 +1228,32 @@ func (m *Manager) runEventLoop(api *libmpvAPI, ctx uintptr, surface *embeddedSur
 				})
 			}
 		}
+		// 正常起播或用户已拖动时取消恢复；只在确实收到 PCM 回退消息后等待两秒。
+		if ev != nil && (ev.EventID == mpvEventPlaybackRestart || ev.EventID == mpvEventSeek ||
+			ev.EventID == mpvEventEndFile || ev.EventID == mpvEventShutdown) {
+			pcmDeadline = time.Time{}
+		}
+		if !pcmDeadline.IsZero() && subsMounted && !recheckedAfterRestart && time.Now().After(pcmDeadline) {
+			pcmDeadline = time.Time{}
+			pcmAttempted = true
+			m.recoverPCMStartup(api, ctx, curGen, curReq)
+		}
 		if ev == nil || ev.EventID == mpvEventNone {
 			continue
 		}
 		// 日志事件不触发读取播放进度，避免调试输出放大轮询开销。
 		if ev.EventID == mpvEventLogMessage {
-			if mpvLog != nil && ev.Data != nil {
+			if ev.Data == nil {
+				continue
+			}
+			if runtime.GOOS == "windows" && curReq.Settings.AudioPassthrough && !recheckedAfterRestart &&
+				!pcmAttempted && pcmDeadline.IsZero() && idleDeadline.IsZero() && !replacedFile {
+				entry := (*mpvLogMessage)(ev.Data)
+				if goStringFromPtr(entry.Prefix) == "cplayer" && strings.Contains(goStringFromPtr(entry.Text), "Falling back to PCM output") {
+					pcmDeadline = time.Now().Add(2 * time.Second)
+				}
+			}
+			if mpvLog != nil {
 				entry := (*mpvLogMessage)(ev.Data)
 				if _, err := fmt.Fprintf(mpvLog, "%s [%s][%s] %s\n", time.Now().Format(time.RFC3339Nano),
 					goStringFromPtr(entry.Level), goStringFromPtr(entry.Prefix),
