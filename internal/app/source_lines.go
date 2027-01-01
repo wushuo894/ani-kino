@@ -197,7 +197,7 @@ func (a *App) switchSourceLineLocked(src model.MediaSource, lineID string) (mode
 			return src, nil
 		}
 		updated := sourceOnLine(src, line)
-		if err := a.store.SaveSource(updated); err != nil {
+		if err := a.store.SaveSourceLine(updated); err != nil {
 			return src, err
 		}
 		a.countMu.Lock()

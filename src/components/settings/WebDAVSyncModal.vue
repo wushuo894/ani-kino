@@ -232,7 +232,8 @@ async function handleTest() {
   }
 }
 
-async function handlePush() {
+// 普通上传先合并，只有单独确认的覆盖操作可以跳过云端内容。
+async function handlePush(force = false) {
   if (busy.value) return
   if (!isConfigured.value) {
     message.warning(isICloud.value ? (icloudStatus.value?.reason || '未检测到可用的 iCloud Drive') : '请先填写 WebDAV 服务地址')
@@ -240,9 +241,15 @@ async function handlePush() {
   }
   pushing.value = true
   try {
+    if (force && !(await confirmAction({
+      title: '用本机数据覆盖云端？',
+      content: '将先归档云端文件，再用本机数据替换它。其他设备尚未合并的改动可能丢失。若旧文件已加密，恢复快照时仍需原密码。',
+      confirmText: '确认覆盖',
+      tone: 'danger',
+    }))) return
     const ok = await persistConfigSilent()
     if (!ok) return
-    const res = await Backend.pushWebDAVSync()
+    const res = force ? await Backend.forcePushWebDAVSync() : await Backend.pushWebDAVSync()
     if (res.warnings && res.warnings.length > 0) {
       message.warning(`${res.summary}（${res.warnings.join('；')}）`, { duration: 7000 })
     } else {
@@ -327,7 +334,7 @@ async function handleRestoreSnapshot(item: WebDAVSnapshotItem) {
   if (busy.value) return
   const ok = await confirmAction({
     title: '恢复历史快照',
-    content: `确定从快照「${item.name}」恢复数据到本机吗？本机本地目录源与硬件/窗口设置将保留。`,
+    content: `确定从快照「${item.name}」恢复数据到本机吗？本地目录源和本机硬件、窗口设置将保留。开启自动同步后，恢复的播放源也会同步到其他设备。`,
     tone: 'warning',
     confirmText: '确认恢复',
   })
@@ -603,10 +610,16 @@ async function handleRestoreSnapshot(item: WebDAVSnapshotItem) {
                 block
                 :loading="pushing"
                 :disabled="busy && !pushing"
-                @click="handlePush"
+                @click="handlePush()"
               >
                 <template #icon><NIcon><CloudUploadOutline /></NIcon></template>
-                上传到云端
+                合并并上传
+              </NButton>
+            </div>
+
+            <div class="wd-force-upload">
+              <NButton text size="tiny" type="error" :disabled="busy" @click="handlePush(true)">
+                用本机数据覆盖云端…
               </NButton>
             </div>
 
@@ -976,6 +989,12 @@ async function handleRestoreSnapshot(item: WebDAVSnapshotItem) {
   gap: 6px 14px;
   font-size: 11.5px;
   color: var(--ink-secondary);
+}
+
+.wd-force-upload {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 8px;
 }
 
 .wd-snapshots {

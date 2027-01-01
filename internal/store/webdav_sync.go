@@ -32,6 +32,7 @@ type storedWebDAVSyncConfig struct {
 	LastSyncAction      string `json:"lastSyncAction"`
 	LastSyncSummary     string `json:"lastSyncSummary"`
 	LastSyncError       string `json:"lastSyncError,omitempty"`
+	LastRemoteDigest    string `json:"lastRemoteDigest,omitempty"`
 	LastRemoteUpdatedAt int64  `json:"lastRemoteUpdatedAt"`
 	LastSnapshotAt      int64  `json:"lastSnapshotAt"`
 }
@@ -81,6 +82,7 @@ func (s *Store) GetWebDAVSyncConfig() (model.WebDAVSyncConfig, error) {
 	cfg.LastSyncAction = st.LastSyncAction
 	cfg.LastSyncSummary = st.LastSyncSummary
 	cfg.LastSyncError = st.LastSyncError
+	cfg.LastRemoteDigest = st.LastRemoteDigest
 	cfg.LastRemoteUpdatedAt = st.LastRemoteUpdatedAt
 	cfg.LastSnapshotAt = st.LastSnapshotAt
 	if st.PasswordCipher != "" {
@@ -146,6 +148,7 @@ func (s *Store) SaveWebDAVSyncConfig(cfg model.WebDAVSyncConfig) error {
 		LastSyncAction:      cfg.LastSyncAction,
 		LastSyncSummary:     cfg.LastSyncSummary,
 		LastSyncError:       cfg.LastSyncError,
+		LastRemoteDigest:    cfg.LastRemoteDigest,
 		LastRemoteUpdatedAt: cfg.LastRemoteUpdatedAt,
 		LastSnapshotAt:      cfg.LastSnapshotAt,
 	}
@@ -265,7 +268,12 @@ func (s *Store) MergeWatchHistoryBatch(items []model.WatchHistoryItem) (int, err
 		}
 		validSources[id] = struct{}{}
 	}
-	srcRows.Close()
+	if err := srcRows.Err(); err != nil {
+		return 0, err
+	}
+	if err := srcRows.Close(); err != nil {
+		return 0, err
+	}
 
 	merged := 0
 	for _, it := range items {
@@ -366,7 +374,12 @@ func (s *Store) MergePlayedItemsBatch(items []model.PlayedItemRecord) (int, erro
 		}
 		validSources[id] = struct{}{}
 	}
-	srcRows.Close()
+	if err := srcRows.Err(); err != nil {
+		return 0, err
+	}
+	if err := srcRows.Close(); err != nil {
+		return 0, err
+	}
 
 	merged := 0
 	for _, it := range items {

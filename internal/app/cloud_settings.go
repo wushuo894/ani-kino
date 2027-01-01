@@ -42,6 +42,10 @@ func (a *App) mergeCloudAppSettings(remote model.AppSettings, target string, loc
 	} else {
 		merged = webdavsync.MergeDeviceLocalSettings(local, remote)
 		merged = webdavsync.MergeDeviceLocalShelfSettings(merged, local, localSourceIDs)
+		// 目录源不随同步包上传，其他设备回传的空首页不能清除本机有效的目录选择。
+		if _, ok := localSourceIDs[local.DefaultHomeSourceID]; ok {
+			merged.DefaultHomeSourceID = local.DefaultHomeSourceID
+		}
 		applyThemeAndProxy(&merged, local, edits.Theme != "", edits.Proxy != "")
 	}
 	return merged, a.store.SaveSettings(merged)

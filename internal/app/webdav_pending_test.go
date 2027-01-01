@@ -37,7 +37,7 @@ func openSyncTestApp(t *testing.T, path string) *App {
 	return a
 }
 
-// TestManualPushReplacesOldPasswordPackage 覆盖手动更换或清除同步密码后直接上传，并保留旧快照。
+// TestManualPushReplacesOldPasswordPackage 验证普通上传阻止错误密码，仅确认覆盖时替换并归档旧包。
 func TestManualPushReplacesOldPasswordPackage(t *testing.T) {
 	oldRaw, _, err := webdavsync.EncodeEnvelope(webdavsync.SyncPayload{}, "test", "old-password")
 	if err != nil {
@@ -79,7 +79,10 @@ func TestManualPushReplacesOldPasswordPackage(t *testing.T) {
 			if err := a.store.SaveWebDAVSyncConfig(cfg); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := a.PushWebDAVSync(); err != nil || !archived.Load() || !uploaded.Load() {
+			if _, err := a.PushWebDAVSync(); err == nil || archived.Load() || uploaded.Load() {
+				t.Fatal("普通上传不应覆盖无法解密的主文件")
+			}
+			if _, err := a.ForcePushWebDAVSync(); err != nil || !archived.Load() || !uploaded.Load() {
 				t.Fatalf("手动上传未替换旧包或归档失败：归档=%t 上传=%t，错误=%v", archived.Load(), uploaded.Load(), err)
 			}
 		})

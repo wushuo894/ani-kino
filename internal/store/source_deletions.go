@@ -128,6 +128,17 @@ func (s *Store) MergeSourceDeletions(deletions []model.SourceDeletion) ([]string
 		if cutoff > 0 && d.DeletedAt < cutoff {
 			continue
 		}
+		// 先核对本机类型与显式恢复版本，旧删除记录不能回滚恢复操作。
+		var srcType string
+		var restored int64
+		err := tx.QueryRowContext(ctx, `SELECT type, COALESCE(restored_at, 0)
+			FROM media_sources LEFT JOIN source_sync_state ON source_id = id WHERE id = ?`, id).Scan(&srcType, &restored)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+		if srcType == model.SourceLocal || restored >= d.DeletedAt {
+			continue
+		}
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO source_deletions (source_id, deleted_at)
 			VALUES (?, ?)
@@ -135,17 +146,7 @@ func (s *Store) MergeSourceDeletions(deletions []model.SourceDeletion) ([]string
 		`, id, d.DeletedAt); err != nil {
 			return nil, err
 		}
-
-		// 仅删除本机存在的非本地播放源，绝不误删本地目录源。
-		var srcType string
-		err := tx.QueryRowContext(ctx, `SELECT type FROM media_sources WHERE id = ?`, id).Scan(&srcType)
 		if errors.Is(err, sql.ErrNoRows) {
-			continue
-		}
-		if err != nil {
-			return nil, err
-		}
-		if srcType == model.SourceLocal {
 			continue
 		}
 

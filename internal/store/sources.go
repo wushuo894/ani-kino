@@ -281,6 +281,18 @@ func (s *Store) GetSourceContext(ctx context.Context, id string) (*model.MediaSo
 
 // SaveSource 新增或更新播放源。
 func (s *Store) SaveSource(src model.MediaSource) error {
+	_, err := s.saveSource(src, sourceWrite{edited: true})
+	return err
+}
+
+// SaveSourceLine 只改变本机使用的入口，避免切线将整个播放源标记为待覆盖的编辑。
+func (s *Store) SaveSourceLine(src model.MediaSource) error {
+	_, err := s.saveSource(src, sourceWrite{})
+	return err
+}
+
+// sourceParams 在取得写事务前完成加密与默认排序计算，云端导入保留原始更新时间。
+func (s *Store) sourceParams(src model.MediaSource, remote bool) (dbgen.UpsertSourceParams, error) {
 	now := time.Now().UnixMilli()
 	if src.CreatedAt == 0 {
 		src.CreatedAt = now
@@ -291,7 +303,9 @@ func (s *Store) SaveSource(src model.MediaSource) error {
 			src.SortOrder = int(maxOrder) + 10
 		}
 	}
-	src.UpdatedAt = now
+	if !remote || src.UpdatedAt == 0 {
+		src.UpdatedAt = now
+	}
 	if src.LocalPaths == nil {
 		src.LocalPaths = []string{}
 	}
@@ -312,7 +326,7 @@ func (s *Store) SaveSource(src model.MediaSource) error {
 
 	pathsBytes, err := json.Marshal(src.LocalPaths)
 	if err != nil {
-		return err
+		return dbgen.UpsertSourceParams{}, err
 	}
 	scrapeEnabled := src.ScrapeEnabled
 	skipExisting := src.ScrapeSkipExisting
@@ -343,17 +357,17 @@ func (s *Store) SaveSource(src model.MediaSource) error {
 		Extra:                src.Extra,
 	})
 	if err != nil {
-		return err
+		return dbgen.UpsertSourceParams{}, err
 	}
 	authCipher := ""
 	if s.box != nil {
 		authCipher, err = s.box.Encrypt(string(authBytes))
 		if err != nil {
-			return err
+			return dbgen.UpsertSourceParams{}, err
 		}
 	}
 
-	err = s.q.UpsertSource(context.Background(), dbgen.UpsertSourceParams{
+	return dbgen.UpsertSourceParams{
 		ID:             src.ID,
 		Name:           src.Name,
 		Type:           src.Type,
@@ -363,13 +377,7 @@ func (s *Store) SaveSource(src model.MediaSource) error {
 		SortOrder:      int64(src.SortOrder),
 		CreatedAt:      src.CreatedAt,
 		UpdatedAt:      src.UpdatedAt,
-	})
-	if err == nil {
-		// 主动保存（含历史快照恢复）时移除同 ID 的旧删除记录，避免后续同步误拦截。
-		_, _ = s.db.ExecContext(context.Background(), `DELETE FROM source_deletions WHERE source_id = ?`, src.ID)
-		s.sourceVersion.Add(1)
-	}
-	return err
+	}, nil
 }
 
 // ReorderSources 按指定 ID 顺序批量更新播放源排序权重（未包含的隐藏源按原序顺延在后）。
@@ -419,14 +427,18 @@ func (s *Store) ReorderSources(sourceIDs []string) error {
 
 	now := time.Now().UnixMilli()
 	for idx, id := range ordered {
-		if _, err := tx.ExecContext(
+		if result, err := tx.ExecContext(
 			ctx,
-			`UPDATE media_sources SET sort_order = ?, updated_at = ? WHERE id = ?`,
-			(idx+1)*10,
-			now,
-			id,
+			`UPDATE media_sources SET sort_order = ?, updated_at = ? WHERE id = ? AND sort_order != ?`,
+			(idx+1)*10, now, id, (idx+1)*10,
 		); err != nil {
 			return err
+		} else if n, err := result.RowsAffected(); err != nil {
+			return err
+		} else if n > 0 {
+			if err := markSourceEdit(ctx, tx, id); err != nil {
+				return err
+			}
 		}
 	}
 	if err := tx.Commit(); err != nil {
@@ -446,8 +458,11 @@ func (s *Store) DeleteSource(id string) error {
 	defer tx.Rollback()
 	qtx := s.q.WithTx(tx)
 
+	// 主动删除一定晚于已看到的恢复版本，即使本机时钟偏慢。
 	var srcType string
-	if err := tx.QueryRowContext(ctx, `SELECT type FROM media_sources WHERE id = ?`, id).Scan(&srcType); err != nil && !errors.Is(err, sql.ErrNoRows) {
+	var restored int64
+	if err := tx.QueryRowContext(ctx, `SELECT type, COALESCE(restored_at, 0) FROM media_sources
+		LEFT JOIN source_sync_state ON source_id = id WHERE id = ?`, id).Scan(&srcType, &restored); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
 
@@ -465,7 +480,7 @@ func (s *Store) DeleteSource(id string) error {
 	}
 	// 非本地播放源记录删除墓碑，供云同步向其他设备传播删除并防止旧快照复活。
 	if srcType != "" && srcType != model.SourceLocal {
-		if err := recordSourceDeletionTx(ctx, tx, id, time.Now().UnixMilli()); err != nil {
+		if err := recordSourceDeletionTx(ctx, tx, id, max(time.Now().UnixMilli(), restored+1)); err != nil {
 			return err
 		}
 	}

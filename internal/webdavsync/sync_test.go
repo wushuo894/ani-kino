@@ -86,6 +86,8 @@ func TestEncodeDecodeEnvelopePlainAndEncrypted(t *testing.T) {
 		HistoryDeletions: []model.WatchHistoryDeletion{
 			{SourceID: "src-emby", ItemID: "item-2", DeletedAt: 1700000007000},
 		},
+		SourceRestores:    map[string]int64{"src-emby": 1700000009000},
+		FavoriteDeletions: []model.FavoriteDeletion{{SourceID: "src-emby", ItemID: "old", DeletedAt: 1700000009000}},
 		SourceDeletions: []model.SourceDeletion{
 			{SourceID: "src-deleted", DeletedAt: 1700000008000},
 		},
@@ -151,6 +153,9 @@ func TestEncodeDecodeEnvelopePlainAndEncrypted(t *testing.T) {
 	if len(decodedPlain.HistoryDeletions) != 1 || decodedPlain.HistoryDeletions[0] != payload.HistoryDeletions[0] {
 		t.Fatalf("明文解包删除记录不匹配：%+v", decodedPlain.HistoryDeletions)
 	}
+	if decodedPlain.SourceRestores["src-emby"] != payload.SourceRestores["src-emby"] || len(decodedPlain.FavoriteDeletions) != 1 || decodedPlain.FavoriteDeletions[0] != payload.FavoriteDeletions[0] {
+		t.Fatal("同步包丢失播放源恢复或取消收藏版本")
+	}
 	if len(decodedPlain.SourceDeletions) != 1 || decodedPlain.SourceDeletions[0] != payload.SourceDeletions[0] {
 		t.Fatalf("明文解包播放源删除记录不匹配：%+v", decodedPlain.SourceDeletions)
 	}
@@ -207,6 +212,9 @@ func TestEncodeDecodeEnvelopePlainAndEncrypted(t *testing.T) {
 	}
 	if len(decodedEnc.HistoryDeletions) != 1 || decodedEnc.HistoryDeletions[0] != payload.HistoryDeletions[0] {
 		t.Fatalf("加密解包删除记录不匹配：%+v", decodedEnc.HistoryDeletions)
+	}
+	if decodedEnc.SourceRestores["src-emby"] != payload.SourceRestores["src-emby"] || len(decodedEnc.FavoriteDeletions) != 1 || decodedEnc.FavoriteDeletions[0] != payload.FavoriteDeletions[0] {
+		t.Fatal("同步包丢失播放源恢复或取消收藏版本")
 	}
 	if len(decodedEnc.SourceDeletions) != 1 || decodedEnc.SourceDeletions[0] != payload.SourceDeletions[0] {
 		t.Fatalf("加密解包播放源删除记录不匹配：%+v", decodedEnc.SourceDeletions)
@@ -402,6 +410,14 @@ func TestICloudClientAtomicReadWriteAndPlaceholderList(t *testing.T) {
 		t.Fatalf("iCloud Get 异常：err=%v body=%q", err, string(got))
 	}
 
+	// iCloud 后台同步落盘的新内容不能被基于旧版本的提交覆盖。
+	if err := cli.PutIfUnchanged(ctx, SyncFileName, []byte("mine"), []byte("zip-bytes-v1"), ""); !errors.Is(err, ErrConflict) {
+		t.Fatalf("旧版本应报告冲突：%v", err)
+	}
+	if err := cli.PutIfUnchanged(ctx, SyncFileName, []byte("mine"), got, ""); err != nil {
+		t.Fatal(err)
+	}
+
 	// 验证快照目录列举与 .icloud 占位符名称还原
 	if err := cli.EnsureDir(ctx, SnapshotsDirName); err != nil {
 		t.Fatalf("EnsureDir snapshots 失败：%v", err)
@@ -508,6 +524,66 @@ func TestSyncReadLimit(t *testing.T) {
 		}
 		if limit == 7 && (data != nil || !errors.Is(err, errSyncTooLarge)) {
 			t.Fatalf("超限不应返回截断数据：%q, %v", data, err)
+		}
+	}
+}
+
+// TestChangeManifest 拒绝新包中缺失的删除模块，同时允许没有操作计数的旧版清单。
+func TestChangeManifest(t *testing.T) {
+	payload := SyncPayload{SourceDeletions: []model.SourceDeletion{{SourceID: "gone", DeletedAt: 100}}}
+	raw, _, err := EncodeEnvelope(payload, "test", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var truncated bytes.Buffer
+	writer := zip.NewWriter(&truncated)
+	for _, file := range zr.File {
+		if file.Name != zipSourceDeletionsFile {
+			if err := writer.Copy(file); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := DecodeEnvelope(truncated.Bytes(), ""); err == nil {
+		t.Fatal("缺失的删除记录被当作空数据")
+	}
+	old, manifest, err := DecodeEnvelope(raw, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest.Changes = nil
+	if _, _, err := validateSyncPayload(old, manifest); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestConditionalCreateAndFallback 验证首次上传与无强 ETag 时，云端已变化均会阻止覆盖。
+func TestConditionalCreateAndFallback(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "GET" {
+			_, _ = w.Write([]byte("other"))
+			return
+		}
+		if r.Header.Get("If-None-Match") != "*" {
+			t.Error("未保护首次创建或覆写了已变化的文件")
+		}
+		w.WriteHeader(http.StatusPreconditionFailed)
+	}))
+	defer srv.Close()
+	c, err := NewClient(model.WebDAVSyncConfig{URL: srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, previous := range [][]byte{nil, []byte("old")} {
+		if err := c.PutIfUnchanged(context.Background(), SyncFileName, []byte("new"), previous, ""); !errors.Is(err, ErrConflict) {
+			t.Fatalf("应提示冲突：%v", err)
 		}
 	}
 }

@@ -561,6 +561,13 @@ type WatchHistoryDeletion struct {
 	DeletedAt int64  `json:"deletedAt"`
 }
 
+// FavoriteDeletion 按来源和作品记录取消收藏的时间，供其他设备忽略旧收藏。
+type FavoriteDeletion struct {
+	SourceID  string `json:"sourceId"`
+	ItemID    string `json:"itemId"`
+	DeletedAt int64  `json:"deletedAt"`
+}
+
 // SourceDeletion 记录一次非本地播放源的删除，用于跨设备同步删除并拦截旧快照恢复。
 type SourceDeletion struct {
 	SourceID  string `json:"sourceId"`
@@ -1479,6 +1486,7 @@ type WebDAVSyncConfig struct {
 	LastSyncAction      string `json:"lastSyncAction"`      // push | pull | restore | auto-push | auto-pull
 	LastSyncSummary     string `json:"lastSyncSummary"`     // 上次同步摘要
 	LastSyncError       string `json:"lastSyncError"`       // 最近一次同步失败原因（成功时清空）
+	LastRemoteDigest    string `json:"-"`                   // 仅后端保存上次完整同步的主文件摘要
 	LastRemoteUpdatedAt int64  `json:"lastRemoteUpdatedAt"` // 上次同步时远端文件的更新时间（毫秒）
 	LastSnapshotAt      int64  `json:"lastSnapshotAt"`      // 上次归档远端历史快照的时间戳（毫秒）
 }

@@ -193,6 +193,8 @@ func (s *Store) migrate() error {
 		`CREATE INDEX IF NOT EXISTS idx_watch_history_updated ON watch_history(updated_at DESC);`,
 		createWatchHistoryDeletionsSQL,
 		createSourceDeletionsSQL,
+		createSourceSyncStateSQL,
+		createFavoriteDeletionsSQL,
 		createPlaybackOutboxSQL,
 		createPlaybackTracksSQL,
 		`CREATE TABLE IF NOT EXISTS favorites (

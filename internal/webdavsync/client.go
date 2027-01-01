@@ -179,6 +179,36 @@ func (c *Client) EnsureDir(ctx context.Context, subDir string) error {
 
 // Put 上传字节内容到远端相对路径。
 func (c *Client) Put(ctx context.Context, relPath string, data []byte, contentType string) error {
+	return c.put(ctx, relPath, data, contentType, "", "")
+}
+
+// ErrConflict 表示自上次读取后主文件已变化，调用方需要重新合并。
+var ErrConflict = errors.New("云端文件已变化，请重新同步")
+
+// PutIfUnchanged 用读取主文件时取得的强 ETag 保护替换操作，首次创建要求文件不存在。
+func (c *Client) PutIfUnchanged(ctx context.Context, path string, data, previous []byte, revision string) error {
+	if previous == nil {
+		return c.put(ctx, path, data, "application/zip", "If-None-Match", "*")
+	}
+	if revision == "" || strings.HasPrefix(revision, "W/") {
+		// 无强 ETag 时写前重新比较整个文件，尽量缩短并发覆盖窗口。
+		current, tag, err := c.GetIfChanged(ctx, path, "")
+		if errors.Is(err, ErrNotFound) || (err == nil && !bytes.Equal(current, previous)) {
+			return ErrConflict
+		}
+		if err != nil {
+			return err
+		}
+		revision = tag
+	}
+	if revision != "" && !strings.HasPrefix(revision, "W/") {
+		return c.put(ctx, path, data, "application/zip", "If-Match", revision)
+	}
+	return c.Put(ctx, path, data, "application/zip")
+}
+
+// put 统一处理普通文件写入及主文件的条件写入。
+func (c *Client) put(ctx context.Context, relPath string, data []byte, contentType, condition, revision string) error {
 	target := c.buildURL(relPath, false)
 	req, err := c.newRequest(ctx, http.MethodPut, target, bytes.NewReader(data))
 	if err != nil {
@@ -186,6 +216,9 @@ func (c *Client) Put(ctx context.Context, relPath string, data []byte, contentTy
 	}
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
+	}
+	if condition != "" {
+		req.Header.Set(condition, revision)
 	}
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
@@ -195,6 +228,9 @@ func (c *Client) Put(ctx context.Context, relPath string, data []byte, contentTy
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		return nil
+	}
+	if condition != "" && (resp.StatusCode == http.StatusPreconditionFailed || resp.StatusCode == http.StatusConflict) {
+		return ErrConflict
 	}
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 		return fmt.Errorf("WebDAV 认证失败或无写入权限（HTTP %d）", resp.StatusCode)

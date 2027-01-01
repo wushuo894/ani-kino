@@ -1,7 +1,9 @@
 package webdavsync
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
@@ -10,6 +12,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/wushuo894/ani-kino/internal/model"
@@ -24,6 +27,7 @@ const (
 type Backend interface {
 	EnsureDir(ctx context.Context, subDir string) error
 	Put(ctx context.Context, relPath string, data []byte, contentType string) error
+	PutIfUnchanged(ctx context.Context, path string, data, previous []byte, revision string) error
 	Get(ctx context.Context, relPath string) ([]byte, error)
 	GetIfChanged(ctx context.Context, relPath, revision string) ([]byte, string, error)
 	Delete(ctx context.Context, relPath string) error
@@ -201,21 +205,34 @@ func (c *ICloudClient) Put(_ context.Context, relPath string, data []byte, _ str
 	return nil
 }
 
-// GetIfChanged 用本地文件属性跳过已读取的同步包；占位文件仍走原有下载流程。
+// 同一进程内串行执行 iCloud 主文件的比较和原子替换。
+var iCloudWriteMu sync.Mutex
+
+// PutIfUnchanged 写入前检查本机已可见的云端变更，避免覆盖刚下载的新文件。
+func (c *ICloudClient) PutIfUnchanged(ctx context.Context, path string, data, previous []byte, _ string) error {
+	iCloudWriteMu.Lock()
+	defer iCloudWriteMu.Unlock()
+	current, err := c.Get(ctx, path)
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return err
+	}
+	if (previous == nil) != errors.Is(err, ErrNotFound) || !bytes.Equal(previous, current) {
+		return ErrConflict
+	}
+	return c.Put(ctx, path, data, "application/zip")
+}
+
+// GetIfChanged 按内容识别文件，避免同大小、同修改时间的不同云端版本被跳过。
 func (c *ICloudClient) GetIfChanged(ctx context.Context, relPath, previous string) ([]byte, string, error) {
-	target, err := c.resolvePath(relPath)
+	data, err := c.Get(ctx, relPath)
 	if err != nil {
 		return nil, "", err
 	}
-	var revision string
-	if info, err := os.Stat(target); err == nil && info.Mode().IsRegular() {
-		revision = fmt.Sprintf("%d:%d", info.ModTime().UnixNano(), info.Size())
-		if revision == previous {
-			return nil, revision, ErrNotModified
-		}
+	revision := fmt.Sprintf("%x", sha256.Sum256(data))
+	if revision == previous {
+		return nil, revision, ErrNotModified
 	}
-	data, err := c.Get(ctx, relPath)
-	return data, revision, err
+	return data, revision, nil
 }
 
 // Get 读取 iCloud Drive 同步文件；若遇到 macOS 优化存储产生的 .icloud 占位符，自动触发下载并等待就绪。

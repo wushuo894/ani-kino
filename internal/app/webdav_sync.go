@@ -67,6 +67,7 @@ func (a *App) SaveWebDAVSyncConfig(cfg model.WebDAVSyncConfig) error {
 		a.webdavPushDue = time.Time{}
 		prev = model.WebDAVSyncConfig{}
 	}
+	cfg.LastRemoteDigest = prev.LastRemoteDigest
 	cfg.LastSyncAt, cfg.LastSyncAction, cfg.LastSyncSummary = prev.LastSyncAt, prev.LastSyncAction, prev.LastSyncSummary
 	cfg.LastSyncError, cfg.LastRemoteUpdatedAt, cfg.LastSnapshotAt = prev.LastSyncError, prev.LastRemoteUpdatedAt, prev.LastSnapshotAt
 	if err := a.store.SaveWebDAVSyncConfig(cfg); err != nil {
@@ -130,123 +131,6 @@ func (a *App) TestWebDAVSync(cfg model.WebDAVSyncConfig) (model.WebDAVRemoteInfo
 		info.SnapshotCount = count
 	}
 	return info, nil
-}
-
-// PushWebDAVSync 手动将本机非本地播放源、跨设备设置、收藏、观看历史与已看标记打包上传到 WebDAV。
-func (a *App) PushWebDAVSync() (model.WebDAVSyncResult, error) {
-	if !a.webdavSyncRunning.CompareAndSwap(false, true) {
-		return model.WebDAVSyncResult{}, errors.New("已有 WebDAV 同步任务正在进行中，请稍候")
-	}
-	defer a.webdavSyncRunning.Store(false)
-
-	cfg, err := a.store.GetWebDAVSyncConfig()
-	if err != nil {
-		return model.WebDAVSyncResult{}, err
-	}
-	client, err := webdavsync.NewBackend(cfg)
-	if err != nil {
-		return model.WebDAVSyncResult{}, err
-	}
-
-	start := time.Now()
-	provider := webdavsync.NormalizeProvider(cfg.Provider)
-	// 在读取任何待上传数据之前固定版本，后续变更由下一次上传处理。
-	version, err := a.store.PendingSyncVersion(syncTargetKey(cfg))
-	if err != nil {
-		return model.WebDAVSyncResult{}, err
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancel()
-	if err := client.EnsureDir(ctx, ""); err != nil {
-		return model.WebDAVSyncResult{}, err
-	}
-
-	var warnings []string
-	// 手动上传允许换密时覆盖旧包，并继续按已配置的保留数量归档原始快照。
-	oldRaw, readErr := client.Get(ctx, webdavsync.SyncFileName)
-	if readErr == nil {
-		remote, remoteEnv, err := webdavsync.DecodeEnvelope(oldRaw, cfg.EncryptionPassword)
-		switch {
-		case errors.Is(err, webdavsync.ErrEncryptionPasswordRequired), errors.Is(err, webdavsync.ErrInvalidEncryptionPassword):
-			warnings = append(warnings, "旧同步包无法用当前密码读取，已用本机数据覆盖")
-		case err != nil:
-			return model.WebDAVSyncResult{}, err
-		case remoteEnv.UpdatedAt > cfg.LastRemoteUpdatedAt:
-			merged, err := a.mergeCloudAppSettings(remote.Settings, syncTargetKey(cfg), nil, true)
-			if err != nil {
-				return model.WebDAVSyncResult{}, err
-			}
-			netproxy.Configure(merged)
-		}
-	} else if !errors.Is(readErr, webdavsync.ErrNotFound) {
-		return model.WebDAVSyncResult{}, readErr
-	}
-	edits, err := a.store.CloudSettingsEdits(syncTargetKey(cfg))
-	if err != nil {
-		return model.WebDAVSyncResult{}, err
-	}
-	payload, skippedLocal, err := a.buildSyncPayload()
-	if err != nil {
-		return model.WebDAVSyncResult{}, err
-	}
-	encoded, env, err := webdavsync.EncodeEnvelope(payload, a.GetAppVersion(), cfg.EncryptionPassword)
-	if err != nil {
-		return model.WebDAVSyncResult{}, err
-	}
-
-	nowMs := time.Now().UnixMilli()
-	// 手动上传前尽量将远端旧主文件归档为历史快照，避免误覆盖无法回滚
-	if cfg.MaxSnapshots > 0 {
-		if len(oldRaw) > 0 {
-			if serr := client.EnsureDir(ctx, webdavsync.SnapshotsDirName); serr == nil {
-				snapName := fmt.Sprintf("anikino-sync-%s.zip", time.Now().Format("20060102-150405"))
-				if perr := client.Put(ctx, webdavsync.SnapshotsDirName+"/"+snapName, oldRaw, "application/zip"); perr != nil {
-					warnings = append(warnings, "旧快照归档失败："+perr.Error())
-					log.Printf("[CloudSync] 手动上传旧快照归档失败（provider=%s）：%v", provider, perr)
-				} else {
-					cfg.LastSnapshotAt = nowMs
-					a.pruneWebDAVSnapshots(ctx, client, cfg.MaxSnapshots)
-				}
-			}
-		}
-	}
-
-	if err := client.Put(ctx, webdavsync.SyncFileName, encoded, "application/zip"); err != nil {
-		return model.WebDAVSyncResult{}, err
-	}
-
-	summary := fmt.Sprintf(
-		"已上传 %d 个播放源、%d 条观看历史、%d 条收藏、%d 条已看标记",
-		env.Stats.Sources, env.Stats.WatchHistory, env.Stats.Favorites, env.Stats.PlayedItems,
-	)
-	if skippedLocal > 0 {
-		summary += fmt.Sprintf("（已自动跳过 %d 个本地目录源）", skippedLocal)
-	}
-
-	cfg.LastSyncAt = env.UpdatedAt
-	cfg.LastSyncAction = "push"
-	cfg.LastSyncSummary = summary
-	cfg.LastSyncError = ""
-	cfg.LastRemoteUpdatedAt = env.UpdatedAt
-	if err := a.store.SaveWebDAVSyncConfig(cfg); err != nil {
-		return model.WebDAVSyncResult{}, err
-	}
-	if err := a.store.ConfirmCloudSettingsEdits(syncTargetKey(cfg), edits); err != nil {
-		log.Printf("[CloudSync] 确认主题与代理设置上传失败：%v", err)
-	}
-	a.confirmUpload(cfg, version)
-
-	log.Printf("[CloudSync] 手动上传成功（provider=%s, encrypted=%v, bytes=%d, cost=%dms）：%s",
-		provider, env.Encrypted, len(encoded), time.Since(start).Milliseconds(), summary)
-	return model.WebDAVSyncResult{
-		Action:          "push",
-		Summary:         summary,
-		SyncedAt:        env.UpdatedAt,
-		Encrypted:       env.Encrypted,
-		Stats:           env.Stats,
-		SkippedLocalSrc: skippedLocal,
-		Warnings:        warnings,
-	}, nil
 }
 
 // PullWebDAVSync 手动从 WebDAV 拉取远端主同步文件并合并到本地（保留本机本地目录源与硬件/路径专属设置）。
@@ -338,8 +222,18 @@ func (a *App) pullWebDAVFile(relPath, action string) (model.WebDAVSyncResult, er
 	cfg.LastSyncAction = action
 	cfg.LastSyncSummary = res.Summary
 	cfg.LastSyncError = ""
-	cfg.LastRemoteUpdatedAt = env.UpdatedAt
-	_ = a.store.SaveWebDAVSyncConfig(cfg)
+	// 历史快照不代表主文件版本，恢复后让自动上传传播明确的恢复操作。
+	if action != "restore" {
+		cfg.LastRemoteUpdatedAt = env.UpdatedAt
+		cfg.LastRemoteDigest = syncDigest(raw)
+	}
+	if err := a.store.SaveWebDAVSyncConfig(cfg); err != nil {
+		return model.WebDAVSyncResult{}, err
+	}
+	a.resetCloudRevision()
+	if action == "restore" {
+		a.scheduleAutoWebDAVPush("restore")
+	}
 
 	log.Printf("[CloudSync] %s 成功（provider=%s, encrypted=%v, bytes=%d, warnings=%d, cost=%dms）：%s",
 		action, provider, env.Encrypted, len(raw), len(res.Warnings), time.Since(start).Milliseconds(), res.Summary)
@@ -364,6 +258,15 @@ func clearMissingHomeSource(settings *model.AppSettings, sources []model.MediaSo
 
 // buildSyncPayload 采集所有需要同步的数据，自动剔除本地目录源及其关联的收藏/历史/已看记录。
 func (a *App) buildSyncPayload() (webdavsync.SyncPayload, int, error) {
+	_, restores, err := a.store.SourceSyncState()
+	if err != nil {
+		return webdavsync.SyncPayload{}, 0, err
+	}
+	return a.collectSyncPayload(restores, webdavsync.SyncPayload{})
+}
+
+// collectSyncPayload 将本次上传的恢复版本和数据一起打包。
+func (a *App) collectSyncPayload(restores map[string]int64, remote webdavsync.SyncPayload) (webdavsync.SyncPayload, int, error) {
 	allSources, err := a.store.ListSources()
 	if err != nil {
 		return webdavsync.SyncPayload{}, 0, err
@@ -385,7 +288,10 @@ func (a *App) buildSyncPayload() (webdavsync.SyncPayload, int, error) {
 		return webdavsync.SyncPayload{}, 0, err
 	}
 	settings = webdavsync.StripLocalShelfSettings(settings, localSourceIDs)
-	// 只清理上传副本，避免把已删除或仅在本机存在的目录源 ID 带到其他设备。
+	// 本机目录首页只对当前设备生效，回传时不清除其他设备已有的有效首页。
+	if _, local := localSourceIDs[settings.DefaultHomeSourceID]; local {
+		settings.DefaultHomeSourceID = remote.Settings.DefaultHomeSourceID
+	}
 	clearMissingHomeSource(&settings, syncSources)
 
 	allFavs, err := a.store.ListFavorites()
@@ -427,38 +333,102 @@ func (a *App) buildSyncPayload() (webdavsync.SyncPayload, int, error) {
 	if err != nil {
 		return webdavsync.SyncPayload{}, 0, err
 	}
+	favoriteDeletions, err := a.store.ListFavoriteDeletions()
+	if err != nil {
+		return webdavsync.SyncPayload{}, 0, err
+	}
 	sourceDeletions, err := a.store.ListSourceDeletions()
 	if err != nil {
 		return webdavsync.SyncPayload{}, 0, err
 	}
 
-	return webdavsync.SyncPayload{
-		SchemaVersion:    webdavsync.CurrentSchemaVersion,
-		AppVersion:       a.GetAppVersion(),
-		ExportedAt:       time.Now().UnixMilli(),
-		Sources:          syncSources,
-		Settings:         settings,
-		Favorites:        syncFavs,
-		WatchHistory:     syncHistory,
-		PlayedItems:      syncPlayed,
-		HistoryDeletions: deletions,
-		SourceDeletions:  sourceDeletions,
-	}, skippedLocal, nil
+	payload := webdavsync.SyncPayload{
+		SchemaVersion:     webdavsync.CurrentSchemaVersion,
+		AppVersion:        a.GetAppVersion(),
+		ExportedAt:        time.Now().UnixMilli(),
+		Sources:           syncSources,
+		Settings:          settings,
+		Favorites:         syncFavs,
+		WatchHistory:      syncHistory,
+		PlayedItems:       syncPlayed,
+		HistoryDeletions:  deletions,
+		SourceDeletions:   sourceDeletions,
+		SourceRestores:    restores,
+		FavoriteDeletions: favoriteDeletions,
+	}
+	if skippedLocal > 0 {
+		preserveCloudSources(&payload, remote, localSourceIDs)
+	}
+	return payload, skippedLocal, nil
+}
+
+// preserveCloudSources 同 ID 的目录和远端源彼此隔离，上传时从原云端包保留对应数据。
+func preserveCloudSources(out *webdavsync.SyncPayload, remote webdavsync.SyncPayload, local map[string]struct{}) {
+	for _, d := range remote.SourceDeletions {
+		if _, ok := local[d.SourceID]; ok {
+			out.SourceDeletions = append(out.SourceDeletions, d)
+		}
+	}
+	conflicts := make(map[string]bool)
+	for _, s := range remote.Sources {
+		if _, ok := local[s.ID]; !ok || s.Type == model.SourceLocal {
+			continue
+		}
+		conflicts[s.ID] = true
+		out.Sources = append(out.Sources, s)
+		if at := remote.SourceRestores[s.ID]; at > 0 {
+			out.SourceRestores[s.ID] = at
+		}
+	}
+	if len(conflicts) == 0 {
+		return
+	}
+	for _, f := range remote.Favorites {
+		if conflicts[f.SourceID] {
+			out.Favorites = append(out.Favorites, f)
+		}
+	}
+	for _, d := range remote.FavoriteDeletions {
+		if conflicts[d.SourceID] {
+			out.FavoriteDeletions = append(out.FavoriteDeletions, d)
+		}
+	}
+	for _, h := range remote.WatchHistory {
+		if conflicts[h.SourceID] {
+			out.WatchHistory = append(out.WatchHistory, h)
+		}
+	}
+	for _, d := range remote.HistoryDeletions {
+		if conflicts[d.SourceID] {
+			out.HistoryDeletions = append(out.HistoryDeletions, d)
+		}
+	}
+	for _, p := range remote.PlayedItems {
+		if conflicts[p.SourceID] {
+			out.PlayedItems = append(out.PlayedItems, p)
+		}
+	}
 }
 
 // applySyncPayload 将解密后的远端载荷安全合并到本地数据库。
 func (a *App) applySyncPayload(payload webdavsync.SyncPayload, env webdavsync.Envelope, action string) (model.WebDAVSyncResult, error) {
-	var warnings []string
-
+	// 无法稳定识别的播放源不能重复导入，否则重试会生成重复条目。
+	for _, src := range payload.Sources {
+		if src.Type != model.SourceLocal && (strings.TrimSpace(src.ID) == "" || strings.TrimSpace(src.Name) == "") {
+			return model.WebDAVSyncResult{}, errors.New("同步包包含缺少 ID 或名称的播放源")
+		}
+	}
 	// 先合并播放源删除记录并清理本机已同步移除的源，避免后续旧快照或预合并导致已删源复活。
+	a.lineFailoverMu.Lock()
 	deletedSourceIDs, err := a.store.MergeSourceDeletions(payload.SourceDeletions)
+	for _, id := range deletedSourceIDs {
+		delete(a.lineFailovers, id)
+	}
+	a.lineFailoverMu.Unlock()
 	if err != nil {
 		return model.WebDAVSyncResult{}, fmt.Errorf("合并播放源删除记录失败：%w", err)
 	}
 	for _, id := range deletedSourceIDs {
-		a.lineFailoverMu.Lock()
-		delete(a.lineFailovers, id)
-		a.lineFailoverMu.Unlock()
 		a.countMu.Lock()
 		delete(a.remoteCounts, id)
 		a.countMu.Unlock()
@@ -474,23 +444,6 @@ func (a *App) applySyncPayload(payload webdavsync.SyncPayload, env webdavsync.En
 			skippedLocal++
 			continue
 		}
-		if strings.TrimSpace(src.Name) == "" {
-			continue
-		}
-		if src.ID == "" {
-			src.ID = newID()
-		}
-		// 普通拉取采用删除胜出策略拦截已删除源；历史快照恢复（restore）允许显式恢复并移除对应墓碑。
-		if action != "restore" {
-			deleted, derr := a.store.IsSourceDeleted(src.ID)
-			if derr != nil {
-				warnings = append(warnings, fmt.Sprintf("检查播放源 %q 删除状态失败：%v", src.Name, derr))
-				continue
-			}
-			if deleted {
-				continue
-			}
-		}
 		// 线路配置随云同步更新，已配置设备保留本机选择的可用入口。
 		a.lineFailoverMu.Lock()
 		if current, err := a.store.GetSource(src.ID); err == nil && current != nil {
@@ -501,13 +454,21 @@ func (a *App) applySyncPayload(payload webdavsync.SyncPayload, env webdavsync.En
 				}
 			}
 		}
-		err := a.store.SaveSource(src)
-		delete(a.lineFailovers, src.ID)
+		// 存储层原子校验本机编辑、删除和恢复版本，跳过的源无需清理缓存。
+		applied, err := a.store.MergeCloudSource(src, payload.SourceRestores[src.ID], action == "restore")
+		if applied {
+			delete(a.lineFailovers, src.ID)
+		}
 		a.lineFailoverMu.Unlock()
 		if err != nil {
-			warnings = append(warnings, fmt.Sprintf("播放源 %q 写入失败：%v", src.Name, err))
+			return model.WebDAVSyncResult{}, fmt.Errorf("播放源 %q 写入失败：%w", src.Name, err)
+		}
+		if !applied {
 			continue
 		}
+		a.countMu.Lock()
+		delete(a.remoteCounts, src.ID)
+		a.countMu.Unlock()
 		a.invalidatePlayDetailCache(src.ID, "")
 		a.invalidateStreams(src.ID)
 		a.invalidateSourceAdminCache(src.ID)
@@ -521,13 +482,15 @@ func (a *App) applySyncPayload(payload webdavsync.SyncPayload, env webdavsync.En
 	}
 	clearMissingHomeSource(&payload.Settings, curSources)
 	localSourceIDs := make(map[string]struct{})
-	validSources := make(map[string]struct{})
 	for _, s := range curSources {
 		if s.Type == model.SourceLocal {
 			localSourceIDs[s.ID] = struct{}{}
-		} else {
-			validSources[s.ID] = struct{}{}
 		}
+	}
+
+	// 同 ID 的云端首页不能在本机指向不相关的目录。
+	if _, local := localSourceIDs[payload.Settings.DefaultHomeSourceID]; local {
+		payload.Settings.DefaultHomeSourceID = ""
 	}
 
 	// 保留设备专属设置及尚未上传的本机主题、全局代理编辑。
@@ -540,22 +503,13 @@ func (a *App) applySyncPayload(payload webdavsync.SyncPayload, env webdavsync.En
 		}
 	}
 	if err != nil {
-		warnings = append(warnings, "全局设置写入失败："+err.Error())
+		return model.WebDAVSyncResult{}, fmt.Errorf("全局设置写入失败：%w", err)
 	}
 
-	// 合并收藏（仅写入当前有效的非本地源）
-	importedFavs := 0
-	for _, fav := range payload.Favorites {
-		if strings.TrimSpace(fav.SourceID) == "" || strings.TrimSpace(fav.ItemID) == "" {
-			continue
-		}
-		if _, ok := validSources[fav.SourceID]; !ok {
-			continue
-		}
-		if err := a.store.UpsertFavorite(fav.SourceID, fav.ItemID, fav.CreatedAt); err != nil {
-			continue
-		}
-		importedFavs++
+	// 任何模块导入失败都不能确认版本或继续上传，下一次会幂等重试。
+	importedFavs, err := a.store.MergeFavorites(payload.Favorites, payload.FavoriteDeletions)
+	if err != nil {
+		return model.WebDAVSyncResult{}, fmt.Errorf("收藏合并失败：%w", err)
 	}
 
 	// 先合并删除范围，随后拦截快照内较旧的历史与已看标记。
@@ -564,11 +518,11 @@ func (a *App) applySyncPayload(payload webdavsync.SyncPayload, env webdavsync.En
 	}
 	mergedHistory, err := a.store.MergeWatchHistoryBatch(payload.WatchHistory)
 	if err != nil {
-		warnings = append(warnings, "观看历史合并失败："+err.Error())
+		return model.WebDAVSyncResult{}, fmt.Errorf("观看历史合并失败：%w", err)
 	}
 	mergedPlayed, err := a.store.MergePlayedItemsBatch(payload.PlayedItems)
 	if err != nil {
-		warnings = append(warnings, "已看标记合并失败："+err.Error())
+		return model.WebDAVSyncResult{}, fmt.Errorf("已看标记合并失败：%w", err)
 	}
 
 	summary := fmt.Sprintf(
@@ -593,7 +547,6 @@ func (a *App) applySyncPayload(payload webdavsync.SyncPayload, env webdavsync.En
 			WatchHistory: mergedHistory,
 			PlayedItems:  mergedPlayed,
 		},
-		Warnings: warnings,
 	}, nil
 }
 
@@ -789,19 +742,15 @@ func (a *App) runAutoWebDAVPull() {
 		return
 	}
 
-	env, err := webdavsync.PeekEnvelope(raw)
-	if err != nil {
-		a.recordWebDAVSyncError(cfg, err)
-		return
-	}
+	// 不同设备的系统时钟可能相差数分钟，用主文件内容判断是否已导入。
+	digest := syncDigest(raw)
 	// 仅缓存已读取并成功处理的版本，读取或导入失败留待下次重试。
 	rememberRevision := func() {
 		a.webdavAutoMu.Lock()
 		a.webdavPullRevision = nextRevision
 		a.webdavAutoMu.Unlock()
 	}
-	// 远端时间戳不比上次同步更新时，无需重复合并
-	if cfg.LastRemoteUpdatedAt > 0 && env.UpdatedAt <= cfg.LastRemoteUpdatedAt {
+	if digest == cfg.LastRemoteDigest {
 		rememberRevision()
 		if cfg.LastSyncError != "" {
 			cfg.LastSyncError = ""
@@ -826,9 +775,12 @@ func (a *App) runAutoWebDAVPull() {
 	cfg.LastSyncSummary = res.Summary
 	cfg.LastSyncError = ""
 	cfg.LastRemoteUpdatedAt = fullEnv.UpdatedAt
-	if err := a.store.SaveWebDAVSyncConfig(cfg); err == nil {
-		rememberRevision()
+	cfg.LastRemoteDigest = digest
+	if err := a.store.SaveWebDAVSyncConfig(cfg); err != nil {
+		log.Printf("[CloudSync] 保存拉取进度失败：%v", err)
+		return
 	}
+	rememberRevision()
 
 	log.Printf("[CloudSync] 自动拉取完成（provider=%s, encrypted=%v, bytes=%d, warnings=%d, cost=%dms）：%s",
 		provider, fullEnv.Encrypted, len(raw), len(res.Warnings), time.Since(start).Milliseconds(), res.Summary)
@@ -976,118 +928,14 @@ func (a *App) runAutoWebDAVPush(ctx context.Context, reason string) (paused bool
 		return
 	}
 
-	start := time.Now()
-	client, err := webdavsync.NewBackend(cfg)
-	if err != nil {
+	_, err = a.uploadCloud(ctx, cfg, version, true, false)
+	if err != nil && !errors.Is(err, errCloudBusy) {
 		a.recordWebDAVSyncError(cfg, err)
-		return
 	}
-	if err := client.EnsureDir(ctx, ""); err != nil {
-		a.recordWebDAVSyncError(cfg, err)
-		return
-	}
-
-	// 1. 探测远端现有同步包：若另一台设备更新过，先合并再上传，避免盲目覆盖
-	var oldRaw []byte
-	if existingRaw, gerr := client.Get(ctx, webdavsync.SyncFileName); gerr == nil {
-		// 只允许明确不存在的文件直接新建。即使时间戳没变化，也要完整校验旧包。
-		oldRaw = existingRaw
-		remotePayload, decodedEnv, derr := webdavsync.DecodeEnvelope(existingRaw, cfg.EncryptionPassword)
-		if derr != nil {
-			a.recordWebDAVSyncError(cfg, fmt.Errorf("远端同步包校验失败，已阻止覆盖：%w", derr))
-			return
-		}
-		if decodedEnv.UpdatedAt > cfg.LastRemoteUpdatedAt {
-			activeScan, _ := a.hasActiveScans()
-			playing := a.player != nil && a.player.GetPlaybackState().Active
-			if activeScan || playing {
-				log.Printf("[CloudSync] 上传前发现远端更新，但本机忙碌暂缓预合并（provider=%s, scanning=%t, playing=%t）",
-					provider, activeScan, playing)
-				return
-			}
-			log.Printf("[CloudSync] 上传前检测到远端更新，先执行预合并（provider=%s, remoteUpdatedAt=%d, localUpdatedAt=%d, remoteDevice=%q）",
-				provider, decodedEnv.UpdatedAt, cfg.LastRemoteUpdatedAt, decodedEnv.DeviceName)
-			res, aerr := a.applySyncPayload(remotePayload, decodedEnv, "auto-pull")
-			if aerr != nil {
-				a.recordWebDAVSyncError(cfg, aerr)
-				return
-			}
-			if len(res.Warnings) > 0 {
-				a.recordWebDAVSyncError(cfg, fmt.Errorf("远端数据合并不完整，已阻止覆盖：%s", strings.Join(res.Warnings, "；")))
-				return
-			}
-			log.Printf("[CloudSync] 上传前预合并完成（provider=%s）：%s", provider, res.Summary)
-			a.emitWebDAVSynced(res)
-		}
-	} else if !errors.Is(gerr, webdavsync.ErrNotFound) {
-		a.recordWebDAVSyncError(cfg, gerr)
-		return
-	}
-
-	edits, err := a.store.CloudSettingsEdits(syncTargetKey(cfg))
-	if err != nil {
-		a.recordWebDAVSyncError(cfg, err)
-		return
-	}
-	// 2. 打包最新本地状态并编码为 ZIP
-	payload, skippedLocal, err := a.buildSyncPayload()
-	if err != nil {
-		a.recordWebDAVSyncError(cfg, err)
-		return
-	}
-	encoded, env, err := webdavsync.EncodeEnvelope(payload, a.GetAppVersion(), cfg.EncryptionPassword)
-	if err != nil {
-		a.recordWebDAVSyncError(cfg, err)
-		return
-	}
-
-	// 3. 自动上传快照节流：距离上次归档满 30 分钟才写新快照，避免刷爆历史快照
-	nowMs := time.Now().UnixMilli()
-	if cfg.MaxSnapshots > 0 && len(oldRaw) > 0 && (cfg.LastSnapshotAt <= 0 || time.Duration(nowMs-cfg.LastSnapshotAt)*time.Millisecond >= autoWebDAVSnapshotThrottle) {
-		if serr := client.EnsureDir(ctx, webdavsync.SnapshotsDirName); serr == nil {
-			snapName := fmt.Sprintf("anikino-sync-%s.zip", time.Now().Format("20060102-150405"))
-			if perr := client.Put(ctx, webdavsync.SnapshotsDirName+"/"+snapName, oldRaw, "application/zip"); perr == nil {
-				cfg.LastSnapshotAt = nowMs
-				a.pruneWebDAVSnapshots(ctx, client, cfg.MaxSnapshots)
-			} else {
-				log.Printf("[CloudSync] 自动上传旧快照归档失败（provider=%s）：%v", provider, perr)
-			}
-		} else {
-			log.Printf("[CloudSync] 创建快照目录失败（provider=%s）：%v", provider, serr)
-		}
-	}
-
-	if err := client.Put(ctx, webdavsync.SyncFileName, encoded, "application/zip"); err != nil {
-		a.recordWebDAVSyncError(cfg, err)
-		return
-	}
-
-	summary := fmt.Sprintf(
-		"自动上传 %d 个播放源、%d 条观看历史、%d 条收藏、%d 条已看标记",
-		env.Stats.Sources, env.Stats.WatchHistory, env.Stats.Favorites, env.Stats.PlayedItems,
-	)
-	if skippedLocal > 0 {
-		summary += fmt.Sprintf("（跳过 %d 个本地源）", skippedLocal)
-	}
-
-	cfg.LastSyncAt = env.UpdatedAt
-	cfg.LastSyncAction = "auto-push"
-	cfg.LastSyncSummary = summary
-	cfg.LastSyncError = ""
-	cfg.LastRemoteUpdatedAt = env.UpdatedAt
-	if err := a.store.SaveWebDAVSyncConfig(cfg); err != nil {
-		log.Printf("[CloudSync] 保存进度失败（provider=%s）：%v", provider, err)
-		return
-	}
-	if err := a.store.ConfirmCloudSettingsEdits(syncTargetKey(cfg), edits); err != nil {
-		log.Printf("[CloudSync] 确认主题与代理设置上传失败：%v", err)
-	}
-	a.confirmUpload(cfg, version)
-	log.Printf("[CloudSync] 自动上传成功（provider=%s, reason=%s, encrypted=%v, bytes=%d, cost=%dms）：%s",
-		provider, reason, env.Encrypted, len(encoded), time.Since(start).Milliseconds(), summary)
 	return false
 }
 
+// recordWebDAVSyncError 保留之前完整处理的主文件版本，避免下一次重试漏掉未导入的数据。
 func (a *App) recordWebDAVSyncError(cfg model.WebDAVSyncConfig, err error) {
 	if err == nil || a.store == nil {
 		return

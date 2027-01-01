@@ -1793,6 +1793,8 @@ export const App = {
   fetchPluginStore: bind<[], PluginStoreCatalog>("App.FetchPluginStore", () => []),
   /** FindAlternateSourceWorks 按 SQLite 索引、ANI-RSS 订阅身份或服务端元数据 ID 查找同一作品。 */
   findAlternateSourceWorks: bind<[string, WorkIdentity, string], MediaItem[]>("App.FindAlternateSourceWorks", (sourceID: string, work: WorkIdentity, originalTitle: string) => [sourceID, work, originalTitle]),
+  /** ForcePushWebDAVSync 仅供用户明确确认后使用，先归档旧主文件，再用本机数据替换。 */
+  forcePushWebDAVSync: bind<[], WebDAVSyncResult>("App.ForcePushWebDAVSync", () => []),
   /** ForceRescrapeLocalItem 按细粒度选项强制重新刮削单个本地作品（支持单独勾选元数据、本地 NFO、本地图片）。 */
   forceRescrapeLocalItem: bind<[string, string, ForceScrapeOptions], string>("App.ForceRescrapeLocalItem", (sourceID: string, itemID: string, opts: ForceScrapeOptions) => [sourceID, itemID, opts]),
   /** ForceRescrapeLocalSource 按细粒度选项强制重新刮削指定本地媒体库（支持单独勾选元数据、本地 NFO、本地图片）。 */
@@ -2066,7 +2068,7 @@ export const App = {
   pullCloudUpdatesIfIdle: bind<[], void>("App.PullCloudUpdatesIfIdle", () => []),
   /** PullWebDAVSync 手动从 WebDAV 拉取远端主同步文件并合并到本地（保留本机本地目录源与硬件/路径专属设置）。 */
   pullWebDAVSync: bind<[], WebDAVSyncResult>("App.PullWebDAVSync", () => []),
-  /** PushWebDAVSync 手动将本机非本地播放源、跨设备设置、收藏、观看历史与已看标记打包上传到 WebDAV。 */
+  /** PushWebDAVSync 手动上传前合并云端数据，避免离线设备覆盖新版本。 */
   pushWebDAVSync: bind<[], WebDAVSyncResult>("App.PushWebDAVSync", () => []),
   /** QueryShelfBrowsePage 将插件游标绑定到当前页面的浏览会话。 */
   queryShelfBrowsePage: bind<[string, string, string, boolean, number, ShelfFilter, string], MediaShelfPage>("App.QueryShelfBrowsePage", (sourceID: string, shelfID: string, sortKey: string, ascending: boolean, start: number, filter: ShelfFilter, session: string) => [sourceID, shelfID, sortKey, ascending, start, filter, session]),
