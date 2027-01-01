@@ -24,7 +24,8 @@ import AppToastDetails from './components/common/AppToastDetails.vue'
 import { useDeepLinkHandler } from './composables/useDeepLink'
 import type { SourcePrefill } from './components/sources/SourceEditorModal.vue'
 import { activePluginThemeTokens, applyActivePluginTheme, syncPluginThemeTokens } from './composables/usePluginTheme'
-import HomeView from './views/HomeView.vue'
+import HomeView, { type ShelfViewState } from './views/HomeView.vue'
+import { useSideNavigation } from './composables/app/useSideNavigation'
 import type DetailViewType from './views/DetailView.vue'
 import type SettingsViewType from './views/SettingsView.vue'
 import type SourcesViewType from './views/SourcesView.vue'
@@ -506,6 +507,7 @@ async function applyPrivacyVisibilityChange(status: PrivacyStatus) {
   privacyStatus.value = status
   searchVisibilityEpoch.value++
   if (!status.unlocked) {
+    forwardHistory.length = 0
     // 即刻清理搜索与浏览快照，避免等待网络期间继续显示刚锁定的内容。
     const hiddenIds = new Set(sources.value.filter(source => source.hidden).map(source => source.id))
     if (activeShelf.value && hiddenIds.has(activeShelf.value.sourceId)) {
@@ -860,38 +862,127 @@ function handleOpenBatchDownload(sourceId: string, itemId: string) {
   }
 }
 
+const shelfViewRef = ref<InstanceType<typeof HomeView> | null>(null)
+const shelfReturnState = ref<ShelfViewState>()
+type ForwardEntry =
+  | { kind: 'settings'; pluginUpdates: boolean }
+  | { kind: 'detailSearch' }
+  | { kind: 'shelfSearch'; keyword: string }
+  | { kind: 'detail'; route: DetailRoute }
+  | { kind: 'shelf'; shelf: MediaShelf; subTab: ShelfSubTab; state?: ShelfViewState }
+
+const forwardHistory: ForwardEntry[] = []
+let traversingHistory = false
+
+// 新导航使原前进路径失效。同步监听也覆盖协议跳转和播放器等非点击入口。
+watch([activeTab, activeSourceId, activeShelf, shelfSubTab, activeDetail, detailSearchOpen,
+  settingsOpen, searchKeyword, searchAll, searchIncludeHidden, actorFilter, activePlayer], () => {
+  if (!traversingHistory) forwardHistory.length = 0
+}, { flush: 'sync' })
+
+// 普通打开媒体库时不沿用上一个媒体库的筛选。
+watch(activeShelf, () => { shelfReturnState.value = undefined }, { flush: 'sync' })
+
+// 仅在真正执行返回时记录被关闭的层，取消未保存确认不会改变历史。
+function leaveLayer(entry: ForwardEntry, leave: () => void) {
+  traversingHistory = true
+  try {
+    leave()
+    forwardHistory.push(entry)
+  } finally {
+    traversingHistory = false
+  }
+}
+
+// 顶栏和鼠标共用层级顺序。播放退出沿用原生释放流程，前进不会自动重新播放。
 function handleGoBack() {
+  if (activePlayer.value) {
+    void handlePlayerClosed()
+    return
+  }
   if (settingsOpen.value) {
     guardSettingsLeave(() => {
-      settingsOpen.value = false
+      leaveLayer({ kind: 'settings', pluginUpdates: settingsPluginUpdates.value }, () => {
+        settingsOpen.value = false
+      })
     })
     return
   }
   if (activeDetail.value && detailSearchOpen.value) {
-    detailSearchOpen.value = false
+    leaveLayer({ kind: 'detailSearch' }, () => { detailSearchOpen.value = false })
     return
   }
   if (!activeDetail.value && activeShelf.value && globalSearchActive.value) {
-    searchKeyword.value = ''
+    leaveLayer({ kind: 'shelfSearch', keyword: searchKeyword.value }, () => { searchKeyword.value = '' })
     return
   }
   if (activeDetail.value) {
-    while (detailHistory.value.length) {
-      const previous = detailHistory.value.pop()!
-      if (detailSources.value.some(source => source.id === previous.sourceId)) {
-        activeDetail.value = previous
-        return
+    const route = { ...activeDetail.value, returnState: detailViewRef.value?.captureNavigationState() ?? activeDetail.value.returnState }
+    leaveLayer({ kind: 'detail', route }, () => {
+      while (detailHistory.value.length) {
+        const previous = detailHistory.value.pop()!
+        if (detailSources.value.some(source => source.id === previous.sourceId)) {
+          activeDetail.value = previous
+          return
+        }
       }
-    }
-    clearDetailNavigation()
+      clearDetailNavigation()
+    })
     return
   }
   if (activeShelf.value) {
-    activeShelf.value = null
-    shelfItems.value = []
-    shelfSubTab.value = 'all'
+    leaveLayer({
+      kind: 'shelf', shelf: activeShelf.value, subTab: shelfSubTab.value,
+      state: shelfViewRef.value?.captureShelfState(),
+    }, () => {
+      activeShelf.value = null
+      shelfSubTab.value = 'all'
+    })
   }
 }
+
+// 每次只恢复一层；来源已删除或锁定时丢弃依赖它的后续路径。
+function handleGoForward() {
+  if (activePlayer.value || settingsOpen.value) return
+  const entry = forwardHistory.pop()
+  if (!entry) return
+  const sourceId = entry.kind === 'shelf' ? entry.shelf.sourceId : entry.kind === 'detail' ? entry.route.sourceId : undefined
+  if (sourceId && !detailSources.value.some(source => source.id === sourceId)) {
+    forwardHistory.length = 0
+    return
+  }
+  traversingHistory = true
+  try {
+    switch (entry.kind) {
+      case 'settings':
+        settingsPluginUpdates.value = entry.pluginUpdates
+        settingsOpen.value = true
+        break
+      case 'detailSearch':
+        detailSearchOpen.value = true
+        break
+      case 'shelfSearch':
+        searchKeyword.value = entry.keyword
+        break
+      case 'detail':
+        // 重建详情返回链，保证再次后退仍回到前一部作品。
+        if (activeDetail.value) {
+          detailHistory.value.push({ ...activeDetail.value, returnState: detailViewRef.value?.captureNavigationState() ?? activeDetail.value.returnState })
+        }
+        activeDetail.value = entry.route
+        break
+      case 'shelf':
+        void handleOpenShelf(entry.shelf)
+        shelfSubTab.value = entry.subTab
+        shelfReturnState.value = entry.state
+        break
+    }
+  } finally {
+    traversingHistory = false
+  }
+}
+
+useSideNavigation(handleGoBack, handleGoForward)
 
 const pendingOpenAddSource = ref(false)
 const pendingAddSourcePrefill = ref<SourcePrefill | null>(null)
@@ -1576,6 +1667,8 @@ const mountPluginInstallModal = useLazyMount(() => pluginInstallDialogState.show
             <!-- 独立二级媒体库覆盖层：进入媒体库时不销毁首页，进入详情页或设置页时不销毁二级媒体库 -->
             <div v-if="activeShelf" v-show="!settingsOpen && !detailVisible && !globalSearchActive" class="shelf-overlay-layer">
               <HomeView
+                ref="shelfViewRef"
+                :shelf-return-state="shelfReturnState"
                 :key="JSON.stringify([activeShelf.sourceId, activeShelf.id])"
                 :visible="!settingsOpen && !detailVisible && !activePlayer && !globalSearchActive"
                 :items="shelfTotal === undefined ? shelfItems : loadedShelfItems"

@@ -400,6 +400,22 @@ function toggleBlockType(key: 'blockScroll' | 'blockTop' | 'blockBottom', label:
   overscroll-behavior: contain;
 }
 
+/* 只在弹幕面板恢复滚动条，覆盖主题对标准和 WebKit 滚动条的隐藏规则。 */
+.dm-panel {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.38) transparent;
+}
+
+.dm-panel::-webkit-scrollbar {
+  display: block;
+  width: 6px;
+}
+
+.dm-panel::-webkit-scrollbar-thumb {
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.38);
+}
+
 .dm-panel > * {
   flex-shrink: 0;
 }
@@ -531,9 +547,8 @@ function toggleBlockType(key: 'blockScroll' | 'blockTop' | 'blockBottom', label:
   font-weight: 600;
   color: #f1f5f9;
   line-height: 1.35;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .dm-match-meta {
@@ -614,9 +629,7 @@ function toggleBlockType(key: 'blockScroll' | 'blockTop' | 'blockBottom', label:
   display: flex;
   flex-direction: column;
   gap: 6px;
-  max-height: 210px;
-  overflow-y: auto;
-  overscroll-behavior: contain;
+  /* 结果随内容展开，统一由外层面板滚动。 */
 }
 
 .dm-group {
@@ -651,9 +664,8 @@ function toggleBlockType(key: 'blockScroll' | 'blockTop' | 'blockBottom', label:
   font-size: 12px;
   font-weight: 600;
   color: #f1f5f9;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .dm-group-meta {
@@ -725,9 +737,8 @@ function toggleBlockType(key: 'blockScroll' | 'blockTop' | 'blockBottom', label:
   color: #e2e8f0;
   font-size: 11.5px;
   line-height: 1.35;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
   cursor: pointer;
   transition: background-color 0.14s ease, border-color 0.14s ease;
 }

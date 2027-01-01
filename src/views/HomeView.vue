@@ -82,7 +82,20 @@ import { shelfPageStart, supportsNativeTitleIndex, supportsShelfFilters, support
 // 仅打开筛选气泡时才需要选择器及其虚拟列表依赖。
 const NSelect = defineAsyncComponent(() => import('naive-ui/es/select').then(m => m.NSelect))
 
+// 前进到已卸载的二级媒体库时，先恢复筛选再发起首个分页请求。
+export interface ShelfViewState {
+  genre: string | null
+  year: number | null
+  mediaType: string | null
+  watched: 'all' | 'unwatched' | 'watched'
+  minRating: number | null
+  initial: string
+  randomSeed: number
+  scrollTop: number
+}
+
 const props = defineProps<{
+  shelfReturnState?: ShelfViewState
   items: MediaItem[]
   continueWatching: ContinueWatchingItem[]
   sources?: MediaSource[]
@@ -1015,11 +1028,11 @@ const prefs = computed<UIPreferences>(() => ({
   showOriginalTitle: props.uiPrefs?.showOriginalTitle ?? false,
 }))
 
-const selectedGenre = ref<string | null>(null)
-const selectedYear = ref<number | null>(null)
-const selectedMediaType = ref<string | null>(null)
-const selectedWatched = ref<'all' | 'unwatched' | 'watched'>('all')
-const selectedMinRating = ref<number | null>(null)
+const selectedGenre = ref<string | null>(props.shelfReturnState?.genre ?? null)
+const selectedYear = ref<number | null>(props.shelfReturnState?.year ?? null)
+const selectedMediaType = ref<string | null>(props.shelfReturnState?.mediaType ?? null)
+const selectedWatched = ref<'all' | 'unwatched' | 'watched'>(props.shelfReturnState?.watched ?? 'all')
+const selectedMinRating = ref<number | null>(props.shelfReturnState?.minRating ?? null)
 
 const watchedFilterOptions = [
   { label: '全部状态', value: 'all' },
@@ -1073,7 +1086,7 @@ const storedSort = useStorage<{ by: LibrarySortKey; asc: boolean } | null>(
 const sortBy = ref<LibrarySortKey>(storedSort.value?.by ?? prefs.value.defaultSortBy)
 const sortAsc = ref(storedSort.value?.asc ?? false)
 const sortMenuOpen = ref(false)
-const randomSeed = ref(1)
+const randomSeed = ref(props.shelfReturnState?.randomSeed ?? 1)
 const posterDensity = ref(prefs.value.posterDensity)
 
 watch(
@@ -1263,7 +1276,7 @@ const baseFilteredItems = computed(() => {
 const jellyfinTitleFilter = computed(() => props.mode === 'library' && Boolean(props.shelfId) &&
   props.shelfSourceType === 'jellyfin' && effectiveSort.value === 'title' &&
   !props.shelfRecordMode && props.shelfSubTab !== 'folders' && props.shelfSubTab !== 'collections')
-const jellyfinInitial = ref('')
+const jellyfinInitial = ref(props.shelfReturnState?.initial ?? '')
 watch([jellyfinTitleFilter, () => props.shelfSourceId, () => props.shelfId, () => props.shelfSubTab], () => {
   jellyfinInitial.value = ''
 }, { flush: 'sync' })
@@ -1956,6 +1969,37 @@ const {
   top => { savedScrollTop = top },
   indexedShelfCount,
 )
+
+// 只保存可重建视图的轻量状态，离开后仍释放媒体库分页缓存。
+function captureShelfState(): ShelfViewState {
+  return {
+    genre: selectedGenre.value,
+    year: selectedYear.value,
+    mediaType: selectedMediaType.value,
+    watched: selectedWatched.value,
+    minRating: selectedMinRating.value,
+    initial: jellyfinInitial.value,
+    randomSeed: randomSeed.value,
+    scrollTop: pageScrollRef.value?.scrollTop ?? savedScrollTop,
+  }
+}
+defineExpose({ captureShelfState })
+
+// 等列表或虚拟网格撑开后再还原滚动位置，避免首帧被截断到顶部。
+const restoreTop = props.shelfReturnState?.scrollTop
+if (restoreTop) {
+  const stop = watch(
+    [pageScrollRef, () => props.visible, () => props.loading, () => props.items.length, indexedShelfCount, posterGridStyle],
+    ([container, visible, loading]) => {
+      if (!container || visible === false || loading) return
+      if (useVirtualPosters.value && !posterGridRef.value) return
+      container.scrollTop = restoreTop
+      handlePageScroll()
+      stop()
+    },
+    { flush: 'post' },
+  )
+}
 
 // 根据绝对位置读取标准分页，缺页时由网格显示封面占位。
 function shelfItemAt(index: number) {
