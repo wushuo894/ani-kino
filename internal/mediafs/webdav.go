@@ -236,7 +236,14 @@ func (w *WebDAVFS) ListSubDirs(ctx context.Context, dir string) ([]Entry, error)
 	return dirs, nil
 }
 
+// ReadFile 按媒体附属文件的通用上限读取。
 func (w *WebDAVFS) ReadFile(ctx context.Context, p string) ([]byte, error) {
+	return w.ReadFilePrefix(ctx, p, maxReadFileBytes)
+}
+
+// ReadFilePrefix 在读取流时限制字节数，不依赖目录清单中的文件大小。
+func (w *WebDAVFS) ReadFilePrefix(ctx context.Context, p string, limit int64) ([]byte, error) {
+	limit = min(limit, maxReadFileBytes)
 	if err := w.throttle(ctx); err != nil {
 		return nil, err
 	}
@@ -256,7 +263,7 @@ func (w *WebDAVFS) ReadFile(ctx context.Context, p string) ([]byte, error) {
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, netproxy.HTTPStatusError{Code: resp.StatusCode, Message: fmt.Sprintf("WebDAV 读取失败（HTTP %d）", resp.StatusCode)}
 	}
-	return io.ReadAll(io.LimitReader(resp.Body, 32*1024*1024))
+	return io.ReadAll(io.LimitReader(resp.Body, limit))
 }
 
 func (w *WebDAVFS) WriteFile(ctx context.Context, p string, data []byte) error {

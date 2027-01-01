@@ -833,7 +833,7 @@ export interface MediaItem {
   director?: string;
   tmdbId?: number;
   bangumiId?: number;
-  /** TMDB 剧集组 ID（对应 tvshow.nfo 的 <tmdbegid>） */
+  /** TMDB 剧集组 ID、GitHub JSON 链接或目录内剧集组标记 */
   episodeGroupId?: string;
   /** nfo | scraped | manual | not_found */
   scrapeStatus?: string;

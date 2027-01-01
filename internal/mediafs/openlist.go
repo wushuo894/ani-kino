@@ -336,7 +336,14 @@ func parseOpenListHeader(raw string) map[string]string {
 	return nil
 }
 
+// ReadFile 按媒体附属文件的通用上限读取。
 func (o *OpenListFS) ReadFile(ctx context.Context, p string) ([]byte, error) {
+	return o.ReadFilePrefix(ctx, p, maxReadFileBytes)
+}
+
+// ReadFilePrefix 在读取流时限制字节数，不依赖目录清单中的文件大小。
+func (o *OpenListFS) ReadFilePrefix(ctx context.Context, p string, limit int64) ([]byte, error) {
+	limit = min(limit, maxReadFileBytes)
 	resp, err := o.OpenStream(ctx, p, "")
 	if err != nil {
 		return nil, err
@@ -345,7 +352,7 @@ func (o *OpenListFS) ReadFile(ctx context.Context, p string) ([]byte, error) {
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, netproxy.HTTPStatusError{Code: resp.StatusCode, Message: fmt.Sprintf("OpenList 读取文件失败（HTTP %d）", resp.StatusCode)}
 	}
-	return io.ReadAll(io.LimitReader(resp.Body, 32<<20))
+	return io.ReadAll(io.LimitReader(resp.Body, limit))
 }
 
 // getDirectURLCached 优先复用 3 分钟内的网盘直链缓存，避免播放 Range/Seek 时频繁调用 /api/fs/get 触发限流。

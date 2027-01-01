@@ -107,6 +107,11 @@ func TestOpenListFSTokenOnlyListAndDirectStream(t *testing.T) {
 		t.Fatalf("unexpected entries: %+v", entries)
 	}
 
+	// 直链只读取指定前缀，后续通用读取仍可获取完整内容。
+	prefix, err := ol.ReadFilePrefix(ctx, entries[1].Path, 4)
+	if err != nil || string(prefix) != "fake" {
+		t.Fatalf("OpenList 限量读取失败: %q %v", prefix, err)
+	}
 	raw, err := ol.ReadFile(ctx, entries[1].Path)
 	if err != nil {
 		t.Fatalf("ReadFile via direct raw_url failed: %v", err)

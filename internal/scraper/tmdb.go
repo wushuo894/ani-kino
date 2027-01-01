@@ -195,6 +195,7 @@ func (status tmdbResponseStatus) Error() string {
 	return fmt.Sprintf("TMDB 接口返回状态码 %d", int(status))
 }
 
+// getJSON 只允许携带 TMDB 凭据的接口请求在原站点内跳转，错误消息不包含请求地址。
 func (c *Client) getJSON(ctx context.Context, reqPath string, query url.Values, out any) error {
 	if c.apiKey == "" {
 		return errors.New("未配置 TMDB API Key")
@@ -216,6 +217,15 @@ func (c *Client) getJSON(ctx context.Context, reqPath string, query url.Values, 
 		fullURL += "?" + encoded
 	}
 
+	// 保留图片客户端的原有跳转策略，接口只接受同协议、同主机及端口的重定向。
+	apiClient := *c.http
+	apiClient.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		origin := via[0].URL
+		if len(via) >= 10 || req.URL.User != nil || req.URL.Scheme != origin.Scheme || !strings.EqualFold(req.URL.Host, origin.Host) {
+			return http.ErrUseLastResponse
+		}
+		return nil
+	}
 	const max429Retries = 2
 	for attempt := 0; attempt <= max429Retries; attempt++ {
 		if err := c.throttle(ctx); err != nil {
@@ -223,7 +233,7 @@ func (c *Client) getJSON(ctx context.Context, reqPath string, query url.Values, 
 		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, fullURL, nil)
 		if err != nil {
-			return err
+			return errors.New("无法创建 TMDB 请求")
 		}
 		req.Header.Set("Accept", "application/json")
 		req.Header.Set("User-Agent", model.UserAgent())
@@ -231,9 +241,12 @@ func (c *Client) getJSON(ctx context.Context, reqPath string, query url.Values, 
 			req.Header.Set("Authorization", "Bearer "+c.apiKey)
 		}
 
-		resp, err := c.http.Do(req)
+		resp, err := apiClient.Do(req)
 		if err != nil {
-			return err
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return fmt.Errorf("TMDB 请求失败（%s）", netproxy.DiagnosticError(err))
 		}
 		if resp.StatusCode == http.StatusUnauthorized {
 			_ = resp.Body.Close()
@@ -259,9 +272,16 @@ func (c *Client) getJSON(ctx context.Context, reqPath string, query url.Values, 
 			_ = resp.Body.Close()
 			return tmdbResponseStatus(resp.StatusCode)
 		}
-		err = json.NewDecoder(resp.Body).Decode(out)
+		// 限制接口响应的解码量，避免把未知响应内容直接带入错误信息。
+		err = json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(out)
 		_ = resp.Body.Close()
-		return err
+		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return errors.New("TMDB 响应无效或超过 16 MiB")
+		}
+		return nil
 	}
 	return errors.New("TMDB 请求过于频繁，请适当调低刮削并发线程数")
 }

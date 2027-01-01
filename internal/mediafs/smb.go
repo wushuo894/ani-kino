@@ -350,7 +350,14 @@ func (s *SMBFS) ListSubDirs(ctx context.Context, dir string) ([]Entry, error) {
 	return dirs, nil
 }
 
+// ReadFile 按媒体附属文件的通用上限读取。
 func (s *SMBFS) ReadFile(ctx context.Context, p string) ([]byte, error) {
+	return s.ReadFilePrefix(ctx, p, maxReadFileBytes)
+}
+
+// ReadFilePrefix 在读取流时限制字节数，不依赖目录清单中的文件大小。
+func (s *SMBFS) ReadFilePrefix(ctx context.Context, p string, limit int64) ([]byte, error) {
+	limit = min(limit, maxReadFileBytes)
 	if err := s.throttle(ctx); err != nil {
 		return nil, err
 	}
@@ -370,7 +377,7 @@ func (s *SMBFS) ReadFile(ctx context.Context, p string) ([]byte, error) {
 		}
 		defer f.Close()
 		var rErr error
-		data, rErr = io.ReadAll(io.LimitReader(f, 32*1024*1024))
+		data, rErr = io.ReadAll(io.LimitReader(f, limit))
 		return rErr
 	})
 	if err != nil {

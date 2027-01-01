@@ -10,9 +10,12 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/wushuo894/ani-kino/internal/netproxy"
 )
@@ -82,14 +85,18 @@ func parseEpisodeGroupReference(raw string) (episodeGroupReference, error) {
 		return episodeGroupReference{}, fmt.Errorf("%w：请输入 TMDB 剧集组 ID 或 GitHub JSON 链接", ErrEpisodeGroupReference)
 	}
 	link, err := url.Parse(raw)
-	if err != nil || link.Scheme != "https" || link.User != nil || link.Port() != "" {
+	if err != nil || link.Scheme != "https" || link.User != nil || link.Host != link.Hostname() {
 		return episodeGroupReference{}, fmt.Errorf("%w：请使用 HTTPS 剧集组链接", ErrEpisodeGroupReference)
 	}
-	parts := strings.Split(strings.Trim(link.Path, "/"), "/")
+	// 检查解码后的路径，同时保留中文文件名和含斜线的分支名。
+	if !utf8.ValidString(link.Path) || strings.Contains(link.Path, "\\") || strings.IndexFunc(link.Path, unicode.IsControl) >= 0 {
+		return episodeGroupReference{}, fmt.Errorf("%w：链接路径无效", ErrEpisodeGroupReference)
+	}
+	parts := strings.Split(strings.TrimPrefix(link.Path, "/"), "/")
 	switch strings.ToLower(link.Hostname()) {
 	case "www.themoviedb.org", "themoviedb.org":
 		for i, part := range parts {
-			if part == "episode_group" && i+1 < len(parts) && !strings.Contains(parts[i+1], "://") {
+			if part == "episode_group" && i+1 < len(parts) && !strings.Contains(parts[i+1], "://") && strings.TrimSpace(parts[i+1]) != "" {
 				return parseEpisodeGroupReference(parts[i+1])
 			}
 		}
@@ -104,8 +111,8 @@ func parseEpisodeGroupReference(raw string) (episodeGroupReference, error) {
 	default:
 		return episodeGroupReference{}, fmt.Errorf("%w：自定义剧集组支持 GitHub JSON 文件", ErrEpisodeGroupReference)
 	}
-	if len(parts) < 4 || path.Ext(strings.ToLower(parts[len(parts)-1])) != ".json" || link.RawQuery != "" {
-		return episodeGroupReference{}, fmt.Errorf("%w：请选择无查询参数的 GitHub JSON 文件", ErrEpisodeGroupReference)
+	if len(parts) < 4 || path.Ext(strings.ToLower(parts[len(parts)-1])) != ".json" || link.RawQuery != "" || link.ForceQuery || link.Fragment != "" {
+		return episodeGroupReference{}, fmt.Errorf("%w：请使用不带查询参数或锚点的 GitHub JSON 链接", ErrEpisodeGroupReference)
 	}
 	for _, part := range parts {
 		if part == "" || part == "." || part == ".." {
@@ -124,20 +131,73 @@ var episodeGroupHTTP = http.Client{
 	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 }
 
-// MaxEpisodeGroupJSONSize bounds the size of a custom episode group file.
-const MaxEpisodeGroupJSONSize = 4 << 20
+// 本地和远程自定义剧集组共用大小、解析条目数和请求数量上限。
+const (
+	MaxEpisodeGroupJSONSize = 4 << 20
+	maxCustomGroups         = 512
+	maxCustomEpisodes       = 20_000
+	maxCustomSeasonRequests = 128
+)
 
-// decodeCustomEpisodeGroup handles the shared JSON format used by local files and GitHub.
+// 剧照沿用 TMDB 的 /文件名 格式，图片来源由用户配置的图片服务决定。
+var groupStillPath = regexp.MustCompile(`(?i)^/[a-z0-9_-]{1,240}\.(jpe?g|png|webp|avif)$`)
+
+// decodeGroupArray 按条解码已经过 JSON 语法检查的数组，避免在限制条数前分配整个结构体切片。
+func decodeGroupArray[T any](raw json.RawMessage, remaining int) ([]T, error) {
+	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
+		return nil, nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if token, err := dec.Token(); err != nil || token != json.Delim('[') {
+		return nil, fmt.Errorf("%w：groups 和 episodes 必须是数组", ErrEpisodeGroupUnavailable)
+	}
+	var items []T
+	for dec.More() {
+		if len(items) >= remaining {
+			return nil, fmt.Errorf("%w：剧集组最多支持 %d 季、%d 集", ErrEpisodeGroupUnavailable, maxCustomGroups, maxCustomEpisodes)
+		}
+		var item T
+		if err := dec.Decode(&item); err != nil {
+			return nil, fmt.Errorf("%w：季或分集字段格式无效", ErrEpisodeGroupUnavailable)
+		}
+		items = append(items, item)
+	}
+	return items, nil
+}
+
+// decodeCustomEpisodeGroup 分批解析目录文件和 GitHub 文件，确认全部条目有效后才补充原始季信息。
 func (c *Client) decodeCustomEpisodeGroup(ctx context.Context, data []byte, tmdbID int) (tmdbGroupDetails, error) {
 	var detail tmdbGroupDetails
 	if len(data) > MaxEpisodeGroupJSONSize {
 		return detail, fmt.Errorf("%w：JSON 超过 4 MiB", ErrEpisodeGroupUnavailable)
 	}
-	if err := json.Unmarshal(bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf}), &detail); err != nil {
-		return detail, fmt.Errorf("%w：JSON 格式无效：%v", ErrEpisodeGroupUnavailable, err)
+	// 先保留原始数组，让每个分组共享同一份分集总数预算。错误中不回显文件内容。
+	var payload struct {
+		Groups json.RawMessage `json:"groups"`
 	}
-	if len(detail.Groups) == 0 {
-		return detail, fmt.Errorf("%w：JSON 缺少有效的 groups", ErrEpisodeGroupUnavailable)
+	if !utf8.Valid(data) || json.Unmarshal(bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf}), &payload) != nil {
+		return detail, fmt.Errorf("%w：JSON 格式无效", ErrEpisodeGroupUnavailable)
+	}
+	type rawGroup struct {
+		tmdbGroupPart
+		Episodes json.RawMessage `json:"episodes"`
+	}
+	groups, err := decodeGroupArray[rawGroup](payload.Groups, maxCustomGroups)
+	if err != nil {
+		return detail, err
+	}
+	remaining := maxCustomEpisodes
+	for _, group := range groups {
+		episodes, err := decodeGroupArray[tmdbGroupEpisode](group.Episodes, remaining)
+		if err != nil {
+			return tmdbGroupDetails{}, err
+		}
+		remaining -= len(episodes)
+		group.tmdbGroupPart.Episodes = episodes
+		detail.Groups = append(detail.Groups, group.tmdbGroupPart)
+	}
+	if remaining == maxCustomEpisodes {
+		return detail, fmt.Errorf("%w：JSON 缺少有效分集", ErrEpisodeGroupUnavailable)
 	}
 	return detail, c.fillCustomGroupEpisodes(ctx, tmdbID, detail.Groups)
 }
@@ -172,9 +232,13 @@ func (c *Client) readEpisodeGroup(ctx context.Context, reference string, tmdbID 
 	if resp.StatusCode != http.StatusOK {
 		return detail, true, fmt.Errorf("%w：GitHub 返回 HTTP %d", ErrEpisodeGroupUnavailable, resp.StatusCode)
 	}
+	// 已知长度时提前结束，未知长度或自动解压时仍按实际读取量限制。
+	if resp.ContentLength > MaxEpisodeGroupJSONSize {
+		return detail, true, fmt.Errorf("%w：JSON 超过 4 MiB", ErrEpisodeGroupUnavailable)
+	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, MaxEpisodeGroupJSONSize+1))
 	if err != nil {
-		return detail, true, fmt.Errorf("%w：读取 GitHub JSON 失败：%v", ErrEpisodeGroupUnavailable, err)
+		return detail, true, fmt.Errorf("%w：读取 GitHub JSON 失败（%s）", ErrEpisodeGroupUnavailable, netproxy.DiagnosticError(err))
 	}
 	detail, err = c.decodeCustomEpisodeGroup(ctx, data, tmdbID)
 	return detail, true, err
@@ -182,16 +246,48 @@ func (c *Client) readEpisodeGroup(ctx context.Context, reference string, tmdbID 
 
 // fillCustomGroupEpisodes resolves reference-only episodes against original TMDB season metadata.
 func (c *Client) fillCustomGroupEpisodes(ctx context.Context, tmdbID int, groups []tmdbGroupPart) error {
+	// 只限制目标位置的重复，保留一集原片拆成多集的合法映射。第 0 季表示特别篇。
 	seasons := map[int]map[int]tmdbGroupEpisode{}
+	seenGroups := map[int]bool{}
 	for _, group := range groups {
+		if group.Order < 0 || group.Order > 9999 || seenGroups[group.Order] {
+			return fmt.Errorf("%w：季号重复或无效", ErrEpisodeGroupUnavailable)
+		}
+		seenGroups[group.Order] = true
+		orders := map[int]bool{}
 		for _, episode := range group.Episodes {
-			if episode.ShowID > 0 && episode.ShowID != tmdbID {
+			if episode.ShowID < 0 || (episode.ShowID > 0 && episode.ShowID != tmdbID) {
 				return fmt.Errorf("%w：JSON 引用了当前作品以外的 TMDB 剧集", ErrEpisodeGroupReference)
 			}
-			if episode.SeasonNumber != nil && *episode.SeasonNumber >= 0 && episode.EpisodeNumber > 0 && episode.Name == "" {
+			if episode.Order != nil {
+				order := *episode.Order
+				if order < 0 || order >= maxCustomEpisodes || orders[order] {
+					return fmt.Errorf("%w：组内集号重复或无效", ErrEpisodeGroupUnavailable)
+				}
+				orders[order] = true
+			}
+			if episode.SeasonNumber != nil && (*episode.SeasonNumber < 0 || *episode.SeasonNumber > 9999) || episode.EpisodeNumber < 0 || episode.EpisodeNumber > maxCustomEpisodes {
+				return fmt.Errorf("%w：原始季号或集号无效", ErrEpisodeGroupReference)
+			}
+			if episode.StillPath != "" && !groupStillPath.MatchString(episode.StillPath) {
+				return fmt.Errorf("%w：剧照路径应为 TMDB 图片文件名", ErrEpisodeGroupReference)
+			}
+			if strings.TrimSpace(episode.Name) == "" {
+				if episode.SeasonNumber == nil || episode.EpisodeNumber == 0 {
+					return fmt.Errorf("%w：无标题分集需要指定原始季号和集号", ErrEpisodeGroupReference)
+				}
 				seasons[*episode.SeasonNumber] = nil
 			}
 		}
+		// 省略 order 的条目会排在显式排序的条目后面，按排序后的位置自动编号。
+		for i := len(orders); i < len(group.Episodes); i++ {
+			if orders[i] {
+				return fmt.Errorf("%w：自动集号和指定集号冲突", ErrEpisodeGroupUnavailable)
+			}
+		}
+	}
+	if len(seasons) > maxCustomSeasonRequests {
+		return fmt.Errorf("%w：最多补充 %d 个原始季的信息", ErrEpisodeGroupUnavailable, maxCustomSeasonRequests)
 	}
 	seasonNumbers := make([]int, 0, len(seasons))
 	for number := range seasons {
@@ -221,7 +317,7 @@ func (c *Client) fillCustomGroupEpisodes(ctx context.Context, tmdbID int, groups
 			if !ok {
 				continue
 			}
-			if episode.Name == "" {
+			if strings.TrimSpace(episode.Name) == "" {
 				episode.Name = origin.Name
 			}
 			if episode.Overview == "" {

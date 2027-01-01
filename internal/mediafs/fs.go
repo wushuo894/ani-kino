@@ -16,12 +16,17 @@ type Entry struct {
 	ModTime time.Time
 }
 
+// 默认保留原有附属文件读取上限，剧集组等小文件可指定更低的读取预算。
+const maxReadFileBytes int64 = 32 << 20
+
 // FS 定义远程媒体文件系统接口，供 WebDAV、OpenList、SMB 和 NFS 共用扫描与刮削逻辑。
 type FS interface {
 	Scheme() string
 	Stat(ctx context.Context, p string) (Entry, error)
 	ReadDir(ctx context.Context, dir string) ([]Entry, error)
 	ReadFile(ctx context.Context, p string) ([]byte, error)
+	// ReadFilePrefix 最多返回 limit 字节，调用方多读一个字节即可判断是否超出限制。
+	ReadFilePrefix(ctx context.Context, p string, limit int64) ([]byte, error)
 	WriteFile(ctx context.Context, p string, data []byte) error
 	Remove(ctx context.Context, p string) error
 	Join(elem ...string) string

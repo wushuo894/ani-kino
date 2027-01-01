@@ -99,6 +99,12 @@ func TestWebDAV_PropfindScanAndRangeStream(t *testing.T) {
 		t.Fatalf("扫描单集或外挂字幕异常: %+v", eps)
 	}
 
+	// 附属文件读取使用调用方传入的上限，即使服务端按完整文件返回。
+	prefix, err := dav.ReadFilePrefix(ctx, dav.Join(dirs[0].Path, "tvshow.nfo"), 3)
+	if err != nil || string(prefix) != "<tv" {
+		t.Fatalf("WebDAV 限量读取失败: %q %v", prefix, err)
+	}
+
 	resp, err := dav.DoRangeRequest(ctx, eps[0].FilePath, "bytes=0-3")
 	if err != nil {
 		t.Fatalf("DoRangeRequest: %v", err)
