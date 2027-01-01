@@ -2,6 +2,8 @@
 import { computed, ref } from 'vue'
 import { useEventListener } from '@vueuse/core'
 import { NButton, NInput, NInputNumber, NSelect, NSwitch, useMessage } from 'naive-ui'
+import { confirmAction } from '../../composables/useConfirmDialog'
+import { playerShortcutCode, reservedShortcut } from '../../composables/player/usePlayerShortcuts'
 import { App, type AppSettings } from '../../mygo'
 
 const props = defineProps<{
@@ -109,7 +111,9 @@ const keybindingItems = computed(() =>
   props.isAvPlayer ? allKeybindingItems.filter((item) => !item.mpvOnly) : allKeybindingItems,
 )
 
+// 各段分别格式化，组合键中的 KeyK、Digit1 也使用键帽文字。
 function formatKeyCode(code: string): string {
+  if (code.includes('+')) return code.split('+').map(formatKeyCode).join(' + ')
   if (!code) return '未设置'
   return code
     .replace(/^Key/, '')
@@ -126,34 +130,70 @@ function formatKeyCode(code: string): string {
     .replace('Equal', '=')
 }
 
+// 默认值也参与冲突检测，避免未显式保存的快捷键被覆盖。
+function binding(action: string): string {
+  return props.settings.keybindings?.[action] || props.defaultKeybindings[action] || ''
+}
+
+// 旧配置可能已有重复键，直接在相应动作旁提示用户修改。
+function conflicts(action: string, code: string) {
+  return allKeybindingItems.filter(item => item.action !== action && binding(item.action) === code)
+}
+
+// 离开录入状态后不再拦截其他页面操作。
 function stopRecordKey() {
   recordingKeyAction.value = ''
 }
 
+// 再次点击同一动作可取消录入。
 function startRecordKey(action: string) {
-  recordingKeyAction.value = action
+  recordingKeyAction.value = recordingKeyAction.value === action ? '' : action
 }
 
-useEventListener(
-  window,
-  'keydown',
-  (e: KeyboardEvent) => {
-    const action = recordingKeyAction.value
-    if (!action) return
-    e.preventDefault()
-    e.stopPropagation()
-    stopRecordKey()
-    if (e.key !== 'Escape' && e.code) {
-      if (!props.settings.keybindings) {
-        props.settings.keybindings = { ...props.defaultKeybindings }
-      }
-      props.settings.keybindings[action] = e.code
-    }
-  },
-  true,
-)
+// 只在主键按下后提交，交换快捷键必须由用户明确确认。
+async function recordShortcut(e: KeyboardEvent) {
+  const action = recordingKeyAction.value
+  if (!action) return
+  e.preventDefault()
+  e.stopImmediatePropagation()
+  if (e.key === 'Escape') return stopRecordKey()
+  if (e.repeat || e.isComposing) return
+  const code = playerShortcutCode(e)
+  if (!code) return
+  const reserved = reservedShortcut(code)
+  if (reserved) {
+    message.warning(formatKeyCode(code) + ' 已用于' + reserved + '，请按其他键')
+    return
+  }
+  const old = binding(action)
+  const owners = conflicts(action, code)
+  if (owners.length > 1 || (owners.length && (conflicts(action, old).length || reservedShortcut(old) || /^(Control|Shift|Alt|Meta)(Left|Right)$/.test(old)))) {
+    message.warning('快捷键已被「' + owners.map(item => item.label).join('、') + '」使用，请按其他键')
+    return
+  }
+  stopRecordKey()
+  const next = { ...props.defaultKeybindings, ...props.settings.keybindings }
+  if (owners.length) {
+    const owner = owners[0]
+    const confirmed = await confirmAction({
+      title: '快捷键已被占用',
+      content: formatKeyCode(code) + ' 已用于「' + owner.label + '」。交换后，「' + owner.label + '」将使用 ' + formatKeyCode(old) + '。',
+      confirmText: '交换快捷键',
+      tone: 'warning',
+    })
+    if (!confirmed) return
+    next[owner.action] = old
+  }
+  next[action] = code
+  props.settings.keybindings = next
+}
 
+useEventListener(window, 'keydown', recordShortcut, true)
+useEventListener(window, 'blur', stopRecordKey)
+
+// 恢复默认值时同时取消尚未完成的录入。
 function resetKeybindings() {
+  stopRecordKey()
   props.settings.keybindings = { ...props.defaultKeybindings }
   message.info('已恢复默认快捷键，点击保存生效')
 }
@@ -435,22 +475,28 @@ function resetKeybindings() {
     </div>
 
     <div class="sub-heading" style="display: flex; justify-content: space-between; align-items: center">
-      <span>播放页快捷键自定义（点击按键后按下新键录入，Esc 取消）</span>
+      <span>播放页快捷键（支持 Ctrl / Alt / Shift / Meta 组合，Esc 取消）</span>
       <NButton size="tiny" secondary @click="resetKeybindings">恢复默认</NButton>
     </div>
     <div class="group-box">
       <div v-for="kb in keybindingItems" :key="kb.action" class="setting-row compact">
-        <span class="row-title">{{ kb.label }}</span>
+        <span class="row-title">
+          {{ kb.label }}
+          <small v-if="conflicts(kb.action, binding(kb.action)).length" class="key-conflict">快捷键重复，请重新设置</small>
+          <small v-else-if="reservedShortcut(binding(kb.action))" class="key-conflict">与内置快捷键冲突</small>
+          <small v-else-if="/^(Control|Shift|Alt|Meta)(Left|Right)$/.test(binding(kb.action))" class="key-conflict">请设置组合键</small>
+        </span>
         <button
           type="button"
           class="keycap-btn"
           :class="{ recording: recordingKeyAction === kb.action }"
           @click="startRecordKey(kb.action)"
+          @blur="stopRecordKey"
         >
           {{
             recordingKeyAction === kb.action
               ? '请按键...'
-              : formatKeyCode(settings.keybindings?.[kb.action] || defaultKeybindings[kb.action] || '')
+              : formatKeyCode(binding(kb.action))
           }}
         </button>
       </div>
@@ -460,6 +506,11 @@ function resetKeybindings() {
 
 <style scoped src="./pane-common.css"></style>
 <style scoped>
+.key-conflict {
+  color: #e58b39;
+  margin-left: 8px;
+}
+
 .keycap-btn {
   min-width: 78px;
   padding: 4px 12px;
