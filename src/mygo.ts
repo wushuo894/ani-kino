@@ -488,9 +488,7 @@ export interface DeepLinkAction {
   pluginUrl?: string;
   /** 本机拖入或双击打开的 .akpkg 路径（仅内部文件关联产生） */
   pluginPath?: string;
-  /** source_add 预填添加播放源参数（由用户确认保存） */
-  sourceId?: string;
-  /** emby | jellyfin | plex | anirss | webdav | openlist | smb | nfs | local | 插件源 ID */
+  /** source_add 预填新播放源的类型及连接信息，保存时由应用生成 ID。 */
   sourceType?: string;
   /** 播放源名称 */
   sourceName?: string;

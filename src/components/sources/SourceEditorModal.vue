@@ -40,7 +40,6 @@ import {
 } from '../../utils/sourceTypes'
 
 export interface SourcePrefill {
-  id?: string
   type?: string
   name?: string
   url?: string
@@ -581,30 +580,13 @@ watch(
         scrapeMaxBackdrops: src.scrapeMaxBackdrops ?? 0,
         extra: { ...(src.extra || {}) },
       }
-      // 深度链接命中同 ID 已存在播放源时，按显式传入的参数预填更新，保留原有 ID 与类型。
-      if (props.prefill) {
-        if (props.prefill.name) form.value.name = props.prefill.name
-        if (props.prefill.url) form.value.url = props.prefill.url
-        if (props.prefill.username) form.value.username = props.prefill.username
-        if (props.prefill.password) form.value.password = props.prefill.password
-        const { type } = form.value
-        const { apiKey = '', token = '' } = props.prefill
-        if (type === 'plex') {
-          if (token || apiKey) form.value.token = token || apiKey
-        } else if (['emby', 'jellyfin', 'anirss', 'openlist'].includes(type)) {
-          if (apiKey || token) form.value.apiKey = apiKey || token
-        } else {
-          if (apiKey) form.value.apiKey = apiKey
-          if (token) form.value.token = token
-        }
-      }
       activeTypeGroup.value = getTypeMeta(src.type).group
       authMode.value = form.value.apiKey && !form.value.username ? 'apikey' : 'password'
       showAdvanced.value = Boolean(src.skipTlsVerify || src.extra?.embyDynamicEndpoint === 'true')
     } else {
+      // 只预填连接信息，保留空 ID 让后端在保存时分配新 ID。
       form.value = emptyForm()
       if (props.prefill) {
-        if (props.prefill.id) form.value.id = props.prefill.id.trim()
         if (props.prefill.type) selectSourceType(props.prefill.type)
         if (props.prefill.name) form.value.name = props.prefill.name
         if (props.prefill.url) form.value.url = props.prefill.url
