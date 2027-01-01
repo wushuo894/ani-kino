@@ -90,6 +90,49 @@ func TestNativeBrowse(t *testing.T) {
 	}
 }
 
+// TestResumeNegotiation 已协商时只取一次合并结果，其余服务独立请求下一集并按剧去重。
+func TestResumeNegotiation(t *testing.T) {
+	for _, merged := range []bool{false, true} {
+		t.Run(strconv.FormatBool(merged), func(t *testing.T) {
+			var resumes, next atomic.Int32
+			const episode = `{"Type":"Episode","Id":"one","SeriesId":"series","Name":"one"}`
+			const movie = `{"Type":"Movie","Id":"movie","Name":"movie"}`
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/AniKino/Capabilities":
+					fmt.Fprintf(w, `{"ProductName":"AniKinoServer","ProtocolVersion":1,"ServerId":"ak","UserId":"me","Features":{"MergedResume":%t}}`, merged)
+				case "/Users/me/Items/Resume":
+					resumes.Add(1)
+					if r.URL.Query().Get("IncludeNextUp") != strconv.FormatBool(merged) {
+						t.Errorf("unexpected resume flags: %s", r.URL.RawQuery)
+					}
+					if merged {
+						fmt.Fprintf(w, `{"Items":[%s,%s]}`, episode, movie)
+					} else {
+						fmt.Fprintf(w, `{"Items":[%s]}`, episode)
+					}
+				case "/Shows/NextUp":
+					next.Add(1)
+					fmt.Fprintf(w, `{"Items":[%s,%s]}`, episode, movie)
+				default:
+					t.Errorf("unexpected path %s", r.URL.Path)
+				}
+			}))
+			defer srv.Close()
+			src := model.MediaSource{ID: "source", Type: model.SourceEmby, URL: srv.URL, UserID: "me", Token: "token"}
+			c := NewClient(nil)
+			c.Native(t.Context(), src)
+			items, err := c.ListResume(t.Context(), src, 2)
+			if err != nil || len(items) != 2 || items[0].EpisodeID != "one" || items[1].EpisodeID != "movie" {
+				t.Fatalf("resume: %+v %v", items, err)
+			}
+			if resumes.Load() != 1 || (merged && next.Load() != 0) || (!merged && next.Load() != 1) {
+				t.Fatalf("resume=%d next=%d", resumes.Load(), next.Load())
+			}
+		})
+	}
+}
+
 // TestNativeEvents 真实握手验证不把登录信息放在 URL 中，关闭页面时读取循环可立即退出。
 func TestNativeEvents(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

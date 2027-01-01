@@ -392,11 +392,19 @@ func (c *Client) ListResume(ctx context.Context, src model.MediaSource, limit in
 		"/Shows/NextUp?UserId=%s&Fields=Overview,ProductionYear,RunTimeTicks,UserData,ImageTags,BackdropImageTags,ProviderIds&Limit=%d",
 		url.PathEscape(src.UserID), limit,
 	)
-	// 两路请求独立，合并时仍优先展示有进度的条目。
-	var requests sync.WaitGroup
-	requests.Go(func() { _ = c.getJSON(ctx, httpClient, src, resumePath, &resumeResp) })
-	_ = c.getJSON(ctx, httpClient, src, nextUpPath, &nextUpResp)
-	requests.Wait()
+	// 复用已经协商的能力，冷启动不为续播额外等待探测。原生服务按最近活动统一排序和分页。
+	caps, _ := c.cachedNative(src)
+	if caps.Features["MergedResume"] {
+		if err := c.getJSON(ctx, httpClient, src, resumePath+"&IncludeNextUp=true&AniKinoCards=true", &resumeResp); err != nil {
+			return nil, err
+		}
+	} else {
+		// 兼容旧服务的双请求路径。单独请求下一集时，避免服务端在续播中重复计算。
+		var requests sync.WaitGroup
+		requests.Go(func() { _ = c.getJSON(ctx, httpClient, src, resumePath+"&IncludeNextUp=false", &resumeResp) })
+		_ = c.getJSON(ctx, httpClient, src, nextUpPath, &nextUpResp)
+		requests.Wait()
+	}
 
 	combined := append(resumeResp.Items, nextUpResp.Items...)
 	out := make([]model.ContinueWatchingItem, 0, len(combined))
