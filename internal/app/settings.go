@@ -115,7 +115,10 @@ func (a *App) saveSettings(cfg model.AppSettings, base *model.AppSettings) (mode
 		a.curDmVersion++
 	}
 	a.dmMu.Unlock()
-	a.scheduleAutoWebDAVPush("save-settings")
+	// 仅修改快捷键等本机设置时，不新建上传任务，也不推迟已有的待传任务。
+	if webdavsync.CloudSettingsChanged(before, cfg) {
+		a.scheduleAutoWebDAVPush("save-settings")
+	}
 	return cfg, nil
 }
 

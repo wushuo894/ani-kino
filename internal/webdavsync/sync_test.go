@@ -97,6 +97,7 @@ func TestEncodeDecodeEnvelopePlainAndEncrypted(t *testing.T) {
 	payload.Settings.HDRTargetPeak = 1500
 	payload.Settings.AVForwardBufferSec = 60
 	payload.Settings.PreferAudioLang = "eng"
+	payload.Settings.Keybindings["togglePause"] = "Ctrl+KeyK"
 	payload.Settings.DownloadDir = "/other-device/downloads"
 	payload.Settings.EnableTray = true
 	payload.Settings.CloseToTray = false
@@ -134,7 +135,7 @@ func TestEncodeDecodeEnvelopePlainAndEncrypted(t *testing.T) {
 	}
 	for _, field := range []string{
 		"playbackEngine", "libmpvPath", "hdrTargetPeak", "avForwardBufferSec",
-		"downloadDir", "enableTray", "closeToTray", "enableSystemNotify",
+		"downloadDir", "enableTray", "closeToTray", "enableSystemNotify", "keybindings",
 	} {
 		if _, ok := settings[field]; ok {
 			t.Errorf("明文同步包包含本机字段 %q", field)
@@ -223,6 +224,10 @@ func TestEncodeDecodeEnvelopePlainAndEncrypted(t *testing.T) {
 		t.Fatalf("加密同步包历史图片引用有误：%+v", decodedEnc.WatchHistory)
 	}
 	defaults := model.DefaultSettings()
+	// 加密包解码时缺省字段使用默认值，不能带回发送设备的快捷键。
+	if decodedEnc.Settings.Keybindings["togglePause"] != defaults.Keybindings["togglePause"] {
+		t.Fatal("加密同步包包含本机快捷键")
+	}
 	if decodedEnc.Settings.LibmpvPath != defaults.LibmpvPath ||
 		decodedEnc.Settings.HDRTargetPeak != defaults.HDRTargetPeak ||
 		decodedEnc.Settings.AVForwardBufferSec != defaults.AVForwardBufferSec ||
@@ -234,6 +239,24 @@ func TestEncodeDecodeEnvelopePlainAndEncrypted(t *testing.T) {
 		decodedEnc.Settings.CloseToTray != defaults.CloseToTray ||
 		decodedEnc.Settings.EnableSystemNotify != defaults.EnableSystemNotify {
 		t.Fatal("加密同步包包含本机下载目录或桌面设置")
+	}
+}
+
+// TestKeybindingsStayLocal 覆盖仅修改快捷键、同时修改通用设置和恢复旧版快照。
+func TestKeybindingsStayLocal(t *testing.T) {
+	local, remote := model.DefaultSettings(), model.DefaultSettings()
+	local.Keybindings["togglePause"] = "Ctrl+KeyK"
+	remote.Keybindings["togglePause"] = "Alt+KeyP"
+	if CloudSettingsChanged(local, remote) {
+		t.Fatal("仅修改快捷键不应触发自动上传")
+	}
+	remote.SeekStepSec = local.SeekStepSec + 5
+	if !CloudSettingsChanged(local, remote) {
+		t.Fatal("同时修改快进步长应触发自动上传")
+	}
+	merged := MergeDeviceLocalSettings(local, remote)
+	if merged.Keybindings["togglePause"] != "Ctrl+KeyK" || merged.SeekStepSec != remote.SeekStepSec {
+		t.Fatal("合并旧同步包时应保留本机快捷键并应用云端快进步长")
 	}
 }
 

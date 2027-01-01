@@ -470,14 +470,25 @@ func marshalCloudSettings(settings model.AppSettings) (json.RawMessage, error) {
 	return json.Marshal(shared)
 }
 
-// MergeDeviceLocalSettings 应用远端通用设置，旧快照里的设备专属字段也以本机配置为准。
-func MergeDeviceLocalSettings(local, remote model.AppSettings) model.AppSettings {
-	merged := remote
+// copyDeviceSettings 让变更检测和云端合并使用与上传相同的本机字段清单。
+func copyDeviceSettings(dst *model.AppSettings, local model.AppSettings) {
 	localFields := reflect.ValueOf(local)
-	mergedFields := reflect.ValueOf(&merged).Elem()
+	mergedFields := reflect.ValueOf(dst).Elem()
 	for _, index := range deviceSettingsFields {
 		mergedFields.Field(index).Set(localFields.Field(index))
 	}
+}
+
+// CloudSettingsChanged 在副本中忽略快捷键等设备专属字段，避免仅修改本机设置时触发上传。
+func CloudSettingsChanged(before, after model.AppSettings) bool {
+	copyDeviceSettings(&after, before)
+	return !reflect.DeepEqual(before, after)
+}
+
+// MergeDeviceLocalSettings 应用远端通用设置，旧快照里的设备专属字段也以本机配置为准。
+func MergeDeviceLocalSettings(local, remote model.AppSettings) model.AppSettings {
+	merged := remote
+	copyDeviceSettings(&merged, local)
 	// 若远端未配置主题（例如旧版空白字段），保留本机设置
 	if strings.TrimSpace(merged.Theme) == "" {
 		merged.Theme = local.Theme

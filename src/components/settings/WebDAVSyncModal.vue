@@ -275,7 +275,7 @@ async function handlePull() {
   const ok = await confirmAction({
     title: '确认从云端拉取同步？',
     content:
-      '拉取会将云端非本地播放源、全局偏好与收藏合并到本机，观看历史与已看标记按更新时间较新者保留；本机的本地目录源及硬件/窗口设置不会被覆盖。',
+      '拉取会将云端非本地播放源、通用设置与收藏合并到本机，观看历史与已看标记保留较新的记录。本地目录源、播放器快捷键、硬件和窗口设置会保留本机配置。',
     tone: 'warning',
     confirmText: '开始拉取',
   })
@@ -334,7 +334,7 @@ async function handleRestoreSnapshot(item: WebDAVSnapshotItem) {
   if (busy.value) return
   const ok = await confirmAction({
     title: '恢复历史快照',
-    content: `确定从快照「${item.name}」恢复数据到本机吗？本地目录源和本机硬件、窗口设置将保留。开启自动同步后，恢复的播放源也会同步到其他设备。`,
+    content: `确定从快照「${item.name}」恢复数据到本机吗？本地目录源、播放器快捷键、硬件和窗口设置会保留本机配置。开启自动同步后，恢复的播放源也会同步到其他设备。`,
     tone: 'warning',
     confirmText: '确认恢复',
   })
@@ -366,7 +366,7 @@ async function handleRestoreSnapshot(item: WebDAVSnapshotItem) {
             <div>
               <h3 id="wd-sync-title" class="wd-title">云同步</h3>
               <p class="wd-sub">
-                同步非本地播放源、通用设置、收藏、观看历史与已看标记；本地目录源及本机硬件/窗口设置自动隔离
+                同步非本地播放源、通用设置、收藏、观看历史与已看标记。本地目录源、播放器快捷键、硬件和窗口设置仅保存在本机。
               </p>
             </div>
             <button type="button" class="wd-close-btn" :disabled="busy" @click="handleClose">

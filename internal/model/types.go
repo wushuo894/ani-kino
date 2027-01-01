@@ -703,7 +703,7 @@ type AppSettings struct {
 	DanmakuBlockKeywords   string             `json:"danmakuBlockKeywords"`               // 弹幕屏蔽词（每行一个，支持 /regex/）
 	BangumiToken           string             `json:"bangumiToken"`                       // Bangumi 个人 Access Token
 	BangumiAutoSync        bool               `json:"bangumiAutoSync"`                    // 播完自动同步 Bangumi 进度点格子
-	Keybindings            map[string]string  `json:"keybindings"`                        // 播放器自定义快捷键映射
+	Keybindings            map[string]string  `json:"keybindings" cloud:"local"`          // 播放器快捷键按设备保存，旧云端快照也不覆盖
 	ScreenshotDir          string             `json:"screenshotDir" cloud:"local"`        // 截图保存目录（留空默认桌面）
 	ScreenshotFormat       string             `json:"screenshotFormat"`                   // png | webp | jpg
 	ScreenshotIncludeSub   bool               `json:"screenshotIncludeSub"`               // 截图是否包含字幕与弹幕
