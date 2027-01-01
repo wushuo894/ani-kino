@@ -1,7 +1,16 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { effectScope, nextTick, ref } from 'vue'
-import { usePlayerShortcuts } from '../src/composables/player/usePlayerShortcuts.ts'
+import { playerShortcutCode, usePlayerShortcuts } from '../src/composables/player/usePlayerShortcuts.ts'
+
+// 录入时等待主键，保证设置页生成的组合键和播放页匹配时的修饰键顺序一致。
+test('单独按修饰键不会完成快捷键录入', () => {
+  for (const code of ['ControlLeft', 'ShiftRight', 'AltLeft', 'MetaRight']) {
+    assert.equal(playerShortcutCode({ code }), '')
+  }
+  assert.equal(playerShortcutCode({ code: 'KeyK', ctrlKey: true }), 'Ctrl+KeyK')
+  assert.equal(playerShortcutCode({ code: 'KeyK', shiftKey: true, altKey: true }), 'Alt+Shift+KeyK')
+})
 
 // 模拟浏览器按键，验证快退、短按快进和长按临时倍速都不额外唤醒控制栏。
 test('方向键调进度不会唤醒播放器控件', async (t) => {
@@ -70,9 +79,10 @@ test('组合键精确匹配并按主键释放快进', async (t) => {
   scope.run(() => usePlayerShortcuts({
     state: ref({ chapters: [] }),
     defaultKeys: { togglePause: 'KeyK' },
-    keybindings: ref({ screenshot: 'Ctrl+KeyK', seekForward: 'Alt+Shift+KeyK' }),
+    keybindings: ref({ screenshot: 'Ctrl+KeyK', toggleMute: 'Shift+KeyK', seekForward: 'Alt+Shift+KeyK' }),
     onTogglePause: () => actions.push('pause'),
     onScreenshot: () => actions.push('screenshot'),
+    onToggleMute: () => actions.push('mute'),
     onStartRightHold: () => actions.push('hold'),
     onReleaseRightHold: () => { actions.push('release'); return true },
   }))
@@ -86,7 +96,20 @@ test('组合键精确匹配并按主键释放快进', async (t) => {
   send('keydown', 'KeyK', { ctrlKey: true })
   send('keydown', 'KeyK', { ctrlKey: true, shiftKey: true })
   send('keydown', 'KeyK', { altKey: true, shiftKey: true })
-  send('keyup', 'AltLeft')
+  // 先松开 Alt，系统重复发送的 Shift+K 不应静音或提前结束快进。
+  send('keyup', 'AltLeft', { shiftKey: true })
+  send('keydown', 'KeyK', { shiftKey: true, repeat: true })
+  assert.deepEqual(actions, ['pause', 'screenshot', 'hold'])
+  send('keyup', 'ShiftLeft')
+  send('keyup', 'KeyK')
   send('keyup', 'KeyK')
   assert.deepEqual(actions, ['pause', 'screenshot', 'hold', 'release'])
+
+  // 窗口失焦后到达的松键不能再次释放，下一次按键应正常匹配。
+  actions.length = 0
+  send('keydown', 'KeyK', { altKey: true, shiftKey: true })
+  target.dispatchEvent(new Event('blur'))
+  send('keyup', 'KeyK')
+  send('keydown', 'KeyK', { shiftKey: true })
+  assert.deepEqual(actions, ['hold', 'release', 'mute'])
 })

@@ -76,6 +76,11 @@ export function usePlayerShortcuts(ctx: PlayerShortcutsContext) {
   function handleKeydown(e: KeyboardEvent) {
     if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return
     if (e.isComposing || e.defaultPrevented) return
+    // 长按期间松开修饰键后，主键的自动重复仍属于本次快进，不能触发同键的其他动作。
+    if (forwardKey && e.code === forwardKey) {
+      e.preventDefault()
+      return
+    }
     const code = playerShortcutCode(e)
     if (!code) return
     // 精确匹配全部修饰键，按组合键不会触发同名的单键操作。
@@ -192,8 +197,9 @@ export function usePlayerShortcuts(ctx: PlayerShortcutsContext) {
 
   // 短按松开时快进，长按则仅退出临时倍速。
   function handleKeyup(e: KeyboardEvent) {
-    if (!forwardPressed || !matchKey('seekForward')) return
-    forwardPressed = false
+    // 组合键已在按下时匹配，松开时只认当时的物理主键，允许修饰键先松开。
+    if (!forwardKey || e.code !== forwardKey) return
+    forwardKey = ''
     const wasHolding = ctx.onReleaseRightHold()
     if (!wasHolding) {
       const step = ctx.state.value.seekStepSec || 5
