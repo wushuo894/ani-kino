@@ -86,6 +86,9 @@ func TestEncodeDecodeEnvelopePlainAndEncrypted(t *testing.T) {
 		HistoryDeletions: []model.WatchHistoryDeletion{
 			{SourceID: "src-emby", ItemID: "item-2", DeletedAt: 1700000007000},
 		},
+		SourceDeletions: []model.SourceDeletion{
+			{SourceID: "src-deleted", DeletedAt: 1700000008000},
+		},
 	}
 
 	payload.Settings.LibmpvPath = "/other-device/libmpv.dylib"
@@ -148,6 +151,9 @@ func TestEncodeDecodeEnvelopePlainAndEncrypted(t *testing.T) {
 	if len(decodedPlain.HistoryDeletions) != 1 || decodedPlain.HistoryDeletions[0] != payload.HistoryDeletions[0] {
 		t.Fatalf("明文解包删除记录不匹配：%+v", decodedPlain.HistoryDeletions)
 	}
+	if len(decodedPlain.SourceDeletions) != 1 || decodedPlain.SourceDeletions[0] != payload.SourceDeletions[0] {
+		t.Fatalf("明文解包播放源删除记录不匹配：%+v", decodedPlain.SourceDeletions)
+	}
 	if decodedPlain.Settings.PreferAudioLang != "eng" {
 		t.Fatal("明文同步包未保留首选音轨语言")
 	}
@@ -201,6 +207,9 @@ func TestEncodeDecodeEnvelopePlainAndEncrypted(t *testing.T) {
 	}
 	if len(decodedEnc.HistoryDeletions) != 1 || decodedEnc.HistoryDeletions[0] != payload.HistoryDeletions[0] {
 		t.Fatalf("加密解包删除记录不匹配：%+v", decodedEnc.HistoryDeletions)
+	}
+	if len(decodedEnc.SourceDeletions) != 1 || decodedEnc.SourceDeletions[0] != payload.SourceDeletions[0] {
+		t.Fatalf("加密解包播放源删除记录不匹配：%+v", decodedEnc.SourceDeletions)
 	}
 	if len(decodedEnc.WatchHistory) != 1 || decodedEnc.WatchHistory[0].PosterURL != wantPoster || decodedEnc.WatchHistory[0].BackdropURL != "" {
 		t.Fatalf("加密同步包历史图片引用有误：%+v", decodedEnc.WatchHistory)

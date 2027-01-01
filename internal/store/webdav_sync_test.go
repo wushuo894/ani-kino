@@ -3,6 +3,7 @@ package store
 import (
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/wushuo894/ani-kino/internal/model"
 )
@@ -168,5 +169,96 @@ func TestWatchHistoryDeletionSync(t *testing.T) {
 	retained, err := second.ListAllWatchHistory()
 	if err != nil || len(retained) != 2 {
 		t.Fatalf("重新拉取删除记录应保留新进度：%+v，错误：%v", retained, err)
+	}
+}
+
+// TestSourceDeletionSync 覆盖非本地源删除墓碑写入、跨库合并删除、本地源隔离、TTL 过期裁剪与恢复。
+func TestSourceDeletionSync(t *testing.T) {
+	first, err := Open(":memory:", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Close()
+	second, err := Open(":memory:", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.Close()
+
+	for _, st := range []*Store{first, second} {
+		if err := st.SaveSource(model.MediaSource{ID: "emby-del", Name: "待删源", Type: model.SourceEmby, URL: "https://a.test"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.SaveSource(model.MediaSource{ID: "emby-keep", Name: "保留源", Type: model.SourceEmby, URL: "https://b.test"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.SaveSource(model.MediaSource{ID: "local-1", Name: "本地源", Type: model.SourceLocal}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := second.MergeWatchHistoryBatch([]model.WatchHistoryItem{
+		{ID: "emby-del:i1", SourceID: "emby-del", SourceType: model.SourceEmby, ItemID: "i1", UpdatedAt: 1000},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := second.UpsertFavorite("emby-del", "i1", 1000); err != nil {
+		t.Fatal(err)
+	}
+
+	// 删除本地源不应写入删除墓碑
+	if err := first.DeleteSource("local-1"); err != nil {
+		t.Fatal(err)
+	}
+	// 删除非本地源应记录墓碑
+	if err := first.DeleteSource("emby-del"); err != nil {
+		t.Fatal(err)
+	}
+
+	deletions, err := first.ListSourceDeletions()
+	if err != nil || len(deletions) != 1 || deletions[0].SourceID != "emby-del" {
+		t.Fatalf("期望仅导出 1 条非本地源删除记录，实际：%+v err=%v", deletions, err)
+	}
+
+	// 混入本地源 ID 与过期记录（超过 180 天），验证合并时均被安全忽略
+	expired := model.SourceDeletion{
+		SourceID:  "emby-keep",
+		DeletedAt: time.Now().Add(-(sourceDeletionTTL + time.Hour)).UnixMilli(),
+	}
+	localAttempt := model.SourceDeletion{
+		SourceID:  "local-1",
+		DeletedAt: time.Now().UnixMilli(),
+	}
+	deletedIDs, err := second.MergeSourceDeletions(append(deletions, expired, localAttempt))
+	if err != nil {
+		t.Fatalf("合并播放源删除记录失败：%v", err)
+	}
+	if len(deletedIDs) != 1 || deletedIDs[0] != "emby-del" {
+		t.Fatalf("期望仅删除 emby-del，实际删除：%v", deletedIDs)
+	}
+	if _, err := second.GetSource("emby-del"); err == nil {
+		t.Fatal("emby-del 应已被同步删除")
+	}
+	if _, err := second.GetSource("emby-keep"); err != nil {
+		t.Fatalf("过期墓碑不应删除 emby-keep：%v", err)
+	}
+	if _, err := second.GetSource("local-1"); err != nil {
+		t.Fatalf("本地目录源不应被同步删除：%v", err)
+	}
+	if hist, err := second.ListAllWatchHistory(); err != nil || len(hist) != 0 {
+		t.Fatalf("已删源的观看历史应一并清理：%+v err=%v", hist, err)
+	}
+	if favs, err := second.ListFavorites(); err != nil || len(favs) != 0 {
+		t.Fatalf("已删源的收藏应一并清理：%+v err=%v", favs, err)
+	}
+	if deleted, err := second.IsSourceDeleted("emby-del"); err != nil || !deleted {
+		t.Fatalf("emby-del 应处于已删除拦截态：deleted=%v err=%v", deleted, err)
+	}
+
+	// 主动保存（如历史快照恢复）同 ID 播放源时应清除旧墓碑
+	if err := second.SaveSource(model.MediaSource{ID: "emby-del", Name: "已恢复源", Type: model.SourceEmby, URL: "https://a.test"}); err != nil {
+		t.Fatal(err)
+	}
+	if deleted, err := second.IsSourceDeleted("emby-del"); err != nil || deleted {
+		t.Fatalf("恢复保存后应清除删除墓碑：deleted=%v err=%v", deleted, err)
 	}
 }

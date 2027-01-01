@@ -45,6 +45,7 @@ const (
 	zipHistoryFile          = "watch_history.json"
 	zipPlayedItemsFile      = "played_items.json"
 	zipHistoryDeletionsFile = "watch_history_deletions.json"
+	zipSourceDeletionsFile  = "source_deletions.json"
 )
 
 var (
@@ -66,6 +67,7 @@ type SyncPayload struct {
 	WatchHistory     []model.WatchHistoryItem     `json:"watchHistory"`
 	PlayedItems      []model.PlayedItemRecord     `json:"playedItems"`
 	HistoryDeletions []model.WatchHistoryDeletion `json:"historyDeletions,omitempty"`
+	SourceDeletions  []model.SourceDeletion       `json:"sourceDeletions,omitempty"`
 }
 
 // Envelope 存放在 ZIP 内 manifest.json 的明文元信息与加密参数。
@@ -219,6 +221,12 @@ func EncodeEnvelope(payload SyncPayload, appVersion, encryptionPassword string) 
 				return nil, Envelope{}, err
 			}
 		}
+		if len(payload.SourceDeletions) > 0 {
+			if err := writeZipJSON(zw, zipSourceDeletionsFile, payload.SourceDeletions); err != nil {
+				_ = zw.Close()
+				return nil, Envelope{}, err
+			}
+		}
 	}
 
 	if err := zw.Close(); err != nil {
@@ -363,6 +371,13 @@ func DecodeEnvelope(raw []byte, encryptionPassword string) (SyncPayload, Envelop
 	}
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return SyncPayload{}, env, fmt.Errorf("同步包读取删除记录失败：%w", err)
+	}
+	sourceDeletions, err := readZipEntry(zr, zipSourceDeletionsFile)
+	if err == nil {
+		err = json.Unmarshal(sourceDeletions, &payload.SourceDeletions)
+	}
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return SyncPayload{}, env, fmt.Errorf("同步包读取播放源删除记录失败：%w", err)
 	}
 	return validateSyncPayload(payload, env)
 }

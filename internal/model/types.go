@@ -561,6 +561,12 @@ type WatchHistoryDeletion struct {
 	DeletedAt int64  `json:"deletedAt"`
 }
 
+// SourceDeletion 记录一次非本地播放源的删除，用于跨设备同步删除并拦截旧快照恢复。
+type SourceDeletion struct {
+	SourceID  string `json:"sourceId"`
+	DeletedAt int64  `json:"deletedAt"`
+}
+
 // PlaybackBookmark 是从媒体服务器读取的单集续播位置、已看状态和更新时间。
 type PlaybackBookmark struct {
 	PositionSec float64 `json:"positionSec"`

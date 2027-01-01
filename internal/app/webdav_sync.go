@@ -412,6 +412,10 @@ func (a *App) buildSyncPayload() (webdavsync.SyncPayload, int, error) {
 	if err != nil {
 		return webdavsync.SyncPayload{}, 0, err
 	}
+	sourceDeletions, err := a.store.ListSourceDeletions()
+	if err != nil {
+		return webdavsync.SyncPayload{}, 0, err
+	}
 
 	return webdavsync.SyncPayload{
 		SchemaVersion:    webdavsync.CurrentSchemaVersion,
@@ -423,12 +427,35 @@ func (a *App) buildSyncPayload() (webdavsync.SyncPayload, int, error) {
 		WatchHistory:     syncHistory,
 		PlayedItems:      syncPlayed,
 		HistoryDeletions: deletions,
+		SourceDeletions:  sourceDeletions,
 	}, skippedLocal, nil
 }
 
 // applySyncPayload 将解密后的远端载荷安全合并到本地数据库。
 func (a *App) applySyncPayload(payload webdavsync.SyncPayload, env webdavsync.Envelope, action string) (model.WebDAVSyncResult, error) {
 	var warnings []string
+
+	// 先合并播放源删除记录并清理本机已同步移除的源，避免后续旧快照或预合并导致已删源复活。
+	deletedSourceIDs, err := a.store.MergeSourceDeletions(payload.SourceDeletions)
+	if err != nil {
+		return model.WebDAVSyncResult{}, fmt.Errorf("合并播放源删除记录失败：%w", err)
+	}
+	for _, id := range deletedSourceIDs {
+		a.lineFailoverMu.Lock()
+		delete(a.lineFailovers, id)
+		a.lineFailoverMu.Unlock()
+		a.countMu.Lock()
+		delete(a.remoteCounts, id)
+		a.countMu.Unlock()
+		a.invalidatePlayDetailCache(id, "")
+		a.invalidateStreams(id)
+		a.invalidateSourceAdminCache(id)
+		if cfg, serr := a.store.GetSettings(); serr == nil && cfg.DefaultHomeSourceID == id {
+			cfg.DefaultHomeSourceID = ""
+			_ = a.store.SaveSettings(cfg)
+		}
+	}
+
 	importedSources := 0
 	skippedLocal := 0
 	for _, src := range payload.Sources {
@@ -441,6 +468,17 @@ func (a *App) applySyncPayload(payload webdavsync.SyncPayload, env webdavsync.En
 		}
 		if src.ID == "" {
 			src.ID = newID()
+		}
+		// 普通拉取采用删除胜出策略拦截已删除源；历史快照恢复（restore）允许显式恢复并移除对应墓碑。
+		if action != "restore" {
+			deleted, derr := a.store.IsSourceDeleted(src.ID)
+			if derr != nil {
+				warnings = append(warnings, fmt.Sprintf("检查播放源 %q 删除状态失败：%v", src.Name, derr))
+				continue
+			}
+			if deleted {
+				continue
+			}
 		}
 		// 线路配置随云同步更新，已配置设备保留本机选择的可用入口。
 		a.lineFailoverMu.Lock()
@@ -528,6 +566,12 @@ func (a *App) applySyncPayload(payload webdavsync.SyncPayload, env webdavsync.En
 		"已同步 %d 个播放源、更新 %d 条观看历史、%d 条收藏、%d 条已看标记",
 		importedSources, mergedHistory, importedFavs, mergedPlayed,
 	)
+	if len(deletedSourceIDs) > 0 {
+		summary = fmt.Sprintf(
+			"已同步 %d 个播放源（移除 %d 个）、更新 %d 条观看历史、%d 条收藏、%d 条已看标记",
+			importedSources, len(deletedSourceIDs), mergedHistory, importedFavs, mergedPlayed,
+		)
+	}
 	return model.WebDAVSyncResult{
 		Action:          action,
 		Summary:         summary,

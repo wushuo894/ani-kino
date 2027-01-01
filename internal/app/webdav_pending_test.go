@@ -263,3 +263,93 @@ func TestCloudPullFrequency(t *testing.T) {
 		t.Fatal("到期后未使用条件请求")
 	}
 }
+
+// TestSourceDeletionCloudSync 覆盖跨设备删除播放源、保护未上传新源、防止旧包复活以及历史快照恢复。
+func TestSourceDeletionCloudSync(t *testing.T) {
+	devA := openSyncTestApp(t, filepath.Join(t.TempDir(), "a.db"))
+	devB := openSyncTestApp(t, filepath.Join(t.TempDir(), "b.db"))
+
+	src1 := model.MediaSource{ID: "src-1", Name: "主 Emby", Type: model.SourceEmby, URL: "https://emby1.test"}
+	src2 := model.MediaSource{ID: "src-2", Name: "备 Emby", Type: model.SourceEmby, URL: "https://emby2.test"}
+	localSrc := model.MediaSource{ID: "local-1", Name: "本地目录", Type: model.SourceLocal, LocalPaths: []string{"/media"}}
+
+	for _, a := range []*App{devA, devB} {
+		if err := a.store.SaveSource(src1); err != nil {
+			t.Fatal(err)
+		}
+		if err := a.store.SaveSource(localSrc); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 设备 B 额外新建一个尚未上传的源，并把 src-1 设为默认首页源
+	if err := devB.store.SaveSource(src2); err != nil {
+		t.Fatal(err)
+	}
+	bSettings, err := devB.store.GetSettings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bSettings.DefaultHomeSourceID = src1.ID
+	if err := devB.store.SaveSettings(bSettings); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. 先保存一份包含 src-1 的旧快照，稍后用于验证防复活与快照恢复
+	oldSnapshotPayload, _, err := devA.buildSyncPayload()
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldSnapshotEnv := webdavsync.Envelope{UpdatedAt: time.Now().UnixMilli()}
+
+	// 2. 设备 A 删除 src-1 并打包
+	if err := devA.DeleteSource(src1.ID); err != nil {
+		t.Fatal(err)
+	}
+	afterDeletePayload, _, err := devA.buildSyncPayload()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(afterDeletePayload.SourceDeletions) != 1 || afterDeletePayload.SourceDeletions[0].SourceID != src1.ID {
+		t.Fatalf("设备 A 打包缺少 src-1 删除记录：%+v", afterDeletePayload.SourceDeletions)
+	}
+
+	// 3. 设备 B 拉取同步包：src-1 应被删除且默认首页重置，本地源与未上传的 src-2 应保留
+	res, err := devB.applySyncPayload(afterDeletePayload, webdavsync.Envelope{UpdatedAt: time.Now().UnixMilli()}, "pull")
+	if err != nil {
+		t.Fatalf("设备 B 应用同步包失败：%v", err)
+	}
+	if !strings.Contains(res.Summary, "移除 1 个") {
+		t.Fatalf("同步摘要应体现移除数量：%s", res.Summary)
+	}
+	if _, err := devB.store.GetSource(src1.ID); err == nil {
+		t.Fatal("设备 B 的 src-1 应被同步删除")
+	}
+	if _, err := devB.store.GetSource(src2.ID); err != nil {
+		t.Fatalf("设备 B 未上传的新增源 src-2 不应被误删：%v", err)
+	}
+	if _, err := devB.store.GetSource(localSrc.ID); err != nil {
+		t.Fatalf("设备 B 本地目录源不应被删除：%v", err)
+	}
+	if curSettings, err := devB.store.GetSettings(); err != nil || curSettings.DefaultHomeSourceID != "" {
+		t.Fatalf("被删源的默认首页配置应清空：got=%q err=%v", curSettings.DefaultHomeSourceID, err)
+	}
+
+	// 4. 模拟旧同步包再次到达（如预合并或离线设备旧包）：普通拉取应拦截 src-1 不让其复活
+	if _, err := devB.applySyncPayload(oldSnapshotPayload, oldSnapshotEnv, "auto-pull"); err != nil {
+		t.Fatalf("设备 B 合并旧包失败：%v", err)
+	}
+	if _, err := devB.store.GetSource(src1.ID); err == nil {
+		t.Fatal("旧同步包不应使已删除的 src-1 复活")
+	}
+
+	// 5. 显式执行历史快照恢复（restore）：应成功恢复 src-1 并清除本机墓碑
+	if _, err := devB.applySyncPayload(oldSnapshotPayload, oldSnapshotEnv, "restore"); err != nil {
+		t.Fatalf("设备 B 恢复历史快照失败：%v", err)
+	}
+	if _, err := devB.store.GetSource(src1.ID); err != nil {
+		t.Fatalf("历史快照恢复应还原 src-1：%v", err)
+	}
+	if deleted, err := devB.store.IsSourceDeleted(src1.ID); err != nil || deleted {
+		t.Fatalf("历史快照恢复后应清除 src-1 的删除墓碑：deleted=%v err=%v", deleted, err)
+	}
+}

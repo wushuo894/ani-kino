@@ -2,7 +2,9 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"strings"
@@ -363,6 +365,8 @@ func (s *Store) SaveSource(src model.MediaSource) error {
 		UpdatedAt:      src.UpdatedAt,
 	})
 	if err == nil {
+		// 主动保存（含历史快照恢复）时移除同 ID 的旧删除记录，避免后续同步误拦截。
+		_, _ = s.db.ExecContext(context.Background(), `DELETE FROM source_deletions WHERE source_id = ?`, src.ID)
 		s.sourceVersion.Add(1)
 	}
 	return err
@@ -442,6 +446,11 @@ func (s *Store) DeleteSource(id string) error {
 	defer tx.Rollback()
 	qtx := s.q.WithTx(tx)
 
+	var srcType string
+	if err := tx.QueryRowContext(ctx, `SELECT type FROM media_sources WHERE id = ?`, id).Scan(&srcType); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+
 	if err := qtx.ClearWatchHistoryBySource(ctx, id); err != nil {
 		return err
 	}
@@ -453,6 +462,12 @@ func (s *Store) DeleteSource(id string) error {
 	}
 	if err := qtx.DeleteSource(ctx, id); err != nil {
 		return err
+	}
+	// 非本地播放源记录删除墓碑，供云同步向其他设备传播删除并防止旧快照复活。
+	if srcType != "" && srcType != model.SourceLocal {
+		if err := recordSourceDeletionTx(ctx, tx, id, time.Now().UnixMilli()); err != nil {
+			return err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return err
