@@ -7,6 +7,7 @@ require (
 	github.com/dop251/goja v0.0.0-20261226180733-aa887c09d6ec
 	github.com/ebitengine/purego v0.11.3
 	github.com/egoist/mygo v0.11.1
+	github.com/gorilla/websocket v1.5.3
 	github.com/hirochachacha/go-smb2 v1.1.0
 	github.com/siongui/gojianfan v0.0.0-20210926212422-2f175ac615de
 	github.com/vmware/go-nfs-client v0.0.0-20190605212624-d43b92724c1b

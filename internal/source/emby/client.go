@@ -29,6 +29,7 @@ type ImageURLRewriter func(sourceID, rawURL string) string
 
 // Client 同时适配 Emby 与 Jellyfin REST API。
 type Client struct {
+	native     nativeCache
 	rewriteImg ImageURLRewriter
 }
 
@@ -422,6 +423,10 @@ func (c *Client) ListHistory(ctx context.Context, src model.MediaSource, limit i
 	if limit <= 0 {
 		limit = 60
 	}
+	// 原生记录按播放会话分页，服务器暂时不可用时保留标准线路重试语义。
+	if c.Native(ctx, src).Features["WatchHistory"] {
+		return c.nativeHistory(ctx, src, limit)
+	}
 	httpClient := BuildHTTPClient(src)
 	authQuery := mediaAuthQuery(src)
 
@@ -534,6 +539,7 @@ func (c *Client) convertContinueItem(src model.MediaSource, authQuery string, it
 		HistoryID: "remote:" + src.ID + ":" + it.ID,
 		Item: model.MediaItem{
 			ID:          targetItemID,
+			LibraryID:   it.LibraryID,
 			SourceID:    src.ID,
 			SourceType:  src.Type,
 			MediaType:   mediaType,
@@ -581,6 +587,12 @@ func (c *Client) ListShelvesWithPreview(ctx context.Context, src model.MediaSour
 	}
 	if perShelfLimit <= 0 {
 		perShelfLimit = 24
+	}
+	// 聚合响应已经包含封面、数量和权限，无需再次发布同一份预览。
+	if c.Native(ctx, src).Features["HomeShelves"] && perShelfLimit <= 48 {
+		if shelves, err := c.NativeShelves(ctx, src, "", perShelfLimit); err == nil {
+			return shelves, nil
+		}
 	}
 	httpClient := BuildHTTPClient(src)
 	authQuery := mediaAuthQuery(src)
@@ -1263,7 +1275,18 @@ func (c *Client) playDetail(ctx context.Context, src model.MediaSource, itemID s
 	item := c.convertMediaItem(src, rawItem)
 	entries := []embyItem{rawItem}
 
-	if strings.EqualFold(rawItem.Type, "Series") {
+	var nextUp string
+	var outlined bool
+	series := strings.EqualFold(rawItem.Type, "Series")
+	// 老 Emby 详情与开播流程不插入网络探测，仅使用后台已协商结果或明确选择的原生入口。
+	caps, known := c.cachedNative(src)
+	if lazy && series && !known && (src.Extra["aniKinoNative"] == "true" || src.Extra["aniKinoServerId"] != "") {
+		caps = c.Native(ctx, src)
+	}
+	if lazy && series && caps.Features["SeasonOutline"] {
+		entries, nextUp, outlined = c.nativeOutline(ctx, src, itemID)
+	}
+	if series && !outlined {
 		epPath := fmt.Sprintf(
 			"/Shows/%s/Episodes?UserId=%s&Fields=Overview,PremiereDate,RunTimeTicks,MediaSources,PartCount,Path,UserData,CanDownload",
 			url.PathEscape(itemID),
@@ -1297,6 +1320,19 @@ func (c *Client) playDetail(ctx context.Context, src model.MediaSource, itemID s
 	item.TotalEpisodes = max(item.TotalEpisodes, item.EpisodeCount)
 
 	lastEpID, lastPos := pickResumeEpisode(eps)
+	if outlined {
+		// 无多版本的队列与分集一一对应，标记切季时需要补全的最小条目。
+		for i := range eps {
+			eps[i].OutlineOnly = entries[i].OutlineOnly
+			eps[i].MediaPending = true
+		}
+		for _, ep := range eps {
+			if ep.ID == nextUp {
+				lastEpID, lastPos = ep.ID, ep.PositionSec
+				break
+			}
+		}
+	}
 	return &model.PlayDetail{
 		PartIndex:     index,
 		Item:          item,
@@ -1498,6 +1534,7 @@ func (c *Client) convertMediaItem(src model.MediaSource, it embyItem) model.Medi
 	tmdbID, bangumiID := extractProviderIDs(it.ProviderIds)
 	return model.MediaItem{
 		ID:                 it.ID,
+		LibraryID:          it.LibraryID,
 		SourceID:           src.ID,
 		SourceType:         src.Type,
 		MediaType:          mediaType,
@@ -1698,6 +1735,7 @@ func (c *Client) expandEpisodeVersions(src model.MediaSource, itemID string, ep 
 	if len(ep.MediaSources) == 0 {
 		streamURL := fmt.Sprintf("%s/Videos/%s/stream?static=true&%s", src.URL, url.PathEscape(ep.ID), authQuery)
 		return []model.EpisodeItem{{
+			CanDownload:       ep.CanDownload,
 			ID:                ep.ID,
 			ItemID:            itemID,
 			Season:            season,
@@ -2001,6 +2039,8 @@ func nonNilStrings(in []string) []string {
 }
 
 type embyItem struct {
+	LibraryID               string            `json:"LibraryId"`
+	OutlineOnly             bool              `json:"-"`
 	PartCount               int               `json:"PartCount"`
 	PartNumber              int               `json:"PartNumber"`
 	SortName                string            `json:"SortName"`
@@ -2026,7 +2066,7 @@ type embyItem struct {
 	OfficialRating          string            `json:"OfficialRating"`
 	Genres                  []string          `json:"Genres"`
 	ParentIndexNumber       *int              `json:"ParentIndexNumber"`
-	IndexNumber             int               `json:"IndexNumber"`
+	IndexNumber             float64           `json:"IndexNumber"`
 	SeasonName              string            `json:"SeasonName"`
 	Path                    string            `json:"Path"`
 	RecursiveItemCount      int               `json:"RecursiveItemCount"`

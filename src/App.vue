@@ -598,17 +598,31 @@ function browsePageVisible() {
 let watchHistoryRequest = 0
 const watchHistoryLoading = ref(false)
 const watchHistorySource = ref<string>()
+const watchHistoryLimit = ref(50)
+const moreHistory = ref(false)
+
+// 通过相同的跨源合并和隐藏库过滤流程扩展列表，切换来源后恢复首屏大小。
+function loadOlderHistory() {
+  if (watchHistoryLoading.value) return
+  watchHistoryLimit.value += 50
+  void refreshWatchHistory(true)
+}
+watch(activeSourceId, () => {
+  watchHistoryLimit.value = 50
+  moreHistory.value = false
+}, { flush: 'sync' })
 
 // 逐批显示观看记录，旧范围与旧进度的结果均由本轮请求编号拦截。
 async function refreshWatchHistory(silent = false) {
   const sid = activeSourceId.value
   const request = ++watchHistoryRequest
+  const limit = watchHistoryLimit.value
   const isCurrent = () => request === watchHistoryRequest && sid === activeSourceId.value
   const reportFirst = trackFirstBatch('history', () => isCurrent() && activeTab.value === 'history' && browsePageVisible())
   watchHistoryLoading.value = true
   const applyHistory = (list: ContinueWatchingItem[]) => {
     if (!isCurrent()) return
-    watchHistory.value = list ?? []
+    watchHistory.value = (list ?? []).slice(0, limit)
     watchHistorySource.value = sid
     if (list?.length) reportFirst()
   }
@@ -618,7 +632,9 @@ async function refreshWatchHistory(silent = false) {
     if (update.revision === request && update.history) applyHistory(update.history)
   })
   try {
-    applyHistory(await Backend.refreshWatchHistory(sid, 50, request))
+    const list = await Backend.refreshWatchHistory(sid, limit + 1, request)
+    if (isCurrent()) moreHistory.value = (list?.length ?? 0) > limit
+    applyHistory(list)
   } catch {
     if (!keepList) applyHistory([])
   } finally {
@@ -641,6 +657,19 @@ function refreshPlaybackLists(sourceId?: string) {
     void reloadShelf(shelf, true)
   }
 }
+
+// 同一批跨设备进度通知只刷新一次，断线重连后也补齐观看记录。
+let nativeProgressTimer = 0
+const stopNativeProgress = events.nativeChanged.on(({ sourceId, kind }) => {
+  if (activeSourceId.value && activeSourceId.value !== sourceId) return
+  if (kind === 'WatchHistoryChanged' && activeTab.value === 'history') {
+    void refreshWatchHistory(true)
+    return
+  }
+  if (kind !== 'UserDataChanged' && kind !== 'Reconnected') return
+  window.clearTimeout(nativeProgressTimer)
+  nativeProgressTimer = window.setTimeout(() => refreshPlaybackLists(sourceId), 650)
+})
 
 // 其他设备的进度没有本机播放事件。窗口回到前台时同步一次，停留时只更新正在看的列表。
 let lastVisibleSync = 0
@@ -1441,6 +1470,8 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  stopNativeProgress()
+  window.clearTimeout(nativeProgressTimer)
   stopPluginUpdateChecks?.()
   if (stopDeepLinkListener) {
     stopDeepLinkListener()
@@ -1591,6 +1622,8 @@ const mountPluginInstallModal = useLazyMount(() => pluginInstallDialogState.show
                   v-if="activeTab === 'history'"
                   key="tab:history"
                   :records="watchHistorySource === activeSourceId ? watchHistory : []"
+                  :has-more="moreHistory"
+                  @load-more="loadOlderHistory"
                   :loading="watchHistoryLoading || watchHistorySource !== activeSourceId"
                   :active-source-id="activeSourceId"
                   :sources="sources"

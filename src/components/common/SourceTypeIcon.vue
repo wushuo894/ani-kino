@@ -19,6 +19,7 @@ const props = withDefaults(
 )
 
 const COLOR_MAP: Record<string, string> = {
+  anikino: '#7068ef',
   emby: '#52b54b',
   jellyfin: '#aa5cc3',
   plex: '#e5a00d',
@@ -66,6 +67,9 @@ const failedIcon = ref('')
   >
     <!-- 全部播放源与详情页的切换来源入口共用叠层图标。 -->
     <LayersOutline v-if="type === 'all'" :style="{ width: `${iconPx}px`, height: `${iconPx}px` }" />
+    <!-- 原生连接沿用客户端图标。 -->
+    <img v-else-if="type === 'anikino'" src="/favicon.svg" alt="" :width="size" :height="size"
+      style="background: linear-gradient(140deg, #8273ff, #3935a6); border-radius: inherit" />
     <!-- Emby：经典绿色菱形播放标志 -->
     <svg v-else-if="type === 'emby'" :width="iconPx" :height="iconPx" viewBox="0 0 24 24" fill="none">
       <path

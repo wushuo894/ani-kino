@@ -168,6 +168,10 @@ func ParseDeepLink(rawURL string) (*model.DeepLinkAction, error) {
 			}
 		}
 		act.SourceType = firstNonEmpty("type", "sourceType")
+		// 兼容旧版 type=emby 的导入链接，新版使用品牌提示选择原生入口。
+		if act.SourceType == "emby" && q.Get("native") == "anikino" {
+			act.SourceType = "anikino"
+		}
 		act.SourceName = firstNonEmpty("name", "title")
 		act.SourceURL = firstNonEmpty("url", "server", "host")
 		act.Username = firstNonEmpty("username", "user")

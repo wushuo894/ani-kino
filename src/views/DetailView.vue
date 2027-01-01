@@ -711,6 +711,23 @@ const totalPlayedCount = computed(
   () => cards.value.filter((g) => g.completed).length,
 )
 
+// 跨季时保留选集顺序和已有进度，精确补齐刚进入的季，忽略切换作品后返回的旧请求。
+watch([detail, activeSeason, () => props.visible], async ([current, season, visible], _, onCleanup) => {
+  if (!current || visible === false || !current.episodes.some(ep => ep.season === season && ep.outlineOnly)) return
+  const { sourceId, itemId } = props
+  if (current.item.sourceId !== sourceId || current.item.id !== itemId) return
+  let active = true
+  onCleanup(() => { active = false })
+  try {
+    const batch = await App.loadNativeSeason(sourceId, itemId, season)
+    if (!active || current !== detail.value) return
+    const cards = new Map(batch.map(ep => [ep.id, ep]))
+    current.episodes = current.episodes.map(ep => ep.outlineOnly ? cards.get(ep.id) ?? ep : ep)
+  } catch {
+    if (active) message.warning('本季详情加载失败，仍可使用选集列表播放')
+  }
+})
+
 function handleSelectSeason(seasonNum: number) {
   activeSeason.value = seasonNum
   const firstInSeason = cards.value.find((g) => g.primary.season === seasonNum)
@@ -731,7 +748,14 @@ watch([selectedEpisode, () => props.visible], ([episode, visible], _, onCleanup)
   let active = true
   const timer = window.setTimeout(() => {
     if (document.hidden || !active) return
-    if (needsEpisodeParts(episode)) {
+    if (episode.mediaPending && !episode.outlineOnly) {
+      // 保留当前界面的选中位置及待上报进度，仅补齐该集轨道和文件信息。
+      void App.loadNativeEpisode(sourceId, itemId, episode.id).then(full => {
+        if (!active || detail.value !== current) return
+        current.episodes = current.episodes.map(ep => ep.id === episode.id
+          ? { ...full, played: ep.played, positionSec: ep.positionSec } : ep)
+      }).catch(() => {})
+    } else if (needsEpisodeParts(episode)) {
       void App.getEpisodeParts(sourceId, itemId, episode.id).then(parts => {
         if (active && detail.value === current) current.episodes = mergeEpisodeParts(current.episodes, episode.id, parts)
       }).catch(() => {})

@@ -58,6 +58,10 @@ func newAPIRequest(ctx context.Context, method string, src model.MediaSource, pa
 	}
 	req.Header.Set("User-Agent", model.UserAgent())
 	setRequestAuth(req, src.Type, effectiveToken(src))
+	// 桌面图片代理使用带登录凭据的 URL，要求固定图片版本，避免临时标签轮换导致重复缓存。
+	if src.Type == model.SourceEmby && effectiveToken(src) != "" {
+		req.Header.Set("X-AniKino-Image-Tags", "version")
+	}
 	return req, nil
 }
 

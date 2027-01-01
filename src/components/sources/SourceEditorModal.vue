@@ -19,6 +19,7 @@ import {
 import {
   App,
   type MediaSource,
+  type NativeServer,
   type PlexServerResource,
   type PluginParamField,
   type PluginScraperMeta,
@@ -32,6 +33,8 @@ import PluginConfigModal from '../plugins/PluginConfigModal.vue'
 import {
   BUILTIN_SOURCE_TYPE_CARDS as sourceTypeCards,
   isIndexedSourceType,
+  displaySourceType,
+  nativeFeatureLabels,
   isRemoteFSType,
   type SourceTypeGroup,
 } from '../../utils/sourceTypes'
@@ -272,6 +275,34 @@ function emptyForm(): MediaSource {
 }
 
 const form = ref<MediaSource>(emptyForm())
+const selectedType = computed(() => displaySourceType(form.value))
+const nearby = ref<NativeServer[]>([])
+const discovering = ref(false)
+let discoveryRevision = 0
+
+// 仅在用户选择局域网发现时广播，关闭弹窗或更换类型后忽略迟到的结果。
+async function discoverNative() {
+  const revision = ++discoveryRevision
+  discovering.value = true
+  nearby.value = []
+  try {
+    const servers = await App.discoverAniKinoServers()
+    if (revision !== discoveryRevision) return
+    nearby.value = servers ?? []
+    if (!nearby.value.length) message.info('未发现服务器，请确认已开启局域网发现，或手动输入地址')
+  } catch {
+    if (revision === discoveryRevision) message.warning('无法发现局域网服务器，可手动输入地址')
+  } finally {
+    if (revision === discoveryRevision) discovering.value = false
+  }
+}
+
+// 新发现的地址未验证，不将之前填写的登录凭据带到新地址。
+function chooseNative(server: NativeServer) {
+  form.value = { ...form.value, name: server.name, url: server.address, username: '', password: '',
+    apiKey: '', token: '', userId: '', extra: { aniKinoNative: 'true' } }
+  nearby.value = []
+}
 
 const allScraperProviders = ref<PluginScraperMeta[]>([])
 const scraperConfigOpen = ref(false)
@@ -357,7 +388,15 @@ function selectSourceType(type: string) {
     resetPlexAuthorization()
     form.value.plexAvatarUrl = ''
   }
-  form.value.type = type
+  // 用单独的入口表达原生偏好，复用现有连接表单和协议适配器。
+  discoveryRevision++
+  discovering.value = false
+  nearby.value = []
+  const extra = { ...form.value.extra }
+  for (const key of ['aniKinoNative', 'aniKinoVersion', 'aniKinoFeatures', 'aniKinoServerId']) delete extra[key]
+  if (type === 'anikino') extra.aniKinoNative = 'true'
+  form.value.extra = extra
+  form.value.type = type === 'anikino' ? 'emby' : type
   if (type === 'openlist') {
     form.value.username = ''
   }
@@ -518,6 +557,9 @@ watch(
   () => [props.show, props.editingSource, props.prefill] as const,
   ([vis]) => {
     if (!vis) {
+      discoveryRevision++
+      discovering.value = false
+      nearby.value = []
       resetPlexAuthorization()
       showRemoteBrowser.value = false
       return
@@ -563,7 +605,7 @@ watch(
       form.value = emptyForm()
       if (props.prefill) {
         if (props.prefill.id) form.value.id = props.prefill.id.trim()
-        if (props.prefill.type) form.value.type = props.prefill.type
+        if (props.prefill.type) selectSourceType(props.prefill.type)
         if (props.prefill.name) form.value.name = props.prefill.name
         if (props.prefill.url) form.value.url = props.prefill.url
         if (props.prefill.username) form.value.username = props.prefill.username
@@ -625,7 +667,12 @@ async function handleTestConnection() {
     if (form.value.type === 'emby' && tested.extra?.embyDynamicServerId) {
       setPluginFieldValue('embyDynamicServerId', tested.extra.embyDynamicServerId)
     }
-    message.success('连接测试成功，认证有效')
+    if (tested.type === 'emby') form.value.extra = { ...tested.extra }
+    if (selectedType.value === 'anikino' && !tested.extra?.aniKinoServerId) {
+      message.info('认证成功，服务器未声明原生能力，将使用 Emby 兼容模式')
+    } else {
+      message.success('连接测试成功，认证有效')
+    }
   } catch (err: any) {
     message.error(err?.message || '连接测试失败')
   } finally {
@@ -668,10 +715,10 @@ async function handleSave() {
           <div class="src-modal-body">
             <!-- 1. 播放源类型：编辑态收起为紧凑类型条，新增态按分组 Tab 展示 2×2 -->
             <div v-if="isEditing" class="editing-type-banner">
-              <SourceTypeIcon :type="form.type" :size="32" :radius="9" />
+              <SourceTypeIcon :type="selectedType" :size="32" :radius="9" />
               <div class="type-meta">
-                <span class="type-name">{{ getTypeMeta(form.type).label }}</span>
-                <span class="type-desc">{{ getTypeMeta(form.type).desc }}</span>
+                <span class="type-name">{{ getTypeMeta(selectedType).label }}</span>
+                <span class="type-desc">{{ getTypeMeta(selectedType).desc }}</span>
               </div>
               <span class="editing-type-pill">当前类型</span>
             </div>
@@ -703,7 +750,8 @@ async function handleSave() {
                   :key="t.value"
                   type="button"
                   class="type-card"
-                  :class="{ active: form.type === t.value, disabled: t.disabled }"
+                  :data-source="t.value"
+                  :class="{ active: selectedType === t.value, disabled: t.disabled }"
                   :disabled="t.disabled"
                   @click="selectSourceType(t.value)"
                 >
@@ -712,7 +760,7 @@ async function handleSave() {
                     <span class="type-name">{{ t.label }}</span>
                     <span class="type-desc">{{ t.desc }}</span>
                   </div>
-                  <NIcon v-if="form.type === t.value" class="type-check" :size="15">
+                  <NIcon v-if="selectedType === t.value" class="type-check" :size="15">
                     <CheckmarkCircleOutline />
                   </NIcon>
                 </button>
@@ -755,6 +803,23 @@ async function handleSave() {
                   </template>
                 </NInput>
               </div>
+            </div>
+
+            <!-- 只展示认证后协商的特性。发现广播提供的名称和地址仅供填写。 -->
+            <div v-if="selectedType === 'anikino'" class="native-server-panel">
+              <div v-if="form.extra?.aniKinoServerId" class="native-capabilities">
+                <strong>AniKino Server v{{ form.extra.aniKinoVersion }}</strong>
+                <span>{{ nativeFeatureLabels(form.extra.aniKinoFeatures).join(' · ') }}</span>
+              </div>
+              <span v-else>连接测试后将显示服务器版本和可用功能</span>
+              <NButton v-if="!isEditing && !hasMultiLines" size="small" secondary :loading="discovering" @click="discoverNative">
+                <template #icon><NIcon><WifiOutline /></NIcon></template>
+                发现局域网服务器
+              </NButton>
+              <button v-for="server in nearby" :key="server.address" type="button" class="nearby-server" @click="chooseNative(server)">
+                <strong>{{ server.name }} · v{{ server.productVersion }}</strong>
+                <span>{{ server.address }}</span>
+              </button>
             </div>
 
             <SourceLinesEditor
@@ -870,7 +935,7 @@ async function handleSave() {
                   <div class="remote-dir-actions">
                     <button type="button" class="dir-add-btn" @click="openRemoteDirBrowser">
                       <NIcon :size="16"><FolderOpenOutline /></NIcon>
-                      <span>浏览并选择 {{ getTypeMeta(form.type).label }} 远程目录</span>
+                      <span>浏览并选择 {{ getTypeMeta(selectedType).label }} 远程目录</span>
                     </button>
                   </div>
                 </div>
@@ -1266,7 +1331,7 @@ async function handleSave() {
   <RemoteDirBrowserModal
     v-model:show="showRemoteBrowser"
     :source="form"
-    :type-label="getTypeMeta(form.type).label"
+    :type-label="getTypeMeta(selectedType).label"
     :selected-paths="form.localPaths"
     @add-path="handleAddRemotePath"
   />
@@ -1621,6 +1686,34 @@ async function handleSave() {
   background: color-mix(in srgb, var(--border-subtle) 65%, transparent);
   flex-shrink: 0;
 }
+
+/* 原生入口单独一行，下面沿用两列兼容源。 */
+.type-card[data-source="anikino"] { grid-column: 1 / -1; }
+.native-server-panel {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--accent-soft);
+  color: var(--ink-muted);
+  font-size: 12px;
+}
+.native-capabilities, .nearby-server { display: grid; gap: 5px; overflow-wrap: anywhere; }
+.native-server-panel strong { color: var(--ink-primary); }
+.nearby-server {
+  width: 100%;
+  border-radius: 9px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  padding: 10px 12px;
+}
+.nearby-server:hover { border-color: var(--accent-border); }
 
 .type-card-grid {
   display: grid;

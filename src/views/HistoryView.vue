@@ -14,6 +14,7 @@ import { formatClock } from '../utils/format'
 
 const props = defineProps<{
   records: ContinueWatchingItem[]
+  hasMore?: boolean
   activeSourceId?: string
   sources?: MediaSource[]
   catalog: MediaItem[]
@@ -106,6 +107,7 @@ const emit = defineEmits<{
   'open-detail': [sourceId: string, itemId: string]
   'quick-play': [sourceId: string, itemId: string, episodeId: string]
   updated: []
+  'load-more': []
 }>()
 
 const message = useMessage()
@@ -148,7 +150,9 @@ async function handleRemove(rec: ContinueWatchingItem) {
   if (isRemoteSourceType(rec.item.sourceType)) {
     const ok = await confirmAction({
       title: '清除服务端观看记录',
-      content: `确定移除「${source}」中《${rec.item.title}》的这条观看记录？此操作将同步清除服务端该条目的观看进度与已看状态。`,
+      content: rec.historyId.startsWith('anikino:')
+        ? `确定移除「${source}」中《${rec.item.title}》的这次观看记录？将保留其他记录、续播进度和已看状态。`
+        : `确定移除「${source}」中《${rec.item.title}》的这条观看记录？此操作将同步清除服务端该条目的观看进度与已看状态。`,
       tone: 'warning',
       confirmText: '确认清除',
     })
@@ -362,6 +366,9 @@ async function handleClearAll(sourceId: string, remoteIds: string[]) {
           </div>
         </div>
       </article>
+      </div>
+      <div v-if="hasMore" style="display: flex; justify-content: center; padding: 18px">
+        <NButton secondary round :loading="loading" @click="emit('load-more')">加载更早的观看记录</NButton>
       </div>
     </template>
     <PageLoadingLogo :show="loading && records.length === 0" label="正在加载观看记录" />

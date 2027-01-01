@@ -36,6 +36,9 @@ func (a *EmbyAdapter) TestConnection(ctx context.Context, src model.MediaSource)
 	if err := a.cli.Authenticate(ctx, &src); err != nil {
 		return src, err
 	}
+	// 老版本仍保存为 Emby 兼容源，升级后由后台重新识别。
+	a.cli.Native(ctx, src)
+	a.cli.ApplyNativeInfo(&src)
 	src.Online = true
 	return src, nil
 }

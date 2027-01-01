@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math"
 	"sort"
+	"strings"
 
 	"github.com/wushuo894/ani-kino/internal/model"
 	"github.com/wushuo894/ani-kino/internal/store"
@@ -164,6 +165,8 @@ func (a *App) withPendingPlayback(items []model.ContinueWatchingItem, sourceID s
 			latest[key] = entry
 		}
 	}
+	// 待补传进度最多替换同一集最新的一次播放，不能遮住之前的重看明细。
+	compared := map[itemKey]bool{}
 	out := make([]model.ContinueWatchingItem, 0, len(items)+len(latest))
 	for _, item := range items {
 		key := itemKey{source: item.Item.SourceID, item: item.Item.ID}
@@ -172,6 +175,10 @@ func (a *App) withPendingPlayback(items []model.ContinueWatchingItem, sourceID s
 			key.episode = remoteKey
 		}
 		entry, ok := latest[key]
+		if !continueOnly && strings.HasPrefix(item.HistoryID, "anikino:") {
+			ok = ok && !compared[key]
+			compared[key] = true
+		}
 		if !ok {
 			out = append(out, item)
 			continue

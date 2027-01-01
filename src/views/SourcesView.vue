@@ -195,6 +195,8 @@ watch(
 import {
   BUILTIN_SOURCE_TYPE_CARDS as sourceTypeCards,
   getBuiltinSourceTypeMeta as getTypeMeta,
+  displaySourceType,
+  nativeFeatureLabels,
   isIndexedSourceType,
 } from '../utils/sourceTypes'
 
@@ -389,7 +391,7 @@ defineExpose({ openCreate })
           <NIcon :size="28"><ServerOutline /></NIcon>
         </div>
         <h3>还没有配置播放源</h3>
-        <p>连接你的 Emby / Jellyfin / Plex / ANI-RSS 服务，或添加本地已刮削的番剧与电影目录，即可开始观影。</p>
+        <p>连接你的 AniKino Server / Emby / Jellyfin / Plex / ANI-RSS 服务，或添加本地已刮削的番剧与电影目录，即可开始观影。</p>
         <div class="empty-badges">
           <span
             v-for="t in sourceTypeCards"
@@ -419,7 +421,7 @@ defineExpose({ openCreate })
             'is-hidden-source': src.hidden,
             'is-sorting': sortingMode,
           }"
-          :style="{ '--type-color': getTypeMeta(src.type).color }"
+          :style="{ '--type-color': getTypeMeta(displaySourceType(src)).color }"
         >
           <div v-if="sortingMode" class="sort-bar">
             <div class="sort-bar-left">
@@ -468,7 +470,7 @@ defineExpose({ openCreate })
                   class="card-avatar-img"
                   @error="failedAvatars[src.id] = true"
                 />
-                <SourceTypeIcon v-else :type="src.type" :size="42" :radius="11" />
+                <SourceTypeIcon v-else :type="displaySourceType(src)" :size="42" :radius="11" />
               </div>
 
               <div class="card-title-meta">
@@ -477,7 +479,9 @@ defineExpose({ openCreate })
                   <span v-if="src.hidden" class="hidden-source-badge">已隐藏</span>
                 </div>
                 <div class="card-sub-meta">
-                  <span class="card-type-chip">{{ getTypeMeta(src.type).label }}</span>
+                  <span class="card-type-chip" :title="nativeFeatureLabels(src.extra?.aniKinoFeatures).join(' · ')">
+                    {{ getTypeMeta(displaySourceType(src)).label }}{{ src.extra?.aniKinoVersion ? ' v' + src.extra.aniKinoVersion : '' }}
+                  </span>
                   <span class="card-sub-dot">·</span>
                   <span class="card-count">{{ src.itemCountUnknown ? '数量未知' : `${src.itemCount} 部作品` }}</span>
                   <template v-if="isIndexedSourceType(src.type) && src.scrapeThreads">

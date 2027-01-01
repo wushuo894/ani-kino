@@ -13,6 +13,7 @@ export interface SourceTypeMeta {
 
 /** 内置播放源类型卡片元数据（供播放源管理页与编辑弹窗共享）。 */
 export const BUILTIN_SOURCE_TYPE_CARDS: SourceTypeMeta[] = [
+  { value: 'anikino', label: 'AniKino Server', badge: 'AK', color: '#7068ef', desc: '原生媒体库 · 实时同步', group: 'server' },
   { value: 'emby', label: 'Emby', badge: 'EM', color: '#52b54b', desc: '媒体服务器', group: 'server' },
   { value: 'jellyfin', label: 'Jellyfin', badge: 'JF', color: '#aa5cc3', desc: '开源媒体库', group: 'server' },
   { value: 'plex', label: 'Plex', badge: 'PX', color: '#e5a00d', desc: 'Token 接入', group: 'server' },
@@ -45,4 +46,19 @@ export function getBuiltinSourceTypeMeta(type: string): SourceTypeMeta {
     BUILTIN_SOURCE_TYPE_CARDS.find((t) => t.value === type) ??
     BUILTIN_SOURCE_TYPE_CARDS[BUILTIN_SOURCE_TYPE_CARDS.length - 1]
   )
+}
+
+/** 界面展示识别出的服务器品牌，内部仍沿用 Emby 的播放、下载和多线路能力。 */
+export function displaySourceType(source: { type: string, extra?: Record<string, string> }): string {
+  return source.type === 'emby' && (source.extra?.aniKinoServerId || source.extra?.aniKinoNative === 'true')
+    ? 'anikino' : source.type
+}
+
+/** 服务端声明新增能力时，旧客户端仅显示已接入的功能。 */
+export function nativeFeatureLabels(features = ''): string[] {
+  const labels: Record<string, string> = {
+    HomeShelves: '聚合首页', SeasonOutline: '按季加载', WatchHistory: '完整观看历史',
+    ImageVersions: '图片版本缓存', LibraryEvents: '实时同步',
+  }
+  return features.split(',').map(key => labels[key]).filter(Boolean)
 }

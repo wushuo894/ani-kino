@@ -369,6 +369,8 @@ type EpisodeMarker struct {
 
 // EpisodeItem 单集（或电影正片）详情。
 type EpisodeItem struct {
+	MediaPending bool `json:"mediaPending,omitempty"` // 仅对实际选择的文件按需读取音轨及字幕。
+	OutlineOnly  bool `json:"outlineOnly,omitempty"`  // 仅含跨季选集信息，进入本季再加载卡片。
 	// 分卷保留各自的播放 ID，以首卷 ID 区分同集各版本的独立队列。
 	PartGroupID       string            `json:"partGroupId,omitempty"`
 	PartIndex         int               `json:"partIndex,omitempty"`

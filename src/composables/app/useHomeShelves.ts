@@ -1,4 +1,4 @@
-import { onBeforeUnmount, ref, shallowRef, type Ref } from 'vue'
+import { onBeforeUnmount, ref, shallowRef, watch, type Ref } from 'vue'
 import { useEventListener } from '@vueuse/core'
 import type { NavTab } from '../../components/layout/TopNavBar.vue'
 import { App as Backend, events, type ContinueWatchingItem, type HomeShelfSourceResult,
@@ -455,7 +455,69 @@ export function useHomeShelves({
     return events.homeContinueUpdated.on(update => onHomeContinueUpdate?.(update.revision, update.items ?? []))
   }
 
+  // 连接由 Go 侧维护。只把可见源的 ID 交给订阅器，切换线路时重建相应连接。
+  const nativeSources = () => detailSources.value.filter(source => source.type === 'emby' &&
+    source.extra?.aniKinoFeatures?.split(',').includes('LibraryEvents'))
+  let subscriptions = Promise.resolve()
+  watch(() => JSON.stringify(nativeSources().map(s => [s.id, s.url, s.userId, s.updatedAt])), () => {
+    const ids = nativeSources().map(s => s.id)
+    subscriptions = subscriptions.then(() => Backend.syncNativeSources(ids)).catch(() => {})
+  }, { immediate: true })
+
+  // 扫描与批量编辑可能连续发来多条通知，按来源和库合并，旧请求不能覆盖新一轮全量刷新。
+  const nativeTimers = new Map<string, number>()
+  const nativeRequests = new Map<string, symbol>()
+  function scheduleLibraryChange(sourceId: string, libraryId: string) {
+    const key = JSON.stringify([sourceId, libraryId])
+    window.clearTimeout(nativeTimers.get(key))
+    const request = Symbol()
+    nativeRequests.set(key, request)
+    const scope = activeSourceId.value
+    const relevant = () => (!scope || scope === sourceId) && scope === activeSourceId.value &&
+      nativeSources().some(source => source.id === sourceId) && nativeRequests.get(key) === request
+    nativeTimers.set(key, window.setTimeout(async () => {
+      nativeTimers.delete(key)
+      try {
+        if (!relevant()) return
+        if (homeShelfPending.value.has(sourceId)) {
+          scheduleLibraryChange(sourceId, libraryId)
+          return
+        }
+        if (!libraryId || !confirmedHomeSources.has(sourceId)) {
+          await refreshHomeShelves(scope, sourceId)
+          return
+        }
+        const revision = homeShelvesRevision
+        const batch = await Backend.refreshNativeLibrary(sourceId, libraryId)
+        if (!relevant() || revision !== homeShelvesRevision || homeShelfPending.value.has(sourceId)) return
+        // 返回空数组代表删除或撤权，其他来源和同源的其余媒体库保持原样。
+        const shelves = homeShelves.value.filter(shelf => shelf.sourceId === sourceId)
+        const index = shelves.findIndex(shelf => shelf.id === libraryId)
+        if (index >= 0) shelves.splice(index, 1, ...(batch ?? []))
+        else shelves.push(...(batch ?? []))
+        const ids = detailSources.value.map(source => source.id).filter(id => !scope || scope === id)
+        const result = { sourceId, shelves }
+        homeShelves.value = updateHomeSourceShelves(ids, homeShelves.value, result, () => [])
+        items.value = shelfPreviewItems(homeShelves.value)
+        writeHomeShelfCatalog([result], sources.value)
+        writeHomeCache(scope, items.value, continueWatching.value, homeShelves.value, animeSchedule.value)
+      } catch {
+        // 局部刷新失败保留旧卡片，用户可以沿用首页重试入口。
+        if (relevant()) homeShelfFailures.value.add(sourceId)
+      } finally {
+        if (nativeRequests.get(key) === request) nativeRequests.delete(key)
+      }
+    }, 420))
+  }
+  const stopNativeEvents = events.nativeChanged.on(({ sourceId, libraryId, kind }) => {
+    if (kind === 'LibraryChanged' || kind === 'Reconnected') scheduleLibraryChange(sourceId, libraryId)
+  })
+
   onBeforeUnmount(() => {
+    stopNativeEvents()
+    for (const timer of nativeTimers.values()) window.clearTimeout(timer)
+    nativeRequests.clear()
+    void subscriptions.then(() => Backend.syncNativeSources([])).catch(() => {})
     flushHomeWrite()
     homeRefreshRevision.value++
     onHomeContinueUpdate = undefined

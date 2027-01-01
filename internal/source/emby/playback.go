@@ -63,6 +63,12 @@ func (c *Client) HistoryTargets(ctx context.Context, src model.MediaSource) ([]s
 	if err := c.ensureReady(ctx, &src); err != nil {
 		return nil, err
 	}
+	// 包括尚未达到续播阈值的短暂观看，避免清空后仍显示零散记录。
+	if c.Native(ctx, src).Features["WatchHistory"] {
+		var result struct{ IDs []string }
+		err := c.getJSON(ctx, BuildHTTPClient(src), src, "/AniKino/WatchHistory/Targets", &result)
+		return result.IDs, err
+	}
 	base := "/Users/" + url.PathEscape(src.UserID) + "/Items"
 	paths := []string{base + "/Resume?Recursive=true&MediaTypes=Video&", base + "?Recursive=true&Filters=IsPlayed&IncludeItemTypes=Episode,Movie&SortBy=DatePlayed&SortOrder=Descending&"}
 	client := BuildHTTPClient(src)
@@ -124,6 +130,10 @@ func (c *Client) ClearWatchRecord(ctx context.Context, src model.MediaSource, ta
 		return errors.New("无效的条目 ID")
 	}
 	httpClient := BuildHTTPClient(src)
+	// 只有明确清除作品时才同时重置播放状态与明细。
+	if c.Native(ctx, src).Features["WatchHistory"] {
+		return c.doRequest(ctx, httpClient, src, http.MethodDelete, "/AniKino/WatchHistory/Items/"+url.PathEscape(realID))
+	}
 	// 先通过 UserData 重置进度与已看，再用 DELETE /PlayedItems 双重确保移出续播与历史
 	userDataPath := fmt.Sprintf("/Users/%s/Items/%s/UserData", url.PathEscape(src.UserID), url.PathEscape(realID))
 	progressErr := c.postJSON(ctx, httpClient, src, userDataPath, map[string]any{

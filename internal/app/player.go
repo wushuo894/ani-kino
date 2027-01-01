@@ -582,6 +582,13 @@ func (a *App) playEpisodeAttempt(seq uint64, sourceID, itemID, episodeID, preset
 	if ep == nil {
 		return errors.New("未找到可播放的剧集")
 	}
+	// 直接从历史或跨季播放时也获取所选集的字幕和轨道，探测失败仍可用原始直链。
+	if !offlineDetail && ep.MediaPending {
+		if full, err := a.LoadNativeEpisode(sourceID, itemID, ep.ID); err == nil {
+			full.Played, full.PositionSec, full.PlaybackUpdatedAt = ep.Played, ep.PositionSec, ep.PlaybackUpdatedAt
+			*ep = full
+		}
+	}
 	if !a.player.IsCurrent(seq) {
 		return context.Canceled
 	}

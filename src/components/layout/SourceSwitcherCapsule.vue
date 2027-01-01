@@ -11,6 +11,7 @@ import {
   ServerOutline,
 } from '@vicons/ionicons5'
 import { App, type MediaSource, type SourceLine } from '../../mygo'
+import { displaySourceType } from '../../utils/sourceTypes'
 import SourceTypeIcon from '../common/SourceTypeIcon.vue'
 
 const props = defineProps<{
@@ -94,6 +95,8 @@ watch(
 
 function sourceBadgeMeta(type: string) {
   switch (type) {
+    case 'anikino':
+      return { label: 'AK', typeName: 'AniKino Server', color: '#7068ef' }
     case 'emby':
       return { label: 'EM', typeName: 'Emby', color: '#52b54b' }
     case 'jellyfin':
@@ -160,7 +163,7 @@ function handleAddSource() {
         </span>
         <SourceTypeIcon
           v-else
-          :type="currentSource.type"
+          :type="displaySourceType(currentSource)"
           :size="22"
           :radius="11"
         />
@@ -212,11 +215,11 @@ function handleAddSource() {
             class="pop-avatar"
             @error="listAvatarFailed[src.id] = true"
           />
-          <SourceTypeIcon v-else :type="src.type" :size="28" :radius="14" />
+          <SourceTypeIcon v-else :type="displaySourceType(src)" :size="28" :radius="14" />
           <div class="pop-item-info">
             <span class="pop-item-name">{{ src.name }}</span>
             <span class="pop-item-sub">
-              {{ sourceBadgeMeta(src.type).typeName }}<template v-if="activeLineLabel(src)"> · {{ activeLineLabel(src) }}</template> · {{ src.itemCountUnknown ? '数量未知' : `${src.itemCount} 部` }}
+              {{ sourceBadgeMeta(displaySourceType(src)).typeName }}<template v-if="activeLineLabel(src)"> · {{ activeLineLabel(src) }}</template> · {{ src.itemCountUnknown ? '数量未知' : `${src.itemCount} 部` }}
             </span>
           </div>
           <NIcon v-if="activeSourceId === src.id" class="pop-check" :size="15">

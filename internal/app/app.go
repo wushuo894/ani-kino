@@ -97,6 +97,8 @@ type resolvedStreamCacheEntry struct {
 
 // App 是通过 MyGo 绑定暴露给 Vue 前端的本机服务。
 type App struct {
+	nativeListeners nativeListeners
+
 	paths      *paths.AppPaths
 	logger     *logger.FileLogger
 	store      *store.Store
@@ -540,6 +542,7 @@ func (a *App) closeWindowAfterPlayback(w *mygo.Window) {
 
 // shutdown 释放流服务、播放器与数据库连接。
 func (a *App) shutdown() {
+	a.SyncNativeSources(nil)
 	// 先停止在途字幕请求，再关闭插件及数据库。
 	a.subtitleSearches.Range(func(key, _ any) bool {
 		a.CancelSubtitleSearch(key.(string))

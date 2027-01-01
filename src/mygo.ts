@@ -590,6 +590,10 @@ export interface EmbyEpisodeGroupInfo {
 
 /** EpisodeItem 单集（或电影正片）详情。 */
 export interface EpisodeItem {
+  /** 仅对实际选择的文件按需读取音轨及字幕。 */
+  mediaPending?: boolean;
+  /** 仅含跨季选集信息，进入本季再加载卡片。 */
+  outlineOnly?: boolean;
   /** 分卷保留各自的播放 ID，以首卷 ID 区分同集各版本的独立队列。 */
   partGroupId?: string;
   partIndex?: number;
@@ -951,6 +955,20 @@ export interface MediaTrack {
   isForced?: boolean;
   external?: boolean;
   sourceIndex?: number;
+}
+
+/** NativeChange 仅传递失效通知，真正的数据由应用按当前身份和可见范围重新读取。 */
+export interface NativeChange {
+  sourceId: string;
+  libraryId: string;
+  kind: string;
+}
+
+/** NativeServer 是用户主动发现的局域网候选，选中后仍须使用常规登录验证服务器。 */
+export interface NativeServer {
+  name: string;
+  address: string;
+  productVersion: string;
 }
 
 /** OnlineSubtitleItem 表示在线字幕检索返回的单条候选字幕（兼容内置迅雷源与 subtitle 插件）。 */
@@ -1759,6 +1777,8 @@ export const App = {
   deleteSource: bind<[string], void>("App.DeleteSource", (sourceID: string) => [sourceID]),
   /** DeleteWatchHistory 删除单条观看记录（远端源同步清除服务端记录与续播进度，本地源删除本地记录）。 */
   deleteWatchHistory: bind<[string], void>("App.DeleteWatchHistory", (historyID: string) => [historyID]),
+  /** DiscoverAniKinoServers 只发送无凭据的 Emby 局域网发现消息，收到的地址仅供用户预填。 */
+  discoverAniKinoServers: bind<[], NativeServer[]>("App.DiscoverAniKinoServers", () => []),
   /** DownloadPlayerAVAssets 专为 AVPlayer 一键下载 FFmpeg/ffprobe 媒体组件与思源黑体兜底字体。 */
   downloadPlayerAVAssets: bind<[], void>("App.DownloadPlayerAVAssets", () => []),
   /** DownloadPlayerAVLibass 专为 AVPlayer 一键补全 libass（ASS 字幕引擎）、FFmpeg 与兜底字体，不下载 Anime4K 着色器。 */
@@ -1919,6 +1939,10 @@ export const App = {
   listTMDBEpisodeGroups: bind<[number], TMDBEpisodeGroup[]>("App.ListTMDBEpisodeGroups", (tmdbID: number) => [tmdbID]),
   /** ListWebDAVSnapshots 列出远端 snapshots/ 目录下保留的历史快照（按时间倒序）。 */
   listWebDAVSnapshots: bind<[], WebDAVSnapshotItem[]>("App.ListWebDAVSnapshots", () => []),
+  /** LoadNativeEpisode 选集停留与立即起播共享一次请求，只替换同一份详情缓存中的目标文件。 */
+  loadNativeEpisode: bind<[string, string, string], EpisodeItem>("App.LoadNativeEpisode", (sourceID: string, itemID: string, episodeID: string) => [sourceID, itemID, episodeID]),
+  /** LoadNativeSeason 补充选中季的卡片，保留原始跨季队列及续播位置。 */
+  loadNativeSeason: bind<[string, string, number], EpisodeItem[]>("App.LoadNativeSeason", (sourceID: string, itemID: string, season: number) => [sourceID, itemID, season]),
   /** LockPrivacy 立即重新锁定隐私锁，恢复隐藏所有已隐藏的播放源。 */
   lockPrivacy: bind<[], PrivacyStatus>("App.LockPrivacy", () => []),
   /** ManualScrapeLocalItem 按用户指定的 TMDB ID（及可选剧集组 ID）重新刮削单个本地条目并自动锁定元数据。 */
@@ -2058,6 +2082,8 @@ export const App = {
   refreshBrowseFavoritesPage: bind<[string, number, string, number], MediaShelfPage>("App.RefreshBrowseFavoritesPage", (sourceID: string, start: number, keyword: string, revision: number) => [sourceID, start, keyword, revision]),
   /** RefreshHomeContinueWatching 逐源推送首页续播，并返回用于下一次刷新的每源候选记录。 */
   refreshHomeContinueWatching: bind<[number, ContinueWatchingItem[], string[]], ContinueWatchingItem[]>("App.RefreshHomeContinueWatching", (revision: number, cached: ContinueWatchingItem[], cachedExcluded: string[]) => [revision, cached, cachedExcluded]),
+  /** RefreshNativeLibrary 只加载收到变更通知的栏目。读取期间丧失访问权限时不返回旧内容。 */
+  refreshNativeLibrary: bind<[string, string], MediaShelf[]>("App.RefreshNativeLibrary", (sourceID: string, libraryID: string) => [sourceID, libraryID]),
   /** RefreshPluginStoreStatus updates local versions and compatibility without contacting the store. */
   refreshPluginStoreStatus: bind<[PluginStoreCatalog], PluginStoreCatalog>("App.RefreshPluginStoreStatus", (catalog: PluginStoreCatalog) => [catalog]),
   /** RefreshRemoteSearch 按完成顺序发布远端搜索快照，最终结果保留来源顺序和失败统计。 */
@@ -2142,6 +2168,8 @@ export const App = {
   switchSourceLine: bind<[string, string], MediaSource>("App.SwitchSourceLine", (sourceID: string, lineID: string) => [sourceID, lineID]),
   /** SyncBangumiEpisode 手动将指定番剧的某一集同步到 Bangumi 标记为「看过」。 */
   syncBangumiEpisode: bind<[string, string, number], string>("App.SyncBangumiEpisode", (title: string, originalTitle: string, episode: number) => [title, originalTitle, episode]),
+  /** SyncNativeSources 只监听当前可见的原生源。切换账号、线路、隐私模式或退出时关闭旧连接。 */
+  syncNativeSources: bind<[string[]], void>("App.SyncNativeSources", (ids: string[]) => [ids]),
   /** TestAISubtitleConfig 使用指定参数（支持测试尚未保存的表单值）试译一句日语台词，验证 AI 字幕配置是否可用。 */
   testAISubtitleConfig: bind<[string, string, string, string, string], string>("App.TestAISubtitleConfig", (provider: string, baseURL: string, apiKey: string, modelName: string, targetLang: string) => [provider, baseURL, apiKey, modelName, targetLang]),
   /** TestBangumiToken 验证 Bangumi Personal Access Token 并返回用户信息。 */
@@ -2204,6 +2232,7 @@ export const events = {
   browseUpdated: event<BrowseUpdate>("browse-updated"),
   /** homeContinueUpdatedEvent 发布已经就绪的首页续播列表，前端按刷新编号丢弃迟到结果。 */
   homeContinueUpdated: event<HomeContinueUpdate>("home-continue-updated"),
+  nativeChanged: event<NativeChange>("native-changed"),
   /** sourceLineSwitchedEvent 在后台自动故障回退切换线路时向前端广播，供提示与刷新顶栏状态。 */
   sourceLineSwitched: event<SourceLineSwitchNotice>("source-line-switched"),
   /** sourceStatsUpdatedEvent 通知前端有单个播放源的后台统计变更。 */

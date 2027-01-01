@@ -107,9 +107,13 @@ func (a *App) listWatchHistory(sourceID string, limit int, publish func([]model.
 				return []model.ContinueWatchingItem{}, nil
 			}
 			if hp, ok := a.registry.AsHistory(src.Type); ok {
-				remote, _, remoteErr := readHistoryWithSourceLine(a, *src, 15*time.Second, func(ctx context.Context, candidate model.MediaSource) ([]model.ContinueWatchingItem, error) {
+				remote, selected, remoteErr := readHistoryWithSourceLine(a, *src, 15*time.Second, func(ctx context.Context, candidate model.MediaSource) ([]model.ContinueWatchingItem, error) {
 					return hp.ListWatchHistory(ctx, candidate, limit)
 				})
+				// 服务端逐次记录是完整快照，已删除的历史不能被本地旧缓存恢复。
+				if selected.Type == model.SourceEmby && a.emby != nil && a.emby.HasNativeHistory(selected) && remoteErr == nil {
+					return a.withPendingPlayback(remote, sourceID, limit, false), nil
+				}
 				local, _ := a.store.ListWatchHistory(sourceID, limit)
 				for i := range local {
 					a.hydrateHistoryItemMedia(&local[i].Item)
@@ -195,6 +199,20 @@ func (a *App) listWatchHistory(sourceID string, limit int, publish func([]model.
 func (a *App) DeleteWatchHistory(historyID string) error {
 	if revision, ok := strings.CutPrefix(historyID, "pending:"); ok {
 		return a.store.DeletePendingPlaybackRevision(context.Background(), revision)
+	}
+	// 原生历史 ID 指向单次观看，不修改相同分集的其他记录或续播进度。
+	if strings.HasPrefix(historyID, "anikino:") {
+		parts := strings.SplitN(historyID, ":", 3)
+		if len(parts) != 3 {
+			return errors.New("观看记录无效")
+		}
+		src, err := a.store.GetSource(parts[1])
+		if err != nil || src == nil || src.Type != model.SourceEmby || !a.isSourceVisible(*src) {
+			return errors.New("未找到可访问的播放源")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+		defer cancel()
+		return a.emby.DeleteNativeEntry(ctx, *src, parts[2])
 	}
 	if strings.HasPrefix(historyID, "remote:") {
 		parts := strings.SplitN(historyID, ":", 3)
