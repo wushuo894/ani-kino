@@ -278,7 +278,7 @@ export interface AppSettings {
   bangumiToken: string;
   /** 播完自动同步 Bangumi 进度点格子 */
   bangumiAutoSync: boolean;
-  /** 播放器自定义快捷键映射 */
+  /** 播放器快捷键按设备保存，旧云端快照也不覆盖 */
   keybindings: Record<string, string>;
   /** 截图保存目录（留空默认桌面） */
   screenshotDir: string;
@@ -953,13 +953,6 @@ export interface MediaTrack {
   isForced?: boolean;
   external?: boolean;
   sourceIndex?: number;
-}
-
-/** NativeChange 仅传递失效通知，真正的数据由应用按当前身份和可见范围重新读取。 */
-export interface NativeChange {
-  sourceId: string;
-  libraryId: string;
-  kind: string;
 }
 
 /** NativeServer 是用户主动发现的局域网候选，选中后仍须使用常规登录验证服务器。 */
@@ -2082,8 +2075,6 @@ export const App = {
   refreshBrowseFavoritesPage: bind<[string, number, string, number], MediaShelfPage>("App.RefreshBrowseFavoritesPage", (sourceID: string, start: number, keyword: string, revision: number) => [sourceID, start, keyword, revision]),
   /** RefreshHomeContinueWatching 逐源推送首页续播，并返回用于下一次刷新的每源候选记录。 */
   refreshHomeContinueWatching: bind<[number, ContinueWatchingItem[], string[]], ContinueWatchingItem[]>("App.RefreshHomeContinueWatching", (revision: number, cached: ContinueWatchingItem[], cachedExcluded: string[]) => [revision, cached, cachedExcluded]),
-  /** RefreshNativeLibrary 只加载收到变更通知的栏目。读取期间丧失访问权限时不返回旧内容。 */
-  refreshNativeLibrary: bind<[string, string], MediaShelf[]>("App.RefreshNativeLibrary", (sourceID: string, libraryID: string) => [sourceID, libraryID]),
   /** RefreshPluginStoreStatus updates local versions and compatibility without contacting the store. */
   refreshPluginStoreStatus: bind<[PluginStoreCatalog], PluginStoreCatalog>("App.RefreshPluginStoreStatus", (catalog: PluginStoreCatalog) => [catalog]),
   /** RefreshRemoteSearch 按完成顺序发布远端搜索快照，最终结果保留来源顺序和失败统计。 */
@@ -2168,8 +2159,6 @@ export const App = {
   switchSourceLine: bind<[string, string], MediaSource>("App.SwitchSourceLine", (sourceID: string, lineID: string) => [sourceID, lineID]),
   /** SyncBangumiEpisode 手动将指定番剧的某一集同步到 Bangumi 标记为「看过」。 */
   syncBangumiEpisode: bind<[string, string, number], string>("App.SyncBangumiEpisode", (title: string, originalTitle: string, episode: number) => [title, originalTitle, episode]),
-  /** SyncNativeSources 只监听当前可见的原生源。切换账号、线路、隐私模式或退出时关闭旧连接。 */
-  syncNativeSources: bind<[string[]], void>("App.SyncNativeSources", (ids: string[]) => [ids]),
   /** TestAISubtitleConfig 使用指定参数（支持测试尚未保存的表单值）试译一句日语台词，验证 AI 字幕配置是否可用。 */
   testAISubtitleConfig: bind<[string, string, string, string, string], string>("App.TestAISubtitleConfig", (provider: string, baseURL: string, apiKey: string, modelName: string, targetLang: string) => [provider, baseURL, apiKey, modelName, targetLang]),
   /** TestBangumiToken 验证 Bangumi Personal Access Token 并返回用户信息。 */
@@ -2232,7 +2221,6 @@ export const events = {
   browseUpdated: event<BrowseUpdate>("browse-updated"),
   /** homeContinueUpdatedEvent 发布已经就绪的首页续播列表，前端按刷新编号丢弃迟到结果。 */
   homeContinueUpdated: event<HomeContinueUpdate>("home-continue-updated"),
-  nativeChanged: event<NativeChange>("native-changed"),
   /** sourceLineSwitchedEvent 在后台自动故障回退切换线路时向前端广播，供提示与刷新顶栏状态。 */
   sourceLineSwitched: event<SourceLineSwitchNotice>("source-line-switched"),
   /** sourceStatsUpdatedEvent 通知前端有单个播放源的后台统计变更。 */

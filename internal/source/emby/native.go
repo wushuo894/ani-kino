@@ -2,135 +2,80 @@ package emby
 
 import (
 	"context"
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"maps"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/wushuo894/ani-kino/internal/model"
-	"golang.org/x/sync/singleflight"
 )
 
-// NativeCapabilities 描述登录身份实际可用的原生能力，禁止从配置或 Emby 兼容版本猜测。
-type NativeCapabilities struct {
+// nativeCapabilities 仅用于添加或编辑播放源时识别服务器与协议版本。
+type nativeCapabilities struct {
 	ProductName, ProductVersion, ServerID, UserID string
 	ProtocolVersion                               int
 	IsAdministrator                               bool
 	Features                                      map[string]bool
 }
 
-type nativeEntry struct {
-	caps    NativeCapabilities
-	expires time.Time
-}
-
-type nativeCache struct {
-	mu      sync.Mutex
-	entries map[[32]byte]nativeEntry
-	group   singleflight.Group
-}
-
-// nativeKey 隔离线路、用户和登录凭据，缓存键不直接持有令牌。
-func nativeKey(src model.MediaSource) [32]byte {
-	return sha256.Sum256([]byte(strings.Join([]string{src.ID, normalizeBaseURL(src.URL), src.UserID, effectiveToken(src)}, "\x00")))
-}
-
-// cachedNative 仅访问内存，播放源列表冷启动不等待网络。
-func (c *Client) cachedNative(src model.MediaSource) (NativeCapabilities, bool) {
-	c.native.mu.Lock()
-	defer c.native.mu.Unlock()
-	entry, ok := c.native.entries[nativeKey(src)]
-	if !ok || !time.Now().Before(entry.expires) {
-		return NativeCapabilities{}, false
+// DetectNative 在认证成功后保存可用的原生功能。老版本、普通 Emby 和探测失败的源沿用兼容接口。
+func (c *Client) DetectNative(ctx context.Context, src *model.MediaSource) {
+	if src.Type != model.SourceEmby {
+		return
 	}
-	return entry.caps, true
-}
+	// 修改地址或账号时清除旧服务器的信息，保留已经验证的动态入口等其他配置。
+	src.Extra = maps.Clone(src.Extra)
+	for _, key := range []string{"aniKinoServerId", "aniKinoVersion", "aniKinoFeatures", "aniKinoCanScan"} {
+		delete(src.Extra, key)
+	}
+	if effectiveToken(*src) == "" || ctx.Err() != nil {
+		return
+	}
+	probe, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	var caps nativeCapabilities
+	err := c.getJSON(probe, BuildHTTPClient(*src), *src, "/AniKino/Capabilities", &caps)
+	if err != nil || caps.ProductName != "AniKinoServer" || caps.ProtocolVersion != 1 || caps.ServerID == "" ||
+		(caps.UserID != "" && caps.UserID != src.UserID) {
+		return
+	}
 
-// Native 探测与 Emby 共用登录和线路。旧版、非原生服务、未来不兼容协议均回到原有接口。
-func (c *Client) Native(ctx context.Context, src model.MediaSource) NativeCapabilities {
-	if src.Type != model.SourceEmby || effectiveToken(src) == "" || ctx.Err() != nil {
-		return NativeCapabilities{}
-	}
-	if caps, ok := c.cachedNative(src); ok {
-		return caps
-	}
-	key := nativeKey(src)
-	result := c.native.group.DoChan(string(key[:]), func() (any, error) {
-		if caps, ok := c.cachedNative(src); ok {
-			return caps, nil
+	// 只保存当前客户端实际使用的能力，避免依赖未实现的服务端特性。
+	var features []string
+	for _, name := range []string{"HomeShelves", "SeasonOutline", "WatchHistory", "ImageVersions", "MergedResume"} {
+		if caps.Features[name] {
+			features = append(features, name)
 		}
-		probe, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-		defer cancel()
-		var caps NativeCapabilities
-		err := c.getJSON(probe, BuildHTTPClient(src), src, "/AniKino/Capabilities", &caps)
-		ttl := 5 * time.Minute
-		if err != nil || caps.ProductName != "AniKinoServer" || caps.ProtocolVersion != 1 || caps.ServerID == "" || (caps.UserID != "" && caps.UserID != src.UserID) {
-			caps = NativeCapabilities{}
-			ttl = time.Minute
-		}
-		c.native.mu.Lock()
-		defer c.native.mu.Unlock()
-		if c.native.entries == nil {
-			c.native.entries = make(map[[32]byte]nativeEntry)
-		}
-		for k, entry := range c.native.entries {
-			if time.Now().After(entry.expires) {
-				delete(c.native.entries, k)
-			}
-		}
-		c.native.entries[key] = nativeEntry{caps, time.Now().Add(ttl)}
-		return caps, nil
-	})
-	select {
-	case <-ctx.Done():
-		return NativeCapabilities{}
-	case value := <-result:
-		return value.Val.(NativeCapabilities)
 	}
-}
-
-// ApplyNativeInfo 扩展字段只用于显示和选择入口，实际请求仍逐项检查已协商的能力。
-func (c *Client) ApplyNativeInfo(src *model.MediaSource) bool {
-	caps, ok := c.cachedNative(*src)
-	if !ok {
-		return false
-	}
-	before := src.Extra
-	if caps.ServerID == "" && before["aniKinoServerId"] == "" {
-		return false
-	}
-	src.Extra = maps.Clone(before)
 	if src.Extra == nil {
-		src.Extra = map[string]string{}
+		src.Extra = make(map[string]string)
 	}
-	for _, k := range []string{"aniKinoServerId", "aniKinoVersion", "aniKinoFeatures"} {
-		delete(src.Extra, k)
-	}
-	if caps.ServerID != "" {
-		src.Extra["aniKinoServerId"] = caps.ServerID
-		src.Extra["aniKinoVersion"] = caps.ProductVersion
-		var names []string
-		for _, name := range []string{"HomeShelves", "SeasonOutline", "WatchHistory", "ImageVersions", "LibraryEvents"} {
-			if caps.Features[name] {
-				names = append(names, name)
-			}
-		}
-		src.Extra["aniKinoFeatures"] = strings.Join(names, ",")
-	}
-	return !maps.Equal(before, src.Extra)
+	src.Extra["aniKinoServerId"] = caps.ServerID
+	src.Extra["aniKinoVersion"] = caps.ProductVersion
+	src.Extra["aniKinoFeatures"] = strings.Join(features, ",")
+	// 仅控制首页扫描按钮的展示，实际执行扫描仍由服务端校验当前账号权限。
+	src.Extra["aniKinoCanScan"] = strconv.FormatBool(caps.IsAdministrator)
 }
 
-// NativeShelves 首页只取一次聚合数据。指定库返回空数组表示已移除或当前账号已无权查看。
-func (c *Client) NativeShelves(ctx context.Context, src model.MediaSource, libraryID string, limit int) ([]model.MediaShelf, error) {
-	caps := c.Native(ctx, src)
-	if !caps.Features["HomeShelves"] {
-		return nil, errors.New("此服务器不支持原生首页")
+// hasNativeFeature 只读已保存的能力，启动、切换线路与浏览时均不重新探测。
+func hasNativeFeature(src model.MediaSource, feature string) bool {
+	if src.Type != model.SourceEmby || src.Extra["aniKinoServerId"] == "" {
+		return false
 	}
+	for name := range strings.SplitSeq(src.Extra["aniKinoFeatures"], ",") {
+		if name == feature {
+			return true
+		}
+	}
+	return false
+}
+
+// nativeShelves 一次获取当前用户可见的所有媒体库及海报。
+func (c *Client) nativeShelves(ctx context.Context, src model.MediaSource, limit int) ([]model.MediaShelf, error) {
 	var rows []struct {
 		View struct {
 			ID, Name, CollectionType string
@@ -140,19 +85,16 @@ func (c *Client) NativeShelves(ctx context.Context, src model.MediaSource, libra
 		Total int
 	}
 	path := fmt.Sprintf("/AniKino/Home/Shelves?AniKinoCards=true&Limit=%d", limit)
-	if libraryID != "" {
-		path += "&LibraryId=" + url.QueryEscape(libraryID)
-	}
 	if err := c.getJSON(ctx, BuildHTTPClient(src), src, path, &rows); err != nil {
 		return nil, err
 	}
 	out := make([]model.MediaShelf, 0, len(rows))
 	for _, row := range rows {
 		view := row.View
-		if view.ID == "" || (libraryID != "" && view.ID != libraryID) {
+		if view.ID == "" {
 			return nil, errors.New("媒体库标识不匹配")
 		}
-		sh := model.MediaShelf{ID: view.ID, SourceID: src.ID, SourceType: src.Type, Title: view.Name, Collection: view.CollectionType, CanScan: caps.IsAdministrator, TotalCount: row.Total, Items: make([]model.MediaItem, 0, len(row.Items))}
+		sh := model.MediaShelf{ID: view.ID, SourceID: src.ID, SourceType: src.Type, Title: view.Name, Collection: view.CollectionType, CanScan: src.Extra["aniKinoCanScan"] == "true", TotalCount: row.Total, Items: make([]model.MediaItem, 0, len(row.Items))}
 		if tag := view.ImageTags["Primary"]; tag != "" {
 			sh.CoverURL = c.wrapImage(src, fmt.Sprintf("%s/Items/%s/Images/Primary?tag=%s&%s", normalizeBaseURL(src.URL), url.PathEscape(view.ID), url.QueryEscape(tag), mediaAuthQuery(src)))
 		}
@@ -208,7 +150,7 @@ func (c *Client) nativeHistory(ctx context.Context, src model.MediaSource, limit
 
 // DeleteNativeEntry 仅删除一条播放明细。不可回退到重置整集进度的 Emby 操作。
 func (c *Client) DeleteNativeEntry(ctx context.Context, src model.MediaSource, id string) error {
-	if id == "" || id == "." || id == ".." || strings.ContainsAny(id, "/:") || !c.Native(ctx, src).Features["WatchHistory"] {
+	if id == "" || id == "." || id == ".." || strings.ContainsAny(id, "/:") || !hasNativeFeature(src, "WatchHistory") {
 		return errors.New("无法删除这条观看记录")
 	}
 	return c.doRequest(ctx, BuildHTTPClient(src), src, http.MethodDelete, "/AniKino/WatchHistory/"+url.PathEscape(id))
@@ -249,7 +191,7 @@ func (c *Client) nativeOutline(ctx context.Context, src model.MediaSource, id st
 
 // NativeSeason 切季只请求目标季的卡片，跨季队列继续供播放器使用。
 func (c *Client) NativeSeason(ctx context.Context, src model.MediaSource, id string, season int) ([]model.EpisodeItem, error) {
-	if !c.Native(ctx, src).Features["SeasonOutline"] {
+	if !hasNativeFeature(src, "SeasonOutline") {
 		return nil, errors.New("服务器不支持分季加载")
 	}
 	var page struct{ Items []embyItem }
@@ -264,15 +206,14 @@ func (c *Client) NativeSeason(ctx context.Context, src model.MediaSource, id str
 	return eps, ctx.Err()
 }
 
-// HasNativeHistory 仅检查本次读取命中的能力缓存，不额外发起网络请求。
+// HasNativeHistory 判断播放源是否使用服务端逐次观看记录。
 func (c *Client) HasNativeHistory(src model.MediaSource) bool {
-	caps, ok := c.cachedNative(src)
-	return ok && caps.Features["WatchHistory"]
+	return hasNativeFeature(src, "WatchHistory")
 }
 
 // NativeEpisode 用户停留在某一集或直接起播时再协商该文件的轨道，避免整季触发探测。
 func (c *Client) NativeEpisode(ctx context.Context, src model.MediaSource, seriesID, id string) (model.EpisodeItem, error) {
-	if !c.Native(ctx, src).Features["SeasonOutline"] {
+	if !hasNativeFeature(src, "SeasonOutline") {
 		return model.EpisodeItem{}, errors.New("原生分集不可用")
 	}
 	var item embyItem

@@ -392,7 +392,7 @@ function selectSourceType(type: string) {
   discovering.value = false
   nearby.value = []
   const extra = { ...form.value.extra }
-  for (const key of ['aniKinoNative', 'aniKinoVersion', 'aniKinoFeatures', 'aniKinoServerId']) delete extra[key]
+  for (const key of ['aniKinoNative', 'aniKinoVersion', 'aniKinoFeatures', 'aniKinoServerId', 'aniKinoCanScan']) delete extra[key]
   if (type === 'anikino') extra.aniKinoNative = 'true'
   form.value.extra = extra
   form.value.type = type === 'anikino' ? 'emby' : type

@@ -64,7 +64,7 @@ func (c *Client) HistoryTargets(ctx context.Context, src model.MediaSource) ([]s
 		return nil, err
 	}
 	// 包括尚未达到续播阈值的短暂观看，避免清空后仍显示零散记录。
-	if c.Native(ctx, src).Features["WatchHistory"] {
+	if c.HasNativeHistory(src) {
 		var result struct{ IDs []string }
 		err := c.getJSON(ctx, BuildHTTPClient(src), src, "/AniKino/WatchHistory/Targets", &result)
 		return result.IDs, err
@@ -131,7 +131,7 @@ func (c *Client) ClearWatchRecord(ctx context.Context, src model.MediaSource, ta
 	}
 	httpClient := BuildHTTPClient(src)
 	// 只有明确清除作品时才同时重置播放状态与明细。
-	if c.Native(ctx, src).Features["WatchHistory"] {
+	if c.HasNativeHistory(src) {
 		return c.doRequest(ctx, httpClient, src, http.MethodDelete, "/AniKino/WatchHistory/Items/"+url.PathEscape(realID))
 	}
 	// 先通过 UserData 重置进度与已看，再用 DELETE /PlayedItems 双重确保移出续播与历史

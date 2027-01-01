@@ -7,118 +7,10 @@ import (
 	"net"
 	"net/url"
 	"strings"
-	"sync"
 	"time"
 
-	"github.com/egoist/mygo"
 	"github.com/wushuo894/ani-kino/internal/model"
-	"golang.org/x/sync/singleflight"
 )
-
-// NativeChange 仅传递失效通知，真正的数据由应用按当前身份和可见范围重新读取。
-type NativeChange struct {
-	SourceID  string `json:"sourceId"`
-	LibraryID string `json:"libraryId"`
-	Kind      string `json:"kind"`
-}
-
-var nativeChangedEvent = mygo.NewEvent[NativeChange]("native-changed")
-
-type nativeListener struct {
-	url, user, token string
-	cancel           context.CancelFunc
-}
-
-type nativeListeners struct {
-	probes  singleflight.Group
-	mu      sync.Mutex
-	sources map[string]*nativeListener
-}
-
-// SyncNativeSources 只监听当前可见的原生源。切换账号、线路、隐私模式或退出时关闭旧连接。
-func (a *App) SyncNativeSources(ids []string) {
-	state := &a.nativeListeners
-	state.mu.Lock()
-	defer state.mu.Unlock()
-	wanted := map[string]bool{}
-	if state.sources == nil {
-		state.sources = make(map[string]*nativeListener)
-	}
-	for _, id := range ids {
-		src, err := a.store.GetSource(id)
-		if err != nil || src == nil || src.Type != model.SourceEmby || !a.isSourceVisible(*src) {
-			continue
-		}
-		wanted[id] = true
-		if old := state.sources[id]; old != nil {
-			if old.url == src.URL && old.user == src.UserID && old.token == src.Token {
-				continue
-			}
-			old.cancel()
-		}
-		ctx, cancel := context.WithCancel(context.Background())
-		listener := &nativeListener{src.URL, src.UserID, src.Token, cancel}
-		state.sources[id] = listener
-		go a.watchNativeSource(ctx, *src, listener)
-	}
-	for id, old := range state.sources {
-		if !wanted[id] {
-			old.cancel()
-			delete(state.sources, id)
-		}
-	}
-}
-
-// watchNativeSource 合并断线期间丢失的变更。首次连接已有首页加载，无需再全量查询。
-func (a *App) watchNativeSource(ctx context.Context, src model.MediaSource, listener *nativeListener) {
-	connected := false
-	a.emby.ListenNative(ctx, src, func(kind, library string) {
-		if ctx.Err() != nil {
-			return
-		}
-		if kind == "Connected" {
-			if !connected {
-				connected = true
-				return
-			}
-			kind = "Reconnected"
-		}
-		if kind == "LibraryChanged" || kind == "Reconnected" {
-			a.invalidatePlayDetailCache(src.ID, "")
-		}
-		a.winMu.RLock()
-		win := a.mainWin
-		a.winMu.RUnlock()
-		if win != nil && !win.IsDestroyed() {
-			_ = nativeChangedEvent.Emit(win, NativeChange{src.ID, library, kind})
-		}
-	})
-	state := &a.nativeListeners
-	state.mu.Lock()
-	defer state.mu.Unlock()
-	if state.sources[src.ID] == listener {
-		delete(state.sources, src.ID)
-	}
-}
-
-// RefreshNativeLibrary 只加载收到变更通知的栏目。读取期间丧失访问权限时不返回旧内容。
-func (a *App) RefreshNativeLibrary(sourceID, libraryID string) ([]model.MediaShelf, error) {
-	src, err := a.store.GetSource(sourceID)
-	if err != nil || src == nil || !a.isSourceVisible(*src) || src.Type != model.SourceEmby || libraryID == "" {
-		return nil, errors.New("无法读取媒体库")
-	}
-	rows, _, err := requestWithSourceLine(a, *src, 15*time.Second, func(ctx context.Context, candidate model.MediaSource) ([]model.MediaShelf, error) {
-		return a.emby.NativeShelves(ctx, candidate, libraryID, 24)
-	})
-	if err != nil {
-		return nil, err
-	}
-	current, err := a.store.GetSource(sourceID)
-	if err != nil || current == nil || current.UserID != src.UserID || !a.isSourceVisible(*current) {
-		return nil, errors.New("播放源已变化")
-	}
-	return rows, nil
-}
 
 // LoadNativeSeason 补充选中季的卡片，保留原始跨季队列及续播位置。
 func (a *App) LoadNativeSeason(sourceID, itemID string, season int) ([]model.EpisodeItem, error) {
@@ -202,7 +94,7 @@ func (a *App) LoadNativeEpisode(sourceID, itemID, episodeID string) (model.Episo
 	}
 	key := playDetailCacheKey(sourceID, itemID)
 	// 以本次索引的有效期区分先后两批详情，换线或重新登录不会加入旧请求。
-	value, err, _ := a.nativeListeners.probes.Do(key+"\x00"+episodeID+"\x00"+entry.episodesUntil.String(), func() (any, error) {
+	value, err, _ := a.nativeEpisodeProbes.Do(key+"\x00"+episodeID+"\x00"+entry.episodesUntil.String(), func() (any, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 		defer cancel()
 		ep, err := a.emby.NativeEpisode(ctx, *src, itemID, episodeID)

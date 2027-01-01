@@ -146,9 +146,13 @@ func (a *App) probeLine(ctx context.Context, src model.MediaSource, line model.S
 	start := time.Now()
 	candidate := sourceOnLine(src, line)
 	var tested model.MediaSource
-	if (src.Type == model.SourceEmby || src.Type == model.SourceJellyfin) && src.UserID != "" &&
-		(src.Token != "" || src.APIKey != "") && a.emby != nil {
-		err = a.emby.VerifyLineUser(ctx, candidate)
+	if (src.Type == model.SourceEmby || src.Type == model.SourceJellyfin) && a.emby != nil {
+		// 线路测速只验证可用性，避免为每条备用线路重复识别服务器能力。
+		if src.UserID != "" && (src.Token != "" || src.APIKey != "") {
+			err = a.emby.VerifyLineUser(ctx, candidate)
+		} else {
+			err = a.emby.Authenticate(ctx, &candidate)
+		}
 	} else {
 		tested, err = provider.TestConnection(ctx, candidate)
 	}

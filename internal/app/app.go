@@ -23,6 +23,7 @@ import (
 	"github.com/wushuo894/ani-kino/internal/source/plex"
 	"github.com/wushuo894/ani-kino/internal/store"
 	"github.com/wushuo894/ani-kino/internal/stream"
+	"golang.org/x/sync/singleflight"
 	"log"
 	"net/url"
 	"path/filepath"
@@ -97,8 +98,6 @@ type resolvedStreamCacheEntry struct {
 
 // App 是通过 MyGo 绑定暴露给 Vue 前端的本机服务。
 type App struct {
-	nativeListeners nativeListeners
-
 	paths      *paths.AppPaths
 	logger     *logger.FileLogger
 	store      *store.Store
@@ -190,17 +189,18 @@ type App struct {
 
 	recommendations recommendationCache
 
-	warmingEpisode atomic.Bool // 预热只允许一个首块请求，避免连续选集挤占播放带宽。
-	detailCacheMu  sync.Mutex
-	detailCache    map[string]playDetailCacheEntry
-	detailFlights  map[string]*playDetailFlight
-	adminCacheMu   sync.RWMutex
-	adminCache     map[string]adminCacheEntry
-	lineFailoverMu sync.Mutex
-	lineFailovers  map[string]*lineFailoverAttempt
-	resolveCacheMu sync.Mutex
-	resolveCache   map[streamKey]resolvedStreamCacheEntry
-	resolveFlights map[streamKey]*streamFlight
+	warmingEpisode      atomic.Bool        // 预热只允许一个首块请求，避免连续选集挤占播放带宽。
+	nativeEpisodeProbes singleflight.Group // 选集预览与起播共用同一集的轨道请求
+	detailCacheMu       sync.Mutex
+	detailCache         map[string]playDetailCacheEntry
+	detailFlights       map[string]*playDetailFlight
+	adminCacheMu        sync.RWMutex
+	adminCache          map[string]adminCacheEntry
+	lineFailoverMu      sync.Mutex
+	lineFailovers       map[string]*lineFailoverAttempt
+	resolveCacheMu      sync.Mutex
+	resolveCache        map[streamKey]resolvedStreamCacheEntry
+	resolveFlights      map[streamKey]*streamFlight
 
 	npMu                 sync.Mutex
 	npMeta               nowPlayingMeta
@@ -542,7 +542,6 @@ func (a *App) closeWindowAfterPlayback(w *mygo.Window) {
 
 // shutdown 释放流服务、播放器与数据库连接。
 func (a *App) shutdown() {
-	a.SyncNativeSources(nil)
 	// 先停止在途字幕请求，再关闭插件及数据库。
 	a.subtitleSearches.Range(func(key, _ any) bool {
 		a.CancelSubtitleSearch(key.(string))

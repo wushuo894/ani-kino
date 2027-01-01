@@ -658,19 +658,6 @@ function refreshPlaybackLists(sourceId?: string) {
   }
 }
 
-// 同一批跨设备进度通知只刷新一次，断线重连后也补齐观看记录。
-let nativeProgressTimer = 0
-const stopNativeProgress = events.nativeChanged.on(({ sourceId, kind }) => {
-  if (activeSourceId.value && activeSourceId.value !== sourceId) return
-  if (kind === 'WatchHistoryChanged' && activeTab.value === 'history') {
-    void refreshWatchHistory(true)
-    return
-  }
-  if (kind !== 'UserDataChanged' && kind !== 'Reconnected') return
-  window.clearTimeout(nativeProgressTimer)
-  nativeProgressTimer = window.setTimeout(() => refreshPlaybackLists(sourceId), 650)
-})
-
 // 其他设备的进度没有本机播放事件。窗口回到前台时同步一次，停留时只更新正在看的列表。
 let lastVisibleSync = 0
 function syncVisiblePlaybackList() {
@@ -1470,8 +1457,6 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
-  stopNativeProgress()
-  window.clearTimeout(nativeProgressTimer)
   stopPluginUpdateChecks?.()
   if (stopDeepLinkListener) {
     stopDeepLinkListener()

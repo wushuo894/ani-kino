@@ -29,7 +29,6 @@ type ImageURLRewriter func(sourceID, rawURL string) string
 
 // Client 同时适配 Emby 与 Jellyfin REST API。
 type Client struct {
-	native     nativeCache
 	rewriteImg ImageURLRewriter
 }
 
@@ -392,9 +391,8 @@ func (c *Client) ListResume(ctx context.Context, src model.MediaSource, limit in
 		"/Shows/NextUp?UserId=%s&Fields=Overview,ProductionYear,RunTimeTicks,UserData,ImageTags,BackdropImageTags,ProviderIds&Limit=%d",
 		url.PathEscape(src.UserID), limit,
 	)
-	// 复用已经协商的能力，冷启动不为续播额外等待探测。原生服务按最近活动统一排序和分页。
-	caps, _ := c.cachedNative(src)
-	if caps.Features["MergedResume"] {
+	// 支持合并续播的播放源按最近活动统一排序和分页。
+	if hasNativeFeature(src, "MergedResume") {
 		if err := c.getJSON(ctx, httpClient, src, resumePath+"&IncludeNextUp=true&AniKinoCards=true", &resumeResp); err != nil {
 			return nil, err
 		}
@@ -432,7 +430,7 @@ func (c *Client) ListHistory(ctx context.Context, src model.MediaSource, limit i
 		limit = 60
 	}
 	// 原生记录按播放会话分页，服务器暂时不可用时保留标准线路重试语义。
-	if c.Native(ctx, src).Features["WatchHistory"] {
+	if c.HasNativeHistory(src) {
 		return c.nativeHistory(ctx, src, limit)
 	}
 	httpClient := BuildHTTPClient(src)
@@ -596,9 +594,9 @@ func (c *Client) ListShelvesWithPreview(ctx context.Context, src model.MediaSour
 	if perShelfLimit <= 0 {
 		perShelfLimit = 24
 	}
-	// 聚合响应已经包含封面、数量和权限，无需再次发布同一份预览。
-	if c.Native(ctx, src).Features["HomeShelves"] && perShelfLimit <= 48 {
-		if shelves, err := c.NativeShelves(ctx, src, "", perShelfLimit); err == nil {
+	// 原生聚合首页请求失败时沿用标准 Emby 接口。
+	if hasNativeFeature(src, "HomeShelves") && perShelfLimit <= 48 {
+		if shelves, err := c.nativeShelves(ctx, src, perShelfLimit); err == nil {
 			return shelves, nil
 		}
 	}
@@ -1286,12 +1284,8 @@ func (c *Client) playDetail(ctx context.Context, src model.MediaSource, itemID s
 	var nextUp string
 	var outlined bool
 	series := strings.EqualFold(rawItem.Type, "Series")
-	// 老 Emby 详情与开播流程不插入网络探测，仅使用后台已协商结果或明确选择的原生入口。
-	caps, known := c.cachedNative(src)
-	if lazy && series && !known && (src.Extra["aniKinoNative"] == "true" || src.Extra["aniKinoServerId"] != "") {
-		caps = c.Native(ctx, src)
-	}
-	if lazy && series && caps.Features["SeasonOutline"] {
+	// 只为已识别的原生源加载分季索引，旧源直接读取完整选集。
+	if lazy && series && hasNativeFeature(src, "SeasonOutline") {
 		entries, nextUp, outlined = c.nativeOutline(ctx, src, itemID)
 	}
 	if series && !outlined {

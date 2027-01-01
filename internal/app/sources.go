@@ -55,9 +55,6 @@ func (a *App) ListSources() ([]model.MediaSource, error) {
 		} else if src.Type == model.SourcePlex && a.plex != nil {
 			src.AvatarURL = a.plex.BuildAvatarURL(*src)
 		}
-		if src.Type == model.SourceEmby && a.emby != nil {
-			a.emby.ApplyNativeInfo(src)
-		}
 		a.applyRemoteSourceStats(src, now)
 	}
 	return list, nil
@@ -106,12 +103,6 @@ func (a *App) refreshRemoteSourceStats(src model.MediaSource, provider source.Pr
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	// 在统计任务中识别已添加的旧媒体源，首屏读取仍只访问本地缓存。
-	nativeChanged := false
-	if src.Type == model.SourceEmby && a.emby != nil {
-		a.emby.Native(ctx, src)
-		nativeChanged = a.emby.ApplyNativeInfo(&src)
-	}
 	online := src.Online
 	var count *int
 	var fetchErr error
@@ -138,7 +129,7 @@ func (a *App) refreshRemoteSourceStats(src model.MediaSource, provider source.Pr
 		a.countMu.Unlock()
 		return
 	}
-	changed := nativeChanged || (checker != nil && online != src.Online) || (count != nil && (!entry.countKnown || *count != entry.count))
+	changed := (checker != nil && online != src.Online) || (count != nil && (!entry.countKnown || *count != entry.count))
 	entry.fetching = false
 	entry.onlineKnown, entry.online = checker != nil, online
 	if count != nil {
