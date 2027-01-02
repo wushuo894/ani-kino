@@ -21,24 +21,41 @@ type avSubtitlePainter interface {
 }
 
 type avSubtitleOverlay struct {
-	renderer avSubtitlePainter
-	stop     chan struct{}
-	layer    objc.ID
+	renderer  avSubtitlePainter
+	stop      chan struct{}
+	container objc.ID // 与两个视频层同级，跟随视频旋转和缩放。
+	layer     objc.ID // 仅承载当前字幕裁剪图。
+}
+
+// newSubtitleOverlay 将 ASS 和位图字幕挂到视频容器顶部，避免被不透明的 MetalFX 画面盖住。
+func (p *darwinAVPlayer) newSubtitleOverlay(renderer avSubtitlePainter) *avSubtitleOverlay {
+	tx := objc.ID(objc.GetClass("CATransaction"))
+	avSend[struct{}](tx, "begin")
+	defer avSend[struct{}](tx, "commit")
+	avSend[struct{}](tx, "setDisableActions:", true)
+
+	layerClass := objc.ID(objc.GetClass("CALayer"))
+	container := avSend[objc.ID](layerClass, "layer")
+	layer := avSend[objc.ID](layerClass, "layer")
+	// MetalFX 热开启时插在 AVPlayerLayer 正上方，字幕作为最后一个同级层始终在它之上。
+	avSend[struct{}](p.videoContainer, "addSublayer:", container)
+	avSend[struct{}](container, "setGeometryFlipped:", avSend[bool](p.layer, "isGeometryFlipped"))
+	avSend[struct{}](container, "addSublayer:", layer)
+	layoutAVVideoLayer(container, avSend[nsRect](p.videoContainer, "bounds").Size, p.rotateDeg)
+	return &avSubtitleOverlay{renderer: renderer, stop: make(chan struct{}), container: container, layer: layer}
 }
 
 // replaceSubtitleOverlay 在主线程替换透明字幕层，旧渲染器由其协程释放。
 func (p *darwinAVPlayer) replaceSubtitleOverlay(renderer avSubtitlePainter) {
 	if old := p.subtitleOverlay; old != nil {
 		close(old.stop)
-		avSend[struct{}](old.layer, "removeFromSuperlayer")
+		avSend[struct{}](old.container, "removeFromSuperlayer")
 		p.subtitleOverlay = nil
 	}
 	if renderer == nil {
 		return
 	}
-	layer := avSend[objc.ID](objc.ID(objc.GetClass("CALayer")), "layer")
-	avSend[struct{}](p.layer, "addSublayer:", layer)
-	overlay := &avSubtitleOverlay{renderer: renderer, stop: make(chan struct{}), layer: layer}
+	overlay := p.newSubtitleOverlay(renderer)
 	p.subtitleOverlay = overlay
 	go p.renderSubtitleOverlay(overlay)
 }

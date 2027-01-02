@@ -158,40 +158,44 @@ func (p *darwinAVPlayer) applyTransformLocked() {
 	vb := avSend[nsRect](p.view, "bounds")
 	p.lastViewBounds = vb
 
-	// 容器承担两条视频路径的水平镜像，子层独立处理旋转。
+	// 容器承担视频和字幕的水平镜像，子层独立处理旋转。
 	scaleX := 1.0
 	if p.mirror {
 		scaleX = -1.0
 	}
-	numClass := objc.ID(objc.GetClass("NSNumber"))
-	strClass := objc.ID(objc.GetClass("NSString"))
-	kScaleX := avSend[objc.ID](strClass, "stringWithUTF8String:", "transform.scale.x")
-	kRotZ := avSend[objc.ID](strClass, "stringWithUTF8String:", "transform.rotation.z")
-
 	avSend[struct{}](p.videoContainer, "setAnchorPoint:", nsPoint{X: 0.5, Y: 0.5})
 	avSend[struct{}](p.videoContainer, "setPosition:", nsPoint{X: vb.Origin.X + vb.Size.Width/2, Y: vb.Origin.Y + vb.Size.Height/2})
 	avSend[struct{}](p.videoContainer, "setBounds:", nsRect{Size: vb.Size})
-	avSend[struct{}](p.videoContainer, "setValue:forKeyPath:", avSend[objc.ID](numClass, "numberWithDouble:", scaleX), kScaleX)
+	avSend[struct{}](p.videoContainer, "setValue:forKeyPath:", nsNumberDouble(scaleX), nsString("transform.scale.x"))
 
-	// 2. AVPlayerLayer 承担顺时针旋转（90°/270° 时对调宽高 bounds 以完整填满窗口不裁边）。
-	deg := normalizeVideoRotate(p.rotateDeg)
+	layoutAVVideoLayer(p.layer, vb.Size, p.rotateDeg)
+	if overlay := p.subtitleOverlay; overlay != nil {
+		layoutAVVideoLayer(overlay.container, vb.Size, p.rotateDeg)
+	}
+}
+
+// layoutAVVideoLayer 统一原生视频、MetalFX 和字幕的坐标系，确保字幕仍能按 videoRect 定位。
+func layoutAVVideoLayer(layer objc.ID, size nsSize, rotateDeg int) {
+	deg := normalizeVideoRotate(rotateDeg)
 	rad := -float64(deg) * math.Pi / 180.0
-	if avSend[bool](p.layer, "isGeometryFlipped") {
+	if avSend[bool](layer, "isGeometryFlipped") {
 		rad = -rad
 	}
-	avSend[struct{}](p.layer, "setValue:forKeyPath:", avSend[objc.ID](numClass, "numberWithDouble:", 0.0), kRotZ)
-	avSend[struct{}](p.layer, "setAnchorPoint:", nsPoint{X: 0.5, Y: 0.5})
+	kRotZ := nsString("transform.rotation.z")
+	avSend[struct{}](layer, "setValue:forKeyPath:", nsNumberDouble(0), kRotZ)
+	avSend[struct{}](layer, "setAnchorPoint:", nsPoint{X: 0.5, Y: 0.5})
+	// 旋转 90° 或 270° 时宽高对调，由窗口尺寸变化回调重新布局。
+	bounds := size
+	mask := uint32(avLayerSizeMask)
 	if deg == 90 || deg == 270 {
-		avSend[struct{}](p.layer, "setAutoresizingMask:", uint32(0))
-		avSend[struct{}](p.layer, "setBounds:", nsRect{Size: nsSize{Width: vb.Size.Height, Height: vb.Size.Width}})
-		avSend[struct{}](p.layer, "setPosition:", nsPoint{X: vb.Size.Width / 2, Y: vb.Size.Height / 2})
-	} else {
-		avSend[struct{}](p.layer, "setBounds:", nsRect{Size: vb.Size})
-		avSend[struct{}](p.layer, "setPosition:", nsPoint{X: vb.Size.Width / 2, Y: vb.Size.Height / 2})
-		avSend[struct{}](p.layer, "setAutoresizingMask:", uint32(avLayerSizeMask))
+		bounds = nsSize{Width: size.Height, Height: size.Width}
+		mask = 0
 	}
+	avSend[struct{}](layer, "setAutoresizingMask:", mask)
+	avSend[struct{}](layer, "setBounds:", nsRect{Size: bounds})
+	avSend[struct{}](layer, "setPosition:", nsPoint{X: size.Width / 2, Y: size.Height / 2})
 	if deg != 0 {
-		avSend[struct{}](p.layer, "setValue:forKeyPath:", avSend[objc.ID](numClass, "numberWithDouble:", rad), kRotZ)
+		avSend[struct{}](layer, "setValue:forKeyPath:", nsNumberDouble(rad), kRotZ)
 	}
 }
 

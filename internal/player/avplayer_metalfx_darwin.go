@@ -299,6 +299,7 @@ func newAVMetalFXSessionLocked(item, view, playerLayer objc.ID, params avMetalFX
 	avSend[struct{}](metalLayer, "setOpaque:", true)
 	// 首帧渲染完成前先隐藏 Metal 层，避免切换瞬间短暂闪黑。
 	avSend[struct{}](metalLayer, "setHidden:", true)
+	// 只盖住原生画面，保留已经挂载的 ASS 和位图字幕在顶层。
 	avSend[struct{}](backing, "insertSublayer:above:", metalLayer, playerLayer)
 
 	s := &avMetalFXSession{
@@ -364,27 +365,7 @@ func (s *avMetalFXSession) applyLayerTransformLocked(p avMetalFXParams) {
 	avSend[struct{}](tx, "begin")
 	avSend[struct{}](tx, "setDisableActions:", true)
 	avSend[struct{}](s.metalLayer, "setContentsScale:", scale)
-	avSend[struct{}](s.metalLayer, "setAnchorPoint:", nsPoint{X: 0.5, Y: 0.5})
-
-	// 与 AVPlayerLayer 对齐：水平镜像已由宿主 backing 层承担，此处只同步 bounds / position 与旋转。
-	deg := normalizeVideoRotate(p.rotateDeg)
-	rad := -float64(deg) * math.Pi / 180.0
-	if avSend[bool](s.metalLayer, "isGeometryFlipped") {
-		rad = -rad
-	}
-	kRotZ := nsString("transform.rotation.z")
-	avSend[struct{}](s.metalLayer, "setValue:forKeyPath:", nsNumberDouble(0.0), kRotZ)
-	if deg == 90 || deg == 270 {
-		avSend[struct{}](s.metalLayer, "setAutoresizingMask:", uint32(0))
-		avSend[struct{}](s.metalLayer, "setBounds:", nsRect{Size: nsSize{Width: vb.Size.Height, Height: vb.Size.Width}})
-	} else {
-		avSend[struct{}](s.metalLayer, "setBounds:", nsRect{Size: vb.Size})
-		avSend[struct{}](s.metalLayer, "setAutoresizingMask:", uint32(avLayerSizeMask))
-	}
-	avSend[struct{}](s.metalLayer, "setPosition:", nsPoint{X: vb.Size.Width / 2, Y: vb.Size.Height / 2})
-	if deg != 0 {
-		avSend[struct{}](s.metalLayer, "setValue:forKeyPath:", nsNumberDouble(rad), kRotZ)
-	}
+	layoutAVVideoLayer(s.metalLayer, vb.Size, p.rotateDeg)
 	avSend[struct{}](tx, "commit")
 }
 
