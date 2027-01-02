@@ -371,7 +371,7 @@ function resetKeybindings() {
       <div class="setting-row">
         <div class="row-text">
           <div class="row-title">识别章节片头片尾</div>
-          <div class="row-sub">自动识别视频内置的 OP / ED 章节标记</div>
+          <div class="row-sub">服务端缺少片头或片尾标记时，使用视频内置章节补充。关闭后仍可使用服务端标记</div>
         </div>
         <NSwitch v-model:value="settings.skipIntroEnabled" />
       </div>

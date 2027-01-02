@@ -1177,11 +1177,13 @@ export interface PlayerPlaybackState {
   fps: number;
   tracks: PlayerTrack[];
   chapters: PlayerChapter[];
+  /** 仅在可跳过时提供，拒绝旧播放实例的跳转请求。 */
+  skipLoadGen?: number;
   /** "" | "op" | "ed" */
   skipKind: string;
   /** "跳过片头" | "跳过片尾" */
   skipLabel: string;
-  /** 跳转目标秒数（片尾无下一章时为 0） */
+  /** 已校验的跳转目标秒数 */
   skipTargetSec: number;
   avPlayerMetrics?: AVPlayerPlaybackMetrics;
 }
@@ -2033,6 +2035,8 @@ export const App = {
   playerSetVideoOptions: bind<[VideoQualityOptions], void>("App.PlayerSetVideoOptions", (opts: VideoQualityOptions) => [opts]),
   /** PlayerSetVolume 设置音量（0 ~ 150），若开启记忆音量则自动防抖保存。 */
   playerSetVolume: bind<[number], void>("App.PlayerSetVolume", (vol: number) => [vol]),
+  /** PlayerSkipSegment 执行前复核当前文件和标记，避免切集或进度变化后执行过期跳转。 */
+  playerSkipSegment: bind<[number, string, number, boolean], void>("App.PlayerSkipSegment", (loadGen: number, kind: string, targetSec: number, automatic: boolean) => [loadGen, kind, targetSec, automatic]),
   /** PlayerSwitchSourceLine 验证目标线路后按当前进度续播，起播失败时恢复原线路。 */
   playerSwitchSourceLine: bind<[string], SourceLine>("App.PlayerSwitchSourceLine", (lineID: string) => [lineID]),
   /** PlayerToggleABLoop 依次循环切换 A 点 -> B 点 -> 清除 A-B 循环。 */

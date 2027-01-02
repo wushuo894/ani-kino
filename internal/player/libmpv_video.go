@@ -423,30 +423,6 @@ func discoverLinuxLibmpvViaLdconfig() string {
 	return fallback
 }
 
-func detectChapterSkipKind(title string) string {
-	low := strings.ToLower(strings.TrimSpace(title))
-	if low == "" {
-		return ""
-	}
-	for _, kw := range []string{"opening", "intro", "片头"} {
-		if strings.Contains(low, kw) {
-			return "op"
-		}
-	}
-	if low == "op" || (strings.HasPrefix(low, "op") && len(low) <= 4) {
-		return "op"
-	}
-	for _, kw := range []string{"ending", "outro", "片尾"} {
-		if strings.Contains(low, kw) {
-			return "ed"
-		}
-	}
-	if low == "ed" || (strings.HasPrefix(low, "ed") && len(low) <= 4) {
-		return "ed"
-	}
-	return ""
-}
-
 // decodedComponentDepth 只从已知像素格式读取分量位深。videotoolbox 等硬件表面名称本身不包含位深。
 func decodedComponentDepth(format string) string {
 	pf := strings.ToLower(strings.TrimSpace(format))

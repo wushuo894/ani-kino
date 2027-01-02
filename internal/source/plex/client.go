@@ -1549,6 +1549,7 @@ func (c *Client) expandMediaVersions(src model.MediaSource, itemID string, m ple
 			}
 			if mk.EndTimeOffset > mk.StartTimeOffset {
 				markers = append(markers, model.EpisodeMarker{
+					Origin:   "plex",
 					Type:     t,
 					StartSec: float64(mk.StartTimeOffset) / 1000.0,
 					EndSec:   float64(mk.EndTimeOffset) / 1000.0,

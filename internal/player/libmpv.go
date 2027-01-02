@@ -90,9 +90,10 @@ type PlayRequest struct {
 	Subtitles        []model.SubtitleTrack // 外挂字幕列表（保留标题与语言元数据）
 	TrackSelection   *model.PlaybackTrackSelection
 	TrackVersion     model.PlaybackTrackVersion
-	Markers          []model.EpisodeMarker // 服务端片头/片尾跳过时间段（Plex Marker / Intro Skipper）
-	DanmakuCount     int                   // 本地弹幕条数（可选）
-	DanmakuVersion   int64                 // 初始弹幕版本号（可选）
+	Markers          []model.EpisodeMarker                       // 详情已携带的服务端时间段。
+	FetchMarkers     func(context.Context) []model.EpisodeMarker // 缺少标记时异步获取当前文件的时间段。
+	DanmakuCount     int                                         // 本地弹幕条数（可选）
+	DanmakuVersion   int64                                       // 初始弹幕版本号（可选）
 	StartSec         float64
 	PresetID         string
 	Settings         model.AppSettings
@@ -185,6 +186,7 @@ type Manager struct {
 	danmakuMatch           *model.DanmakuMatchInfo
 	handoffDanmakuToken    <-chan struct{}
 	currentMarkers         []model.EpisodeMarker
+	cancelMarkers          context.CancelFunc // 非空表示尚在等待当前媒体的服务端标记。
 	secondarySubID         int
 	seekStepSec            int
 	holdSpeed              float64
@@ -661,7 +663,7 @@ func (m *Manager) registerLoadLocked(req PlayRequest, presetID string, videoOpts
 		m.nativeABLoopA = -1
 		m.nativeABLoopB = -1
 	}
-	m.currentMarkers = append([]model.EpisodeMarker(nil), req.Markers...)
+	m.loadMarkersLocked(req)
 	m.secondarySubID = 0
 	m.seekStepSec = clampInt(req.Settings.SeekStepSec, 1, 60)
 	if m.seekStepSec <= 0 {
@@ -793,6 +795,10 @@ func (m *Manager) StopForWindowClose() error {
 
 // markStoppedLocked 在持有 mu 时标记主动停止，保留结束回调的完成信号。
 func (m *Manager) markStoppedLocked() chan struct{} {
+	if m.cancelMarkers != nil {
+		m.cancelMarkers()
+		m.cancelMarkers = nil
+	}
 	if m.activeNative != nil && !m.stoppedManually {
 		close(m.activeNative.stop)
 		m.activeNative.captions.cancel()
@@ -1660,7 +1666,9 @@ func (m *Manager) GetPlaybackState() model.PlayerPlaybackState {
 		}
 		st.SubtitleRevision = native.captions.revision
 		st.SubtitleNotice = native.captions.notice
-		applyEpisodeMarkers(&st, m.currentMarkers)
+		if !pendingSeek {
+			m.applySkipMarkersLocked(&st)
+		}
 		m.mu.Unlock()
 		// 严格按片源传输路径选择唯一真实网速来源，禁止将本机 127.0.0.1 回环读速当作网速。
 		if isRemote {
@@ -1883,7 +1891,7 @@ func (m *Manager) GetPlaybackState() model.PlayerPlaybackState {
 				})
 			}
 			m.mu.Lock()
-			if m.stateCacheSession == curSession {
+			if m.stateCacheSession == curSession && m.activeLoadGen == curLoadGen {
 				m.cachedChaptersAt = now
 				m.cachedChapters = st.Chapters
 			}
@@ -1891,27 +1899,12 @@ func (m *Manager) GetPlaybackState() model.PlayerPlaybackState {
 		}
 	}
 
-	// 1. 优先匹配服务端精确 OP/ED Markers（Plex Marker / Jellyfin MediaSegments / Intro Skipper）
+	// 读取 mpv 期间可能已经切集，不向旧快照混入新集的标记。
 	m.mu.Lock()
-	markers := m.currentMarkers
-	m.mu.Unlock()
-	applyEpisodeMarkers(&st, markers)
-
-	// 2. 服务端无 Marker 时回退识别本地 MKV 章节标题
-	if st.SkipKind == "" {
-		if chStr := readStringProp(api, ctx, "chapter"); chStr != "" {
-			if idx, err := strconv.Atoi(strings.TrimSpace(chStr)); err == nil && idx >= 0 && idx < len(st.Chapters) {
-				chapter := st.Chapters[idx]
-				kind := detectChapterSkipKind(chapter.Title)
-				// 只有片尾允许以文件末端作为终点，片头必须有明确的下一章。
-				if idx+1 < len(st.Chapters) {
-					offerChapterSkip(&st, kind, chapter.Time, st.Chapters[idx+1].Time)
-				} else if kind == "ed" {
-					offerChapterSkip(&st, kind, chapter.Time, st.DurationSec)
-				}
-			}
-		}
+	if m.activeLoadGen == curLoadGen && m.session == curSession {
+		m.applySkipMarkersLocked(&st)
 	}
+	m.mu.Unlock()
 
 	return st
 }
@@ -2010,15 +2003,6 @@ func (m *Manager) SetProperty(name, value string) error {
 		m.userPickedSub.Store(true)
 	}
 	return nil
-}
-
-// SetMarkers 动态更新当前播放集的服务端片头/片尾跳过时间段。
-func (m *Manager) SetMarkers(episodeID string, markers []model.EpisodeMarker) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.playing && m.currentEpisodeID == episodeID && len(markers) > 0 {
-		m.currentMarkers = append([]model.EpisodeMarker(nil), markers...)
-	}
 }
 
 // PlaybackToken 每次真正起播都有独立完成信号，包括同一集重播和直链。

@@ -736,7 +736,7 @@ async function pollState(force = false) {
         (next.skipKind === 'ed' && autoSkipCredits.value)
       if (shouldAuto && lastAutoSkippedKey !== skipKey) {
         lastAutoSkippedKey = skipKey
-        void handleSkipOpEd()
+        void handleSkipOpEd(true)
       }
     }
   } catch {
@@ -916,13 +916,15 @@ async function handleTogglePause() {
   await runPlaybackStateCommand(() => Backend.playerTogglePause())
 }
 
-// 自动跳过和手动跳过共用已校验的终点，缺失目标时绝不回退到整集末尾。
-async function handleSkipOpEd() {
-  const { skipKind, skipLabel, skipTargetSec, positionSec, durationSec } = state.value
-  if (!skipKind || pendingSeekLock || !(skipTargetSec > positionSec && skipTargetSec <= durationSec)) return
+// 手动与自动跳过共用后端校验，只在当前文件接受跳转后显示成功提示。
+async function handleSkipOpEd(automatic = false) {
+  const { skipKind, skipLoadGen, skipLabel, skipTargetSec, positionSec, durationSec } = state.value
+  if (!skipKind || !skipLoadGen || pendingSeekLock || !(skipTargetSec > positionSec && skipTargetSec <= durationSec)) return
   state.value.skipKind = ''
-  showToast(`已${skipLabel || '跳过'}`)
-  await performSeek(skipTargetSec, (sec) => Backend.playerSeek(sec))
+  await performSeek(skipTargetSec, async (sec) => {
+    await Backend.playerSkipSegment(skipLoadGen, skipKind, sec, automatic)
+    showToast(`已${skipLabel || '跳过'}`)
+  })
 }
 
 async function applyVideoOptionPatch(
@@ -1824,7 +1826,7 @@ onBeforeUnmount(() => {
       }"
       @mouseenter="onSkipBtnEnter"
       @mouseleave="onSkipBtnLeave"
-      @click.stop="handleSkipOpEd"
+      @click.stop="handleSkipOpEd()"
     >
       <span>{{ state.skipLabel }}</span>
       <span class="skip-arrow">→</span>

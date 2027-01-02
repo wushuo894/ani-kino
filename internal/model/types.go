@@ -362,6 +362,8 @@ type PlaybackTrackPreview struct {
 
 // EpisodeMarker 描述单集片头/片尾跳过时间段（来自 Plex Marker 或 Emby/Jellyfin Intro Skipper）。
 type EpisodeMarker struct {
+	Origin   string  `json:"-"`        // 仅用于本机跳过日志，不向前端传递服务器信息。
+	ToEnd    bool    `json:"-"`        // Emby 仅标记片尾起点时，以实际播放时长为终点。
 	Type     string  `json:"type"`     // intro | credits
 	StartSec float64 `json:"startSec"` // 起始秒数
 	EndSec   float64 `json:"endSec"`   // 结束秒数
@@ -1332,9 +1334,12 @@ type PlayerPlaybackState struct {
 	FPS              float64           `json:"fps"`
 	Tracks           []PlayerTrack     `json:"tracks"`
 	Chapters         []PlayerChapter   `json:"chapters"`
+	SkipLoadGen      uint64            `json:"skipLoadGen,omitempty"` // 仅在可跳过时提供，拒绝旧播放实例的跳转请求。
+	SkipOrigin       string            `json:"-"`                     // 执行跳过时由后端复核来源和时间区间。
+	SkipStartSec     float64           `json:"-"`
 	SkipKind         string            `json:"skipKind"`      // "" | "op" | "ed"
 	SkipLabel        string            `json:"skipLabel"`     // "跳过片头" | "跳过片尾"
-	SkipTargetSec    float64           `json:"skipTargetSec"` // 跳转目标秒数（片尾无下一章时为 0）
+	SkipTargetSec    float64           `json:"skipTargetSec"` // 已校验的跳转目标秒数
 
 	AVPlayerMetrics *AVPlayerPlaybackMetrics `json:"avPlayerMetrics,omitempty"`
 }

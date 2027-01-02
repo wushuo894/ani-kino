@@ -846,6 +846,17 @@ func (a *App) playEpisodeAttempt(seq uint64, sourceID, itemID, episodeID, preset
 	// 传给播放器的地址可能含签名，仅记录传输分类和准备耗时。
 	log.Printf("[AniKino][Playback] target_ready session=%d source=%q type=%q offline=%t elapsedMs=%d",
 		seq, sourceID, item.SourceType, offlineFile != "", time.Since(started).Milliseconds())
+	// 捕获本次实际播放的条目与版本，后台加载由播放器按每次加载的代次隔离。
+	var fetchMarkers func(context.Context) []model.EpisodeMarker
+	if len(ep.Markers) == 0 && (playSrc.Type == model.SourceEmby || playSrc.Type == model.SourceJellyfin) {
+		targetID := ep.ID
+		if ep.EmbyMediaSourceID != "" && !strings.Contains(targetID, "::") {
+			targetID = emby.PlaybackTarget(targetID, ep.EmbyMediaSourceID)
+		}
+		fetchMarkers = func(ctx context.Context) []model.EpisodeMarker {
+			return a.emby.FetchEpisodeMarkers(ctx, playSrc, targetID)
+		}
+	}
 	playErr := a.player.Play(player.PlayRequest{
 		Session:          seq,
 		StartupStartedAt: started,
@@ -898,6 +909,7 @@ func (a *App) playEpisodeAttempt(seq uint64, sourceID, itemID, episodeID, preset
 		TrackSelection:   startTracks,
 		TrackVersion:     trackVersion,
 		Markers:          ep.Markers,
+		FetchMarkers:     fetchMarkers,
 		StartSec:         startSec,
 		PresetID:         presetID,
 		Settings:         cfg,
@@ -980,21 +992,6 @@ func (a *App) playEpisodeAttempt(seq uint64, sourceID, itemID, episodeID, preset
 				cfgCopy := cfg
 				srcCopy := playSrc
 				go a.prefetchNextEpisodeAsync(itemCopy, nextCopy, cfgCopy, srcCopy, 8*time.Second)
-			}
-		}
-
-		// 若为 Emby/Jellyfin 源且未携带服务端 Marker，异步尝试拉取 Intro Skipper / MediaSegments
-		if len(ep.Markers) == 0 && (item.SourceType == model.SourceEmby || item.SourceType == model.SourceJellyfin) {
-			if src, err := a.store.GetSource(item.SourceID); err == nil && src != nil {
-				epIDCopy := ep.ID
-				srcCopy := *src
-				go func() {
-					ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
-					defer cancel()
-					if mks := a.emby.FetchEpisodeMarkers(ctx, srcCopy, epIDCopy); len(mks) > 0 {
-						a.player.SetMarkers(epIDCopy, mks)
-					}
-				}()
 			}
 		}
 
@@ -1385,6 +1382,20 @@ func (a *App) PlayerSetPaused(paused bool) error {
 			a.syncNowPlayingState(true)
 		}()
 	}
+	return err
+}
+
+// PlayerSkipSegment 执行前复核当前文件和标记，避免切集或进度变化后执行过期跳转。
+func (a *App) PlayerSkipSegment(loadGen uint64, kind string, targetSec float64, automatic bool) error {
+	st := a.player.GetPlaybackState()
+	if !st.PlaybackReady || st.SkipLoadGen == 0 || st.SkipLoadGen != loadGen ||
+		st.SkipKind != kind || st.SkipTargetSec != targetSec {
+		return errors.New("片头片尾标记已失效")
+	}
+	err := a.PlayerSeek(st.SkipTargetSec)
+	// 只记录来源类型和秒数，不写入片名、地址或用户信息。
+	log.Printf("[AniKino][Playback] skip_segment load=%d origin=%s kind=%s automatic=%t start=%.3f position=%.3f target=%.3f duration=%.3f accepted=%t",
+		loadGen, st.SkipOrigin, st.SkipKind, automatic, st.SkipStartSec, st.PositionSec, st.SkipTargetSec, st.DurationSec, err == nil)
 	return err
 }
 

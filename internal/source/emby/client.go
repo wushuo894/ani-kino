@@ -315,57 +315,6 @@ func (c *Client) ListSimilar(ctx context.Context, src model.MediaSource, itemID 
 	return out, nil
 }
 
-// FetchEpisodeMarkers 尝试拉取 Jellyfin MediaSegments / Intro Skipper 的片头片尾时间段。
-func (c *Client) FetchEpisodeMarkers(ctx context.Context, src model.MediaSource, episodeID string) []model.EpisodeMarker {
-	if episodeID == "" || c.ensureReady(ctx, &src) != nil {
-		return nil
-	}
-	httpClient := BuildHTTPClient(src)
-	// 1. 尝试 Jellyfin 10.10+ 标准 MediaSegments 接口
-	var segResp struct {
-		Items []struct {
-			Type       string `json:"Type"`
-			StartTicks int64  `json:"StartTicks"`
-			EndTicks   int64  `json:"EndTicks"`
-		} `json:"Items"`
-	}
-	if err := c.getJSON(ctx, httpClient, src, fmt.Sprintf("/MediaSegments/%s", url.PathEscape(episodeID)), &segResp); err == nil && len(segResp.Items) > 0 {
-		out := make([]model.EpisodeMarker, 0, len(segResp.Items))
-		for _, seg := range segResp.Items {
-			low := strings.ToLower(seg.Type)
-			var mkType string
-			if strings.Contains(low, "intro") {
-				mkType = "intro"
-			} else if strings.Contains(low, "outro") || strings.Contains(low, "credit") {
-				mkType = "credits"
-			}
-			if mkType != "" && seg.EndTicks > seg.StartTicks {
-				out = append(out, model.EpisodeMarker{
-					Type:     mkType,
-					StartSec: float64(seg.StartTicks) / 10_000_000.0,
-					EndSec:   float64(seg.EndTicks) / 10_000_000.0,
-				})
-			}
-		}
-		if len(out) > 0 {
-			return out
-		}
-	}
-
-	// 2. 兜底尝试 Intro Skipper 插件接口 (/Episode/{id}/IntroTimestamps)
-	var introResp struct {
-		Valid      bool    `json:"Valid"`
-		IntroStart float64 `json:"IntroStart"`
-		IntroEnd   float64 `json:"IntroEnd"`
-	}
-	if err := c.getJSON(ctx, httpClient, src, fmt.Sprintf("/Episode/%s/IntroTimestamps", url.PathEscape(episodeID)), &introResp); err == nil && introResp.Valid && introResp.IntroEnd > introResp.IntroStart {
-		return []model.EpisodeMarker{
-			{Type: "intro", StartSec: introResp.IntroStart, EndSec: introResp.IntroEnd},
-		}
-	}
-	return nil
-}
-
 // ListResume 拉取 Emby / Jellyfin 的「继续观看」与「接下来观看（NextUp）」列表。
 func (c *Client) ListResume(ctx context.Context, src model.MediaSource, limit int) ([]model.ContinueWatchingItem, error) {
 	if err := c.ensureReady(ctx, &src); err != nil {
