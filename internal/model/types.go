@@ -688,6 +688,7 @@ type AppSettings struct {
 	AutoSkipIntro          bool               `json:"autoSkipIntro"`                      // 检测到片头时自动跳过
 	AutoSkipCredits        bool               `json:"autoSkipCredits"`                    // 检测到片尾时自动跳过
 	DanmakuEnabled         bool               `json:"danmakuEnabled"`                     // 是否启用弹幕叠加
+	DanmakuRenderer        string             `json:"danmakuRenderer" cloud:"local"`      // 本机弹幕渲染器：auto、webgl2 或 canvas2d
 	DanmakuHeatmap         bool               `json:"danmakuHeatmap"`                     // 是否在播放器进度条上方显示弹幕热力图（默认关闭）
 	DanmakuDisabledShelves []string           `json:"danmakuDisabledShelves"`             // 禁用自动弹幕的媒体库列表（格式：sourceId:shelfId）
 	DanmakuAPIEnabled      bool               `json:"danmakuApiEnabled"`                  // 是否启用在线弹幕 API
@@ -830,6 +831,7 @@ func DefaultSettings() AppSettings {
 		AutoSkipIntro:          false,
 		AutoSkipCredits:        false,
 		DanmakuEnabled:         true,
+		DanmakuRenderer:        "auto",
 		DanmakuHeatmap:         false,
 		DanmakuDisabledShelves: []string{},
 		DanmakuAPIEnabled:      false,

@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  danmakuPosition, estimatePlaybackPosition, PLAYBACK_STATE_INTERVAL_MS, syncDanmakuClock,
+  changeDanmakuSpeed, danmakuPosition, estimatePlaybackPosition, PLAYBACK_STATE_INTERVAL_MS, syncDanmakuClock,
 } from '../src/utils/playbackTiming.ts'
 
 test('单次进度采样只外推一个轮询周期', () => {
@@ -39,14 +39,44 @@ test('连续滚动不会因一帧的采样偏差停住或突跳', () => {
   }
 })
 
-// 短暂的轮询延迟可以跨过，失去后续进度后仍须冻结，避免弹幕脱离视频。
-test('连续采样容忍短延迟，超时后停止外推并接受新位置', () => {
+// 模拟 #14 的迟到进度，检查补报前后每一帧都在移动，覆盖漏报整个轮询周期的情况。
+test('进度间隔 620、700 和 1000ms 时弹幕保持连续滚动', () => {
+  for (const speed of [0.5, 1, 2]) {
+    let clock = syncDanmakuClock(null, 10, 0, speed)
+    let last = 10
+    for (let ms = 5; ms <= 3000; ms += 5) {
+      if ([500, 1120, 1820, 2820].includes(ms)) {
+        clock = syncDanmakuClock(clock, 10 + ms / 1000 * speed, ms, speed)
+      }
+      const current = danmakuPosition(clock, ms)
+      assert.ok(Math.abs(current - last - 0.005 * speed) < 1e-8, `速度 ${speed}，时刻 ${ms}`)
+      last = current
+    }
+  }
+})
+
+// 进度停止上报超过保护时长后仍须冻结，避免弹幕脱离视频。
+test('跨过一次漏报，超时后停止外推并接受新位置', () => {
   const start = syncDanmakuClock(null, 10, 0, 2)
   const running = syncDanmakuClock(start, 11, 500, 2)
   assert.ok(danmakuPosition(running, 1030) > danmakuPosition(running, 1000))
-  assert.equal(danmakuPosition(running, 1100), danmakuPosition(running, 30_000))
-  const resumed = syncDanmakuClock(running, 12.1, 1500, 2)
-  assert.equal(danmakuPosition(resumed, 1500), 12.1)
+  assert.equal(danmakuPosition(running, 1750), 13.5)
+  assert.equal(danmakuPosition(running, 30_000), 13.5)
+  const resumed = syncDanmakuClock(running, 13.4, 2000, 2)
+  assert.equal(danmakuPosition(resumed, 2000), 13.4)
+})
+
+// 进度未变时调速不能重置超时，也不能唤醒已冻结的画面。
+test('倍速变更沿用当前帧和最后一次采样的超时时间', () => {
+  const start = syncDanmakuClock(null, 1, 0, 1)
+  const faster = changeDanmakuSpeed(start, 250, 2)
+  assert.equal(danmakuPosition(faster, 250), 1.25)
+  assert.equal(danmakuPosition(faster, 500), 1.75)
+  assert.equal(danmakuPosition(faster, 2000), 3.25)
+  assert.equal(changeDanmakuSpeed(faster, 2000, 1).speed, 0)
+  const late = syncDanmakuClock(start, 1.5, 700, 1)
+  assert.equal(danmakuPosition(late, 700), 1.7)
+  assert.ok(late.speed < 1 && late.speed >= 0.92)
 })
 
 // 显式跳转、逐帧和倍速切换不能继承上一段的校正速度。

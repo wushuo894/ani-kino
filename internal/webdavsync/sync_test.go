@@ -270,6 +270,7 @@ func TestMergeDeviceLocalSettingsPreservesDeviceFields(t *testing.T) {
 	local.PlaybackEngine = model.PlaybackEngineAVPlayer
 	local.LibmpvPath = ""
 	local.AVMetalFXUpscale = true
+	local.DanmakuRenderer = "canvas2d"
 	local.AVForwardBufferSec = 0
 	local.HDRTargetPeak = 600
 	local.AudioPassthrough = false
@@ -290,6 +291,7 @@ func TestMergeDeviceLocalSettingsPreservesDeviceFields(t *testing.T) {
 	remote.PlaybackEngine = model.PlaybackEngineMPV
 	remote.LibmpvPath = "/other-device/libmpv.dylib"
 	remote.AVMetalFXUpscale = false
+	remote.DanmakuRenderer = "webgl2"
 	remote.AVForwardBufferSec = 60
 	remote.HDRTargetPeak = 1500
 	remote.AudioPassthrough = true
@@ -299,6 +301,10 @@ func TestMergeDeviceLocalSettingsPreservesDeviceFields(t *testing.T) {
 	remote.EnableSystemNotify = true
 
 	merged := MergeDeviceLocalSettings(local, remote)
+	// 低性能设备手动指定的弹幕渲染器不能被其他机器覆盖。
+	if merged.DanmakuRenderer != local.DanmakuRenderer {
+		t.Fatal("云同步覆盖了本机弹幕渲染器")
+	}
 	if merged.Theme != "dark" || merged.AccentColor != "sakura" || merged.TMDBAPIKey != "remote-tmdb-key" {
 		t.Fatalf("远端通用设置未生效：%+v", merged)
 	}

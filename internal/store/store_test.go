@@ -38,6 +38,30 @@ func TestHomeShelfVisibilityMigration(t *testing.T) {
 	}
 }
 
+// TestDanmakuRendererSettings 验证旧配置自动升级，并保留本机明确选择的渲染器。
+func TestDanmakuRendererSettings(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "settings.db"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	for _, tc := range []struct{ raw, want string }{
+		{`{}`, "auto"},
+		{`{"danmakuRenderer":"unknown"}`, "auto"},
+		{`{"danmakuRenderer":"webgl2"}`, "webgl2"},
+		{`{"danmakuRenderer":"canvas2d"}`, "canvas2d"},
+	} {
+		if err := st.q.UpsertAppKV(t.Context(), dbgen.UpsertAppKVParams{Key: "settings", Value: tc.raw}); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := st.GetSettings()
+		if err != nil || cfg.DanmakuRenderer != tc.want {
+			t.Fatalf("渲染器设置 %s 读取结果 %q，错误 %v", tc.raw, cfg.DanmakuRenderer, err)
+		}
+	}
+}
+
 // 旧版开关分别迁移到自动 HDR 和色调映射，显式关闭应始终按原样保存。
 func TestHDRSettingsMigration(t *testing.T) {
 	st, err := Open(filepath.Join(t.TempDir(), "settings.db"), nil)

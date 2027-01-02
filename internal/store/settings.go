@@ -56,6 +56,10 @@ func normalizeStoredSettings(cfg *model.AppSettings) {
 		cfg.HeroExcludedShelves = []string{}
 	}
 	cfg.PlaybackEngine = model.NormalizePlaybackEngine(cfg.PlaybackEngine)
+	// 渲染器依赖本机图形能力，旧配置和未知值都按自动模式处理。
+	if cfg.DanmakuRenderer != "webgl2" && cfg.DanmakuRenderer != "canvas2d" {
+		cfg.DanmakuRenderer = "auto"
+	}
 	cfg.HDRMode = model.NormalizeHDRMode(cfg.HDRMode)
 }
 

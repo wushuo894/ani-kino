@@ -10,6 +10,7 @@ import {
   SyncOutline,
 } from '@vicons/ionicons5'
 import type { DanmakuMatchInfo, DanmakuSearchEpisode } from '../../mygo'
+import { danmakuRendererOptions, type DanmakuBackend } from '../../utils/danmakuRenderer'
 import {
   danmakuAreaOptions,
   DEFAULT_DANMAKU_STYLE,
@@ -37,6 +38,7 @@ const props = defineProps<{
   danmakuReverseOrder: boolean
   danmakuHeatmapEnabled: boolean
   styleState: DanmakuStyleState
+  activeRenderer?: DanmakuBackend | null
 }>()
 
 const emit = defineEmits<{
@@ -324,6 +326,28 @@ function toggleBlockType(key: 'blockScroll' | 'blockTop' | 'blockBottom', label:
       </div>
 
       <div class="dp-divider" />
+
+      <div class="dp-row col">
+        <div class="dp-slider-head">
+          <span class="dp-label">弹幕渲染器</span>
+          <span v-if="activeRenderer" class="dp-label">
+            {{ activeRenderer === 'webgl2' ? '当前使用 WebGL 2' : '当前使用 Canvas 2D' }}
+          </span>
+        </div>
+        <div class="dp-segment cols-3" role="group" aria-label="弹幕渲染器">
+          <button
+            v-for="opt in danmakuRendererOptions"
+            :key="opt.id"
+            type="button"
+            class="dp-seg-btn"
+            :aria-pressed="styleState.renderer === opt.id"
+            :class="{ active: styleState.renderer === opt.id }"
+            @click="emit('update-style', { renderer: opt.id })"
+          >
+            {{ opt.label }}
+          </button>
+        </div>
+      </div>
 
       <div class="dp-row col">
         <span class="dp-label">显示区域</span>

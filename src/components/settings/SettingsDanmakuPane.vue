@@ -4,6 +4,7 @@ import { NButton, NIcon, NInput, NInputNumber, NSpace, NSwitch, useMessage } fro
 import { confirmAction } from '../../composables/useConfirmDialog'
 import { AddOutline, ArrowDownOutline, ArrowUpOutline, TrashOutline } from '@vicons/ionicons5'
 import { App, type AppSettings, type DanmakuAPISource, type MediaShelf, type MediaSource } from '../../mygo'
+import { danmakuRendererOptions } from '../../utils/danmakuRenderer'
 
 const props = defineProps<{
   settings: AppSettings
@@ -156,12 +157,32 @@ async function handleTestBangumi() {
       <div class="setting-row">
         <div class="row-text">
           <div class="row-title">启用弹幕叠加</div>
-          <div class="row-sub">独立 60fps 弹幕层渲染，不干扰主副字幕，播放中可随时开关</div>
+          <div class="row-sub">弹幕按屏幕刷新节奏独立绘制，播放中可随时开关</div>
         </div>
         <NSwitch v-model:value="settings.danmakuEnabled" />
       </div>
 
       <template v-if="settings.danmakuEnabled">
+        <div class="setting-row">
+          <div class="row-text">
+            <div class="row-title">弹幕渲染器</div>
+            <div class="row-sub">自动模式优先使用 WebGL 2，不可用时切换到 Canvas 2D。仅对本机生效。</div>
+          </div>
+          <div class="lang-segment" role="group" aria-label="弹幕渲染器">
+            <button
+              v-for="opt in danmakuRendererOptions"
+              :key="opt.id"
+              type="button"
+              class="lang-seg-btn"
+              :aria-pressed="settings.danmakuRenderer === opt.id"
+              :class="{ active: settings.danmakuRenderer === opt.id }"
+              @click="settings.danmakuRenderer = opt.id"
+            >
+              {{ opt.label }}
+            </button>
+          </div>
+        </div>
+
         <div class="setting-row">
           <div class="row-text">
             <div class="row-title">进度条弹幕热力图</div>

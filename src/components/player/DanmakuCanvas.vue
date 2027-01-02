@@ -1,8 +1,12 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { useResizeObserver } from '@vueuse/core'
+import { useDevicePixelRatio, useResizeObserver } from '@vueuse/core'
 import type { DanmakuComment, PlayerDanmakuPayload } from '../../mygo'
-import { danmakuPosition, syncDanmakuClock } from '../../utils/playbackTiming'
+import { changeDanmakuSpeed, danmakuPosition, syncDanmakuClock } from '../../utils/playbackTiming'
+import {
+  captureDanmaku, createDanmakuRenderer,
+  type DanmakuBackend, type DanmakuRenderer, type DanmakuRendererMode, type DanmakuSprite,
+} from '../../utils/danmakuRenderer'
 
 const props = defineProps<{
   visible: boolean
@@ -10,22 +14,19 @@ const props = defineProps<{
   positionSec: number
   seekRevision: number
   speed: number
+  rendererMode: DanmakuRendererMode
   payload: PlayerDanmakuPayload | null
 }>()
 
-const canvasRef = ref<HTMLCanvasElement | null>(null)
+const hostRef = ref<HTMLDivElement | null>(null)
+const activeRenderer = ref<DanmakuBackend | null>(null)
 
-interface ActiveDanmaku {
-  text: string
-  color: string
+interface ActiveDanmaku extends DanmakuSprite {
   mode: number
   startTime: number
   duration: number
   width: number
   row: number
-  sprite: HTMLCanvasElement
-  spriteW: number
-  spriteH: number
   pad: number
 }
 
@@ -37,7 +38,9 @@ const MAX_SEEK_BACKFILL = 64
 const MAX_SEEK_SCAN = 120
 
 let rafId = 0
-let mainCtx: CanvasRenderingContext2D | null = null
+let renderer: DanmakuRenderer | null = null
+let frameOpacity = 1
+let hasVisibleFrame = false
 let measureCanvas: HTMLCanvasElement | null = null
 let measureCtx: CanvasRenderingContext2D | null = null
 let cssWidth = 0
@@ -96,7 +99,9 @@ function acquireSpriteCanvas(): HTMLCanvasElement {
   return spritePool.pop() || document.createElement('canvas')
 }
 
+// 释放轨道和图集位置，再将离屏画布交还对象池。
 function releaseSprite(dm: ActiveDanmaku) {
+  renderer?.release(dm.sprite)
   if (dm.mode !== 4 && dm.mode !== 5 && scrollTrackLast[dm.row] === dm) {
     scrollTrackLast[dm.row] = null
   }
@@ -131,12 +136,12 @@ function measureDanmakuWidth(text: string, fontSize: number): number {
     measureCanvas.height = 1
     measureCtx = measureCanvas.getContext('2d')
   }
-  const mctx = measureCtx || mainCtx!
-  mctx.font = font
-  return Math.ceil(mctx.measureText(text).width)
+  if (!measureCtx) return Math.ceil(fontSize * text.length)
+  measureCtx.font = font
+  return Math.ceil(measureCtx.measureText(text).width)
 }
 
-// 将单条弹幕（描边 + 填充）一次性预渲染到复用的离屏画布，滚动阶段每帧仅需像素对齐的 drawImage
+// 描边和填充只绘制一次，两种渲染器共用相同的字体回退和排版。
 function createDanmakuSprite(
   text: string,
   color: string,
@@ -231,7 +236,7 @@ function seekTo(nowSec: number) {
   lastClockSec = nowSec
 }
 
-// 暂停或缓冲时保留最后绘制位置，播放时只在最近的进度样本后短暂外推。
+// 暂停或缓冲时保留最后绘制位置，正常播放时由单调时钟连续推进。
 function getCurrentTimeSec(wallNowMs: number): number {
   if (props.paused) {
     return frozenTimeSec ?? props.positionSec
@@ -286,9 +291,44 @@ function pickFixedRow(tracks: number[], nowSec: number): number {
   return -1
 }
 
-function clearCanvas() {
-  if (!mainCtx || cssWidth <= 0 || cssHeight <= 0) return
-  mainCtx.clearRect(0, 0, cssWidth, cssHeight)
+// 只在确实有弹幕需要展示时分配图形资源。切换画布不重置时间和轨道。
+function mountRenderer(mode: DanmakuRendererMode) {
+  const host = hostRef.value
+  if (!host || cssWidth <= 0 || cssHeight <= 0) return
+  renderer?.dispose()
+  renderer = createDanmakuRenderer(
+    mode, Math.round(cssWidth * dpr), Math.round(cssHeight * dpr), MAX_ACTIVE, fallbackToCanvas,
+  )
+  activeRenderer.value = renderer?.kind ?? null
+  if (!renderer) {
+    host.replaceChildren()
+    return
+  }
+  renderer.canvas.style.cssText = 'display:block;width:100%;height:100%'
+  host.replaceChildren(renderer.canvas)
+}
+
+// 即使暂停时上下文丢失，也要立即用上一帧的位置重绘，不能等待下一个进度事件。
+function fallbackToCanvas() {
+  if (renderer?.kind !== 'webgl2') return
+  mountRenderer('canvas2d')
+  renderer?.draw(activeList, frameOpacity, dpr)
+}
+
+// 图集容量不足或上传失败时，同一帧完整交给 2D，避免部分弹幕丢失。
+function presentFrame() {
+  // 空白区间只在最后一条弹幕消失时清屏一次，避免每帧向 GPU 提交空画面。
+  if (!activeList.length && !hasVisibleFrame) return
+  if (!renderer && activeList.length) mountRenderer(props.rendererMode)
+  if (!renderer) return
+  hasVisibleFrame = activeList.length > 0
+  try {
+    renderer.draw(activeList, frameOpacity, dpr)
+  } catch (error) {
+    if (renderer.kind !== 'webgl2') throw error
+    console.warn('WebGL 2 弹幕绘制失败，改用 Canvas 2D', error)
+    fallbackToCanvas()
+  }
 }
 
 function stopLoop() {
@@ -312,12 +352,11 @@ function startLoop() {
 }
 
 function drawFrame(wallNowMs: number) {
-  const ctx = mainCtx
-  if (!ctx || cssWidth <= 0 || cssHeight <= 0) return
+  if (cssWidth <= 0 || cssHeight <= 0) return
 
   if (!props.visible || !props.payload || sortedComments.length === 0) {
     if (activeList.length > 0) clearActiveList()
-    clearCanvas()
+    presentFrame()
     return
   }
 
@@ -341,8 +380,7 @@ function drawFrame(wallNowMs: number) {
   const fixedDur = FIXED_DURATION
   const offset = props.payload.offsetSec || 0
 
-  ctx.clearRect(0, 0, cssWidth, cssHeight)
-  ctx.globalAlpha = Math.max(0.2, Math.min(1, (props.payload.opacity || 80) / 100))
+  frameOpacity = Math.max(0.2, Math.min(1, (props.payload.opacity || 80) / 100))
 
   // 辅助：尝试发射单条弹幕到严格无碰撞轨道（返回 true 表示成功入屏）
   const tryEmitComment = (item: DanmakuComment, startSec: number): boolean => {
@@ -370,8 +408,8 @@ function drawFrame(wallNowMs: number) {
     const { sprite, width, spriteW, spriteH, pad } = createDanmakuSprite(item.text, color, fontSize, textWidth)
 
     const dm: ActiveDanmaku = {
-      text: item.text,
-      color,
+      drawX: 0,
+      drawY: 0,
       mode: item.m,
       startTime: startSec,
       duration: dur,
@@ -430,8 +468,7 @@ function drawFrame(wallNowMs: number) {
     }
   }
 
-  // 像素对齐绘制：避免亚像素重采样，走最快 1:1 像素拷贝路径
-  const invDpr = 1 / dpr
+  // 先压缩活动列表并计算本帧位置，保留滚动方向的小数位。
   let writeIdx = 0
   for (let i = 0; i < activeList.length; i++) {
     const dm = activeList[i]
@@ -457,11 +494,11 @@ function drawFrame(wallNowMs: number) {
       y = topPadding + dm.row * lineHeight
     }
 
-    const drawX = Math.round((x - dm.pad) * dpr) * invDpr
-    const drawY = Math.round((y - dm.pad) * dpr) * invDpr
-    ctx.drawImage(dm.sprite, drawX, drawY, dm.spriteW, dm.spriteH)
+    dm.drawX = x - dm.pad
+    dm.drawY = Math.round((y - dm.pad) * dpr) / dpr
   }
   activeList.length = writeIdx
+  presentFrame()
 }
 
 function tick(wallNowMs: number) {
@@ -476,7 +513,7 @@ function syncLoopAndRedraw() {
   if (!props.visible || !props.payload || sortedComments.length === 0) {
     stopLoop()
     clearActiveList()
-    clearCanvas()
+    presentFrame()
     return
   }
   if (props.paused) {
@@ -488,28 +525,29 @@ function syncLoopAndRedraw() {
   startLoop()
 }
 
+// 后端切换只替换内部画布。外层尺寸始终由播放器布局决定。
 function resizeCanvas() {
-  const canvas = canvasRef.value
-  if (!canvas) return
-  const rect = canvas.getBoundingClientRect()
+  const host = hostRef.value
+  if (!host) return
+  const rect = host.getBoundingClientRect()
   if (rect.width <= 0 || rect.height <= 0) return
   cssWidth = rect.width
   cssHeight = rect.height
   dpr = Math.min(window.devicePixelRatio || 1, 2)
-  canvas.width = Math.round(cssWidth * dpr)
-  canvas.height = Math.round(cssHeight * dpr)
-  if (mainCtx) {
-    mainCtx.setTransform(dpr, 0, 0, dpr, 0, 0)
+  if (renderer) {
+    const canvas = renderer.canvas
+    const w = Math.round(cssWidth * dpr)
+    const h = Math.round(cssHeight * dpr)
+    if (canvas.width !== w) canvas.width = w
+    if (canvas.height !== h) canvas.height = h
   }
-  if (props.paused && props.visible && sortedComments.length > 0) {
-    drawFrame(performance.now())
-  }
+  if (props.visible && sortedComments.length) syncLoopAndRedraw()
 }
 
 // 合并时钟输入，避免暂停与进度同时更新时误把轮询校正当成跳转。
 watch(
-  () => [props.positionSec, props.paused, props.seekRevision] as const,
-  ([position, paused, seekRevision], [prevPosition, wasPaused, prevSeekRevision]) => {
+  () => [props.positionSec, props.paused, props.seekRevision, props.speed] as const,
+  ([position, paused, seekRevision, rate], [prevPosition, wasPaused, prevSeekRevision, prevRate]) => {
     const nowMs = performance.now()
     const seeked = seekRevision !== prevSeekRevision
     if (paused) {
@@ -528,6 +566,12 @@ watch(
 
     const estimated = danmakuPosition(clock, nowMs)
     const positionChanged = position !== prevPosition
+    // 快捷键调速可能先于下次进度回报，沿用当前帧，不能停掉绘制循环。
+    if (!seeked && !wasPaused && !positionChanged && rate !== prevRate) {
+      clock = changeDanmakuSpeed(clock, nowMs, rate || 1)
+      syncLoopAndRedraw()
+      return
+    }
     const jumped = seeked || (!wasPaused && (position < prevPosition - 0.2 || position > estimated + 0.45))
     // 离开缓冲或暂停时，只有进度变化才重新启动外推。
     const anchor = wasPaused && !seeked && !positionChanged ? (frozenTimeSec ?? position) : position
@@ -579,17 +623,20 @@ watch(
   },
 )
 
-useResizeObserver(canvasRef, () => {
-  resizeCanvas()
+// 暂停或正在播放时均保留当前帧，切换渲染器不重新发射弹幕。
+watch(() => props.rendererMode, (mode) => {
+  if (!renderer) return
+  mountRenderer(mode)
+  presentFrame()
 })
 
+// 窗口跨屏时 CSS 尺寸可能不变，仍需按新的像素密度重新绘制文字。
+const { pixelRatio } = useDevicePixelRatio()
+watch(pixelRatio, resizeCanvas)
+useResizeObserver(hostRef, resizeCanvas)
+
 onMounted(() => {
-  const canvas = canvasRef.value
-  if (canvas) {
-    mainCtx = canvas.getContext('2d', { alpha: true, desynchronized: true }) || canvas.getContext('2d')
-  }
   resizeCanvas()
-  syncLoopAndRedraw()
 })
 
 onBeforeUnmount(() => {
@@ -602,25 +649,27 @@ onBeforeUnmount(() => {
     measureCanvas = null
     measureCtx = null
   }
-  mainCtx = null
+  renderer?.dispose()
+  renderer = null
 })
+
 // 导出当前可见弹幕层的透明 PNG DataURL，供截图时与视频帧合成
 function captureOverlayPNG(): string {
   if (!props.visible || !props.payload || activeList.length === 0) return ''
-  const canvas = canvasRef.value
+  const canvas = renderer?.canvas
   if (!canvas || canvas.width <= 0 || canvas.height <= 0) return ''
   try {
-    return canvas.toDataURL('image/png')
+    return captureDanmaku(canvas, activeList, frameOpacity, dpr)
   } catch {
     return ''
   }
 }
 
-defineExpose({ captureOverlayPNG })
+defineExpose({ captureOverlayPNG, activeRenderer })
 </script>
 
 <template>
-  <canvas ref="canvasRef" class="danmaku-canvas" aria-hidden="true" />
+  <div ref="hostRef" class="danmaku-canvas" aria-hidden="true" />
 </template>
 
 <style scoped>

@@ -248,6 +248,8 @@ export interface AppSettings {
   autoSkipCredits: boolean;
   /** 是否启用弹幕叠加 */
   danmakuEnabled: boolean;
+  /** 本机弹幕渲染器：auto、webgl2 或 canvas2d */
+  danmakuRenderer: string;
   /** 是否在播放器进度条上方显示弹幕热力图（默认关闭） */
   danmakuHeatmap: boolean;
   /** 禁用自动弹幕的媒体库列表（格式：sourceId:shelfId） */

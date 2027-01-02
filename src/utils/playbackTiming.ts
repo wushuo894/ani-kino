@@ -1,7 +1,7 @@
 export const PLAYBACK_STATE_INTERVAL_MS = 500
 
-// 连续播放时为定时器及跨进程调用预留少量延迟，避免进度刚好在上一帧外推到期后才到达。
-const DANMAKU_CLOCK_LIMIT_MS = PLAYBACK_STATE_INTERVAL_MS + 80
+// 弹幕独立按单调时钟推进。允许跨过一次漏报和半个周期的调度抖动，长时间断报才冻结。
+const DANMAKU_CLOCK_LIMIT_MS = PLAYBACK_STATE_INTERVAL_MS * 2.5
 
 // 只在最近一次有效采样后短暂外推，到期后等待下一次进度变化。
 export function estimatePlaybackPosition(
@@ -24,17 +24,26 @@ export function danmakuPosition(clock: DanmakuClock, wallMs: number): number {
   return estimatePlaybackPosition(clock.positionSec, wallMs - clock.wallMs, clock.speed, clock.limitMs)
 }
 
+// 仅倍速变化时以当前画面为锚点，不能把切换倍速误认为收到了新的播放进度。
+export function changeDanmakuSpeed(clock: DanmakuClock, wallMs: number, speed: number): DanmakuClock {
+  const remaining = Math.max(0, clock.limitMs - (wallMs - clock.wallMs))
+  return {
+    positionSec: danmakuPosition(clock, wallMs), wallMs,
+    speed: clock.speed > 0 && remaining > 0 ? speed : 0, limitMs: remaining,
+  }
+}
+
 // 起播、跳转和恢复时传入空时钟，直接从新位置开始。连续播放时保留上一帧的运动轨迹。
 export function syncDanmakuClock(
   previous: DanmakuClock | null, positionSec: number, wallMs: number, speed: number,
 ): DanmakuClock {
-  if (previous && previous.speed > 0 && speed > 0 && wallMs - previous.wallMs <= DANMAKU_CLOCK_LIMIT_MS) {
+  if (previous && previous.speed > 0 && speed > 0 && wallMs - previous.wallMs <= previous.limitMs) {
     const predicted = danmakuPosition(previous, wallMs)
     const drift = positionSec - predicted
     // mpv 的进度按视频帧变化。直接覆盖时钟会把一帧的误差变成滚动停顿或跳动。
-    // 小偏差按两秒的校正时间缓慢收敛，单次调速限制在播放倍速的 ±3%。
-    if (Math.abs(drift) <= 0.12) {
-      const maxCorrection = speed * 0.03
+    // 小偏差按两秒缓慢收敛。短时迟到的采样允许稍快地追平，避免把延迟直接变成位移。
+    if (Math.abs(drift) <= Math.max(0.12, speed * 0.3)) {
+      const maxCorrection = speed * (Math.abs(drift) <= 0.12 ? 0.03 : 0.08)
       const correction = Math.max(-maxCorrection, Math.min(maxCorrection, drift / 2))
       return {
         positionSec: predicted, wallMs, speed: speed + correction,
@@ -42,5 +51,5 @@ export function syncDanmakuClock(
       }
     }
   }
-  return { positionSec, wallMs, speed, limitMs: PLAYBACK_STATE_INTERVAL_MS }
+  return { positionSec, wallMs, speed, limitMs: DANMAKU_CLOCK_LIMIT_MS }
 }

@@ -708,7 +708,10 @@ async function pollState(force = false) {
         next.positionSec = pendingSeekLock.target
       }
     }
-    if (next.seekSerial !== state.value.seekSerial || frameStepped) danmakuSeekRevision.value++
+    // 切集后即使新旧分集进度相近，也不能继承上一集的时钟偏差。
+    if (next.episodeId !== state.value.episodeId || next.seekSerial !== state.value.seekSerial || frameStepped) {
+      danmakuSeekRevision.value++
+    }
     // 同一集的字幕恢复提示只提示一次，轮询继续更新正常播放状态。
     if (next.subtitleNotice && (next.episodeId !== state.value.episodeId || next.subtitleNotice !== state.value.subtitleNotice)) {
       message.warning(next.subtitleNotice)
@@ -1501,7 +1504,7 @@ onBeforeUnmount(() => {
       <span>{{ playbackSpeedHUDText }}</span>
     </div>
 
-    <!-- 独立 Canvas 弹幕渲染层：与 mpv 主/副字幕彻底隔离，支持 60fps 滚动、彩色、顶部/底部、缓冲冻结与实时偏移 -->
+    <!-- 独立弹幕层按显示刷新节奏绘制，两个渲染器共用时间轴和轨道。 -->
     <DanmakuCanvas
       ref="danmakuCanvasRef"
       :visible="isVideoReady && state.danmakuLoaded && state.danmakuVisible"
@@ -1509,6 +1512,7 @@ onBeforeUnmount(() => {
       :position-sec="state.positionSec"
       :seek-revision="danmakuSeekRevision"
       :speed="state.speed"
+      :renderer-mode="danmakuStyle.renderer"
       :payload="danmakuPayload"
     />
 
@@ -2312,6 +2316,7 @@ onBeforeUnmount(() => {
               :danmaku-reverse-order="danmakuReverseOrder"
               :danmaku-heatmap-enabled="danmakuHeatmapEnabled"
               :style-state="danmakuStyle"
+              :active-renderer="danmakuCanvasRef?.activeRenderer"
               @toggle-danmaku="handleToggleDanmaku"
               @offset-change="handleDanmakuOffsetChange"
               @search-danmaku="handleSearchDanmaku"

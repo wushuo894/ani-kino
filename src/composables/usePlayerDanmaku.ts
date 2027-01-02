@@ -1,5 +1,6 @@
 import { computed, markRaw, ref, shallowRef, type Ref } from 'vue'
 import { useDebounceFn, useStorage } from '@vueuse/core'
+import type { DanmakuRendererMode } from '../utils/danmakuRenderer'
 import {
   App as Backend,
   type AppSettings,
@@ -9,6 +10,7 @@ import {
 } from '../mygo'
 
 export interface DanmakuStyleState {
+  renderer: DanmakuRendererMode
   opacity: number
   fontSize: number
   areaPct: number
@@ -19,6 +21,7 @@ export interface DanmakuStyleState {
 }
 
 export const DEFAULT_DANMAKU_STYLE: DanmakuStyleState = {
+  renderer: 'auto',
   opacity: 80,
   fontSize: 38,
   areaPct: 50,
@@ -73,6 +76,7 @@ export function usePlayerDanmaku(opts: UsePlayerDanmakuOptions) {
     const rawArea = next.areaPct ?? base.areaPct
     const rawSpeed = next.speed ?? base.speed
     return {
+      renderer: next.renderer ?? base.renderer,
       opacity: Math.max(20, Math.min(100, Math.round(rawOpacity))),
       fontSize: Math.max(18, Math.min(60, Math.round(rawFontSize))),
       areaPct: [25, 50, 75, 100].includes(rawArea) ? rawArea : DEFAULT_DANMAKU_STYLE.areaPct,
@@ -86,6 +90,7 @@ export function usePlayerDanmaku(opts: UsePlayerDanmakuOptions) {
   function initDanmakuStyleFromSettings(cfg: Partial<AppSettings>) {
     danmakuStyle.value = clampDanmakuStyle(
       {
+        renderer: cfg.danmakuRenderer === 'webgl2' || cfg.danmakuRenderer === 'canvas2d' ? cfg.danmakuRenderer : 'auto',
         opacity: cfg.danmakuOpacity || DEFAULT_DANMAKU_STYLE.opacity,
         fontSize: cfg.danmakuFontSize || DEFAULT_DANMAKU_STYLE.fontSize,
         areaPct: cfg.danmakuAreaPct || DEFAULT_DANMAKU_STYLE.areaPct,
@@ -104,6 +109,7 @@ export function usePlayerDanmaku(opts: UsePlayerDanmakuOptions) {
       if (!cfg) return
       await Backend.saveSettings({
         ...cfg,
+        danmakuRenderer: styleSnapshot.renderer,
         danmakuOpacity: styleSnapshot.opacity,
         danmakuFontSize: styleSnapshot.fontSize,
         danmakuAreaPct: styleSnapshot.areaPct,
@@ -156,7 +162,8 @@ export function usePlayerDanmaku(opts: UsePlayerDanmakuOptions) {
       danmakuStyle.value.blockTop ||
       danmakuStyle.value.blockBottom ||
       danmakuStyle.value.blockScroll
-    const next = { ...DEFAULT_DANMAKU_STYLE }
+    // 恢复字体、速度等样式时保留用户为本机指定的渲染器。
+    const next = { ...DEFAULT_DANMAKU_STYLE, renderer: danmakuStyle.value.renderer }
     danmakuStyle.value = next
     if (danmakuPayload.value) {
       danmakuPayload.value = markRaw({
