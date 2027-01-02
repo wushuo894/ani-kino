@@ -710,6 +710,8 @@ async function pollState(force = false) {
         next.positionSec = pendingSeekLock.target
       }
     }
+    // 跳转期间的章节仍可能属于旧位置，等内核确认时间轴后再接受跳过提示。
+    if (pendingSeekLock || !next.playbackReady) next.skipKind = ''
     // 切集后即使新旧分集进度相近，也不能继承上一集的时钟偏差。
     if (next.episodeId !== state.value.episodeId || next.seekSerial !== state.value.seekSerial || frameStepped) {
       danmakuSeekRevision.value++
@@ -914,18 +916,13 @@ async function handleTogglePause() {
   await runPlaybackStateCommand(() => Backend.playerTogglePause())
 }
 
+// 自动跳过和手动跳过共用已校验的终点，缺失目标时绝不回退到整集末尾。
 async function handleSkipOpEd() {
-  if (!state.value.skipKind) return
-  const label = state.value.skipLabel || '跳过'
-  const target = state.value.skipTargetSec
+  const { skipKind, skipLabel, skipTargetSec, positionSec, durationSec } = state.value
+  if (!skipKind || pendingSeekLock || !(skipTargetSec > positionSec && skipTargetSec <= durationSec)) return
   state.value.skipKind = ''
-  showToast(`已${label}`)
-  if (target > 0) {
-    await performSeek(target, (sec) => Backend.playerSeek(sec))
-  } else if (state.value.durationSec > 2) {
-    const endTarget = state.value.durationSec - 0.5
-    await performSeek(endTarget, (sec) => Backend.playerSeek(sec))
-  }
+  showToast(`已${skipLabel || '跳过'}`)
+  await performSeek(skipTargetSec, (sec) => Backend.playerSeek(sec))
 }
 
 async function applyVideoOptionPatch(

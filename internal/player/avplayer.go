@@ -188,22 +188,51 @@ func (m *Manager) activeEngineLocked() string {
 	return ""
 }
 
+// offerChapterSkip 统一校验服务端标记和文件章节，避免把整段正片当成片头或片尾。
+// 按标记起点判断，不能在错误的长章节播放到后半段时再次触发跳过。
+func offerChapterSkip(st *model.PlayerPlaybackState, kind string, start, end float64) bool {
+	duration := st.DurationSec
+	if !(duration > 0 && start >= 0 && start <= st.PositionSec && st.PositionSec < end-0.5 && end <= duration+1) {
+		return false
+	}
+	// 容忍服务端与播放器的时长取整误差，拒绝超长或覆盖大半集的标记。
+	end = math.Min(end, duration)
+	if end-start > math.Min(300, duration*0.35) || st.PositionSec >= end-0.5 {
+		return false
+	}
+	switch kind {
+	case "op":
+		if end >= duration-0.5 {
+			return false
+		}
+		st.SkipLabel = "跳过片头"
+	case "ed":
+		// 片尾至少应在全片六成之后开始，末章保留半秒交给内核正常结束。
+		if start < duration*0.6 {
+			return false
+		}
+		end = math.Min(end, duration-0.5)
+		st.SkipLabel = "跳过片尾"
+	default:
+		return false
+	}
+	st.SkipKind, st.SkipTargetSec = kind, end
+	return true
+}
+
 // applyEpisodeMarkers 为两个内核生成同一套服务端片头和片尾跳过提示。
 func applyEpisodeMarkers(st *model.PlayerPlaybackState, markers []model.EpisodeMarker) {
 	for _, marker := range markers {
-		if st.PositionSec < marker.StartSec || st.PositionSec >= marker.EndSec-0.5 {
-			continue
-		}
 		switch marker.Type {
 		case "intro":
-			st.SkipKind, st.SkipLabel = "op", "跳过片头"
+			if offerChapterSkip(st, "op", marker.StartSec, marker.EndSec) {
+				return
+			}
 		case "credits":
-			st.SkipKind, st.SkipLabel = "ed", "跳过片尾"
-		default:
-			continue
+			if offerChapterSkip(st, "ed", marker.StartSec, marker.EndSec) {
+				return
+			}
 		}
-		st.SkipTargetSec = marker.EndSec
-		return
 	}
 }
 

@@ -1901,19 +1901,13 @@ func (m *Manager) GetPlaybackState() model.PlayerPlaybackState {
 	if st.SkipKind == "" {
 		if chStr := readStringProp(api, ctx, "chapter"); chStr != "" {
 			if idx, err := strconv.Atoi(strings.TrimSpace(chStr)); err == nil && idx >= 0 && idx < len(st.Chapters) {
-				kind := detectChapterSkipKind(st.Chapters[idx].Title)
-				if kind == "op" && idx+1 < len(st.Chapters) {
-					st.SkipKind = "op"
-					st.SkipLabel = "跳过片头"
-					st.SkipTargetSec = st.Chapters[idx+1].Time
+				chapter := st.Chapters[idx]
+				kind := detectChapterSkipKind(chapter.Title)
+				// 只有片尾允许以文件末端作为终点，片头必须有明确的下一章。
+				if idx+1 < len(st.Chapters) {
+					offerChapterSkip(&st, kind, chapter.Time, st.Chapters[idx+1].Time)
 				} else if kind == "ed" {
-					st.SkipKind = "ed"
-					st.SkipLabel = "跳过片尾"
-					if idx+1 < len(st.Chapters) {
-						st.SkipTargetSec = st.Chapters[idx+1].Time
-					} else if st.DurationSec > 2 {
-						st.SkipTargetSec = st.DurationSec - 0.5
-					}
+					offerChapterSkip(&st, kind, chapter.Time, st.DurationSec)
 				}
 			}
 		}
