@@ -254,6 +254,25 @@ func (a *App) setMainWindow(w *mygo.Window) {
 		w.OnLeaveFullScreen(syncCorners)
 		// 主窗口创建时可能已显示，先应用一次初始裁剪。
 		mygo.RunOnMain(syncCorners)
+	} else if runtime.GOOS == "windows" {
+		// Win11 上 MyGo 为原生阴影向客户区顶部延伸 1 个物理像素。
+		// 最大化时透明主窗口会把这条边叠在视频上，回到普通窗口后再恢复阴影。
+		syncShadow := func() {
+			if w.IsDestroyed() || w.IsMinimized() {
+				return
+			}
+			shadow := !w.IsMaximized() && !w.IsFullScreen()
+			if w.HasShadow() != shadow {
+				w.SetHasShadow(shadow)
+			}
+		}
+		// 从最小化或全屏恢复时可能直接回到最大化，按实际窗口状态同步。
+		w.OnMaximize(syncShadow)
+		w.OnUnmaximize(syncShadow)
+		w.OnRestore(syncShadow)
+		w.OnEnterFullScreen(syncShadow)
+		w.OnLeaveFullScreen(syncShadow)
+		mygo.RunOnMain(syncShadow)
 	}
 	emitFrame := func() { _ = windowFrameChangedEvent.Emit(w, a.readWindowFrameState(w)) }
 	syncMaximizedFrame := func(maximized bool) {
