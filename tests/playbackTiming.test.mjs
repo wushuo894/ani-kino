@@ -1,8 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { estimatePlaybackPosition, PLAYBACK_STATE_INTERVAL_MS } from '../src/utils/playbackTiming.ts'
+import {
+  danmakuPosition, estimatePlaybackPosition, PLAYBACK_STATE_INTERVAL_MS, syncDanmakuClock,
+} from '../src/utils/playbackTiming.ts'
 
-test('播放进度停止上报后弹幕时间只外推一个轮询周期', () => {
+test('单次进度采样只外推一个轮询周期', () => {
   for (const speed of [0.5, 1, 2]) {
     const position = 12
     const lastFrame = estimatePlaybackPosition(position, PLAYBACK_STATE_INTERVAL_MS, speed)
@@ -14,4 +16,50 @@ test('播放进度停止上报后弹幕时间只外推一个轮询周期', () =>
 test('静止时钟不随墙钟或迟到的动画帧移动', () => {
   assert.equal(estimatePlaybackPosition(12, 1500, 0), 12)
   assert.equal(estimatePlaybackPosition(12, -16, 1), 12)
+})
+
+// 复现 #14，23.976 fps 视频在相邻轮询间交替落后一帧和追平，显示器每秒刷新 240 次。
+test('连续滚动不会因一帧的采样偏差停住或突跳', () => {
+  const hz = 240
+  const frameSec = 1001 / 24000
+  let clock = syncDanmakuClock(null, 12, 0, 1)
+  let last = 12
+  for (let frame = 1; frame <= hz * 6; frame++) {
+    const ms = frame * 1000 / hz
+    const actual = 12 + ms / 1000
+    if (ms % PLAYBACK_STATE_INTERVAL_MS === 0) {
+      const sample = actual - (frame % hz === 0 ? 0 : frameSec)
+      clock = syncDanmakuClock(clock, sample, ms, 1)
+    }
+    const now = danmakuPosition(clock, ms)
+    const step = (now - last) * hz
+    assert.ok(step >= 0.969 && step <= 1.031, `第 ${frame} 帧的滚动速度异常 ${step}`)
+    assert.ok(Math.abs(now - actual) < frameSec)
+    last = now
+  }
+})
+
+// 短暂的轮询延迟可以跨过，失去后续进度后仍须冻结，避免弹幕脱离视频。
+test('连续采样容忍短延迟，超时后停止外推并接受新位置', () => {
+  const start = syncDanmakuClock(null, 10, 0, 2)
+  const running = syncDanmakuClock(start, 11, 500, 2)
+  assert.ok(danmakuPosition(running, 1030) > danmakuPosition(running, 1000))
+  assert.equal(danmakuPosition(running, 1100), danmakuPosition(running, 30_000))
+  const resumed = syncDanmakuClock(running, 12.1, 1500, 2)
+  assert.equal(danmakuPosition(resumed, 1500), 12.1)
+})
+
+// 显式跳转、逐帧和倍速切换不能继承上一段的校正速度。
+test('跳转直接定位，大幅偏差重新对齐，倍速以播放器为准', () => {
+  const start = syncDanmakuClock(null, 12, 0, 1)
+  const corrected = syncDanmakuClock(start, 12.46, 500, 1)
+  assert.ok(corrected.speed < 1)
+  const faster = syncDanmakuClock(corrected, 13, 1000, 2)
+  assert.ok(Math.abs(faster.speed - 2) <= 0.06)
+  const sought = syncDanmakuClock(null, 12.99, 1000, 1)
+  assert.equal(danmakuPosition(sought, 1000), 12.99)
+  const jumped = syncDanmakuClock(faster, 45, 1500, 1)
+  assert.equal(danmakuPosition(jumped, 1500), 45)
+  const frozen = syncDanmakuClock(jumped, 45, 1500, 0)
+  assert.equal(danmakuPosition(frozen, 2500), 45)
 })

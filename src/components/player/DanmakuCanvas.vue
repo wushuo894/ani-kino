@@ -2,7 +2,7 @@
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useResizeObserver } from '@vueuse/core'
 import type { DanmakuComment, PlayerDanmakuPayload } from '../../mygo'
-import { estimatePlaybackPosition, PLAYBACK_STATE_INTERVAL_MS } from '../../utils/playbackTiming'
+import { danmakuPosition, syncDanmakuClock } from '../../utils/playbackTiming'
 
 const props = defineProps<{
   visible: boolean
@@ -46,10 +46,8 @@ let dpr = 1
 let lastRenderedFontSize = 0
 let lastRenderedDpr = 0
 
-// 只有播放器进度前进或跳转后才重置时钟锚点。
-let syncPosSec = 0
-let syncWallMs = 0
-let syncSpeed = 0
+// 首次收到进度变化前保持静止，后续绘制只读取时钟，不依赖渲染帧率。
+let clock = syncDanmakuClock(null, props.positionSec, 0, 0)
 let lastClockSec = 0
 let frozenTimeSec: number | null = null
 
@@ -238,7 +236,7 @@ function getCurrentTimeSec(wallNowMs: number): number {
   if (props.paused) {
     return frozenTimeSec ?? props.positionSec
   }
-  return estimatePlaybackPosition(syncPosSec, wallNowMs - syncWallMs, syncSpeed)
+  return danmakuPosition(clock, wallNowMs)
 }
 
 /**
@@ -304,7 +302,7 @@ function stopLoop() {
 function canAnimate(wallNowMs: number): boolean {
   return Boolean(
     props.visible && !props.paused && props.payload && sortedComments.length > 0 &&
-    syncSpeed > 0 && wallNowMs - syncWallMs < PLAYBACK_STATE_INTERVAL_MS,
+    clock.speed > 0 && wallNowMs - clock.wallMs < clock.limitMs,
   )
 }
 
@@ -335,7 +333,7 @@ function drawFrame(wallNowMs: number) {
   if (positionSec - lastClockSec > 1.2) {
     seekTo(positionSec)
   }
-  // 小幅的轮询校正等待视频进度追上，避免卡顿恢复时弹幕回退。
+  // 超时恢复时若播放器落后于已绘制位置，仍不允许弹幕回退。
   const nowSec = Math.max(lastClockSec, positionSec)
   lastClockSec = nowSec
 
@@ -528,14 +526,16 @@ watch(
       return
     }
 
-    const estimated = estimatePlaybackPosition(syncPosSec, nowMs - syncWallMs, syncSpeed)
+    const estimated = danmakuPosition(clock, nowMs)
     const positionChanged = position !== prevPosition
+    const jumped = seeked || (!wasPaused && (position < prevPosition - 0.2 || position > estimated + 0.45))
     // 离开缓冲或暂停时，只有进度变化才重新启动外推。
-    syncPosSec = wasPaused && !seeked && !positionChanged ? (frozenTimeSec ?? position) : position
-    syncWallMs = nowMs
-    syncSpeed = positionChanged || seeked ? props.speed || 1 : 0
+    const anchor = wasPaused && !seeked && !positionChanged ? (frozenTimeSec ?? position) : position
+    const speed = positionChanged || seeked ? props.speed || 1 : 0
+    // 仅连续播放时平滑校准，跳转和恢复不沿用旧时钟的偏差。
+    clock = syncDanmakuClock(jumped || wasPaused ? null : clock, anchor, nowMs, speed)
     frozenTimeSec = null
-    if (seeked || (!wasPaused && (position < prevPosition - 0.2 || position > estimated + 0.45))) {
+    if (jumped) {
       seekTo(position)
     }
     syncLoopAndRedraw()
@@ -589,7 +589,6 @@ onMounted(() => {
     mainCtx = canvas.getContext('2d', { alpha: true, desynchronized: true }) || canvas.getContext('2d')
   }
   resizeCanvas()
-  syncPosSec = props.positionSec
   syncLoopAndRedraw()
 })
 
