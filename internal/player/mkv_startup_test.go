@@ -55,26 +55,58 @@ func TestMKVSelectedAudioSharesVideo(t *testing.T) {
 	}
 }
 
-// TestMKVMasterVideoRange 保留原有动态范围，缺少音轨组时明确通知播放器走单轨兼容路径。
+// TestMKVMasterVideoRange 验证 FFmpeg 覆写原稿时，已发布的默认音轨和动态范围仍然保留。
 func TestMKVMasterVideoRange(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "master.m3u8")
-	live := mkvLivePlayback{masterPlaylist: path, initialAudioID: 2, videoRange: "PQ"}
+	dir := t.TempDir()
+	source := filepath.Join(dir, mkvFFmpegMasterName)
+	path := filepath.Join(dir, "index.m3u8")
+	live := mkvLivePlayback{playlist: filepath.Join(dir, "vid.m3u8"), masterPlaylist: path, initialAudioID: 2, videoRange: "PQ"}
 	const variant = "#EXT-X-STREAM-INF:BANDWIDTH=1000000\nvid.m3u8\n"
 	const audio = "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"alt\",URI=\"alt.m3u8\"\n"
-	if err := os.WriteFile(path, []byte(audio+variant), 0o600); err != nil {
+	if err := os.WriteFile(source, []byte(audio+variant), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := live.prepareMasterPlaylist(); err != nil {
+	if ready, err := live.prepareMasterPlaylist(); err != nil || !ready {
+		t.Fatalf("未生成播放清单：%v", err)
+	}
+	// 模拟 FFmpeg 在收尾时重新生成主清单，不能改写 AVPlayer 已经拿到的文件。
+	if err := os.WriteFile(source, []byte(variant), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(path)
-	if err != nil || !strings.Contains(string(data), "VIDEO-RANGE=PQ,") {
-		t.Fatalf("缺少 PQ 声明 %s %v", data, err)
+	if err != nil || !strings.Contains(string(data), "VIDEO-RANGE=PQ,") || strings.Count(string(data), "DEFAULT=YES") != 1 {
+		t.Fatalf("默认音轨或 PQ 声明丢失 %s %v", data, err)
 	}
-	if err := os.WriteFile(path, []byte(variant), 0o600); err != nil {
+	// 完整的原稿缺少音轨组时仍应走单轨兼容路径。
+	if _, err := live.prepareMasterPlaylist(); !errors.Is(err, errMKVAudioGroupMissing) {
+		t.Fatalf("未触发单轨回退 %v", err)
+	}
+}
+
+// TestMKVMasterWaitsForVideoURI 验证原稿暂缺、正在写入以及进程退出后清单仍不完整的处理。
+func TestMKVMasterWaitsForVideoURI(t *testing.T) {
+	dir := t.TempDir()
+	source := filepath.Join(dir, mkvFFmpegMasterName)
+	live := mkvLivePlayback{
+		playlist: filepath.Join(dir, "stream-vid.m3u8"), masterPlaylist: filepath.Join(dir, "index.m3u8"),
+		initialAudioID: 1, done: make(chan struct{}),
+	}
+	if ready, err := live.prepareMasterPlaylist(); ready || err != nil {
+		t.Fatalf("FFmpeg 尚未生成清单时应等待：%v", err)
+	}
+	// 音轨和变体声明虽然齐全，视频地址却只写了一部分。
+	const partial = "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aud\",URI=\"alt.m3u8\"\n#EXT-X-STREAM-INF:BANDWIDTH=1000000\nstream-vi"
+	if err := os.WriteFile(source, []byte(partial), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := live.prepareMasterPlaylist(); !errors.Is(err, errMKVAudioGroupMissing) {
-		t.Fatalf("未触发单轨回退 %v", err)
+	if ready, err := live.prepareMasterPlaylist(); ready || err != nil {
+		t.Fatalf("主清单尚未写完时应等待：%v", err)
+	}
+	if _, err := os.Stat(live.masterPlaylist); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("不应发布残缺的清单：%v", err)
+	}
+	close(live.done)
+	if ready, err := live.prepareMasterPlaylist(); ready || !errors.Is(err, errMKVAudioGroupMissing) {
+		t.Fatalf("FFmpeg 结束后不能无限等待：%v", err)
 	}
 }
