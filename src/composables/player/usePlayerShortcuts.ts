@@ -1,4 +1,4 @@
-import { type ComputedRef, type Ref } from 'vue'
+import { toValue, type ComputedRef, type MaybeRefOrGetter, type Ref } from 'vue'
 import { useEventListener } from '@vueuse/core'
 import type { EpisodeItem, PlayerPlaybackState } from '../../mygo'
 
@@ -50,6 +50,45 @@ export function playerShortcutCode(event: KeyboardEvent): string {
   ].filter(Boolean).join('+')
 }
 
+// 设置页键帽与播放器提示使用相同的显示名称，组合键按录入时的顺序逐段格式化。
+export function formatKeyCode(code: string): string {
+  if (!code) return '未设置'
+  if (code.includes('+')) return code.split('+').map(formatKeyCode).join(' + ')
+  return code
+    .replace(/^Key/, '')
+    .replace(/^Digit/, '')
+    .replace('ArrowLeft', '←')
+    .replace('ArrowRight', '→')
+    .replace('ArrowUp', '↑')
+    .replace('ArrowDown', '↓')
+    .replace('BracketLeft', '[')
+    .replace('BracketRight', ']')
+    .replace('Comma', ',')
+    .replace('Period', '.')
+    .replace('Minus', '-')
+    .replace('Equal', '=')
+}
+
+// 录入、冲突检测、键盘事件和悬停提示共用同一套回退规则。
+export function usePlayerBindings(
+  keys: MaybeRefOrGetter<Record<string, string> | undefined>,
+  defaults: MaybeRefOrGetter<Record<string, string>>,
+) {
+  // 读取时再取最新配置，支持异步加载设置、交换键位和恢复默认。
+  function binding(action: string): string {
+    return toValue(keys)?.[action] || toValue(defaults)[action] || ''
+  }
+
+  // 操作没有可用键位时省略整个括号，包括弹幕快速开关等附加说明。
+  function shortcutHint(action: string, note = ''): string {
+    const code = binding(action)
+    if (!code) return ''
+    return ` (${formatKeyCode(code)}${note ? ' ' + note : ''})`
+  }
+
+  return { binding, shortcutHint }
+}
+
 // 保留播放器导航、章节和全局隐私锁按键，避免录入无法触发的组合。
 export function reservedShortcut(code: string): string | undefined {
   switch (code) {
@@ -66,9 +105,10 @@ export function reservedShortcut(code: string): string | undefined {
 }
 
 /**
- * 统一管理播放器全局键盘快捷键与长按右方向键倍速交互。
+ * 统一管理播放器全局键盘快捷键与长按快进键倍速交互。
  */
 export function usePlayerShortcuts(ctx: PlayerShortcutsContext) {
+  const { binding } = usePlayerBindings(ctx.keybindings, ctx.defaultKeys)
   // 只响应由播放器接收的快进按键，输入框中的方向键松开时不触发跳转。
   let forwardKey = ''
 
@@ -84,7 +124,7 @@ export function usePlayerShortcuts(ctx: PlayerShortcutsContext) {
     const code = playerShortcutCode(e)
     if (!code) return
     // 精确匹配全部修饰键，按组合键不会触发同名的单键操作。
-    const matchKey = (action: string) => code === (ctx.keybindings.value[action] || ctx.defaultKeys[action])
+    const matchKey = (action: string) => code === binding(action)
     if (code === 'Escape') {
       e.preventDefault()
       const { panels } = ctx

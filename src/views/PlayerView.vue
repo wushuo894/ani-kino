@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import defaultKeybindings from '../../internal/model/default_keybindings.json'
-import { usePlayerShortcuts } from '../composables/player/usePlayerShortcuts'
+import { usePlayerBindings, usePlayerShortcuts } from '../composables/player/usePlayerShortcuts'
 import { formatSpeed } from '../utils/downloadDisplay'
 import { episodeCards, findEpisodeGroupVersions, getEpisodeParts, groupEpisodeVersions, playbackQueue } from '../utils/episodes'
 import { defineAsyncComponent, computed, markRaw, onBeforeUnmount, onMounted, ref, watch } from 'vue'
@@ -258,6 +258,10 @@ const { start: startScreenshotCooldown } = useTimeoutFn(() => {
 }, 1000, { immediate: false })
 let lastNotReadyToastAt = 0
 
+// 键盘匹配与各按钮提示都读取这份配置，设置返回前使用默认键位。
+const keybindings = ref<Record<string, string>>({})
+const { shortcutHint } = usePlayerBindings(keybindings, defaultKeybindings)
+
 // 等当前媒体完成起播，并且存在视频轨道画面时才允许截图。
 const videoReady = computed(
   () => isVideoReady.value && state.value.videoWidth > 0 && state.value.videoHeight > 0,
@@ -269,11 +273,8 @@ const screenshotBtnTitle = computed(() => {
   if (!videoReady.value) return '视频加载中，暂不可截图'
   if (screenshotBusy.value) return '正在截图...'
   if (screenshotCooldown.value) return '截图过于频繁，请稍候'
-  return '一键截图 (s)'
+  return '一键截图' + shortcutHint('screenshot')
 })
-
-const defaultPlayerKeys: Record<string, string> = defaultKeybindings
-const keybindings = ref<Record<string, string>>({ ...defaultKeybindings })
 
 // 抽屉只展示逻辑分集，上下集按钮则沿当前版本的分卷队列移动。
 const episodeGroups = computed(() => groupEpisodeVersions(props.episodes))
@@ -521,6 +522,7 @@ const {
   state,
   mediaTitle,
   showToast,
+  toggleHint: () => shortcutHint('toggleDanmaku', '快速开关'),
 })
 
 const showShareModal = ref(false)
@@ -1177,7 +1179,7 @@ function onStageClick() {
 usePlayerShortcuts({
   state,
   keybindings,
-  defaultKeys: defaultPlayerKeys,
+  defaultKeys: defaultKeybindings,
   volumeLimit,
   systemPlayback,
   prevEpisode,
@@ -1422,9 +1424,7 @@ onMounted(() => {
       if (cfg.maxVolume && cfg.maxVolume >= 100) {
         configuredMaxVolume.value = Math.min(200, Math.round(cfg.maxVolume))
       }
-      if (cfg.keybindings && Object.keys(cfg.keybindings).length > 0) {
-        keybindings.value = { ...defaultKeybindings, ...cfg.keybindings }
-      }
+      keybindings.value = cfg.keybindings || {}
     })
     .catch(() => {})
   // 本地文件可能在播放器视图挂载前已就绪。
@@ -1689,7 +1689,7 @@ onBeforeUnmount(() => {
           type="button"
           class="top-icon-btn hide-compact"
           :class="{ active: state.abLoopA >= 0 }"
-          :title="state.abLoopB >= 0 ? '清除 A-B 循环 (L)' : state.abLoopA >= 0 ? '标记 B 点 (L)' : 'A-B 区间循环 (L)'"
+          :title="(state.abLoopB >= 0 ? '清除 A-B 循环' : state.abLoopA >= 0 ? '标记 B 点' : 'A-B 区间循环') + shortcutHint('abLoop')"
           @click="handleToggleABLoop"
         >
           <NIcon :size="16"><RepeatOutline /></NIcon>
@@ -1721,7 +1721,7 @@ onBeforeUnmount(() => {
           type="button"
           class="top-icon-btn"
           :class="{ active: state.miniMode }"
-          :title="state.miniMode ? '退出迷你浮窗 (I)' : '迷你置顶浮窗 (I)'"
+          :title="(state.miniMode ? '退出迷你浮窗' : '迷你置顶浮窗') + shortcutHint('toggleMini')"
           @click="handleToggleMiniMode"
         >
           <NIcon :size="16">
@@ -1927,7 +1927,7 @@ onBeforeUnmount(() => {
             v-if="canStepSeek"
             type="button"
             class="ctrl-icon-btn hide-compact"
-            :title="`快退 ${seekStepSec} 秒 (←)`"
+            :title="`快退 ${seekStepSec} 秒` + shortcutHint('seekBack')"
             :aria-label="`快退 ${seekStepSec} 秒`"
             @click="handleSeekRelative(-seekStepSec)"
           >
@@ -1963,7 +1963,7 @@ onBeforeUnmount(() => {
           <button
             type="button"
             class="ctrl-play-btn"
-            :title="state.paused ? '播放 (Space)' : '暂停 (Space)'"
+            :title="(state.paused ? '播放' : '暂停') + shortcutHint('togglePause')"
             @click="handleTogglePause"
           >
             <NIcon :size="19">
@@ -1976,7 +1976,7 @@ onBeforeUnmount(() => {
             v-if="canStepSeek"
             type="button"
             class="ctrl-icon-btn hide-compact"
-            :title="`快进 ${seekStepSec} 秒 (→)`"
+            :title="`快进 ${seekStepSec} 秒` + shortcutHint('seekForward')"
             :aria-label="`快进 ${seekStepSec} 秒`"
             @click="handleSeekRelative(seekStepSec)"
           >
@@ -2345,7 +2345,7 @@ onBeforeUnmount(() => {
           <button
             type="button"
             class="ctrl-icon-btn"
-            :title="state.fullscreen ? '退出全屏 (f)' : '全屏 (f)'"
+            :title="(state.fullscreen ? '退出全屏' : '全屏') + shortcutHint('toggleFull')"
             @click="handleToggleFullscreen"
           >
             <NIcon :size="17">

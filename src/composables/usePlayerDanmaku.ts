@@ -57,6 +57,7 @@ interface UsePlayerDanmakuOptions {
   state: Ref<PlayerPlaybackState>
   mediaTitle: Ref<string>
   showToast: (msg: string, ms?: number) => void
+  toggleHint: () => string
 }
 
 export function usePlayerDanmaku(opts: UsePlayerDanmakuOptions) {
@@ -307,14 +308,15 @@ export function usePlayerDanmaku(opts: UsePlayerDanmakuOptions) {
     }
   })
 
+  // 只有弹幕已加载、可直接切换时才附加当前快捷键，其他状态保留操作指引。
   const danmakuBtnTitle = computed(() => {
     if (danmakuUiState.value === 'loading') return '正在匹配并加载弹幕...'
     const matchSuffix = danmakuMatchSummary.value ? ` · ${danmakuMatchSummary.value}` : ''
     if (danmakuUiState.value === 'on') {
-      return `弹幕已开启（${opts.state.value.danmakuCount} 条${matchSuffix}） · 点击管理 (d 快速开关)`
+      return `弹幕已开启（${opts.state.value.danmakuCount} 条${matchSuffix}） · 点击管理${opts.toggleHint()}`
     }
     if (danmakuUiState.value === 'off') {
-      return `弹幕已关闭（已加载 ${opts.state.value.danmakuCount} 条${matchSuffix}） · 点击管理 (d 快速开关)`
+      return `弹幕已关闭（已加载 ${opts.state.value.danmakuCount} 条${matchSuffix}） · 点击管理${opts.toggleHint()}`
     }
     if (danmakuUiState.value === 'disabled') {
       return '已关闭自动弹幕 · 点击可手动搜索或导入本地弹幕'

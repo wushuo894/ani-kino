@@ -3,7 +3,7 @@ import { computed, ref } from 'vue'
 import { useEventListener } from '@vueuse/core'
 import { NButton, NInput, NInputNumber, NSelect, NSwitch, useMessage } from 'naive-ui'
 import { confirmAction } from '../../composables/useConfirmDialog'
-import { playerShortcutCode, reservedShortcut } from '../../composables/player/usePlayerShortcuts'
+import { formatKeyCode, playerShortcutCode, reservedShortcut, usePlayerBindings } from '../../composables/player/usePlayerShortcuts'
 import { App, type AppSettings } from '../../mygo'
 
 const props = defineProps<{
@@ -111,29 +111,11 @@ const keybindingItems = computed(() =>
   props.isAvPlayer ? allKeybindingItems.filter((item) => !item.mpvOnly) : allKeybindingItems,
 )
 
-// 各段分别格式化，组合键中的 KeyK、Digit1 也使用键帽文字。
-function formatKeyCode(code: string): string {
-  if (code.includes('+')) return code.split('+').map(formatKeyCode).join(' + ')
-  if (!code) return '未设置'
-  return code
-    .replace(/^Key/, '')
-    .replace(/^Digit/, '')
-    .replace('ArrowLeft', '←')
-    .replace('ArrowRight', '→')
-    .replace('ArrowUp', '↑')
-    .replace('ArrowDown', '↓')
-    .replace('BracketLeft', '[')
-    .replace('BracketRight', ']')
-    .replace('Comma', ',')
-    .replace('Period', '.')
-    .replace('Minus', '-')
-    .replace('Equal', '=')
-}
-
-// 默认值也参与冲突检测，避免未显式保存的快捷键被覆盖。
-function binding(action: string): string {
-  return props.settings.keybindings?.[action] || props.defaultKeybindings[action] || ''
-}
+// 设置页显示当前编辑中的绑定，交换和重置后说明文字与键帽同步更新。
+const { binding, shortcutHint } = usePlayerBindings(
+  () => props.settings.keybindings,
+  () => props.defaultKeybindings,
+)
 
 // 旧配置可能已有重复键，直接在相应动作旁提示用户修改。
 function conflicts(action: string, code: string) {
@@ -296,7 +278,7 @@ function resetKeybindings() {
       <div class="setting-row">
         <div class="row-text">
           <div class="row-title">快进 / 快退步长</div>
-          <div class="row-sub">按左右方向键单次跳转的秒数</div>
+          <div class="row-sub">每次快进{{ shortcutHint('seekForward') }} 或快退{{ shortcutHint('seekBack') }} 跳转的秒数</div>
         </div>
         <div class="lang-segment" role="radiogroup" aria-label="快进快退步长">
           <button
@@ -314,8 +296,8 @@ function resetKeybindings() {
 
       <div class="setting-row">
         <div class="row-text">
-          <div class="row-title">长按 → 临时倍速</div>
-          <div class="row-sub">播放中按住右方向键触发临时快进，松开自动恢复</div>
+          <div class="row-title">长按临时倍速</div>
+          <div class="row-sub">按住快进键{{ shortcutHint('seekForward') }} 临时加速，松开后恢复原速</div>
         </div>
         <NSelect
           :value="settings.holdSpeed || 2"
@@ -433,7 +415,7 @@ function resetKeybindings() {
       </div>
     </div>
 
-    <div class="sub-heading">一键截图（播放中按 s 键）</div>
+    <div class="sub-heading">一键截图{{ shortcutHint('screenshot') }}</div>
     <div class="group-box">
       <div class="setting-row">
         <div class="row-text">
