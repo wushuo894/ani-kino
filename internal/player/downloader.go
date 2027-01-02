@@ -127,7 +127,7 @@ func DownloadMPVRuntime(ctx context.Context, runtimeDir string, onProgress func(
 		return errors.New("解压完成的 libmpv 压缩包中未找到主动态库文件，请重试或手动导入")
 	}
 
-	rollback, cleanupBackup, err := swapDirectoryAtomic(stageDir, libDir)
+	rollback, cleanupBackup, err := swapDirectoryAtomic(ctx, stageDir, libDir)
 	if err != nil {
 		return fmt.Errorf("安装 libmpv 目录失败：%w", err)
 	}
@@ -139,11 +139,12 @@ func DownloadMPVRuntime(ctx context.Context, runtimeDir string, onProgress func(
 	}
 	mainLib := findLibmpvInDir(libDir)
 	if mainLib == "" {
-		rollback()
-		return errors.New("安装后未在目标目录找到 libmpv 主动态库")
+		return errors.Join(errors.New("安装后未在目标目录找到 libmpv 主动态库"), rollback())
 	}
 	if err := verifySharedLibSymbol(mainLib, "mpv_client_api_version"); err != nil {
-		rollback()
+		if rollbackErr := rollback(); rollbackErr != nil {
+			return fmt.Errorf("libmpv 动态库加载自检失败：%w，回滚失败：%w", err, rollbackErr)
+		}
 		return fmt.Errorf("libmpv 动态库加载自检失败，已回滚：%w", err)
 	}
 	cleanupBackup()
@@ -172,35 +173,6 @@ func findLibmpvInDir(libDir string) string {
 		}
 	}
 	return ""
-}
-
-// swapDirectoryAtomic 将已准备好的临时 staging 目录原子切换至 targetDir，返回回滚与清理备份回调。
-func swapDirectoryAtomic(stageDir, targetDir string) (rollback func(), cleanupBackup func(), err error) {
-	backupDir := ""
-	if _, statErr := os.Stat(targetDir); statErr == nil {
-		backupDir = fmt.Sprintf("%s.bak.%d", targetDir, time.Now().UnixNano())
-		if err := os.Rename(targetDir, backupDir); err != nil {
-			return nil, nil, err
-		}
-	}
-	if err := os.Rename(stageDir, targetDir); err != nil {
-		if backupDir != "" {
-			_ = os.Rename(backupDir, targetDir)
-		}
-		return nil, nil, err
-	}
-	rollback = func() {
-		_ = os.RemoveAll(targetDir)
-		if backupDir != "" {
-			_ = os.Rename(backupDir, targetDir)
-		}
-	}
-	cleanupBackup = func() {
-		if backupDir != "" {
-			_ = os.RemoveAll(backupDir)
-		}
-	}
-	return rollback, cleanupBackup, nil
 }
 
 // parseGitHubSHA256Digest 解析 GitHub Release API 资产的 digest 字段（形如 "sha256:<64hex>"）。
@@ -810,7 +782,7 @@ func DownloadShaders(ctx context.Context, shaderDir string, onProgress func(stag
 	if err != nil {
 		return 0, err
 	}
-	_, cleanupBackup, err := swapDirectoryAtomic(stageDir, shaderDir)
+	_, cleanupBackup, err := swapDirectoryAtomic(ctx, stageDir, shaderDir)
 	if err != nil {
 		return 0, fmt.Errorf("安装着色器目录失败：%w", err)
 	}
@@ -1284,9 +1256,17 @@ func DownloadFFmpeg(ctx context.Context, runtimeDir string, onProgress func(stag
 	if err := finalizeAndVerifyFFmpegDir(ctx, stageDir); err != nil {
 		return err
 	}
+	if onProgress != nil {
+		onProgress("正在安装 FFmpeg 媒体组件...", 96)
+	}
 	targetDir := filepath.Join(runtimeDir, "ffmpeg")
-	_, cleanupBackup, err := swapDirectoryAtomic(stageDir, targetDir)
+	_, cleanupBackup, err := swapDirectoryAtomic(ctx, stageDir, targetDir)
 	if err != nil {
+		if runtime.GOOS == "windows" && isWindowsAssetBusy(err) && !errors.Is(err, errAssetRestore) {
+			// 日志保留具体路径和系统错误，弹窗只提示用户可采取的操作。
+			log.Printf("[AniKino][Player] 安装 FFmpeg 目录失败：%v", err)
+			return errors.New("无法安装 FFmpeg，请关闭占用 FFmpeg 或 ffprobe 的程序，确认运行目录可写后重试")
+		}
 		return fmt.Errorf("安装 FFmpeg 目录失败：%w", err)
 	}
 	stageMoved = true

@@ -309,6 +309,7 @@ func TestResolveMPVAssetAPIDigestAndWebFallback(t *testing.T) {
 	}
 }
 
+// TestSwapDirectoryAtomicRollbackAndEmptyShaderZip 验证取消后仍能回滚，并拒绝空着色器包。
 func TestSwapDirectoryAtomicRollbackAndEmptyShaderZip(t *testing.T) {
 	tmp := t.TempDir()
 	target := filepath.Join(tmp, "libmpv")
@@ -318,12 +319,17 @@ func TestSwapDirectoryAtomicRollbackAndEmptyShaderZip(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(target, "old.dylib"), []byte("old-ok"), 0o644)
 	_ = os.WriteFile(filepath.Join(stage, "new.dylib"), []byte("new-bad"), 0o644)
 
-	rollback, _, err := swapDirectoryAtomic(stage, target)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	rollback, _, err := swapDirectoryAtomic(ctx, stage, target)
 	if err != nil {
 		t.Fatalf("swapDirectoryAtomic 失败: %v", err)
 	}
-	// 模拟 dlopen 加载自检失败，执行回滚
-	rollback()
+	// 模拟 dlopen 自检失败，此时即使外层请求已取消也要恢复旧目录。
+	cancel()
+	if err := rollback(); err != nil {
+		t.Fatal(err)
+	}
 	data, err := os.ReadFile(filepath.Join(target, "old.dylib"))
 	if err != nil || string(data) != "old-ok" {
 		t.Fatalf("回滚后旧目录应完整保留，data=%q err=%v", string(data), err)
