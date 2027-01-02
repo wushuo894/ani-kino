@@ -220,16 +220,16 @@ const (
 )
 
 // mpvDisplayOutput 返回最近一次成功呈现的 macOS 帧使用的动态范围。
-func mpvDisplayOutput(s *embeddedSurface) string {
+func mpvDisplayOutput(s *embeddedSurface, _ *libmpvAPI, _ uintptr) (string, string) {
 	if s != nil {
 		switch s.displayedRange.Load() {
 		case mpvDisplaySDR:
-			return "sdr"
+			return "sdr", ""
 		case mpvDisplayEDR:
-			return "hdr-edr"
+			return "hdr-edr", ""
 		}
 	}
-	return ""
+	return "", ""
 }
 
 // newEDRFramebuffer 建立线性浮点中间画面和无顶点缓冲的全屏呈现程序。

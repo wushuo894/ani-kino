@@ -1278,9 +1278,10 @@ type PlayerPlaybackState struct {
 	AudioBitrate     float64           `json:"audioBitrate"`
 	AVSyncSec        float64           `json:"avSyncSec"`
 	ColorInfo        string            `json:"colorInfo"`
-	HDREDR           bool              `json:"hdrEDR,omitempty"`          // 当前渲染路径报告使用 macOS EDR。
-	SourceColorInfo  string            `json:"sourceColorInfo,omitempty"` // 转封装前从原片读取的色彩信息。
-	DisplayOutput    string            `json:"displayOutput,omitempty"`   // 原生显示范围，sdr、hdr-edr 或未知。
+	HDREDR           bool              `json:"hdrEDR,omitempty"`           // 当前渲染路径报告使用 macOS EDR。
+	SourceColorInfo  string            `json:"sourceColorInfo,omitempty"`  // 转封装前从原片读取的色彩信息。
+	DisplayOutput    string            `json:"displayOutput,omitempty"`    // macOS 已呈现的范围或 libmpv 渲染目标的传输类型。
+	DisplayPrimaries string            `json:"displayPrimaries,omitempty"` // 渲染目标色域，独立于解码帧色域。
 	AudioInfo        string            `json:"audioInfo"`
 	Volume           int               `json:"volume"`
 	Speed            float64           `json:"speed"`

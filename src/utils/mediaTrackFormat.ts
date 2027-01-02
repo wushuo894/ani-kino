@@ -18,6 +18,29 @@ export function formatVideoRangeLabel(vr?: string): string {
   return vr
 }
 
+// 统计面板只接收渲染层的输出信息，防止缺少目标参数时误用片源或解码帧色彩。
+export interface RenderOutputInfo {
+  playbackReady: boolean
+  hdrEdr?: boolean
+  displayOutput?: string
+  displayPrimaries?: string
+}
+
+// 切集时优先等待新画面，线性目标只显示其名称，不推测显示器的动态范围。
+export function formatRenderOutput({ playbackReady, hdrEdr, displayOutput, displayPrimaries }: RenderOutputInfo): string {
+  if (!playbackReady) return '等待首帧'
+  if (displayOutput === 'hdr-edr' || hdrEdr) return 'HDR · macOS EDR'
+  const gamut = displayPrimaries ? ` · ${displayPrimaries}` : ''
+  switch (displayOutput) {
+    case 'sdr': return `SDR${gamut}`
+    case 'hdr-pq': return `HDR${gamut} · PQ`
+    case 'hdr-hlg': return `HDR${gamut} · HLG`
+    case 'scrgb': return `scRGB${gamut}`
+    case 'linear': return `线性${gamut}`
+    default: return displayOutput || gamut ? `范围未知${gamut}` : '内核未提供输出信息'
+  }
+}
+
 export function videoRangeBadgeClass(vr?: string): string {
   if (!vr) return ''
   if (vr === 'DV') return 'is-dolby'

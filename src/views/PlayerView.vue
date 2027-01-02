@@ -1764,7 +1764,7 @@ onBeforeUnmount(() => {
           type="button"
           class="top-icon-btn hide-compact"
           :class="{ active: showStats }"
-          title="实时播放统计 (i)"
+          title="实时播放统计"
           @click="showStats = !showStats"
         >
           <NIcon :size="16"><InformationCircleOutline /></NIcon>
@@ -1785,7 +1785,7 @@ onBeforeUnmount(() => {
       </div>
     </header>
 
-    <!-- 实时播放技术统计浮层 (i 键) -->
+    <!-- 实时播放技术统计浮层 -->
     <PlayerStatsOverlay
       v-if="showStats"
       :system-playback="systemPlayback"
@@ -1796,8 +1796,10 @@ onBeforeUnmount(() => {
       :hwdec-current="state.hwdecCurrent"
       :fps="state.fps"
       :color-info="state.colorInfo"
+      :playback-ready="isVideoReady"
       :hdr-edr="state.hdrEDR"
       :display-output="state.displayOutput"
+      :display-primaries="state.displayPrimaries"
       :source-color-info="state.sourceColorInfo"
       :audio-info="state.audioInfo"
       :video-bitrate="state.videoBitrate"

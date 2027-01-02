@@ -1194,7 +1194,8 @@ func (m *Manager) runEventLoop(api *libmpvAPI, ctx uintptr, surface *embeddedSur
 			if gamma == "" {
 				gamma = readStringProp(api, ctx, "video-params/gamma")
 			}
-			sourceHDR = hdrTransferLabel(gamma) != ""
+			transfer := videoTransfer(gamma)
+			sourceHDR = transfer == "hdr-pq" || transfer == "hdr-hlg"
 			refreshEDR()
 		} else if sourceHDR && time.Now().After(nextEDRCheck) {
 			refreshEDR()
@@ -1678,11 +1679,7 @@ func (m *Manager) GetPlaybackState() model.PlayerPlaybackState {
 		}
 		return st
 	}
-	// 首帧就绪后读取 libmpv 渲染层已提交的范围，避免根据片源色彩猜测显示状态。
-	if st.PlaybackReady {
-		st.DisplayOutput = mpvDisplayOutput(m.activeSurface)
-		st.HDREDR = st.DisplayOutput == "hdr-edr"
-	}
+	surface := m.activeSurface
 	startingSpeed := m.startingSpeed
 	speedProvider := m.playbackSpeedProvider
 	isStarting := m.starting != nil
@@ -1713,6 +1710,11 @@ func (m *Manager) GetPlaybackState() model.PlayerPlaybackState {
 		return st
 	}
 
+	// 首帧后在 ctxMu 的保护下查询渲染目标。切换显示器时目标可能变化，不能复用片源信息缓存。
+	if st.PlaybackReady {
+		st.DisplayOutput, st.DisplayPrimaries = mpvDisplayOutput(surface, api, ctx)
+		st.HDREDR = st.DisplayOutput == "hdr-edr"
+	}
 	st.Paused = readStringProp(api, ctx, "pause") == "yes"
 	st.Buffering = readStringProp(api, ctx, "paused-for-cache") == "yes"
 	st.Muted = readStringProp(api, ctx, "mute") == "yes"

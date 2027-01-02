@@ -2,10 +2,10 @@
 import { computed, ref } from 'vue'
 import { useIntervalFn } from '@vueuse/core'
 import { formatSpeed } from '../../utils/downloadDisplay'
-import { formatVideoRangeLabel } from '../../utils/mediaTrackFormat'
+import { formatRenderOutput, formatVideoRangeLabel, type RenderOutputInfo } from '../../utils/mediaTrackFormat'
 import { App as Backend, type AVPlayerPlaybackMetrics } from '../../mygo'
 
-const props = defineProps<{
+const props = defineProps<RenderOutputInfo & {
   systemPlayback?: boolean
   engineLabel?: string
   videoWidth: number
@@ -14,9 +14,7 @@ const props = defineProps<{
   hwdecCurrent: string
   fps: number
   colorInfo: string
-  hdrEdr?: boolean
   sourceColorInfo?: string
-  displayOutput?: string
   audioInfo: string
   videoBitrate: number
   audioBitrate: number
@@ -95,12 +93,8 @@ const videoCodecLabel = computed(() =>
   (props.videoCodec ?? '').trim().replace(/(?:\s*\(\s*(?:\(\s*null\s*\)|null)\s*\)|^null)$/i, '') || '-',
 )
 
-// 输出范围来自原生渲染状态，解码色彩不用于推断显示器的杜比信号。
-const displayOutputLabel = computed(() => {
-  if (props.displayOutput === 'hdr-edr' || props.hdrEdr) return 'HDR · macOS EDR'
-  if (props.displayOutput === 'sdr') return 'SDR'
-  return '未检测到'
-})
+// 播放器的渲染目标与显示器最终呈现的范围可能不同。
+const displayOutputLabel = computed(() => formatRenderOutput(props))
 
 const bitrateSummary = computed(() => {
   const total = (props.videoBitrate || 0) + (props.audioBitrate || 0)
@@ -172,8 +166,8 @@ const avSyncText = computed(() => {
       <span class="val-wrap">{{ colorInfo || '未检测到' }}</span>
     </div>
     <div class="stats-row">
-      <span title="当前屏幕的显示范围">实际输出</span>
-      <span class="mono">{{ displayOutputLabel }}</span>
+      <span title="播放器报告的渲染输出，系统和显示器仍可能进行色彩转换">渲染输出</span>
+      <span class="val-wrap">{{ displayOutputLabel }}</span>
     </div>
     <div class="stats-row">
       <span>视频编码</span>
@@ -266,6 +260,12 @@ const avSyncText = computed(() => {
 .stats-row > span:first-child {
   flex-shrink: 0;
   color: rgba(148, 163, 184, 0.9);
+}
+
+/* 面板其余部分保留点击穿透，只让带说明的标签接收悬停。 */
+.stats-row > span[title] {
+  pointer-events: auto;
+  cursor: help;
 }
 
 .decode-pill {

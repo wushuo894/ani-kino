@@ -1119,8 +1119,10 @@ export interface PlayerPlaybackState {
   hdrEDR?: boolean;
   /** 转封装前从原片读取的色彩信息。 */
   sourceColorInfo?: string;
-  /** 原生显示范围，sdr、hdr-edr 或未知。 */
+  /** macOS 已呈现的范围或 libmpv 渲染目标的传输类型。 */
   displayOutput?: string;
+  /** 渲染目标色域，独立于解码帧色域。 */
+  displayPrimaries?: string;
   audioInfo: string;
   volume: number;
   speed: number;

@@ -488,40 +488,65 @@ func formatColorInfo(pixfmt, hwPixfmt, primaries, gamma string) string {
 		parts = append(parts, depth)
 	}
 
-	pr := strings.ToLower(strings.TrimSpace(primaries))
-	switch {
-	case strings.Contains(pr, "2020"):
-		parts = append(parts, "BT.2020")
-	case pr == "display-p3" || pr == "p3-d65":
-		parts = append(parts, "Display P3")
-	case strings.Contains(pr, "p3") || strings.Contains(pr, "dci"):
-		parts = append(parts, "DCI-P3")
-	case strings.Contains(pr, "709"):
-		parts = append(parts, "BT.709")
-	case pr != "" && pr != "unknown" && pr != "auto" && pr != "unspecified" && pr != "(null)" && pr != "null":
-		parts = append(parts, strings.ToUpper(pr))
+	if label := colorPrimariesLabel(primaries); label != "" {
+		parts = append(parts, label)
 	}
-
-	gm := strings.ToLower(strings.TrimSpace(gamma))
-	if hdr := hdrTransferLabel(gm); hdr != "" {
-		parts = append(parts, hdr)
-	} else if gm == "srgb" || gm == "bt.1886" || gm == "bt.709" || strings.HasPrefix(gm, "gamma") {
+	switch videoTransfer(gamma) {
+	case "hdr-pq":
+		parts = append(parts, "PQ (HDR)")
+	case "hdr-hlg":
+		parts = append(parts, "HLG (HDR)")
+	case "sdr":
 		parts = append(parts, "SDR")
 	}
 	return strings.Join(parts, " · ")
 }
 
-// hdrTransferLabel 仅识别需要 HDR 输出的传输曲线，BT.2020 SDR 不触发 EDR。
-func hdrTransferLabel(gamma string) string {
-	gm := strings.ToLower(strings.TrimSpace(gamma))
+// colorPrimariesLabel 统一解码帧与渲染目标的色域名称，忽略内核返回的占位值。
+func colorPrimariesLabel(primaries string) string {
+	pr := strings.ToLower(strings.TrimSpace(primaries))
 	switch {
-	case gm == "pq" || strings.Contains(gm, "2084"):
-		return "PQ (HDR)"
-	case gm == "hlg" || gm == "arib-std-b67":
-		return "HLG (HDR)"
-	default:
+	case strings.Contains(pr, "2020"):
+		return "BT.2020"
+	case pr == "display-p3" || pr == "p3-d65":
+		return "Display P3"
+	case strings.Contains(pr, "p3") || strings.Contains(pr, "dci"):
+		return "DCI-P3"
+	case strings.Contains(pr, "709"):
+		return "BT.709"
+	case pr == "" || pr == "unknown" || pr == "auto" || pr == "unspecified" || pr == "(null)" || pr == "null":
 		return ""
+	default:
+		return strings.ToUpper(pr)
 	}
+}
+
+// videoTransfer 仅按传输曲线识别动态范围，宽色域和线性空间本身不能证明显示器正在输出 HDR。
+func videoTransfer(gamma string) string {
+	gm := strings.ToLower(strings.TrimSpace(gamma))
+	// 保留不同内核对 SMPTE ST 2084 的拼写兼容。
+	if gm == "pq" || strings.Contains(gm, "2084") {
+		return "hdr-pq"
+	}
+	switch gm {
+	case "hlg", "arib-std-b67":
+		return "hdr-hlg"
+	case "srgb", "bt.1886", "bt.709", "gamma1.8", "gamma2.0", "gamma2.2", "gamma2.4", "gamma2.6", "gamma2.8", "prophoto":
+		return "sdr"
+	case "linear", "scrgb":
+		return gm
+	case "", "(null)", "null":
+		return ""
+	default:
+		return "unknown"
+	}
+}
+
+// readMPVRenderTarget 只读视频输出驱动的目标值。旧版内核或驱动缺少属性时不使用解码或滤镜参数补全。
+func readMPVRenderTarget(api *libmpvAPI, ctx uintptr) (output, primaries string) {
+	output = videoTransfer(readStringProp(api, ctx, "video-target-params/gamma"))
+	primaries = colorPrimariesLabel(readStringProp(api, ctx, "video-target-params/primaries"))
+	return output, primaries
 }
 
 // formatAudioInfo 将音频编码、声道数与采样率整理为紧凑标签（如 FLAC · 5.1 · 48 kHz）。
